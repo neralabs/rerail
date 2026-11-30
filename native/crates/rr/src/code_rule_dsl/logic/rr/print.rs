@@ -194,19 +194,68 @@ impl<'v> Printer<'v> {
         let builtin = BUILTINS.contains(&rel) && !self.v.declares(rel);
         // An engine read the program does not derive (a T program derives its own `docof`) by its typed name.
         let derived = self.v.rel(rel).is_some_and(|r| self.v.heads(r).next().is_some());
-        // A regex read over a place (`match_all(re, x, m)`, `match_group`) by the typed name that takes any place: the
-        // lowering holds `line_regex_match`'s and `node_regex_match`'s alike, and the untyped name is refused (0724 §4).
+        // A regex read over a place (`match_all(re, x, m)`, `match_group`): the lowering holds `line_regex_match`'s and
+        // `node_regex_match`'s alike, and the untyped name is refused (0724 §4). It prints by its subject's type
+        // (`line_regex_match`), else by the typed name that takes any place (`place_regex_match`).
         let regex = match rel {
             "match_all" if a.arity() == 3 => Some("place_regex_match"),
             "match_group" => Some("place_regex_group"),
             _ => None,
         };
-        let name = match super::place_type::printed_name(rel).or(regex).filter(|_| !derived) {
+        let name = match super::place_type::printed_name(rel).filter(|_| !derived) {
             Some(typed) => typed.to_owned(),
-            None if builtin => rel.to_owned(),
+            None if builtin => match (self.subject_type(r, a), regex) {
+                (Some(t), Some(_)) => format!("{t}_regex_{}", if rel == "match_all" { "match" } else { "group" }),
+                (None, Some(any)) => any.to_owned(),
+                _ => rel.to_owned(),
+            },
+            None if regex.is_some() && !derived => regex.unwrap_or_default().to_owned(),
             None => relation(rel),
         };
         Ok(format!("{bang}{name}({})", self.args(r, a)?))
+    }
+
+    /// The place type of the subject of a `match_all(re, x, m)` or `match_group(re, x, m, name, g)` (`x`), as the
+    /// columns that bind it in `r` give it: a node, line, match or token. `None` over a symbol (`match_all(re, s)`).
+    fn subject_type(&self, r: RuleRef<'_>, a: AtomRef<'_>) -> Option<&'static str> {
+        let rel = self.v.rel_name(a.rel());
+        let wanted = if rel == "match_all" { 3 } else { 5 };
+        if a.args().count() != wanted {
+            return None;
+        }
+        let Some(TermRef::Var(x)) = a.args().nth(1) else { return None };
+        let atoms = std::iter::once(r.head()).chain(r.body().filter_map(|l| match l.view() {
+            Lit::Atom(b) => Some(b),
+            _ => None,
+        }));
+        for b in atoms {
+            let name = self.v.rel_name(b.rel());
+            for (i, t) in b.args().enumerate() {
+                if !matches!(t, TermRef::Var(s) if s == x) {
+                    continue;
+                }
+                // Another regex's match, or one of its groups.
+                if BUILTINS.contains(&name) && !self.v.declares(name) {
+                    if (name == "match_all" && i == 2) || (name == "match_group" && (i == 2 || i == 4)) {
+                        return Some("match");
+                    }
+                    continue;
+                }
+                // An engine read's as core.rerail writes it (`source`'s span is a line); the program's own as declared.
+                let ty = match super::place_type::core_column_type(name, i) {
+                    Some(t) => Some(t.to_owned()),
+                    None => self.v.columns_of(name).and_then(|c| c.get(i).map(|(_, t)| t.clone())),
+                };
+                match ty.as_deref() {
+                    Some("node" | "place") => return Some("node"),
+                    Some("line") => return Some("line"),
+                    Some("match") => return Some("match"),
+                    Some("token") => return Some("token"),
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     fn literal(&self, r: RuleRef<'_>, l: LitRef<'_>) -> Result<String, Error> {
@@ -286,6 +335,7 @@ impl<'v> Printer<'v> {
                 let (rel, x, y, z) = (relation(head_rel), var("rr_x"), var("rr_y"), var("rr_z"));
                 format!("{rel}({x}, {y}) :- {}({x}, {y}).\n{rel}({x}, {z}) :- {rel}({x}, {y}), {}({y}, {z}).", relation(seed), relation(edge))
             }
+            Native::Form { .. } => unreachable!("a form's rule is printed as it is"),
             Native::ReachThrough { reach, map } => {
                 let (x, e, q) = (var("rr_x"), var("rr_e"), var("rr_q"));
                 format!("{}({x}, {q}) :- {}({x}, {e}), {}({e}, {q}).", relation(head_rel), relation(reach), relation(map))
@@ -435,7 +485,8 @@ fn print_written(v: &Version) -> Result<String, Error> {
     let natives = ProgramFields::natives(v);
     for r in v.rules() {
         // A relation made natively is printed as what made it: its rule only orders it after its inputs.
-        if let Some(native) = natives.get(v.rel_name(r.head().rel())) {
+        // A Rust form's rule is printed as it is: its `.form` setting makes it a form again when read back.
+        if let Some(native) = natives.get(v.rel_name(r.head().rel())).filter(|n| !matches!(n, Native::Form { .. })) {
             writeln!(out, "{}", p.native_rule(r, native)?).expect("a string");
             continue;
         }

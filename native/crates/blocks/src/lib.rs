@@ -182,11 +182,25 @@ macro_rules! structure {
 
 /// The hash every index and every kernel uses for a key: one value at a time, the same arithmetic in UKL.
 pub const SEED: u64 = 0x243F_6A88_85A3_08D3;
-/// The arithmetic is the CLIF's `rel_key_mix` (decision 0325 step 5), which the kernels and the JIT call.
+/// The arithmetic is the CLIF's `rel_key_mix` (decision 0325 step 5), which the kernels and the JIT call, and
+/// `rerail_ukl_rust::lanes::key_mix`, a lane a key.
+///
+/// In 32-bit multiplies only, the multiply every vector unit and GPU has: the hash and the value are two 32-bit
+/// halves each, `x` the low halves' xor and `y` the high's. Each half is multiplied with the other half turned by 16
+/// bits folded in, `a` and `b`, independent (two multiplies side by side, no chain); each is shifted down into its
+/// low bits; and each folds the other's top half into its own. A key differing from another in one half only
+/// differs in `a` (`x ^ rotl(y, 16)` is a bijection of either half), so the bucket bits (the low half, `h & mask`)
+/// see every input bit: node ids whose document's bits are high (`doc << 32 | i`) spread as random keys do, where
+/// one 64-bit multiply's low bits saw only the input's low 41.
 #[inline(always)]
 pub fn mix(h: u64, v: i64) -> u64 {
-    let h = (h ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    h ^ (h >> 29)
+    let v = v as u64;
+    let x = h as u32 ^ v as u32;
+    let y = (h >> 32) as u32 ^ (v >> 32) as u32;
+    let a = (x ^ y.rotate_left(16)).wrapping_mul(0x9E37_79B1);
+    let b = (y ^ x.rotate_left(16)).wrapping_mul(0x85EB_CA77);
+    let (a, b) = (a ^ (a >> 15), b ^ (b >> 13));
+    u64::from(b ^ (a >> 16)) << 32 | u64::from(a ^ (b >> 16))
 }
 #[inline]
 pub fn key_hash(vals: &[i64]) -> u64 {
@@ -222,3 +236,49 @@ pub fn footprint() -> u64 {
 #[cfg(test)]
 #[path = "../../../src/test_private_folders.rs"]
 mod test_private_folders;
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    /// Of `keys`' hashes, the fullest of 4096 buckets by the low bits (an index's) and by the high half's (a tag's),
+    /// as a multiple of the mean.
+    fn fullest(keys: &[Vec<i64>]) -> (f64, f64) {
+        let (mut low, mut high) = (vec![0u32; 4096], vec![0u32; 4096]);
+        for k in keys {
+            let h = key_hash(k);
+            low[(h & 4095) as usize] += 1;
+            high[((h >> 32) & 4095) as usize] += 1;
+        }
+        let mean = keys.len() as f64 / 4096.0;
+        let most = |c: &[u32]| f64::from(*c.iter().max().unwrap()) / mean;
+        (most(&low), most(&high))
+    }
+
+    /// The key hash spreads the engine's keys as random keys spread: small ints, strided ints, node ids (a document
+    /// over a node's index), node ids whose documents' bits are high (the 64-bit multiply put 256 times the mean in
+    /// one bucket), and pairs. Random keys' fullest of 4096 buckets at 16 a bucket is about 2.2 times the mean.
+    #[test]
+    fn the_key_hash_spreads_the_engines_keys() {
+        let sets: [(&str, Vec<Vec<i64>>); 5] = [
+            ("ints", (0..1 << 16).map(|i| vec![i]).collect()),
+            ("strided ints", (0..1 << 16).map(|i| vec![i * 1024]).collect()),
+            ("node ids", (0..64i64).flat_map(|d| (0..1024).map(move |i| vec![d << 32 | i])).collect()),
+            ("high documents' node ids", (0..4096i64).flat_map(|d| (0..16).map(move |i| vec![(d * 2048) << 32 | i])).collect()),
+            ("pairs", (0..4096i64).flat_map(|i| (0..16).map(move |j| vec![i, j])).collect()),
+        ];
+        for (name, keys) in &sets {
+            let (low, high) = fullest(keys);
+            assert!(low < 6.0 && high < 8.0, "{name}: the fullest bucket {low:.2} times the mean, the fullest tag {high:.2}");
+        }
+    }
+
+    /// A key differing from another in one 32-bit half only is hashed to another bucket's bits.
+    #[test]
+    fn keys_differing_in_one_half_differ_in_their_low_bits() {
+        for i in 0..1 << 12 {
+            let (a, b) = (mix(SEED, i), mix(SEED, i ^ 1 << 40));
+            assert_ne!(a as u32, b as u32, "{i}");
+        }
+    }
+}

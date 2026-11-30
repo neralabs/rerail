@@ -1,0 +1,17 @@
+[package]
+name = "rerail-join-classes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Join shapes' classes (the join lab's design, §4): a shape's join as a chain of parts over chunks of rows, read where the data lies. Small on purpose: a change to a part rebuilds this crate and the lab, nothing else."
+
+[features]
+# The tests' variant of the blocks it reads (one compile of each workspace crate: `check_dev_features`).
+test-hooks = ["rerail-blocks/test-hooks"]
+
+[dependencies]
+rerail-blocks = { path = "../blocks" }
+rerail-ukl-rust = { path = "../ukl_rust" }
+
+[dev-dependencies]
+rerail-join-classes = { path = ".", features = ["test-hooks"] }

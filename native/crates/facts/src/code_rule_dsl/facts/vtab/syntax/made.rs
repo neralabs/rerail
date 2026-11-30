@@ -2810,7 +2810,7 @@ impl Source for MadeRows {
     }
     /// A batch of rows by their own id (decision 0706 E1; a fused row program's tests of the nodes it bound, t57
     /// E6): the relation's once made, else its template's (a view of the tape reads a node's document in place, makes
-    /// no document's rows). A read, not a key column named (`keys_rows` names none before the rows are made).
+    /// no document's rows). No key is claimed before the rows are made (`keys_rows`): this read is by own id alone.
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
         match self.done() {
             Some(t) => t.read_own_batch(column, values, reads, out, found, cursor),

@@ -1986,7 +1986,7 @@ fn t_shape_node_reads_answer_the_rows_node_rows_makes() {
 /// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their rows with: every line, an
 /// empty one, a CRLF one and a last one with no terminator among them. A line is a type of its own (decision 0724 §3):
 /// its rows are its own reads' (`line_text`), and its id, its number with the line slot's kind, is what the read
-/// reads. (With the line's bare number as its id the read took it for a node and answered none, as no `text` row
+/// reads, a line's id its number in its document (`Located::of(key, l)`, 0 the whole source). (With the line's bare number as its id the read took it for a node and answered none, as no `text` row
 /// gave, so the comparison held of nothing.)
 #[test]
 fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
@@ -2005,7 +2005,21 @@ fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
     spans.extend((0..src.len()).map(|r| src.value(r, 1)));
     spans.extend((0..lines.len()).map(|r| lines.value(r, 2)));
     assert!(spans.len() >= 9, "{} spans", spans.len());
-    assert_eq!(rows.len(), spans.len(), "a row a line");
+    // Each document's source, then its lines from 1, each without its terminator (`\n`, or `\r\n`), each in the line
+    // slot (decision 0724 §3: `ExtraSpan::Line`), so no reader takes it for a node.
+    let want: HashMap<i64, String> = texts
+        .iter()
+        .flat_map(|&(k, _, s)| {
+            std::iter::once(s.to_owned()).chain(s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())).enumerate().map(move |(l, t)| (rerail_blocks::located::Located::of(i64::from(k), granules::extra_low(granules::ExtraSpan::Line, l as u32).unwrap()).0, t))
+        })
+        .collect();
+    assert_eq!(rows, want, "every line's text, the whole source's among them");
+    let mut sorted = spans.clone();
+    sorted.sort_unstable();
+    let mut ids: Vec<i64> = want.keys().copied().collect();
+    ids.sort_unstable();
+    assert_eq!(sorted, ids, "a span for every line and source");
+    // Each span's text read as `@rr_node_text_any` reads it is its row's.
     for sp in spans {
         assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
     }
@@ -4193,6 +4207,9 @@ fn a_value_admitted_into_the_batch_matches_no_file_again() {
         fn len(&self) -> usize {
             1
         }
+        fn identities(&self) -> Vec<[u8; 32]> {
+            vec![[0; 32]]
+        }
         fn matched(
             &self,
             tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
@@ -4265,6 +4282,9 @@ fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the
     impl AstWave for NoWave {
         fn len(&self) -> usize {
             0
+        }
+        fn identities(&self) -> Vec<[u8; 32]> {
+            Vec::new()
         }
         fn matched(
             &self,

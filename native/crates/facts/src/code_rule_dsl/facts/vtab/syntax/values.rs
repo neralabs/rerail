@@ -1773,10 +1773,10 @@ mod tests {
         }
     }
 
-    /// The id of a document's local id, as the values name nodes: its key above its position (`Located`), which
-    /// `Values::key_of` reads with no chunk cells set. `keys`: the documents named, unchecked.
-    fn numbered(_: &Values, _: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
-        |key, local| rerail_blocks::located::Located::new(key, local).0
+    /// The id with which local id `local` of document `key` leaves its file's part (decision 0724 §6): a `Located`,
+    /// its document's key above it, as the parts are found by (`Parts::of`, `Keyed::Nodes`).
+    fn located(key: u32, local: u32) -> i64 {
+        rerail_blocks::located::Located::new(key, local).0
     }
 
     /// A part is found by the host nodes its rows name, not by its host's document: a probe of another node of that
@@ -1784,7 +1784,7 @@ mod tests {
     #[test]
     fn a_hosts_node_finds_only_the_parts_that_name_it() {
         let values = Values::default();
-        let id = numbered(&values, [5, 10, 11]);
+        let id = located;
         let (host, a, b) = (|l| id(5, l), |l| id(10, l), |l| id(11, l));
         let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
         values.add(&[10], &[5], vec![("guest_of".to_owned(), rel(vec![vec![a(1), host(7)], vec![a(2), host(7)]]))]);
@@ -1812,7 +1812,7 @@ mod tests {
     #[test]
     fn a_layered_read_in_place_is_its_lookups_rows() {
         let values = Arc::new(Values::default());
-        let id = numbered(&values, [5, 10]);
+        let id = located;
         let (host, a) = (|l| id(5, l), |l| id(10, l));
         let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
         let base = rel(vec![vec![host(1), 3], vec![host(7), 4], vec![host(7), 5]]);
@@ -1835,7 +1835,7 @@ mod tests {
     #[test]
     fn an_add_copies_no_part_or_key_and_a_snapshot_reads_its_own() {
         let values = Values::default();
-        let id = numbered(&values, 1..=201);
+        let id = located;
         let part = || vec![("r".to_owned(), Arc::new(Counted(AtomicUsize::new(0), false)) as Arc<dyn Source>)];
         for k in 1..=200u32 {
             values.add(&[k], &[], part());
@@ -1910,7 +1910,7 @@ mod tests {
     #[test]
     fn a_layered_probe_read_as_found_is_its_lookup_and_rows() {
         let values = Arc::new(Values::default());
-        let id = numbered(&values, [1, 2, 10, 11, 12, 99]);
+        let id = located;
         let base = Arc::new(Table { rows: vec![[id(1, 0), 1], [id(1, 1), 1], [id(2, 0), 2], [7, 2]], read: true }) as Arc<dyn Source>;
         for (k, read) in [(10u32, true), (11, false), (12, true)] {
             let k64 = i64::from(k);
@@ -1983,7 +1983,7 @@ mod tests {
     #[test]
     fn a_values_long_text_nodes_answer_for_its_own_nodes_alone() {
         let values = Values::default();
-        let id = numbered(&values, [1, 7]);
+        let id = located;
         let nodes = Arc::new(Counted(AtomicUsize::new(0), false)) as Arc<dyn Source>;
         // Another relation's row of the value's node and its host's node 3.
         let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut [[id(7, 1), id(1, 3)]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;

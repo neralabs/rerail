@@ -442,7 +442,7 @@ pub struct Chunk {
     live: std::sync::atomic::AtomicUsize,
     held: std::sync::atomic::AtomicUsize,
     /// Its blocks held when it ended, a device run's own left out (`Kept`).
-    kept: Mutex<Vec<std::sync::Weak<Facts>>>,
+    kept_blocks: Mutex<Vec<std::sync::Weak<Facts>>>,
     /// What its jobs allocated less what they freed, so far (bytes; another chunk's frees can make it negative).
     heap: std::sync::atomic::AtomicI64,
     /// The most its live blocks and its jobs' heap held at once, seen at a block made or a job's end.
@@ -698,7 +698,7 @@ pub fn in_chunk_kept<R>(f: impl FnOnce() -> R) -> (R, Written, Kept) {
             self.1.live.store(live.iter().map(|l| l.1).sum(), std::sync::atomic::Ordering::Relaxed);
             let alive: Vec<(Life, usize, usize)> = made.iter().filter_map(std::sync::Weak::upgrade).map(|f| (f.life, f.block.base_ptr() as usize, if f.life == Life::Device { 0 } else { block_holds(&f) })).collect();
             self.1.held.store(held_of(&alive), std::sync::atomic::Ordering::Relaxed);
-            *self.1.kept.lock().unwrap_or_else(|e| e.into_inner()) = made.iter().filter(|w| w.upgrade().is_some_and(|f| f.life != Life::Device)).cloned().collect();
+            *self.1.kept_blocks.lock().unwrap_or_else(|e| e.into_inner()) = made.iter().filter(|w| w.upgrade().is_some_and(|f| f.life != Life::Device)).cloned().collect();
             if !live.is_empty() {
                 let of = |device: bool| {
                     let v: Vec<_> = live.iter().filter(|l| (l.0 == Life::Device) == device).collect();
@@ -726,9 +726,8 @@ pub fn in_chunk_kept<R>(f: impl FnOnce() -> R) -> (R, Written, Kept) {
     let heap = chunk.peaks.load(std::sync::atomic::Ordering::Relaxed);
     let mut peaks = std::mem::take(&mut *chunk.each_peak.lock().unwrap_or_else(|e| e.into_inner()));
     peaks.sort_unstable_by(|a, b| b.cmp(a));
-    let kept = Kept(Arc::new(std::mem::take(&mut *chunk.kept.lock().unwrap_or_else(|e| e.into_inner()))));
-    let unfreed = chunk.unfreed.load(std::sync::atomic::Ordering::Relaxed);
-    (r, Written { bytes: chunk.tally.load(std::sync::atomic::Ordering::Relaxed) + chunk.live.load(std::sync::atomic::Ordering::Relaxed), held, heap, peaks, kept: unfreed }, kept)
+    let blocks = Kept(Arc::new(std::mem::take(&mut *chunk.kept_blocks.lock().unwrap_or_else(|e| e.into_inner()))));
+    (r, Written { bytes: chunk.tally.load(std::sync::atomic::Ordering::Relaxed) + chunk.live.load(std::sync::atomic::Ordering::Relaxed), held, heap, peaks, kept: chunk.unfreed.load(std::sync::atomic::Ordering::Relaxed) }, blocks)
 }
 
 /// A block of at least `bytes` for relations, from the one block policy (decision 0342): a run bound to the device
@@ -2634,6 +2633,11 @@ impl Rows {
         Rows { k, ..Rows::default() }
     }
 
+    /// No rows yet, of `k` values each, with room for `n` rows in one part when the first are written.
+    pub fn with_hint(k: usize, n: usize) -> Rows {
+        Rows { k, hint: n, ..Rows::default() }
+    }
+
     /// These rows, the columns `narrow` names (a bit a column) held 4 bytes a row: their values atoms, which fit 32
     /// bits unsigned (`ColKind::Atom`'s bounds).
     pub fn narrowed(mut self, narrow: u64) -> Rows {
@@ -2812,13 +2816,25 @@ impl Rows {
     /// The tail is held as a prefix of its relation, its rows as they are now, and the relation's writer is free at
     /// them for a relation started from these rows to take (`shared`): that one goes on in the same relation, which a
     /// reader binds whole (decision 0384 step 2).
-    pub fn freeze(mut self, n: usize) -> Rows {
+    pub fn freeze(self, n: usize) -> Rows {
+        self.freeze_sealing(n, true)
+    }
+
+    /// `freeze`, its chunks left raw: rows a run reads as it maintains them and lets go at its end (a kept recursive
+    /// relation read in, `InRel::kept_leveled`), which sealing would encode again only to be read value by value.
+    pub fn freeze_raw(self, n: usize) -> Rows {
+        self.freeze_sealing(n, false)
+    }
+
+    fn freeze_sealing(mut self, n: usize, seal: bool) -> Rows {
         self.took = None;
         if let Some(tail) = self.tail.take().filter(|t| t.len() > 0) {
             self.segs.push((self.from, tail.prefix()));
         }
         self.from = n as u32;
-        self.seal_segments();
+        if seal {
+            self.seal_segments();
+        }
         // The last segment's writer, free for a relation started from these rows, at its rows: a prefix of its relation,
         // which a writer goes on past.
         if let Some((first, p)) = self.segs.last() && p.capped() && !p.is_range() && first + p.len() == self.from && p.rel().rows.len() == p.len() {

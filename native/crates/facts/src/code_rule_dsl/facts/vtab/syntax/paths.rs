@@ -554,6 +554,7 @@ impl DocPaths {
     /// anonymous node, one outside the document's granules).
     pub fn encode(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<u64> {
         let (base, low) = self.spelled(p, dialect, x)?;
+        // The one encoding of a node path (`located::path`, 0b23621012): no hand split of its bits.
         Some(rerail_blocks::located::path(i64::from(atoms.atom(&base)), low as u32) as u64)
     }
 

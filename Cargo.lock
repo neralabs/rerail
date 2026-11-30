@@ -5130,6 +5130,7 @@ dependencies = [
  "rerail-device",
  "rerail-device-metal",
  "rerail-facts",
+ "rerail-join-classes",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-lang",
@@ -5528,6 +5529,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-join-classes"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-join-classes",
+ "rerail-ukl-rust",
+]
+
+[[package]]
 name = "rerail-join-lab"
 version = "0.1.0"
 dependencies = [
@@ -5538,6 +5548,7 @@ dependencies = [
  "rerail-device",
  "rerail-device-metal",
  "rerail-engine",
+ "rerail-join-classes",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-reads",
@@ -6231,6 +6242,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha1",
  "sha2 0.11.1",
+ "siphasher",
  "tempfile",
  "tikv-jemalloc-ctl",
  "tikv-jemalloc-sys",
@@ -7595,6 +7607,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-facts",
+ "rerail-join-classes",
  "rerail-lang",
  "rerail-logic-core",
  "rerail-observe",

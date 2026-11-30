@@ -6448,10 +6448,42 @@ pub fn undone_with(
     v: &std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>,
     undo: impl FnOnce(&mut dyn crate::code_rule_dsl::logic::program_image::fields::FieldsMut, &mut dyn RuleSet),
 ) -> Result<std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>, String> {
+    use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
     let mut dropped = BTreeSet::new();
     let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
     undo(&mut b.fields(), &mut KeptRules { v, dropped: &mut dropped });
-    b.retain(|r| !dropped.contains(v.rel_name(r.head().rel())));
+    // A grammar-scoped copy of an attribute (`hide`'s `rr_in_annotation_0_value`) holds the attribute's rules as they
+    // answered it on request, reading its request and eager rows (`rr_value_req`, `rr_value_lit`). Undone after the
+    // hiding (the deferral's rounds made eager), those are gone: the copy reads the attribute, an input again.
+    let attribute = |rel: &str| {
+        ON_REQUEST.iter().flat_map(|round| round.iter()).find(|a| {
+            let named = match a.answer {
+                Answer::Children { named } => Some(named),
+                Answer::Function(_) => None,
+            };
+            a.req == rel || a.eager == Some(rel) || named == Some(rel)
+        })
+    };
+    let mut copies: BTreeMap<String, &'static str> = BTreeMap::new();
+    for r in v.rules() {
+        let head = v.rel_name(r.head().rel());
+        if dropped.contains(head) {
+            continue;
+        }
+        if let Some(a) = r.reads().find_map(|x| attribute(v.rel_name(x.rel())).filter(|_| !b.fields().declares(v.rel_name(x.rel())))) {
+            copies.insert(head.to_owned(), a.rel);
+        }
+    }
+    b.retain(|r| {
+        let head = v.rel_name(r.head().rel());
+        !dropped.contains(head) && !copies.contains_key(head)
+    });
+    for (copy, rel) in &copies {
+        let n = v.rules().find(|r| v.rel_name(r.head().rel()) == copy.as_str()).map_or(0, |r| r.head().args().count());
+        let vars: Vec<String> = (0..n).map(|i| format!("rr_c{i}")).collect();
+        let ts: Vec<crate::code_rule_dsl::logic::program_image::T<'_>> = vars.iter().map(|x| crate::code_rule_dsl::logic::program_image::T::Var(x.as_str())).collect();
+        b.rule().head(copy.as_str(), &ts).atom(*rel, &ts).finish()?;
+    }
     Ok(b.finish()?.0)
 }
 

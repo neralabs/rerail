@@ -1621,6 +1621,17 @@ pub(crate) fn with_cone_version(program: &std::sync::Arc<super::program_image::V
     if lattice.len() != n {
         b.fields().set_field(Field::Lattice(&lattice));
     }
+    // And its qualifiers: a library relation's placement (`cross_file`, `staged`, decision 0729) and `extensible` are its
+    // declaration's, the program's copy's too. Without them a combined run's request copy (`q<k>_ratchet_sig`) was a
+    // per-file output of no document (RR323) where the library declared it `cross_file`.
+    let mut qualifiers = ProgramFields::qualifiers(&**program);
+    let before = qualifiers.clone();
+    for (rel, words) in ProgramFields::qualifiers(&**library).into_iter().filter(|(r, _)| take.contains(r)) {
+        qualifiers.entry(rel).or_default().extend(words);
+    }
+    if qualifiers != before {
+        b.fields().set_field(Field::Qualifiers(&qualifiers));
+    }
     b.finish_overlay()
 }
 
@@ -2514,8 +2525,9 @@ pub fn metadata(program: &(impl super::program_image::fields::ProgramFields + ?S
     use syntax::Tok;
     let mut policies = program.policies();
     // A program's passes (decision 0597: `.context` and `.from` as written, `.pass` as made) are its structure, not
-    // its metadata: a pack's member's header holds its library's as written, its run alone the made ones.
-    let settings: Vec<(String, String)> = program.settings().into_iter().filter(|(key, _)| !matches!(key.as_str(), "context" | "from" | "pass")).collect();
+    // its metadata: a pack's member's header holds its library's as written, its run alone the made ones. So are its
+    // relations' Rust forms (`.form`), which the passes make again for their instances (`contexts`).
+    let settings: Vec<(String, String)> = program.settings().into_iter().filter(|(key, _)| !matches!(key.as_str(), "context" | "from" | "pass" | "form")).collect();
     for (_, text) in settings.iter().filter(|(key, _)| key == "policy") {
         let tokens = syntax::tokens(text)?;
         let Some((Tok::Str(id), _, _)) = tokens.first() else {

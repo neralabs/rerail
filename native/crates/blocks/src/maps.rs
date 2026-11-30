@@ -1372,8 +1372,11 @@ impl<T: Pod> std::panic::RefUnwindSafe for Rec<T> {}
 
 /// A hash table of plain values in a block, hashed by what the caller computes (`hashbrown::HashTable`'s place): a
 /// value's slot found by its hash and the caller's equality, as a set of row ids is, whose rows lie elsewhere. Each
-/// slot is a tag of its value's hash (0: empty) and the value, in two arrays in the run's room. It grows (every value
-/// placed again by the caller's hash) past three quarters full.
+/// slot is a tag of its value's hash (`tag`; 0: empty) and the value, in two arrays in the run's room. A value's
+/// home slot is read from its tag (the tag's top bits), so growth past three quarters full, and a removal's shift, place
+/// each value again by its tag alone: nothing the values name is read again (a set of row ids hashed by rows that lie
+/// in hundreds of segments read every row once more each time it doubled). The tag is the hash mixed (`tag`), so any
+/// 64-bit hash whose bits vary serves.
 pub struct IdTable<T: Pod + Copy> {
     tags: crate::vector::Vector<u32>,
     vals: crate::vector::Vector<T>,
@@ -1421,10 +1424,19 @@ impl<T: Pod + Copy> IdTable<T> {
         self.tags.len()
     }
 
+    /// The tag of hash `h`: its bits mixed into the high half by one multiply, so every bit of `h` reaches the tag
+    /// and the home slot read from it. Fx's `finish` rotates its mixed bits into the low half, and the high half it
+    /// leaves depends on the low bits of its input alone: rows that differ in a node's document (its high bits) took
+    /// one home, and growth and lookups walked their runs. Never 0, the empty slot's.
     #[inline]
     fn tag(h: u64) -> u32 {
-        // Never 0, the empty slot's.
-        (h >> 32) as u32 | 1
+        (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 | 1
+    }
+
+    /// The home slot of a value of tag `tag`: the tag's top bits, as many as the slots take (a power of two).
+    #[inline]
+    fn home(&self, tag: u32) -> usize {
+        ((u64::from(tag) * self.tags.len() as u64) >> 32) as usize
     }
 
     /// The slot of a value equal to `eq`'s, by its hash `h`.
@@ -1434,7 +1446,7 @@ impl<T: Pod + Copy> IdTable<T> {
             return None;
         }
         let (mask, tag) = (self.tags.len() - 1, Self::tag(h));
-        let mut i = h as usize & mask;
+        let mut i = self.home(tag);
         loop {
             let t = self.tags[i];
             if t == 0 {
@@ -1455,43 +1467,43 @@ impl<T: Pod + Copy> IdTable<T> {
         self.slot(h, eq).map(|i| &mut self.vals[i])
     }
 
-    /// `v`, which it does not hold, put in by its hash `h`; `hasher` hashes the values it holds when it grows.
-    pub fn insert_unique(&mut self, h: u64, v: T, hasher: impl Fn(&T) -> u64) -> &mut T {
+    /// `v`, which it does not hold, put in by its hash `h`.
+    pub fn insert_unique(&mut self, h: u64, v: T) -> &mut T {
         if 4 * (self.len + 1) > 3 * self.tags.len() {
-            self.grow(&hasher);
+            self.grow();
         }
-        let i = self.place(h, v);
+        let i = self.place(Self::tag(h), v);
         self.len += 1;
         &mut self.vals[i]
     }
 
-    fn place(&mut self, h: u64, v: T) -> usize {
+    fn place(&mut self, tag: u32, v: T) -> usize {
         let mask = self.tags.len() - 1;
-        let mut i = h as usize & mask;
+        let mut i = self.home(tag);
         while self.tags[i] != 0 {
             i = (i + 1) & mask;
         }
-        self.tags[i] = Self::tag(h);
+        self.tags[i] = tag;
         self.vals[i] = v;
         i
     }
 
-    /// Twice the slots (8 at least), every value placed again by `hasher`.
+    /// Twice the slots (8 at least), every value placed again by its tag. The old slots are walked in order, and a
+    /// home doubles with the slots, so the new slots are written in order too.
     #[cold]
-    fn grow(&mut self, hasher: &impl Fn(&T) -> u64) {
+    fn grow(&mut self) {
         let (tags, vals) = (std::mem::take(&mut self.tags), std::mem::take(&mut self.vals));
         self.make((2 * tags.len()).max(8));
         for (i, &t) in tags.iter().enumerate() {
             if t != 0 {
-                let v = vals[i];
-                self.place(hasher(&v), v);
+                self.place(t, vals[i]);
             }
         }
     }
 
-    /// A value equal to `eq`'s taken out (backward shift, so no slot is a tombstone); `hasher` places the values
-    /// after it again.
-    pub fn remove(&mut self, h: u64, eq: impl FnMut(&T) -> bool, hasher: impl Fn(&T) -> u64) -> Option<T> {
+    /// A value equal to `eq`'s taken out (backward shift, so no slot is a tombstone): the values after it in its run
+    /// placed again by their tags.
+    pub fn remove(&mut self, h: u64, eq: impl FnMut(&T) -> bool) -> Option<T> {
         let mut i = self.slot(h, eq)?;
         let v = self.vals[i];
         let mask = self.tags.len() - 1;
@@ -1500,9 +1512,9 @@ impl<T: Pod + Copy> IdTable<T> {
         // The values after it in its run placed again.
         i = (i + 1) & mask;
         while self.tags[i] != 0 {
-            let w = self.vals[i];
+            let (t, w) = (self.tags[i], self.vals[i]);
             self.tags[i] = 0;
-            self.place(hasher(&w), w);
+            self.place(t, w);
             i = (i + 1) & mask;
         }
         Some(v)
@@ -1516,6 +1528,12 @@ impl<T: Pod + Copy> IdTable<T> {
     /// Each value held, in slot order.
     pub fn iter(&self) -> impl Iterator<Item = &T> + '_ {
         self.tags.iter().zip(self.vals.iter()).filter(|(t, _)| **t != 0).map(|(_, v)| v)
+    }
+
+    /// The longest run of slots in use: how far a lookup can probe.
+    #[cfg(test)]
+    fn longest_run(&self) -> usize {
+        self.tags.iter().fold((0, 0), |(run, most), &t| if t != 0 { (run + 1, most.max(run + 1)) } else { (0, most) }).1
     }
 
     /// Each value held, to change in place (its hash, which placed it, kept).
@@ -1573,11 +1591,11 @@ mod tests {
         let mut set: IdTable<u32> = IdTable::new();
         for id in 0..3000u32 {
             assert_eq!(set.find(hash(&id), |&i| row(i) == row(id)), None);
-            set.insert_unique(hash(&id), id, hash);
+            set.insert_unique(hash(&id), id);
         }
         assert_eq!(set.len(), 3000);
         for id in (0..3000u32).step_by(3) {
-            assert_eq!(set.remove(hash(&id), |&i| row(i) == row(id), hash), Some(id));
+            assert_eq!(set.remove(hash(&id), |&i| row(i) == row(id)), Some(id));
         }
         assert_eq!(set.len(), 2000);
         for id in 0..3000u32 {
@@ -1586,6 +1604,27 @@ mod tests {
         }
         assert!(set.find_mut(hash(&1), |&i| i == 1).map(|v| *v = 1).is_some());
         assert!(set.find_mut(hash(&0), |&i| i == 0).is_none(), "a removed id is not held");
+    }
+
+    /// Rows that differ only in a node's document (an id's high bits), hashed by Fx (whose `finish` leaves its high half
+    /// unmixed), spread over the slots: no run of used slots grows long. Placed by the hash's high half as it came,
+    /// they shared a handful of homes.
+    #[test]
+    fn an_id_table_spreads_fx_hashes_of_ids_that_differ_in_their_high_bits() {
+        use std::hash::Hasher as _;
+        let hash = |d: u64| {
+            let mut h = rustc_hash::FxHasher::default();
+            h.write_i64((d << 32 | 5 << 18) as i64);
+            h.finish()
+        };
+        let mut set: IdTable<u32> = IdTable::new();
+        for d in 0..20_000u32 {
+            set.insert_unique(hash(u64::from(d)), d);
+        }
+        assert!(set.longest_run() < 200, "a run of {} slots", set.longest_run());
+        for d in (0..20_000u32).step_by(7) {
+            assert_eq!(set.find(hash(u64::from(d)), |&i| i == d).copied(), Some(d));
+        }
     }
     use crate::block::kind;
 

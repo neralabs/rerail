@@ -1152,12 +1152,14 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
         assert!(err.contains(code) && err.contains("decision 0729"), "{code}: {err}");
     }
-    // The rewrites: a relation that names its document, and a relation of names a stage makes.
+    // The rewrites: a relation that names its document, and a relation of names a stage makes. Two reads tied by
+    // `@doc(a) = @doc(b)` (through `b = c`, as the JSON translator writes its metavariables) are one document's.
     let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(m: symbol) cross_file staged\nnamed(m) :- imp(_, m).\n\
         .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
         .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
+        .decl same_doc(m: symbol)\nsame_doc(m) :- node(_, a, \"def\", _, _), text(a, m), node(_, c, \"import\", _, _), b = c, text(b, m), @doc(a) = @doc(b).\n\
         .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
-        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n\
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, same_doc, ls, gone\n\
         .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n");
     let v = parse(&good).unwrap();
     let printed = print_version(&v).unwrap();
@@ -2405,6 +2407,33 @@ in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all("
     assert_eq!(read("comma"), [["1", "3"], ["1", "6"]]);
     assert_eq!(read("in_node"), [["(a, b, c)", "2"], ["(d)", "0"]]);
     assert_eq!(read("in_text"), [["(a, b, c)", "2"], ["(d)", "0"]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A typed regex prints by its subject's type (decision 0724 §4): `line_regex_match` and the rest lower to the engine's
+/// `match_all` and `match_group`, which a `.rerail` program may not write over a place, so a printed program that
+/// wrote them was refused when parsed again (a test's program flattened by `print_version`).
+#[test]
+fn a_typed_regex_prints_by_its_subjects_type() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("typedregex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("m.rerail");
+    std::fs::write(&rule, r#"#include "core.rerail"
+.decl todo(l: number)
+todo(l) :- document_source(_, sp), line_regex_match("TODO", sp, m), place_line_number(m, l).
+.decl comma(l: number)
+comma(l) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l).
+.decl named(s: symbol)
+named(s) :- document_source(_, sp), line_regex_match("(?<x>a)b", sp, m), match_regex_group("(?<y>a)", m, mm, "y", g), place_text(g, s).
+.output todo, comma, named
+"#).unwrap();
+    let printed = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    for typed in ["line_regex_match(", "match_regex_group("] {
+        assert!(printed.contains(typed), "{typed} printed: {printed}");
+    }
+    let again = dir.join("again.rerail");
+    std::fs::write(&again, &printed).unwrap();
+    crate::code_rule_dsl::logic::rr::parse_file_version(&again).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3956,8 +3985,8 @@ def_at(f, s) :- kind(f, "function_definition"), field(f, "name", n), text(n, s).
 
 /// Decision 0091 with the libraries held once (0089): the library is a part of its own, under its own names, made
 /// over every document read; each policy's rules still see only its scope. Policy B's cross-file rule (a name called
-/// in two documents, by the documents: their nodes would cross, decision 0677) would join a call only A's scope reads
-/// if the library's rows reached it unguarded.
+/// in two files, counted by name: no node and no document crosses, decision 0677) would count a call only A's scope
+/// reads if the library's rows reached it unguarded.
 #[test]
 fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("held-once");
@@ -3983,6 +4012,10 @@ fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     assert!(!rules_of("call_name").is_empty() && rules_of("p0_call_name").is_empty(), "the library is held once, under its own names");
     assert!(rules_of("call_name").iter().all(|(_, reads)| reads.iter().all(|(_, x)| !x.contains("rr_scope_"))), "the library's rules are unguarded");
     assert!(combined.iter().any(|(h, reads)| h.starts_with("p1_") && reads.iter().any(|(neg, x)| *neg && x == "p1_rr_scope_not")), "B's rule is guarded");
+    // A name called in two of B's files: each call found in its own file, from the count of files by name (`twice`,
+    // names alone: staged before the program, decision 0709), A's call of it still not counted.
+    std::fs::write(dir.join("src/b/z.py"), "f()\n").unwrap();
+    assert_eq!(run(&[&a, &b], "out-ab2"), ["Dup:b/y.py", "Dup:b/z.py", "Fn:a/x.py"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4026,7 +4059,7 @@ fn a_nested_aggregate_keeps_the_rules_variables_it_reads() {
 
 /// Rules that order nodes by id mean what they did under preorder ids (decision 0094 §2, `lower::order_nodes`):
 /// nodes in different granules (module statements, functions, classes) compare and aggregate by their preorder
-/// keys. Each pair `x` before `x` and the last `x` are by line, under either numbering.
+/// keys. Each pair `x` before `x` and the file's last and first `x` are by line, under either numbering.
 #[test]
 fn ordering_nodes_follows_preorder_across_granules() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("nodeorder");
@@ -4055,8 +4088,9 @@ first(l) :- m = min k : { xs(k) }, node_line_number(m, l).
     want.sort_unstable();
     want.dedup();
     assert_eq!(read("before"), want);
-    assert_eq!(read("last"), [["10"]]);
-    assert_eq!(read("first"), [["1"]]);
+    let line_of = |rel: &str| read(rel).iter().map(|r| r.last().cloned().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(line_of("last"), ["10"]);
+    assert_eq!(line_of("first"), ["1"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

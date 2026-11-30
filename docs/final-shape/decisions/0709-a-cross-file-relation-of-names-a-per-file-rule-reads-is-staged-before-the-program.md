@@ -62,7 +62,7 @@ A derived relation `s` is staged (`FileLocal::staging`, on the version) when all
 
 ### 1a. Reads the split could not place
 
-Two reads left a reader cross-file though what it reads is a relation of names, or of its own document:
+Three reads left a reader cross-file though what it reads is a relation of names, or of its own document:
 
 - **An existence read.** A read of a located relation that leaves every placing column open (`class_def(_, c)`: is
   `c` a class in any file) reads every file's rows. Where the columns it fixes hold no node, it is read from a relation
@@ -70,6 +70,12 @@ Two reads left a reader cross-file though what it reads is a relation of names, 
   names a stage takes. Python's `sym_of` reads `class_def(_, c)` so.
 - **A nearest ancestor.** `nearest(f, s, k)` places both nodes: `s` is an ancestor of `f`, in its tree. The split's
   placing fixpoint counts it (`placed_classes_over`), as Python's scope walk (`rdefn`, `rbound`) needs.
+- **An AST pattern** (added 2026-11-28). `ast(d, x, pattern, NAME: n)` matches in `d`'s tree: `x` and each capture
+  are its nodes, one document's, as the tape's reads it is lowered to say. Staging decides on the program before that
+  lowering, and the split counted a pattern cross-file ("an AST pattern"): every relation above one was too, so no
+  per-file rule read a relation of names over them and nothing was staged. internal_dead_code's `finding` (which
+  definitions are dead, by id, at the file's own last definition) stayed in the cross part, its place a node there
+  (0727). The split places the pattern's document, node and captures together, as it does `nearest`'s two nodes.
 
 And `mro_method` is declared `cross_file` in `names.rerail`: an ancestor's method is in the ancestor's file, a join
 of two documents (0652), which staging `subclass` had made an undeclared crossing.

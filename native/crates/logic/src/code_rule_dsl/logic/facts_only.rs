@@ -198,6 +198,11 @@ const STATE: &[(&str, &str)] = &[
     // The join steps submitted at their lines' ends, queued for the cost statistics' writer (decision 0354).
     // The SQL lane's executor, and the work a thread's device wave runs when flushed (`lanes::wave`).
     ("code_rule_dsl/logic/lanes.rs", "DEFERRED"),
+    // A test's census of the class plans its rules' chains got (`class_site::plan`, under `#[cfg(test)]`).
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "PLANNED"),
+    // The programs of a run's phases prepared ahead (decision 0734), bound in its context and dropped at its end: the
+    // run's own in-memory work, as its prepared programs are, not a result kept.
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "Ahead"),
     // The device's waves on this thread (decision 0113 §3; the open one is the job's, `lanes::OPEN`): the waves
     // flushed, the strata waiting for theirs; and the rule being compiled's arena-text slots and its own relation's
     // symbol slots (`OWN_SYMS`). State of the run, not a result kept.

@@ -383,8 +383,9 @@ type StagedSlot = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<StagedFile>,
 /// Not a reader record: it only grows (decision 0401 step 8), the record the chain holds joined in the commit's
 /// transaction (`write_chain`); staged alone, the newest wave's record hid every earlier one's, and the next run asked
 /// their entries again and wrote its record, a write in a warm run.
-/// An atom column (a symbol's, a node path's base: decision 0722) is staged where the process is not forked (decision
-/// 0741): its ids are the store's already, and only a forked one maps them at its commit.
+/// An atom column (a symbol's, `s`; a node path's, `p`, its high 32 bits an atom, decision 0722) is staged where the
+/// process is not forked (decision 0741): its ids are the store's already, and only a forked one maps them at its
+/// commit.
 fn stages(p: &KeptPut, forked: bool) -> bool {
     p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && (!forked || !p.types.iter().any(|t| matches!(t, b's' | b'p')))
 }

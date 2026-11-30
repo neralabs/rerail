@@ -151,10 +151,10 @@ impl SolverDevice for Metal {
         let mut items = Vec::new();
         for p in plans {
             let plan = p.0.downcast_ref::<joins::Plan>().ok_or_else(|| "a join plan of another device".to_owned())?;
-            for (stage, key, rows) in joins::index_stages(plan) {
+            for (stage, look, key, rows) in joins::index_stages(plan) {
                 let p = (*p).clone();
                 // An index's sort: about 30 ns a row.
-                items.push(Ahead { key, seconds: rows as f64 * 30e-9, build: Box::new(move || joins::build_index(p.0.downcast_ref::<joins::Plan>().expect("a plan of this device"), stage)) });
+                items.push(Ahead { key, seconds: rows as f64 * 30e-9, build: Box::new(move || joins::build_index(p.0.downcast_ref::<joins::Plan>().expect("a plan of this device"), stage, look)) });
             }
         }
         Ok(items)

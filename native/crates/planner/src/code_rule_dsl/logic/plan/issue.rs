@@ -219,6 +219,8 @@ pub(super) struct Board<'a> {
     trace: Option<Trace>,
     /// The strata below it had their inputs bound (`load_through`).
     loaded: usize,
+    /// Of those, the ones whose load refused (kept strata, decision 0113's sessions): asked again when issued.
+    refused: BTreeSet<usize>,
     /// Decision 0730: what each stratum waits for, staged when its level begins (`stage`) until its component takes
     /// it (`issue`) or the loop runs it (`prepare_here`); and the run's items, each built once.
     prep: Vec<Option<Prep>>,
@@ -336,6 +338,7 @@ impl<'a> Board<'a> {
             // `RERAIL_STRATA_TRACE` writes it.
             trace: Some(Trace { t0: Instant::now(), wall0: std::time::SystemTime::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], ready_at, issued_at: rerail_blocks::vector![-1.0; sccs.len()], prepared: vec![(-1.0, -1.0); sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default(), intervals: Default::default(), log: std::env::var_os("RERAIL_STRATA_TRACE").is_some() }),
             loaded: 0,
+            refused: BTreeSet::new(),
             prep: (0..sccs.len()).map(|_| None).collect(),
             built: Arc::default(),
             waves: Vec::new(),
@@ -471,7 +474,8 @@ impl<'a> Board<'a> {
     }
 
     /// Issues the components of the strata ready from `at` on (§2, §3): `at` too, which then retires at once. `rules_of` gives a stratum's rules as the loop
-    /// orders them; `load` binds a stratum's inputs early (before its first reader, as the loop would).
+    /// orders them; `load` binds a stratum's inputs early (before its first reader, as the loop would), or says it
+    /// is not issued (`false`: under kept strata, one that may be clean, decision 0113's sessions).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn issue<'s>(
         &mut self,
@@ -482,7 +486,7 @@ impl<'a> Board<'a> {
         wants_of: &[BTreeSet<(String, Vector<usize>)>],
         reads_of: &[BTreeSet<String>],
         waved: &mut [bool],
-        load: &mut dyn FnMut(usize) -> Result<()>,
+        load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>,
         stream: &Stream<'s, '_>,
         ambient: &'s Ambient,
     ) -> Result<()>
@@ -720,7 +724,7 @@ impl<'a> Board<'a> {
     /// Whether `j` may be issued with the relations `held` (its component's earlier members') taken as held: the
     /// relations its strand holds (`Run::strand_reads_with`).
     #[allow(clippy::too_many_arguments)]
-    fn eligible(&mut self, j: usize, run: &Run<'a, '_>, sccs: &crate::code_rule_dsl::logic::front::Components, rules_of: &dyn Fn(usize) -> Vec<RuleKey>, load: &mut dyn FnMut(usize) -> Result<()>, held: &BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
+    fn eligible(&mut self, j: usize, run: &Run<'a, '_>, sccs: &crate::code_rule_dsl::logic::front::Components, rules_of: &dyn Fn(usize) -> Vec<RuleKey>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>, held: &BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
         if sccs[j].iter().all(|r| run.views.contains(r)) {
             if let Some(t) = &self.trace {
                 t.why.borrow_mut()[j] = "views only";
@@ -738,7 +742,12 @@ impl<'a> Board<'a> {
             }
             return Ok(None);
         }
-        self.load_through(j, load)?;
+        if !self.load_through(j, run, load)? {
+            if let Some(t) = &self.trace {
+                t.why.borrow_mut()[j] = "kept strata: it may be clean, or it reads kept rows not held yet";
+            }
+            return Ok(None);
+        }
         match run.strand_reads_with(&sccs[j], &rules_of(j), held) {
             Ok(reads) => Ok(Some(reads)),
             Err(why) => {
@@ -754,10 +763,25 @@ impl<'a> Board<'a> {
     /// of), those not bound yet. A stratum issued ahead may read an input whose first reader the loop has not reached
     /// and that is not issued with it; until then the input's binding is the run's placeholder (a cross-file run's
     /// export is bound empty), and the stratum's job read that.
-    fn load_through(&mut self, j: usize, load: &mut dyn FnMut(usize) -> Result<()>) -> Result<()> {
+    fn load_through(&mut self, j: usize, run: &Run<'a, '_>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>) -> Result<bool> {
         let from = self.loaded;
         self.loaded = from.max(j + 1);
-        (from..=j).try_for_each(load)
+        for k in from..j {
+            if !load(k, run)? {
+                self.refused.insert(k);
+            }
+        }
+        // `j` itself is asked again while its load refuses (kept strata: its kept rows may be held by then).
+        if j < from && !self.refused.contains(&j) {
+            return Ok(true);
+        }
+        let ok = load(j, run)?;
+        if ok {
+            self.refused.remove(&j);
+        } else {
+            self.refused.insert(j);
+        }
+        Ok(ok)
     }
 
     /// Collects the components whose jobs ended, out of order (decision 0114 §1): each is absorbed and its members

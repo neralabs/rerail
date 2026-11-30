@@ -3076,6 +3076,90 @@ fn a_recheck_is_priced_with_its_head_bound_and_kept_apart() {
     assert_eq!(lead(&alone_again).as_deref(), Some("c"), "the rule's own order is its own");
 }
 
+/// A line's kept plan is found for its statistics where planning finds it: the run's, else the store's. A new
+/// process starts with the store's alone, and its rounds asked statistics of every line whose plan the store held
+/// ("no kept plan"), though planning then took that plan as it is: on a one-file edit of callreal, 189 lines' worth.
+/// `r(x) :- a(x, y), c(y)` ran under a search's work, its plans handed to the next run through the store only:
+/// its round asks nothing of `a`, still to be measured, and its plan is taken as it is.
+#[test]
+fn a_line_whose_stored_plan_is_taken_as_it_is_asks_no_statistics() {
+    let p = parse(".decl a(x: number, y: number)\n.decl c(y: number)\n.decl r(x: number)\nr(x) :- a(x, y), c(y).\n.output r\n").unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+    for (rel, rows, ndv) in [("a", 1_000_000.0, vec![1_000_000.0, 100_000.0]), ("c", 10.0, vec![10.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.into_iter().enumerate() {
+            model.ndv.insert((rel, c), n);
+            model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+        }
+    }
+    model.stats.nodes = 1_000_000.0;
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let own = body::nth(&p, 0);
+    let stored = {
+        let _plans = KeepPlans::start();
+        model.plan_rule_reused(fields, &own, None).unwrap();
+        model.ran_as_planned(&own, None, 2.0);
+        plans_to_store().expect("the run kept a plan")
+    };
+    let _plans = KeepPlans::start();
+    take_stored_plans(std::sync::Arc::new(stored));
+    model.stats.lazily("a", 1_000_000, std::sync::Arc::new(Unbound { rel: "a".into(), width: 2, rows: 1_000_000 }));
+    let mut wanted = BTreeSet::new();
+    model.wants([(&own, None)], &mut wanted);
+    assert!(wanted.is_empty(), "its stored plan is taken as it is: no statistics asked, {wanted:?}");
+    assert!(model.has_deferred(), "`a`'s statistics are still to be made");
+}
+
+/// A maintain mode's line that ran planned free to start (`under_floor_line`) is planned free again, with no led plan
+/// made first (`Model::free_taken`): its work is kept under the free plan's key alone, so the led plan made first on
+/// every run read as never run and was priced again (callreal's edits: 8 such lines a one-file edit). A free plan
+/// planned and never run, or a led plan that ran, is no free plan that ran; the store hands the record to the next
+/// process.
+#[test]
+fn a_maintain_line_that_ran_free_is_planned_free_again() {
+    let p = parse(".decl a(x: number, y: number)\n.decl c(y: number)\n.decl r(x: number)\nr(x) :- a(x, y), c(y).\n.output r\n").unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+    for (rel, rows, ndv) in [("a", 1_000_000.0, vec![1_000_000.0, 100_000.0]), ("c", 10.0, vec![10.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.into_iter().enumerate() {
+            model.ndv.insert((rel, c), n);
+            model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+        }
+    }
+    model.stats.nodes = 1_000_000.0;
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let own = body::nth(&p, 0);
+    let first = Some(0);
+    let stored = {
+        let _plans = KeepPlans::start();
+        assert!(!model.free_taken(&own, first), "no plan kept");
+        // Led by its delta, run.
+        model.plan_rule_reused(fields, &own, first).unwrap();
+        model.ran_as_planned(&own, first, 5.0);
+        assert!(!model.free_taken(&own, first), "a led plan that ran is no free one");
+        // Free, planned, not run.
+        model.stats.lead_free = true;
+        model.plan_rule_reused(fields, &own, first).unwrap();
+        model.stats.lead_free = false;
+        assert!(!model.free_taken(&own, first), "a free plan never run");
+        model.stats.lead_free = true;
+        model.ran_as_planned(&own, first, 20_000.0);
+        model.stats.lead_free = false;
+        assert!(model.free_taken(&own, first), "a free plan that ran, over a search's work too");
+        assert!(!model.stats.lead_free, "asked, the model is left led");
+        plans_to_store().expect("the run kept its plans")
+    };
+    let _plans = KeepPlans::start();
+    take_stored_plans(std::sync::Arc::new(stored));
+    assert!(model.free_taken(&own, first), "the next process reads it from the store");
+}
+
 /// Decision 0689: a relation made per value looked up (`Source::made_on_lookup`, the cross part's `text` read by node
 /// alone) or a view of the corpus batch is read by the columns it is looked up by (`Stats::probed_by`); a step that
 /// binds none of them reads every row, which makes every document, and is priced so. A recheck of

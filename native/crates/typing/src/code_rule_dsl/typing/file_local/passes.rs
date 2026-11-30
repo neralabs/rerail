@@ -7,8 +7,8 @@ use crate::code_rule_dsl::logic::program_image::Builder;
 use crate::code_rule_dsl::logic::program_image::build::T;
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
 use crate::code_rule_dsl::logic::plan::body;
-use crate::code_rule_dsl::logic::program_image::{Cell, Lit as L, LitRef, RuleRef, Slot, TermRef, Version};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::code_rule_dsl::logic::program_image::{Cell, Lit as L, LitRef, RuleId, RuleRef, Slot, TermRef, Version};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod factorize;
 mod push;
@@ -271,11 +271,56 @@ impl ProgramPass for Locate {
         let read_back: Vec<(&str, &str)> = items.iter().filter_map(|i| if let Item::ReadAt { rel, .. } = i { Some((rel.as_str(), super::READ_LOCATED)) } else { None }).collect();
         b.fields().add_qualifiers(&read_back);
         const D: &str = "__located_d";
+        // A relayed target's rows, as one relation of the cross part's own (`<target>_of_at`), projected from its
+        // located form: what a read that counts rows needs (an aggregate's, a native rank's), where a located form's
+        // rows, one a document, would count a row of two files twice.
+        let mut of_at: HashMap<String, String> = HashMap::new();
+        let mut project = |b: &mut Builder<'_>, names: &mut HashSet<String>, read: &str| -> Result<String, String> {
+            if let Some(p) = of_at.get(read) {
+                return Ok(p.clone());
+            }
+            let at = relayed.get(read).ok_or_else(|| format!("{read}: not a relayed target"))?;
+            let mut p = format!("{read}_of_at");
+            while names.contains(&p) {
+                p.push('_');
+            }
+            names.insert(p.clone());
+            let cols = f.columns(read).ok_or_else(|| format!("{read}: a relayed target's columns"))?;
+            b.fields().declare(&p, &cols);
+            let vars: Vec<String> = (0..cols.len()).map(|i| format!("__c{i}")).collect();
+            let vars: Vec<T<'_>> = vars.iter().map(|c| T::Var(c.as_str())).collect();
+            let mut args = vec![T::Wild];
+            args.extend(vars.iter().cloned());
+            b.rule().head(p.as_str(), &vars).atom(at.as_str(), &args).finish()?;
+            // It stays in the cross part, as a target read back from its located form does (decision 0665).
+            b.fields().add_qualifiers(&[(p.as_str(), super::READ_LOCATED)]);
+            of_at.insert(read.to_owned(), p.clone());
+            Ok(p)
+        };
+        /// An aggregate's atom renamed to its relation's projection.
+        struct Counted<'a>(&'a HashMap<String, String>, &'a Version);
+        impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Counted<'_> {
+            fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+                self.0.get(self.1.rel_name(a.rel())).map(|p| (p.clone(), a.neg(), a.gated()))
+            }
+        }
         for item in items {
             match item {
                 Item::Keep(r) if (!local.contains(head(&r)) || projected.contains(head(&r))) && r.body().filter_map(|l| l.atom()).any(|a| relayed.contains_key(v.rel_name(a.rel()))) => {
                     // A cross-file rule reading a relayed target reads its located form: a chunk's located form holds the
                     // target's rows, each with its document.
+                    // An aggregate over one counts its rows: it reads the target's projection (`project`), not the
+                    // located form (decision 0727's `rf_global_class`, `count { rf_named_class(x, _, _) }`). Left
+                    // naming the target, it kept the target an export with no location column, and the memo off.
+                    let mut counted: HashMap<String, String> = HashMap::new();
+                    for l in r.body() {
+                        if let L::Agg { atom: a, .. } = l.view()
+                            && relayed.contains_key(v.rel_name(a.rel()))
+                        {
+                            let read = v.rel_name(a.rel());
+                            counted.insert(read.to_owned(), project(b, &mut names, read)?);
+                        }
+                    }
                     let args: Vec<T<'_>> = r.head().args().map(|t| t_of(&input, r, t)).collect();
                     let mut rb = b.rule().source(r.id()).head(head(&r), &args);
                     for l in r.body() {
@@ -285,6 +330,7 @@ impl ProgramPass for Locate {
                                 args.extend(a.args().map(|t| t_of(&input, r, t)));
                                 rb.atom_with(relayed[v.rel_name(a.rel())].as_str(), &args, a.neg(), a.gated())
                             }
+                            L::Agg { atom: a, .. } if counted.contains_key(v.rel_name(a.rel())) => rb.lit_with(&input, r, l, &mut Counted(&counted, v)),
                             _ => rb.lit(&input, r, l),
                         };
                     }
@@ -329,7 +375,6 @@ impl ProgramPass for Locate {
         // kept it an export without a location column, and the run's memo was off: p297's `rr_rankq29` on the
         // 300-file bench, a relation of the format strings' values (`brace_arg(v, k, "")`, `v` a symbol).
         let ranks = b.about_rows("native_rank");
-        let mut projected: HashMap<String, String> = HashMap::new();
         let mut out = crate::code_rule_dsl::logic::program_image::Rows::new();
         let mut changed = false;
         for row in ranks.as_ref().iter() {
@@ -341,28 +386,10 @@ impl ProgramPass for Locate {
             for c in [2, 3].into_iter().filter(|_| !rank_local) {
                 let Some(Cell::Str(a)) = row.get(c) else { continue };
                 let read = b.text(*a).to_owned();
-                let Some(at) = relayed.get(&read).cloned() else { continue };
-                let through = match projected.get(&read) {
-                    Some(p) => p.clone(),
-                    None => {
-                        let mut p = format!("{read}_of_at");
-                        while names.contains(&p) {
-                            p.push('_');
-                        }
-                        names.insert(p.clone());
-                        let cols = f.columns(&read).ok_or_else(|| format!("{read}: a relayed target's columns"))?;
-                        b.fields().declare(&p, &cols);
-                        let vars: Vec<String> = (0..cols.len()).map(|i| format!("__c{i}")).collect();
-                        let vars: Vec<T<'_>> = vars.iter().map(|c| T::Var(c.as_str())).collect();
-                        let mut args = vec![T::Wild];
-                        args.extend(vars.iter().cloned());
-                        b.rule().head(p.as_str(), &vars).atom(at.as_str(), &args).finish()?;
-                        // It stays in the cross part, as a target read back from its located form does (decision 0665).
-                        b.fields().add_qualifiers(&[(p.as_str(), super::READ_LOCATED)]);
-                        projected.insert(read.clone(), p.clone());
-                        p
-                    }
-                };
+                if !relayed.contains_key(&read) {
+                    continue;
+                }
+                let through = project(b, &mut names, &read)?;
                 row[c] = Cell::Str(b.atom(&through));
                 changed = true;
             }
@@ -429,30 +456,145 @@ pub(super) struct Round<'v> {
     pub(super) nullary: Vec<String>,
 }
 
+impl Round<'_> {
+    /// It declares no relation away and qualifies none: its program is its rules and declarations alone.
+    fn plain(&self) -> bool {
+        self.undeclared.is_empty() && self.no_inline.is_empty() && self.strategy.is_empty() && self.nullary.is_empty()
+    }
+}
+
 pub(super) fn write(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> Result<(), String> {
-    write_onto(b, input, round, false, true)
+    write_onto(b, input, round, false, true).map(drop)
 }
 
 /// `write`, into a derivation of `input` that is itself a derivation (`first` false): its rules' sources are its
 /// own rules' sources, as `product_demand::Program::derive` records them.
 pub(super) fn write_derived(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, first: bool) -> Result<(), String> {
-    write_onto(b, input, round, false, first)
+    write_onto(b, input, round, false, first).map(drop)
 }
 
 /// A round's program as an overlay of `input` holding only what the round changes (the rules it rewrites or drops
 /// removed, the ones it makes added), and its split, carried from `input`'s across that edit: a round costs its
 /// change, where a derivation of the whole program split it whole.
-pub(super) fn candidate(input: &std::sync::Arc<Version>, round: &Round<'_>) -> Result<(std::sync::Arc<Version>, std::sync::Arc<FileLocal>), String> {
+pub(super) fn candidate(input: &std::sync::Arc<Version>, round: &Round<'_>) -> Result<Candidate, String> {
     let mut b = Builder::on(input);
-    write_onto(&mut b, input, round, true, true)?;
-    let candidate = b.finish_overlay()?;
-    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(input, &candidate)?;
-    Ok((candidate, split))
+    let ids = write_onto(&mut b, input, round, true, true)?;
+    let v = b.finish_overlay()?;
+    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(input, &v)?;
+    let mut rules: HashMap<String, Vec<RuleId>> = HashMap::new();
+    for (m, id) in round.rules.iter().zip(ids) {
+        rules.entry(made_key(input, m)).or_default().push(id);
+    }
+    Ok(Candidate { v, split, rules, decls: round.decls.iter().cloned().collect(), plain: round.plain() })
+}
+
+/// A round's candidate program (`candidate`), with what the next round's is written against (`candidate_after`).
+pub(super) struct Candidate {
+    pub(super) v: std::sync::Arc<Version>,
+    pub(super) split: std::sync::Arc<FileLocal>,
+    /// Its round's rules by content (`made_key`), each with its id in `v`.
+    rules: HashMap<String, Vec<RuleId>>,
+    decls: BTreeMap<String, Vec<(String, String)>>,
+    /// Its round declares no relation away and qualifies none (`Round::plain`).
+    plain: bool,
+}
+
+/// A round's program as an edit of the last round's candidate (`prev`, of the same `input`): its rules of the same
+/// content kept there, the others removed, and its new ones added, and its split carried from `prev`'s. Two rounds of
+/// a push differ by the rules held back a level, where each differs from `input` by the whole push: carried from
+/// `input`, every round of `points_to`'s push changed 132 of its 669 relations, and its split was made whole.
+pub(super) fn candidate_after(input: &std::sync::Arc<Version>, prev: &Candidate, round: &Round<'_>) -> Result<Candidate, String> {
+    if !prev.plain || !round.plain() {
+        return candidate(input, round);
+    }
+    let mut left = prev.rules.clone();
+    let mut rules: HashMap<String, Vec<RuleId>> = HashMap::new();
+    let mut new: Vec<(String, &Made<'_>)> = Vec::new();
+    for m in &round.rules {
+        let key = made_key(input, m);
+        match left.get_mut(&key).and_then(|ids| ids.pop()) {
+            Some(id) => rules.entry(key).or_default().push(id),
+            None => new.push((key, m)),
+        }
+    }
+    let mut b = Builder::on(&prev.v);
+    for id in left.into_values().flatten() {
+        b.remove(id);
+    }
+    let decls: BTreeMap<String, Vec<(String, String)>> = round.decls.iter().cloned().collect();
+    for rel in prev.decls.keys().filter(|rel| !decls.contains_key(*rel)) {
+        b.fields().undeclare(rel);
+    }
+    for (rel, cols) in decls.iter().filter(|(rel, cols)| prev.decls.get(*rel) != Some(*cols)) {
+        let cols: Vec<(&str, &str)> = cols.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        b.fields().declare(rel, &cols);
+    }
+    for (key, m) in new {
+        let id = if m.kept { b.keep_into(input, m.src) } else { write_made(&mut b, input, m, true)? };
+        rules.entry(key).or_default().push(id);
+    }
+    let v = b.finish_overlay()?;
+    assert!(!cfg!(debug_assertions) || v.rules().count() == round.rules.len(), "a round's program written as an edit of the last's holds {} rules, the round {}", v.rules().count(), round.rules.len());
+    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(&prev.v, &v)?;
+    if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+        let fresh = candidate(input, round)?;
+        let shown = |v: &Version| {
+            let mut r: Vec<String> = v.rules().map(|r| v.show_rule(r)).collect();
+            r.sort();
+            r
+        };
+        assert_eq!(shown(&v), shown(&fresh.v), "a round's program written as an edit of the last's differs from it written from its input");
+        assert_eq!(split.local, fresh.split.local, "a round's split carried from the last's differs from one carried from its input");
+    }
+    Ok(Candidate { v, split, rules, decls, plain: true })
+}
+
+/// A rule of a round by its content: two rounds' rules of one key are the same rule of `input`'s terms.
+fn made_key(input: &Version, m: &Made<'_>) -> String {
+    use std::fmt::Write;
+    let mut s = format!("{}{}", if m.kept { 'k' } else { 'm' }, m.src.id().0);
+    if m.kept {
+        return s;
+    }
+    let terms = |s: &mut String, args: &[NOwned<'_>]| {
+        for a in args {
+            let _ = write!(s, "{:?},", t_from(input, m.src, a));
+        }
+    };
+    match &m.head {
+        None => s.push_str("|="),
+        Some((rel, args)) => {
+            let _ = write!(s, "|{rel}(");
+            terms(&mut s, args);
+        }
+    }
+    for it in &m.body {
+        match it {
+            BodyItem::Orig(l) => {
+                let _ = write!(s, ";o{}", l.node());
+            }
+            BodyItem::New(rel, args) => {
+                let _ = write!(s, ";n{rel}(");
+                terms(&mut s, args);
+            }
+            BodyItem::Not(rel, args) => {
+                let _ = write!(s, ";!{rel}(");
+                terms(&mut s, args);
+            }
+            BodyItem::Count { var, rel, width } => {
+                let _ = write!(s, ";#{var},{rel},{width}");
+            }
+            BodyItem::Cmp(l, op, r) => {
+                let _ = write!(s, ";c{:?}{op:?}{:?}", t_from(input, m.src, l), t_from(input, m.src, r));
+            }
+        }
+    }
+    s
 }
 
 /// `write`, into a derivation of `input` (`onto` false: every rule written, in order), or onto an edit of it (`onto`:
 /// the rules kept are there already, and the others are removed).
-fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<(), String> {
+fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<Vec<RuleId>, String> {
     if onto {
         let kept: HashSet<u32> = round.rules.iter().filter(|m| m.kept).map(|m| m.src.id().0).collect();
         let gone: Vec<_> = input.rules().map(|r| r.id()).filter(|id| !kept.contains(&id.0)).collect();
@@ -467,46 +609,19 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
     for rel in &round.undeclared {
         b.fields().undeclare(rel);
     }
+    let mut ids = Vec::with_capacity(round.rules.len());
     for m in &round.rules {
         if m.kept {
-            if !onto && first {
-                b.keep(input, m.src);
+            ids.push(if !onto && first {
+                b.keep(input, m.src)
             } else if !onto {
-                b.copy_as_is(input, m.src);
-            }
+                b.copy_as_is(input, m.src)
+            } else {
+                m.src.id()
+            });
             continue;
         }
-        let source = if first { Some(m.src.id()) } else { m.src.source() };
-        let mut rb = b.rule();
-        if let Some(id) = source {
-            rb = rb.source(id);
-        }
-        rb = match &m.head {
-            None => rb.head_from(input, m.src, m.src.head()),
-            Some((rel, args)) => {
-                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                rb.head(rel.as_str(), &args)
-            }
-        };
-        for it in &m.body {
-            rb = match it {
-                BodyItem::Orig(l) => rb.lit(input, m.src, *l),
-                BodyItem::New(rel, args) => {
-                    let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                    rb.atom(rel.as_str(), &args)
-                }
-                BodyItem::Not(rel, args) => {
-                    let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                    rb.not(rel.as_str(), &args)
-                }
-                BodyItem::Count { var, rel, width } => {
-                    let wild = vec![T::Wild; *width];
-                    rb.agg(T::Var(var.as_str()), &crate::code_rule_dsl::logic::front::ast::AggOp::Count, None, rel.as_str(), &wild)
-                }
-                BodyItem::Cmp(l, op, r) => rb.cmp(t_from(input, m.src, l), *op, t_from(input, m.src, r)),
-            };
-        }
-        rb.finish()?;
+        ids.push(write_made(b, input, m, first)?);
     }
     if !round.nullary.is_empty() {
         b.fields().add_nullary(&round.nullary);
@@ -519,7 +634,42 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
         let words: Vec<(&str, &str)> = round.strategy.iter().map(|k| (k.as_str(), super::STRATEGY)).collect();
         b.fields().add_qualifiers(&words);
     }
-    Ok(())
+    Ok(ids)
+}
+
+/// A rule a round makes (`Made`, not kept), written into `b`: its id there.
+fn write_made(b: &mut Builder<'_>, input: &Version, m: &Made<'_>, first: bool) -> Result<RuleId, String> {
+    let source = if first { Some(m.src.id()) } else { m.src.source() };
+    let mut rb = b.rule();
+    if let Some(id) = source {
+        rb = rb.source(id);
+    }
+    rb = match &m.head {
+        None => rb.head_from(input, m.src, m.src.head()),
+        Some((rel, args)) => {
+            let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+            rb.head(rel.as_str(), &args)
+        }
+    };
+    for it in &m.body {
+        rb = match it {
+            BodyItem::Orig(l) => rb.lit(input, m.src, *l),
+            BodyItem::New(rel, args) => {
+                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+                rb.atom(rel.as_str(), &args)
+            }
+            BodyItem::Not(rel, args) => {
+                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+                rb.not(rel.as_str(), &args)
+            }
+            BodyItem::Count { var, rel, width } => {
+                let wild = vec![T::Wild; *width];
+                rb.agg(T::Var(var.as_str()), &crate::code_rule_dsl::logic::front::ast::AggOp::Count, None, rel.as_str(), &wild)
+            }
+            BodyItem::Cmp(l, op, r) => rb.cmp(t_from(input, m.src, l), *op, t_from(input, m.src, r)),
+        };
+    }
+    rb.finish()
 }
 
 /// A variable of `rule` by its name (the passes read variables by name, so their sets and searches run in a fixed

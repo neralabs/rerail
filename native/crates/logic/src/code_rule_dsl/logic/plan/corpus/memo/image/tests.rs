@@ -35,6 +35,19 @@
         assert_eq!(other.with_str(named[1] as Sym, str::to_owned).as_deref(), Some("ünï"), "another table reads the strings");
         assert_ne!(named[3], i64::from(z));
         assert_eq!(named[1], named[5], "one string, one atom");
+        // Its ids, checked against this table's strings: the same table reads them as they were made, a table that
+        // numbered the strings otherwise (a store's own, interning them in the other order) by the strings.
+        let again = decode(&bytes, &|_| true, &atoms).unwrap();
+        assert_eq!(again.rows["named"].1, entry.rows["named"].1, "the ids made with");
+        assert!(atoms.same_strs(&[x, y], &["x", "ünï"]));
+        assert!(!atoms.same_strs(&[y, x], &["x", "ünï"]), "an id of another string");
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::content_store::ContentStore::open(&dir.path().join("store.sqlite")).unwrap();
+        let third = store.atoms_handle();
+        let swapped = (third.intern("ünï").unwrap(), third.intern("x").unwrap());
+        assert!(!third.same_strs(&[x, y], &["x", "ünï"]), "the ids name other strings, or none, in that table");
+        let read = decode(&bytes, &|_| true, &third).unwrap();
+        assert_eq!(read.rows["named"].1, rerail_blocks::vector![3, i64::from(swapped.0), 1, i64::from(swapped.1), 3, i64::from(swapped.0)], "read by the strings");
     }
 
     /// Decision 0397: `hold` reads no entry whose symbols' atoms the process holds already (stored, below

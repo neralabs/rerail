@@ -223,7 +223,12 @@ impl<'a> Doc<'a> {
                 // SAFETY: the entry's numbering (`numbering`).
                 unsafe { self.numbering().select(0, l) }
             }
-            x => x,
+            // A sampled node: the walk, if any, stands at an earlier select, not at `x` (the next row would take its
+            // next, a node before `l + 1`'s).
+            x => {
+                self.walk.set(None);
+                x
+            }
         };
         self.last.set(Selected { l, x, field_row: u32::MAX });
         x

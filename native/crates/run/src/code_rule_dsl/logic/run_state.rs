@@ -106,6 +106,8 @@ pub const STATE: &[(&str, &str, Class, &str)] = &[
     ("crates/context/src/lib.rs", "HEAP_SPAN", Carried, ""),
     ("crates/context/src/mldb.rs", "ENTRIES", Thread, "this thread's entries, one a pool it has worked for (MLDB's `ThreadSpecificInstanceInfo`): the thread's own"),
     ("crates/device_metal/src/code_rule_dsl/logic/native/setfix/device.rs", "BUILDING_AHEAD", Call, "whether this thread is building indexes ahead (`build_index`, decision 0730): set and cleared around that build"),
+    ("crates/ukl_rust/src/join_program.rs", "BASES", Call, "the running launch's table of bases (decision 0737): set at the start of `join_run` (and of a launch's records read back) and read by the references it resolves, on the thread that runs that group"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix/class_site.rs", "WALK_ONLY", Call, "whether this thread runs a class check's walk (`check`): set and cleared around that walk, on the thread that runs it"),
     ("crates/ukl_rust/src/stage_prof.rs", "TAG", Thread, "this thread's stage profile (`RERAIL_STAGE_PROF`, a measuring aid): the stage it is in"),
     ("crates/ukl_rust/src/stage_prof.rs", "MINE", Thread, "this thread's stage profile's table (`RERAIL_STAGE_PROF`, a measuring aid), merged at exit"),
     ("crates/ukl_rust/src/stage_prof.rs", "TALLY", Thread, "this thread's stage tallies (`RERAIL_STAGE_TALLY`, a measuring aid)"),

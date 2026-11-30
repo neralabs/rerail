@@ -582,10 +582,9 @@ impl Held {
     /// device programs' host side at a unit a time: decision 0724 §9, 200 files, 2026-11-28).
     pub fn of_bytes(bytes: &[u8]) -> Result<Held, String> {
         let mut held = Held::new(bytes.len())?;
-        // Its bytes, its holder's: a capture reads its words in those alone (`written`).
-        held.wrote(bytes.len());
         // SAFETY: the buffer holds at least `bytes.len()` bytes, and nothing else refers to it now.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), held.buffer.contents().cast::<u8>(), bytes.len()) };
+        held.wrote(bytes.len());
         Ok(held)
     }
 

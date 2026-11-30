@@ -388,7 +388,19 @@ fn atoms_of<F: Reads>(f: &F, lits: Vec<LitAt>, out: &mut Vec<Atom>, eqs: &mut Ve
             }
             L::Group { alts, neg } => stack.extend(alts.into_iter().flatten().map(|l| (l, binds && !neg, false))),
             L::Cmp { l: a, op, r: b } => {
+                // `x = y`, and `@doc(x) = @doc(y)` or `d = @doc(y)`: one document (as the engine ties them,
+                // `upstream::same_document_ties`).
+                let doc_of = |t: T| match t {
+                    T::Call { name, functor: true, args } if name == "doc" && args.len() == 1 => match f.tv(&args[0]) {
+                        T::Var(x) if x != "_" => Some(x),
+                        _ => None,
+                    },
+                    T::Var(x) if x != "_" => Some(x),
+                    _ => None,
+                };
                 if let (true, "=", T::Var(x), T::Var(y)) = (binds, op, f.tv(&a), f.tv(&b)) {
+                    eqs.push((x, y));
+                } else if let (true, "=", Some(x), Some(y)) = (binds, op, doc_of(f.tv(&a)), doc_of(f.tv(&b))) {
                     eqs.push((x, y));
                 }
                 for t in [&a, &b] {

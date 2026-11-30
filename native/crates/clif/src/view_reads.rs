@@ -302,8 +302,8 @@ pub fn field(b: &mut B<'_, '_>) -> Value {
     })
 }
 
-/// `view_label(l)`: numbered node `l`'s field atom, its code's in the codes' directory (`codes_field` of its tag and
-/// the field it hangs by; field 0 for none), as the `field` view's `f` reads a fielded node's.
+/// `view_label(l)`: numbered node `l`'s field atom, its code's (`codes_field`, decision 0697: `field_atom` of its tag
+/// and the field it hangs by; field 0 for none), as the `field` view's `f` reads a fielded node's.
 #[cfg(feature = "ir")]
 pub fn label(b: &mut B<'_, '_>) -> Value {
     let l = b.arg(0);

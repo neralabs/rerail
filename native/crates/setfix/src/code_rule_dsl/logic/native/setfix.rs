@@ -86,6 +86,8 @@ mod maintain_mode_tests;
 #[cfg(test)]
 mod cut_tests;
 #[cfg(test)]
+mod class_site_tests;
+#[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
 mod key_tests;
@@ -113,6 +115,11 @@ mod forms;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use forms::executor_names;
 mod cands;
+/// A join's class at the walk's site (the "Drop-in Join Classes" design, step 2).
+mod class_site;
+/// The relational lab's switch between the walk and the classes (`class_site::set_mode`).
+#[cfg(any(test, feature = "test-hooks"))]
+pub use class_site::set_mode as set_class_mode;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -455,10 +462,11 @@ pub fn symbol_id(conn: impl Scoped, text: &str) -> Result<Option<i64>> {
 /// Intern a whole producer result without SQLite callbacks or a lock held across SQL.
 pub fn intern_batch<'a>(conn: &Connection, texts: impl IntoIterator<Item = &'a str>) -> Result<Vector<i64>> {
     let shared = symbols(conn)?;
-    let mut cursor = Interner::for_loading(&shared);
-    let ids = texts.into_iter().map(|text| cursor.id(text)).collect();
-    cursor.check()?;
-    Ok(ids)
+    // All at once (`Atoms::intern_all`): hashed outside the arena's locks, the new ones given ids under one write lock.
+    // One at a time, each new text took the write lock alone, and the chunks' threads queued on it.
+    let texts: Vec<&str> = texts.into_iter().collect();
+    let ids = shared.atoms().intern_all(&texts).map_err(|e| err(e.to_string()))?;
+    Ok(ids.iter().map(|&a| i64::from(a)).collect())
 }
 
 /// `sym_text(a)` read from `conn`'s symbols in memory, without a statement: the text of a request's atom, answered in a
@@ -700,6 +708,20 @@ impl Lat {
 }
 
 /// The id of a live row equal to `row` in the relation of `orders` (its first holds every column), not `skip`.
+/// Each column's sketch (`Sketch`) of rows `0..n` of `rows` (`k` columns), its live rows counted.
+fn sketches_of(rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Vec<Sketch> {
+    let mut sketches = vec![Sketch::default(); k];
+    for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
+        for (c, sk) in sketches.iter_mut().enumerate() {
+            sk.add(rows.value(id, k, c));
+        }
+    }
+    for (c, sk) in sketches.iter_mut().enumerate() {
+        sk.grow(|| (0..n as u32).map(|id| rows.value(id, k, c)));
+    }
+    sketches
+}
+
 fn find_row<D: RowData + ?Sized>(orders: &[Index], data: &D, k: usize, row: &[i64], skip: impl Fn(u32) -> bool) -> Option<u32> {
     let o = orders.first()?;
     let mut key = [0i64; MAX_KEY];
@@ -929,16 +951,7 @@ impl Rel {
         let made: Option<(Index, Vec<Sketch>)> = (!held).then(|| {
             let mut ix = Index::led((0..k).collect());
             ix.add_run_in(&old.rows, k, 0, old.n, 0, &old.sorted.within(&ix.cols, 0, old.n as u32));
-            let mut sketches = vec![Sketch::default(); k];
-            for id in (0..old.n as u32).filter(|&id| !is_dead(&old.dead, id)) {
-                for (c, sk) in sketches.iter_mut().enumerate() {
-                    sk.add(old.rows.value(id, k, c));
-                }
-            }
-            for (c, sk) in sketches.iter_mut().enumerate() {
-                sk.grow(|| (0..old.n as u32).map(|id| old.rows.value(id, k, c)));
-            }
-            (ix, sketches)
+            (ix, sketches_of(&old.rows, k, old.n, &old.dead))
         });
         let orders: Vec<Index> = match &made { Some((ix, _)) => vec![ix.clone()], None => old.chains.iter().zip(&whole).filter(|(_, w)| **w).map(|(o, _)| o.clone()).collect() };
         let data = &old.rows;
@@ -1426,6 +1439,24 @@ impl Rel {
         let w = self.wave + 1;
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
+        // A delta of rows already in runs (a closure gone semi-naive from its seeds, `set_delta(0, n)` after the
+        // seeds' own): those rows are the delta's in every order too. Labelled with the wave they were indexed in,
+        // every read of the delta through an order (`find_at`'s `delta`: a delta's probe, a delta scan's range read)
+        // found none of them, while its scan of `lo..hi` read them all.
+        if lo < from {
+            for ix in &mut self.idx {
+                if lo == 0 {
+                    ix.restamp(w);
+                } else {
+                    let mut fresh = Index::led(ix.cols.clone());
+                    let known = |a: usize, b: usize| self.sorted.within(&fresh.cols, a as u32, b as u32);
+                    let (first, second) = (known(0, lo), known(lo, from));
+                    fresh.add_run_in(&self.data, k, 0, lo, 0, &first);
+                    fresh.add_run_in(&self.data, k, lo, from, w, &second);
+                    *ix = fresh;
+                }
+            }
+        }
         for ix in &mut self.idx {
             ix.settle(&self.data, k, w);
             let known = |a: usize, b: usize| self.sorted.within(&ix.cols, a as u32, b as u32);
@@ -2185,7 +2216,10 @@ enum Body { Sql(String), Join(Box<JoinRule>), Unplanned }
 /// `budget`: the work (steps entered) the probe may still do before it is cut (decision 0206), set by the stratum's
 /// driver; none, no limit.
 /// `full`: its head reached the width cap under `RERAIL_WIDEST=cut` (decision 0462): it derives no more this run.
-struct ProbeRule { head: usize, delta: usize, body: Body, whole: Option<JoinRule>, wkey: Option<Join>, budget: std::cell::Cell<Option<u64>>, full: std::cell::Cell<bool> }
+/// `whole_due`: a whole plan wanted, made when its delta first has rows from its relation's first (`wholes_due`):
+/// the run returns for it (`done 4`) before the wave that would run it. Its delta first with rows past others (a
+/// relation that started with rows of an earlier wave) wants none: the whole plan never runs then.
+struct ProbeRule { head: usize, delta: usize, body: Body, whole: Option<JoinRule>, wkey: Option<Join>, budget: std::cell::Cell<Option<u64>>, full: std::cell::Cell<bool>, whole_due: std::cell::Cell<bool> }
 
 pub struct Store { pub rels: Vec<Rel>, syms: Arc<Symbols>,
                    /// Its stratum's identity across runs (`replay::opened`), which the device names on each run it
@@ -2920,8 +2954,8 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 rel.stored = if matches!(start, Start::Base { .. }) { 0 } else { rel.n };
                 rels.push(rel);
             }
-            Line::Probe { head, delta, sql } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Sql(sql.to_string()), whole: None, wkey: None, budget: Default::default(), full: Default::default() }),
-            Line::Unplanned { head, delta } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Unplanned, whole: None, wkey: None, budget: Default::default(), full: Default::default() }),
+            Line::Probe { head, delta, sql } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Sql(sql.to_string()), whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() }),
+            Line::Unplanned { head, delta } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Unplanned, whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() }),
             Line::Device { host } => {
                 device_wanted = solver().is_some();
                 device_host = *host;
@@ -2941,7 +2975,7 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 let mut j = { let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into()); join_rule_with(conn, &join, &mut syms, !device_wanted)? };
                 j.est = est.0.iter().copied().collect();
                 if device_wanted { seed_specs.push((probes.len(), join)); }
-                probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default() });
+                probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() });
             }
             Line::Remove { head, join } => {
                 let join = bound(join);
@@ -2971,7 +3005,7 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 if device_wanted { delta_specs.push((probes.len(), join.to_text())); }
                 let mut j = joins(&join, &mut syms)?;
                 j.est = est.0.iter().copied().collect();
-                probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Join(Box::new(j)), whole: w, wkey: whole, budget: Default::default(), full: Default::default() });
+                probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Join(Box::new(j)), whole: w, wkey: whole, budget: Default::default(), full: Default::default(), whole_due: Default::default() });
             }
             Line::Edge(e) => {
                 let mut pat = Vec::new();
@@ -3507,9 +3541,15 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     // A wave cut at a probe that spent its budget (decision 0206): the run returns `5`, and the next goes on there.
     let mut was_cut = false;
     while !done {
-        if comp.probes.iter().any(|p| matches!(p.body, Body::Unplanned)) {
+        if comp.probes.iter().any(|p| matches!(p.body, Body::Unplanned) || p.whole_due.get()) {
             let s = comp.store.read().unwrap();
-            if comp.probes.iter().any(|p| matches!(p.body, Body::Unplanned) && s.rels[p.delta].lo < s.rels[p.delta].hi) {
+            // A whole plan due whose delta first has rows past the relation's first never runs: none is made.
+            for p in comp.probes.iter().filter(|p| p.whole_due.get() && p.delta != SEED) {
+                if s.rels[p.delta].lo != 0 && s.rels[p.delta].lo < s.rels[p.delta].hi {
+                    p.whole_due.set(false);
+                }
+            }
+            if comp.probes.iter().any(|p| (matches!(p.body, Body::Unplanned) || p.whole_due.get()) && p.delta != SEED && s.rels[p.delta].lo < s.rels[p.delta].hi) {
                 unplanned = true;
                 break;
             }
@@ -4318,6 +4358,48 @@ pub fn ahead_items(conn: impl Scoped, reads: &std::collections::BTreeSet<String>
     Ok(items)
 }
 
+/// Per probe (spec order), its whole plan's join steps' (in, out) binding counts since the last call (`step_counts`
+/// reads the probe's own join alone): empty for a probe with none. The counts restart. A whole plan's work is kept
+/// under its own key (decision 0122): without it every whole plan read as never run, and was priced again.
+pub fn whole_step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>> {
+    let conn = conn.db();
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.whole {
+        Some(j) => {
+            let c: Vec<(u64, u64)> = j.counts.iter().map(|[a, b]| (a.replace(0), b.replace(0))).collect();
+            j.plan_counts(&c).into_iter().map(|(a, b)| (a as i64, b as i64)).collect()
+        }
+        None => Vec::new(),
+    }).collect())
+}
+
+/// Marks probe lines `lines` of component `name` as wanting a whole plan, made when it is due (`ProbeRule::whole_due`),
+/// or (`due` false) as wanting none.
+pub fn wholes_due(conn: impl Scoped, name: &str, lines: &[usize], due: bool) -> Result<()> {
+    let conn = conn.db();
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    for &i in lines {
+        let p = comp.probes.get(i).ok_or_else(|| err(format!("no probe {i} of {name}")))?;
+        if p.delta == SEED {
+            return Err(err(format!("probe {i} of {name} is a seed: it has no whole plan")));
+        }
+        p.whole_due.set(due);
+    }
+    Ok(())
+}
+
+/// The probe lines of component `name` whose whole plan is due now: wanted, and its delta's rows from its relation's
+/// first.
+pub fn wholes_pending(conn: impl Scoped, name: &str) -> Result<Vec<usize>> {
+    let conn = conn.db();
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    let s = comp.store.read().unwrap();
+    Ok(comp.probes.iter().enumerate().filter(|(_, p)| p.whole_due.get() && p.delta != SEED && s.rels[p.delta].lo == 0 && s.rels[p.delta].lo < s.rels[p.delta].hi).map(|(i, _)| i).collect())
+}
+
 /// The declared keys (`key` lines, decision 0361 step 6) a second row broke in component `name`'s relations since the
 /// last call: each relation's place in the spec and the key's columns. Taken: each is reported once.
 pub fn key_breaks(conn: impl Scoped, name: &str) -> Result<Vec<(usize, Vector<usize>)>> {
@@ -4983,6 +5065,7 @@ fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe
             let p = comp.probes.get_mut(i).ok_or_else(|| err(format!("no probe {i} of {n}")))?;
             p.whole = Some(j);
             p.wkey = Some(spec.clone());
+            p.whole_due.set(false);
             if let Some(c) = &mut comp.cut && c.next == i { c.step = None; }
             return Ok(());
         }
@@ -6286,6 +6369,55 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
     Ok(())
 }
 
+/// `retain` of rows given flat, `types.len()` cells each (a Rust form's): sorted and their repeats dropped where they
+/// lie, no row a vector of its own.
+pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<()> {
+    let conn = conn.db();
+    let k = types.len();
+    if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
+    let n = sort_cells(cells.as_mut_slice(), k);
+    cells.truncate(n * k);
+    let mut rel = InRel::of_cells(cells, n, types);
+    Arc::get_mut(&mut rel).unwrap().stored = 0;
+    forgotten_on_close();
+    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    on(conn).derived.lock().insert(table.to_owned(), rel);
+    Ok(())
+}
+
+/// Sorts `cells`' rows of `k` cells and moves each row once to the front: the rows kept.
+fn sort_cells(cells: &mut [i64], k: usize) -> usize {
+    fn sorted<const K: usize>(cells: &mut [i64]) -> usize {
+        let (rows, _) = cells.as_chunks_mut::<K>();
+        rows.sort_unstable();
+        let mut n = 0;
+        for i in 0..rows.len() {
+            if n == 0 || rows[i] != rows[n - 1] {
+                rows[n] = rows[i];
+                n += 1;
+            }
+        }
+        n
+    }
+    match k {
+        1 => sorted::<1>(cells),
+        2 => sorted::<2>(cells),
+        3 => sorted::<3>(cells),
+        4 => sorted::<4>(cells),
+        5 => sorted::<5>(cells),
+        6 => sorted::<6>(cells),
+        _ => {
+            let mut rows: Vec<Vec<i64>> = cells.chunks(k).map(<[i64]>::to_vec).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            for (i, r) in rows.iter().enumerate() {
+                cells[i * k..(i + 1) * k].copy_from_slice(r);
+            }
+            rows.len()
+        }
+    }
+}
+
 pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types: Vec<u8>) -> Result<()> {
     let conn = conn.db();
     if rows.iter().any(|r| r.len() != types.len()) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
@@ -6541,9 +6673,12 @@ impl InRel {
     }
     /// A relation of `rows` (each of `types.len()` values), for one a run left in a table rather than in the engine.
     pub fn flat(rows: &[Vector<i64>], types: Vec<u8>) -> Arc<InRel> {
-        let k = types.len();
-        let n = rows.len();
         let flat: Vector<i64> = rows.iter().flat_map(|r| r.iter().copied()).collect();
+        Self::of_cells(flat, rows.len(), types)
+    }
+    /// A relation of `n` rows given flat, `types.len()` cells each, held where they lie.
+    pub fn of_cells(flat: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
+        let k = types.len();
         Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, flat, n), view: None, base: false, types, stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a
@@ -6570,15 +6705,71 @@ impl InRel {
         let k = types.len();
         Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
-    /// `from_flat`'s relation with each row's level (decision 0090), as a frame of its levels gives them: `None` when
-    /// they are not one per row.
-    pub fn from_flat_levels(rows: Vector<i64>, n: usize, types: Vec<u8>, level: Vector<u32>) -> Option<Arc<InRel>> {
-        if level.len() != n {
+    /// A kept recursive relation (`packed`, an entry that keeps its rows' levels) read in for a run that maintains it
+    /// (`Rel::based`), its types the engine's `types`: `None` when it keeps no levels or is not of `types`' width.
+    ///
+    /// copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them.
+    /// One pass over its columns decoded where they lie, a chunk of rows at a time (`ColDec::fill`): each chunk's rows
+    /// written once into the relation's part, raw (`freeze_raw`). When its rows lie strictly sorted on every column in
+    /// turn (packed with its first columns as its order key, `KeptW::put_rows`), the same pass counts its columns'
+    /// sketches, its dedup order is the rows as they lie (`Index::of_lex`, no list), and `based` starts
+    /// from both. Before, its values were each found through their column's parts (`Packed::get`), gathered, written,
+    /// sealed in new encodings (`Rows::frozen`), then read back one by one to be sorted and counted. Each column's
+    /// sketch makes its filter for all `n` rows (`Sketch::expecting`) and folds it to its keys after (`fit`): the
+    /// columns were read a second time where a filter made small outgrew them (`Sketch::grow`, 57 of this load's 212
+    /// samples on a callreal edit).
+    pub fn kept_leveled(packed: &rerail_blocks::packed::Packed, types: Vec<u8>) -> Option<Arc<InRel>> {
+        use rerail_blocks::packed::FILL;
+        let (k, n) = (types.len(), packed.len());
+        let levels = packed.levels()?;
+        if packed.arity as usize != k {
             return None;
         }
-        let mut rel = Arc::into_inner(Self::from_flat(rows, n, types)).expect("a new relation");
+        let key = &packed.okey[..packed.nokey as usize];
+        let lex = !key.is_empty() && key.iter().enumerate().all(|(i, &c)| c as usize == i);
+        let ordered = lex && k >= 2;
+        let cols: Vec<_> = (0..k).map(|c| packed.col(c).dec()).collect();
+        let mut rows = Rows::with_hint(k, n);
+        let mut sketches: Vec<Sketch> = if ordered { (0..k).map(|_| Sketch::expecting(n)).collect() } else { Vec::new() };
+        // copy: not block data: a chunk of decoded values, written into the relation and never kept.
+        let mut chunk: Vector<i64> = Vector::with_capacity(FILL * k);
+        let mut col = [0i64; FILL];
+        for at in (0..n).step_by(FILL) {
+            let m = (n - at).min(FILL);
+            // SAFETY: plain values, each of the `m * k` written below before anything reads it.
+            unsafe { chunk.set_len(m * k) };
+            for (c, d) in cols.iter().enumerate() {
+                d.fill(at, &mut col[..m]);
+                for (i, &v) in col[..m].iter().enumerate() {
+                    chunk[i * k + c] = v;
+                }
+                if let Some(sk) = sketches.get_mut(c) {
+                    col[..m].iter().for_each(|&v| sk.add(v));
+                }
+            }
+            // copy: load: the chunk's rows written once into the relation's part.
+            rows.extend_from_slice(&chunk);
+        }
+        for (sk, d) in sketches.iter_mut().zip(&cols) {
+            // Past the largest filter it is made at that and may still outgrow it: made again, as before.
+            sk.grow(|| (0..n).map(|i| d.get(i)));
+            sk.fit();
+        }
+        let mut level = Vector::with_capacity(n);
+        levels.for_each(|v| level.push(v as u32));
+        let mut rel = Arc::into_inner(Self::from_flat(rerail_blocks::vector::Vector::new(), 0, types)).expect("a new relation");
+        rel.rows = rows.freeze_raw(n);
+        rel.n = n;
+        let home = rel.rows.home();
         // Each row's level, written once in its rows' block (decision 0478 R5).
-        rel.level = crate::code_rule_dsl::facts::rows::collect_in(rel.rows.home().as_ref(), level);
+        rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
+        if lex && n > 0 {
+            rel.sorted = runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>());
+        }
+        if ordered && n > 0 {
+            rel.chains = vec![Index::of_lex(&rel.rows, k, n as u32)];
+            rel.sketches = sketches;
+        }
         Some(Arc::new(rel))
     }
     /// Its live rows' levels, in `live_rows`' order: `None` unless every row has one (`has_levels`).
@@ -8814,6 +9005,10 @@ pub struct JoinRule {
     /// Per step, nonzero where a device's stage runs it after the stage's first step: its rows enter no step of their
     /// own (a call or filter the stage computes, `rowcode::fused_calling`).
     pub in_stage: Vector<Count>,
+    /// Its class at the walk's site (`class_site::plan`), chosen at its first walk: walked collecting (no cut at its
+    /// tail), then not; `Err`, why it has none.
+    // copy: not block data: the plan's steps named as parts, no rows.
+    class: [OnceLock<std::result::Result<class_site::Plan, String>>; 2],
 }
 
 impl std::ops::Deref for JoinRule {
@@ -8839,6 +9034,7 @@ impl JoinRule {
             in_stage: (0..n).map(|_| Default::default()).collect(),
             plan,
             cells: None,
+            class: Default::default(),
         }
     }
     /// The document of node cell `v` (`Step::Doc`, `Step::DocOf`, a fused test's `doc` columns and parameters): the
@@ -10044,6 +10240,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             while next(out, &mut vals) { out.clear(); }
         }
         return Ok(0);
+    }
+    // The rule's class, where it has one: the walk's work, read and written where the walk does (decision: the
+    // "Drop-in Join Classes" design).
+    let (mut collect, mut each, mut limit) = (collect, each, limit);
+    if let Some(ran) = class_site::run(j, head, store, syms, fresh, preset, &mut collect, paired, &mut each, &mut limit, &mut limited) {
+        return ran;
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
                      /// Per step, `Some` where a min or max is joined back at its extreme by the next step (the design's

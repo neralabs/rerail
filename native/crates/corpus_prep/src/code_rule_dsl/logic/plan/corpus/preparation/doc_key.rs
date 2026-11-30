@@ -515,6 +515,23 @@ impl ProgramPass for DocKey {
             let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head };
             b.rewrite(v, r, &mut each).finish()?;
         }
+        // Each keyed relation's layout (decision 0361) is its keyed form's, its columns one place on: `.layout start
+        // key(n)` keys `start_rr_dk` on its `n`. Left on the name, the keyed form had none, and no chain was found.
+        let mut layouts = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::layouts(&**v);
+        let mut relaid = false;
+        for rel in keyed.iter().filter(|r| !own.contains_key(*r)) {
+            if let Some(facts) = layouts.get(rel.as_str()).cloned() {
+                let facts = facts.iter().map(|x| x.shifted(1)).collect::<Result<Vec<_>, _>>()?;
+                layouts.insert(keyed_name(rel), facts);
+                if !named_outside(&f, rel) {
+                    layouts.remove(rel.as_str());
+                }
+                relaid = true;
+            }
+        }
+        if relaid {
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Layouts(&layouts));
+        }
         for rel in keyed.iter().filter(|r| !own.contains_key(*r)) {
             let cols = f.columns(rel).unwrap_or_default();
             let k = keyed_name(rel);

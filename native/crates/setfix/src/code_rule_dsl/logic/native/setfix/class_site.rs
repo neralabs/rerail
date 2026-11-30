@@ -1,0 +1,1028 @@
+//! The walk's site of a join's class (the "Drop-in Join Classes" design, step 2): a class read where setfix's walk
+//! reads, and written where it writes, in its place at the top of `run_join_in_each_unframed`.
+//!
+//! - Its relations are the walk's: a component relation's rows (its delta's `lo..hi`, or all), an input's, read where
+//!   they lie (`Rows`), their dead rows (a component's level cap with them) skipped.
+//! - Its orders are the walk's probes (`cands::candidates`: the relation's orders, an input's index, each probe from
+//!   where the step's last ended), each candidate's keys checked as the walk checks them.
+//! - Its rows go where `emit_head` puts them: its terms (a `@cat` interned through the walk's `Interner`), into
+//!   `collect`, or offered to the head's fresh rows under the width cap (decision 0462), `emitted` counted.
+//! - It adds to `JoinRule::counts` as the walk does (each step's bindings in and out), returns the head rows it made,
+//!   and under a budget (decision 0206) spends it a chunk of first-step rows at a time, handing back the rows a cut
+//!   left in the walk's form (`Rows0`). Profiled, its parts' CPU goes into `JoinRule::step_ns` by the walk's clock
+//!   (`StepClock`), each part's at its step. It passes over no row (the walk's factoring, `failed`), so adds none to
+//!   `passed_over`.
+//! - Its entries are the walk's: preset slots, a binding for each value (`each`), collected or not, and a level's
+//!   pairs (`run_pairs`).
+//! - A view's rows are read through the view (`Rows::In`), a range of them in one walk of its source, and a view's
+//!   probe's rows where the probe found them (its source's, `SOURCE`).
+//!
+//! A rule's class is chosen once (`JoinRule::class`): its steps as parts (`plan`), where a class of them is built. A
+//! rule with none is walked.
+
+use super::cands::{self, Rows};
+use super::*;
+use rerail_join_classes::chunk::{CHUNK, Chunk};
+use rerail_join_classes::class::{Part, SLOTS};
+use rerail_join_classes::parts::{EmitSetup, FilterSetup, MapSetup, ProbeSetup, STEPS_MOST, ScanSetup, Val};
+use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as From};
+use rerail_join_classes::site::Site;
+use std::cell::{Cell, RefCell};
+
+/// The walk's site.
+pub(super) struct SetfixSite;
+
+/// A relation a part reads: its rows `lo..lo + n` where they lie (a scan's), or the rows `ids` (a first step's
+/// candidates of its key, or a cut's rows left); a probe's reads rows by id (`lo` 0).
+#[derive(Clone, Copy)]
+pub(super) struct Held<'a> {
+    rows: Rows<'a>,
+    lo: u32,
+    n: u32,
+    /// The rows' ids, where a list: its first and its length (the caller's list, which lives while the class runs:
+    /// a window of it is set as each window runs, the parts set up once).
+    ids: Option<(*const u32, u32)>,
+    /// A level's pairs' left rows (`run_pairs`): column `PAIR` is the row's place in the list, the group of pairs
+    /// the second step reads for it.
+    pairs: bool,
+    _rows: core::marker::PhantomData<&'a [u32]>,
+}
+
+/// The column of a pairs' left row (`Held::pairs`) that holds its place: no column of the relation.
+const PAIR: usize = usize::MAX - 1;
+
+/// An id of a view's source row (`Rows::Source`), as a view's probe gives it (`cands::candidates`): read through the
+/// view's source, not the view.
+const SOURCE: u32 = 1 << 31;
+
+impl<'a> Held<'a> {
+    fn of(rows: Rows<'a>) -> Held<'a> {
+        Held { rows, lo: 0, n: 0, ids: None, pairs: false, _rows: core::marker::PhantomData }
+    }
+
+    #[inline(always)]
+    fn id(&self, p: u32) -> u32 {
+        match self.ids {
+            // SAFETY: `p` is below the list's length (`Site::len`), and the list lives while the class runs.
+            Some((ids, _)) => unsafe { *ids.add(p as usize) },
+            None => self.lo + p,
+        }
+    }
+}
+
+/// Row `id`'s column `c`, where it lies: a view's source row (`SOURCE`) through the view's source.
+#[inline(always)]
+fn value(rows: Rows<'_>, id: u32, c: usize) -> i64 {
+    match rows {
+        Rows::Comp(r) => r.value(id as usize, c),
+        Rows::In(r) if r.view.is_none() => r.rows.get(id, c),
+        Rows::In(r) if id & SOURCE != 0 => Rows::Source(r.view.as_ref().expect("a view")).row(id & !SOURCE).at(c),
+        _ => rows.row(id).at(c),
+    }
+}
+
+/// A probe's candidate `id` of `rows` as the probe's relation names it: a view's source row tagged (`SOURCE`).
+#[inline(always)]
+fn tagged(rows: Rows<'_>, id: u32) -> u32 {
+    debug_assert!(id & SOURCE == 0, "a row id past 2^31");
+    if matches!(rows, Rows::Source(_)) { id | SOURCE } else { id }
+}
+
+/// A probe's order: the walk's probe of its step (`cands::candidates`), with the step's probe state.
+pub(super) struct Order<'a> {
+    j: &'a JoinRule,
+    src: &'a Src,
+    store: &'a Store,
+    keys: &'a [(usize, Key)],
+    /// The step's range (`JoinRule::ranges`), read as the walk's probe reads it (`Ranged::within`): its ends bound by
+    /// slots are the probe's keys after the step's own (`range_keys`).
+    range: Option<Ranged>,
+    state: RefCell<(Box<LastProbe>, [u32; runs::HINTS])>,
+    /// A level's pairs (`run_pairs`), at the second step: each left row's group of right rows (`rids[at[g]..at[g +
+    /// 1]]`, `g` the key after the step's own), in place of a probe.
+    pairs: Option<RefCell<Groups>>,
+}
+
+/// A window of a level's pairs (`run_pairs`): its left rows' ids, each one's right rows from `at[g]` to `at[g + 1]`.
+#[derive(Default)]
+struct Groups {
+    left: Vec<u32>,
+    at: Vec<u32>,
+    rids: Vec<u32>,
+}
+
+/// A probe's keys: the step's, then its range's ends bound by slots (`Order::range`), each its slot's value, at no
+/// column of the relation (`END`).
+const END: usize = usize::MAX;
+
+fn probe_keys(keys: &[(usize, Key)], range: Option<Ranged>, bound: &[(usize, i64)]) -> Vec<(Val, usize)> {
+    let mut out: Vec<(Val, usize)> = keys.iter().map(|&(c, key)| (val(key, bound), c)).collect();
+    for end in range.iter().flat_map(|r| [r.lo, r.hi]).flatten() {
+        if let (Key::Slot(_), _) = end {
+            out.push((val(end.0, bound), END));
+        }
+    }
+    out
+}
+
+/// Where a class's rows go: as `emit_head` puts them.
+pub(super) struct Sink<'a> {
+    j: &'a JoinRule,
+    head: usize,
+    store: &'a Store,
+    cap: usize,
+    out: RefCell<Out>,
+}
+
+/// Its writers, the walk's, borrowed for the class's call (`run_class`), which outlives every use: held as pointers so
+/// that a part's sink (`&Sink`) is as long-lived as any borrow of it.
+struct Out {
+    syms: *mut Interner,
+    fresh: *mut [Fresh],
+    collect: Option<*mut Vector<i64>>,
+    /// The head rows made (`emit_head`'s `n`), and the error that stopped it (the width cap's).
+    n: u64,
+    error: Option<Error>,
+    row: Vector<i64>,
+    /// Slots preset by the caller (or a value of `each`): the head reads them as they are.
+    preset: Vec<(usize, i64)>,
+}
+
+impl Site for SetfixSite {
+    type Rel<'a> = Held<'a>;
+    type Order<'a> = &'a Order<'a>;
+    type Sink<'a> = &'a Sink<'a>;
+
+    #[inline(always)]
+    fn len(r: Held<'_>) -> usize {
+        match r.ids {
+            Some((_, n)) => n as usize,
+            None => r.n as usize,
+        }
+    }
+
+    /// Its dead rows' bits, places `64 k..`: a component relation's (with its level cap) or an input's.
+    fn dead(r: Held<'_>, k: usize) -> u64 {
+        let first = 64 * k as u32;
+        let n = (Self::len(r) as u32).saturating_sub(first).min(64);
+        let bits = match (r.rows, r.ids) {
+            (Rows::In(rel), None) if rel.view.is_none() => Some(&rel.dead[..]),
+            (Rows::Comp(rel), None) if rel.cap == u32::MAX => Some(&rel.dead[..]),
+            _ => None,
+        };
+        if let Some(bits) = bits {
+            // The word of rows `lo + first..`, from the two words it straddles.
+            let at = (r.lo + first) as usize;
+            let (w, s) = (at / 64, at % 64);
+            let lo = bits.get(w).copied().unwrap_or(0) >> s;
+            let hi = if s == 0 { 0 } else { bits.get(w + 1).copied().unwrap_or(0) << (64 - s) };
+            return lo | hi;
+        }
+        (0..n).fold(0u64, |m, i| m | u64::from(r.rows.dead(r.id(first + i))) << i)
+    }
+
+    fn read_range(r: Held<'_>, col: usize, from: u32, out: &mut [i64]) {
+        if col == PAIR {
+            for (i, x) in out.iter_mut().enumerate() {
+                *x = i64::from(from) + i as i64;
+            }
+            return;
+        }
+        match (r.rows, r.ids) {
+            // A view's range in one walk of its source (`Source::for_rows_in`), as the walk reads a view's scan.
+            (Rows::In(rel), None) if let Some(v) = &rel.view && v.ids.is_none() => {
+                let lo = (r.lo + from) as usize;
+                v.src.for_rows_in(lo..lo + out.len(), &[v.cols[col]], &mut |row, got| {
+                    out[row - lo] = got[0];
+                    true
+                });
+            }
+            (Rows::Comp(rel), None) => rel.data.read_range(col, r.lo + from, out),
+            (Rows::In(rel), None) if rel.view.is_none() => rel.rows.read_range(col, r.lo + from, out),
+            _ => {
+                for (i, x) in out.iter_mut().enumerate() {
+                    *x = value(r.rows, r.id(from + i as u32), col);
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn get(r: Held<'_>, row: u32, col: usize) -> i64 {
+        if col == PAIR {
+            return i64::from(row);
+        }
+        value(r.rows, r.id(row), col)
+    }
+
+    /// Each key's candidates as the walk's probe gives them, the dead ones skipped and each key column checked (a
+    /// probe's candidates may lead with some of its key, or hold rows in no order yet).
+    fn find(_r: Held<'_>, o: &Order<'_>, cols: &[usize], kv: &[i64], at: &[u16], first: bool, pairs: &mut Vec<(u16, u32)>) {
+        let cols = &cols[..o.keys.len()];
+        if let Some(g) = &o.pairs {
+            // A pair's right rows, checked as the walk checks them (dead, the step's keys; its tests are the part's).
+            let g = g.borrow();
+            let Src::In(r, _) = o.src else { unreachable!("pairs of an input") };
+            let rows = Rows::In(o.j.bound(r));
+            let nk = o.keys.len();
+            for (j, &p) in at.iter().enumerate() {
+                let k = kv[nk * CHUNK + j] as usize;
+                for &id in &g.rids[g.at[k] as usize..g.at[k + 1] as usize] {
+                    if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == kv[i * CHUNK + j]) {
+                        continue;
+                    }
+                    pairs.push((p, id));
+                    if first {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+        let mut st = o.state.borrow_mut();
+        let (last, hints) = &mut *st;
+        let nk = o.keys.len();
+        let mut key = [0i64; MAX_KEY];
+        let mut ends = [0i64; SLOTS];
+        for (j, &p) in at.iter().enumerate() {
+            for (i, k) in key[..nk].iter_mut().enumerate() {
+                *k = kv[i * CHUNK + j];
+            }
+            let within: Within = o.range.and_then(|r| {
+                let mut e = nk;
+                for end in [r.lo, r.hi].into_iter().flatten() {
+                    if let (Key::Slot(s), _) = end {
+                        ends[s] = kv[e * CHUNK + j];
+                        e += 1;
+                    }
+                }
+                r.within(&ends, o.j.cells.as_deref())
+            });
+            let (rows, found) = cands::candidates(o.j, o.src, o.store, &key[..nk], o.keys, hints, last, u64::MAX, within, false);
+            found.any(|id| {
+                if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == key[i]) {
+                    return false;
+                }
+                pairs.push((p, tagged(rows, id)));
+                first
+            });
+        }
+    }
+
+    /// Its live rows' head rows, as `emit_head` makes them; none past an error (the walk stops at one).
+    fn emit<const S: usize>(s: &&Sink<'_>, _slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize) {
+        let s: &Sink<'_> = s;
+        let mut o = s.out.borrow_mut();
+        let o = &mut *o;
+        // SAFETY: the writers `run_class` borrowed for the call (`Out`); only the sink reads them meanwhile.
+        let (syms, fresh) = unsafe { (&mut *o.syms, &mut *o.fresh) };
+        for &r in &at[..n] {
+            if o.error.is_some() {
+                return;
+            }
+            let slot = |k: usize| o.preset.iter().find(|p| p.0 == k).map_or(c.cols[k][r as usize], |p| p.1);
+            let mut row = std::mem::take(&mut o.row);
+            row.clear();
+            for t in &s.j.out {
+                let v = match t {
+                    Term::Slot(k) => slot(*k),
+                    Term::Const(v) => *v,
+                    Term::Cat(a, b) => {
+                        let (a, b) = (slot(*a), slot(*b));
+                        cat(syms, a, b)
+                    }
+                };
+                row.push(v);
+            }
+            o.n += 1;
+            if let Some(out) = o.collect {
+                // SAFETY: as the writers'.
+                unsafe { &mut *out }.extend_from_slice(&row);
+            } else {
+                let rel = &s.store.rels[s.head];
+                if fresh[s.head].n + rel.n >= s.cap {
+                    o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
+                } else {
+                    fresh[s.head].emitted += 1;
+                    fresh[s.head].offer(&row, rel);
+                }
+            }
+            o.row = row;
+        }
+    }
+}
+
+/// How the walk's joins run (`RERAIL_SETFIX_CLASSES`): walked (`off`, the default while the design's step 4 has not
+/// priced the classes), by their class where one fits (`on`), or both, each class held to the walk (`check`: a
+/// difference panics, naming the rule).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Mode {
+    Off,
+    On,
+    Check,
+}
+
+/// A test's mode, over the run's (0: the run's; 1 off, 2 on, 3 check): a test's, or the relational lab's switch
+/// between the walk and the classes (`set_mode`). A test runs in a process of its own.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) static TEST_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the mode over the run's (`TEST_MODE`): the relational lab's walk (1) or classes (2), the run's again (0).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_mode(m: u8) {
+    TEST_MODE.store(m, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    /// A check's walk running (`check`): it, and every join it runs, walked.
+    static WALK_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn mode() -> Mode {
+    if WALK_ONLY.with(Cell::get) {
+        return Mode::Off;
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    match TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return Mode::Off,
+        2 => return Mode::On,
+        3 => return Mode::Check,
+        _ => {}
+    }
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_SETFIX_CLASSES").as_deref() {
+        Ok("on") => Mode::On,
+        Ok("check") => Mode::Check,
+        _ => Mode::Off,
+    })
+}
+
+/// A step's part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Scan,
+    Probe,
+    Semi,
+    Anti,
+    Filter,
+    Map,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Scan => "Scan",
+            Kind::Probe => "Probe",
+            Kind::Semi => "Semi",
+            Kind::Anti => "Anti",
+            Kind::Filter => "Filter",
+            Kind::Map => "Map",
+        }
+    }
+}
+
+/// A rule's class: each step's part, in order (the first a scan), or why it has none.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    kinds: Vec<Kind>,
+}
+
+impl Plan {
+    /// Its chain's parts' names, as the class catalogue names them.
+    pub fn names(&self) -> Vec<&'static str> {
+        self.kinds.iter().map(|k| k.name()).collect()
+    }
+}
+
+/// The class of `j`'s steps, walked with a cut at the tail (`cut`: a walk that does not collect, `tail`) or not:
+/// each step a part, its chain one a class is built of. `Err`: why it has none.
+pub(super) fn plan(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
+    let p = plan_of(j, cut);
+    #[cfg(test)]
+    if let Err(why) = &p && !why.starts_with(rerail_join_classes::class::UNBUILT) {
+        PLANNED.lock().unwrap().insert(format!("unfit {why}"));
+    }
+    p
+}
+
+fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
+    let n = j.steps.len();
+    if n == 0 || n + 1 > STEPS_MOST {
+        return Err(format!("{n} steps"));
+    }
+    if j.nslots > SLOTS {
+        return Err(format!("{} slots past a class's {SLOTS}", j.nslots));
+    }
+    let cut_from = if cut { tail(j) } else { usize::MAX };
+    let mut kinds = Vec::with_capacity(n);
+    for (i, st) in j.steps.iter().enumerate() {
+        let kind = match st {
+            Step::Atom { src, neg, binds, .. } => {
+                match src {
+                    Src::Delta(_) | Src::Full(_) | Src::In(..) => {}
+                    Src::FullMulti(..) if i > 0 => {}
+                    Src::FullMulti(..) => return Err("a first step of a relation's orders by several key sets".to_owned()),
+                }
+                if i == 0 {
+                    // A first step that binds nothing is a test (one row on, the walk's `exists`); one past the tail's
+                    // first ends at its first row made.
+                    if *neg || binds.is_empty() {
+                        return Err("a first step that binds nothing".to_owned());
+                    }
+                    if cut_from == 0 {
+                        return Err("a first step past the tail's first".to_owned());
+                    }
+                    Kind::Scan
+                } else if *neg {
+                    Kind::Anti
+                } else if binds.is_empty() {
+                    Kind::Semi
+                } else if i >= cut_from {
+                    // Past the tail's first step, the walk ends a step's loop at the first row made: the last step's
+                    // is a semi-join. One before it, looping on until the rest holds, counts as no part does.
+                    if i + 1 != n {
+                        return Err("a joined step past the tail's first, not the last".to_owned());
+                    }
+                    Kind::Semi
+                } else {
+                    Kind::Probe
+                }
+            }
+            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } | Step::Let { .. } => {
+                if i == 0 {
+                    return Err("a first step not an atom".to_owned());
+                }
+                if matches!(st, Step::Let { .. }) { Kind::Map } else { Kind::Filter }
+            }
+            _ => return Err(format!("a step {}", shape_token(st))),
+        };
+        kinds.push(kind);
+    }
+    // A slot past the chunk's columns.
+    let past = |s: usize| s >= SLOTS;
+    if j.out.iter().any(|t| match *t { Term::Slot(s) => past(s), Term::Cat(a, b) => past(a) || past(b), Term::Const(_) => false }) {
+        return Err("a head slot past a class's".to_owned());
+    }
+    let plan = Plan { kinds };
+    let names = plan.names();
+    #[cfg(test)]
+    PLANNED.lock().unwrap().insert(if rerail_join_classes::class::built(&names) { names.join(",") } else { format!("unbuilt {}", names.join(",")) });
+    if !rerail_join_classes::class::built(&names) {
+        return Err(format!("{}{}", rerail_join_classes::class::UNBUILT, names.join(",")));
+    }
+    Ok(plan)
+}
+
+/// A test's rules' chains, as planned (those of no class built named so).
+#[cfg(test)]
+pub(super) static PLANNED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// A key's value as a part reads it: a slot's (a preset one's value), or a constant.
+fn val(k: Key, preset: &[(usize, i64)]) -> Val {
+    match k {
+        Key::Const(c) => Val::Const(c),
+        Key::Slot(s) => match preset.iter().find(|p| p.0 == s) {
+            Some(&(_, v)) => Val::Const(v),
+            None => Val::Slot(s),
+        },
+    }
+}
+
+/// A part's row program over a relation's columns `cols` (each a column of the program, after `skip` of its keys'):
+/// its binds and its tests of column pairs.
+fn prog(binds: &[(usize, usize)], tests: &[(usize, usize)], skip: usize) -> (Vec<usize>, RowProg) {
+    let mut cols: Vec<usize> = Vec::new();
+    let mut at = |c: usize| match cols.iter().position(|&x| x == c) {
+        Some(p) => skip + p,
+        None => {
+            cols.push(c);
+            skip + cols.len() - 1
+        }
+    };
+    let binds = binds.iter().map(|&(c, s)| (Bind::Read(Read { src: From::Col(at(c)), doc: false }), s)).collect();
+    let tests = tests.iter().map(|&(a, b)| (at(a), at(b))).collect();
+    (cols, RowProg { binds, tests, ..RowProg::default() })
+}
+
+/// A comparison's filter: `a op b`, each a slot's value or a constant (`Filter`'s row program: one operation, its bit
+/// the row's verdict).
+fn compare(a: Key, b: Key, op: u32, preset: &[(usize, i64)]) -> FilterSetup {
+    let read = |k: Key| Read { src: match val(k, preset) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false };
+    FilterSetup::new(RowProg { cols: vec![read(a), read(b)], ops: vec![[0, 0, 1, op | 64 << 8]], last: Some(0), ..RowProg::default() })
+}
+
+/// What a class run of a join returned: its head rows, and whether it ran (`None`: the walk goes on).
+pub(super) type Ran = Option<Result<u64>>;
+
+/// The join `j` by its class, where it has one and the entry is one a class takes: the walk's arguments, its head
+/// rows made (`None`: the walk runs it).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: &mut Option<&mut Vector<i64>>,
+                  paired: Option<&level::Paired>, each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: &mut Option<Limit>, limited: &mut Option<&mut Limited>) -> Ran {
+    let m = mode();
+    if m == Mode::Off {
+        return None;
+    }
+    // A level's pairs, where the walk reads them: its first two steps inputs' atoms, not for each value.
+    let paired = paired.filter(|_| each.is_none() && matches!((j.steps.first(), j.steps.get(1)), (Some(Step::Atom { src: Src::In(..), .. }), Some(Step::Atom { src: Src::In(..), .. }))));
+    let cut = collect.is_none();
+    let plan = match j.class[usize::from(cut)].get_or_init(|| plan(j, cut)) {
+        Ok(p) => p,
+        Err(why) => {
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: {why}"), 1);
+            }
+            return None;
+        }
+    };
+    // The pairs' second step a probe (the walk takes each pair on, none ending its loop), and a slot for the left
+    // row's place (`PAIR`).
+    if paired.is_some() && (plan.kinds.get(1) != Some(&Kind::Probe) || j.nslots >= SLOTS) {
+        if crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a level's pairs, the second step no probe"), 1);
+        }
+        return None;
+    }
+    // Rows restricted at a step past the first (a cut's, read where another order reads them) are the walk's.
+    if limit.as_ref().and_then(|l| l.only.as_ref()).is_some_and(|o| o.0 != 0) {
+        return None;
+    }
+    // The walk's screen (decision 0488, `join_filter`), chosen as the walk chooses it: a screen of the first step's
+    // rows (`Screening::select`) is the class's too; one asked a binding at a time (a negated probe's, or past a first
+    // step with a key) is the walk's, its statistics with it.
+    let screen = if limit.is_none() && each.is_none() && paired.is_none() && preset.is_empty() { join_filter::JoinFilter::choose(j, store) } else { None };
+    if let Some(f) = &screen
+        && (f.scan_col().is_none() || !matches!(&j.steps[0], Step::Atom { keys, .. } if keys.is_empty()))
+    {
+        if crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a screen asked a binding at a time"), 1);
+        }
+        return None;
+    }
+    if m == Mode::Check {
+        return check(j, plan, head, store, syms, fresh, preset, collect, paired, each, limit.take(), limited, screen.as_ref());
+    }
+    let limit = limit.take();
+    Some(run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), paired, each, limit, limited, screen.as_ref(), None))
+}
+
+/// Each probe's keys and each comparison's sides as `bound` holds the slots it presets (a value of `each`).
+fn patch(parts: &mut [Part<'_, SetfixSite>], j: &JoinRule, bound: &[(usize, i64)]) {
+    let read = |k: Key| Read { src: match val(k, bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false };
+    for (part, st) in parts.iter_mut().zip(j.steps.iter()) {
+        match (part, st) {
+            (Part::Probe(s) | Part::Semi(s) | Part::Anti(s), Step::Atom { keys, .. }) => {
+                for (x, y) in s.keys.iter_mut().zip(probe_keys(keys, s.order.range, bound)) {
+                    x.0 = y.0;
+                }
+            }
+            (Part::Filter(f), Step::Eq { a, b } | Step::Ne { a, b } | Step::Lt { a, b, .. }) => f.prog.cols = vec![read(*a), read(*b)],
+            (Part::Map(m), Step::Let { a, b }) => m.binds = vec![(read(*b), *a)],
+            _ => {}
+        }
+    }
+}
+
+/// `run`, its counts (in and out per step) into `counts_into` where given (a check's), else into the join's.
+#[allow(clippy::too_many_arguments)]
+fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
+             paired: Option<&level::Paired>, each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: Option<Limit>, limited: &mut Option<&mut Limited>,
+             screen: Option<&join_filter::JoinFilter>, counts_into: Option<&mut Vec<[u64; 2]>>) -> Result<u64> {
+    let mut screening = join_filter::Screening::default();
+    let t0 = crate::code_rule_dsl::prof::on().then(Instant::now);
+    let nsteps = j.steps.len();
+    let Step::Atom { src: src0, keys: keys0, .. } = &j.steps[0] else { unreachable!("a class's first step is an atom") };
+    let (budget, only) = match limit {
+        Some(l) => (l.budget, l.only.map(|o| o.1)),
+        None => (u64::MAX, None),
+    };
+
+    let sink = Sink {
+        j,
+        head,
+        store,
+        cap: super::super::width::Limits::here().cap,
+        out: RefCell::new(Out { syms, fresh, collect: collect.map(|c| c as *mut Vector<i64>), n: 0, error: None, row: Vector::new(), preset: preset.to_vec() }),
+    };
+    // The bindings' slots: the caller's preset, then each value of `each` in turn (into the same collect vector).
+    let mut each = each.take();
+    let ys: Vec<usize> = each.as_ref().map_or_else(Vec::new, |e| e.0.to_vec());
+    let mut vals = vec![0i64; ys.len()];
+    let mut bound: Vec<(usize, i64)> = preset.to_vec();
+    bound.extend(ys.iter().map(|&y| (y, 0)));
+    let (rows0, cands0) = candidates_of_src(j, src0, store);
+    // The parts, set up once: a binding's values put into their keys and comparisons as each binding comes
+    // (`patch`), the first step's rows each window's.
+    let orders: Vec<Option<Order<'_>>> = j
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, st)| match st {
+            Step::Atom { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: if i == 1 && paired.is_some() { None } else { j.ranges.get(i).copied().flatten() }, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), pairs: (i == 1 && paired.is_some()).then(Default::default) }),
+            _ => None,
+        })
+        .collect();
+    let mut parts: Vec<Part<'_, SetfixSite>> = j
+        .steps
+        .iter()
+        .zip(&plan.kinds)
+        .enumerate()
+        .map(|(i, (st, k))| match (st, k) {
+            (Step::Atom { binds, tests, .. }, Kind::Scan) => {
+                let mut binds = binds.to_vec();
+                if paired.is_some() {
+                    binds.push((PAIR, j.nslots));
+                }
+                let (cols, p) = prog(&binds, tests, 0);
+                Part::Scan(ScanSetup::new(Held::of(rows0), cols, p))
+            }
+            (Step::Atom { src, keys, binds, tests, .. }, _) => {
+                let o = orders[i].as_ref().expect("an atom's order");
+                let (rows, _) = candidates_of_src(j, src, store);
+                let mut keys = probe_keys(keys, o.range, &bound);
+                if o.pairs.is_some() {
+                    keys.push((Val::Slot(j.nslots), END));
+                }
+                let exists = matches!(k, Kind::Semi | Kind::Anti);
+                let (cols, p) = prog(if exists { &[] } else { binds }, tests, keys.len());
+                let s = ProbeSetup::new(Held::of(rows), o, keys, cols, p);
+                match k {
+                    Kind::Probe => Part::Probe(s),
+                    Kind::Semi => Part::Semi(s),
+                    _ => Part::Anti(s),
+                }
+            }
+            (Step::Eq { a, b }, _) => Part::Filter(compare(*a, *b, 0, &bound)),
+            (Step::Ne { a, b }, _) => Part::Filter(compare(*a, *b, 1, &bound)),
+            (Step::Lt { a, b, or_eq }, _) => Part::Filter(compare(*a, *b, if *or_eq { 3 } else { 2 }, &bound)),
+            // `a = b`: the slot set to the value, every row (the walk's `Let`).
+            (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: vec![(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)] }),
+            _ => unreachable!("a planned step"),
+        })
+        .collect();
+    let emit = EmitSetup::<'_, SetfixSite> { slots: Vec::new(), out: &sink };
+    // Profiled: each part's CPU into the join's (`JoinRule::step_ns`), as the walk's clock charges its steps.
+    let clock = Timed(StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)).map(RefCell::new));
+    let of = RowsOf::of(j, src0);
+    let mut work = 0u64;
+    let mut walk_counts = vec![[0u64; 2]; nsteps];
+    let mut stop = false;
+    let mut total = 0u64;
+    let mut left: Option<Vec<u32>> = None;
+    // The first step's rows where they are a list (its key's candidates, a cut's rows left): this call's scratch.
+    let mut ids: Vector<u32> = Vector::new();
+    let mut hints = [0u32; runs::HINTS];
+    let mut last = LastProbe::for_steps(1).pop().flatten().expect("a probe state");
+    if let Some(p) = paired {
+        run_pairs(p, &mut parts, orders[1].as_ref().expect("the pairs' second step"), rows0, &clock, &emit, &sink, &mut walk_counts, &mut work);
+    }
+    while paired.is_none() {
+        if let Some((_, next)) = &mut each {
+            // SAFETY: the collect vector `collect` holds, borrowed for this call; nothing else reads it meanwhile.
+            let out = unsafe { &mut *sink.out.borrow().collect.expect("a join run for each value collects") };
+            if !next(out, &mut vals) {
+                break;
+            }
+            out.clear();
+            for (b, &v) in bound[preset.len()..].iter_mut().zip(&vals) {
+                b.1 = v;
+            }
+            sink.out.borrow_mut().preset.clone_from(&bound);
+            patch(&mut parts, j, &bound);
+        }
+        walk_counts[0][0] += 1;
+        work += 1;
+        // The first step's rows: its range where its key is none, else its key's candidates (a constant's, or the
+        // binding's); a cut's rows left, those alone, in the order the cut left them.
+        // Its rows as the walk's first step reads them (`cands::candidates`): its range read where an order (or the
+        // input's own order) reads it, its key's candidates.
+        let key: Vec<i64> = keys0.iter().map(|&(_, k)| match val(k, &bound) { Val::Const(c) => c, Val::Slot(s) => unreachable!("slot {s} of a first step's key unbound") }).collect();
+        let within: Within = j.ranges.first().copied().flatten().and_then(|r| {
+            let mut slots = [0i64; SLOTS];
+            for &(s, v) in &bound {
+                if s < SLOTS {
+                    slots[s] = v;
+                }
+            }
+            r.within(&slots, j.cells.as_deref())
+        });
+        let (rows, found) = if keys0.is_empty() && within.is_none() { (rows0, cands0.clone()) } else { cands::candidates(j, src0, store, &key, keys0, &mut hints, &mut last, u64::MAX, within, false) };
+        let listed = !keys0.is_empty() || only.is_some() || screen.is_some() || !matches!(found, Cands::Range(..));
+        let (lo, n) = match &found {
+            _ if listed => (0, 0),
+            &Cands::Range(lo, hi) => (lo, hi - lo),
+            _ => unreachable!("a range"),
+        };
+        if listed {
+            ids.clear();
+            let keep = |id: u32| !rows.dead(id) && keys0.iter().zip(&key).all(|(&(c, _), &v)| value(rows, id, c) == v);
+            match only.as_ref().and_then(|o| o.order.as_deref()) {
+                Some(order) => {
+                    let mut inside: Vec<u32> = Vec::new();
+                    found.any(|id| {
+                        inside.push(id);
+                        false
+                    });
+                    inside.sort_unstable();
+                    ids.extend(order.iter().copied().filter(|id| inside.binary_search(id).is_ok() && keep(*id)));
+                }
+                None => {
+                    found.any(|id| {
+                        if only.as_ref().is_none_or(|o| o.has(id)) && keep(id) {
+                            ids.push(id);
+                        }
+                        false
+                    });
+                }
+            }
+            // Screened (the walk's `Screening::select`): the rows whose key the screened step's filter may hold.
+            if let Some(c) = screen.and_then(join_filter::JoinFilter::scan_col) {
+                let f = screen.expect("a screen");
+                let kept = screening.select(f, ids.iter().copied(), |id| value(rows, id, c));
+                ids.clear();
+                ids.extend_from_slice(&kept);
+            }
+        }
+        let (lo, n) = if listed { (0, ids.len() as u32) } else { (lo, n) };
+        total += u64::from(n);
+        // A window of first-step rows at a time under a budget (each a chunk), else all at once.
+        let window = if budget == u64::MAX { n.max(1) } else { CHUNK as u32 };
+        let mut at = 0u32;
+        while at < n {
+            let w = (n - at).min(window);
+            if let Part::Scan(s) = &mut parts[0] {
+                // The rows the first step's read gave (a view's probe may give its source's).
+                s.rel = if listed { Held { rows, lo: 0, n: w, ids: Some((ids[at as usize..].as_ptr(), w)), pairs: false, _rows: core::marker::PhantomData } } else { Held { rows, lo: lo + at, n: w, ids: None, pairs: false, _rows: core::marker::PhantomData } };
+            }
+            let counts: [Cell<u64>; STEPS_MOST] = Default::default();
+            if !rerail_join_classes::classes::run(&parts, &counts, &clock, &emit) {
+                unreachable!("a planned chain's class is built");
+            }
+            for i in 0..nsteps {
+                let c = counts[i].get();
+                walk_counts[i][1] += c;
+                if i + 1 < nsteps {
+                    walk_counts[i + 1][0] += c;
+                }
+                work += c;
+            }
+            at += w;
+            if sink.out.borrow().error.is_some() {
+                stop = true;
+                break;
+            }
+            if work > budget && at < n {
+                stop = true;
+                left = Some(if listed { ids[at as usize..].to_vec() } else { (lo + at..lo + n).collect() });
+                break;
+            }
+        }
+        if each.is_none() || stop {
+            break;
+        }
+    }
+    drop(parts);
+    if let Some(f) = screen {
+        f.record(&screening);
+    }
+    if let Some(c) = clock.0 {
+        c.into_inner().end(j);
+    }
+    match counts_into {
+        Some(c) => *c = walk_counts,
+        None => {
+            for (c, w) in j.counts.iter().zip(&walk_counts) {
+                c[0].add(w[0]);
+                c[1].add(w[1]);
+            }
+        }
+    }
+    if budget != u64::MAX {
+        let left = left.map(|l| Some(Rows0::left(of, &l)));
+        let done = match &left {
+            Some(Some(l)) => total - l.n.min(total),
+            _ => total,
+        };
+        if let Some(l) = limited {
+            l.spent = Some(Spent { work, left, done, led: true });
+        }
+    }
+    let out = sink.out.into_inner();
+    if let Some(t) = t0 {
+        use crate::code_rule_dsl::prof::count_named_args as c;
+        c(format_args!("setfix.class: calls"), 1);
+        c(format_args!("setfix.class: us"), t.elapsed().as_micros() as usize);
+        c(format_args!("setfix.class: steps entered"), work as usize);
+        c(format_args!("setfix.class: head rows"), out.n as usize);
+    }
+    match out.error {
+        Some(e) => Err(e),
+        None => Ok(out.n),
+    }
+}
+
+/// The walk's clock (`StepClock`) as a class's (`Clock`): the class's places are the walk's (its steps, then the
+/// head's rows made).
+struct Timed(Option<RefCell<Box<StepClock>>>);
+
+impl rerail_join_classes::parts::Clock for Timed {
+    #[inline(always)]
+    fn to(&self, k: usize) -> usize {
+        self.0.as_ref().map_or(0, |c| c.borrow_mut().to(k))
+    }
+}
+
+/// A level's pairs (`level::Paired`) by the class: each left row once (its first atom's slots bound, as the walk
+/// binds them), its group of right rows the second step's (`Order::pairs`), a window of `CHUNK` left rows at a time,
+/// in the pairs' order. Counted as the walk counts them.
+#[allow(clippy::too_many_arguments)]
+fn run_pairs<'a>(p: &level::Paired, parts: &mut [Part<'a, SetfixSite>], o: &Order<'_>, rows0: Rows<'a>, clock: &Timed, emit: &EmitSetup<'_, SetfixSite>, sink: &Sink<'_>, walk_counts: &mut [[u64; 2]], work: &mut u64) {
+    let g = o.pairs.as_ref().expect("the pairs' step");
+    let nsteps = walk_counts.len();
+    walk_counts[0][0] += 1;
+    *work += 1;
+    let mut it = p.pairs.iter().peekable();
+    let mut last = u32::MAX;
+    loop {
+        let (left, n) = {
+            let mut w = g.borrow_mut();
+            let w = &mut *w;
+            w.left.clear();
+            w.at.clear();
+            w.rids.clear();
+            while let Some(&(li, rid)) = it.peek() {
+                if li != last {
+                    if w.left.len() == CHUNK {
+                        break;
+                    }
+                    last = li;
+                    w.at.push(w.rids.len() as u32);
+                    w.left.push(p.lids[li as usize]);
+                }
+                w.rids.push(rid);
+                it.next();
+            }
+            w.at.push(w.rids.len() as u32);
+            (w.left.as_ptr(), w.left.len() as u32)
+        };
+        if n == 0 {
+            return;
+        }
+        if let Part::Scan(s) = &mut parts[0] {
+            // SAFETY: the window's list, unchanged while the class runs it (`find` reads it, borrowed).
+            s.rel = Held { rows: rows0, lo: 0, n, ids: Some((left, n)), pairs: true, _rows: core::marker::PhantomData };
+        }
+        let counts: [Cell<u64>; STEPS_MOST] = Default::default();
+        if !rerail_join_classes::classes::run(parts, &counts, clock, emit) {
+            unreachable!("a planned chain's class is built");
+        }
+        for i in 0..nsteps {
+            let c = counts[i].get();
+            walk_counts[i][1] += c;
+            if i + 1 < nsteps {
+                walk_counts[i + 1][0] += c;
+            }
+            *work += c;
+        }
+        if sink.out.borrow().error.is_some() {
+            return;
+        }
+    }
+}
+
+/// A step's relation as the walk reads it, with its rows (`candidates_of`'s, the first step's range).
+fn candidates_of_src<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store) -> (Rows<'a>, Cands<'a>) {
+    match src {
+        Src::In(rel, _) => {
+            let rel = j.bound(rel);
+            (Rows::In(rel), Cands::Range(0, rel.len() as u32))
+        }
+        Src::Delta(r) => {
+            let rel = &store.rels[*r];
+            (Rows::Comp(rel), Cands::Range(rel.lo as u32, rel.hi as u32))
+        }
+        Src::Full(r) => {
+            let rel = &store.rels[*r];
+            (Rows::Comp(rel), Cands::Range(0, rel.n as u32))
+        }
+        // As the walk's `candidates_of`: a scan of no key reads none.
+        Src::FullMulti(r, _) => (Rows::Comp(&store.rels[*r]), Cands::Owned(Vector::new())),
+    }
+}
+
+/// `check`: the class into rows of its own, then the walk as it is, the run's (its budget its own): their head rows
+/// (as sets, past the relation's own), their counts and their rows made must agree. Under a budget the class runs
+/// unlimited over the same rows (`only`), held to the walk where the walk was not cut. For each value (`each`), the
+/// class makes each binding's rows, then the walk is run on each binding, its rows held to the class's.
+#[allow(clippy::too_many_arguments)]
+fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: &mut Option<&mut Vector<i64>>, paired: Option<&level::Paired>,
+         each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: Option<Limit>, limited: &mut Option<&mut Limited>, screen: Option<&join_filter::JoinFilter>) -> Ran {
+    let what = |n: &str| format!("setfix class {} of {} ({}): {n}", plan.names().join(","), store.rels.get(head).map_or("-", |r| r.table.as_str()), shape_key(j));
+    let k = j.out.len().max(1);
+    let rows_of_flat = |v: &[i64]| -> Vec<Vec<i64>> { v.chunks(k).map(<[i64]>::to_vec).collect() };
+    let before: Vec<[u64; 2]> = j.counts.iter().map(|c| [c[0].get(), c[1].get()]).collect();
+    let walk_counts = |before: &[[u64; 2]]| -> Vec<[u64; 2]> { j.counts.iter().zip(before).map(|(c, b)| [c[0].get() - b[0], c[1].get() - b[1]]).collect() };
+    if let Some((ys, next)) = each.take() {
+        // The class drives the bindings (its rows each one's, handed on), each binding and its rows logged.
+        let mut log: Vec<(Vec<i64>, Vec<i64>)> = Vec::new();
+        let mut logging = |out: &mut Vector<i64>, vals: &mut [i64]| -> bool {
+            if let Some(l) = log.last_mut() {
+                l.1 = out.to_vec();
+            }
+            let more = next(out, vals);
+            if more {
+                log.push((vals.to_vec(), Vec::new()));
+            }
+            more
+        };
+        let mut counts = Vec::new();
+        let mut e: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)> = Some((ys, &mut logging));
+        let ran = run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), None, &mut e, None, &mut None, None, Some(&mut counts));
+        drop(e);
+        let n = match ran {
+            Ok(n) => n,
+            Err(e) => return Some(Err(e)),
+        };
+        let before: Vec<[u64; 2]> = j.counts.iter().map(|c| [c[0].get(), c[1].get()]).collect();
+        let mut wn = 0;
+        WALK_ONLY.with(|w| w.set(true));
+        for (vals, class) in &log {
+            let mut bound = preset.to_vec();
+            bound.extend(ys.iter().copied().zip(vals.iter().copied()));
+            let mut v: Vector<i64> = Vector::new();
+            let walked = run_join_in_each_unframed(j, head, store, syms, fresh, &bound, Some(&mut v), None, None, None);
+            let Ok(m) = walked else {
+                WALK_ONLY.with(|w| w.set(false));
+                return Some(walked);
+            };
+            wn += m;
+            assert_eq!(rows_of_flat(class), rows_of_flat(&v), "{}", what(&format!("rows collected for the binding {vals:?}")));
+        }
+        WALK_ONLY.with(|w| w.set(false));
+        // The walk's counts are the check's alone: the class counted the run's.
+        let wc = walk_counts(&before);
+        for (c, b) in j.counts.iter().zip(&before) {
+            c[0].set(b[0]);
+            c[1].set(b[1]);
+        }
+        for (c, w) in j.counts.iter().zip(&counts) {
+            c[0].add(w[0]);
+            c[1].add(w[1]);
+        }
+        assert_eq!(n, wn, "{}", what("head rows made"));
+        assert_eq!(counts, wc, "{}", what("counts"));
+        crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class checked: {} (for each value)", plan.names().join(",")), 1);
+        return Some(Ok(n));
+    }
+    let mut mine: Vec<Fresh> = fresh.iter().map(|f| if f.spans.is_empty() && f.placed.is_empty() && f.map.is_none() { f.clone() } else { Fresh::default() }).collect();
+    let emitted0 = fresh.get(head).map_or(0, |f| f.emitted);
+    for f in &mut mine {
+        f.emitted = 0;
+    }
+    let mut rows: Vector<i64> = Vector::new();
+    let mut counts = Vec::new();
+    // Unlimited, over the rows the walk may read.
+    let only = limit.as_ref().and_then(|l| l.only.clone());
+    let unlimited = only.map(|o| Limit { budget: u64::MAX, only: Some(o) });
+    let ran = run_class(j, plan, head, store, syms, &mut mine, preset, collect.is_some().then_some(&mut rows), paired, &mut None, unlimited, &mut None, screen, Some(&mut counts));
+    let Ok(n) = ran else { return None };
+    let had = fresh.get(head).map(rows_of).unwrap_or_default();
+    let from = collect.as_ref().map_or(0, |c| c.len());
+    // The walk, the run's: its limit handed back to it.
+    let budgeted = limit.is_some();
+    if let Some(l) = limited.as_deref_mut() {
+        l.limit = limit;
+    }
+    WALK_ONLY.with(|w| w.set(true));
+    let walked = run_join_in_each_unframed(j, head, store, syms, fresh, preset, collect.as_deref_mut(), paired, None, limited.as_deref_mut());
+    WALK_ONLY.with(|w| w.set(false));
+    let wc = walk_counts(&before);
+    let Ok(wn) = walked else { return Some(walked) };
+    // A cut walk made only some of the rows: nothing to hold the class to.
+    if budgeted && limited.as_ref().and_then(|l| l.spent.as_ref()).is_some_and(|s| s.left.is_some()) {
+        crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class check skipped: the walk cut"), 1);
+        return Some(Ok(wn));
+    }
+    assert_eq!(n, wn, "{}", what("head rows made"));
+    assert_eq!(counts, wc, "{}", what("counts"));
+    match collect {
+        Some(c) => assert_eq!(rows_of_flat(&rows), rows_of_flat(&c[from..]), "{}", what("rows collected")),
+        None => {
+            let rel = &store.rels[head];
+            let set = |v: &[i64]| -> std::collections::BTreeSet<Vec<i64>> { v.chunks(k).map(<[i64]>::to_vec).filter(|r| !rel.contains(r)).collect() };
+            let mut class = set(&rows_of(&mine[head]));
+            class.extend(set(&had));
+            let walk = set(&rows_of(&fresh[head]));
+            assert_eq!(class, walk, "{}", what("head rows"));
+            assert_eq!(mine[head].emitted, fresh[head].emitted - emitted0, "{}", what("rows emitted"));
+        }
+    }
+    crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class checked: {}{}", plan.names().join(","), if paired.is_some() { " (pairs)" } else { "" }), 1);
+    Some(Ok(wn))
+}
+
+/// A fresh set's rows, flat (a check's comparison).
+fn rows_of(f: &Fresh) -> Vec<i64> {
+    let Some(slots) = f.slots() else { return Vec::new() };
+    let k = slots.room.k();
+    f.live_from(0).into_iter().flat_map(|q| slots.row(q, k).to_vec()).collect()
+}

@@ -385,6 +385,7 @@ cyclic(a) :- reach(a, b), reach(b, a), a != b.
 reachesf(a) :- reach(a, f), mod_doc(f, "f").
 .decl seese(a: number) no_inline cross_file
 seese(a) :- sees(a, "e").
+// Each finding is made in its import's own file, reading the cross part's answer by the file's module (decision 0677).
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
 .decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
@@ -975,6 +976,63 @@ unused(f) :- def(f, q), !used(q).
     let (again, rows) = run("kept.sqlite");
     assert_eq!(rows, derived);
     assert!(again > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0123: an edit's cross part asks no statistics for lines whose kept plans it takes as they are, and makes
+/// none late. On callreal (291 files) each edit asked them for about 192 lines: the maintain mode's seed lines,
+/// which it never plans, and lines whose kept plan was the store's, not yet the run's ("no kept plan"); and 69
+/// were made late, a line at a time, for the mode's own lines. The plans stored hold each run line's work
+/// (`plans_to_store` panics where one does not).
+#[test]
+fn an_edits_cross_part_asks_no_statistics_for_the_plans_it_keeps() {
+    let marker = format!("# {:?}\n", std::time::SystemTime::now());
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("edit-statistics");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |file: &str, body: &str| std::fs::write(dir.join(file), format!("{marker}{body}")).unwrap();
+    write("a.py", "def f():\n    pass\ndef k():\n    pass\n");
+    write("b.py", "from a import f\ndef g():\n    pass\n");
+    write("c.py", "from a import k\ndef h():\n    pass\n");
+    let rule = dir.join("uses.rerail");
+    std::fs::write(&rule, r#"
+.decl def(n: node, q: symbol)
+def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
+.decl imp(n: node, q: symbol)
+imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
+.decl def_at(d: doc, q: symbol)
+def_at(d, q) :- def(f, q), docof(f, d).
+.decl imp_at(d: doc, q: symbol)
+imp_at(d, q) :- imp(n, q), docof(n, d).
+.decl uses(a: number, q: symbol) cross_file
+uses(a, q) :- imp_at(a, q), def_at(_, q).
+.decl used(q: symbol) staged
+used(q) :- uses(_, q).
+.decl unused(f: node)
+unused(f) :- def(f, q), !used(q).
+.output unused
+"#).unwrap();
+    let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    let out = dir.join("out");
+    let run = || {
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("kept.sqlite")));
+        // The run's own scope, held here: its counts are the run's (decision 0442), read before it ends.
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let report = super::run(&text, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let counts = crate::code_rule_dsl::logic::plan::run_counts();
+        let [_, batched, late] = counts.statistics.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        // The cross part is `used`'s stage's (`uses` below it, decision 0729 rule 4): summed with the stages'.
+        (maintained_with_stages(&report), batched, late)
+    };
+    run();
+    // Two edits and back: the second and third take the plans the one before kept.
+    for (i, body) in ["def h():\n    pass\n", "from a import k\ndef h():\n    pass\n", "def h():\n    pass\n"].into_iter().enumerate() {
+        write("c.py", body);
+        let (maintained, batched, late) = run();
+        assert!(maintained > 0, "edit {i}: maintained from the kept rows");
+        if i > 0 {
+            assert_eq!((batched, late), (0, 0), "edit {i}: statistics asked in batches, and made late");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2315,6 +2373,9 @@ fn every_switch_lowering_reads_is_classified() {
         "RERAIL_SPLIT_DUMP",
         "RERAIL_DEMAND_DUMP",
         "RERAIL_PREPARED_TRACE",
+        // Whether the program reads the relations its stage derives from the stage's entries (decision 0734): the cut
+        // of the run's file-local part, made after the program is prepared; the prepared program is the same.
+        "RERAIL_STAGE_SHARED",
         // How the combine's link is made (decision 0373): spliced into the last one, linked whole, or both and compared;
         // the program is the same (`check` asserts it).
         "RERAIL_COMBINE_LINK",
@@ -2624,6 +2685,83 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
     let _ = std::fs::remove_dir_all(&fresh);
 }
 
+/// A stage of a count of classes by name (`known`, declared `cross_file staged`: it counts every file's `named`, and a
+/// file's rule reads it, decision 0729 rule 4), and the program left: `known_at`, at each one class's name. `p`, the
+/// file's path, places `named`; `known(x) :- named(x, _), …` reads it through a relation of names
+/// (`phases::existence_reads`, `rr_any_named_0`). `def`, below the stage, is read by the program too.
+const STAGED_COUNT: &str = r#"
+.decl def(f: node, x: symbol)
+def(f, x) :- kind(f, "class_definition"), field(f, "name", i), text(i, x).
+.decl named(x: symbol, p: symbol)
+named(x, p) :- def(f, x), docof(f, d), doc(d, p, _).
+.decl known(x: symbol) cross_file staged
+known(x) :- named(x, _), n = count : { named(x, _) }, n = 1.
+.decl known_at(i: node, x: symbol)
+known_at(i, x) :- def(f, x), field(f, "name", i), known(x).
+.output known_at
+"#;
+
+/// A run of `STAGED_COUNT` over `dir`'s workspace in its store: its report and `known_at`'s names, sorted.
+fn staged_count_run(dir: &std::path::Path) -> (super::Report, Vec<Vec<String>>) {
+    crate::install_store_functions();
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, STAGED_COUNT).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("known_at").map(|r| r.shown().into_iter().map(|r| r[1..].to_vec()).collect()).unwrap_or_default();
+    rows.sort();
+    (report, rows)
+}
+
+/// A fresh directory of `name` with `STAGED_COUNT`'s workspace: `a.py` and `d.py` both define `A`, so only `B` is one
+/// class.
+fn staged_count_dir(name: &str) -> std::path::PathBuf {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    for (path, text) in [("a.py", "class A:\n    pass\n"), ("b.py", "class B:\n    pass\n"), ("c.py", "x = 1\n"), ("d.py", "class A:\n    pass\n")] {
+        std::fs::write(dir.join("ws").join(path), text).unwrap();
+    }
+    dir
+}
+
+/// A stage's count of a per-file relation of symbols (`named`, as `rf_named_class` is for `rf_global_class`) keeps the
+/// stage's memo: an edit of one file derives that file's rows of the stage again, and reads every other file's from the
+/// memo. (Once the count's rows were an export with no location column, and the memo was off.)
+#[test]
+fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
+    let dir = staged_count_dir("staged-count-memo");
+    let (_, first) = staged_count_run(&dir);
+    assert_eq!(first, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a full run's rows");
+    std::fs::write(dir.join("ws/c.py"), "x = 2\n").unwrap();
+    let (edited, rows) = staged_count_run(&dir);
+    assert_eq!(edited.memo.0, edited.files - 1, "every file but the edited one is read from the memo: {:?} of {}", edited.memo, edited.files);
+    let staged: Vec<_> = edited.phase_runs.iter().filter(|r| r.name.starts_with("staged_")).collect();
+    assert!(!staged.is_empty(), "the count is staged: {:?}", edited.phase_runs.iter().map(|r| &r.name).collect::<Vec<_>>());
+    for r in staged {
+        assert_eq!(r.report.memo.0, r.report.files - 1, "the stage {} reads every file but the edited one from its memo: {:?} of {}", r.name, r.report.memo, r.report.files);
+    }
+    assert_eq!(rows, first, "the rows of a run of memo hits are a full run's");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the
+/// program's chunks read it from the stage's entries, cold and after an edit (the edited file's entry the stage's run
+/// just wrote), and their rows are the same.
+#[test]
+fn a_relation_below_a_stage_the_program_reads_is_derived_by_the_stage_alone() {
+    let dir = staged_count_dir("staged-count-shared");
+    let (first, rows) = staged_count_run(&dir);
+    assert_eq!(first.stage_shared, 1, "the program reads def from the stage's entries");
+    assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a full run's rows");
+    std::fs::write(dir.join("ws/b.py"), "class B:\n    x = 1\n").unwrap();
+    let (edited, rows) = staged_count_run(&dir);
+    assert_eq!(edited.stage_shared, 1, "and after an edit");
+    assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "the edited run's rows");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A count below a bound over a relation of values (decision 0680): p297's `refers` (UP032), a format string's `{}`
 /// field takes the positional argument of its place among the string's `{}` fields. `field_of` is a relation of the
 /// strings' values, so its rank (`rr_rank`, `rank_form`) is the cross part's, `slot`. Since decision 0677 no node
@@ -2874,6 +3012,157 @@ used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x
     let fresh = make("staged-memo-fresh", &[edit]);
     assert_eq!(rows, run(&fresh).1, "the rows are a fresh run's");
     let _ = std::fs::remove_dir_all(&fresh);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A staging probe of values alone (`_v`, a rule binding no location) is the values the file's own rows fix an export's
+/// read at. Where every other read of the rule is another export's, the values are every file's: `pairs` reads `defs(x)`
+/// and `calls(y)`, staged (each has a per-file reader) and sharing no variable, and its probe of `both` was their product
+/// (25 M rows for the points-to rules' `pt_type_of_all`). Such a read is read whole, as a probe could key no entry by it.
+#[test]
+fn a_probe_of_other_exports_alone_is_not_their_product() {
+    const PROGRAM: &str = r#"
+.decl defs(x: symbol) cross_file staged
+defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl calls(y: symbol) cross_file staged
+calls(y) :- kind(n, "call"), field(n, "function", f), text(f, y).
+.decl both(x: symbol, y: symbol) cross_file staged
+both(x, y) :- defs(x), calls(y), x != y.
+.decl used(n: node, x: symbol)
+used(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defs(x).
+.decl defined_called(n: node, y: symbol)
+defined_called(n, y) :- kind(n, "function_definition"), field(n, "name", i), text(i, y), calls(y).
+.decl paired(n: node, x: symbol)
+paired(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), both(x, _).
+.decl pairs(x: symbol, y: symbol) cross_file
+pairs(x, y) :- defs(x), calls(y), both(x, y).
+.output used
+.output defined_called
+.output paired
+.output pairs
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-product");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pairs").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(pairs, names.len() * (names.len() - 1), "every def with every other call");
+    // The three per-file readers' probes, located by their calls and definitions; `pairs`' three reads, each of whose
+    // other reads are exports, are read whole.
+    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 3 exports read whole")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A staging probe joins another read only through the file's own rows. `hit(n, c)` reads `defs(c)` (staged) at a `c`
+/// that `sup`, a cross-file relation, binds and no row of the file does: a probe fixing `defs`' read at `c` was the
+/// file's calls times every `c` of every file (`internal_dead_code`'s `reach_edges`, `hierarchy(o, c, _)` beside
+/// `declarations(c, …)`: 51 M rows over `all`). The read is read whole, as a probe could key no entry by it.
+#[test]
+fn a_probe_reads_no_cross_file_relation_its_files_rows_do_not_join() {
+    const PROGRAM: &str = r#"
+.decl defs(x: symbol) cross_file staged
+defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl sup(x: symbol, y: symbol) cross_file staged
+sup(x, y) :- defs(x), defs(y), x != y.
+.decl hit(n: node, c: symbol)
+hit(n, c) :- kind(n, "call"), sup(_, c), defs(c).
+.output hit
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-cross");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let hits = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("hit").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(hits, names.len() * names.len(), "each file's call with every name some other defines");
+    // `sup` is read by a per-file rule, so declared staged (decision 0729 rule 4): an export too, read whole as `defs` is.
+    assert!(staging.iter().any(|d| d.contains("0 probes, 2 exports read whole")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A relation of constants is no file's rows: `hook("a")` binds the same value in every file, so a probe of `defs`' read
+/// keyed by it alone held every file's calls with every hook (`internal_dead_code`'s `reach_edges`, its `decl_class`
+/// probe keyed by `constructor_hook(n)`: 4.4 M rows over `all`, each chunk the same). The read is read whole.
+#[test]
+fn a_probe_is_not_keyed_by_a_relation_of_constants() {
+    const PROGRAM: &str = r#"
+.decl defs(x: symbol) cross_file staged
+defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl hook(x: symbol)
+hook("a"). hook("c").
+.decl hooked(n: node, x: symbol)
+hooked(n, x) :- kind(n, "call"), hook(x), defs(x).
+.output hooked
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-constants");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let hooked = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("hooked").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(hooked, names.len() * 2, "each file's call with each hook some file defines");
+    assert!(staging.iter().any(|d| d.contains("0 probes, 1 exports read whole")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where the file's own rows fix a column of a staged read, its probe is keyed by that column alone: `hit` reads
+/// `both(x, y)` at the file's call `x`, and `y` through `link(x, y)`, another export. Keyed by both, the probe held the
+/// file's calls times every `y` `link` gives them (`internal_dead_code`'s `public_candidate`, its `decl_class(id, cn)`
+/// probe through two `declarations` reads: 4.4 M rows over `all`).
+#[test]
+fn a_probe_is_keyed_by_the_columns_its_files_rows_fix() {
+    const PROGRAM: &str = r#"
+.decl defs(x: symbol) cross_file staged
+defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl link(x: symbol, y: symbol) cross_file staged
+link(x, y) :- defs(x), defs(y), x != y.
+.decl both(x: symbol, y: symbol) cross_file staged
+both(x, y) :- defs(x), defs(y).
+.decl hit(n: node, y: symbol)
+hit(n, y) :- kind(n, "call"), field(n, "function", f), text(f, x), link(x, y), both(x, y).
+.output hit
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-own-columns");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let hits = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("hit").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(hits, names.len() * (names.len() - 1), "each file's call with every other name");
+    assert!(staging.iter().any(|d| d.contains("__both@0") && !d.contains("__both@0_1") && d.contains("__link@0")), "{staging:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3411,19 +3700,22 @@ fn py_classes_workspace(name: &str, edits: &[(&str, &str)]) -> std::path::PathBu
 }
 
 /// `dir/lib/django.rerail`, the Django pack's library (`packs/django/rules/lib`) as the tree has it now: a program of
-/// `dir` includes `lib/django.rerail` beside it, as the pack's own rules do. A hard link, or a copy across volumes; not
-/// a symbolic link, which the file observer lists as no directory.
+/// `dir` includes `lib/django.rerail` beside it, as the pack's own rules do. A copy of its own: not a symbolic link,
+/// which the file observer lists as no directory, and not a hard link, through which a later copy onto it (another
+/// test's, into the same directory) truncated the checkout's own library to nothing, and every test after it, and the
+/// farm's mirror of the checkout, read an empty pack ("relation dj_qs_root is read by the rule for hk and not
+/// declared"). A target already there is removed first, so a copy never opens the source as its own target.
 fn django_beside(dir: &std::path::Path) {
     let lib = crate::source_tree::root().expect("a checkout").join("packs/django/rules/lib/django.rerail");
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     let to = dir.join("lib/django.rerail");
-    // Placed once: a copy onto the hard link would truncate the pack's own file, read empty by every test after.
-    if to.exists() {
-        return;
+    match std::fs::remove_file(&to) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("{}: {e}", to.display()),
     }
-    if std::fs::hard_link(&lib, &to).is_err() {
-        std::fs::copy(&lib, &to).unwrap();
-    }
+    assert!(std::fs::metadata(&lib).unwrap().len() > 0, "{}: the checkout's Django library is empty", lib.display());
+    std::fs::copy(&lib, &to).unwrap();
 }
 
 /// `anc` and `old_anc`'s rows of a run of `program` over `dir`'s workspace.
@@ -3928,7 +4220,7 @@ fn a_place_relation_with_spans_and_tape_values_is_read_on_the_cpu() {
     let program = "#include \"core.rerail\"\n.language python\n\
         .decl ann_name(x: symbol, l: number)\nann_name(x, l) :- kind(s, \"string\"), parsed(s, \"annotation\", r), within(n, r), text(n, x), node_line_number(n, l).\n\
         .decl host_name(x: symbol, l: number)\nhost_name(x, l) :- kind(n, \"identifier\"), text(n, x), node_line_number(n, l).\n\
-        .decl todo(l: number)\ntodo(l) :- source(_, sp), line_regex_match(\"TODO\", sp, m), match_line_number(m, l).\n\
+        .decl todo(l: number)\ntodo(l) :- document_source(_, sp), line_regex_match(\"TODO\", sp, m), place_line_number(m, l).\n\
         .decl lines(k: symbol, x: symbol, l: number)\nlines(\"ann\", x, l) :- ann_name(x, l).\nlines(\"host\", x, l) :- host_name(x, l).\nlines(\"todo\", \"TODO\", l) :- todo(l).\n.output lines\n";
     let file = "x: \"List[Node]\" = 1\n# TODO\ny = 2\n";
     let (_, rows) = batch_run_on("places-values-cpu", &[("a.py", file)], program, "lines", crate::code_rule_dsl::typing::file_local::Binding::Cpu);

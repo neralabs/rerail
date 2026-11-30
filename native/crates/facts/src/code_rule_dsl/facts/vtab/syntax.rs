@@ -58,6 +58,7 @@ pub mod normalized;
 // cratify: `python_parts` is rerail-lang-python's (it mounts it)
 use core_rr::Family;
 pub mod guests;
+pub mod matcher_roots;
 pub mod granules;
 pub mod paths;
 mod units;
@@ -69,6 +70,7 @@ mod cells;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod device_chunk;
 pub mod view_docs;
+pub mod forms;
 use guests::GuestRows;
 
 /// Which projection of the tree a batch serves.
@@ -403,6 +405,16 @@ pub struct LongTexts {
     counted: std::sync::OnceLock<usize>,
 }
 
+/// `bytes`' characters: the bytes that begin one (`@text_len`).
+fn chars(bytes: &[u8]) -> i64 {
+    bytes.iter().filter(|&&c| (c as i8) >= -0x40).count() as i64
+}
+
+/// The spaces, tabs and form feeds `bytes` start with (`@indent`).
+fn indent_of(bytes: &[u8]) -> i64 {
+    bytes.iter().take_while(|&&c| matches!(c, b' ' | b'\t' | 0x0c)).count() as i64
+}
+
 impl LongTexts {
     fn new(nodes: Arc<dyn Source>, batch: &Arc<Batch>) -> Self {
         Self { nodes, batch: Arc::clone(batch), counted: std::sync::OnceLock::new() }
@@ -480,13 +492,28 @@ impl LongTexts {
     /// The length in characters of node, token or span `n`'s text (`@text_len`): strlen of its text, counted in its
     /// bytes where they lie (`in_source`: the bytes that begin a character).
     pub fn text_len(&self, n: i64) -> Option<i64> {
-        self.in_source(n, |bytes| bytes.iter().filter(|&&c| (c as i8) >= -0x40).count() as i64)
+        self.in_source(n, chars)
     }
 
     /// How many spaces, tabs and form feeds node, token or span `n`'s text starts with (`@indent`), counted in its
     /// bytes where they lie (`in_source`): a line's whitespace before column k is `@indent(line) >= k`.
     pub fn indent(&self, n: i64) -> Option<i64> {
-        self.in_source(n, |bytes| bytes.iter().take_while(|&&c| matches!(c, b' ' | b'\t' | 0x0c)).count() as i64)
+        self.in_source(n, indent_of)
+    }
+
+    /// `f` of line `n`'s bytes where its document's source holds them (`line_text_len`, `line_indent`): a line's id is
+    /// its number in its document (decision 0724 §3), 0 the whole source (`source`'s), else its line in the
+    /// document's lines (`LineTable::text_of`). None past its last line or for a document not in the batch.
+    fn in_line<R>(&self, n: i64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let (key, l) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let p = &self.batch.docs[self.batch.docs.position(key)?];
+        let source = p.facts.source.as_bytes();
+        let [a, b] = match l {
+            0 => [0, source.len() as u32],
+            l if (l as usize) <= p.f().lines.count() => p.f().lines.text_of(l as usize, source),
+            _ => return None,
+        };
+        source.get(a as usize..b as usize).map(f)
     }
 
     /// Node `n`'s structural digest's 64 hex digits (`@tree_digest_hex`), read in its projection's hashes
@@ -723,6 +750,8 @@ impl Source for LongTexts {
             "tree_digest_hex" => self.digest_hex(n).map(Value::Text),
             "text_len" => self.text_len(n).map(Value::Integer),
             "indent" => self.indent(n).map(Value::Integer),
+            "line_text_len" => self.in_line(n, chars).map(Value::Integer),
+            "line_indent" => self.in_line(n, indent_of).map(Value::Integer),
             "node_path" => self.batch.node_path(n).map(Value::Integer),
             "path_node" => self.batch.path_node(n).map(Value::Integer),
             "path_unit" => self.batch.path_unit(n).map(Value::Integer),
@@ -3657,9 +3686,13 @@ struct LineReads {
     number: bool,
     document: bool,
     text: bool,
+    end_line: bool,
+    col: bool,
     numbers: Vector<[i64; 2]>,
     documents: Vector<[i64; 2]>,
     texts: Vector<[i64; 2]>,
+    end_lines: Vector<[i64; 2]>,
+    cols: Vector<[i64; 2]>,
 }
 
 /// A text's matches of one pattern: each match's groups as (match, group, start, end), offsets in the text.
@@ -3720,6 +3753,8 @@ impl Extra {
                 number: read("line_number"),
                 document: read("line_document"),
                 text: read("line_text"),
+                end_line: read("line_end_line_number"),
+                col: read("line_start_column"),
                 ..LineReads::default()
             },
             match_reads: MatchReads {
@@ -3796,6 +3831,13 @@ impl Extra {
         }
         if r.text && text_too {
             r.texts.push([sp, string(body) as i64]);
+        }
+        // Its end is the line holding its last byte (the whole source's last line), and it starts at column 0.
+        if r.end_line {
+            r.end_lines.push([sp, last as i64]);
+        }
+        if r.col {
+            r.cols.push([sp, 0]);
         }
     }
 
@@ -4231,7 +4273,13 @@ impl Extra {
             out.push(("rx_span", relation(&["p", "c", "j", "g", "m"], &mut self.rx_spans.iter().map(|&[p, c, j, g, m]| rerail_facts_base::row![atom(p), c, j, atom(g), m])).with_atoms(&[true, false, false, true, false])));
         }
         let l = &self.line_reads;
-        for (on, name, rows) in [(l.number, "line_number", &l.numbers), (l.document, "line_document", &l.documents), (l.text, "line_text", &l.texts)] {
+        for (on, name, rows) in [
+            (l.number, "line_number", &l.numbers),
+            (l.document, "line_document", &l.documents),
+            (l.text, "line_text", &l.texts),
+            (l.end_line, "line_end_line_number", &l.end_lines),
+            (l.col, "line_start_column", &l.cols),
+        ] {
             if on && l.own {
                 let columns = crate::code_rule_dsl::facts::core::input_columns(name).expect("a typed read's columns");
                 let made = relation(columns, &mut rows.iter().map(|&[x, v]| if name == "line_text" { rerail_facts_base::row![x, atom(v)] } else { rerail_facts_base::row![x, v] }));
@@ -7626,6 +7674,8 @@ pub fn with_nearest(
 pub trait AstWave: Send + Sync {
     /// How many matchers the wave runs.
     fn len(&self) -> usize;
+    /// Each matcher's structural identity (`matcher_roots`' key).
+    fn identities(&self) -> Vec<[u8; 32]>;
     /// Each matcher's relation over `tapes` (each a batch document's facts, tape and path, its projection `at`): its
     /// matched nodes, and the captures it binds, staged (a batch's group goes on in its block relation, decision 0494).
     fn matched(
@@ -7655,6 +7705,10 @@ impl Matchers {
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Its matchers' identities as `matcher_roots` names them.
+    pub fn identities(&self) -> Vec<[i64; 2]> {
+        self.0.as_ref().map_or_else(Vec::new, |wave| wave.identities().iter().map(matcher_roots::words).collect())
     }
     /// `AstWave::node_columns`.
     pub fn node_columns(&self) -> Vec<(String, Vec<usize>)> {
