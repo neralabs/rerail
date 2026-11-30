@@ -295,7 +295,7 @@ around it.
      it with its id kept stores the person's copy (`<id>-copy`) where the original is; approving the copy turns the
      original off there. Save a pack's `.rerail` rule as `<tmp>/<name>.rerail` and work on that copy: the files it includes
      from beside it in the pack (`lib/<name>.rerail`) come with it. A test of the pack's that reads its files from beside
-     it in the pack (`from "…"`) cannot run from your copy, and npm does not ship those files: remove it first, write the
+     it in the pack (`from "…"`) cannot run from your copy, whose folder does not have those files: remove it first, write the
      cases your change touches inline (`rules test` fails, and `rules add` refuses the copy, until one of its tests
      runs), and say in the read-back that the pack's own tests are left out. To read what a
      relation such as `dj_qs` means, look in the installed pack's library
@@ -308,8 +308,8 @@ around it.
    [references/rule-quality.md](references/rule-quality.md#the-fix-ladder). Add the misfire to an `exactly` test as a file it
    must let through (a `passed` case in a JSON draft), and show it was wrong before: run it against the current rule and see
    it reported. Code it should report and misses is the other way round: an `.expect` (a `caught` case) that fails
-   against the current rule. Keep every earlier test; a JSON rule's cases come from its draft file or, without it, are rebuilt from the
-   rule's description and the repo. A change to what the rule checks may need its scope too (a rule across files reads
+   against the current rule. Keep every earlier test, except a pack's test that reads files from beside it (step 2); a
+   JSON rule's cases come from its draft file or, without it, are rebuilt from the rule's description and the repo. A change to what the rule checks may need its scope too (a rule across files reads
    both sides): change both here, not in Scope. Where what it catches changes, rewrite its description and message to
    match, and name a new description in the Changed line. Raise the revision by one for the person's own rule; keep it
    for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
