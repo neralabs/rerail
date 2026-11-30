@@ -935,6 +935,134 @@ fn part1_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, first: usize, size: 
     out
 }
 
+/// One step of the table (`STEP_TABLE`, read off `run_step` by the generator) from `place` at record `i`, the walk at
+/// `depth` with the levels' kinds `kinds` (the text's): the next place (`places` refused, `places + 1` ended), the
+/// counts as `P1Count`'s, and the kind it opens or the level it closes (in `kinds`).
+fn table_step(src: &[u8], lexed: &rerail_json_aot::Lexed, place: u32, i: usize, kinds: &mut Vec<u8>, d: &mut P1Count, places: u32) -> u32 {
+    use rerail_json_aot::middle::*;
+    let (starts, count) = (&lexed.starts, lexed.count);
+    let class = |r: usize| STEP_CLASS[src[starts[r] as usize] as usize] as usize;
+    let next_class = if i + 1 < count { class(i + 1) } else { STEP_CLASS[src[lexed.len] as usize] as usize };
+    let k = 2 * ((place as usize * STEP_CLASSES + class(i)) * STEP_CLASSES + next_class);
+    let (w, c) = (STEP_TABLE[k], STEP_TABLE[k + 1]);
+    let next = w & 63;
+    if next == places {
+        return places;
+    }
+    let depth = kinds.len() - 1;
+    if (c & STEP_CHECK_DEPTH_MAX != 0 && depth == STEP_DEPTH)
+        || (c & STEP_CHECK_DEPTH_POS != 0 && depth == 0)
+        || (c & STEP_CHECK_END != 0 && i + 1 != count)
+        || (c & STEP_CHECK_LAST != 0 && class(count - 1) as u32 != (c >> 8) & 255)
+    {
+        return places;
+    }
+    for o in (0..4).map(|k| (w >> (16 + 4 * k)) & 15).take_while(|&o| o != 0) {
+        // SAFETY: P1Count's calls read nothing.
+        unsafe {
+            match o {
+                STEP_OP_CHILD => d.child(starts[i] as u64),
+                STEP_OP_CHILD_PREV => d.child(starts[i - 1] as u64),
+                STEP_OP_OPEN => rerail_json_aot::middle::Out::open(d, 0, starts[i] as u64),
+                STEP_OP_CLOSE => rerail_json_aot::middle::Out::close(d, 0),
+                STEP_OP_TOKEN => {
+                    let t = token_at(src, lexed, i);
+                    if t.kind == NONE || t.err != NONE {
+                        return places;
+                    }
+                    if t.nodes > 0 {
+                        d.child(starts[i] as u64);
+                        d.nodes += t.nodes - 1;
+                        d.last_start = t.last;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    // A level opened: its kind its opener's bracket's (the text's; B's kinds); the entry names the level it is in.
+    if (w >> 8) & 255 != 0 {
+        kinds.push((rerail_json_aot::BRACKET[src[starts[i] as usize] as usize] - 1) >> 1);
+    }
+    if next == STEP_POP {
+        kinds.pop();
+        return STEP_CONT[*kinds.last().unwrap() as usize] as u32;
+    }
+    next
+}
+
+/// The table (`STEP_TABLE`) is `run_step`: from every place at every record of every file, the levels below being the
+/// text's, one step of each gives the same place, nodes, frame summary and last start; and the table's walk from the
+/// file's start is the serial walk.
+#[test]
+fn json_step_table_is_run_step() {
+    use rerail_json_aot::middle::{Entry, STEP_CONT, STEP_DEPTH, STEP_PLACES, Stop, run_step};
+    let places = STEP_PLACES as u32;
+    let mut all = files();
+    all.extend(nested());
+    for f in ["[1, 2, 3]", "{\"a\": [], \"b\": {}, \"c\": [[]], \"d\": [{}]}", "[1, 2,]", "[1 2]", "{}", "[]", "1", "\"s\"", "{\"a\" 1}", "[}", "{]", "[[]", "[]]"] {
+        all.push(f.as_bytes().to_vec());
+    }
+    all.push(json_of(30_000, 3));
+    let (mut steps, mut files_n) = (0usize, 0);
+    for f in &all {
+        let (buf, n) = (rerail_json_aot::padded(f), f.len());
+        let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
+        if typed.lexed.refused {
+            continue;
+        }
+        let lexed = &typed.lexed;
+        files_n += 1;
+        // The serial walk a record at a time, its levels' kinds kept (the text's), the table's beside it.
+        let mut real = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+        let mut tab = P1Count { ..real };
+        let (mut en, mut ret, mut place, mut tplace) = (Entry::default(), [0u8; STEP_DEPTH], 0u32, 0u32);
+        let root = STEP_CONT.len() as u8 - 1;
+        let mut kinds = vec![root];
+        for i in 0..lexed.count {
+            if place >= places {
+                break;
+            }
+            // From every place, one step, at the walk's depth with its levels.
+            for p in 0..places {
+                let mut d = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+                let mut r2 = ret;
+                let e2 = Entry { st: p as u8, ..en };
+                // SAFETY: the file is padded.
+                let want = match unsafe { run_step(&buf, lexed, &mut d, e2, &mut r2, en.depth, i + 1) } {
+                    Stop::At(e) => u32::from(e.st),
+                    Stop::Read(e) => STEP_CONT[kinds[e.depth] as usize] as u32,
+                    Stop::Done(Ok(())) => places + 1,
+                    Stop::Done(Err(_)) => places,
+                };
+                let mut k2 = kinds.clone();
+                let mut t = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+                let got = table_step(&buf, lexed, p, i, &mut k2, &mut t, places);
+                let what = format!("{:?} record {i} ({:?}), from place {p}", String::from_utf8_lossy(&f[..f.len().min(40)]), buf[lexed.starts[i] as usize] as char);
+                assert_eq!(got, want, "{what}: the next place");
+                if want < places {
+                    assert_eq!([t.nodes, t.last_start, t.fd as u32, t.fm as u32, t.fn_, t.flast], [d.nodes, d.last_start, d.fd as u32, d.fm as u32, d.fn_, d.flast], "{what}: nodes, last start, frame summary");
+                }
+                steps += 1;
+            }
+            // SAFETY: as above.
+            match unsafe { run_step(&buf, lexed, &mut real, en, &mut ret, 0, i + 1) } {
+                Stop::At(e) => (en, place) = (e, u32::from(e.st)),
+                Stop::Read(_) => panic!("the serial walk closed a level it does not know"),
+                Stop::Done(Ok(())) => place = places + 1,
+                Stop::Done(Err(_)) => place = places,
+            }
+            tplace = table_step(&buf, lexed, tplace, i, &mut kinds, &mut tab, places);
+            assert_eq!(tplace, place, "record {i}: the table's walk from the start");
+            if place < places {
+                assert_eq!(kinds.len() - 1, en.depth, "record {i}: the levels");
+                assert_eq!([tab.nodes, tab.last_start, tab.fd as u32, tab.fm as u32, tab.fn_], [real.nodes, real.last_start, real.fd as u32, real.fm as u32, real.fn_], "record {i}: the walk's counts");
+            }
+        }
+    }
+    eprintln!("the step table is run_step: {steps} steps from every place, {files_n} files");
+}
+
 /// Part 1 (`<ukl/part1_run.h>`): every span walked from every place, a lane each, composed in its chunk and through the
 /// chunks' tree: each span's place and each chunk's sum (its place, the nodes before it, the frame summary, the last
 /// node's start) are the serial walk's there, and the file's after its last chunk, at spans of 1, 3 and 16 blocks.

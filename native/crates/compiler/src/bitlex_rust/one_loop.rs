@@ -26,6 +26,9 @@ mod records;
 // Tier 2's loop from the middle.
 #[path = "one_loop/chunked.rs"]
 mod chunked;
+// Its step as a table, read off `run_step`.
+#[path = "one_loop/table.rs"]
+pub(crate) mod table;
 
 use super::{First, G, Input, Test, ident};
 use ::bitlex::syntax::{Expr, Gram, PartLen, Stmt, TokenRule};
@@ -1376,8 +1379,12 @@ fn step_of(split: &str) -> Result<String, String> {
         Ok(line.replacen(&format!("pub const {name}:"), &format!("pub const STEP_{name}:"), 1))
     };
     let places = body.lines().filter_map(|l| l.split(" => ").next()).flat_map(|p| p.split(" | ")).filter_map(|n| n.trim().parse::<usize>().ok()).max().map_or(0, |m| m + 1);
+    // The step as a table (`table`): its places' entries by their records' classes, read off `run_step` itself.
+    let cont_line = konst("CONT")?;
+    let cont: Vec<u8> = cont_line.rsplit("&[").next().and_then(|r| r.split(']').next()).ok_or_else(|| why("STEP_CONT"))?.split(", ").map(|v| v.parse().map_err(|_| why("STEP_CONT"))).collect::<Result<_, _>>()?;
+    let tab = table::text(&table::table(&body, places, &cont)?);
     Ok(format!(
-        "\n// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a\n// place, so the walk from a place to the first place past record `i` is record `i`'s step.\n\n/// The places of `run_step`'s loop.\npub const STEP_PLACES: usize = {places};\n\n/// The levels the walk opens at most (`run_step`'s levels' places).\npub const STEP_DEPTH: usize = DEPTH;\n\n/// `run_step`'s places a level returns to.\n{}\n\n/// `run_step`'s lists' cycle places.\n{}\n\n/// `run_step`'s return place of each level kind (the root's last).\n{}\n\n/// `run_step`'s cycle place of each level kind.\n{}\n\n{body}\n{write}",
+        "\n// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a\n// place, so the walk from a place to the first place past record `i` is record `i`'s step.\n\n/// The places of `run_step`'s loop.\npub const STEP_PLACES: usize = {places};\n\n/// The levels the walk opens at most (`run_step`'s levels' places).\npub const STEP_DEPTH: usize = DEPTH;\n\n/// `run_step`'s places a level returns to.\n{}\n\n/// `run_step`'s lists' cycle places.\n{}\n\n/// `run_step`'s return place of each level kind (the root's last).\n{}\n\n/// `run_step`'s cycle place of each level kind.\n{}\n\n{body}\n{tab}\n{write}",
         konst("RETS")?,
         konst("CYCLES")?,
         konst("CONT")?,
