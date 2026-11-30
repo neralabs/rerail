@@ -7,8 +7,9 @@
 // fs's callback functions:
 //   fs.readFile(p, cb)    require("fs").stat(p, cb)    import { writeFile } from "node:fs"; writeFile(p, d, cb)
 //   fs.promises.readFile(p)    fs.readFileSync(p)                                   not reported
-// The functions are the plugin's list; the module is traced through require(), process.getBuiltinModule() and
-// imports (node-trace.rerail). Reported at each call.
+// The functions are the plugin's list less `watch`: fs.promises.watch returns an async iterator of change events, not
+// an FSWatcher, so it is no drop-in replacement (packs/node/divergences.json). The module is traced through
+// require(), process.getBuiltinModule() and imports (node-trace.rerail). Reported at each call.
 
 #include "tsx/node-trace.rerail"   // module_use
 trace_module("fs").
@@ -20,9 +21,38 @@ callback_fn("lstat"). callback_fn("stat"). callback_fn("link"). callback_fn("unl
 callback_fn("lchmod"). callback_fn("lchown"). callback_fn("chown"). callback_fn("utimes"). callback_fn("realpath").
 callback_fn("mkdtemp"). callback_fn("writeFile"). callback_fn("appendFile"). callback_fn("readFile"). callback_fn("cp").
 callback_fn("glob"). callback_fn("lutimes"). callback_fn("opendir"). callback_fn("rm"). callback_fn("statfs").
-callback_fn("watch").
 
 .violation prefer_promises(at: node) code "n/prefer-promises/fs"
     "Use the fs.promises version of this function and await it instead of passing a callback."
     suppress eslint "n/prefer-promises/fs"
 prefer_promises(c) :- module_use(c, "fs", _, "call").
+
+.test reports_the_callback_api exactly
+    .fixture "a.cjs" ```
+        const fs = require('fs');
+        fs.readFile('a', cb);
+        fs.stat('a', cb);
+        ```
+    .expect "n/prefer-promises/fs" at "a.cjs":2
+    .expect "n/prefer-promises/fs" at "a.cjs":3
+.end
+
+.test silent_on_watch exactly
+    .fixture "a.cjs" ```
+        const fs = require('fs');
+        fs.watch('file', () => {});
+        ```
+    .fixture "b.mjs" ```
+        import * as fs from 'node:fs';
+        const watcher = fs.watch(dir, { recursive: true }, onChange);
+        watcher.close();
+        ```
+    .fixture "c.cjs" ```
+        const { watch } = require('fs');
+        watch('file', () => {});
+        ```
+    .fixture "d.mjs" ```
+        import { watch } from 'fs';
+        watch('file', () => {});
+        ```
+.end
