@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { planRun } from "../../scripts/release/prep/plan.mjs";
-import { commitMessage, conflictBody, prepBody, PUSH_REFSPEC, pushPlan, rejectedAsBehind, reviewerRemovalFields, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { changedEntries, commitMessage, conflictBody, prepBody, PUSH_REFSPEC, pushPlan, rejectedAsBehind, reviewerRemovalFields, staleBody, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { mergedPullRequests, packageJsonRefusal, PREP_BRANCH, prepPathRefusal, prepTitle, readStableMark, readWatermark, RELEASE_BRANCH, runKind, withStableMark, withWatermark } from "../../scripts/release/prep/rules.mjs";
 
 describe("watermark", () => {
@@ -161,23 +161,25 @@ describe("planRun", () => {
 
 describe("pushPlan", () => {
   const same = () => "{}";
+  /** A changed regular file, as `changedEntries` reads it. */
+  const edit = (path, oldMode = "100644", newMode = "100644") => ({ path, oldMode, newMode });
   it("keeps allowed paths and restores the rest with a reason", () => {
-    const plan = pushPlan({ changed: ["docs/a.md", "src/b.ts"], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "OPEN" } });
+    const plan = pushPlan({ changed: [edit("docs/a.md"), edit("src/b.ts")], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "OPEN" } });
     expect(plan.keep).toEqual(["docs/a.md"]);
     expect(plan.restore).toEqual([{ path: "src/b.ts", reason: expect.stringMatching(/release prep/) }]);
   });
   it("restores a package.json whose version changed", () => {
-    const plan = pushPlan({ changed: ["package.json"], readBefore: () => '{"version":"1.0.0"}', readAfter: () => '{"version":"1.0.1"}', startedFrom: { number: 7, state: "OPEN" } });
+    const plan = pushPlan({ changed: [edit("package.json")], readBefore: () => '{"version":"1.0.0"}', readAfter: () => '{"version":"1.0.1"}', startedFrom: { number: 7, state: "OPEN" } });
     expect(plan.restore[0].path).toBe("package.json");
   });
   it("pushes nothing when the prep PR it started from merged", () => {
-    expect(pushPlan({ changed: ["docs/a.md"], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "MERGED" } }).action).toBe("superseded");
+    expect(pushPlan({ changed: [edit("docs/a.md")], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "MERGED" } }).action).toBe("superseded");
   });
   it("has nothing to push with no changes", () => {
     expect(pushPlan({ changed: [], readBefore: same, readAfter: same, startedFrom: { number: null, state: null } }).action).toBe("nothing");
   });
 
-  const input = { changed: ["docs/a.md"], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "OPEN" }, base: "merge" };
+  const input = { changed: [edit("docs/a.md")], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "OPEN" }, base: "merge" };
   it("pushes the kept paths", () => {
     expect(pushPlan(input)).toEqual({ action: "push", keep: ["docs/a.md"], restore: [] });
   });
@@ -191,17 +193,30 @@ describe("pushPlan", () => {
     expect(pushPlan({ ...input, changed: [], merging: true }).action).toBe("push");
   });
   it("has nothing to push when every change is restored", () => {
-    expect(pushPlan({ ...input, changed: ["src/b.ts"] })).toMatchObject({ action: "nothing", keep: [] });
+    expect(pushPlan({ ...input, changed: [edit("src/b.ts")] })).toMatchObject({ action: "nothing", keep: [] });
   });
   it("keeps a package.json whose keywords alone changed", () => {
-    const plan = pushPlan({ ...input, changed: ["packs/php/package.json"], readBefore: () => '{"keywords":[]}', readAfter: () => '{"keywords":["php"]}' });
+    const plan = pushPlan({ ...input, changed: [edit("packs/php/package.json")], readBefore: () => '{"keywords":[]}', readAfter: () => '{"keywords":["php"]}' });
     expect(plan.keep).toEqual(["packs/php/package.json"]);
   });
   it("restores a package.json that is new, deleted or not JSON", () => {
-    const reason = (readBefore, readAfter) => pushPlan({ ...input, changed: ["packs/x/package.json"], readBefore, readAfter }).restore[0]?.reason;
+    const reason = (readBefore, readAfter) => pushPlan({ ...input, changed: [edit("packs/x/package.json")], readBefore, readAfter }).restore[0]?.reason;
     expect(reason(() => null, () => "{}")).toMatch(/`packs\/x\/package.json` is new/);
     expect(reason(() => "{}", () => null)).toMatch(/`packs\/x\/package.json` was deleted/);
     expect(reason(() => "{}", () => "{")).toMatch(/JSON/);
+  });
+  it("restores a link, a submodule or an executable at a path it may edit, before reading it", () => {
+    const unread = () => {
+      throw new Error("read");
+    };
+    const plan = pushPlan({ ...input, readBefore: unread, readAfter: unread, changed: [edit("docs/x.md", "000000", "120000"), edit("docs/y.md", "000000", "160000"), edit("docs/a.md", "100644", "100755"), edit("package.json", "000000", "120000"), edit("docs/z.md", "120000", "100644")] });
+    expect(plan.keep).toEqual([]);
+    expect(plan.restore.map(({ path }) => path)).toEqual(["docs/x.md", "docs/y.md", "docs/a.md", "package.json", "docs/z.md"]);
+    expect(plan.restore[0].reason).toBe("`docs/x.md` has mode 120000: release prep edits only regular files (100644)");
+    expect(plan.restore[4].reason).toBe("`docs/z.md` had mode 120000: release prep edits only regular files (100644)");
+  });
+  it("keeps a regular file added or deleted at a path it may edit", () => {
+    expect(pushPlan({ ...input, changed: [edit("docs/new.md", "000000", "100644"), edit(".changelog/fixed-x.md", "100644", "000000")] }).keep).toEqual(["docs/new.md", ".changelog/fixed-x.md"]);
   });
 });
 
@@ -265,9 +280,37 @@ describe("reviewerRemovalFields", () => {
     expect(reviewerRemovalFields(requests)).toEqual(["-f", "reviewers[]=a", "-f", "team_reviewers[]=reviewer"]);
     expect(reviewerRemovalFields([])).toEqual([]);
   });
-  it("sends an empty user list, which the API requires, when only teams were requested", () => {
-    expect(reviewerRemovalFields([{ __typename: "Team", name: "r", slug: "o/r" }])).toEqual(["-f", "reviewers[]", "-f", "team_reviewers[]=r"]);
+  it("sends only the lists that have a reviewer in them", () => {
+    expect(reviewerRemovalFields([{ __typename: "Team", name: "r", slug: "o/r" }])).toEqual(["-f", "team_reviewers[]=r"]);
   });
+});
+
+describe("changedEntries", () => {
+  it("reads each path with its old and new mode from `git diff --raw -z` output", () => {
+    const sha = "0".repeat(40);
+    const raw = `:100644 100644 ${sha} ${sha} M\0docs/a.md\0:000000 120000 ${sha} ${sha} A\0docs/x y.md\0:100644 000000 ${sha} ${sha} D\0src/b.ts\0`;
+    expect(changedEntries(raw)).toEqual([
+      { path: "docs/a.md", oldMode: "100644", newMode: "100644" },
+      { path: "docs/x y.md", oldMode: "000000", newMode: "120000" },
+      { path: "src/b.ts", oldMode: "100644", newMode: "000000" },
+    ]);
+    expect(changedEntries("")).toEqual([]);
+  });
+});
+
+describe("staleBody", () => {
+  it("says under Needs you that the run's edits no longer apply, its markers as they were", () => {
+    const body = "## Summary\n\nx\n\n<!-- release-prep-through: abc -->";
+    expect(staleBody(body)).toBe("## Summary\n\nx\n\n## Needs you\n\n- This run's edits no longer apply; the next run redoes them\n\n<!-- release-prep-through: abc -->");
+    expect(staleBody(staleBody(body))).toBe(staleBody(body));
+  });
+});
+
+it("runs every git command with hooks and the file-system monitor off", () => {
+  const push = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../scripts/release/prep/push.mjs"), "utf8");
+  expect(push.match(/execFileSync\("git"/gu)).toEqual(['execFileSync("git"']);
+  expect(push).toContain('execFileSync("git", [...GIT_HARDENING, ...args]');
+  expect(push).toContain('const GIT_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];');
 });
 
 describe("rejectedAsBehind", () => {

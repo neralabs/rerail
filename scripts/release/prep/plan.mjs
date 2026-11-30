@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // The plan step of a release-prep run (docs/release.md, "Release-prep pull request"): decides what the run checks and
-// merges origin/main into the prep branch, so the model step starts from a tree that already holds main's changes.
-// It writes <out-dir>/plan.json, which the model and push steps read, and the GitHub outputs `kind`, `since`, `stable`.
+// merges main into the prep branch, so the model step starts from a tree that already holds main's changes.
+// It writes <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `since`, `stable`. The
+// push job runs it again in its own checkout and gives push.mjs that plan.json, never the agent job's.
 //
-// Running the CLI switches the checkout to a local release-prep/main, and may leave a merge of origin/main in progress
-// (the push step's commit concludes it). It needs origin/main, origin/release-prep/main (when the prep pull request is
+// Running the CLI switches the checkout to a local release-prep/main, and may leave a merge of main in progress (the
+// push step's commit concludes it). It needs origin/main, origin/release-prep/main (when the prep pull request is
 // open) and the history back to the watermark fetched: no shallow clone. gh and npm must be available.
+// RELEASE_PREP_HEAD names the commit on main the run checks through and merges (default origin/main): the workflow
+// passes the triggering commit to both its jobs, so they reach the same merged tree. It must be on origin/main.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -68,17 +71,28 @@ function npmStable() {
   return latest;
 }
 
+/** The commit on main the run checks through: RELEASE_PREP_HEAD, which must be on origin/main, else origin/main. */
+function mainHead() {
+  const main = git("rev-parse", "refs/remotes/origin/main");
+  const asked = process.env.RELEASE_PREP_HEAD;
+  if (asked === undefined || asked === "") return main;
+  const head = git("rev-parse", "--verify", `${asked}^{commit}`);
+  if (!succeeds(() => git("merge-base", "--is-ancestor", head, main))) throw new Error(`RELEASE_PREP_HEAD ${asked} is not on origin/main`);
+  return head;
+}
+
 /** What `planRun` takes, gathered from GitHub, npm and git. */
 function gatherInput() {
   const pull = startingPull();
   const watermark = pull === null ? null : readWatermark(pull.body);
-  const log = watermark === null ? "" : git("log", "--first-parent", "--format=%H%x09%s", `${watermark}..origin/main`);
+  const head = mainHead();
+  const log = watermark === null ? "" : git("log", "--first-parent", "--format=%H%x09%s", `${watermark}..${head}`);
   const heads = new Map(mergedPullRequests(log).map(({ number }) => [number, headBranch(number)]));
   return {
     pull,
     input: {
       watermark,
-      head: git("rev-parse", "origin/main"),
+      head,
       log,
       heads,
       full: process.env.RELEASE_PREP_FULL === "true",
@@ -91,22 +105,22 @@ function gatherInput() {
 }
 
 /**
- * Puts the checkout on a local prep branch holding main's changes. "merge": the open prep pull request's branch with
- * origin/main merged in; returns the files that conflict (the merge is then aborted), else none. "fresh": a new branch
- * at origin/main; a leftover origin/release-prep/main is never overwritten.
+ * Puts the checkout on a local prep branch holding main's `head`. "merge": the open prep pull request's branch with
+ * `head` merged in; returns the files that conflict (the merge is then aborted), else none. "fresh": a new branch at
+ * `head`; a leftover origin/release-prep/main is never overwritten.
  */
-function mergeMain(base) {
+function mergeMain(base, head) {
   const remote = `origin/${PREP_BRANCH}`;
   const remoteExists = succeeds(() => git("rev-parse", "--verify", "--quiet", `refs/remotes/${remote}`));
   if (base === "fresh") {
     if (remoteExists) throw new Error(`${remote} exists but no prep pull request is open: delete the branch ${PREP_BRANCH} on the remote`);
-    git("switch", "--no-track", "-C", PREP_BRANCH, "origin/main");
+    git("switch", "--no-track", "-C", PREP_BRANCH, head);
     return [];
   }
   if (!remoteExists) throw new Error(`the prep pull request is open but ${remote} is not fetched`);
   git("switch", "--no-track", "-C", PREP_BRANCH, remote);
   try {
-    git("merge", "--no-commit", "--no-ff", "origin/main");
+    git("merge", "--no-commit", "--no-ff", head);
     return [];
   } catch (error) {
     const conflicts = git("diff", "--name-only", "--diff-filter=U").split("\n").filter((path) => path !== "");
@@ -119,7 +133,7 @@ function mergeMain(base) {
 function main(outDir) {
   const { pull, input } = gatherInput();
   let plan = planRun(input);
-  if (plan.kind !== "skip") plan = planRun({ ...input, conflicts: mergeMain(plan.base) });
+  if (plan.kind !== "skip") plan = planRun({ ...input, conflicts: mergeMain(plan.base, input.head) });
   const mergedTree = plan.kind === "incremental" || plan.kind === "full" ? git("write-tree") : null;
   mkdirSync(outDir, { recursive: true });
   const startedFrom = { number: pull?.number ?? null, state: pull?.state ?? null };
