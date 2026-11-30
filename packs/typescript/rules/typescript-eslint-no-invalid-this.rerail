@@ -26,7 +26,10 @@ no_invalid_this(t, "Pass the value in as a parameter instead of using `this`, wh
 no_invalid_this(t, "`this` here is whatever the function this callback is passed to binds, and undefined if it binds none. If it binds one (a Mocha test or hook, a Cypress command, a library callback), keep the `function` (an arrow function would lose that `this`) and declare its type as the first parameter: `function (this: Mocha.Context)`. Otherwise pass the value in as a parameter.") :-
     invalid_this(t, s), callback(s).
 .decl invalid_this(t: node, s: node)  // t's `this` is undefined in its frame s
-invalid_this(t, s) :- kind(t, "this"), !field(_, "pattern", t), this_owner(t, s), invalid_frame(s).
+invalid_this(t, s) :- kind(t, "this"), !field(_, "pattern", t), !type_this(t), this_owner(t, s), invalid_frame(s).
+// type_this(t): `this` in a type, which is no ThisExpression: `m(): this is T`, `asserts this`.
+.decl type_this(t: node)
+type_this(t) :- kind(t, "this"), child(p, t, _), (kind(p, "type_predicate") ; kind(p, "asserts")).
 // callback(f): a `function` (or generator) expression that is itself an argument of a call or `new`.
 .decl callback(f: node)
 callback(f) :- (kind(f, "function_expression") ; kind(f, "generator_function")), child(a, f, _), kind(a, "arguments").
