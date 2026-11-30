@@ -2089,6 +2089,60 @@ short(t) :- kind(i, "identifier"), text(i, t), n = @strlen(t), n = 3.
     }
 }
 
+/// Decision 0724: on the CPU, setfix's join classes run a text test no literal part takes (a regex `match`, a
+/// `contains`) by their `Func` part, as the walk's `Step::Test` runs it (its matcher, its kept verdicts, else
+/// `strings::test`); their rows are the walk's. Each rule runs by the walk, by its class, and checked: a node's text
+/// matched, a text containing another, a made text matched, and a test wanted false. And a string join (`join t sep
+/// "," : { … }`, the walk's `Step::StrJoin`) by the same part: a line's identifiers joined.
+#[test]
+fn a_text_test_is_run_by_setfixs_class_as_by_its_walk() {
+    let source: String = (0..60).map(|i| format!("v{} = m{}.f{}(hit, v{})\n", i % 7, i % 2, i % 3, i % 5)).collect();
+    let program = r#"#include "core.rerail"
+.language python
+.decl low(t: symbol)
+low(t) :- kind(i, "identifier"), text(i, t), match("v[0-3]", t).
+.decl with_f1(t: symbol, l: number)
+with_f1(t, l) :- kind(c, "call"), text(c, t), contains("f1", t), line(c, l).
+.decl dotted(x: symbol)
+dotted(x) :- kind(i, "identifier"), text(i, t), x = @concat(t, ".a"), match("v[0-9][.]a", x).
+.decl other(t: symbol)
+other(t) :- kind(i, "identifier"), text(i, t), !match("v[0-3]", t).
+.decl idl(l: number, t: symbol)
+idl(l, t) :- kind(i, "identifier"), text(i, t), line(i, l).
+.decl joined(l: number, s: symbol)
+joined(l, s) :- idl(l, _), s = join t sep "," : { idl(l, t) }.
+.output low, with_f1, dotted, other, joined
+"#;
+    let outs = ["low", "with_f1", "dotted", "other", "joined"];
+    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    let mut runs = Vec::new();
+    for how in ["walk", "class", "check"] {
+        // The run's own scope, held here: its counts are read before it ends.
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let funcs = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_funcs.load(std::sync::atomic::Ordering::Relaxed);
+        // Each run its own corpus, its files' contents their own (a comment): none reads another's kept rows.
+        let (a, b) = (format!("# {how}\n{source}"), format!("# {how}\nhit = g(1)\nother = hit\n"));
+        let dir = corpus(&format!("test-class-{how}"), &[("a.py", a.as_str()), ("b.py", b.as_str())]);
+        let go = || run(&dir, program, &outs);
+        let got = match how {
+            "walk" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(false, go),
+            "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
+            _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
+        };
+        // Why a class did not run (`RERAIL_PROF` set): its refusals and its chains not built.
+        let why = || rerail_prof::stages().keys().filter(|k| k.starts_with("setfix class:")).cloned().collect::<Vec<_>>().join("\n");
+        assert_eq!(funcs() > 0, how != "walk", "{how}: tests run by a class's part ({} runs)\n{}", funcs(), why());
+        runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
+    }
+    let (_, walk) = &runs[0];
+    for (k, rel) in outs.iter().enumerate() {
+        assert!(!walk[k].is_empty(), "{rel}: the walk makes rows");
+    }
+    for (how, got) in &runs[1..] {
+        assert_eq!(got, walk, "{how}: the walk's rows");
+    }
+}
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
 /// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.

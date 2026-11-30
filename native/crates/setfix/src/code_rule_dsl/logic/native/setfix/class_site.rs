@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::text::{Book, FuncCall, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
+use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
 use rerail_join_classes::view::{NodeBytes, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
@@ -774,6 +774,12 @@ enum TextPart {
     /// Its step's function (`Kind::Func`) into slot `to`, or (`test`) compared with it: a text made (its place in the
     /// book) or (`found`) the atom it is. `made`: bit `k` where argument `k` is a made text (read from the book).
     Func { to: usize, found: bool, test: bool, made: u8 },
+    /// Its step's text test (`Kind::Func`, `Step::Test` not a literal part's), the row kept where its verdict is the
+    /// step's; `made` as `Func`'s, of its subject (bit 0) and pattern (bit 1).
+    Test { made: u8 },
+    /// Its step's string join (`Kind::Func`, `Step::StrJoin`): its matches' texts, sorted and distinct, joined, into
+    /// slot `to` as a made text, or (`test`) found and compared with it.
+    StrJoin { to: usize, test: bool },
 }
 
 /// The slots `step` binds.
@@ -1120,7 +1126,9 @@ fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
     for s in j.steps[i + 1..].iter().filter(|s| s.mentions(x)) {
         let ok = match s {
             Step::Eq { .. } | Step::Ne { .. } => true,
-            Step::Test { op, p, .. } => literal_test(op) && !matches!(p, Key::Slot(y) if *y == x),
+            Step::Test { op, p, .. } if literal_test(op) => !matches!(p, Key::Slot(y) if *y == x),
+            // Any other test reads its texts from the book (`TextPart::Test`).
+            Step::Test { .. } => true,
             _ if joined(s).is_some() => true,
             Step::Func { name, .. } if made_fn(name).is_some() => true,
             // Read as a text argument, from the book (`TextPart::Func`'s `made`).
@@ -1262,6 +1270,44 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             };
             Some(Ok(vec![(Kind::TextOp, 1, Some(TextPart::Op { x: ts.op(*p), y: ts.op(*subj), op: o, keep: *want, split: true }))]))
         }
+        // Any other text test (a pattern, a regex: the walk's `strings::test`, its matcher where it has one), its
+        // subject and pattern the row's values, a made text's read from the book.
+        Step::Test { op, s: subj, p, .. } if i > 0 && !(literal_test(op) && (matches!(p, Key::Slot(_)) || [subj, p].iter().any(|k| matches!(**k, Key::Slot(x) if ts.texty(x))))) => {
+            ts.last = None;
+            if unbound(subj) || unbound(p) {
+                return Some(Err("a text test of an unbound slot"));
+            }
+            let mut made = 0u8;
+            for (k, a) in [subj, p].into_iter().enumerate() {
+                let Key::Slot(x) = *a else { continue };
+                if ts.held(x).is_some() {
+                    return Some(Err("a text test of a held cat"));
+                }
+                if ts.is_made(x) {
+                    made |= 1 << k;
+                }
+            }
+            Some(Ok(vec![(Kind::Func, 1, Some(TextPart::Test { made }))]))
+        }
+        // A string join (the walk's `Step::StrJoin`): its probe's matches joined into a made text.
+        Step::StrJoin { keys, out, bind, .. } if i > 0 => {
+            ts.last = None;
+            if keys.iter().any(|(_, k)| unbound(k) || matches!(*k, Key::Slot(x) if ts.texty(x))) {
+                return Some(Err("a string join keyed by an unbound slot or a text"));
+            }
+            if !*bind {
+                if ts.texty(*out) {
+                    return Some(Err("a string join compared with a text no symbol is"));
+                }
+                return Some(Ok(vec![(Kind::Func, 1, Some(TextPart::StrJoin { to: *out, test: true }))]));
+            }
+            if let Err(e) = made_readers(j, i, *out) {
+                return Some(Err(e));
+            }
+            ts.made.push(*out);
+            ts.last = Some(*out);
+            Some(Ok(vec![(Kind::Func, 1, Some(TextPart::StrJoin { to: *out, test: false }))]))
+        }
         // Any other function (`generic_fn`): its arguments the row's values, a made text's read from the book.
         Step::Func { name, kinds, args, out, bind, .. } if i > 0 && generic_fn(step) => {
             use crate::code_rule_dsl::logic::strings::functions::{signature, Kind as Of};
@@ -1356,8 +1402,9 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                     _ => Kind::Probe,
                 };
                 // A scan or a probe with no key of a view a range narrows reads the view's source's rows
-                // (`scan_within`): it walks.
-                if matches!(kind, Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti) && keys.is_empty() && j.ranges.get(i).copied().flatten().is_some() && matches!(src, Src::In(rel, _) if j.bound(rel).view.is_some()) {
+                // (`scan_within`): the class's rows of the view are its source's (`Data::View`), the same where the
+                // view reads every source row unfiltered (`whole`, no equalities); else it walks.
+                if matches!(kind, Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti) && keys.is_empty() && j.ranges.get(i).copied().flatten().is_some() && matches!(src, Src::In(rel, _) if j.bound(rel).view.as_ref().is_some_and(|v| !v.whole() || !v.eqs.is_empty())) {
                     return Err("a view with no key a range narrows");
                 }
                 let fused = match kind {
@@ -1433,7 +1480,10 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             }
             Ok(())
         }
-        Src::FullMulti(..) => Err("a probe by several orders"),
+        // The component's relation probed across its orders (`Rel::probe_at`), its key columns the keys': the class's
+        // probe of it by its best order, every key checked (`ordered`), finds the same rows.
+        Src::FullMulti(_, cols) if cols.len() == keys.len() && cols.iter().zip(keys).all(|(&c, &(k, _))| c == k) => Ok(()),
+        Src::FullMulti(..) => Err("a probe by several orders of other columns than its keys'"),
     }
 }
 
@@ -1566,7 +1616,10 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, us
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
             }
         }
-        Src::FullMulti(..) => unreachable!("no class reads a relation by several orders"),
+        Src::FullMulti(r, _) => {
+            let rel = &store.rels[*r];
+            (Data::Rows(&rel.data), rel.k, 0, rel.n as u32, Dead::Comp(rel), None, Some(rel))
+        }
     }
 }
 
@@ -1935,12 +1988,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 super::run_counts().class_node_texts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
+            Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q + shift] => {
+                let Step::StrJoin { keys, .. } = step else { unreachable!("a string join's part is of a string join") };
+                let book = book.clone().expect("a text part's book");
+                let call = strjoin_call(j, store, step, Arc::clone(&syms.atoms));
+                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
+                let p = FuncSetup::new(keys.iter().map(|&(_, k)| val(k)).collect(), call, into, book);
+                parts.push(Part::Func(if test { p.found(atoms, atom_hash) } else { p }));
+                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            Kind::Func if let Some(TextPart::Test { made }) = plan.texts[q + shift] => {
+                let Step::Test { s: subj, p, .. } = step else { unreachable!("a test's part is of a test") };
+                let book = book.clone().expect("a text part's book");
+                let call = test_call(j, step, made, Arc::clone(&syms.atoms), book.clone());
+                parts.push(Part::Func(FuncSetup::new(vec![val(*subj), val(*p)], call, FuncInto::Keep, book)));
+                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
             Kind::Func => {
                 let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
                 let Step::Func { name, kinds, args, .. } = step else { unreachable!("a function's part is of a function") };
                 let book = book.clone().expect("a text part's book");
                 let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, Arc::clone(&syms.atoms), book.clone());
-                let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, to, test, book);
+                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
+                let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
@@ -1968,7 +2040,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
                     TextPart::Node { .. } => unreachable!("a node text's part is `Kind::NodeText`'s"),
-                    TextPart::Func { .. } => unreachable!("a function's part is `Kind::Func`'s"),
+                    TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => unreachable!("a function's part is `Kind::Func`'s"),
                 });
                 continue;
             }
@@ -2281,6 +2353,100 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
 }
 
+/// The text of value `v` into `buf`: a made text's from `book` (`made`), else a symbol's as `Interner::with_name`
+/// reads it (no text for a value no atom is).
+fn push_text(buf: &mut String, v: i64, made: bool, atoms: &crate::content_store::atoms::Atoms, book: &Texts) {
+    if made {
+        // SAFETY: the book's texts are its own or lie where their sources are, live while the run is.
+        buf.push_str(std::str::from_utf8(unsafe { book.borrow().get(v) }.unwrap_or(&[])).unwrap_or(""));
+    } else if let Ok(a) = crate::content_store::atoms::Sym::try_from(v)
+        && atoms.with_str(a, |s| buf.push_str(s)).is_none()
+    {
+        buf.push_str(&atoms.value(a).ok().flatten().unwrap_or_default());
+    }
+}
+
+/// A text test's call as the walk's `Step::Test` makes it: its matcher's verdict where it has one (kept by symbol,
+/// decision 0478 step 2d, where it has a test's place and its subject is a symbol), else `strings::test` of its
+/// subject and pattern; a value (the row kept) where the verdict is the step's `want`.
+fn test_call<'a>(j: &'a JoinRule, step: &'a Step, made: u8, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
+    let Step::Test { op, matcher, test, want, .. } = step else { unreachable!("a test's call is of a test") };
+    let m = matcher.as_ref().map(|h| &**j.bound(h));
+    let (op, test, want) = (op.as_str(), test.as_ref().copied(), *want);
+    Box::new(move |vals: &[i64], _out: &mut Vec<u8>| {
+        let (v, p) = (vals[0], vals[1]);
+        let mut subject = String::new();
+        let hit = match (m, test, u32::try_from(v)) {
+            (Some(m), Some(t), Ok(sym)) if made & 1 == 0 => {
+                let verdicts = atoms.kept();
+                match verdicts.get(t, sym) {
+                    crate::content_store::atoms::PASSES => true,
+                    crate::content_store::atoms::FAILS => false,
+                    _ => {
+                        push_text(&mut subject, v, false, &atoms, &book);
+                        let hit = m.is_match(&subject);
+                        verdicts.put(t, sym, hit);
+                        hit
+                    }
+                }
+            }
+            (Some(m), ..) => {
+                push_text(&mut subject, v, made & 1 != 0, &atoms, &book);
+                m.is_match(&subject)
+            }
+            (None, ..) => {
+                let mut pattern = String::new();
+                push_text(&mut pattern, p, made & 2 != 0, &atoms, &book);
+                push_text(&mut subject, v, made & 1 != 0, &atoms, &book);
+                crate::code_rule_dsl::logic::strings::test(op, &subject, &pattern)
+            }
+        };
+        if hit == want { FuncOut::Num(1) } else { FuncOut::None }
+    })
+}
+
+/// A string join's call as the walk's `Step::StrJoin` makes it: its probe of a row's key values (`cands::candidates`,
+/// the step's own hints and memo), each live match that holds its keys and tests read as its `by` columns then `x`
+/// (numbers before symbols, a symbol by its text), sorted, distinct, and their `x` texts joined by `sep`.
+fn strjoin_call<'a>(j: &'a JoinRule, store: &'a Store, step: &'a Step, atoms: Arc<crate::content_store::atoms::Atoms>) -> FuncCall<'a> {
+    let Step::StrJoin { src, keys, tests, x, by, sep, .. } = step else { unreachable!("a string join's call is of a string join") };
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Sortable {
+        Number(i64),
+        Text(String),
+    }
+    let none = Book::of_ids();
+    let name = move |v: i64| {
+        let mut t = String::new();
+        push_text(&mut t, v, false, &atoms, &none);
+        t
+    };
+    let sep_text = name(*sep);
+    let state = RefCell::new(([0u32; runs::HINTS], LastProbe::default()));
+    Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
+        let (hints, last) = &mut *state.borrow_mut();
+        let (rows, cands) = super::cands::candidates(j, src, store, vals, keys, hints, last, 0, None, false);
+        let sortable = |v: i64, sym: bool| if sym { Sortable::Text(name(v)) } else { Sortable::Number(v) };
+        let mut got: Vec<(Vec<Sortable>, String)> = Vec::new();
+        cands.any(|id| {
+            if rows.dead(id) {
+                return false;
+            }
+            let row = rows.row(id);
+            if keys.iter().zip(vals).all(|(&(c, _), &k)| row.at(c) == k) && tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) {
+                let value = if x.1 { name(row.at(x.0)) } else { row.at(x.0).to_string() };
+                got.push((by.iter().chain([x]).map(|&(c, sym)| sortable(row.at(c), sym)).collect(), value));
+            }
+            false
+        });
+        got.sort();
+        got.dedup();
+        let joined = got.into_iter().map(|(_, v)| v).collect::<Vec<_>>().join(&sep_text);
+        out.extend_from_slice(joined.as_bytes());
+        FuncOut::Text
+    })
+}
+
 /// A function's call as the walk's `Step::Func` makes it (`strings::functions::eval`): each text argument a symbol's
 /// text (`Interner::with_name`'s: no text for a value no atom is) or, its bit in `made`, a made text's from the
 /// book; each number argument its value. A number for a function of a number, a text for one of a text; else none.
@@ -2296,14 +2462,7 @@ fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings:
         for (k, (&v, kind)) in vals.iter().zip(&kinds).enumerate() {
             match kind {
                 Of::Text => {
-                    if made >> k & 1 != 0 {
-                        // SAFETY: the book's texts are its own or lie where their sources are, live while the run is.
-                        buf.push_str(std::str::from_utf8(unsafe { book.borrow().get(v) }.unwrap_or(&[])).unwrap_or(""));
-                    } else if let Ok(a) = crate::content_store::atoms::Sym::try_from(v) {
-                        if atoms.with_str(a, |s| buf.push_str(s)).is_none() {
-                            buf.push_str(&atoms.value(a).ok().flatten().unwrap_or_default());
-                        }
-                    }
+                    push_text(&mut buf, v, made >> k & 1 != 0, &atoms, &book);
                     ends[nt] = buf.len();
                     nt += 1;
                 }

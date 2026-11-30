@@ -761,10 +761,19 @@ impl<const S: usize> Step<S> for TextOp {
 }
 
 /// A function of a row's values its site computes (setfix's: the walk's `strings::functions::eval`, as its
-/// `Step::Func` calls it), each row's values those of `reads`. Its value a number into slot `to`, or a text made:
-/// its place in the book, or (`found`) the atom it is, no row where none is. `test`: compared with slot `to`, the
-/// row kept where equal, not bound. No value: no row. Rows of the same values as the row before share its value.
+/// `Step::Func` calls it, or its text test), each row's values those of `reads`. Its value a number, or a text made:
+/// its place in the book, or (`found`) the atom it is, no row where none is; bound, compared with a slot, or a test's
+/// (`FuncInto`). No value: no row. Rows of the same values as the row before share its value.
 pub struct Func;
+
+/// Where a function's value goes: bound into a slot, compared with one (the row kept where equal), or none (a test:
+/// the row kept where it has a value).
+#[derive(Clone, Copy, Debug)]
+pub enum FuncInto {
+    Bind(usize),
+    Eq(usize),
+    Keep,
+}
 
 /// A function's value for a row (`FuncSetup`'s site's call).
 pub enum FuncOut {
@@ -779,8 +788,7 @@ pub type FuncCall<'a> = Box<dyn Fn(&[i64], &mut Vec<u8>) -> FuncOut + 'a>;
 
 pub struct FuncSetup<'a> {
     reads: Vec<Val>,
-    to: usize,
-    test: bool,
+    into: FuncInto,
     book: Texts,
     found: Option<(*const u8, fn(&[u8]) -> u64)>,
     call: FuncCall<'a>,
@@ -789,10 +797,9 @@ pub struct FuncSetup<'a> {
 }
 
 impl<'a> FuncSetup<'a> {
-    /// A function of `reads` by the site's `call`, its value into slot `to` (compared with it where `test`), a text
-    /// made into `book`.
-    pub fn new(reads: Vec<Val>, call: FuncCall<'a>, to: usize, test: bool, book: Texts) -> Self {
-        FuncSetup { reads, to, test, book, found: None, call, last: Default::default() }
+    /// A function of `reads` by the site's `call`, its value `into`, a text made into `book`.
+    pub fn new(reads: Vec<Val>, call: FuncCall<'a>, into: FuncInto, book: Texts) -> Self {
+        FuncSetup { reads, into, book, found: None, call, last: Default::default() }
     }
 
     /// Its text the atom it is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where none is.
@@ -838,14 +845,11 @@ impl<const S: usize> Step<S> for Func {
                     v
                 }
             };
-            match v {
-                Some(v) if s.test => {
-                    if c.cols[s.to][r] != v {
-                        c.live[r / 64] &= !(1 << (r % 64));
-                    }
-                }
-                Some(v) => c.cols[s.to][r] = v,
-                None => c.live[r / 64] &= !(1 << (r % 64)),
+            match (v, s.into) {
+                (Some(v), FuncInto::Bind(to)) => c.cols[to][r] = v,
+                (Some(v), FuncInto::Eq(to)) if c.cols[to][r] == v => {}
+                (Some(_), FuncInto::Keep) => {}
+                _ => c.live[r / 64] &= !(1 << (r % 64)),
             }
         }
         next(c);
