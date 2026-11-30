@@ -2571,6 +2571,8 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
 mod dedup_lanes;
 pub mod reads;
 mod stage_lanes;
+#[cfg(feature = "test-hooks")]
+pub use stage_lanes::scan_looks_at_lanes;
 
 struct Bufs {
     l: *const i64,
@@ -3657,8 +3659,12 @@ unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
         return;
     }
     let mut acc = [0u32; 17];
-    for r in t0..t1.min(cands.n) {
-        scan_count_one(st, b, &kv, &cands, r, &mut acc);
+    if stage_lanes::scan_at_lanes(s, &cands) {
+        stage_lanes::scan_count_lanes::<{ stage_lanes::LANES }>(st, &cands, b.c, t0.min(cands.n), t1.min(cands.n), &mut acc);
+    } else {
+        for r in t0..t1.min(cands.n) {
+            scan_count_one(st, b, &kv, &cands, r, &mut acc);
+        }
     }
     if s.counter != NONE {
         for (m, &a) in acc.iter().enumerate().filter(|(_, a)| **a > 0) {
@@ -3739,6 +3745,10 @@ unsafe fn scan_scatter_range(st: &St, j: &Job, b: &Bufs, r0: u32, r1: u32) {
     let (_, cands) = st.scan_cands(b.v);
     if r0 == 0 && r1 > 0 {
         *j.totals.add(s.out_slot as usize) = (*offsets.add(cands.n as usize)).wrapping_sub(o0);
+    }
+    if stage_lanes::scan_at_lanes(s, &cands) {
+        stage_lanes::scan_scatter_lanes::<{ stage_lanes::LANES }>(st, &cands, offsets, b.o, r0.min(cands.n), r1.min(cands.n));
+        return;
     }
     let all = scan_keeps_all(s, &cands);
     kept_runs(offsets, o0, r0, r1.min(cands.n), |r, a, len| {

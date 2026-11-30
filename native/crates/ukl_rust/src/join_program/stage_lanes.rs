@@ -573,6 +573,29 @@ impl Lanes<'_> {
         (first, first + go.cast::<i32>().select(len, sr(0)))
     }
 
+    /// The lanes of `m` whose row (`id`, found in `row`) is live, has the binding's keys, passes the relation's column
+    /// tests and lies in the stage's range (`St::matches`).
+    #[inline(always)]
+    unsafe fn matched<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, id: R<N>, mut m: W<N>) -> W<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        if s.r_dead != 0 {
+            m &= !ln::rel_dead(self.dead, id).cast::<i64>();
+        }
+        for k in 0..s.nkeys.min(8) as usize {
+            m &= row.get(s.key_rcol[k]).simd_eq(self.key(b, k as u32));
+        }
+        for k in 0..s.ntests.min(8) as usize {
+            m &= row.get(s.test_a[k]).simd_eq(row.get(s.test_b[k]));
+        }
+        if s.rng != 0 {
+            m &= self.in_range(b, row);
+        }
+        m
+    }
+
     /// Bindings `t0..t1`' candidates, a tile of bindings at a time: their groups found `N` bindings a step, their
     /// places expanded into chunks of candidates, `N` candidates a step for `v`.
     unsafe fn walk<const N: usize>(&self, f: *const u8, t0: u32, t1: u32, v: &mut impl Visit<N>)
@@ -641,19 +664,7 @@ impl Lanes<'_> {
                         ln::rel_group_row(self.d, s.r_index, q)
                     };
                     row.fill(self, id);
-                    let mut m = valid.cast::<i64>();
-                    if s.r_dead != 0 {
-                        m &= !ln::rel_dead(self.dead, id).cast::<i64>();
-                    }
-                    for k in 0..nk {
-                        m &= row.get(s.key_rcol[k]).simd_eq(self.key(&b, k as u32));
-                    }
-                    for k in 0..s.ntests.min(8) as usize {
-                        m &= row.get(s.test_a[k]).simd_eq(row.get(s.test_b[k]));
-                    }
-                    if s.rng != 0 {
-                        m &= self.in_range(&b, &row);
-                    }
+                    let m = self.matched(&b, &row, id, valid.cast::<i64>());
                     if s.nlooks > 0 {
                         row.looks(self, &b, id, m);
                     }
@@ -1064,5 +1075,132 @@ impl Lanes<'_> {
                 k += N as u32;
             }
         }
+    }
+}
+
+/// The ranges of scans carrying lookups run at lanes (`scan_count_lanes`, `scan_scatter_lanes`), for a test to know
+/// the path it ran (test hooks alone).
+#[cfg(feature = "test-hooks")]
+pub static SCAN_LOOKS_AT_LANES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The ranges of scans carrying lookups run at lanes so far (`SCAN_LOOKS_AT_LANES`).
+#[cfg(feature = "test-hooks")]
+pub fn scan_looks_at_lanes() -> u64 {
+    SCAN_LOOKS_AT_LANES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a scan (`scan_count_range`'s) runs at lanes: its candidates its relation's rows in order (walk 0), read
+/// where they lie or in its view, with no walk of the tape (`has`, a parent's children); not one that keeps every
+/// candidate (`scan_keeps_all`), whose counts are ones. A scan carrying lookups (`Stage::nlooks`) is one: each
+/// matched lane's found by its probe (`St::looks_rows`), as a join's.
+pub(super) fn scan_at_lanes(s: &Stage, c: &ScanCands) -> bool {
+    c.how == 0 && s.v_has == 0 && s.v_parent == 0 && s.nkeys <= 8 && s.nslots <= 16 && !scan_keeps_all(s, c)
+}
+
+/// A scan's candidates `r..` up to `r1`, `N` a step: each step's lanes, its rows' ids (a lane past `r1` lane 0's).
+#[inline(always)]
+fn scan_step<const N: usize>(c: &ScanCands, r: u32, r1: u32) -> (W<N>, R<N>)
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let valid = (sr::<N>(r) + lane::<N>()).simd_lt(sr(r1));
+    let id0 = c.lo.wrapping_add(r);
+    (valid.cast::<i64>(), valid.select(sr::<N>(id0) + lane::<N>(), sr(id0)))
+}
+
+/// A scan's (`scan_at_lanes`) candidates `r0..r1`, all below its candidates' count: each one's count (`scan_count_one`'s,
+/// 0 or 1) into `counts`, its stage's counters added to `acc`. Its binding is the job's one (thread 0's slots).
+pub(super) unsafe fn scan_count_lanes<const N: usize>(st: &St, c: &ScanCands, counts: *mut u32, r0: u32, r1: u32, acc: &mut [u32; 17])
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let s = st.s;
+    #[cfg(feature = "test-hooks")]
+    if s.nlooks > 0 {
+        SCAN_LOOKS_AT_LANES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize), far: st.far };
+    let b = BindAt::new(&l, sr(0), false);
+    let mut row = Row::empty(&l);
+    let unheld = s.counter != NONE && st.makes_texts();
+    let (mut p0, mut q) = (si::<N>(0), [si::<N>(0); 16]);
+    let mut r = r0;
+    while r < r1 {
+        let (valid, id) = scan_step::<N>(c, r, r1);
+        row.fill(&l, id);
+        let m = l.matched(&b, &row, id, valid);
+        let mut pass = m;
+        if m.any() {
+            if s.nlooks > 0 {
+                row.looks(&l, &b, id, m);
+            }
+            let v = if s.nops > 0 { l.eval(&b, &row) } else { U::splat(0) };
+            if unheld {
+                l.texts_unheld(&b, &row, m);
+            }
+            if s.counter != NONE {
+                p0 += ones(m);
+                for (q, &bit) in q.iter_mut().zip(&s.passed).take(s.npassed.min(16) as usize) {
+                    *q += ones(if bit == NONE { m } else { m & l.out_bit(v, bit) });
+                }
+            }
+            if s.last != NONE {
+                pass &= l.out_bit(v, s.last);
+            }
+        }
+        crate::stage_prof::tally(8, u64::from(valid.to_bitmask().count_ones()));
+        crate::stage_prof::tally(9, u64::from(m.to_bitmask().count_ones()));
+        let k = ones(pass).cast::<u32>();
+        if r + N as u32 <= r1 {
+            self::st(counts.add(r as usize), k);
+        } else {
+            for x in 0..(r1 - r) as usize {
+                *counts.add(r as usize + x) = k[x];
+            }
+        }
+        r += N as u32;
+    }
+    acc[0] += p0.reduce_sum() as u32;
+    for (a, q) in acc[1..].iter_mut().zip(&q).take(s.npassed.min(16) as usize) {
+        *a += q.reduce_sum() as u32;
+    }
+}
+
+/// A scan's (`scan_at_lanes`) candidates `r0..r1`, all below its candidates' count: the kept ones (their scanned
+/// counts, `offsets`, less `o0`) out in their order from `r0`'s place, below the stage's room. A step of none kept
+/// reads no row.
+pub(super) unsafe fn scan_scatter_lanes<const N: usize>(st: &St, c: &ScanCands, offsets: *const u32, o: *mut i64, r0: u32, r1: u32)
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let s = st.s;
+    #[cfg(feature = "test-hooks")]
+    if s.nlooks > 0 {
+        SCAN_LOOKS_AT_LANES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize), far: st.far };
+    let b = BindAt::new(&l, sr(0), false);
+    let mut row = Row::empty(&l);
+    let o0 = *offsets;
+    let end = (*offsets.add(r1 as usize)).wrapping_sub(o0).min(s.cap_out);
+    let mut v = Scatter { o, run: (*offsets.add(r0 as usize)).wrapping_sub(o0), end };
+    let mut r = r0;
+    while r < r1 {
+        let (valid, id) = scan_step::<N>(c, r, r1);
+        let kept = if r + N as u32 <= r1 {
+            (ld::<N>(offsets.add(r as usize + 1)) - ld::<N>(offsets.add(r as usize))).simd_ne(sr(0)).cast::<i64>()
+        } else {
+            let at = |x: usize| if r as usize + x < r1 as usize { *offsets.add(r as usize + x + 1) != *offsets.add(r as usize + x) } else { false };
+            W::<N>::from_array(core::array::from_fn(at))
+        };
+        let w = kept & valid;
+        if w.any() {
+            row.fill(&l, id);
+            if s.nlooks > 0 {
+                row.looks(&l, &b, id, w);
+            }
+            v.put(&l, &b, &row, w);
+        }
+        r += N as u32;
     }
 }

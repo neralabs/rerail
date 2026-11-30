@@ -94,9 +94,14 @@ use rerail_blocks::vector::Vector;
             spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
             spec.extend(rules.iter().map(|r| format!("seed 0 {}", hex(r))));
             super::super::open(&db, &spec.join("\n")).unwrap();
+            let looks0 = rerail_ukl_rust::join_program::scan_looks_at_lanes();
             super::super::run(&db, "dev_test", 0).unwrap();
             let report = super::take_report();
             assert_eq!(report.as_ref().is_some_and(|r| r.refused.is_none()), device, "{report:?}");
+            // On the CPU device the scans of `a` that carry their lookups (`u`, `c`: the last rules') run at lanes.
+            if device && rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+                assert!(rerail_ukl_rust::join_program::scan_looks_at_lanes() > looks0, "a scan carrying lookups at lanes");
+            }
             if let Some(r) = &report {
                 // Its tables are sized on the device (decision 0603 step 5c): the large join, past the host's first
                 // guess of it, runs once, in its stratum's one program.

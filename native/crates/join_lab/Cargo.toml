@@ -7,7 +7,7 @@ description = "The join lab (2026-11-27): a launch of the join program the engin
 
 [features]
 # The tests' variant of the blocks it maps (one compile of each workspace crate: `check_dev_features`).
-test-hooks = ["rerail-blocks/test-hooks", "rerail-tape-format/test-hooks", "rerail-context/test-hooks", "rerail-device-metal?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-setfix?/test-hooks", "rerail-engine?/test-hooks"]
+test-hooks = ["rerail-ukl-rust/test-hooks", "rerail-blocks/test-hooks", "rerail-tape-format/test-hooks", "rerail-context/test-hooks", "rerail-device-metal?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-setfix?/test-hooks", "rerail-engine?/test-hooks"]
 # The `metal` engine (`src/metal.rs`): the program's kernel on the device, as the engine's launch chains it. Built on
 # a Mac with Metal (a farm host), as it links the engine's device code.
 metal = ["dep:rerail-device-metal", "dep:rerail-accel-gpu", "dep:rerail-device"]
