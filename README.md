@@ -92,7 +92,7 @@ Install one into `~/.rerail/packs` and add it to this repository:
 rerail packs add complexity
 ```
 
-Run in a repository Rerail is set up or started in, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
+Run in a repository Rerail is set up or started in, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet. Run in a folder Rerail does not know, a pack from a folder or tarball inside such a repository is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
 
 Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equivalent) to it.
 

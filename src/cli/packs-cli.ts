@@ -4,8 +4,8 @@
  * (`rerail-pack-<id>`, `@<scope>/rerail-pack-<id>`); a running daemon follows an install or removal without a restart.
  * `rerail packs add` also adds the packs it names to the repository of the checkout it is run in.
  */
-import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { shellWord } from "../engine/command-line.js";
@@ -33,7 +33,6 @@ import {
   rulePackShortName,
   rulesStartingOn,
   type NoFitExplanation,
-  type RulePack,
   type RulePackLocalSource,
 } from "../engine/catalog/rule-packs.js";
 import { clean, looksForText, noFitScanLines } from "../harness/setup-screens.js";
@@ -315,16 +314,25 @@ function specPackage(spec: string): string {
   return at === -1 ? spec : spec.slice(0, at);
 }
 
+/** A pack `rerail packs add` names: its id, and for a folder or tarball, the folder it is in on disk. */
+interface NamedPack {
+  readonly id: string;
+  readonly folder?: string;
+}
+
 /**
- * The ids of the loaded packs that `specs` (`packAddSpec`'s) name, whether or not the install changed them: a folder or
+ * The loaded packs that `specs` (`packAddSpec`'s) name, whether or not the install changed them, once each: a folder or
  * tarball is the pack installed from it, a package name at any version is the pack that package holds.
  */
-function namedPackIds(specs: readonly string[], catalog: RuleCatalog): string[] {
+function namedPacks(specs: readonly string[], catalog: RuleCatalog): NamedPack[] {
   const packs = [...catalog.packs.values()];
-  const named = (spec: string): RulePack | undefined => (isAbsolute(spec)
-    ? packs.find(pack => pack.localSource !== undefined && realPath(pack.localSource.path) === realPath(spec))
-    : packs.find(pack => pack.packageName === specPackage(spec)));
-  return [...new Set(specs.flatMap(spec => named(spec)?.id ?? []))];
+  const named = (spec: string): NamedPack[] => {
+    if (!isAbsolute(spec)) return packs.filter(pack => pack.packageName === specPackage(spec)).map(pack => ({ id: pack.id }));
+    const pack = packs.find(candidate => candidate.localSource !== undefined && realPath(candidate.localSource.path) === realPath(spec));
+    return pack === undefined ? [] : [{ id: pack.id, folder: statSync(spec).isDirectory() ? spec : dirname(spec) }];
+  };
+  const found = specs.flatMap(named);
+  return found.filter((pack, index) => found.findIndex(other => other.id === pack.id) === index);
 }
 
 /** What `addToCheckout` did in a checkout's repository: the packs it added, those added there already, and whether it was set up before. */
@@ -369,17 +377,63 @@ function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded
 }
 
 /**
- * Adds packs `ids` to the repository of the checkout at `cwd` in the database at `databasePath` (`addPacksTo`):
- * undefined, changing nothing, when Rerail has not recorded that checkout. Throws what the database throws.
+ * Where `addInDatabase` put packs: a checkout's repository, with what `addPacksTo` did there and, when it is not the
+ * folder the command runs in, the pack folder it is the repository of; or the packs it could put nowhere.
  */
-function addInDatabase(databasePath: string, ids: readonly string[], cwd: string, session: AgentSession | undefined): { checkout: CheckoutContext; added: CheckoutPacksAdded | AgentRefused } | undefined {
+type Placement =
+  | { readonly checkout: CheckoutContext; readonly added: CheckoutPacksAdded | AgentRefused; readonly folder?: string }
+  | { readonly unplaced: readonly string[] };
+
+/** The checkout Rerail knows that holds the folder `pack` came from, with that folder; undefined for a pack from npm or a folder outside one. */
+function holdingCheckout(database: RerailDatabase, { folder }: NamedPack): { checkout: CheckoutContext; folder: string } | undefined {
+  const checkout = folder === undefined ? undefined : lookupCheckout(database, folder);
+  return checkout === undefined || folder === undefined ? undefined : { checkout, folder };
+}
+
+/**
+ * Adds each of `packs` to the repository of the checkout holding the folder it came from, for when the command runs in
+ * no checkout Rerail knows: a pack kept in a repository is that repository's. Packs from npm, and those from a folder
+ * outside such a checkout, are unplaced.
+ */
+function placeByFolder(database: RerailDatabase, packs: readonly NamedPack[], session: AgentSession | undefined): Placement[] {
+  const held = new Map<string, { checkout: CheckoutContext; folder: string; ids: string[] }>();
+  const unplaced: string[] = [];
+  for (const pack of packs) {
+    const holding = holdingCheckout(database, pack);
+    if (holding === undefined) {
+      unplaced.push(pack.id);
+      continue;
+    }
+    const group = held.get(holding.checkout.checkoutPath) ?? { ...holding, ids: [] };
+    group.ids.push(pack.id);
+    held.set(holding.checkout.checkoutPath, group);
+  }
+  return [
+    ...[...held.values()].map(({ checkout, folder, ids }): Placement => ({ checkout, added: addPacksTo(database, checkout, ids, session), folder })),
+    ...(unplaced.length === 0 ? [] : [{ unplaced }]),
+  ];
+}
+
+/**
+ * Adds `packs` in the database at `databasePath` (`addPacksTo`): to the repository of the checkout at `cwd`, or, when
+ * Rerail has not recorded that checkout, to the repository holding each pack's folder (`placeByFolder`). Throws what
+ * the database throws.
+ */
+function addInDatabase(databasePath: string, packs: readonly NamedPack[], cwd: string, session: AgentSession | undefined): Placement[] {
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = lookupCheckout(database, cwd);
-    return checkout === undefined ? undefined : { checkout, added: addPacksTo(database, checkout, ids, session) };
+    if (checkout === undefined) return placeByFolder(database, packs, session);
+    return [{ checkout, added: addPacksTo(database, checkout, packs.map(pack => pack.id), session) }];
   } finally {
     database.$client.close();
   }
+}
+
+/** Why `rerail packs add`, run in `cwd`, added packs `ids` (every pack named, when undefined) to no repository. */
+function unknownLine(cwd: string, ids?: readonly string[]): string {
+  return `Not added to a repository${ids === undefined ? "" : `: ${ids.map(clean).join(", ")}`}: Rerail does not know ${clean(cwd)}. `
+    + "Run `rerail packs add` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).";
 }
 
 /** Why `rerail packs add` added nothing after installing: the database's `error`, and what adds the pack then. */
@@ -395,32 +449,45 @@ function refusedLine(name: string, { refused }: AgentRefused, args: readonly str
 }
 
 /**
- * Adds packs `ids` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
- * does (`addPacksTo`). Only in a checkout Rerail has recorded in `home`: anywhere else (a folder Rerail never ran in, a
- * CI machine installing packs for `rerail scan --pack`) the packs are only installed, and no database is made. From a
- * coding agent's session a set-up repository is not changed, as the API refuses it. Returns what `rerail packs add`
- * prints of it, and the problem when the database could not be read or written (`SQLITE_BUSY` past its wait while
- * another Rerail process writes, say); `args` are the command's, for the person to run.
+ * What `rerail packs add`, run in `cwd` with `args`, prints of `placement`: `someAdded` says whether another placement
+ * put packs in a repository, so the packs put nowhere are named.
  */
-function addToCheckout(ids: readonly string[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
-  if (ids.length === 0) return { lines: [] };
-  const databasePath = join(home, RERAIL_DATABASE_FILE);
-  const unknown = { lines: [`Not added to a repository: Rerail does not know ${clean(cwd)}. Run \`rerail packs add\` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).`] };
-  if (!existsSync(databasePath)) return unknown;
-  let found: ReturnType<typeof addInDatabase>;
-  try {
-    found = addInDatabase(databasePath, ids, cwd, session);
-  } catch (error) {
-    return { lines: [], problem: notAddedProblem(error) };
-  }
-  if (found === undefined) return unknown;
-  const name = repositoryName(found.checkout.checkoutPath);
-  return { lines: "refused" in found.added ? [refusedLine(name, found.added, args)] : addedLines(name, found.added, home, found.checkout.checkoutPath) };
+function placementLines(placement: Placement, { args, home, cwd, someAdded }: { args: readonly string[]; home: string; cwd: string; someAdded: boolean }): string[] {
+  if ("unplaced" in placement) return [unknownLine(cwd, someAdded ? placement.unplaced : undefined)];
+  const { checkout, added, folder } = placement;
+  const name = repositoryName(checkout.checkoutPath);
+  return [
+    ...(folder === undefined ? [] : [`Rerail does not know ${clean(cwd)}; ${clean(folder)} is in ${clean(name)}:`]),
+    ...("refused" in added ? [refusedLine(name, added, args)] : addedLines(name, added, home, checkout.checkoutPath)),
+  ];
 }
 
 /**
- * `rerail packs add`: installs the packs named, adds them to the repository of the checkout it is run in
- * (`addToCheckout`), then lists what is installed, warning of each pack Rerail has not reviewed. It fails, after that
+ * Adds `packs` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
+ * does (`addPacksTo`). Run in no checkout Rerail has recorded in `home`, a pack from a folder or tarball inside one is
+ * added to that checkout's repository; any other pack (from npm, or a folder outside one, as on a CI machine installing
+ * packs for `rerail scan --pack`) is only installed, and no database is made. From a coding agent's session a set-up
+ * repository is not changed, as the API refuses it. Returns what `rerail packs add` prints of it, and the problem when
+ * the database could not be read or written (`SQLITE_BUSY` past its wait while another Rerail process writes, say);
+ * `args` are the command's, for the person to run.
+ */
+function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
+  if (packs.length === 0) return { lines: [] };
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  if (!existsSync(databasePath)) return { lines: [unknownLine(cwd)] };
+  let placements: Placement[];
+  try {
+    placements = addInDatabase(databasePath, packs, cwd, session);
+  } catch (error) {
+    return { lines: [], problem: notAddedProblem(error) };
+  }
+  const someAdded = placements.some(placement => !("unplaced" in placement));
+  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, someAdded })) };
+}
+
+/**
+ * `rerail packs add`: installs the packs named, adds them to the repository of the checkout it is run in, or of the one
+ * holding a pack's folder (`addToCheckout`), then lists what is installed, warning of each pack Rerail has not reviewed. It fails, after that
  * list, when the database kept it from adding the packs.
  */
 async function add(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
@@ -434,7 +501,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
     const localSource = catalog.packs.get(pack.id)?.localSource;
     return rulePackPublisher(pack.packageName) === RERAIL_PUBLISHER && localSource === undefined ? [] : [unreviewedWarning(pack, localSource)];
   });
-  const here = addToCheckout(namedPackIds(specs, catalog), args, store.home, process.cwd());
+  const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
   return 0;
