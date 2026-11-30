@@ -14,20 +14,25 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// One row per path, in order: the file described, or why it is not. The files are described on the one pool, as many
-/// at once as it has threads (a pack's 538 files took 14 s one after another).
+/// One row per path, in order: the file described, or why it is not. The files are described as jobs on the one pool,
+/// as many at once as it has threads (a pack's 538 files took 15 s one after another, 5 s on 4 threads).
 pub fn describe(paths: &[PathBuf]) -> Vec<Value> {
-    use rayon::prelude::*;
     let graphs = graphs(paths);
     let images = Descriptions::open();
-    // A job a wait inside phase 0 runs on its thread would be read as phase 0's own file (`rr::read_file` reads with the
-    // builtin reader there): it is left, and described here, after the others.
-    let rows: Vec<Option<Value>> = paths
-        .par_iter()
-        .zip(&graphs)
-        .map(|(path, graph)| rerail_accel::exec::as_job("a rule file's description", || (!phase0::active()).then(|| row(&images, path, graph.clone()))))
-        .collect();
-    rows.into_iter().zip(paths).zip(graphs).map(|((done, path), graph)| done.unwrap_or_else(|| row(&images, path, graph))).collect()
+    let rows: Vec<std::sync::OnceLock<Value>> = paths.iter().map(|_| std::sync::OnceLock::new()).collect();
+    crate::threads::scope(|jobs| {
+        for ((path, graph), slot) in paths.iter().zip(&graphs).zip(&rows) {
+            let images = &images;
+            // A job a wait inside phase 0 runs on its thread would be read as phase 0's own file (`rr::read_file`
+            // reads with the builtin reader there): it is left, and described below, after the others.
+            jobs.spawn("a rule file's description", move |_| {
+                if !phase0::active() {
+                    let _ = slot.set(row(images, path, graph.clone()));
+                }
+            });
+        }
+    });
+    rows.into_iter().zip(paths).zip(graphs).map(|((slot, path), graph)| slot.into_inner().unwrap_or_else(|| row(&images, path, graph))).collect()
 }
 
 /// The file `path` names as phase 0 seeds a program file (`rr::read_file`): canonical, and none for a JSON policy (read
