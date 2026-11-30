@@ -1148,6 +1148,52 @@ use rerail_blocks::vector::Vector;
         assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
     }
 
+    /// Decision 0603 where a stratum's rules are priced past one submission's guessed space: three rules, each a stage
+    /// the planner expects far more rows of than one table's share holds (`Plan::expected`, 100 M rows). Its tables
+    /// lie in its program's arena, mapped as its claims reach them, so the guess splits nothing: the three rules are
+    /// one program (the whole tree's run of `engine-device-addresses` on Metal, 2026-11-30: a guess past 64 MB sent a
+    /// stratum's second rule to a second program). Each head's rows are its join's.
+    #[test]
+    fn a_stratums_rules_priced_past_a_submission_stay_one_program() {
+        use super::super::spec::{ComponentSpec, Est, Line};
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch(
+            "CREATE TEMP TABLE a (c0); CREATE TEMP TABLE b (c0, c1);
+             CREATE TEMP TABLE h0 (c0, c1); CREATE TEMP TABLE h1 (c0, c1); CREATE TEMP TABLE h2 (c0, c1);
+             WITH RECURSIVE s(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM s WHERE v < 100) INSERT INTO a SELECT v FROM s;
+             WITH RECURSIVE s(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM s WHERE v < 100) INSERT INTO b SELECT v, 2 * v FROM s;",
+        )
+        .unwrap();
+        let a = format!("t:x:{}:{}:i", hex("temp.a"), hex("c0"));
+        let b = format!("t:x:{}:{}:ii", hex("temp.b"), hex("c0, c1"));
+        let rules = [format!("pos {a} v0\npos {b} v0 v1\nhead v0 v1"), format!("pos {b} v0 v1\npos {a} v0\nhead v1 v0"), format!("pos {b} v0 v1\npos {a} v1\nhead v0 v1")];
+        let mut spec = vec!["name dev_priced".to_owned(), "device".into(), "rel h0 ii empty".into(), "rel h1 ii empty".into(), "rel h2 ii empty".into()];
+        spec.extend(rules.iter().enumerate().map(|(h, r)| format!("seed {h} {}", hex(r))));
+        let mut parsed = ComponentSpec::parse(&spec.join("\n")).unwrap();
+        for line in &mut parsed.lines {
+            if let Line::Seed { est, .. } = line {
+                *est = Est(Vector::from(&[1e8; 8][..]));
+            }
+        }
+        super::super::open_spec(&db, &parsed.encode()).unwrap();
+        super::super::run(&db, "dev_priced", 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        super::super::close(&db, "dev_priced").unwrap();
+        let rows = |h: &str| -> i64 { db.query_row(&format!("SELECT count(*) FROM temp.{h}"), [], |r| r.get(0)).unwrap() };
+        assert!(r.refused.is_none(), "{r:?}");
+        assert_eq!(r.rules, 3, "the three rules in one stratum: {r:?}");
+        assert_eq!((rows("h0"), rows("h1"), rows("h2")), (100, 100, 50), "each head's join's rows: {r:?}");
+        assert_eq!(r.programs, 1, "one program, whatever its rules' guessed bytes: {r:?}");
+        assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
+    }
+
     /// A recursive component that keeps levels (decision 0311): the device's rows and each row's level are the CPU's,
     /// for a set head (its rows appended a round at a time) and a `min` lattice head (its values improved in place,
     /// the level column `lat_merge` writes). Again with each head's room one row past its rows (decision 0603's fewer

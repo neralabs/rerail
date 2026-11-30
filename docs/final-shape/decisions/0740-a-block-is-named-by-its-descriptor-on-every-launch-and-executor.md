@@ -188,7 +188,7 @@ everywhere.
 Step 7's rule over the whole tree's `native/` runs in about 25 s on the M3 Max's CPU
 device, with three join programs' batches left undone and run on the CPU instead ("a join program left undone
 (decision 0603): its last phase 0 of 1 items"); on its Metal it stops past the launch budget (0601, a stratum past one
-launch). Both are faults of the join program.
+launch). The first was a fault of the join program, the second of how a stratum's rules were encoded.
 
 - The programs left undone were a stage's node texts (`text_made`, the G13's 2d7de0c4d2) past the text arena's room:
   its phase parked, the host mapped the arena further, and the phase's texts ran again (`phase_texts`), but only a row
@@ -198,5 +198,14 @@ launch). Both are faults of the join program.
   each group its count needs. The kernel and its Rust twin alike; their digests updated.
   `a_stages_node_texts_past_the_arena_run_again_in_one_program` holds it (it failed so before). Over the tree on the
   CPU device: none left undone, 21.8 s.
-- On Metal one stratum over the whole tree is still two programs (2 rules, 2,989 rows, no naming program, rerun,
-  relaunch or remap), past the one-launch check; no crate's files alone reproduce it. Open.
+- On Metal one stratum over the whole tree was two programs (2 rules, 2,989 rows, no naming program, rerun,
+  relaunch or remap), past the one-launch check, and no crate's files alone reproduced it. Its rules were split by a
+  guess: `encode_runs_bounded` took a stratum's rules while their tables' expected bytes (`Plan::expected`, from the
+  planner's estimates) stayed under one submission's share (64 MB of a 512 MB budget), and `run_here` ran the rest as
+  a second group, a second program. That bound was for tables the host sized. A stratum's tables now lie in its
+  program's arena (`Batch::table`), whose pages are mapped as its claims reach them, so the guess reserved nothing and
+  only split the stratum. Every rule of a stratum is now encoded into its one program. `run_here` runs one group,
+  retried once after a capacity refusal, and the wave's branch for a partial encoding is gone, since one no longer
+  happens. The bound still decides only whether a component's units share the wave.
+  `a_stratums_rules_priced_past_a_submission_stay_one_program` holds it (three rules priced at 100 M rows a stage; it
+  failed so before). Over the tree on the M1 Max's Metal: 792 strata, none past the one-launch check, no finding.
