@@ -1003,7 +1003,7 @@ fn json_step_table_is_run_step() {
         all.push(f.as_bytes().to_vec());
     }
     all.push(json_of(30_000, 3));
-    let (mut steps, mut files_n) = (0usize, 0);
+    let (mut steps, mut files_n, mut reached) = (0usize, 0, 0usize);
     for f in &all {
         let (buf, n) = (rerail_json_aot::padded(f), f.len());
         let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
@@ -1053,13 +1053,22 @@ fn json_step_table_is_run_step() {
             }
             tplace = table_step(&buf, lexed, tplace, i, &mut kinds, &mut tab, places);
             assert_eq!(tplace, place, "record {i}: the table's walk from the start");
+            // The place before the next record is one of this column's (`STEP_REACH`): a run walks from those alone.
+            if place < places && i + 1 < lexed.count {
+                use rerail_json_aot::middle::{STEP_CLASS, STEP_CLASSES, STEP_CONT, STEP_REACH};
+                let class = |r: usize| STEP_CLASS[buf[lexed.starts[r] as usize] as usize] as usize;
+                let r = STEP_REACH[class(i) * STEP_CLASSES + class(i + 1)];
+                let cont = u32::from(STEP_CONT[*kinds.last().unwrap() as usize]);
+                assert!(r & (1 << place) != 0 || (r >> 31 != 0 && place == cont), "record {i}: place {place} not among its column's ({r:#x})");
+                reached += 1;
+            }
             if place < places {
                 assert_eq!(kinds.len() - 1, en.depth, "record {i}: the levels");
                 assert_eq!([tab.nodes, tab.last_start, tab.fd as u32, tab.fm as u32, tab.fn_], [real.nodes, real.last_start, real.fd as u32, real.fm as u32, real.fn_], "record {i}: the walk's counts");
             }
         }
     }
-    eprintln!("the step table is run_step: {steps} steps from every place, {files_n} files");
+    eprintln!("the step table is run_step: {steps} steps from every place, {files_n} files; {reached} places among their columns'");
 }
 
 /// Part 1 (`<ukl/part1_run.h>`): every span walked from every place, a lane each, composed in its chunk and through the

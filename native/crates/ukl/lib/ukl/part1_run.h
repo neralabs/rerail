@@ -236,7 +236,7 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
     return (v >> ((p & 3u) * 8u)) & 255u;
 }
 
-// A place's record's counts: a node started at `start` (a child of the frame open: at the low point, counted there).
+// A slot's record's counts: a node started at `start` (a child of the frame open: at the low point, counted there).
 #define UKL_P1_CHILD(p, start)                                                                                         \
     {                                                                                                                  \
         if (fd[p] == fm[p]) {                                                                                          \
@@ -247,10 +247,13 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
         ls[p] = (start);                                                                                               \
     }
 
-// Span `j`'s walk from every place at once by the table (the token pass's answers `tokens`), its records into `out`
-// (`UKL_P1_PLACES` of them), its end places into `mw` (`UKL_P1_MAP_W` words). The levels are the text's: its depth B's
-// at its start (less an empty pair's it starts inside), the kinds of those it opens on a stack, those below its start
-// B's; a level a closer closes returns every place to its enclosing level's kind's place.
+// The places a run is walked from: those its first record can be at (`UKL_P1_REACH`), in as many slots as a column has
+// at most. A place's mask is a 32-bit word's.
+#define UKL_P1_SLOTS UKL_P1_REACH_MAX
+#if UKL_P1_PLACES > 31
+#error "Part 1's walk keeps its places' candidates in a 32-bit mask"
+#endif
+
 // The kind of level `l` below run `j`'s start (B's: its opener's), out of line: the tree search inlined would hold its
 // registers through every record's step.
 UKL_ONCE uint32_t ukl_p1_below(UKL_PRIVATE const UklB* b, uint32_t j, int32_t dc, int32_t l)
@@ -259,17 +262,26 @@ UKL_ONCE uint32_t ukl_p1_below(UKL_PRIVATE const UklB* b, uint32_t j, int32_t dc
     return at == UKL_B_NONE ? UKL_P1_ROOT : (uint32_t)ukl_b_kinds(b)[at];
 }
 
+// Run `j`'s walk by the table (the token pass's answers `tokens`) from every place its first record can be at, at once,
+// a slot each: the places a step on the record before it goes to (its column's, `UKL_P1_REACH`), the place its
+// enclosing level's kind returns to when that step closes a level; the file's first record's, the root's start. Its
+// records into `out` (`UKL_P1_PLACES` of them: a place it cannot be at refused), its end places into `mw`
+// (`UKL_P1_MAP_W` words). The levels are the text's: its depth B's at its start (less an empty pair's it starts inside),
+// the kinds of those it opens on a stack, those below its start B's; a level a closer closes returns every place to
+// its enclosing level's kind's place.
 UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_LOCAL const uint32_t* tab, UKL_LOCAL uint32_t* out,
                            UKL_PRIVATE uint32_t* mw)
 {
     UklBWords m = UKL_B_M(b);
     uint32_t count = b->count, a = ukl_b_first(b, j);
     uint32_t stop = a + UKL_B_RUN < count ? a + UKL_B_RUN : count;
-    uint32_t cur[UKL_P1_PLACES], nodes[UKL_P1_PLACES], ls[UKL_P1_PLACES], fn_[UKL_P1_PLACES], fl[UKL_P1_PLACES];
-    int32_t fd[UKL_P1_PLACES], fm[UKL_P1_PLACES];
+    // A slot's place (`PLACES`: none), its place now and its counts.
+    uint32_t pl[UKL_P1_SLOTS], cur[UKL_P1_SLOTS], nodes[UKL_P1_SLOTS], ls[UKL_P1_SLOTS], fn_[UKL_P1_SLOTS], fl[UKL_P1_SLOTS];
+    int32_t fd[UKL_P1_SLOTS], fm[UKL_P1_SLOTS];
     UKL_UNROLL
-    for (uint32_t p = 0u; p < UKL_P1_PLACES; p++) {
-        cur[p] = p;
+    for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++) {
+        pl[p] = UKL_P1_PLACES;
+        cur[p] = UKL_P1_REFUSED;
         nodes[p] = 0u;
         ls[p] = UKL_P1_NONE;
         fn_[p] = 0u;
@@ -303,6 +315,21 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             below |= (uint64_t)ukl_p1_below(b, j, dcb, start - (int32_t)nbelow) << (8u * nbelow);
             nbelow++;
         }
+        // The places it can start at, into the slots.
+        uint32_t mask = 1u;
+        if (a > 0u) {
+            uint32_t r = UKL_P1_REACH(UKL_P1_CLASS(b->src[ppos]) * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[pos]));
+            mask = r & 0x7fffffffu;
+            if ((r >> 31) != 0u)
+                mask |= 1u << UKL_P1_CONT(start > 0 ? (uint32_t)below & 255u : UKL_P1_ROOT);
+        }
+        UKL_UNROLL
+        for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++)
+            if (mask != 0u) {
+                pl[p] = ukl_ctz32(mask);
+                cur[p] = pl[p];
+                mask &= mask - 1u;
+            }
         UklBStack st;
         st.lo = 0u;
         st.hi = 0u;
@@ -354,7 +381,7 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             cur[0] ^= col + popc + tk;
 #else
             UKL_UNROLL
-            for (uint32_t p = 0u; p < UKL_P1_PLACES; p++) {
+            for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++) {
                 uint32_t c = cur[p];
                 if (c >= UKL_P1_PLACES)
                     continue;
@@ -403,22 +430,34 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             ppos = pos;
         }
     }
-    UKL_UNROLL
+    // Every place's record: a slot's, refused where none (an empty run: every place's own, no node).
     for (uint32_t p = 0u; p < UKL_P1_PLACES; p++) {
         UKL_LOCAL uint32_t* x = out + UKL_P1_W * p;
-        x[0] = cur[p];
-        x[1] = nodes[p];
-        x[2] = (uint32_t)fd[p];
-        x[3] = (uint32_t)fm[p];
-        x[4] = fn_[p];
-        x[5] = fl[p];
-        x[6] = ls[p];
+        x[0] = a < stop ? UKL_P1_REFUSED : p;
+        x[1] = 0u;
+        x[2] = 0u;
+        x[3] = 0u;
+        x[4] = 0u;
+        x[5] = UKL_P1_NONE;
+        x[6] = UKL_P1_NONE;
         x[7] = UKL_P1_NONE;
     }
+    UKL_UNROLL
+    for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++)
+        if (pl[p] < UKL_P1_PLACES) {
+            UKL_LOCAL uint32_t* x = out + UKL_P1_W * pl[p];
+            x[0] = cur[p];
+            x[1] = nodes[p];
+            x[2] = (uint32_t)fd[p];
+            x[3] = (uint32_t)fm[p];
+            x[4] = fn_[p];
+            x[5] = fl[p];
+            x[6] = ls[p];
+        }
     for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++) {
         uint32_t v = 0u;
         for (uint32_t q = 0u; q < 4u && 4u * k + q < UKL_P1_PLACES; q++)
-            v |= (cur[4u * k + q] & 255u) << (8u * q);
+            v |= (out[UKL_P1_W * (4u * k + q)] & 255u) << (8u * q);
         mw[k] = v;
     }
 }

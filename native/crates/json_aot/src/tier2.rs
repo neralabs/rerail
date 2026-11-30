@@ -1380,6 +1380,11 @@ pub const STEP_CHECK_DEPTH_POS: u32 = 2;
 pub const STEP_CHECK_END: u32 = 4;
 pub const STEP_CHECK_LAST: u32 = 8;
 
+/// The place before a record is one of its previous record's column's (`compiler::bitlex_rust::one_loop::table::reach`):
+/// a bit a place, bit 31 when a step closes its level (the place its enclosing level's kind's). And the most a column has.
+pub static STEP_REACH: [u32; 64] = [0x2194, 0x2194, 0x2194, 0x2194, 0x2194, 0x2194, 0x2194, 0x2194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x1194, 0x1194, 0x1194, 0x1194, 0x1194, 0x1194, 0x1194, 0x1194, 0x84, 0x84, 0x84, 0x84, 0x10c84, 0x84, 0x84, 0x84, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x82a4, 0x84, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x80004194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x194, 0x194];
+pub const STEP_REACH_MAX: usize = 6;
+
 /// `write_range` a record at a time: the nodes of the records from `at` to `stop`, through `run_step`'s places.
 pub unsafe fn write_step(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, at: &At, stop: usize, kept: *mut u64) -> Stop {
     let mut ret = std::boxed::Box::new([0u8; DEPTH]);

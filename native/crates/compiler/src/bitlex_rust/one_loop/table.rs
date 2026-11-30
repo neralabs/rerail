@@ -485,14 +485,45 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
 }
 
 /// The table as tier 2's Rust: `STEP_CLASS`, `STEP_CLASSES`, `STEP_TABLE` and its encoding's constants.
+/// Each column's candidates (a record's class, then the next one's): the places a step on the record can go to, a bit
+/// each (every place's, when they pass 31), and bit 31 when one of them closes its level (its next place its enclosing
+/// level's kind's). The place before a record is one of its previous record's column's: a walk from a record need take
+/// no other. And the most a column has, the closing one counted once.
+pub fn reach(t: &Table) -> (Vec<u32>, usize) {
+    let n = t.classes * t.classes;
+    let mut out = vec![0u32; n];
+    let mut most = 0;
+    for (col, m) in out.iter_mut().enumerate() {
+        for p in 0..t.places {
+            let next = (t.words[p * n + col] & 63) as usize;
+            if next == POP as usize {
+                *m |= 1 << 31;
+            } else if next < t.places {
+                *m |= if t.places < 31 { 1 << next } else { (1 << 31) - 1 };
+            }
+        }
+        let k = if t.places < 31 { (*m & !(1 << 31)).count_ones() as usize } else { t.places } + (*m >> 31) as usize;
+        most = most.max(k.min(t.places));
+    }
+    (out, most)
+}
+
 pub fn text(t: &Table) -> String {
     let class: Vec<String> = t.class.iter().map(|c| c.to_string()).collect();
     let words: Vec<String> = t.words.iter().map(|w| format!("{w:#x}")).collect();
-    format!(
+    let (reach, most) = reach(t);
+    let reach: Vec<String> = reach.iter().map(|w| format!("{w:#x}")).collect();
+    let mut out = format!(
         "/// `run_step`'s record classes: each byte the step tests its own, the rest the last.\npub static STEP_CLASS: [u8; 256] = [{}];\n\n/// The record classes' count.\npub const STEP_CLASSES: usize = {};\n\n/// `run_step` as a table (`compiler::bitlex_rust::one_loop::table`): from each place, by its record's class and the\n/// next one's, a word: its next place (`STEP_POP`: its level closed; past the places: refused, the file's end), its\n/// tests (`STEP_CHECK_*`, from bit 6), the file's last record's class they want (from bit 10), its nodes' ops (4 bits\n/// each from bit 16).\npub static STEP_TABLE: [u32; {}] = [{}];\n\n/// The table's encoding.\npub const STEP_POP: u32 = {POP};\npub const STEP_OP_CHILD: u32 = {OP_CHILD};\npub const STEP_OP_CHILD_PREV: u32 = {OP_CHILD_PREV};\npub const STEP_OP_OPEN: u32 = {OP_OPEN};\npub const STEP_OP_CLOSE: u32 = {OP_CLOSE};\npub const STEP_OP_TOKEN: u32 = {OP_TOKEN};\npub const STEP_CHECK_DEPTH_MAX: u32 = {CHECK_DEPTH_MAX};\npub const STEP_CHECK_DEPTH_POS: u32 = {CHECK_DEPTH_POS};\npub const STEP_CHECK_END: u32 = {CHECK_END};\npub const STEP_CHECK_LAST: u32 = {CHECK_LAST};\n",
         class.join(", "),
         t.classes,
         t.words.len(),
         words.join(", ")
-    )
+    );
+    out.push_str(&format!(
+        "\n/// The place before a record is one of its previous record's column's (`compiler::bitlex_rust::one_loop::table::reach`):\n/// a bit a place, bit 31 when a step closes its level (the place its enclosing level's kind's). And the most a column has.\npub static STEP_REACH: [u32; {}] = [{}];\npub const STEP_REACH_MAX: usize = {most};\n",
+        t.classes * t.classes,
+        reach.join(", ")
+    ));
+    out
 }
