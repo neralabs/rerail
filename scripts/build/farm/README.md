@@ -461,6 +461,22 @@ about 70 s (31 s for the start, then ssh); the first checkout sent through the t
 then about 1 s; a command 3 s warm. When `gcloud`'s sign-in has expired its state is unknown and
 nothing starts it: `gcloud auth login` brings it back.
 
+**An EC2 instance** (`"kind": "ec2"`, with `"vm"` its instance id, `"region"`, and `"profile"` when
+not the default; farm 67) is the same through this Mac's `aws`: `ec2 start-instances` and
+`stop-instances`, each waited for. ssh reaches it through an EC2 Instance Connect Endpoint (a
+`ProxyCommand` of `aws ec2-instance-connect open-tunnel --instance-id ID`), whose security group
+is the only one the instance's lets in, so no port is open to the internet. EC2 has no limit on an
+on-demand instance's run as GCE has, so what the provider holds is set before each start
+instead: an OS shutdown stops it (never terminates it), and a CloudWatch alarm stops it once its CPU
+has idled under 2% for 30 minutes (its EC2 action needs no role). The run's `max_hours` is the
+watcher's and the drop-dead switch's, which powers the VM off at that uptime as well (below; on GCE
+too). AWS's sign-in expires as gcloud's does: `aws login` brings it back.
+
+**A GPU's counters.** At each start of a cloud guest with an NVIDIA driver, the farm sets the driver's
+`NVreg_RestrictProfilingToAdminUsers=0` (`/etc/modprobe.d`) and loads the driver again with it while
+nothing but `nvidia-persistenced` holds the GPU (`GPU_COUNTERS`): `ncu` and `nsys` then read the
+counters as the farm's user, where they failed with ERR_NVGPUCTRPERM (2026-11-30, on the V100).
+
 #### Cloud cost
 
 A cloud guest bills while it runs, so four things keep that known and bounded (2026-11-20):
@@ -481,7 +497,7 @@ A cloud guest bills while it runs, so four things keep that known and bounded (2
   a systemd timer, run every minute. The VM powers itself off (a stop: the machine's billing ends,
   its disk stays) once the farm's heartbeat file has not been touched for `deadman_minutes`. The
   watcher touches it every minute, so a VM outlives the Mac that runs it (a crash, a closed lid,
-  the network gone) by half an hour at most. Tested on 2026-11-20: fired by hand, the VM stopped,
+  the network gone) by half an hour at most, and it powers off at `max_hours` of uptime whatever the heartbeat. Tested on 2026-11-20: fired by hand, the VM stopped,
   the provider reported it stopped, and the watcher closed the ledger and said so.
 - **The user told.** A notification on this Mac at every cloud start and stop, the farm's own or
   not, and each hour a guest started outside the farm runs over budget. The dashboard's header
