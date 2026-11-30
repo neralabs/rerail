@@ -4,7 +4,7 @@
  * a pack's `.rerail` rule, which keeps the files the rule includes from beside it; and a worktree's own `.rerail` rule.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -300,6 +300,30 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     // The approved rule is unchanged until a person approves the copy.
     expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print"));
     expect(approvedNow("local-no-print")).toBe(true);
+  });
+
+  it("tests a coding agent's edit of your approved rule without writing beside the database, placing it where rules add would", async () => {
+    const repo = repository();
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, printRule("tested-no-print"));
+    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    approveRule("tested-no-print");
+    const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
+    const before = readdirSync(createdRules).sort();
+
+    writeFileSync(file, printRule("tested-no-print", { description: "Log, never print." }));
+    vi.stubEnv("CLAUDECODE", "1");
+    let tested: Awaited<ReturnType<typeof run>>;
+    try {
+      tested = await run("test", [file, "--repo", repo, "--json"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+    expect(report).toMatchObject({ ok: true, valid: true, repository: { folders: [""] } });
+    expect(report.repository).not.toHaveProperty("notNarrowed");
+    expect(readdirSync(createdRules).sort()).toEqual(before);
   });
 
   it("stores a coding agent's add of your approved rule, unchanged, as that rule, which stays approved and gets no copy", async () => {

@@ -882,7 +882,7 @@ export async function testRerailRuleFile(file: string, repo: string, session: Ag
     if ("valid" in read) return read;
     const { rerail, rule, tests, binding } = read;
     const root = repositoryIdentityLocation(repo).workspaceRoot;
-    const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => rerailEdit(rerail, editedRuleOf(database, rerail.id), database.$client.name).edit }, root, session);
+    const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => readingEdit(rerail, editedRuleOf(database, rerail.id), directory) }, root, session);
     const refusal = rerailContentRefusal(rerail, rule, tests) ?? placement.refusal;
     const pass = await rerailRepositoryPass(binding, rule.path, rule, root, passFolders(placement.folders));
     const repository = placement.unread === undefined ? pass : { ...pass, notNarrowed: placement.unread };
@@ -891,6 +891,16 @@ export async function testRerailRuleFile(file: string, repo: string, session: Ag
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+/**
+ * `file` as the edit `rules add` would store, of `base`, for `rules test` to place it: read as `rules add` reads it,
+ * under `directory`, this run's own folder, and never tested again, as `rules add`'s own edit is
+ * ({@link rerailEdit}). Its digest is the one `rules add` would store, which is all placing it reads.
+ */
+function readingEdit(file: RerailFile, base: RuleDocument | undefined, directory: string): LibraryEdit {
+  const document = (id: string): RuleDocument => ({ kind: "rerail", rule: addedRerailRule(file, base, directory, id) });
+  return { id: file.id, folder: undefined, edited: document, document: () => document(file.id) };
 }
 
 /**
