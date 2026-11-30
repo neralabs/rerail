@@ -12,7 +12,7 @@
 // edit set is the output, without a model call), "incremental" and "full".
 //
 // RELEASE_PREP_PREVIOUS names the previous run's edit set as the workflow downloaded it (absent or unreadable: none);
-// it is used only when its digest is the status comment's. RELEASE_PREP_FULL=true asks for a full pass. It needs the
+// it is used only when its digest is the status comment's. RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`). It needs the
 // history of main back to the last watermark (no shallow clone), origin/main fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>

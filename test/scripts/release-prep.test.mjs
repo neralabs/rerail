@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applyEdits, deriveEdits, editSetDigest } from "../../scripts/release/prep/edits.mjs";
 import { planRun, previousEditSet } from "../../scripts/release/prep/plan.mjs";
-import { changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, needsYouLines, PUSH_REFSPEC, pushEdits, readEditSet, statusBody, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, movedSinceAgent, needsYouLines, PUSH_REFSPEC, pushEdits, readEditSet, statusBody, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import {
   agentCommitSubject,
   mergedPullRequests,
@@ -44,6 +44,10 @@ describe("watermark", () => {
     expect(withWatermark(withWatermark("x", sha), sha).match(/release-prep-through/g)).toHaveLength(1);
     expect(readWatermark(withWatermark("<!-- release-prep-through: " + "c".repeat(40) + " -->", "d".repeat(40)))).toBe("d".repeat(40));
   });
+
+  it("writes the sha as it is, whatever it holds", () => {
+    expect(withWatermark(withWatermark("x", "a".repeat(40)), "$&$1")).toContain("through: $&$1 -->");
+  });
 });
 
 describe("digest marker", () => {
@@ -54,6 +58,10 @@ describe("digest marker", () => {
     expect(readDigest(`<!-- release-prep-digest: ${"e".repeat(63)} -->`)).toBeNull();
     expect(readDigest(withDigest(withDigest("x", "f".repeat(64)), digest))).toBe(digest);
     expect(withDigest(withDigest("x", digest), digest).match(/release-prep-digest/g)).toHaveLength(1);
+  });
+
+  it("writes the digest as it is, whatever it holds", () => {
+    expect(withDigest(withDigest("x", digest), "$&$1")).toContain("digest: $&$1 -->");
   });
 
   it("is independent of the other markers", () => {
@@ -513,6 +521,18 @@ describe("push", () => {
     expect(source.match(/execFileSync\("git"/gu)).toEqual(['execFileSync("git"']);
     expect(source).toContain('execFileSync("git", [...GIT_HARDENING, ...args]');
     expect(source).toContain('const GIT_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];');
+  });
+});
+
+describe("movedSinceAgent", () => {
+  const [head, other] = ["a".repeat(40), "b".repeat(40)];
+  it("is stale when the head the push step reads is not the one the agent job's plan read", () => {
+    expect(movedSinceAgent(other, head)).toBe(true);
+    expect(movedSinceAgent("", head)).toBe(true);
+  });
+  it("goes on when the heads are the same, or in a local run that sets no agent head", () => {
+    expect(movedSinceAgent(head, head)).toBe(false);
+    expect(movedSinceAgent(undefined, head)).toBe(false);
   });
 });
 

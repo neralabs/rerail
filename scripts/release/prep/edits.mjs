@@ -44,7 +44,7 @@ function withLead(text, lead) {
 
 const STALE = Symbol("stale");
 
-/** The file an edit changes (CHANGELOG.md for a lead), or undefined for an edit of no known shape. */
+/** The file an edit changes (CHANGELOG.md for a lead, so push.mjs refuses it as an edit of that file), or undefined for an edit of no known shape. */
 export const editPath = (edit) => (typeof edit?.lead === "string" ? CHANGELOG : typeof edit?.path === "string" ? edit.path : undefined);
 
 const isReplacement = (edit) => typeof edit.old === "string" && edit.old !== "" && typeof edit.new === "string";

@@ -305,6 +305,13 @@ export function foreignBody(open, previous) {
   return body;
 }
 
+/**
+ * Whether the Release pull request's `head`, as the push step reads it, is not the one the agent job's plan read
+ * (`agentHead`, RELEASE_PREP_AGENT_HEAD; empty when that plan found no Release pull request): the agent's edit set is
+ * then for another branch, and the run pushes nothing. A local run leaves it unset (undefined), which skips the check.
+ */
+export const movedSinceAgent = (agentHead, head) => agentHead !== undefined && agentHead !== head;
+
 /** Whether `git push` output says the Release branch moved on the remote since the push step read it: the lease failed. */
 export const leaseRejected = (stderr) => /! \[rejected\][^\n]*\((?:stale info|fetch first|non-fast-forward)\)|! \[remote rejected\][^\n]*\((?:cannot lock ref|incorrect old value)/u.test(stderr);
 
@@ -442,10 +449,10 @@ function foreignRun(outDir, pull, comments) {
   notice("release prep: a commit by someone else is on top of the Release commit, so nothing was pushed; the next rebuild runs it again");
 }
 
-/** Whether the Release pull request `pull`'s head moved since the agent job's plan read it (RELEASE_PREP_AGENT_HEAD, unset: never). */
-function movedSinceAgent(pull) {
+/** Whether the Release pull request `pull`'s head moved since the agent job's plan read it, saying so in the log. */
+function staleAgentRun(pull) {
   const agentHead = process.env.RELEASE_PREP_AGENT_HEAD;
-  if (agentHead === undefined || agentHead === pull.headRefOid) return false;
+  if (!movedSinceAgent(agentHead, pull.headRefOid)) return false;
   notice(`release prep: the Release pull request's head is ${pull.headRefOid}, not ${agentHead || "none"} as the agent job read it, so nothing was pushed; the next run redoes the work`);
   return true;
 }
@@ -454,7 +461,7 @@ function main(outDir, agentDir) {
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   if (pull === null) return notice("release prep: no Release pull request is open, so nothing to push");
-  if (movedSinceAgent(pull)) return;
+  if (staleAgentRun(pull)) return;
   const commits = headCommits({ git: (args) => git(args), gitOk, fetch: fetchHead }, pull.headRefOid);
   const comments = statusComments(gh, pull);
   mkdirSync(outDir, { recursive: true });

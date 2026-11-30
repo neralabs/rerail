@@ -146,7 +146,7 @@ const EDITABLE_PATHS = [
 
 /**
  * Whether `path` leaves its folder or is not plainly one path: an absolute path, a `.`, `..` or empty segment, or a
- * control character, so its shape says nothing of where it lands.
+ * control character (a NUL cannot even reach git), so its shape says nothing of where it lands.
  */
 const escapes = (path) => path.startsWith("/") || /[\u0000-\u001F\u007F]/u.test(path) || path.split("/").some((segment) => segment === ".." || segment === "." || segment === "");
 
