@@ -55,6 +55,10 @@ UKL_INLINE void json_t2_Tok_leaf_in(UKL_PRIVATE json_t2_Tok* d, uint32_t number,
 }
 UKL_INLINE void json_t2_Tok_close(UKL_PRIVATE json_t2_Tok* d, uint64_t end) {}
 
+// Tier 1's stored shape (`<ukl/warp.h>`'s), the masks' where unset.
+#ifndef UKL_T1_SHAPE
+#define UKL_T1_SHAPE 2
+#endif
 #ifndef UKL_T2_RECS
 #if UKL_T1_SHAPE == 2
 #define UKL_T2_RECS UKL_PRIVATE const
@@ -315,9 +319,6 @@ typedef struct json_t2_TArgs {
 } json_t2_TArgs;
 UKL_REFLECT_STRUCT(json_t2_TArgs, n, count)
 
-#ifndef UKL_T1_SHAPE
-#define UKL_T1_SHAPE 0
-#endif
 // The token at the record starting at `s`, record `r`, written; its nodes.
 UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UKL_GLOBAL uint32_t* tokens, uint32_t r)
 {

@@ -278,10 +278,11 @@ fn json_tier2_timings() {
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
-/// The device's stored shape of tier 1 (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`): 0 the records' lists, 2
-/// each lane block's masks and ranks (no COUNT: CARRY, WRITE_G, BASES, then the token pass a thread a lane block).
+/// The device's stored shape of tier 1 (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`): 2 (the default) each lane
+/// block's masks and ranks (no COUNT: CARRY, WRITE_G, BASES, then the token pass a thread a lane block), 0 the
+/// records' lists.
 fn t1_shape() -> u32 {
-    std::env::var("RERAIL_T1_SHAPE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    std::env::var("RERAIL_T1_SHAPE").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
 }
 /// The masks' shape's 16-bit words a lane block (`bitlex_lex_rust`'s `w::put_mask`): its records', each type's and
 /// its newlines' masks, its first record's and first newline's ranks in its chunk.

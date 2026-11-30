@@ -2051,7 +2051,7 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
     returns.insert("ends".into(), Ty::Bool);
     // The records' starts the walks read (`UKL_T2_RECS`): tier 1's list, or in the masks' shape (`<ukl/warp.h>`'s
     // `UKL_T1_SHAPE` 2) the token's own start alone, in the thread's word (a walk reads its first record's only).
-    out.push_str("#ifndef UKL_T2_RECS\n#if UKL_T1_SHAPE == 2\n#define UKL_T2_RECS UKL_PRIVATE const\n#else\n#define UKL_T2_RECS UKL_GLOBAL const\n#endif\n#endif\n\n");
+    out.push_str("// Tier 1's stored shape (`<ukl/warp.h>`'s), the masks' where unset.\n#ifndef UKL_T1_SHAPE\n#define UKL_T1_SHAPE 2\n#endif\n#ifndef UKL_T2_RECS\n#if UKL_T1_SHAPE == 2\n#define UKL_T2_RECS UKL_PRIVATE const\n#else\n#define UKL_T2_RECS UKL_GLOBAL const\n#endif\n#endif\n\n");
     let mut fns = String::new();
     for f in plain {
         print_fn(&lines, f, &format!("{p}{f}"), "", p, &names, &returns, &mut fns)?;
@@ -2069,9 +2069,6 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
 }} {p}TArgs;
 UKL_REFLECT_STRUCT({p}TArgs, n, count)
 
-#ifndef UKL_T1_SHAPE
-#define UKL_T1_SHAPE 0
-#endif
 // The token at the record starting at `s`, record `r`, written; its nodes.
 UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UKL_GLOBAL uint32_t* tokens, uint32_t r)
 {{

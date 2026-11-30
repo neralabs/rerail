@@ -180,12 +180,12 @@ UKL_INLINE ukl_lm ukl_g_eq_mask(UklL v, UklL t, uint32_t lane, uint32_t c __UKL_
 // in the list), the warp's a run of `total` from `at` in the block's part `dst`; `q` the lane's block. A warp of one
 // lane writes its own in place.
 //
-// The stored data's shape (`UKL_T1_SHAPE`): 0 each start and number in 32 bits; 1 in 16 bits (a measurement's: the
+// The stored data's shape (`UKL_T1_SHAPE`, 2 where unset): 0 each start and number in 32 bits; 1 in 16 bits (a measurement's: the
 // values truncated); 2 no lists: each lane block's masks (`ukl_*_put_mask`, the generator's `w::put_mask`: its
 // records', each type's and its newlines', then its chunk's records and newlines before it, a 16-bit word each) at the
 // block's place, the chunk's counts in the counts' tree (`<ukl/lex_run.h>`), every record's token the token pass's.
 #ifndef UKL_T1_SHAPE
-#define UKL_T1_SHAPE 0
+#define UKL_T1_SHAPE 2
 #endif
 #define __UKL_U16(blk) ((UKL_GLOBAL uint16_t*)(blk))
 UKL_INLINE void ukl_w_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane,
