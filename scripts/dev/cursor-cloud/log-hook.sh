@@ -7,7 +7,8 @@
 # everything and never fails the hook.
 state="$HOME/rerail-cloud-ci"
 # This call's own payload, read once: the stop test reads it, not the shared log, which another hook may have appended
-# to meanwhile; and the log line goes out in one write, so hooks running at once don't interleave theirs.
+# to meanwhile. The log line goes out in one printf: one write for a small payload, so hooks running at once don't
+# interleave theirs; a large one can be split, and check-run.mjs counts a torn line as unreadable.
 payload="$(cat)"
 printf '{"at":"%s","payload":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$payload" >>/tmp/cursor-hook-payloads.jsonl 2>/dev/null
 
