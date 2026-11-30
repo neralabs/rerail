@@ -1516,3 +1516,32 @@ fn json_tier1_masks_are_block_locals() {
         assert!(tier1.contains(part), "the write's `{part}`");
     }
 }
+
+/// `check number` as an automaton (`bitlex_check_rust::Checks::automaton`) is `check_number`: every string of up to
+/// 6 bytes of the number's and three others (a space, its padding; a '+', an 'x'), run from state 0 to the byte it
+/// stops at, its match where its state there is final.
+#[test]
+fn the_number_automaton_is_its_check() {
+    use rerail_json_aot::{NUMBER_FINAL, check_number, number_step};
+    let bytes = b"-0159.eE+x ";
+    let (mut checked, mut matched) = (0usize, 0usize);
+    for len in 0..=6u32 {
+        for code in 0..(bytes.len() as u64).pow(len) {
+            let mut b: Vec<u8> = (0..len).map(|k| bytes[(code / (bytes.len() as u64).pow(k) % bytes.len() as u64) as usize]).collect();
+            b.extend_from_slice(b"        ");
+            let (mut q, mut j) = (0u32, 0usize);
+            loop {
+                let n = number_step(q, b[j]);
+                if n == 255 {
+                    break;
+                }
+                (q, j) = (n, j + 1);
+            }
+            let got = (NUMBER_FINAL >> q & 1 != 0).then_some(j);
+            assert_eq!(got, check_number(&b), "{:?}", String::from_utf8_lossy(&b[..len as usize]));
+            checked += 1;
+            matched += got.is_some() as usize;
+        }
+    }
+    eprintln!("{checked} strings, {matched} matched");
+}

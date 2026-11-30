@@ -113,7 +113,7 @@ matches!(ROWS[usize::from(b)], 0 | 2)
 
 /// `check number`: the end of the check's grammar's match from the start of `b` (the bytes from the token's,
 /// to the padded source's end), or none.
-fn check_number(b: &[u8]) -> Option<usize> {
+pub fn check_number(b: &[u8]) -> Option<usize> {
 let mut j = 0usize;
 if matches!(b[j], 0x2d) {
 j += 1;
@@ -152,6 +152,21 @@ j += 1;
 }
 }
 Some(j)
+}
+
+/// `check number` as an automaton (`bitlex_check_rust::Checks::automaton`): each byte's class (0: no place takes it).
+pub static NUMBER_CLASS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 0, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Its step from each state (11) by each class (7): the state after it, or 255 where the match ends before it.
+pub static NUMBER_NEXT: [u8; 77] = [255, 255, 1, 255, 2, 3, 255, 255, 255, 255, 255, 2, 3, 255, 255, 255, 255, 5, 255, 255, 7, 255, 255, 255, 5, 4, 4, 7, 255, 255, 255, 5, 4, 4, 7, 255, 255, 255, 255, 6, 6, 255, 255, 255, 255, 255, 6, 6, 7, 255, 8, 9, 255, 10, 10, 255, 255, 255, 255, 255, 10, 10, 255, 255, 255, 255, 255, 10, 10, 255, 255, 255, 255, 255, 10, 10, 255];
+
+/// Its final states (a bit each): where the match may end.
+pub const NUMBER_FINAL: u32 = 0x45c;
+
+/// Its state after byte `b` from state `q`, or 255 where the match ends before `b`.
+#[inline(always)]
+pub fn number_step(q: u32, b: u8) -> u32 {
+NUMBER_NEXT[q as usize * 7 + usize::from(NUMBER_CLASS[usize::from(b)])] as u32
 }
 
 /// A `number`'s end from its first byte at `s`: its check's match, the byte after it one it may end before (the lean

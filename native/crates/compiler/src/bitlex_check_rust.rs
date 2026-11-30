@@ -46,8 +46,121 @@ impl<'a> Checks<'a> {
         let code = self.check_code(body, false)?;
         self.direct.set(false);
         let mut out = String::new();
-        let _ = write!(out, "/// `check {kind}`: the end of the check's grammar's match from the start of `b` (the bytes from the token's,\n/// to the {} end), or none.\nfn check_{}(b: &[u8]) -> Option<usize> {{\nlet mut j = 0usize;\n{}Some(j)\n}}\n\n", if padded { "padded source's" } else { "source's" }, name, code);
+        let _ = write!(out, "/// `check {kind}`: the end of the check's grammar's match from the start of `b` (the bytes from the token's,\n/// to the {} end), or none.\npub fn check_{}(b: &[u8]) -> Option<usize> {{\nlet mut j = 0usize;\n{}Some(j)\n}}\n\n", if padded { "padded source's" } else { "source's" }, name, code);
         Ok(out)
+    }
+
+    /// `check {kind}` as an automaton (`{NAME}_CLASS`, `{NAME}_NEXT`, `{NAME}_FINAL`, `{name}_step`): its states the
+    /// grammar's places (Glushkov's: 0 before any byte, then each byte's place in the grammar, the last one read), a
+    /// byte's step from a state the place after it that takes it (its class's), or `STOP` (255) where none does: the
+    /// match ends before it, and is the check's where the state is final (the rest of the grammar may match nothing).
+    /// It is `check_{name}`'s from state 0, a decision at each byte as its code's: the generator refuses a check where
+    /// two places after one take a byte. From any state it runs over a piece of a token, as the long pass walks one.
+    pub fn automaton(&self, name: &str, kind: &str, body: &Gram) -> Result<String, String> {
+        let mut places: Vec<Vec<u8>> = Vec::new();
+        let mut follow: Vec<Vec<usize>> = vec![Vec::new()];
+        let (first, last, empty) = self.glushkov(body, &mut places, &mut follow)?;
+        follow[0] = first;
+        let states = places.len() + 1;
+        if states > 32 {
+            return self.err(format!("check {kind}: {states} states, past an automaton's 32"));
+        }
+        // Each byte's class: the places that take it (none: class 0).
+        let mut sigs: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut class = [0u8; 256];
+        for b in 0..256usize {
+            let sig: Vec<usize> = (0..places.len()).filter(|&p| places[p].contains(&(b as u8))).collect();
+            if sig.is_empty() {
+                continue;
+            }
+            let k = match sigs.iter().position(|s| *s == sig) {
+                Some(k) => k,
+                None => {
+                    sigs.push(sig);
+                    sigs.len() - 1
+                }
+            };
+            class[b] = k as u8;
+        }
+        let classes = sigs.len();
+        let mut next = vec![255u8; states * classes];
+        for q in 0..states {
+            for (k, sig) in sigs.iter().enumerate().skip(1) {
+                let to: Vec<usize> = follow[q].iter().copied().filter(|p| sig.contains(&(p - 1))).collect();
+                match to.as_slice() {
+                    [] => {}
+                    [p] => next[q * classes + k] = *p as u8,
+                    _ => return self.err(format!("check {kind}: two places after one take a byte (not LL(1))")),
+                }
+            }
+        }
+        let mut fin: u32 = last.iter().fold(0, |m, &p| m | 1 << p);
+        if empty {
+            fin |= 1;
+        }
+        let up = name.to_uppercase();
+        let list = |v: &[u8]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ");
+        Ok(format!(
+            "/// `check {kind}` as an automaton (`bitlex_check_rust::Checks::automaton`): each byte's class (0: no place takes it).\npub static {up}_CLASS: [u8; 256] = [{}];\n\n/// Its step from each state ({states}) by each class ({classes}): the state after it, or 255 where the match ends before it.\npub static {up}_NEXT: [u8; {}] = [{}];\n\n/// Its final states (a bit each): where the match may end.\npub const {up}_FINAL: u32 = {fin:#x};\n\n/// Its state after byte `b` from state `q`, or 255 where the match ends before `b`.\n#[inline(always)]\npub fn {name}_step(q: u32, b: u8) -> u32 {{\n{up}_NEXT[q as usize * {classes} + usize::from({up}_CLASS[usize::from(b)])] as u32\n}}\n\n",
+            list(&class),
+            states * classes,
+            list(&next)
+        ))
+    }
+
+    /// Glushkov's sets of `g`: its first places, its last, whether it may match none; each place's bytes into
+    /// `places` (place `p` at `p - 1`), its places after into `follow` (state 0's set by the caller).
+    fn glushkov(&self, g: &Gram, places: &mut Vec<Vec<u8>>, follow: &mut Vec<Vec<usize>>) -> Result<(Vec<usize>, Vec<usize>, bool), String> {
+        fn join(follow: &mut [Vec<usize>], from: &[usize], to: &[usize]) {
+            for &p in from {
+                for &q in to {
+                    if !follow[p].contains(&q) {
+                        follow[p].push(q);
+                    }
+                }
+            }
+        }
+        Ok(match g {
+            Gram::Lit(_) | Gram::Sym(_) => {
+                places.push(self.check_first(g)?.0);
+                follow.push(Vec::new());
+                let p = places.len();
+                (vec![p], vec![p], false)
+            }
+            Gram::Seq(gs) => {
+                let (mut first, mut last, mut empty) = (Vec::new(), Vec::new(), true);
+                for g in gs {
+                    let (f, l, e) = self.glushkov(g, places, follow)?;
+                    join(follow, &last, &f);
+                    if empty {
+                        first.extend(&f);
+                    }
+                    last = if e { [last, l].concat() } else { l };
+                    empty &= e;
+                }
+                (first, last, empty)
+            }
+            Gram::Alt(gs) => {
+                let (mut first, mut last, mut empty) = (Vec::new(), Vec::new(), false);
+                for g in gs {
+                    let (f, l, e) = self.glushkov(g, places, follow)?;
+                    first.extend(f);
+                    last.extend(l);
+                    empty |= e;
+                }
+                (first, last, empty)
+            }
+            Gram::Opt(a) => {
+                let (f, l, _) = self.glushkov(a, places, follow)?;
+                (f, l, true)
+            }
+            Gram::Star(a) | Gram::Plus(a) => {
+                let (f, l, e) = self.glushkov(a, places, follow)?;
+                join(follow, &l, &f);
+                (f, l, e || matches!(g, Gram::Star(_)))
+            }
+            other => return self.err(format!("a check's {other:?}")),
+        })
     }
 
     /// Every byte a check's grammar may read.

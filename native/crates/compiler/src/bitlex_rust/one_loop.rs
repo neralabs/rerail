@@ -1144,7 +1144,8 @@ impl Lp<'_, '_> {
 
     /// A `check K = G` as a function of the token's bytes (`bitlex_check_rust`), the source padded.
     fn check_fn(&self, kind: &str, body: &Gram) -> Result<String, String> {
-        self.checks().check_fn(&ident(kind), kind, body, true)
+        let checks = self.checks();
+        Ok(checks.check_fn(&ident(kind), kind, body, true)? + &checks.automaton(&ident(kind), kind, body)?)
     }
 
     /// The bytes a check's grammar may start with, and whether it may match none.
