@@ -13,7 +13,7 @@
 // PostgreSQL, as the JSON does. Function bodies are not checked.
 
 #include "sql/syntax.rerail"
-#include "../packs/sql/sqlfluff-rf06-references-quoting.facts.rerail"   // pg_reserved
+#include "lib/sqlfluff-rf06-references-quoting.facts.rerail"   // pg_reserved
 
 .violation RF06(at: node) code "RF06" "Unnecessary quoted identifier; use the unquoted form."
     suppress sqlfluff "RF06", "L059", "all", "references", "references.quoting"

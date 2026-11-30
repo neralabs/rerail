@@ -14,7 +14,7 @@
 // the message names it, without quotes: "fs.exists", "new buffer.Buffer()", "domain", "process.binding".
 
 #include "tsx/node-trace.rerail"                               // module_use; values.rerail's api_use
-#include "../packs/node/n-no-deprecated-api.facts.rerail"      // dep, dep_hint, dep_alt
+#include "lib/n-no-deprecated-api.facts.rerail"      // dep, dep_hint, dep_alt
 
 // base(at, api, how, list, b): at uses deprecated api as how; b is its name, unprefixed ("fs.exists"), and list
 // the option that can ignore it.

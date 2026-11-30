@@ -12,7 +12,7 @@
 // ignores lists names to skip: "Object.groupBy". The range: the version option, else engines.node.
 
 #include "tsx/node.rerail"   // node_runs_on; values.rerail's api_use
-#include "../packs/node/n-no-unsupported-features-es-builtins.facts.rerail"   // es_since
+#include "lib/n-no-unsupported-features-es-builtins.facts.rerail"   // es_since
 
 .violation es_unsupported(at: node, name: symbol, since: symbol, cfg: symbol)
     code "n/no-unsupported-features/es-builtins"

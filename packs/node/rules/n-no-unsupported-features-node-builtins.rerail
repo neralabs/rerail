@@ -14,7 +14,7 @@
 // Not ported: ESLint's settings.node.version.
 
 #include "tsx/values.rerail"
-#include "../packs/node/n-no-unsupported-features-node-builtins.facts.rerail"   // api_since, api_backport, …
+#include "lib/n-no-unsupported-features-node-builtins.facts.rerail"   // api_since, api_backport, …
 
 // use(at, api, how): a use of a tabled API. `export * from "fs"` uses every direct member of fs ("fs#x", not
 // "fs#x.y"), as ReferenceTracker reports each one at the statement.

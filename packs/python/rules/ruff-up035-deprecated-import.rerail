@@ -14,7 +14,7 @@
 //   from typing_extensions import override           not reported below 3.12
 #include "python/upgrade-imports.rerail"
 //   from_stmt(i, m), from_name(i, a, x, l)       (python/upgrade-imports); target_minor(t) (python/upgrade)
-#include "../packs/python/ruff-up035-deprecated-import.moves.rerail"
+#include "lib/ruff-up035-deprecated-import.moves.rerail"
 //   moved(m, x, clause), move_says(clause, lo, hi, msg)
 
 .violation UP035(at: node, msg: symbol) code "UP035" "{msg}"
