@@ -2079,6 +2079,12 @@ impl Part {
         !self.capped() && self.reserve_keeping(rows)
     }
 
+    /// The bytes its rows `from..to` take in its block (reserved), each column's raw chunks (`Rows::spans`): where a
+    /// writer whose memory is made ahead makes it (a head's room on a device that would fault each page in).
+    pub fn spans(&self, from: u64, to: u64, f: impl FnMut(*mut u8, usize)) {
+        self.rel().rows.spans(from, to, f)
+    }
+
     /// Whether its block could hold `rows` of its rows in all, with its indexes' room, past what it reserved: the room
     /// a writer whose rows are mapped as reached grows into (`reserve_room`). Counted as 8-byte columns.
     pub fn could_hold(&self, rows: u64) -> bool {

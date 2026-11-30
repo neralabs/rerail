@@ -492,7 +492,7 @@ in 3.12, 2.92, 3.00 and 2.95 s with its trampolines and in 2.94, 2.96, 2.96 and 
 the define dropped by a switch for the measure): no difference. Its load and link take 0.24–0.31 s with `cudadevrt`
 or the stub. A CUDA compile time taken without the cache off may be a hit.
 
-Still open: OpenCL 2.x device enqueue (above).
+Still open: OpenCL 2.x device enqueue (above; built 2026-11-29, "OpenCL's device-side enqueue, built").
 
 ### The six red `setfix::device` tests (2026-11-29)
 
@@ -611,3 +611,131 @@ its device enqueue (OpenCL 3.0's `CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES`, 2.x's 
 PCs have no OpenCL driver, and the Windows sides could not build the probe that day (`rustc` exited
 `STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format`, on both). OpenCL keeps the re-dispatcher until a device
 that offers enqueue can run the program.
+
+### `seeds ×10`: the gap closed (2026-11-29)
+
+Three causes, each found by a measure, not a profile's bucket:
+
+1. **A row-free aggregate folded by every binding.** `seeds ×10`'s `count {b} _ _` has no key a binding gives: its value
+   is the same for each of its 3,000 bindings, and each folded all 40,000 rows itself. Now the group folds them once
+   (`agg_group`, `join_stages.uglykl`): each lane a stride of the candidates, a butterfly over each SIMD group, the
+   SIMD groups' partials staged in the radix's counts (free while a stage runs), and the group's fold left there for
+   its bindings to take (`agg_get`), not held in registers through the bindings' loop. It is a call (`UKL_RARE`), so
+   its frame is not the loop's: `join_phase` keeps CUDA's 238 registers and 1,168 bytes of stack (inlined, 1,272).
+   An aggregate qualifies (`agg_row_free`) when it is mode 4, binds no value or parent, and has no key from a slot;
+   its candidates a scan or an index's group (`how <= 1`), else each binding folds them as before. A sum is refused
+   when its values' magnitudes pass 64 bits: a running sum that passes them in any order implies that, so it refuses
+   every sum the rows' order would. The CPU device's copy (`join_program.rs`, `St::agg_once`) folds once a range.
+   GB10 138.7 -> 47.4 ms, M3 74.9 -> 12.5.
+2. **Pages given back between launches.** The host side's drops (`Region`s, `rows::Held`, a setfix `Run`'s vectors,
+   a sort's scratch) gave 359 ranges back to the OS (`MADV_FREE`, 256 KB each) in a measure, none while a GPU use was
+   queued. On a GB10 the device reads the CPU's own page tables (ATS), and each give flushes its translations of the
+   whole process and splits the huge page the range lies in, so each launch after walks the tables again, over 4 KB
+   pages. A standalone kernel's scattered reads of a populated 128 MB took 0.32 ms, and 38.7 ms while a thread of the
+   same process mapped and unmapped 64 KB in a loop (huge pages: 0.33 ms either way; another process's churn: 0.36).
+   Over 1 GB of 4 KB pages they took 34 ms against 3.5 on huge pages. So where the device reads the CPU's page tables
+   (`rerail_device::device::populates`), the device layer holds give-backs (`ledger::hold_give_backs`): a free keeps
+   its pages, and a run's end gives them (`trim_all`, the only give a hold lets through). Linux counts pages given by
+   `MADV_FREE` in a process's memory until it reclaims them anyway. 47 -> 8.9 ms.
+3. **The head's pages faulted in by the device.** `populate_room` populates a head's room's first rows (its guess) on
+   the host before the program writes them, with `populate`'s huge-page advice: 15 ms without it, 8.9 with it.
+
+Ruled out on the way: the head's block is anonymous (not a file mapping that writeback would protect again) and not
+in a slab; a host thread reading or writing the line of a header the GPU reads costs 0.04 ms; another process on the
+GPU (the other GB10 has none, and measures the same); the CPU's load and the GPU's clock (6% busy, 2,424 MHz, same
+times).
+
+With all three (`measure_one_program_against_a_launch_a_level`, 5 runs; device time, then wall):
+
+| ms | GB10 device | M3 device | GB10 wall | M3 wall |
+|---|---|---|---|---|
+| closure | 25.1 | 44.9 | 48.6 | 81.0 |
+| seeds | 3.1 | 4.9 | 25.5 | 26.7 |
+| seeds ×10 | 8.9 | 12.1 | 204.9 | 211.4 |
+| leveled reach | 19.7 | 25.6 | 51.7 | 44.9 |
+| leveled dist (min) | 18.7 | 20.1 | 59.9 | 33.8 |
+
+The fold's cost to the programs without one, the shader before it and after it, interleaved on one GB10 (10 runs,
+two each, the hold in both): closure 24.9, 23.4 -> 25.4, 25.2; leveled reach 19.2, 19.0 -> 19.6, 19.6; leveled dist
+18.3, 18.2 -> 18.6, 18.6: 1-4%, with the same registers and stack. Single runs of closure vary ±3 ms.
+
+### 0641's hang, reproduced (2026-11-29)
+
+0641's tree (27e6a52042) with its program's calls left in (`UKL_COLD` and `UKL_ONCE` not inlined), on the M3, fails
+0641's test (`a_strata_seeds_on_the_device_are_the_cpus_rows_and_counts`) with `kIOGPUCommandBufferCallbackErrorHang`
+in under 2 s, every run. The macOS has not changed since May (15.7.7), so the code had. The program's pipeline
+compiled in the run (no kernel store, `RERAIL_METAL_KERNELS=off`), at each `maxCallStackDepth` (a temporary override):
+
+| Library | Depth 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 |
+|---|---|---|---|---|---|---|---|---|---|
+| split (decision 0571, which sets 4) | ran | ran | ran | **hung** | ran | ran | ran | ran | ran |
+| whole (`RERAIL_METAL_UNITS=off`) | ran | ran | | ran | | | | | ran |
+
+So the hang was the split library's pipeline at its own depth of 4, not calls under an indirect dispatch: 0641's
+inlined program had no call depth to set. The same program today splits at a depth of 7 (0731's reached code), and
+runs split or whole at 3, 4 and 5 and its own 7. Below the split's depth it runs too, where 0571 found a split
+library's calls page-fault past Metal's default of 1: Metal's compiler may size the stack itself where the
+descriptor's depth is less than the calls'. Which property of that one pipeline at depth 4 the driver hangs on is
+not visible from outside it.
+
+Two traps on the way, both in how the trees ran: a `--tree` run of the old tree from inside this checkout built into
+the checkout's target directory on the host, and each tree's next build then took the other's `bitlex`
+(`rerail-compiler` refused to compile, `Gram` variants missing) until its sources were touched. The first runs of the
+current tree that seemed to hang ran the old tree's binary (`ls -t` of the deps); a test run's own binary is the one
+its build names (`Executable ...`).
+
+### Windows: `rerail-tape-format`'s crash and the probe's links (2026-11-29)
+
+`rustc` exited `STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format` for `x86_64-pc-windows-msvc` at every opt
+level, and `cargo check` passed. `-C llvm-args=-debug-pass=Executions` (one codegen unit) showed every function
+through the assembly printer, then the crash at the module's end, where its globals are written. The codes'
+directory (`codes_dir::DIR`, decision 0697) is a 16 KiB-aligned static, and Windows' objects (COFF) align a section
+to 8 KiB at most. On Windows it is aligned to its 4 KiB pages now, its length still a multiple of 16 KiB. Past it,
+`rerail-vector`'s probe called `pthread_self` and `dladdr`, which Windows has not: its thread's id
+(`GetCurrentThreadId`) and its module's base (`GetModuleHandleExW`) there.
+
+### OpenCL's device-side enqueue: the AMD GPU offers it (2026-11-29)
+
+The probe (`opencl_devices_device_enqueue`) had read the wrong 2.0 constants (0x1052 is the most events on a device,
+0x1054 a global variables' size); it reads the on-device queue's properties, largest size and number now (0x104E,
+0x1050, 0x1051). The AMD PC's GPU, a Radeon 680M (`gfx1035`, OpenCL 2.0 AMD-APP 3652.0, OpenCL C 2.0): an on-device
+queue (properties 0x3: out of order, profiling), up to 8 MiB, one. The 3.0 capabilities query reads 0 there, as a
+2.0 driver answers none. The Intel PC lists no OpenCL GPU; the GB10's OpenCL is C 1.2 with none.
+
+### OpenCL's device-side enqueue, built (2026-11-29)
+
+0731's open item, OpenCL 2.x device enqueue, is built, framework-provided as CUDA's is (no caller changed):
+
+- **Device side** (`ukl_opencl_shim.h`, `__UKL_ENQUEUE`, under `UKL_HAS_DEVICE_ENQUEUE`). Beside each kernel,
+  `Name__ukl_enqueue`: one work-item, with the kernel's own arguments, the counts' buffer and word, and the group's
+  size. It reads the counts where the device wrote them and enqueues the kernel at exactly that grid on the device's
+  default queue (`enqueue_kernel(get_default_queue(), CLK_ENQUEUE_FLAGS_NO_WAIT, ndrange_3D(...), ^{ Name(...); })`),
+  with no counts, so the child's groups are the grid's. A parent completes once its children have, so the host
+  queue's next work waits for it: the shape of CUDA's tail launch.
+- **Host side** (`compute_kernel_opencl.rs`). At the device's opening, `on_device_queue` makes its default queue on
+  the device (`clCreateCommandQueueWithProperties`, `ON_DEVICE | ON_DEVICE_DEFAULT`, out of order) where it offers one:
+  OpenCL 2.x's on-device queue properties and at least one queue, or 3.0's `CL_DEVICE_QUEUE_SUPPORTED`; never with
+  emulated SIMD groups, whose kernels build as OpenCL C 1.2. The device then defines `UKL_HAS_DEVICE_ENQUEUE`, and
+  each function takes its trampoline beside it. `launch_indirect` launches the trampoline as one work-item where the
+  function has one and `RERAIL_INDIRECT` is not `redispatch`; else the re-dispatcher, as before. A kernel with
+  `__local` arguments has no trampoline (a child does not share its parent's group memory), and
+  `RERAIL_OPENCL_ENQUEUE=off` makes no queue.
+
+Checked:
+
+- `an_indirect_launch_is_enqueued_on_the_device_at_the_counts_grid` (rerail-device): counts of 3,000 groups of 32 under
+  a bound of 4,096; every work-item runs once, and the kernel's `get_num_groups(0)` is 3,000 where the device enqueues.
+  The AMD PC's Radeon 680M (OpenCL 2.0): enqueued, 3,000 groups. The GB10's OpenCL (C 1.2, no device queue):
+  re-dispatched, 1,536 groups.
+- `device_tests` with `RERAIL_GPU=opencl` on the Radeon: 10 of 10 pass by the enqueue, 10 of 10 by the
+  re-dispatcher.
+- The join program's measure on the Radeon did not run: the engine's test build there stops at `rerail-ukl`'s build
+  script, which the PC's Application Control policy blocks (os error 4551; the device crates' builds pass it). On
+  the way, `rerail-atoms` named `windows-sys` without depending on it; it does now.
+- Then (the user: "please allow the build script on the PC") the PC's Smart App Control, which has no per-file
+  exceptions, was turned off, and the engine's tests build there: `rerail-facts`' device reads were gated to macOS and
+  Linux though their module was Windows' too (widened), and a measure's `getrusage` is Unix's (the test is). The
+  program then refuses on the Radeon, as on the GB10's OpenCL: `UnsupportedBackend` (decision 0601: a buffer with
+  no device address, OpenCL's without Intel's unified shared memory, runs no join on the device). So the join
+  program on OpenCL waits for its buffers' addresses (OpenCL 2.0's shared virtual memory, `clSVMAlloc`, where the
+  device has it), not for the enqueue.

@@ -590,6 +590,29 @@ impl Rows {
         start
     }
 
+    /// The bytes rows `from..to` take (rows reserved), each column's chunk by chunk, raw chunks only: where their
+    /// values are written, for a writer whose memory is made ahead (a device that would fault each page in,
+    /// `rerail_device::device::populate`).
+    pub fn spans(&self, from: u64, to: u64, mut f: impl FnMut(*mut u8, usize)) {
+        let nchunks = self.nchunks.load(Relaxed) as usize;
+        for c in 0..self.ncols as usize {
+            let d = self.col(c);
+            let w = u64::from(d.width);
+            for k in 0..nchunks {
+                let first = chunk_first(k, self.min_log);
+                let (a, b) = (from.max(first), to.min(first + chunk_rows(k, self.min_log)));
+                let off = d.chunk[k].load(Relaxed);
+                if a >= b || off & SEALED != 0 {
+                    continue;
+                }
+                // SAFETY: a raw chunk's offset from its column's directory, in the block.
+                let p = unsafe { (d as *const ColDir as *const u8).offset(off as isize) as *mut u8 };
+                // SAFETY: within the chunk (its rows from `first`).
+                f(unsafe { p.add(((a - first) * w) as usize) }, ((b - a) * w) as usize);
+            }
+        }
+    }
+
     /// Bytes of values written (not counting chunk room unwritten).
     pub fn value_bytes(&self) -> usize {
         (0..self.ncols as usize).map(|c| self.col(c).width as usize).sum::<usize>() * self.len() as usize

@@ -3457,6 +3457,24 @@ fn head_room(rel: &super::Rel, fresh: &super::Fresh, k: usize, n: usize, room: u
 }
 
 
+/// A head's room's first `rows` rows (its guess, as Metal maps its first room) made real memory on the host, where the
+/// device would fault each page in itself, several times slower (`rerail_device::device::populates`: on a GB10,
+/// `seeds ×10`'s program took 15 ms of GPU time with its head's pages faulted in by the device, 8.9 ms with them
+/// populated first; decision 0731). Its rows past them are made as written.
+fn populate_room(room: &super::Placed, at: usize, rows: usize) {
+    let Ok(device) = rerail_accel_gpu::gpu::join::device() else { return };
+    if !rerail_device::device::populates(device) {
+        return;
+    }
+    let part = match room {
+        super::Placed::Tail { lent, .. } => lent.tail(),
+        super::Placed::Wave { room, r, .. } => room.part(*r),
+        super::Placed::Part(_) => return,
+    };
+    // SAFETY: each span lies in the part's block, a mapping of this process's.
+    part.spans(at as u64, (at + rows) as u64, |p, len| unsafe { rerail_device::device::populate(device, p, len) });
+}
+
 /// `room` (`head_room`'s) with its `n` rows written: the rows the store takes.
 ///
 /// # Safety
@@ -3741,6 +3759,7 @@ fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], stor
         let k = store.rels[h].k;
         let first = place_first(rooms, bound, rows.cap);
         let (room, dst, at) = head_room(&store.rels[h], &fresh[h], k, bound, first)?;
+        populate_room(&room, at, rows.cap.min(first));
         placed.push((h, rows, slot, words, bound, first, room, dst, at, sorted));
     }
     // The gate: each head's rows within its bound, before any is written there; and within its first room, where it

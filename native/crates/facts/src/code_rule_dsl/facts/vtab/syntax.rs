@@ -2890,7 +2890,7 @@ pub struct Batch {
     block: Arc<Block>,
     /// The batch's views' directory as the device reads it (`device_chunk::views_in_place`), once asked; `None`
     /// when a document's tape is not where the device reads it.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     views: OnceLock<Option<device_chunk::ViewsInPlace>>,
     /// What a group's rows are made with (`make_rows`): the projection, the `match_all` regexes, the markers of the
     /// `fstring_template` atoms, the span prefilter's binding, the store's atoms, and the `ast` matchers' wave.
@@ -4707,7 +4707,7 @@ impl Batch {
             families: bound,
             made: BTreeSet::new(),
             block,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             views: OnceLock::new(),
             projection,
             matches: matches.to_vec(),
