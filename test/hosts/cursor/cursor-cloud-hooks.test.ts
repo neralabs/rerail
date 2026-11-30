@@ -211,6 +211,45 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
       [expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u), true],
     ]);
   });
+
+  it("gives two failures of the same tool and input the ids of both calls, and never the id of a call that ended", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const hooks = [
+      { ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: "t1" },
+      { ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: "t2" },
+      failure("missing.ts"),
+      failure("missing.ts"),
+      { ...read("a.ts"), hook_event_name: "preToolUse", tool_use_id: "t3" },
+      { ...read("a.ts"), hook_event_name: "postToolUse", tool_use_id: "t3", tool_output: "x" },
+      failure("a.ts"),
+    ];
+    const results: unknown[] = [];
+    for (const input of hooks) {
+      const loop = daemonLoop();
+      await handleCursorEvent(input, loop, storage);
+      results.push(...loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : [])));
+    }
+    expect(results).toEqual(["t2", "t1", "t3", expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u)]);
+  });
+
+  // A hook that leaves its event for a daemon that is not reading holds no session lock: parallel calls' hooks then
+  // keep their calls under the lock each takes for that write, so no call's entry is lost.
+  it("keeps every call of parallel preToolUse hooks that leave their events, so each failure ends its own call", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const paths = Array.from({ length: 8 }, (_, index) => `missing-${index}.ts`);
+    await Promise.all(paths.map(async (path, index) => {
+      await handleCursorEvent({ ...read(path), hook_event_name: "preToolUse", tool_use_id: `t${index}` }, untakenLoop(), storage);
+    }));
+    const results: unknown[] = [];
+    for (const path of paths) {
+      const loop = daemonLoop();
+      await handleCursorEvent(failure(path), loop, storage);
+      results.push(...loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : [])));
+    }
+    expect(results).toEqual(paths.map((_, index) => `t${index}`));
+  });
 });
 
 /** A code rule that steers every `print(` in a Python file. */
