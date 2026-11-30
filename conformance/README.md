@@ -95,6 +95,16 @@ imported needs adding to the filter by hand (`scripts/check/check-ci-paths.mjs`)
 off as experimental, and the report flags a `pack.json` `on` that disagrees. A rule a reviewer ships off because its
 steer would do harm is listed there too, on purpose; its section in the pack's README says why.
 
+A port whose `policy` is `rules/<id>.rerail` (with the `parts` pack.json lists for it) is scored and judged through the
+`.rerail` runner the product uses (`runRerailPolicies`), not compiled: a fixture unit's files are a run's input files in
+the tool's fixtures directory, the units a set of `.rerail` rules covers run together, 500 to a run, each unit's findings
+shared back to it by path, and a sample rule runs alone over its samples as a JSON one does. A unit's recorded
+`languageOptions` reach JSON documents only: the `.rerail` engine parses a file by its extension. Its `loads` gate is the
+engine reading every document and what it includes (`reads`), each of the rule's id (`identity`), a mode a pack can ship
+(`current-contract`) and a run that reads every file type upstream lints (`in-scope`); its `compact` gate reports its
+documents' size, the expansion checks reading a JSON document's clauses; `bundled-load` reads the pack as the catalog
+does. Decision 0723 records why.
+
 ### How samples are judged
 
 The runner judges each rule by intent, on the samples labelled for it
