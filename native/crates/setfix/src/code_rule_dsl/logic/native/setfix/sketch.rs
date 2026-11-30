@@ -142,6 +142,12 @@ pub(super) fn mix(v: i64) -> u64 {
     crate::code_rule_dsl::logic::bloom::hash(v)
 }
 
+/// The distinct keys HyperLogLog registers `registers` (`Sketch`'s format: 256, each a key's leading zeros past its
+/// hash's top byte, plus one) estimate: a dedup's batch's (decision 0747), as a column's.
+pub fn hll_distinct(registers: impl Iterator<Item = u8>) -> usize {
+    Sketch::estimate(registers, u64::MAX)
+}
+
 /// A column's values, read in turn where they lie (`Sketch::add_batch`'s).
 pub(super) trait Values {
     fn each(&self, f: impl FnMut(i64));

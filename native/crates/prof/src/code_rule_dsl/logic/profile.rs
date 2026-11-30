@@ -3427,6 +3427,27 @@ pub struct Report {
     /// Why the device refused the stratum (at open, or at run time: a table past its budget), which then ran on the
     /// CPU; `None` when it ran here.
     pub refused: Option<String>,
+    /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).
+    pub dedups: Vec<DedupStats>,
+}
+
+/// A set head's dedup statistics (decision 0747, the device's `Words::stats`): its last round's rows in, firsts (its
+/// distinct rows), held hits (firsts its relation held), kept rows, and rows its held filter passed in its hash pass;
+/// its rounds; and the estimates its hash pass makes before any probe: its distinct rows (its HyperLogLog registers),
+/// its relation's rows (its held filter's bits), and its distinct rows its relation holds (its distinct rows, as a
+/// share of its rows its held filter passed).
+#[derive(Clone, Debug, Default)]
+pub struct DedupStats {
+    pub head: usize,
+    pub rows_in: u32,
+    pub firsts: u32,
+    pub held: u32,
+    pub kept: u32,
+    pub may_held: u32,
+    pub rounds: u32,
+    pub distinct: Option<usize>,
+    pub held_keys: Option<f64>,
+    pub overlap: Option<f64>,
 }
 
 /// A count in three significant figures, with k, M or G.

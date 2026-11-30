@@ -4119,7 +4119,7 @@ impl Prog {
             PK_IX_MARK => ix_mark_range(b.l as *const u8, b.v as *const u32, j.a, j.counters, j.o as *const u32, &*(j.p as *const IxP), far(j.rf, b.l), b.kb, b.eb, t0, t1),
             // A set's dedup (`dedup`): its composition, by its words. A sorted one's `h` is its wide sort's region.
             PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_PART | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
-                let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb };
+                let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb, st: j.counters };
                 dedup::phase(kind, &cx, t0, t1)
             }
             PK_MAP => stage_map_range(&*j.s, b.o, j.totals, t0, t1),
@@ -4129,12 +4129,15 @@ impl Prog {
             PK_STAGE_SCATTER => stage_scatter_range(&stage(j.ws), j, b, t0, t1),
             PK_SCAN_SCATTER => scan_scatter_range(&stage(j.s), j, b, t0, t1),
             PK_ROW_SCATTER => row_scatter_range(&stage(j.s), j, b, t0, t1),
-            PK_LAT_HCLEAR => lat_hclear_range(j.vc, lat(), t0, t1),
+            PK_LAT_HCLEAR => {
+                lat_hclear_range(j.vc, lat(), t0, t1);
+                dedup::clear_held_filter(j.a, lat(), t0, t1);
+            }
             // A program's tail's growth of a map that did not grow (`omask` all ones, `Batch::lattice_tail`): no
             // thread has a place to move, so the range is skipped whole rather than thread by thread.
             PK_LAT_REHASH if lat().omask == NONE => {}
             // A set's held rows placed, in lanes (`dedup::place_range`).
-            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, b.l, j.g, j.vc, lat(), t0, t1),
+            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, b.l, j.g, j.vc, j.a, lat(), t0, t1),
             // A set's map grown, from its places' kept hashes (`dedup::grow_range`).
             PK_LAT_REHASH if lat().code == 8 => dedup::grow_range(j.g, j.vc, lat(), t0, t1),
             PK_LAT_CLEAR => lat_clear_range(b.la, b.lt, b.h, lat(), t0, t1),

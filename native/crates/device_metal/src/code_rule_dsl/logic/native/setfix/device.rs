@@ -1706,6 +1706,64 @@ pub(in crate::code_rule_dsl) fn take_report() -> Option<Report> {
     LAST.with_borrow_mut(Option::take)
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// The set heads' dedup statistics of this thread's runs (decision 0747), handed to its tests as they lie.
+    static STATS: std::cell::RefCell<Vec<(usize, mj::Words)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The set heads' dedup statistics this thread's runs left (`mj::Words::stats`), its head's each.
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn take_stats() -> Vec<(usize, mj::Words)> {
+    STATS.with_borrow_mut(std::mem::take)
+}
+
+/// A set head's held filter (`mj::Words::stats`), read in place: its words from word `ST_HF`, two a word.
+pub(in crate::code_rule_dsl) struct HeldFilter<'a> {
+    pub(in crate::code_rule_dsl) w: &'a mj::Words,
+    pub(in crate::code_rule_dsl) len: usize,
+}
+
+impl HeldFilter<'_> {
+    pub(in crate::code_rule_dsl) fn of(w: &mj::Words) -> HeldFilter<'_> {
+        HeldFilter { w, len: w.get(mj::ST_HFW) as usize }
+    }
+}
+
+impl crate::code_rule_dsl::logic::bloom::Words for HeldFilter<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn word(&self, i: usize) -> u64 {
+        u64::from(self.w.get(mj::ST_HF + 2 * i)) | u64::from(self.w.get(mj::ST_HF + 2 * i + 1)) << 32
+    }
+}
+
+/// Head `h`'s dedup statistics as its last round of rows left them, for the profile: its counts, and its hash pass's
+/// estimates (decision 0747): its distinct rows (its registers), its relation's rows (its held filter), and the rows
+/// of its batch its relation holds (its distinct rows, as a share of its rows its held filter passed). Each of its
+/// sample's (`ST_SAMPLE`), scaled to its whole.
+fn dedup_stats(h: usize, st: &mj::Words) -> crate::code_rule_dsl::logic::profile::DedupStats {
+    use crate::code_rule_dsl::logic::bloom::Words as _;
+    let held = HeldFilter::of(st);
+    let hashed = st.get(mj::ST_HASHED) != 0;
+    let scale = 1u32 << st.get(mj::ST_SAMPLE);
+    let distinct = hashed.then(|| super::sketch::hll_distinct((0..256).map(|r| st.get(mj::ST_REG + r).min(255) as u8)) * scale as usize);
+    let (rows_in, may) = (st.get(mj::ST_LAST), st.get(mj::ST_LAST_MAY).saturating_mul(scale));
+    crate::code_rule_dsl::logic::profile::DedupStats {
+        head: h,
+        rows_in,
+        firsts: st.get(mj::ST_LAST + 1),
+        held: st.get(mj::ST_LAST + 2),
+        kept: st.get(mj::ST_LAST + 3),
+        may_held: may,
+        rounds: st.get(mj::ST_ROUNDS),
+        distinct,
+        held_keys: (held.len > 0).then(|| held.keys() * f64::from(scale)),
+        overlap: distinct.filter(|_| held.len > 0 && rows_in > 0).map(|d| d as f64 * f64::from(may) / f64::from(rows_in)),
+    }
+}
+
 /// Notes that the device refused the stratum being opened or run: it runs on the CPU, and the profile names why.
 pub(in crate::code_rule_dsl) fn refuse(why: String) {
     LAST.with_borrow_mut(|l| *l = Some(Report { refused: Some(why), ..Report::default() }));
@@ -3863,16 +3921,43 @@ struct SetHead {
     part: Option<Part>,
     map: Option<super::keys::KeyMap>,
     bits: Option<(Vector<u32>, u32)>,
+    /// Its dedup's statistics (decision 0747, `mj::Words::stats`): its rounds' counts, kept across its programs, its
+    /// batch's registers and filter, and its held rows' filter. Made with its map or bitmap, again as its map grows.
+    stats: Option<mj::Words>,
+}
+
+/// The held rows a set head may have (its bound, its map's) from which its dedup statistics sample their keys
+/// (`mj::Words::stats`): its sample's then 4096 or more, its registers' and its filter's error a few percent.
+const SAMPLE_ROWS: usize = 1 << 16;
+
+/// The sample of a set head's dedup statistics (`mj::Words::stats`) for a head of `rows` held rows at most: 1 in 16
+/// from `SAMPLE_ROWS`, else every key; a test build's `RERAIL_STATS_SAMPLE` its own.
+fn stats_sample(rows: usize) -> u32 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(s) = std::env::var("RERAIL_STATS_SAMPLE").ok().and_then(|v| v.parse().ok()) {
+        return s;
+    }
+    if rows >= SAMPLE_ROWS { 4 } else { 0 }
+}
+
+/// Whether a test build keeps no hash-pass estimates (`RERAIL_STATS_OFF`): its rounds' counts alone (a toggle to tell them apart).
+fn stats_off() -> bool {
+    cfg!(feature = "test-hooks") && std::env::var_os("RERAIL_STATS_OFF").is_some()
 }
 
 /// A key map where it lies, for the device to bind.
 fn map_at(m: &super::keys::KeyMap) -> mj::LatMap<'_> {
-    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None }
+    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None }
+}
+
+/// A set head's map where it lies, with its statistics.
+fn set_map_at(s: &SetHead) -> mj::LatMap<'_> {
+    mj::LatMap { stats: s.stats.as_ref(), ..map_at(s.map.as_ref().expect("its map")) }
 }
 
 /// A held bitmap where it lies, for the device to bind.
 fn bits_at((words, bits): &(Vector<u32>, u32)) -> mj::HeldBits<'_> {
-    mj::HeldBits { home: words.facts().expect("a bitmap in a block"), at: words.offset(), bits: *bits }
+    mj::HeldBits { home: words.facts().expect("a bitmap in a block"), at: words.offset(), bits: *bits, stats: None }
 }
 
 /// A recursive set head's rows' sort key, over its columns (t58 increment A): its first order under `bounds` (its
@@ -3989,8 +4074,13 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
     // component, not on its thread (`device_rounds`' deltas).
     let mut beside: Vec<(Option<super::keys::KeyMap>, Option<(Vector<u32>, u32)>)> = Vec::new();
     for &h in heads {
-        let Some(SetHead { part: Some(part), map, bits }) = sets.remove(&h) else { continue };
+        let Some(SetHead { part: Some(part), map, bits, stats }) = sets.remove(&h) else { continue };
         beside.push((map, bits));
+        if let Some(st) = stats {
+            rep.dedups.push(dedup_stats(h, &st));
+            #[cfg(feature = "test-hooks")]
+            STATS.with_borrow_mut(|s| s.push((h, st)));
+        }
         let n = part.len() as usize;
         if n == 0 {
             continue;
@@ -4700,6 +4790,9 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
                 let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&l.total.home()), mj::HeldBits::words_for(b)) };
                 kept.bits.extend(set.bits.replace((words, b)).map(|x| x.0));
             }
+            if set.stats.is_none() {
+                set.stats = Some(mj::Words::stats(false, 0, 0).map_err(e)?);
+            }
             batch.set_bits(&lp.own.total[&h], l.len, bits_at(set.bits.as_ref().expect("its bitmap")), &key).map_err(e)?;
             continue;
         }
@@ -4711,7 +4804,23 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
             let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&l.total.home()), need * super::keys::SLOT) };
             kept.maps.extend(set.map.replace(super::keys::KeyMap::of(words, 0)));
         }
-        batch.set_map(&lp.own.total[&h], l.len, map_at(set.map.as_ref().expect("its map"))).map_err(e)?;
+        // Its statistics: registers, and a held filter of its bound's rows (its map grows within a program, its filter
+        // not: `kept_words_for`'s most); made again where its bound passed its filter, its last round's counts carried.
+        let held_keys = l.bound.max(need / 2);
+        // Its keys sampled (1 in 16) where its held rows may be many (`SAMPLE_ROWS`): its hash pass's estimates, its
+        // placings' filter and its filter's clear at a sixteenth of the rows, every one where they are few.
+        let sample = stats_sample(held_keys);
+        if set.stats.as_ref().is_none_or(|st| st.get(mj::ST_HASHED) == 0 || st.get(mj::ST_SAMPLE) != sample || (st.get(mj::ST_HFW) as usize) < crate::code_rule_dsl::logic::bloom::kept_words_for(held_keys >> sample)) {
+            let st = if stats_off() { mj::Words::stats(false, 0, 0) } else { mj::Words::stats(true, held_keys, sample) }.map_err(e)?;
+            if let Some(old) = set.stats.take() {
+                for i in mj::ST_LAST..mj::ST_HASHED {
+                    st.set(i, old.get(i));
+                }
+                kept.words.push(old);
+            }
+            set.stats = Some(st);
+        }
+        batch.set_map(&lp.own.total[&h], l.len, set_map_at(set)).map_err(e)?;
     }
     for (&h, lh) in lp.lattices.iter() {
         if let (Some(g), Some(m)) = (&live[&h].lat_map, &lh.map) {
@@ -5007,11 +5116,11 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
                     (Some(run), None) => !run.raw && run.key.as_ref().is_some_and(|rk| rk.tagged == key.tagged && rk.bits == key.bits),
                     _ => false,
                 };
-                batch.dedup_sorted(&union, &all, 0, 2, &words, &fresh, Some(bits_at(bits)), &key).map_err(e)?;
+                batch.dedup_sorted(&union, &all, 0, 2, &words, &fresh, Some(mj::HeldBits { stats: set.stats.as_ref(), ..bits_at(bits) }), &key).map_err(e)?;
             }
             _ => {
-                let map = set.map.as_ref().ok_or("a set head's map")?;
-                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), ..map_at(map) };
+                set.map.as_ref().ok_or("a set head's map")?;
+                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), ..set_map_at(set) };
                 batch.dedup_less(&union, &all, 0, 2, &words, &fresh, Some((&lp.own.total[&h], map))).map_err(e)?;
             }
         }
@@ -5064,7 +5173,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             (Some(fresh), _) => {
                 batch.append_live(mj::Rows::Table(&fresh), cap, (2, &end.words), &ident, &total).map_err(e)?;
                 if set_grows(lp, live, h) {
-                    let map = mj::LatMap { grows: Some(h), ..map_at(lp.sets[&h].map.as_ref().expect("its map")) };
+                    let map = mj::LatMap { grows: Some(h), ..set_map_at(&lp.sets[&h]) };
                     batch.set_place(&total, &fresh, cap, (2, &end.words), map).map_err(e)?;
                 }
                 batch.place_rows(mj::Rows::Table(&fresh), cap, Some(2), &end.words, &ident, into(h)?, 0).map_err(e)?;

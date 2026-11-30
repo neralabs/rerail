@@ -44,6 +44,8 @@ pub(super) struct Cx<'a> {
     /// A sort's packed key (`HeadKeyP`); null for a claim.
     pub(super) key: *const u32,
     pub(super) eb: u32,
+    /// Its statistics (`ST_*`, the host's `Words::stats`).
+    pub(super) st: *mut u32,
 }
 
 impl Cx<'_> {
@@ -196,6 +198,153 @@ unsafe fn hist(at: &SplitAt, x0: u32, x1: u32) -> [u32; PARTS_MAX as usize] {
     h
 }
 
+/// A dedup's statistics' words (decision 0747; the host's `Words::stats`, `ST_*` there): its round's held hits; its
+/// last round's rows in, firsts, held hits and kept; its round's rows its held filter may hold, and its last round's;
+/// its rounds; whether its hash pass keeps registers; its held filter's words; its batch's HyperLogLog registers
+/// (`Sketch`'s format, a word each); its held filter (`bloom`'s format, two words a filter word). Its last round's
+/// numbers estimate its next round's: its registers its distinct rows, and its held filter's hits, before any probe,
+/// the rows its relation holds.
+pub(super) const ST_HELD: usize = 0;
+pub(super) const ST_LAST: usize = 1;
+pub(super) const ST_MAY: usize = 5;
+pub(super) const ST_LAST_MAY: usize = 6;
+pub(super) const ST_ROUNDS: usize = 7;
+pub(super) const ST_HASHED: usize = 8;
+pub(super) const ST_HFW: usize = 9;
+/// Its keys sampled, by their hash (`sampled`): 1 in `2^ST_SAMPLE` (0: every key). A key is in or out of the sample
+/// wherever it is seen, so a sample's distinct keys and shared keys are its whole's over `2^ST_SAMPLE`.
+pub(super) const ST_SAMPLE: usize = 10;
+pub(super) const ST_REG: usize = 12;
+pub(super) const ST_HF: usize = ST_REG + 256;
+
+/// Whether a round of `n` rows keeps its hash pass's estimates: its statistics have registers, and it has rows (a
+/// round of none leaves the last round's of rows).
+#[inline(always)]
+unsafe fn hashed(st: *const u32, n: u32) -> bool {
+    n > 0 && *st.add(ST_HASHED) != 0
+}
+
+/// Whether a key of hash low half `lo` is in its statistics' sample (`ST_SAMPLE`): its top bits 0.
+#[inline(always)]
+pub(super) unsafe fn sampled(st: *const u32, lo: u32) -> bool {
+    let s = *st.add(ST_SAMPLE);
+    s == 0 || lo >> (32 - s) == 0
+}
+
+/// Its held filter (its words, their number), where it has one.
+#[inline(always)]
+pub(super) unsafe fn held_filter(st: *mut u32) -> Option<(*mut u32, u32)> {
+    match *st.add(ST_HFW) {
+        0 => None,
+        hw => Some((st.add(ST_HF), hw)),
+    }
+}
+
+/// A key's word and bits in a filter of `words` words (`rerail_blocks::bloom::place`): its word from its hash's high
+/// half, its five bits from 6-bit fields of the low, as the two 32-bit words they lie in.
+#[inline(always)]
+fn filter_at(words: u32, lo: u32, hi: u32) -> (usize, [u32; 2]) {
+    let m = (0..5).fold(0u64, |m, i| m | 1u64 << ((lo >> (6 * i)) & 63));
+    (2 * (hi & (words - 1)) as usize, [m as u32, (m >> 32) as u32])
+}
+
+/// A key of hash `(lo, hi)` added to filter `f` of `words` words, each 32-bit half by an atomic or where a bit is not
+/// set yet.
+#[inline(always)]
+pub(super) unsafe fn filter_add(f: *mut u32, words: u32, lo: u32, hi: u32) {
+    let (w, m) = filter_at(words, lo, hi);
+    for (k, b) in m.into_iter().enumerate() {
+        let p = f.add(w + k);
+        if b != 0 && *p & b != b {
+            at(p).fetch_or(b, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether filter `f` may hold the key of hash `(lo, hi)`.
+#[inline(always)]
+unsafe fn filter_may(f: *const u32, words: u32, lo: u32, hi: u32) -> bool {
+    let (w, [a, b]) = filter_at(words, lo, hi);
+    *f.add(w) & a == a && *f.add(w + 1) & b == b
+}
+
+/// A key's HyperLogLog register and rank (`Sketch::add_counted`): its hash's top byte, and its leading zeros past it.
+#[inline(always)]
+fn hll(lo: u32, hi: u32) -> (usize, u32) {
+    let h = u64::from(lo) | u64::from(hi) << 32;
+    ((hi >> 24) as usize, ((h << 8) | 0x80).leading_zeros() + 1)
+}
+
+/// Its statistics' registers emptied (`PK_DEDUP_CLEAR`, threads `t0..t1`). Its clear's threads are its rows and 4 (its
+/// count's, `Batch::flush`'s `clears`): thread `t` its register `t`, and on by them.
+unsafe fn clear_stats(cx: &Cx, t0: u32, t1: u32) {
+    let n = cx.n();
+    if !hashed(cx.st, n) {
+        return;
+    }
+    let step = n + 4;
+    for t in t0..t1.min(step) {
+        let mut r = t;
+        while r < 256 {
+            *cx.st.add(ST_REG + r as usize) = 0;
+            r += step;
+        }
+    }
+}
+
+/// Rows `x0..x1`' hashes (as their claim kept them), those of its sample, into its batch's registers, and those its held filter may hold counted: the hash pass's estimates of its distinct rows and of
+/// the rows its relation holds.
+unsafe fn hash_stats(cx: &Cx, lo: *const u32, hi: *const u32, x0: u32, x1: u32) {
+    if !hashed(cx.st, cx.n()) || x0 >= x1 {
+        return;
+    }
+    let reg = cx.st.add(ST_REG);
+    let hf = held_filter(cx.st);
+    let mut may = 0u32;
+    for x in x0 as usize..x1 as usize {
+        let (l, h) = (*lo.add(x), *hi.add(x));
+        if !sampled(cx.st, l) {
+            continue;
+        }
+        // A register raised only where its rank passes it: past a round's first rows, few do.
+        let (r, rho) = hll(l, h);
+        if *reg.add(r) < rho {
+            at(reg.add(r)).fetch_max(rho, Ordering::Relaxed);
+        }
+        if let Some((f, hw)) = hf {
+            may += u32::from(filter_may(f, hw, l, h));
+        }
+    }
+    if may > 0 {
+        at(cx.st.add(ST_MAY)).fetch_add(may, Ordering::Relaxed);
+    }
+}
+
+/// Its round's held hits counted (a range's, at once).
+#[inline(always)]
+unsafe fn count_held(cx: &Cx, held: u64) {
+    if held > 0 {
+        at(cx.st.add(ST_HELD)).fetch_add(held as u32, Ordering::Relaxed);
+    }
+}
+
+/// Its round's numbers kept as its last (its scatter's first thread, its mark done): its rows in, its firsts (its kept
+/// rows and its held hits), its held hits, its kept rows, its held filter's hits; its round's emptied for its next. A
+/// round of no rows (a fixpoint's last) tells its next nothing: counted, its last kept.
+unsafe fn end_round(cx: &Cx, n: u32, kept: u32) {
+    *cx.st.add(ST_ROUNDS) += 1;
+    if n == 0 {
+        return;
+    }
+    let held = *cx.st.add(ST_HELD);
+    for (i, v) in [n, kept + held, held, kept].into_iter().enumerate() {
+        *cx.st.add(ST_LAST + i) = v;
+    }
+    *cx.st.add(ST_LAST_MAY) = *cx.st.add(ST_MAY);
+    *cx.st.add(ST_HELD) = 0;
+    *cx.st.add(ST_MAY) = 0;
+}
+
 /// What a candidate is compared as, at a position of its `Within`'s order.
 pub(super) trait Codec {
     /// Positions `x..x + n`'s keys, as its `Held` reads them.
@@ -266,7 +415,8 @@ impl Within<Cols> for Claim {
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
         let n = cx.n();
         let (lo, hi) = S::hashes(cx);
-        dedup_lanes::dedup_claim_lanes::<S::Cells, N>(cx.t, cx.h, cx.d, dedup_mask(cx.totals, cx.d), lo, hi, x0.min(n), x1.min(n))
+        dedup_lanes::dedup_claim_lanes::<S::Cells, N>(cx.t, cx.h, cx.d, dedup_mask(cx.totals, cx.d), lo, hi, x0.min(n), x1.min(n));
+        hash_stats(cx, lo, hi, x0.min(n), x1.min(n));
     }
     /// A row whose place (its claim's, past the places) holds it.
     #[inline(always)]
@@ -365,6 +515,13 @@ impl Held<Cols> for Map {
             1 => {
                 let had = rows_len(cx.rel, cx.d.r_rows_at);
                 dedup_lanes::dedup_place_kept(lo, hi, cx.vc, cx.d, x, len, had + a);
+                if let Some((f, hw)) = held_filter(cx.st) {
+                    for x in x as usize..(x + len) as usize {
+                        if sampled(cx.st, *lo.add(x)) {
+                            filter_add(f, hw, *lo.add(x), *hi.add(x));
+                        }
+                    }
+                }
             }
             2 => {
                 let col = colp_mut(cx.o, cx.d.ncols, cx.d.ocap, a);
@@ -413,9 +570,7 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
         let mut keep = W::firsts(cx, x, m) & first_lanes(m);
         if H::ANY && keep.any() {
             let h = H::held(cx, &C::keys(cx, x, m), keep);
-            if prof {
-                held += u64::from(h.to_bitmask().count_ones());
-            }
+            held += u64::from(h.to_bitmask().count_ones());
             keep &= !h;
         }
         if prof {
@@ -425,6 +580,7 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
         core::ptr::copy_nonoverlapping(c.as_ptr(), cx.c.add(x as usize), m as usize);
         x += m;
     }
+    count_held(cx, held);
     // Its candidates that were their key's first, and of those the ones its relation held (`stage_prof`: kinds past
     // the program's, no time).
     if prof {
@@ -445,7 +601,9 @@ unsafe fn scatter<C: Codec, S: Split, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     let o0 = *cx.c;
     let n = cx.n();
     if x0 == 0 && x1 > 0 {
-        *cx.totals.add(cx.d.out_slot as usize) = (*cx.c.add(n as usize)).wrapping_sub(o0);
+        let kept = (*cx.c.add(n as usize)).wrapping_sub(o0);
+        *cx.totals.add(cx.d.out_slot as usize) = kept;
+        end_round(cx, n, kept);
     }
     kept_runs(cx.c, o0, x0, x1.min(n), |x, a, len| {
         let len = below(a, len, cx.d.ocap);
@@ -481,7 +639,10 @@ impl<C: Codec, W: Within<C>, H: Held<C>> SetDedup for Dedup<C, Whole, W, H> {
     #[inline(always)]
     unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
         match kind {
-            PK_DEDUP_CLEAR => W::clear(cx, t0, t1),
+            PK_DEDUP_CLEAR => {
+                W::clear(cx, t0, t1);
+                clear_stats(cx, t0, t1);
+            }
             PK_DEDUP_CLAIM | PK_DEDUP_KEY => W::prepare::<Whole>(cx, t0, t1),
             PK_DEDUP_MARK => mark::<C, W, H>(cx, t0, t1),
             PK_DEDUP_SCATTER => scatter::<C, Whole, H>(cx, t0, t1),
@@ -547,7 +708,10 @@ impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
         let n = cx.n();
         match kind {
             // Its parts' counts and cursors: threads `t` clear words `4 t..4 t + 4` of them.
-            PK_DEDUP_CLEAR => fill_u32(cx.h, (4 * t0).min(2 * sp.parts), (4 * t1).min(2 * sp.parts), 0),
+            PK_DEDUP_CLEAR => {
+                fill_u32(cx.h, (4 * t0).min(2 * sp.parts), (4 * t1).min(2 * sp.parts), 0);
+                clear_stats(cx, t0, t1);
+            }
             // Its rows' hashes kept, and its parts counted.
             PK_DEDUP_CLAIM => {
                 let (mut x, end) = (t0.min(n), t1.min(n));
@@ -560,6 +724,7 @@ impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
                     core::ptr::copy_nonoverlapping(hi.as_ptr(), sp.hi.add(x as usize), m as usize);
                     x += m;
                 }
+                hash_stats(cx, sp.lo, sp.hi, x0, end);
                 let h = hist(&sp, x0, end);
                 for p in 0..sp.parts as usize {
                     if h[p] > 0 {
@@ -645,9 +810,7 @@ unsafe fn mark_part<W: Within1<Cols>, H: Held<Cols>>(cx: &Cx, sp: &SplitAt, rows
             let lo = ln::gather32_ix(sp.lo.cast::<u8>(), x, 2);
             let hi = ln::gather32_ix(sp.hi.cast::<u8>(), x, 2);
             let h = H::held(cx, &Rows::<N>::gathered(cx.d, cx.t, x, lo, hi), on);
-            if prof {
-                held += u64::from(h.to_bitmask().count_ones());
-            }
+            held += u64::from(h.to_bitmask().count_ones());
             keep &= !h;
         }
         if prof {
@@ -657,6 +820,7 @@ unsafe fn mark_part<W: Within1<Cols>, H: Held<Cols>>(cx: &Cx, sp: &SplitAt, rows
             *cx.c.add(x as usize) = u32::from(keep.test(k));
         }
     }
+    count_held(cx, held);
     if prof && !rows.is_empty() {
         let now = crate::stage_prof::counts();
         let read = cx.d.seen.min(3) | 8 | cx.d.ncols.min(15) << 4;
@@ -692,8 +856,12 @@ pub(super) fn places(code: u32) -> bool {
 ///   map after its head's gate, from their hashes as their dedup wrote them: column `top` of its rows out `t` (`pmask`
 ///   its rows' room; `Map::place`'s seen 2). No row is read and none hashed again;
 /// - code 6: rows `s` of the first `n`, each its bit in the held bitmap (`held_index`).
-pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
+///
+/// Each row of a map's (codes 4, 7) also into its head's held filter, where its statistics are given (`had` 1: `st`).
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb: *mut u8, st: *mut u32, p: &LatP, s0: u32, s1: u32) {
     let h = hb.add(p.h_at as usize) as *mut u32;
+    let hf = if p.had == 1 && p.code != 6 { held_filter(st) } else { None };
     if p.code == 7 {
         let first = rows_len(r, p.r_rows_at);
         let n = (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n);
@@ -701,6 +869,9 @@ pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb:
         for s in s0.min(n)..s1.min(n) {
             let k = *col.add(s as usize) as u64;
             Map::put(h, p.hmask, k as u32 & p.hmask, first + s, (k >> 32) as u32, k as u32);
+            if let Some((f, hw)) = hf.filter(|_| sampled(st, k as u32)) {
+                filter_add(f, hw, k as u32, (k >> 32) as u32);
+            }
         }
         return;
     }
@@ -735,9 +906,30 @@ pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb:
             let (lo, hi, ids) = (lo.to_array(), hi.to_array(), rows.to_array());
             for i in 0..m as usize {
                 Map::put(h, p.hmask, lo[i] & p.hmask, ids[i], hi[i], lo[i]);
+                if let Some((f, hw)) = hf.filter(|_| sampled(st, lo[i])) {
+                    filter_add(f, hw, lo[i], hi[i]);
+                }
             }
         }
         s += m;
+    }
+}
+
+/// A set's map made (code 4's first phase, `PK_LAT_HCLEAR`): its held filter emptied with it (`had` 1), place `i` of
+/// the map's thread word `i` of the filter, and on by the map's places.
+pub(super) unsafe fn clear_held_filter(st: *mut u32, p: &LatP, i0: u32, i1: u32) {
+    if p.code != 4 || p.had != 1 {
+        return;
+    }
+    let Some((f, hw)) = held_filter(st) else { return };
+    let step = p.hmask.saturating_add(1);
+    for i in i0..i1.min(step) {
+        let mut w = i;
+        while w < hw {
+            *f.add(2 * w as usize) = 0;
+            *f.add(2 * w as usize + 1) = 0;
+            w += step;
+        }
     }
 }
 

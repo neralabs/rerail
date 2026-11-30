@@ -603,6 +603,86 @@ use rerail_blocks::vector::Vector;
         assert_eq!(got[1], got[0], "the device's rows are the CPU's");
     }
 
+    /// A recursive set head's dedup statistics (decision 0747), as its last round of rows left them: its counts (its
+    /// firsts its kept rows and its held hits), its held filter holding every row of the head (no row a filter misses)
+    /// and estimating their number, its batch's registers estimating its firsts, and its rows its held filter passed
+    /// (every held hit's among them) estimating its held hits.
+    #[test]
+    fn a_set_heads_dedup_statistics_are_its_rounds_and_its_rows() {
+        dedup_statistics(0);
+    }
+
+    /// As `a_set_heads_dedup_statistics_are_its_rounds_and_its_rows`, its keys sampled 1 in 16 (`RERAIL_STATS_SAMPLE`,
+    /// a large program's): its held filter holding every row of its sample, its estimates its whole's within its
+    /// sample's error.
+    #[test]
+    fn a_set_heads_sampled_dedup_statistics_are_its_rows() {
+        dedup_statistics(4);
+    }
+
+    fn dedup_statistics(asked: u32) {
+        use crate::code_rule_dsl::logic::bloom::Words as _;
+        // SAFETY: this test's process alone (nextest runs each test in its own).
+        unsafe { std::env::set_var("RERAIL_STATS_SAMPLE", asked.to_string()) };
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE q (c0, c1);").unwrap();
+        // Two chains of 120 nodes, ids 2^33 apart (a key past a bitmap's: the head's map), each node to the next two.
+        let spread = 1i64 << 33;
+        for c in 0..2i64 {
+            let at = |v: i64| (c * 1000 + v) * spread + 7;
+            for v in 0..119i64 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 1)]).unwrap();
+                if v + 2 < 120 {
+                    db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 2)]).unwrap();
+                }
+            }
+        }
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let seed = format!("pos {e} v0 v1\nhead v0 v1");
+        let step = format!("pos d0 v0 v1\npos {e} v1 v2\nhead v0 v2");
+        let spec = ["name stats".to_owned(), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(&step))];
+        drop(super::take_stats());
+        super::super::open(&db, &spec.join("\n")).unwrap();
+        super::super::run(&db, "stats", 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        super::super::close(&db, "stats").unwrap();
+        let rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 2 * 120 * 119 / 2, "the closure");
+        let [d] = r.dedups.as_slice() else { panic!("one set head's statistics: {:?}", r.dedups) };
+        assert_eq!(d.firsts, d.kept + d.held, "{d:?}");
+        assert!(d.rounds >= 2 && d.firsts > 0 && d.rows_in >= d.firsts, "{d:?}");
+        let stats = super::take_stats();
+        let [(_, st)] = stats.as_slice() else { panic!("one head's statistics") };
+        // Its keys sampled by their hash (1 in `scale`): its estimates within a share, and a few of its sample's keys.
+        let sample = st.get(super::mj::ST_SAMPLE);
+        assert_eq!(sample, asked, "its sample as asked");
+        let scale = f64::from(1u32 << sample);
+        let near = |est: f64, real: f64, by: f64| (est - real).abs() <= by * real + 3.0 * scale;
+        assert!(near(d.held_keys.expect("a held filter"), rows.len() as f64, 0.15), "its held filter's keys, against {}: {d:?}", rows.len());
+        assert!(near(d.distinct.expect("its registers") as f64, f64::from(d.firsts), 0.15), "its registers' distinct rows: {d:?}");
+        if sample == 0 {
+            assert!(d.may_held >= d.held, "every held hit's row its held filter passed: {d:?}");
+        }
+        assert!(near(d.overlap.expect("its estimate of its held hits"), f64::from(d.held), 0.25), "its batch's rows its relation holds: {d:?}");
+        // Every row of the head its sample holds in its held filter, read where it lies.
+        let held = super::HeldFilter::of(st);
+        for &(a, b) in &rows {
+            let h = rerail_blocks::bloom::key(&[a, b]);
+            if sample != 0 && (h as u32) >> (32 - sample) != 0 {
+                continue;
+            }
+            let (w, m) = rerail_blocks::bloom::place(h, held.len());
+            assert_eq!(held.word(w) & m, m, "row ({a}, {b}) in its held filter");
+        }
+    }
+
     /// An own column of made texts (decision 0307) keyed by a constant and by a symbol, beside a node: probed by the
     /// node, the column compared with each as texts. Its rows are the CPU's.
     #[test]
