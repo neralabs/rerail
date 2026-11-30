@@ -174,13 +174,15 @@ function rerailViolation(finding: RrFinding): Page["violations"] {
 
 /**
  * The `.rerail` rules of `rules` run by the product's `.rerail` runner (`runRerailPolicies`: a child process with the
- * runner's budgets) over `inputFiles` of the folder `root`, as an evaluation: each finding a violation of its policy,
- * each policy the run could not run a failure of it naming no file, and every rule's failure when the run gave nothing.
+ * runner's budgets) over `inputFiles` of the folder `root`, every document given the option values `options`, as an
+ * evaluation: each finding a violation of its policy, each policy the run could not run a failure of it naming no
+ * file, and every rule's failure when the run gave nothing.
  */
-async function evaluateRerail(rules: readonly CompiledRule[], root: string, inputFiles: readonly string[]): Promise<Evaluation> {
+async function evaluateRerail(rules: readonly CompiledRule[], root: string, inputFiles: readonly string[], options: Readonly<Record<string, unknown>> = {}): Promise<Evaluation> {
   const started = performance.now();
   const policyOf = new Map(rules.flatMap(entry => entry.rerail!.documents.map(path => [resolve(path), entry.policyId] as const)));
-  const outcome = await runRerailPolicies({ root, policies: [...policyOf.keys()], inputFiles: [...inputFiles] });
+  const runOptions = Object.keys(options).length === 0 ? {} : { options: Object.fromEntries([...policyOf.keys()].map(path => [path, options])) };
+  const outcome = await runRerailPolicies({ root, policies: [...policyOf.keys()], inputFiles: [...inputFiles], ...runOptions });
   if (outcome.status !== "completed") {
     const failure = stoppedRun(outcome);
     return { violations: [], failures: rules.map(entry => ({ ruleId: entry.policyId, ...failure })), ms: performance.now() - started };
@@ -412,6 +414,19 @@ export function queryLanguageOptions(language: UnitLanguage): JsonObject {
   if (Object.keys(ecmaFeatures).length > 0) options.parserOptions = { ecmaFeatures };
   for (const key of ["jsxPragma", "jsxFragmentName", "lib"]) if (parserOptions[key] !== undefined) options[key] = parserOptions[key];
   return options;
+}
+
+/**
+ * The option values a `.rerail` run takes of a unit's language (none without one): of what an AST query takes of it
+ * (`queryLanguageOptions`), `sourceType`, `ecmaVersion`, `globalReturn` and `impliedStrict`, which the ECMA rules read
+ * as `option("sourceType", t)` and so on (tsx/modules.rerail `source_type`) where a JSON document's query reads its
+ * `languageOptions`.
+ */
+export function rerailLanguageOptions(language: UnitLanguage | undefined): Record<string, unknown> {
+  if (language === undefined) return {};
+  const { ecmaVersion, sourceType, parserOptions } = queryLanguageOptions(language);
+  const features = isJsonObject(parserOptions) && isJsonObject(parserOptions.ecmaFeatures) ? parserOptions.ecmaFeatures : {};
+  return Object.fromEntries(Object.entries({ sourceType, ecmaVersion, ...features }).filter(([, value]) => value !== undefined));
 }
 
 /**
@@ -843,10 +858,14 @@ function jsonUnitJob(loaded: LoadedPack, unit: FixtureUnit, covering: readonly C
  */
 const RERAIL_BATCH_UNITS = 500;
 
-/** Fixture units whose `.rerail` rules run together: the rules (one group of `shippedApart`), and the units. */
+/**
+ * Fixture units whose `.rerail` rules run together: the rules (one group of `shippedApart`), the option values their
+ * language gives every rule (`rerailLanguageOptions`, the same for each unit), and the units.
+ */
 interface RerailBatch {
   tool: string;
   rules: readonly CompiledRule[];
+  options: Readonly<Record<string, unknown>>;
   units: FixtureUnit[];
 }
 
@@ -880,7 +899,7 @@ function rerailBatchJob(loaded: LoadedPack, batch: RerailBatch): Job {
     run: async () => {
       const errors: string[] = [];
       const inputFiles = [...new Set(batch.units.flatMap(unit => [...unit.manifests, ...unit.files].map(file => file.path)))];
-      const evaluation = await evaluateRerail(batch.rules, fixturesDirectory(loaded, batch.tool), inputFiles);
+      const evaluation = await evaluateRerail(batch.rules, fixturesDirectory(loaded, batch.tool), inputFiles, batch.options);
       return { errors, workspaces: batchWorkspaces(batch, evaluation, errors) };
     },
   };
@@ -888,16 +907,18 @@ function rerailBatchJob(loaded: LoadedPack, batch: RerailBatch): Job {
 
 /**
  * The plan's `.rerail` batches: the function puts a unit's covering `.rerail` rules (shipped and candidates apart) into
- * the open batch of the same tool and rules, a new one once that holds `RERAIL_BATCH_UNITS`, and gives the jobs it is in.
+ * the open batch of the same tool, rules and language options (a run's options are per rule, not per file), a new one
+ * once that holds `RERAIL_BATCH_UNITS`, and gives the jobs it is in.
  */
 function rerailBatches(loaded: LoadedPack, log: ErrorLog, jobs: Job[]): (unit: FixtureUnit, rules: readonly CompiledRule[]) => number[] {
   const open = new Map<string, { batch: RerailBatch; index: number }>();
   return (unit, rules) =>
     shippedApart(rules).map(group => {
-      const id = [unit.tool, ...group.map(entry => entry.rule.id)].join("\0");
+      const options = rerailLanguageOptions(unit.origin?.languageOptions);
+      const id = [unit.tool, JSON.stringify(options), ...group.map(entry => entry.rule.id)].join("\0");
       let entry = open.get(id);
       if (entry === undefined || entry.batch.units.length >= RERAIL_BATCH_UNITS) {
-        entry = { batch: { tool: unit.tool, rules: group, units: [] }, index: jobs.length };
+        entry = { batch: { tool: unit.tool, rules: group, options, units: [] }, index: jobs.length };
         log.push({ job: entry.index });
         jobs.push(rerailBatchJob(loaded, entry.batch));
         open.set(id, entry);
