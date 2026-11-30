@@ -39,13 +39,15 @@ export function olderNodeStep(home: string = defaultRerailHome()): string {
 /**
  * The step past a Node older than Rerail runs on, running as `execPath`, where it is the node the launcher in `home`
  * records ({@link stepPastLauncher}); undefined where that launcher runs another node, `node` from PATH, or nothing, and
- * the same command run again with a newer Node first on PATH gets past it. Both paths are compared once resolved, since
- * set-up records Homebrew's link (`pinnedNodePath`) where the running node names its keg, and Windows may spell either
- * with a short name or in another case.
+ * the same command run again with a newer Node first on PATH gets past it. Undefined too once the install the launcher
+ * runs is gone (its version folders deleted): the step's own command runs from there and would fail, and this Node then
+ * runs Rerail from another package, as npx does, which the same command run again takes from PATH. Both paths are
+ * compared once resolved, since set-up records Homebrew's link (`pinnedNodePath`) where the running node names its keg,
+ * and Windows may spell either with a short name or in another case.
  */
 export function recordedNodeStep(home: string, execPath: string): string | undefined {
   const recorded = launcherRecordedNode(home);
-  if (recorded === undefined) return undefined;
+  if (recorded === undefined || !existsSync(launcherCli(home))) return undefined;
   const running = resolvedPath(execPath);
   return running !== undefined && running === resolvedPath(recorded) ? stepPastLauncher(home, recorded) : undefined;
 }
@@ -57,8 +59,13 @@ export function recordedNodeStep(home: string, execPath: string): string | undef
  * which records the Node first on PATH. The hooks' line, the command line and the daemon all say it.
  */
 function stepPastLauncher(home: string, recorded: string): string {
-  const step = refreshStep(join(home, CURRENT_LINK, ENTRY_POINTS.cli));
+  const step = refreshStep(launcherCli(home));
   return `${PUT_NEWER_NODE_FIRST} ${step}: the rerail command runs ${recorded} while that file is there, whatever PATH holds.`;
+}
+
+/** The CLI the `rerail` launcher in `home` runs (`launcherShim`): the install `<home>/current` points at. */
+function launcherCli(home: string): string {
+  return join(home, CURRENT_LINK, ENTRY_POINTS.cli);
 }
 
 /**

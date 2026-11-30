@@ -233,18 +233,22 @@ describe("an older Node at the path set-up recorded", () => {
     // The launcher runs the recorded Node whatever PATH holds, so Node 24 first on PATH changes nothing yet. The daemon
     // starts on its starter's Node, here the recorded one.
     const status = await inShell(shell, rerailLine(shell, p, "status"), p.repo, node24First);
+    const start = await inShell(shell, rerailLine(shell, p, "start"), p.repo, node24First);
     const daemonStart = await inShell(shell, rerailLine(shell, p, "daemon start --port 0"), p.repo, node24First);
     const daemonOwn = await run(p.recorded, [join(PACKAGE_ROOT, ENTRY_POINTS.daemon)], p.repo, older);
-    for (const refused of [status, daemonStart, daemonOwn]) {
+    for (const refused of [status, start, daemonStart, daemonOwn]) {
       expect(refused.code, refused.stdout).toBe(1);
       expect(refused.stderr).toContain(refusal);
     }
+    // `rerail start` is refused before it reads any daemon, so it shows no dashboard link.
+    expect(start.stdout).not.toContain("http://127.0.0.1:");
     // `rerail setup` makes the check in its own output, on stdout.
     const setup = await inShell(shell, rerailLine(shell, p, "setup"), p.repo, node24First);
     expect(setup.code, setup.stderr).toBe(1);
     expect(setup.stdout).toContain(refusal);
     const step = stepBeforeAgain(status.stderr);
-    expect([stepBeforeAgain(daemonStart.stderr), stepBeforeAgain(daemonOwn.stderr), stepBeforeAgain(setup.stdout)]).toEqual([step, step, step]);
+    expect([start, daemonStart, daemonOwn].map(refused => stepBeforeAgain(refused.stderr))).toEqual([step, step, step]);
+    expect(stepBeforeAgain(setup.stdout)).toBe(step);
 
     // The step as the message wrote it, then the same command again, as the message's last line says.
     if (step !== undefined) {

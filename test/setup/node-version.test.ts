@@ -1,13 +1,18 @@
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runSetupCommand } from "../../src/cli/index.js";
 import { checkNodeVersion, nodeUpgradeCommand } from "../../src/setup/node-version.js";
-import { REQUIRED_NODE_MAJOR } from "../../src/engine/index.js";
+import { ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "../../src/engine/index.js";
 import { olderNodeStep, type SetupStep } from "../../src/harness/index.js";
 import { ManagedUpdater } from "../../src/setup/index.js";
 import { launcherShim } from "../../src/setup/updater.js";
 import { temporaryDirectories } from "../support/hook-events.js";
+import { OLDER_NODE_VERSION, olderNodeArguments } from "../support/platform/older-node.js";
+import { removeFolder } from "../support/platform/remove-folder.js";
 
 const NVM = { execPath: "/home/me/.nvm/versions/node/v20.11.1/bin/node", env: { NVM_DIR: "/home/me/.nvm" } };
 
@@ -106,10 +111,12 @@ async function launcherRecording(made: "runs" | "gone" = "runs"): Promise<{ home
   return { home, recorded, folder };
 }
 
-/** The `rerail` launcher set-up writes in `home`, recording the node `recorded`. */
+/** The `rerail` launcher set-up writes in `home`, recording the node `recorded`, and the CLI of the install it runs. */
 async function writeLauncher(home: string, recorded: string): Promise<void> {
-  await mkdir(join(home, "bin"), { recursive: true });
+  const cli = join(home, "current", ENTRY_POINTS.cli);
+  await Promise.all([join(home, "bin"), dirname(cli)].map(folder => mkdir(folder, { recursive: true })));
   await writeFile(join(home, "bin", WINDOWS ? "rerail.cmd" : "rerail"), launcherShim(join(home, "current"), recorded));
+  await writeFile(cli, "");
 }
 
 async function madeNode(path: string): Promise<void> {
@@ -164,6 +171,12 @@ describe("checkNodeVersion with the launcher that may have started this Node", (
     expect(ending(messageFrom(recorded, home))).toBe(SAME_COMMAND_ENDING);
   });
 
+  it("keeps the same command once the install the launcher runs is gone, since the step runs its CLI", async () => {
+    const { home, recorded } = await launcherRecording();
+    await removeFolder(join(home, "current"));
+    expect(ending(messageFrom(recorded, home))).toBe(SAME_COMMAND_ENDING);
+  });
+
   it("keeps the same command where there is no launcher", async () => {
     const folder = await temporaryDirectory({ started: false });
     expect(ending(messageFrom(join(folder, "system", NODE), join(folder, "home")))).toBe(SAME_COMMAND_ENDING);
@@ -179,12 +192,14 @@ describe("checkNodeVersion with the launcher that may have started this Node", (
 
 /**
  * What `rerail setup <args>` prints on Node 22, run as this process's own node, from a Rerail home of its own whose
- * launcher records `recorded`; and that home.
+ * launcher records `recorded`, with the install that launcher runs, or that install deleted where `install` is gone; and
+ * that home.
  */
-async function setupOnNode22(args: readonly string[], recorded: string): Promise<{ home: string; said: string }> {
+async function setupOnNode22(args: readonly string[], recorded: string, install: "there" | "gone" = "there"): Promise<{ home: string; said: string }> {
   const folder = await temporaryDirectory({ started: false });
   const [home, packageRoot] = [join(folder, "home"), join(folder, "package")];
   await writeLauncher(home, recorded);
+  if (install === "gone") await removeFolder(join(home, "current"));
   const said: string[] = [];
   const io: NonNullable<Parameters<typeof runSetupCommand>[2]> = { lane: "agent", say: text => { said.push(text); }, close: () => {} };
   const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" });
@@ -228,4 +243,56 @@ describe("rerail setup on a Node older than Rerail runs on", () => {
     expect(json.step).toBe("error");
     expect(json.screen).toBe(setupWordsOnNode22("json"));
   });
+
+  it("keeps its words, byte for byte, where the node the launcher records runs it once that launcher's install is gone, as npx then runs it", async () => {
+    expect((await setupOnNode22([], process.execPath, "gone")).said).toBe(setupWordsOnNode22("agent"));
+  });
+});
+
+// By its file URL: the run starts outside the package, where a bare `tsx` does not resolve.
+const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+
+/**
+ * `rerail status` from the source, run by this process's node as npx runs it, from `user`, whose Rerail home is `home`;
+ * on {@link OLDER_NODE_VERSION} where `older`. No daemon is started.
+ */
+function statusFrom(user: string, home: string, older: boolean): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, [...(older ? olderNodeArguments() : []), "--import", TSX, join(PACKAGE_ROOT, "src", "cli", "cli.ts"), "status"], {
+    cwd: user,
+    encoding: "utf8",
+    env: { ...process.env, RERAIL_HOME: home, HOME: user, USERPROFILE: user, RERAIL_AUTOSTART: "0" },
+    // The test's own timeout cannot end a synchronous spawn, so a hung child is ended here, before it.
+    timeout: 50_000,
+  });
+}
+
+/**
+ * The launcher records the Node that runs, now older, and the version folders its install ran from were deleted: the
+ * launcher's own command fails (`Cannot find module`), so a person runs Rerail through npx. The refusal comes before
+ * any command and names no step that runs from the install that is gone; with Node 24 first on PATH, the same command
+ * says first that the install is gone, and names set-up through npx.
+ */
+describe("rerail status on an older Node the launcher records, once the launcher's install is gone", () => {
+  it("names the same command again, then says first that the install is gone and names set-up through npx", async () => {
+    const user = await temporaryDirectory({ started: false });
+    const home = join(user, ".rerail");
+    const version = join(home, "versions", "0.2.2");
+    await mkdir(version, { recursive: true });
+    // A folder link a test account can make on every system: a junction on Windows.
+    await symlink(version, join(home, "current"), WINDOWS ? "junction" : "dir");
+    await writeLauncher(home, process.execPath);
+    await removeFolder(join(home, "versions"));
+
+    const older = statusFrom(user, home, true);
+    expect(older.status, older.stderr).toBe(1);
+    expect(older.stderr).toContain(`Rerail needs Node 24 or newer. You have Node ${OLDER_NODE_VERSION}.`);
+    expect(older.stderr).toContain("  Then run the same command again.");
+    expect(older.stderr).not.toContain("install --refresh");
+    expect(older.stdout).toBe("");
+
+    const newer = statusFrom(user, home, false);
+    const first = newer.stdout.split("\n")[0];
+    expect(first, `${newer.stdout}\n${newer.stderr}`).toContain(`${join(home, "current")} is gone`);
+    expect(first).toMatch(/ Run npx @neralabs\/rerail setup first\.$/u);
+  }, 120_000);
 });

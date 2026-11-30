@@ -502,6 +502,11 @@ Run that with Node 24 or newer first on `PATH`; it records that Node as `rerail 
 and PowerShell both take; a path holding `%`, `!`, `$`, a backtick or a typographic double quote gets PowerShell's
 single quotes instead, and the line says to run it in PowerShell.
 
+Once the version folders under `~/.rerail/versions` are gone too, that command fails as `rerail` does, since both run
+from `current`. A command run through npx on the older Node then names no such step: run it again with Node 24 or
+newer first on `PATH`, and `rerail status` says first that the install is gone and to run set-up through npx
+([above](#rerail-status-says-rerails-install-at--is-gone)).
+
 <details>
 <summary>How Node is found, and no `node` at all</summary>
 
