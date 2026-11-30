@@ -148,6 +148,10 @@ The agent never reads it.
 What it deliberately lets through can go after the semicolon when it fits and matters to a reader: `Log through logger in
 application code, not console.log; scripts and tests may print.`
 
+**A JSON rule's `title`** (a command rule's, or a code rule kept in JSON) is how the dashboard lists it, and `rules add`
+refuses a rule without one. Write it by rules 1 to 3 and 6 above, under about 80 characters (at most 200), with no
+trailing period: `Don't skip the git hooks`.
+
 ## Writing the message
 
 The message is what the agent acts on. Rerail shows it as one line in a block that already gives the location, the rule
@@ -458,7 +462,8 @@ read-back why the rule is JSON. `rerail rules test --help` prints the draft form
   evidence row, and `budget` reports each group whose rows count past its limit: both read other files. `relational`,
   `llm` and `define` are for Rerail's own packs.
 - **`inside` and `has`** look only at the parent or direct children unless they set `stopBy`: `"end"` (anywhere), or a
-  rule the search stops at. `field` names the child's field (`"field": "body"`).
+  rule the search stops at (`"stopBy": { "kind": "function_definition" }`). As in ast-grep, `field` limits them to one
+  field of the node (`"field": "body"`).
 - **Cases are single files**, each run alone. A `require_each` or `budget` clause cannot be proved by its cases: the repo
   pass is its proof, so read every match in `repository.matches`, and put both sides' counts in the Tested row.
 - **The repo pass** reports in `--json`: every match in `repository.matches`, and in `repository.unchecked.files` the files
