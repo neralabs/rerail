@@ -66,6 +66,9 @@ struct Api {
     cu_ctx_set_current: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_mem_host_alloc: unsafe extern "C" fn(*mut Ptr, usize, u32) -> CUresult,
     cu_mem_host_get_device_pointer: unsafe extern "C" fn(*mut DevPtr, Ptr, u32) -> CUresult,
+    /// Managed memory (`RERAIL_CUDA_MANAGED`, a measurement aid: the driver migrates its pages to where they are
+    /// used), where the driver has it.
+    cu_mem_alloc_managed: Ptr,
     cu_mem_host_register: unsafe extern "C" fn(Ptr, usize, u32) -> CUresult,
     cu_mem_host_unregister: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_module_load_data: unsafe extern "C" fn(*mut Ptr, *const c_void) -> CUresult,
@@ -561,6 +564,7 @@ fn cuda_api() -> Result<Api, String> {
         cu_ctx_set_current: sym!(cuda, "cuCtxSetCurrent"),
         cu_mem_host_alloc: sym!(cuda, "cuMemHostAlloc"),
         cu_mem_host_get_device_pointer: sym!(cuda, "cuMemHostGetDevicePointer_v2"),
+        cu_mem_alloc_managed: sym_opt!(cuda, "cuMemAllocManaged"),
         cu_mem_host_register: sym!(cuda, "cuMemHostRegister_v2" | "cuMemHostRegister"),
         cu_mem_host_unregister: sym!(cuda, "cuMemHostUnregister"),
         cu_module_load_data: sym!(cuda, "cuModuleLoadData"),
@@ -634,6 +638,7 @@ fn hip_api() -> Result<Api, String> {
         cu_ctx_set_current: sym!(hip, "hipCtxSetCurrent"),
         cu_mem_host_alloc: sym!(hip, "hipHostMalloc" | "hipHostAlloc"),
         cu_mem_host_get_device_pointer: sym!(hip, "hipHostGetDevicePointer"),
+        cu_mem_alloc_managed: sym_opt!(hip, "hipMallocManaged"),
         cu_mem_host_register: sym!(hip, "hipHostRegister"),
         cu_mem_host_unregister: sym!(hip, "hipHostUnregister"),
         cu_module_load_data: sym!(hip, "hipModuleLoadData"),
@@ -1013,6 +1018,16 @@ fn alloc(device: &CudaDevice, bytes: u64, coherent: bool) -> CudaBuffer {
             return Block { host, dev: host as DevPtr };
         }
         let a = device.current();
+        // Managed memory, a measurement aid (`RERAIL_CUDA_MANAGED`): on a discrete card the driver moves its pages
+        // into the device's memory where kernels touch them, and back where the host does, against the pinned
+        // memory's every read over the bus.
+        if std::env::var_os("RERAIL_CUDA_MANAGED").is_some() && !a.cu_mem_alloc_managed.is_null() {
+            let f: unsafe extern "C" fn(*mut DevPtr, usize, u32) -> CUresult = unsafe { std::mem::transmute(a.cu_mem_alloc_managed) };
+            let mut dev = 0;
+            // CU_MEM_ATTACH_GLOBAL: any stream reads it.
+            must(unsafe { f(&mut dev, class as usize, 1) }, "cuMemAllocManaged");
+            return Block { host: dev as *mut u8, dev };
+        }
         if a.vendor == Vendor::Hip && !coherent && class >= page_bytes() {
             return registered_block(a, class);
         }
