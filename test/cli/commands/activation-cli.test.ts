@@ -1,5 +1,5 @@
 /** `rerail activate` and `rerail activation request` (internal testing), run in process against an in-memory device keystore. */
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -28,6 +28,9 @@ afterEach(() => {
 });
 
 const written = (): string => output.mock.calls.map(([text]) => String(text)).join("");
+
+/** `args` with each file name moved into the test's temporary folder, so a command that wrongly writes one lands there. */
+const inRoot = (args: readonly string[]): string[] => args.map(arg => /\.(?:json|jws)$/u.test(arg) ? join(root, arg) : arg);
 
 /** A profile signed for `profileName`'s device, written where `--file` can read it. */
 async function signedProfileFile(profileName: string): Promise<string> {
@@ -69,7 +72,7 @@ describe("rerail activate", () => {
 
   it("refuses a trust root that is not JSON", async () => {
     writeFileSync(trustRootFile, "not json");
-    await expect(runActivateCommand(["--trust-root", trustRootFile, "--file", "x"], setup.activation, "0.1.0")).rejects
+    await expect(runActivateCommand(["--trust-root", trustRootFile, "--file", join(root, "x.jws")], setup.activation, "0.1.0")).rejects
       .toThrow(`Invalid JSON file: ${trustRootFile}`);
   });
 
@@ -79,7 +82,7 @@ describe("rerail activate", () => {
     [["--file", "a.jws", "extra"], "Unknown activation argument: extra"],
     [["--code", "c"], "--activation-url or RERAIL_ACTIVATION_URL is required for code activation"],
   ])("refuses %j", async (args, message) => {
-    await expect(runActivateCommand(["--trust-root", trustRootFile, ...args], setup.activation, "0.1.0")).rejects.toThrow(message);
+    await expect(runActivateCommand(["--trust-root", trustRootFile, ...inRoot(args)], setup.activation, "0.1.0")).rejects.toThrow(message);
     expect(await setup.profileStore.selectedProfileName()).toBeUndefined();
   });
 });
@@ -121,7 +124,8 @@ describe("rerail activation request", () => {
     [["request", "--deployment", "d", "--output", "out.json", "extra"], "Unknown activation request argument: extra"],
     [["request", "--deployment", "--output", "out.json"], "--deployment requires a value"],
   ])("refuses %j", async (args, message) => {
-    await expect(runActivationRequestCommand(args, setup.activation, "0.1.0")).rejects.toThrow(message);
+    await expect(runActivationRequestCommand(inRoot(args), setup.activation, "0.1.0")).rejects.toThrow(message);
     expect(written()).toBe("");
+    expect(existsSync(join(root, "out.json"))).toBe(false);
   });
 });

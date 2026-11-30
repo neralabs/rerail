@@ -7,15 +7,17 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PACKAGE_ROOT } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { MOCK_CODE_RULES, MOCK_CONVERSATION_RULES } from "../../../src/cli/seed.js";
 
 const VERSION = (JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as { version: string }).version;
-// Resolved here: the child runs in a temporary folder, where `--import tsx` would not find the package.
-const TSX = import.meta.resolve("tsx");
+// By its file URL: the child runs in a temporary folder, where a bare `tsx` does not resolve.
+const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 // The tests run under RERAIL_AUTOSTART=0, which the message names.
 const NO_DAEMON = "The Rerail daemon is not running, and RERAIL_AUTOSTART=0 keeps hooks from starting it, so nothing is recorded until it runs. Start it with rerail daemon start.\n";
 
@@ -48,6 +50,8 @@ function rerail(args: readonly string[], { cwd = checkout, environment = {} }: {
     encoding: "utf8",
     input: "",
     env: { ...inherited, RERAIL_HOME: home, HOME: home, USERPROFILE: home, RERAIL_AUTOSTART: "0", ...environment },
+    // The test's own timeout cannot end a synchronous spawn, so a hung child is ended here, before it.
+    timeout: 50_000,
   });
 }
 
@@ -114,6 +118,7 @@ describe("rerail session", () => {
 
   it("with no host is Codex's, and answers once CODEX_THREAD_ID names its thread", () => {
     const run = rerail(["session"], { environment: { CODEX_THREAD_ID: "thread-1" } });
+    expect(run.stderr).toBe("");
     expect(run.stdout.startsWith(notOnHere("$"))).toBe(true);
     expect(run.status).toBe(0);
   }, 60_000);
