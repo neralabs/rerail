@@ -84,20 +84,37 @@ function readDatabase(vm) {
     for (const name of ["rerail.sqlite", "rerail.sqlite-wal"]) {
       if (existsSync(join(vm, name))) copyFileSync(join(vm, name), join(scratch, name));
     }
-    const db = new DatabaseSync(join(scratch, "rerail.sqlite"));
-    try {
-      const events = db.prepare("SELECT sequence, session_id, kind, payload_json FROM events ORDER BY sequence").all()
-        .map(row => ({ sequence: row.sequence, sessionId: row.session_id, kind: row.kind, payload: parseJson(row.payload_json) }));
-      const sessions = db.prepare("SELECT session_id, host FROM sessions").all();
-      const violations = db.prepare("SELECT session_id, violations_json FROM audits").all()
-        .flatMap(row => (parseJson(row.violations_json) ?? []).map(violation => ({ sessionId: row.session_id, ...violation })));
-      return { events, sessions, violations };
-    } finally {
-      db.close();
-    }
+    return queryDatabase(join(scratch, "rerail.sqlite"));
+  } catch (error) {
+    // log-hook.sh copies the files while the daemon may write them: a torn copy is reported, not a crash.
+    return { error: `rerail.sqlite could not be read: ${error.message}` };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+function queryDatabase(path) {
+  const db = new DatabaseSync(path);
+  try {
+    const events = db.prepare("SELECT sequence, session_id, kind, payload_json FROM events ORDER BY sequence").all()
+      .map(row => ({ sequence: row.sequence, sessionId: row.session_id, kind: row.kind, payload: parseJson(row.payload_json) }));
+    const sessions = db.prepare("SELECT session_id, host FROM sessions").all();
+    const violations = db.prepare("SELECT session_id, violations_json FROM audits").all()
+      .flatMap(row => (parseJson(row.violations_json) ?? []).map(violation => ({ sessionId: row.session_id, ...violation })));
+    return { events, sessions, violations };
+  } finally {
+    db.close();
+  }
+}
+
+/** Why the database can't be checked, or undefined when it can. */
+function databaseProblem(db) {
+  return db === undefined ? "no rerail.sqlite in the artifacts" : db.error;
+}
+
+/** Why the payload log and the database can't be checked together, or undefined when they can. */
+function inputsProblem(log, db) {
+  return log === undefined ? "no cursor-hook-payloads.jsonl in the artifacts" : databaseProblem(db);
 }
 
 function parseJson(text) {
@@ -141,35 +158,48 @@ function checkHooks(log) {
     `Write of ${EDITED}: preToolUse ${pre.length}, postToolUse ${post.length} (at ${pre.map(payload => payload.at).join(", ") || "-"}); every event: ${counts}${unreadable}`);
 }
 
+/** Whether the first `user-prompt` is the CC-6 placeholder, after the session's start and before any call. */
+function placeholderFirst(placeholder, starts, firstCall) {
+  if (placeholder?.payload?.captured !== false || starts.length === 0) return false;
+  return placeholder.sequence > starts[0].sequence && (firstCall === undefined || placeholder.sequence < firstCall.sequence);
+}
+
 function checkSession(agentId, db) {
-  if (db === undefined) return check("session", false, "no rerail.sqlite in the artifacts");
+  const problem = databaseProblem(db);
+  if (problem !== undefined) return check("session", false, problem);
   const session = db.sessions.find(row => row.session_id === agentId);
   const others = db.sessions.filter(row => row.session_id !== agentId).map(row => row.session_id);
   const events = db.events.filter(event => event.sessionId === agentId);
   const starts = events.filter(event => event.kind === "session-start");
   const firstCall = events.find(event => event.kind === "call");
   const placeholder = events.find(event => event.kind === "user-prompt");
-  const placeholderFirst = placeholder !== undefined && placeholder.payload?.captured === false
-    && starts.length > 0 && placeholder.sequence > starts[0].sequence && (firstCall === undefined || placeholder.sequence < firstCall.sequence);
-  check("session", session?.host === "cursor" && starts.length === 1 && placeholderFirst && firstCall !== undefined,
-    `session ${agentId}: ${session === undefined ? "not recorded" : `host ${session.host}`}, ${events.length} events; session-start ×${starts.length}`
-    + ` (#${starts.map(event => event.sequence).join(", #") || "-"}); first user-prompt #${placeholder?.sequence ?? "-"} captured=${placeholder?.payload?.captured}`
-    + `; first call #${firstCall?.sequence ?? "-"}${others.length === 0 ? "" : `; other sessions: ${others.join(", ")}`}`);
+  const recorded = session === undefined ? "not recorded" : `host ${session.host}`;
+  const otherText = others.length === 0 ? "" : `; other sessions: ${others.join(", ")}`;
+  check("session", session?.host === "cursor" && starts.length === 1 && placeholderFirst(placeholder, starts, firstCall) && firstCall !== undefined,
+    `session ${agentId}: ${recorded}, ${events.length} events; session-start ×${starts.length} (${sequences(starts)})`
+    + `; first user-prompt #${placeholder?.sequence ?? "-"} captured=${placeholder?.payload?.captured}; first call #${firstCall?.sequence ?? "-"}${otherText}`);
+}
+
+/** The events' sequence numbers, `#2, #5`, or `-`. */
+function sequences(events) {
+  return events.length === 0 ? "-" : events.map(event => `#${event.sequence}`).join(", ");
 }
 
 function checkWrites(log, db) {
-  if (log === undefined || db === undefined) return check("writes", false, `missing ${log === undefined ? "the payload log" : "the database"}`);
+  const problem = inputsProblem(log, db);
+  if (problem !== undefined) return check("writes", false, problem);
   const writes = log.payloads.filter(payload => payload.hook_event_name === "preToolUse" && payload.tool_name === "Write");
   const recorded = (payload, kind) => db.events.some(event => event.kind === kind && event.sessionId === payload.conversation_id
     && event.payload?.toolCallId === payload.tool_use_id && event.payload?.toolName === "Write");
   const missing = writes.flatMap(payload => ["call", "result"].filter(kind => !recorded(payload, kind))
-    .map(kind => `${kind} of ${short(payload.tool_use_id, 60)}`));
+    .map(kind => `${kind} of ${short(String(payload.tool_use_id ?? "(no tool_use_id)"), 60)}`));
   check("writes", writes.length > 0 && missing.length === 0,
     `${writes.length} logged Write(s); ${missing.length === 0 ? "each has its call and result" : `missing: ${missing.join("; ")}`}`);
 }
 
 function checkTurnTwo(agentId, log, db) {
-  if (log === undefined || db === undefined) return check("turn 2", false, `missing ${log === undefined ? "the payload log" : "the database"}`);
+  const problem = inputsProblem(log, db);
+  if (problem !== undefined) return check("turn 2", false, problem);
   const submitted = log.payloads.filter(payload => payload.hook_event_name === "beforeSubmitPrompt" && typeof payload.prompt === "string");
   const prompts = db.events.filter(event => event.sessionId === agentId && event.kind === "user-prompt");
   const placeholders = prompts.filter(event => event.payload?.captured === false);
@@ -178,7 +208,7 @@ function checkTurnTwo(agentId, log, db) {
   const starts = db.events.filter(event => event.sessionId === agentId && event.kind === "session-start").length;
   check("turn 2", submitted.length > 0 && matched.length > 0 && starts === 1 && placeholders.length === 1,
     `beforeSubmitPrompt ×${submitted.length}; user-prompt with the prompt's text ×${matched.length}`
-    + ` (#${matched.map(event => event.sequence).join(", #") || "-"}: "${short(matched[0]?.payload?.text ?? "", 60)}"); placeholders ×${placeholders.length}; session-start ×${starts}`);
+    + ` (${sequences(matched)}: "${short(String(matched[0]?.payload?.text ?? ""), 60)}"); placeholders ×${placeholders.length}; session-start ×${starts}`);
 }
 
 function checkSetup(vm) {
@@ -209,7 +239,8 @@ function checkGitStatus(vm) {
 
 function checkSteer(agentId, db, ledgerSteers) {
   const enforcedNote = ENFORCE_STEER ? "" : " [reported, not enforced until CC-8 is fixed: RERAIL_CLOUD_ENFORCE_STEER=1]";
-  if (db === undefined) return check("steer", false, `no rerail.sqlite in the artifacts${enforcedNote}`, ENFORCE_STEER);
+  const problem = databaseProblem(db);
+  if (problem !== undefined) return check("steer", false, `${problem}${enforcedNote}`, ENFORCE_STEER);
   const receipts = db.events.filter(event => event.sessionId === agentId && event.kind === "steering-delivered"
     && Array.isArray(event.payload?.ruleIds) && event.payload.ruleIds.includes(RULE));
   const found = db.violations.filter(violation => violation.ruleId === RULE);
@@ -234,21 +265,27 @@ function reportReplies() {
   }
 }
 
-const summary = parseJson(readText(join(out, "summary.json")) ?? "") ?? {};
-const agentId = summary.agentId ?? "(no summary.json)";
-const vm = findVmFolder(join(out, "artifacts"));
-const log = readPayloads(vm);
-const db = readDatabase(vm);
+/** Every check of an agent that ran: what its VM recorded, then what its replies say. */
+function checkAgent(summary) {
+  const vm = findVmFolder(join(out, "artifacts"));
+  const log = readPayloads(vm);
+  const db = readDatabase(vm);
+  report("run", `agent ${summary.agentId} at ${summary.ref}; turns: ${(summary.runs ?? []).map(run => run.status).join(", ") || "none"}; VM artifacts: ${vm ?? "none"}`);
+  checkHooks(log);
+  checkSession(summary.agentId, db);
+  checkWrites(log, db);
+  checkTurnTwo(summary.agentId, log, db);
+  checkSetup(vm);
+  checkGitStatus(vm);
+  checkSteer(summary.agentId, db, readLedgerSteers(vm));
+  reportReplies();
+}
 
-report("run", `agent ${agentId} at ${summary.ref ?? "?"}; turns: ${(summary.runs ?? []).map(run => run.status).join(", ") || "none"}; VM artifacts: ${vm ?? "none"}`);
-checkHooks(log);
-checkSession(agentId, db);
-checkWrites(log, db);
-checkTurnTwo(agentId, log, db);
-checkSetup(vm);
-checkGitStatus(vm);
-checkSteer(agentId, db, readLedgerSteers(vm));
-reportReplies();
+const summary = parseJson(readText(join(out, "summary.json")) ?? "");
+// run-agent.mjs writes summary.json once it created the agent; without it nothing ran on a VM, and every other check
+// would only repeat that.
+if (summary?.agentId === undefined) check("run", false, "no agent ran: run-agent.mjs wrote no summary.json (the \"Run the agent\" step's log says why)");
+else checkAgent(summary);
 
 const lines = results.map(({ status, enforced, name, evidence }) =>
   `${status === "FAIL" && !enforced ? "FAIL (reported)" : status} ${name}: ${evidence}`);
