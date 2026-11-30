@@ -74,6 +74,19 @@ pub(super) fn files_in(dir: &Path, ext: &str) -> Vec<PathBuf> {
     files
 }
 
+/// The JSON rule documents of the pack at `pack` (a directory under `packs/`), in the order the
+/// tests read them while a pack's JSON rules were its `rules/` (`candidates/` sorts before
+/// `rules/`): its candidates (`candidates/rules`), then its rules, `rules/` (none where its rules
+/// are `.rerail`) or its JSON catalog (`json_originals`).
+pub(super) fn json_rule_documents(pack: &Path) -> Vec<PathBuf> {
+    let name = pack.file_name().unwrap_or_default().to_string_lossy();
+    let mut catalog = files_in(&pack.join("rules"), "json");
+    catalog.extend(files_in(&json_originals(&name), "json"));
+    let mut documents = files_in(&pack.join("candidates/rules"), "json");
+    documents.extend(catalog);
+    documents
+}
+
 /// A rule file's place in a walk of the packs: its pack (the directory under the workbench's
 /// `docs/rule-syntax/packs/`, or `<pack>` of `packs/<pack>/rules`), then its name, so a pack's
 /// tables (`rules/lib/`) sit among its rules as they did beside them in the workbench; a file of

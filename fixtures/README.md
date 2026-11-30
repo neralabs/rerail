@@ -31,7 +31,9 @@ kebab-case and name the part of the module that reads them (`php/compile/format-
   ([README](packs/README.md)).
 - `rerail/`: the private `rerail` pack's own rule cases, one `<rule id>.cases.json` per rule of `packs/rerail/` (the
   `caught` and `passed` cases the rule was drafted with, as `rerail rules test` reads a draft's `cases`), with no
-  feature directory. `test/cli/rerail-pack.test.ts` runs them.
+  feature directory. `test/cli/rerail-pack.test.ts` runs them. Beside two of them, `<rule id>.json` is the rule's JSON
+  document as the pack shipped it before its rules were `.rerail`, an input of the engine's tests of what reads a JSON
+  rule: `convert-rr --cases` (`logic/rr/tests.rs`) and the JSON translator (`logic/json_rules/tests.rs`).
 
 `node scripts/check-structure/fixtures.mjs` prints the table below from the tree and fails on a feature directory that
 names no engine module, and on fixture data outside `fixtures/` and `packs/<id>/upstream/`.
@@ -51,6 +53,7 @@ names no engine module, and on fixture data outside `fixtures/` and `packs/<id>/
 | `{ecma,python}/matcher/ast-grep/` | `matcher` | relational rules, `field`, `nthChild`, `stopBy`, `utils` against ast-grep (`test/code-rule-dsl-upstream-differential.test.ts`) |
 | `{php,sql}/matcher/arguments/` | `matcher` | argument slots (`matcher/arguments.rs`; SQL's, PostgreSQL's binding, `matcher/arguments_sql.rs`) |
 | `{rust,sql,vue}/language/` | `language` | measurements that choose a planned language's registry entry: candidate grammars (`grammar/`, T1), Rust's capability census (`feasibility/`), Vue's embedded view (`view/`) |
+| `{blade/blade,php/php_view,python/findings,python/matcher,sql/value}/json-rules/` | `blade`, `php_view`, `findings`, `matcher`, `value` | rule JSON documents as their packs shipped them before the packs' rules were `.rerail`, inputs of the JSON engine's tests: directives in elements (`blade/tests.rs`), inline text (`php_view/tests.rs`), the async-call reference (`findings/tests/async_reference.rs`), the Airflow and ANN ports' anchors (`matcher/anchors/tests.rs`), CV05 beside positional parameters (`value/sql/tests.rs`) |
 | `host/benchmark/` | — | the query-parity benchmark's semantic catalogs (`benchmark/query-parity.ts`); `steer-strategy/`, the steer-strategy benchmark's task project and prompt (`benchmark/steer-strategy.ts`) |
 | `host/ci-shards/` | — | the test files CI selected for a change heavy by time, for how many unit shards a selection gets (`test/scripts/check/test-selection.test.mjs`) |
 | `host/code-rule-dsl/` | — | engine-contract rule documents (`test/native-code-rule-dsl-runtime.test.ts`) |
