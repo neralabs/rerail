@@ -2992,6 +2992,9 @@ impl Batch {
             return Err(Error::BackendCapacity);
         }
         let n = if from_one { stage.nr as usize + 1 } else { left.room() + 1 };
+        // A scan's lookups' rows a candidate (`Stage::nlooks` words of its relation's rows each), its count's for its
+        // scatter (`join_program::scan_count_lanes`): the rows out read the rows their count found, not probed again.
+        let look_words = if from_one { stage.nlooks as usize * stage.nr as usize } else { 0 };
         let mut job = Job::new(if from_one { JobKind::Scan } else { JobKind::Stage }, format, stage);
         job.reads_placed(left, &[(0, CAP_IN)]);
         job.makes_placed(out, &[(0, CAP_OUT)]);
@@ -3030,9 +3033,10 @@ impl Batch {
         }
         // A scan's candidates, found once by its prep (`PK_SCAN_PREP`, before its level's size script): `lo, n, tag,
         // how`. Its rows counted are `n`: its counts, their scan and its items its candidates', not its relation's
-        // rows (a probed scan's counts were zeros past them, 37% of the CPU's `scan_count`).
+        // rows (a probed scan's counts were zeros past them, 37% of the CPU's `scan_count`). Then its lookups' rows a
+        // candidate (`look_words`), where it has lookups.
         if from_one {
-            let cands = Held::new(16)?;
+            let cands = Held::new(16 + 4 * look_words)?;
             job.desc.v = job.reach(&cands.buffer, 0, true)?;
             job.own.push(cands);
         }

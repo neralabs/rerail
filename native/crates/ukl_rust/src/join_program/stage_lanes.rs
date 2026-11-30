@@ -1108,9 +1108,17 @@ where
     (valid.cast::<i64>(), valid.select(sr::<N>(id0) + lane::<N>(), sr(id0)))
 }
 
+/// A scan's lookups' rows a candidate (`metal_join`'s `look_words`): past its four words of candidates (`ScanCands`, at
+/// `v`), lookup `k`'s row of candidate `r` at `k * nr + r`.
+#[inline(always)]
+unsafe fn scan_looks_at(v: *mut i64, s: &Stage, k: usize, r: u32) -> *mut u32 {
+    v.cast::<u32>().add(4 + k * s.nr as usize + r as usize)
+}
+
 /// A scan's (`scan_at_lanes`) candidates `r0..r1`, all below its candidates' count: each one's count (`scan_count_one`'s,
-/// 0 or 1) into `counts`, its stage's counters added to `acc`. Its binding is the job's one (thread 0's slots).
-pub(super) unsafe fn scan_count_lanes<const N: usize>(st: &St, c: &ScanCands, counts: *mut u32, r0: u32, r1: u32, acc: &mut [u32; 17])
+/// 0 or 1) into `counts`, its stage's counters added to `acc`, and its lookups' rows (`NONE` for a candidate not
+/// passed) past its words at `v` (`scan_looks_at`) for its scatter. Its binding is the job's one (thread 0's slots).
+pub(super) unsafe fn scan_count_lanes<const N: usize>(st: &St, c: &ScanCands, counts: *mut u32, v: *mut i64, r0: u32, r1: u32, acc: &mut [u32; 17])
 where
     LaneCount<N>: SupportedLaneCount,
 {
@@ -1151,11 +1159,25 @@ where
         crate::stage_prof::tally(8, u64::from(valid.to_bitmask().count_ones()));
         crate::stage_prof::tally(9, u64::from(m.to_bitmask().count_ones()));
         let k = ones(pass).cast::<u32>();
-        if r + N as u32 <= r1 {
+        let lk = row.lk.get();
+        let full = r + N as u32 <= r1;
+        if full {
             self::st(counts.add(r as usize), k);
         } else {
             for x in 0..(r1 - r) as usize {
                 *counts.add(r as usize + x) = k[x];
+            }
+        }
+        // The passed candidates' lookups' rows, for the scatter (its rows out are these).
+        for (q, rows) in lk.iter().enumerate().take(s.nlooks.min(3) as usize) {
+            let rows = pass.cast::<i32>().select(*rows, sr(NONE));
+            let at = scan_looks_at(v, s, q, r);
+            if full {
+                self::st(at, rows);
+            } else {
+                for x in 0..(r1 - r) as usize {
+                    *at.add(x) = rows[x];
+                }
             }
         }
         r += N as u32;
@@ -1169,7 +1191,7 @@ where
 /// A scan's (`scan_at_lanes`) candidates `r0..r1`, all below its candidates' count: the kept ones (their scanned
 /// counts, `offsets`, less `o0`) out in their order from `r0`'s place, below the stage's room. A step of none kept
 /// reads no row.
-pub(super) unsafe fn scan_scatter_lanes<const N: usize>(st: &St, c: &ScanCands, offsets: *const u32, o: *mut i64, r0: u32, r1: u32)
+pub(super) unsafe fn scan_scatter_lanes<const N: usize>(st: &St, c: &ScanCands, offsets: *const u32, o: *mut i64, v: *mut i64, r0: u32, r1: u32)
 where
     LaneCount<N>: SupportedLaneCount,
 {
@@ -1183,7 +1205,7 @@ where
     let mut row = Row::empty(&l);
     let o0 = *offsets;
     let end = (*offsets.add(r1 as usize)).wrapping_sub(o0).min(s.cap_out);
-    let mut v = Scatter { o, run: (*offsets.add(r0 as usize)).wrapping_sub(o0), end };
+    let mut out = Scatter { o, run: (*offsets.add(r0 as usize)).wrapping_sub(o0), end };
     let mut r = r0;
     while r < r1 {
         let (valid, id) = scan_step::<N>(c, r, r1);
@@ -1197,9 +1219,15 @@ where
         if w.any() {
             row.fill(&l, id);
             if s.nlooks > 0 {
-                row.looks(&l, &b, id, w);
+                // The rows its count found (`scan_count_lanes`), not probed again.
+                let mut lk = [sr::<N>(NONE); 3];
+                for (q, rows) in lk.iter_mut().enumerate().take(s.nlooks.min(3) as usize) {
+                    let at = scan_looks_at(v, s, q, r);
+                    *rows = if r + N as u32 <= r1 { ld::<N>(at) } else { Simd::from_array(core::array::from_fn(|x| if r + (x as u32) < r1 { *at.add(x) } else { NONE })) };
+                }
+                row.lk.set(lk);
             }
-            v.put(&l, &b, &row, w);
+            out.put(&l, &b, &row, w);
         }
         r += N as u32;
     }
