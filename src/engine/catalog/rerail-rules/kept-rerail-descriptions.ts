@@ -31,6 +31,7 @@ export const keptDescriptionSchema = z.object({
     fixes: z.array(z.string()),
   })).default([]),
   options: z.array(z.string()).default([]),
+  listOptions: z.array(z.string()).default([]),
   anyOption: z.boolean().default(false),
   runSettings: z.array(z.string()).default([]),
   files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),

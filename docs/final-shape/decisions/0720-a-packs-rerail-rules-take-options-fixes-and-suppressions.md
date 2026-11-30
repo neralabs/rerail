@@ -35,7 +35,10 @@ the one floor the release scripts knew for them.
    in `.rerail/packs.json`, a port's options mapped from the repository's linter config. `configureBundledCodeRule`
    refuses a name the rule does not read, as it refuses an option a JSON rule does not declare, and a value that is no
    fact (text, a number, true, false, null, or a list of them). The rule states no type and no allowed values, so
-   none is checked: a value the rule does not expect is the rule's to give a meaning. That is less than a JSON rule's
+   none is checked: a value the rule does not expect is the rule's to give a meaning. A name its rules read by
+   `option_item` alone (`listOptions`, read from the rule, not declared) takes only a list, since any other value gives
+   that read no row: `configureBundledCodeRule` refuses it (`config.allow: must be an array`), and a repository's ESLint
+   option of another shape is noted as not mapped, as the JSON port's declared list noted it. That is less than a JSON rule's
    declaration checks, on purpose: the alternative was a JSON declaration in every rule file, which the first draft of
    this decision had (the converter's `.options {…}` line) and no hand-written rule carries. The rule's file is not
    rewritten: the checkout catalog keeps the values with the rule (`RerailRuleEntry.config`, and in its line of the

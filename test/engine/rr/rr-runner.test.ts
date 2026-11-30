@@ -133,6 +133,7 @@ describe("describeRerailPolicies", () => {
       tests: 1,
       violations: [{ name: "Shout", suppress: [{ tool: "ruff", rules: ["T201"] }], fixes: [] }],
       options: [],
+      listOptions: [],
       anyOption: false,
       runSettings: expect.arrayContaining(["inputFiles", "dialect"]),
       // The rule file first, then what it reads, as the engine read it: `core.rerail`, then its own library file.

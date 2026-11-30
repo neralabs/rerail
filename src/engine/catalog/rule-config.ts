@@ -75,18 +75,21 @@ function isFactValue(value: unknown): boolean {
 
 /**
  * Why `value` cannot be option `name` of `rule`, or undefined: the name is no run setting's, the rule reads the option
- * (any name, where the engine cannot list those it reads), and the value is one fact or a list of them.
+ * (any name, where the engine cannot list those it reads), the value is one fact or a list of them, and a list where
+ * the rule reads the option only as a list's items (a value that is no list would reach it as nothing).
  */
 function rerailOptionProblem(rule: RerailRule, name: string, value: unknown): string | undefined {
   if (rule.runSettings.includes(name)) return `config.${name}: \`${name}\` is the name of a run's own setting, which no option takes`;
   if (!rule.anyOption && !rule.options.includes(name)) return `config.${name}: \`${name}\` is not an option this rule reads`;
+  if (rule.listOptions.includes(name) && !Array.isArray(value)) return `config.${name}: must be an array`;
   const values = Array.isArray(value) ? value : [value];
   return values.every(isFactValue) ? undefined : `config.${name}: must be text, a number, true, false or null, or a list of them`;
 }
 
 /**
- * `rule` with `config`: each name an option the rule reads, each value one an `option` fact holds. The rule states no
- * type or allowed values, so none is checked: it decides what a value it does not expect means. The rule is unchanged.
+ * `rule` with `config`: each name an option the rule reads, each value one an `option` fact holds, a list where the
+ * rule reads only a list's items. The rule states no type or allowed values, so nothing else is checked: it decides
+ * what a value it does not expect means. The rule is unchanged.
  */
 function configuredRerail(rule: RerailRule, config: RuleConfig): ConfiguredCodeRule {
   const problem = Object.entries(config).map(([name, value]) => rerailOptionProblem(rule, name, value)).find(found => found !== undefined);

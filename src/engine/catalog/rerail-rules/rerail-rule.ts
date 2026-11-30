@@ -81,6 +81,8 @@ export interface RerailRule extends RerailRuleDocument {
   readonly options: readonly string[];
   /** Whether it reads an option by a name the engine cannot list (a variable no fact of its own gives): it takes any name. */
   readonly anyOption: boolean;
+  /** Of `options`, those it reads only as a list's items (`option_item`): a value that is no list reaches it as nothing. */
+  readonly listOptions: readonly string[];
   /** The names of a run's own settings (`inputFiles`, `dialect`, …), which no option takes, as the engine names them. */
   readonly runSettings: readonly string[];
   /** Its documents' `.violation`s and those of the files they include. */
@@ -159,9 +161,17 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
     toolCalls: first.described.scope.toolCalls,
     codes: [...new Set(all.flatMap(described => described.codes))].sort(),
     options: [...new Set(all.flatMap(described => described.options))].sort(),
+    listOptions: listOptionsOf(all),
     anyOption: all.some(described => described.anyOption),
     runSettings: first.described.runSettings,
     violations: all.flatMap(described => described.violations),
     parts: parts.map(documentOf),
   };
+}
+
+/** The names each of a rule's documents that reads them reads as a list alone; none where a document reads a name the engine cannot list. */
+function listOptionsOf(all: readonly RerailDescription[]): string[] {
+  if (all.some(described => described.anyOption)) return [];
+  const lists = new Set(all.flatMap(described => described.listOptions));
+  return [...lists].filter(name => all.every(described => !described.options.includes(name) || described.listOptions.includes(name))).sort();
 }

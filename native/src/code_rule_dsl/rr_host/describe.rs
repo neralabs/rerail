@@ -107,7 +107,7 @@ fn described(path: &Path) -> Result<Value, String> {
         "codes": codes(&program, &header.id).map_err(|e| format!("{}: {e}", path.display()))?,
         "tests": tests(path)?,
         "violations": violations(&program, &header.id),
-        "options": options.names, "anyOption": options.any, "runSettings": super::run::RUN_SETTINGS,
+        "options": options.names, "listOptions": options.lists, "anyOption": options.any, "runSettings": super::run::RUN_SETTINGS,
         "files": read_files(path, &files)?,
     }))
 }
@@ -162,10 +162,13 @@ fn fix_line(name: &str, line: &[(Tok<'_>, usize, usize)]) -> Option<Value> {
 
 /// The options the policy takes: the names its rules, and those of the files it includes, read `option` or
 /// `option_item` by, sorted, each once. Nothing declares them: a rule says what an option left unset means
-/// (`!option("max", _)`). `any`: some read's name is a variable the rule's own facts do not give (`names_of`), so the
-/// names cannot be listed, and the policy may read any.
+/// (`!option("max", _)`). `lists`: the names read by `option_item` alone, whose value the rule reads only as a list's
+/// items (a value that is no list gives no `option_item` row); none where some `option` read's name cannot be listed.
+/// `any`: some read's name is a variable the rule's own facts do not give (`names_of`), so the names cannot be listed,
+/// and the policy may read any.
 struct Options {
     names: Vec<String>,
+    lists: Vec<String>,
     any: bool,
 }
 
@@ -177,19 +180,42 @@ impl Options {
         if program.settings.iter().any(|(key, _)| key == "options") {
             return Err("it carries an `.options {…}` declaration; a rule declares no options: its rules say what an option left unset means".to_owned());
         }
-        let (mut names, mut any) = (std::collections::BTreeSet::new(), false);
+        let mut reads = Reads::default();
         for rule in &program.rules {
             for atom in rule.body.iter().filter_map(Literal::atom).filter(|atom| reads_option(atom)) {
-                match names_of(program, rule, atom) {
-                    Some(read) => names.extend(read),
-                    None => any = true,
-                }
+                reads.add(atom.rel.as_str() == "option_item", names_of(program, rule, atom));
             }
         }
-        if let Some(name) = names.iter().find(|name| super::run::RUN_SETTINGS.contains(&name.as_str())) {
+        let options = reads.options();
+        if let Some(name) = options.names.iter().find(|name| super::run::RUN_SETTINGS.contains(&name.as_str())) {
             return Err(format!("it reads an option named {name}, the name of a run's own setting; give the option another name"));
         }
-        Ok(Options { names: names.into_iter().collect(), any })
+        Ok(options)
+    }
+}
+
+/// The names a policy reads by `option_item` (`items`) and by `option` (`values`), and whether a read of either has
+/// a name that cannot be listed.
+#[derive(Default)]
+struct Reads {
+    items: std::collections::BTreeSet<String>,
+    values: std::collections::BTreeSet<String>,
+    any_item: bool,
+    any_value: bool,
+}
+
+impl Reads {
+    fn add(&mut self, item: bool, names: Option<Vec<String>>) {
+        let (read, any) = if item { (&mut self.items, &mut self.any_item) } else { (&mut self.values, &mut self.any_value) };
+        match names {
+            Some(names) => read.extend(names),
+            None => *any = true,
+        }
+    }
+
+    fn options(self) -> Options {
+        let lists = if self.any_value { Vec::new() } else { self.items.difference(&self.values).cloned().collect() };
+        Options { names: self.items.union(&self.values).cloned().collect(), lists, any: self.any_item || self.any_value }
     }
 }
 

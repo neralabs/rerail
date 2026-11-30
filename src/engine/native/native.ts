@@ -381,6 +381,8 @@ export type RrDescription =
       violations: { name: string; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
       /** The options it takes: the names its rules read `option` and `option_item` by, sorted. Nothing declares them. */
       options: string[];
+      /** Of `options`, those it reads by `option_item` alone: it reads their value only as a list's items, so a value that is no list reaches it as nothing. */
+      listOptions: string[];
       /** Whether it reads an option by a name its own facts do not give, so `options` cannot list every name it takes. */
       anyOption: boolean;
       /** The names of a run's own settings, which share the object a run's option values come in: no option takes one. */

@@ -681,6 +681,20 @@ fn describe_lists_the_options_a_rule_reads_by_text_or_by_its_facts() {
     assert!(rows[0]["runSettings"].as_array().is_some_and(|names| names.contains(&json!("inputFiles")) && names.contains(&json!("phase_dir"))), "{:#}", rows[0]);
 }
 
+/// The names a policy reads by `option_item` alone are its list options: a value that is no list gives such a read no
+/// row. None where an `option` read's name cannot be listed, since that read may be any of them.
+#[test]
+fn describe_lists_the_options_a_rule_reads_only_as_lists() {
+    let rule = |body: &str| format!(".policy \"rr-host-lists\" revision 1\n.language python\n.mode log\n.violation Long(at: node) \"too long\"\n{body}\n");
+    let items = rule("Long(c) :- kind(c, \"call\"), text(c, x), option_item(\"allow\", _, x), option_item(\"both\", _, x), option(\"both\", _), !option(\"strict\", \"true\").");
+    let any = rule(".decl named(o: symbol)\nnamed(o) :- kind(c, \"identifier\"), text(c, o).\nLong(c) :- kind(c, \"call\"), text(c, x), option_item(\"allow\", _, x), named(o), option(o, \"true\").");
+    let root = folder("rr-host-describe-lists", &[("items.rerail", items.as_str()), ("any.rerail", any.as_str())]);
+    let rows = describe::describe(&[root.join("items.rerail"), root.join("any.rerail")]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!((rows[0]["options"].clone(), rows[0]["listOptions"].clone()), (json!(["allow", "both", "strict"]), json!(["allow"])), "{:#}", rows[0]);
+    assert_eq!((rows[1]["listOptions"].clone(), rows[1]["anyOption"].clone()), (json!([]), json!(true)), "{:#}", rows[1]);
+}
+
 /// A policy given a value under a run setting's name does not run, and the others run without it: the value would be
 /// the run's own setting.
 #[test]
