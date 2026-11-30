@@ -89,7 +89,8 @@ each box first:
 - **`context7.json`.** Its folders, exclusions and rules match the docs and commands, so AI tools pull current Rerail
   docs.
 - **Skills and slash commands.** `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in
-  `src/harness/rerail-commands.ts` name only commands, flags and output the release's CLI has. Running them comes
+  `src/harness/rerail-commands.ts` name only commands, flags and output the release's CLI has, and describe its engine
+  as it is: the rule format, what a rule can match, the languages it parses. Running them comes
   [before promoting](#before-promoting).
 - **[Internal testing](internal-testing.md).** The page lists exactly the features in internal testing, and marks each
   one graduated or removed.
@@ -114,7 +115,9 @@ Merging publishes the release to `next`; nothing reaches `latest` until a person
   core, then updates your installed packs to their newest versions on `next`, so the packs under test are the
   release's too.
 - **Skills and CLI.** In a coding agent on the release, run each skill and `/rerail-*` slash command end to end, and
-  each `rerail` command the release changed. The docs and `context7.json` checks read text; this one runs it.
+  each `rerail` command the release changed. Where the release changed the engine, make a skill use what changed: a
+  rule in a language it added, a feature it now matches. The docs and `context7.json` checks read text; this one runs
+  it.
 
 If testing finds a problem, fix it on `main` as any pull request. The next Release pull request releases the fix as the
 next version on `next`, and that version is the one to test and promote. The version that failed stays on `next` and

@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { access, mkdtemp, readdir, readFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseRuleDraft, testRuleDraft } from "../../src/cli/rule-draft.js";
+import { parseRuleDraft, runRuleDraftCommand, testRrFile, testRuleDraft } from "../../src/cli/rule-draft.js";
+import { LANGUAGE_REGISTRY } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /**
@@ -78,5 +79,111 @@ describe("rerail-create skill", () => {
     const prose = texts.get(file)!.replace(/^```[\s\S]*?^```$/gmu, "");
     const links = [...prose.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/gu)].map(match => match[1]!).filter(link => !/^[a-z]+:/u.test(link));
     for (const link of links) await expect(access(resolve(dirname(file), link)), link).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * The rule file types `rerail rules add` stores, read from its own `--help` usage line (`<draft.json>`, or
+ * `<draft.json | rule.rerail>` once it takes `.rerail`), as extensions.
+ */
+async function ruleAddFormats(): Promise<string[]> {
+  let help = "";
+  await runRuleDraftCommand("add", ["--help"], () => "usage", { stdout: { write: text => (help += text) } });
+  const operands = /^\s*rerail rules add <([^>]+)>/mu.exec(help)?.[1];
+  if (operands === undefined) throw new Error("rerail rules add --help prints no `rerail rules add <...>` usage line");
+  return operands.split("|").map(operand => operand.trim().split(".").at(-1)!);
+}
+
+/** Each fenced `<format> draft` block in the skill, by format: `json draft`, `rerail draft`. */
+const draftBlocks = [...texts].flatMap(([file, text]) =>
+  [...text.matchAll(/^```(\S+) draft\n([\s\S]*?)^```$/gmu)].map((match, index) => ({
+    name: `${file.slice(SKILL.length + 1)} #${index + 1}`,
+    format: match[1]!,
+    text: match[2]!,
+  })),
+);
+const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
+
+describe("rerail-create skill, the rule format it teaches", () => {
+  // When `rules add` takes a new rule format, the skill must teach it: a skill that drafts only the old format has the
+  // agent write rules the way Rerail no longer expects.
+  it("drafts a rule in every format rerail rules add stores", async () => {
+    const taught = new Set(draftBlocks.map(draft => draft.format));
+    for (const format of await ruleAddFormats()) {
+      expect(taught.has(format), `rules add stores .${format} rules, and the skill holds no \`${format} draft\` block`).toBe(true);
+    }
+  });
+
+  it.runIf(rerailDrafts.length > 0).each(rerailDrafts)("$name passes its own tests", async ({ name, text }) => {
+    const file = join(repo, `${name.replace(/\W+/gu, "-")}.rerail`);
+    await writeFile(file, text);
+    expect(testRrFile(file).filter(result => result.status !== "pass")).toEqual([]);
+  });
+});
+
+/** How the skill names each language a person's code rule can set, by its registry id. */
+const LANGUAGE_NAMES: Record<string, string> = {
+  python: "Python",
+  typescript: "TypeScript",
+  javascript: "JavaScript",
+  php: "PHP",
+  blade: "Blade",
+  rust: "Rust",
+  sql: "SQL",
+  vue: "Vue",
+  json: "JSON",
+  java: "Java",
+  csharp: "C#",
+  html: "HTML",
+  css: "CSS",
+  markdown: "Markdown",
+  go: "Go",
+  c: "C",
+  cpp: "C++",
+};
+
+/**
+ * The languages a person's rule can set, from the engine's registry: every supported one except those only the engine
+ * reads, Rerail's own rule files (parser `rr`) and the format strings inside code (parser `literal`).
+ */
+const ruleLanguages = LANGUAGE_REGISTRY.filter(language =>
+  language.status === "supported" && language.dialects.every(dialect => dialect.parser !== "rr" && dialect.parser !== "literal"));
+/** Those with no semantic capability: their rules read syntax only. */
+const syntaxOnly = ruleLanguages.filter(language => Object.values(language.capabilities).every(state => state !== "supported"));
+const ids = (languages: typeof ruleLanguages): string[] => languages.map(language => language.id).sort();
+
+function namedIn(text: string): string[] {
+  return Object.entries(LANGUAGE_NAMES)
+    .filter(([, name]) => new RegExp(`(?<![\\w#+])${name.replace(/\+/gu, "\\+")}(?![\\w#+])`, "u").test(text))
+    .map(([id]) => id)
+    .sort();
+}
+
+describe("rerail-create skill, the languages it names", () => {
+  const codeRules = texts.get(join(SKILL, "references", "code-rules.md"))!;
+  const passage = (pattern: RegExp, what: string): string => {
+    const found = pattern.exec(codeRules)?.[1];
+    if (found === undefined) throw new Error(`references/code-rules.md no longer has ${what}: point this test at the text that lists them now`);
+    return found;
+  };
+
+  it("has a name for every language the engine parses for a person's rule", () => {
+    expect(ids(ruleLanguages).filter(id => LANGUAGE_NAMES[id] === undefined)).toEqual([]);
+  });
+
+  it.each([
+    ["the ast row of the table", /^\| `ast` with `pattern` \| ([^|]+)\|/mu],
+    ["the sentence of what Rerail parses", /^Rerail parses ([\s\S]*?)\.\s/mu],
+  ])("names every language in %s", (what, pattern) => {
+    expect(namedIn(passage(pattern, what))).toEqual(ids(ruleLanguages));
+  });
+
+  it("lists every language as an ast query's language value", () => {
+    const values = passage(/with `language` set to ([\s\S]*?)\.\n/u, "the ast query's language values");
+    expect([...values.matchAll(/`([^`]+)`/gu)].map(match => match[1]!).sort()).toEqual(ids(ruleLanguages));
+  });
+
+  it("names, as read by syntax only, exactly the languages with no semantic capability", () => {
+    expect(namedIn(passage(/For ([\s\S]*?) it reads syntax only/u, "the languages read by syntax only"))).toEqual(ids(syntaxOnly));
   });
 });

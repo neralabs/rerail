@@ -491,11 +491,14 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
 - Docs are updated in the same pull request, not a later one. A change to commands, coding agents or setup updates
   `README.md` and the pages under `docs/` that describe it, and `context7.json` where its rules or folders name what
   changed.
-- Skills and slash commands match the CLI. A change to a `rerail` command (its arguments, flags, output or exit codes)
-  updates, in the same pull request, every skill and slash command that runs it: `skills/`, `plugins/*/skills/` and
-  the `/rerail-*` commands in `src/harness/rerail-commands.ts`. Run the changed commands, and each skill or slash
-  command that runs them or that you changed, end to end in a coding agent on your branch
+- Skills and slash commands match the CLI and the engine. A change to a `rerail` command (its arguments, flags, output
+  or exit codes) or to the engine (the rule format, what a rule can match, the languages it parses) updates, in the
+  same pull request, every skill and slash command that runs or describes it: `skills/`, `plugins/*/skills/` and the
+  `/rerail-*` commands in `src/harness/rerail-commands.ts`. Run the changed commands, and each skill or slash command
+  that runs or describes what changed or that you changed, end to end in a coding agent on your branch
   ([Developing from a checkout](docs/how-setup-works.md#developing-from-a-checkout)). Reading the text does not count.
+  `test/cli/rule-writing-skill.test.ts` fails when the `/rerail-create` skill holds no tested draft of a rule format
+  `rules add` stores, or names other languages than the engine's registry.
 - A feature that enters, graduates from or leaves internal testing updates
   [docs/internal-testing.md](docs/internal-testing.md), which lists exactly what is in
   ([governance](docs/GOVERNANCE.md#internal-testing-features) says who approves a graduation or removal).
