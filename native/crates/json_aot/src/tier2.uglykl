@@ -599,6 +599,7 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
 #define UKL_LONG_FINAL 0x45cu
 #define UKL_LONG_ENDS(b) json_t2_ends(b)
 #define UKL_LONG_SUM_WORDS 11u
+#define UKL_LONG_ESC 0x5cu
 #define UKL_LONG_SHORT(src, s, b, t) json_t2_long_short(src, s, b, t)
 
 // The token pass's walk of the token at `s` (its first byte `b`) into `t`, for the long pass: a token whose record is
@@ -645,7 +646,7 @@ DEFINE_KERNEL2(tier2, json_t2_long,
     uint32_t nodes = 0u;
 #if UKL_T1_SHAPE == 2
     if (lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u)
-        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx), j, args.n);
+        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx), j, args.n, lane __UKL_ARGS);
 #endif
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)

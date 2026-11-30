@@ -290,6 +290,9 @@ out[3] = if after2 >= hi { after2 as u32 } else { 0 };
 Ok(e)
 }
 
+/// `string`'s escape: its pieces' first byte, and the second of one of them.
+pub const STRING_LEAD: u8 = 0x5c;
+
 /// `string`, its pieces leaves, read at the next record (`ip`): the token's end. `n`: the numbers of its nodes written with its
 /// caller's key, as each place gives them.
 #[inline(always)]

@@ -715,8 +715,22 @@ fn json_tier1_long_records() {
     // Records of 130 bytes, at a size of 128: a step's first lane with records ends the one before the step and has its
     // own long record too (WRITE_G kept one of them).
     all.push(format!("[{}]", vec![format!("\"{}\"", "s".repeat(128)); 300].join(",")).into_bytes());
+    // A piece's state where it starts (`<ukl/long.h>`'s `ukl_long_region_at`, the check's states from the byte
+    // before): runs of escaped escapes across lanes' spans and chunks, at both parities, ending in an escaped closer
+    // and a bad escape; numbers whose `.`, `e` and sign fall at a span's (128 bytes) or a chunk's (4096) first byte.
+    all.push(format!("[\"{}\"]", "\\\\".repeat(5000)).into_bytes());
+    all.push(format!("[\"a{}\"]", "\\\\".repeat(5000)).into_bytes());
+    all.push(format!("[\"{}\\\"{}\"]", "\\\\".repeat(2100), "z".repeat(3000)).into_bytes());
+    all.push(format!("[\"{}\\q\"]", "\\\\".repeat(4000)).into_bytes());
+    for k in 0..6 {
+        all.push(format!("[1{}.{}e-{}]", "2".repeat(125 + k), "3".repeat(256 - 2 * k), "4".repeat(200)).into_bytes());
+    }
+    all.push(format!("[1{}.5e+3]", "2".repeat(4094)).into_bytes());
+    all.push(format!("[1.{}e+3]", "2".repeat(4093)).into_bytes());
+    all.push(format!("[1.{}e+3x]", "2".repeat(4093)).into_bytes());
     let (mut checked, mut longs) = (0, 0);
-    for big in [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000] {
+    for (form, big) in [1u32, 2].into_iter().flat_map(|f| [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000].map(|b| (f, b))) {
+        T1_LONG_FORM.store(form, std::sync::atomic::Ordering::Relaxed);
         T1_LONG.store(big, std::sync::atomic::Ordering::Relaxed);
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
@@ -737,16 +751,17 @@ fn json_tier1_long_records() {
             let want_t = rerail_json_aot::middle::tokens(&buf, &typed.lexed, &typed.types, &rerail_json_aot::middle::in_order);
             let got_t = lex.tokens(count, starts, &typed.types);
             for (r, w) in want_t.iter().enumerate() {
-                assert_eq!(got_t[r], [w.end, w.kind, w.nodes, w.last, w.err], "{}: L {big}, file {k}: record {r}'s token (at {})", crate::device::backend(), starts[r]);
+                assert_eq!(got_t[r], [w.end, w.kind, w.nodes, w.last, w.err], "{}: form {form}, L {big}, file {k}: record {r}'s token (at {})", crate::device::backend(), starts[r]);
             }
             let got = lex.long_work();
-            assert_eq!(got, want, "{}: L {big}, file {k}: the long records", crate::device::backend());
+            assert_eq!(got, want, "{}: form {form}, L {big}, file {k}: the long records", crate::device::backend());
             checked += 1;
             longs += want.len();
         }
     }
     T1_LONG.store(0, std::sync::atomic::Ordering::Relaxed);
-    eprintln!("{}: {checked} files' long records the host's ({longs} of them)", crate::device::backend());
+    T1_LONG_FORM.store(0, std::sync::atomic::Ordering::Relaxed);
+    eprintln!("{}: {checked} files' long records the host's ({longs} of them), in both forms", crate::device::backend());
 }
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
@@ -1453,7 +1468,7 @@ impl Lexes {
                 let work = 16 + 8 * chunks;
                 let sums = work + LONG_WORK_WORDS * lr;
                 let list = sums + 2 * rerail_json_aot::LONG_SUM_WORDS * chunks;
-                h.copy_from_slice(&[long_size(), off, 0, 0, lr as u32, list as u32, (per * lane_bytes()) as u32, 0, 0, n as u32, work as u32, 0, sums as u32, rerail_json_aot::LANE_ESCAPED, rerail_json_aot::LANE_INSIDE, 0]);
+                h.copy_from_slice(&[long_size(), off, 0, 0, lr as u32, list as u32, (per * lane_bytes()) as u32, long_form(chunks), 0, n as u32, work as u32, 0, sums as u32, rerail_json_aot::LANE_ESCAPED, rerail_json_aot::LANE_INSIDE, 0]);
             }
             // Its row: the source's place in the block in bytes, the rest in words (the arrivals' in theirs).
             rows[6 * f] = a[0] as u32;
@@ -1485,9 +1500,16 @@ impl Lexes {
         }
         let l = &self.files[0];
         if phase == 4 {
-            // The long pass (`<ukl/long.h>`): a file's threads claim its long records' pieces, the grid by the files: a
-            // thread a chunk of the widest file (its pieces at most), from `LONG_THREADS` to `LONG_THREADS_MAX`.
-            let threads = self.files.iter().map(|f| f.chunks).max().unwrap_or(1).clamp(LONG_THREADS, LONG_THREADS_MAX).next_multiple_of(64);
+            // The long pass (`<ukl/long.h>`): a file's threads claim its long records' pieces, the grid by the files, in
+            // each file's form (`long_form`): a thread a chunk (its pieces at most), from `LONG_THREADS` to
+            // `LONG_THREADS_MAX`, or a SIMD group a chunk, to `LONG_GROUPS_MAX`; the widest file's.
+            let threads = self
+                .files
+                .iter()
+                .map(|f| if long_form(f.chunks) == 0 { f.chunks.clamp(LONG_THREADS, LONG_THREADS_MAX) } else { f.chunks.clamp(1, LONG_GROUPS_MAX) * 32 })
+                .max()
+                .unwrap_or(LONG_THREADS)
+                .next_multiple_of(64);
             let args = T2Args { n: threads as u32, count: threads as u32 };
             launch(q, p2.function("json_t2_long").unwrap())
                 .value("args", &args)
@@ -1556,6 +1578,25 @@ const LONG_THREADS: usize = 1024;
 /// too many streams at once starve the memory: one 200 MB number on the GB10, its 51,200 pieces, took the pass 89 ms
 /// a thread a piece, 2.6 at 16,384 threads, 3.6 at 8,192, 6.6 at 4,096 (20 MB in 40-byte to 1 MB records alike).
 const LONG_THREADS_MAX: usize = 16384;
+/// A file of no more chunks than this has its long records' pieces walked a SIMD group a piece, a lane a span of it:
+/// fewer pieces than threads, each one's walk the pass's time. The pass at 2 MB on the GB10, a thread a piece against a
+/// group: a 1 MB number 0.82 -> 0.09 ms, escapes 0.55 -> 0.11, one string 0.10 -> 0.06 (the M3 alike; the M1 Max
+/// 3.2 -> 1.0, 2.2 -> 0.6, loaded); at 20 MB numbers 1.14 -> 0.39; at 60 MB alike; at 200 MB (51,200 chunks) a group's
+/// lanes, each walking the automaton from the states the byte before allows, lose (numbers 2.6 -> 3.3 ms).
+const LONG_GROUP_CHUNKS: usize = LONG_THREADS_MAX;
+/// The groups a file's pass runs at most (measured at 20 and 60 MB).
+const LONG_GROUPS_MAX: usize = 2048;
+
+/// A file's long pass's form (`<ukl/lex_pool.h>`'s `UKL_LONG_FORM`): 1 a SIMD group a piece where it has at most
+/// `LONG_GROUP_CHUNKS` chunks, else 0 a thread a piece; a test's (`T1_LONG_FORM`: 1 a thread, 2 a group) where set.
+static T1_LONG_FORM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn long_form(chunks: usize) -> u32 {
+    match T1_LONG_FORM.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => 0,
+        2 => 1,
+        _ => u32::from(chunks <= LONG_GROUP_CHUNKS),
+    }
+}
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
 const LEX_TOKENS: u32 = 3;
 /// Tier 1's kernels, a phase each: its WRITE a span a lane (`json_t1_write`), the SIMD group's, a block a lane

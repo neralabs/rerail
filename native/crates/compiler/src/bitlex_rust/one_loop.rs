@@ -684,6 +684,13 @@ impl Lp<'_, '_> {
                  Ok(e)\n\
                  }}\n\n"
             );
+            // Its escape (the pieces' first byte, where the doubled one is a piece: itself escaped): the long pass
+            // finds a piece's state at any byte by the parity of the run of it before.
+            let piece = if words.iter().any(|w| w.as_slice() == [lead, lead]) {
+                format!("{piece}/// `{kind}`'s escape: its pieces' first byte, and the second of one of them.\npub const {}_LEAD: u8 = {lead:#04x};\n\n", name.to_uppercase())
+            } else {
+                piece
+            };
             if !self.method_code.borrow().contains(&piece) {
                 self.method_code.borrow_mut().push(piece);
             }

@@ -57,6 +57,7 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #define UKL_LONG_ROOM 4u       // the room for them
 #define UKL_LONG_LIST 5u       // where the shared ones' list is (words from the header): a record's place a word
 #define UKL_LONG_CHUNK 6u      // a chunk's bytes: a piece's
+#define UKL_LONG_FORM 7u       // the long pass's form (`<ukl/long.h>`): 0 a thread a piece, 1 a SIMD group a piece
 #define UKL_LONG_CLAIM 8u      // the long pass's claims of the shared records
 #define UKL_LONG_LEN 9u        // the file's length
 #define UKL_LONG_WORK 10u      // where the long records' work is (words from the header): `UKL_LONG_WORK_WORDS` each

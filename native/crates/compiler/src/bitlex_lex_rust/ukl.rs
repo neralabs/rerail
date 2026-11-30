@@ -2132,6 +2132,7 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
         let up = check.to_uppercase();
         let konst = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("pub const {n}: ")).and_then(|r| r.split_once(" = ")).map(|(_, v)| v.trim_end_matches(';').to_string())).ok_or(format!("as UKL: no `{n}`"));
         let (fin, states, classes, words) = (konst(&format!("{up}_FINAL"))?, konst(&format!("{up}_STATES"))?, konst(&format!("{up}_CLASSES"))?, konst("LONG_SUM_WORDS")?);
+        let esc = konst(&format!("{}_LEAD", piece.trim_end_matches("_piece").to_uppercase()))?;
         let class = class_ranges(&lines, &format!("{up}_CLASS")).unwrap_or_else(|| format!("((uint32_t){p}{up}_CLASS[b])"));
         // The primitive's arms: a first byte's pattern (`0x22 =>`, `0x2d | 0x30..=0x39 =>`), the region's read or the
         // check's end after it; each one's first node's number (`n[k]`).
@@ -2158,7 +2159,7 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
         let (Some((rt, rk)), Some((ct, ck))) = (region, checked) else { return Err("as UKL: the primitive's region and check arms".into()) };
         let _ = write!(
             long,
-            "// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),\n// its piece walker, its automaton.\n#define UKL_LONG_R {p}R\n#define UKL_LONG_ARM(b) (({rt}) ? 1u : ({ct}) ? 2u : 0u)\n#define UKL_LONG_REGION_KIND {rk}u\n#define UKL_LONG_CHECK_KIND {ck}u\n#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) {p}{piece}(src, s, lo, hi, esc, a, out)\n#define UKL_LONG_STEP(q, b) {p}{st}(q, b)\n#define UKL_LONG_CLASS(b) {class}\n#define UKL_LONG_NEXT(q, k) ((uint32_t){p}{up}_NEXT[(q) * {classes}u + (k)])\n#define UKL_LONG_STATES {states}u\n#define UKL_LONG_CLASSES {classes}u\n#define UKL_LONG_FINAL {fin}u\n#define UKL_LONG_ENDS(b) {p}ends(b)\n#define UKL_LONG_SUM_WORDS {words}u\n#define UKL_LONG_SHORT(src, s, b, t) {p}long_short(src, s, b, t)\n"
+            "// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),\n// its piece walker, its automaton.\n#define UKL_LONG_R {p}R\n#define UKL_LONG_ARM(b) (({rt}) ? 1u : ({ct}) ? 2u : 0u)\n#define UKL_LONG_REGION_KIND {rk}u\n#define UKL_LONG_CHECK_KIND {ck}u\n#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) {p}{piece}(src, s, lo, hi, esc, a, out)\n#define UKL_LONG_STEP(q, b) {p}{st}(q, b)\n#define UKL_LONG_CLASS(b) {class}\n#define UKL_LONG_NEXT(q, k) ((uint32_t){p}{up}_NEXT[(q) * {classes}u + (k)])\n#define UKL_LONG_STATES {states}u\n#define UKL_LONG_CLASSES {classes}u\n#define UKL_LONG_FINAL {fin}u\n#define UKL_LONG_ENDS(b) {p}ends(b)\n#define UKL_LONG_SUM_WORDS {words}u\n#define UKL_LONG_ESC {esc}u\n#define UKL_LONG_SHORT(src, s, b, t) {p}long_short(src, s, b, t)\n"
         );
     }
     out.push_str(&fns);
@@ -2381,7 +2382,7 @@ DEFINE_KERNEL2(tier2, {p}long,
     uint32_t nodes = 0u;
 #if UKL_T1_SHAPE == 2
     if (lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u)
-        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx), j, args.n);
+        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx), j, args.n, lane __UKL_ARGS);
 #endif
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)
