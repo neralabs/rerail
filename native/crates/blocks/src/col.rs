@@ -982,6 +982,9 @@ impl IntCol {
                     *o = self.base.wrapping_add(rd(d, i as usize, bits, mask) as i64);
                 }
             }
+            // A few places (a probe's candidates scattered over a relation's chunks come one or two to a chunk): each
+            // read from the descriptor's fields (`get`), no `Dec` made for them.
+            _ if at.len() <= 2 => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.get(i as usize)),
             _ => self.dec().gather(at, out),
         }
     }

@@ -528,47 +528,98 @@ impl Site for SetfixSite {
                     }
                 }
                 let rows = &rel.rows;
-                // The chunk's candidates, `CANDS` at a time: each live row's bucket's ids, then each tested column
-                // read for all of them at once (`Rows::gather`: each part, chunk and decoding resolved once a run of
-                // ids), compared, and the survivors given in order (a row's first alone where `first`).
+                // The chunk's candidates, `CANDS` at a time, by the index's marks (decision 0671): a place whose tag is
+                // not the key's holds another key and is passed over unread; a place marked `MARK_SAME` holds the key
+                // of the place of its tag before it, so has its verdict. The rest (a key's first place in its bucket)
+                // are compared: each tested column read for them all at once (`Rows::gather`), then the survivors
+                // given in order (a row's first alone where `first`).
                 const CANDS: usize = 512;
-                let mut cj = [0u16; CANDS];
-                let mut ci = [0u32; CANDS];
-                let mut vals = [0i64; CANDS];
-                let mut ok = [true; CANDS];
-                let mut m = 0;
-                let mut last: Option<u16> = None;
-                let mut flush = |m: usize, cj: &[u16; CANDS], ci: &[u32; CANDS], vals: &mut [i64; CANDS], ok: &mut [bool; CANDS], pairs: &mut _, last: &mut Option<u16>| {
-                    for (o, &id) in ok[..m].iter_mut().zip(&ci[..m]) {
-                        *o = !is_dead(&rel.dead, id);
-                    }
-                    for &i in test.iter() {
-                        rows.gather(cols[i], &ci[..m], &mut vals[..m]);
-                        let want = kv.col(i);
-                        for t in 0..m {
-                            ok[t] &= vals[t] == want[cj[t] as usize];
+                struct Batch {
+                    cj: [u16; CANDS],
+                    ci: [u32; CANDS],
+                    need: [bool; CANDS],
+                    m: usize,
+                    /// The verdict of the last place compared or inherited (a `MARK_SAME` place's).
+                    carry: bool,
+                    last: Option<u16>,
+                }
+                let tested = !test.is_empty();
+                let mut bt = Batch { cj: [0; CANDS], ci: [0; CANDS], need: [false; CANDS], m: 0, carry: false, last: None };
+                let mut flush = |bt: &mut Batch, pairs: &mut _| {
+                    let m = bt.m;
+                    // The places compared: their ids, and each one's verdict.
+                    let mut vid = [0u32; CANDS];
+                    let mut same = [true; CANDS];
+                    let mut nv = 0;
+                    for t in 0..m {
+                        if bt.need[t] {
+                            vid[nv] = bt.ci[t];
+                            nv += 1;
                         }
                     }
+                    if nv > 0 {
+                        let mut vals = [0i64; CANDS];
+                        let mut vj = [0u16; CANDS];
+                        let mut v = 0;
+                        for t in 0..m {
+                            if bt.need[t] {
+                                vj[v] = bt.cj[t];
+                                v += 1;
+                            }
+                        }
+                        for &i in test.iter() {
+                            rows.gather(cols[i], &vid[..nv], &mut vals[..nv]);
+                            let want = kv.col(i);
+                            for v in 0..nv {
+                                same[v] &= vals[v] == want[vj[v] as usize];
+                            }
+                        }
+                    }
+                    let mut v = 0;
                     for t in 0..m {
-                        if !ok[t] || (first && *last == Some(cj[t])) {
+                        // No key column to compare (the index is exact on them all): every place holds the key.
+                        let key = if !tested {
+                            true
+                        } else if bt.need[t] {
+                            v += 1;
+                            same[v - 1]
+                        } else {
+                            bt.carry
+                        };
+                        bt.carry = key;
+                        let (j, id) = (bt.cj[t], bt.ci[t]);
+                        if !key || is_dead(&rel.dead, id) || (first && bt.last == Some(j)) {
                             continue;
                         }
-                        *last = Some(cj[t]);
-                        push(pairs, at[cj[t] as usize], ci[t]);
+                        bt.last = Some(j);
+                        push(pairs, at[j as usize], id);
                     }
+                    bt.m = 0;
                 };
                 for (j, &hj) in h[..n].iter().enumerate() {
-                    for &id in index.group(*gi, hj) {
-                        if m == CANDS {
-                            flush(m, &cj, &ci, &mut vals, &mut ok, pairs, &mut last);
-                            m = 0;
+                    let (ids, marks) = index.group_marked(*gi, hj);
+                    let tag = rerail_blocks::relation::mark_tag(hj);
+                    let marked = marks.len() == ids.len();
+                    for (t, &id) in ids.iter().enumerate() {
+                        let need = if marked {
+                            let mk = marks[t];
+                            if mk & !rerail_blocks::relation::MARK_SAME != tag {
+                                continue;
+                            }
+                            tested && mk & rerail_blocks::relation::MARK_SAME == 0
+                        } else {
+                            tested
+                        };
+                        if bt.m == CANDS {
+                            flush(&mut bt, pairs);
                         }
-                        cj[m] = j as u16;
-                        ci[m] = id;
-                        m += 1;
+                        bt.cj[bt.m] = j as u16;
+                        bt.ci[bt.m] = id;
+                        bt.need[bt.m] = need;
+                        bt.m += 1;
                     }
                 }
-                flush(m, &cj, &ci, &mut vals, &mut ok, pairs, &mut last);
+                flush(&mut bt, pairs);
                 return;
             }
             _ => {}
