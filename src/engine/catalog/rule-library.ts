@@ -302,12 +302,16 @@ export function removeLibraryRule(db: RerailDatabase, id: string): boolean {
   }, { behavior: "immediate" });
 }
 
-function freeCopyId(db: Queries, ruleCatalog: RuleCatalog, sourceId: string): string {
-  const taken = (id: string) => ruleCatalog.documents.has(id)
+/** Whether `id` is a By Rerail rule's, or the library holds or has locked it: a copy can't take it. */
+function copyIdTaken(db: Pick<Queries, "select">, ruleCatalog: RuleCatalog, id: string): boolean {
+  return ruleCatalog.documents.has(id)
     || db.select({ id: ruleCatalogIdentities.ruleId }).from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, id)).get() !== undefined
     || libraryHoldsId(db, id);
+}
+
+function freeCopyId(db: Pick<Queries, "select">, ruleCatalog: RuleCatalog, sourceId: string): string {
   let candidate = `${sourceId}-copy`;
-  for (let suffix = 2; taken(candidate); suffix += 1) candidate = `${sourceId}-copy-${suffix}`;
+  for (let suffix = 2; copyIdTaken(db, ruleCatalog, candidate); suffix += 1) candidate = `${sourceId}-copy-${suffix}`;
   return candidate;
 }
 
@@ -394,6 +398,9 @@ export function copyLibraryRuleToLibrary(
   return storeCopy(db, ruleCatalog, original.document, sourceId, edited, tx => libraryRuleFolders(tx, repositoryKey, sourceId), { repositoryKey, ...options });
 }
 
+/** How many times a copy is read again under a new id, when other writers keep taking the one it was read under. */
+const COPY_ATTEMPTS = 5;
+
 /**
  * An edit of a rule written in `.rerail`, which names its id in its text: the rule as the engine reads it under the id
  * `id`, with `.policy` naming it (`withPolicyId`). It throws where the engine refuses it.
@@ -416,7 +423,11 @@ function copyDocument(original: RuleDocument, edited: unknown, id: string): Rule
   return validateLibraryDocument({ ...edited, id }, kind);
 }
 
-/** Write `edited` as the copy of `original`, and add it at the folders `foldersOf` reads in the same transaction. */
+/**
+ * Write `edited` as the copy of `original`, and add it at the folders `foldersOf` reads in the same transaction. The
+ * copy is read first, outside it: a `.rerail` copy is read by the engine and its tests run, which must not hold the
+ * database's write lock. A copy whose id another writer took meanwhile is read again under the next free one.
+ */
 function storeCopy(
   db: RerailDatabase,
   ruleCatalog: RuleCatalog,
@@ -428,16 +439,22 @@ function storeCopy(
 ): CopiedRule {
   const now = options.now ?? Date.now();
   const { repositoryKey } = options;
-  return db.transaction(tx => {
-    const id = options.id ?? freeCopyId(tx, ruleCatalog, sourceId);
+  for (let attempt = 1; ; attempt += 1) {
+    const id = options.id ?? freeCopyId(db, ruleCatalog, sourceId);
     const document = copyDocument(original, edited, id);
-    writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now });
-    const folders = foldersOf(tx);
-    for (const folder of folders) {
-      tx.insert(ruleAttachments)
-        .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
-        .onConflictDoNothing().run();
-    }
-    return { rule: readRequired(tx, id, db.$client.name), folders };
-  }, { behavior: "immediate" });
+    const stored = db.transaction(tx => {
+      if (options.id === undefined && copyIdTaken(tx, ruleCatalog, id)) return undefined;
+      writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now });
+      const folders = foldersOf(tx);
+      for (const folder of folders) {
+        tx.insert(ruleAttachments)
+          .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
+          .onConflictDoNothing().run();
+      }
+      return { rule: readRequired(tx, id, db.$client.name), folders };
+    }, { behavior: "immediate" });
+    if (stored !== undefined) return stored;
+    if (attempt === COPY_ATTEMPTS) throw new Error(`no free id for a copy of ${sourceId}: other writers took ${COPY_ATTEMPTS} in a row`);
+  }
 }
+
