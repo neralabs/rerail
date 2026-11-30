@@ -45,7 +45,7 @@ test_class(c, b) :- test_module(m), stmt_def(m, c), kind(c, "class_definition"),
 lb_method(c, x) :- test_class(c, b), stmt_def(b, f), kind(f, "function_definition"), def_name(f, x),
     prefix("test", x).
 // Cross-file: the corpus's count (decision 0652).
-.decl static_tests(n: number) cross_file
+.decl static_tests(n: number) cross_file staged
 .output static_tests
 static_tests(n) :- n = sum k : { lb_in(_, k) }.
 // Counted in each file, and the counts summed over the corpus: no node crosses into the cross part (decision 0727).
@@ -87,14 +87,14 @@ signed_ok() :- base_sig(s), s != "", total(t), skipped(k),
 
 // The script's three early returns, in its order; each is the whole report. A malformed file reads as missing
 // (load_baseline returns None).
-.violation missing_baseline(at: node) "test budget baseline file not found"
+.violation missing_baseline(at: node) cross_file "test budget baseline file not found"
 missing_baseline(@place(".test-budget-baseline.json", 1)) :- !file(".test-budget-baseline.json").
 missing_baseline(@place(".test-budget-baseline.json", 1)) :- input_error(".test-budget-baseline.json", k, _),
     k != "missing".
-.violation unsigned_baseline(at: node) "test budget baseline has no signature"
+.violation unsigned_baseline(at: node) cross_file "test budget baseline has no signature"
 unsigned_baseline(@place(".test-budget-baseline.json", 1)) :- file(".test-budget-baseline.json"),
     !input_error(".test-budget-baseline.json", _, _), count : { base_sig(s), s != "" } = 0.
-.violation invalid_signature(at: node) "test budget baseline signature is invalid"
+.violation invalid_signature(at: node) cross_file "test budget baseline signature is invalid"
 invalid_signature(@place(".test-budget-baseline.json", 1)) :- base_sig(s), s != "", !signed_ok().
 .gate missing_baseline, unsigned_baseline, invalid_signature
 
@@ -125,7 +125,7 @@ budget_exceeded(@place(".test-budget-baseline.json", 1), why) :- collected_total
 
 // A failed collection fails the check, as the script exits 1. Not when the static bound is already over:
 // the script would not have collected.
-.violation collection_failed(at: node, why: symbol) "pytest collection failed: {why}"
+.violation collection_failed(at: node, why: symbol) cross_file "pytest collection failed: {why}"
 collection_failed(@place(".test-budget-baseline.json", 1), why) :-
     input_error("artifact:test_collection", "failed", why), ceiling(c), static_tests(n), n <= c.
 

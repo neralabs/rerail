@@ -202,10 +202,10 @@ fn a_relation_past_the_width_cap_stops_the_run_or_is_cut() {
 }
 
 /// Whether this process numbers nodes in preorder, as T's facts and outputs do (`RERAIL_NODE_IDS=preorder`). The
-/// tests that compare with T run only then: under ids per definition (the default, decision 0094 §2a) a program that
-/// orders nodes reads `node_order`, which T's facts do not have, and outputs show ids as `slot.index`.
+/// tests that compare with T run only then: under tape ids (the default, decision 0724 §1) an id is a tape position,
+/// in preorder but not dense, which T's ids are.
 fn t_numbering(test: &str) -> bool {
-    let preorder = !crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
+    let preorder = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Preorder;
     if !preorder {
         eprintln!("{test}: skipped, T's facts number nodes in preorder; run with RERAIL_NODE_IDS=preorder");
     }
@@ -1436,7 +1436,7 @@ fn a_documents_key_compared_with_a_bound_runs_natively() {
     let program = r#"
 .decl ids(n: node)
 ids(n) :- kind(n, "identifier").
-.decl total(c: number) cross_file
+.decl total(c: number) cross_file staged
 total(c) :- c = count : { ids(_) }.
 .decl named(n: node, c: number)
 named(n, c) :- total(c), ids(n), d = @doc(n), d < 1342177280.
@@ -1671,16 +1671,17 @@ not_split2(s) :- q(s), !split_dot(s, "os", "path.join").
         ("has_k", vec![vec!["b"], vec!["skip"]]),
         ("has_s", vec![vec!["b", "inner"], vec!["skip", "deep"]]),
         ("stmts_in", vec![vec!["b", "f"], vec!["b", "g"], vec!["skip", "k"]]),
-        ("not_near_b", vec![vec!["g"], vec!["h"], vec!["k"], vec!["z"]]),
-        ("not_near_b_d", vec![vec!["h"], vec!["k"], vec!["z"]]),
-        ("not_own_b", vec![vec!["g"], vec!["h"], vec!["k"], vec!["z"]]),
-        ("not_own_b_d", vec![vec!["h"], vec!["k"], vec!["z"]]),
+        // Each a pair of one file's nodes (decision 0729 rule 2): b.py's z is in no file with a.py's b.
+        ("not_near_b", vec![vec!["g"], vec!["h"], vec!["k"]]),
+        ("not_near_b_d", vec![vec!["h"], vec!["k"]]),
+        ("not_own_b", vec![vec!["g"], vec!["h"], vec!["k"]]),
+        ("not_own_b_d", vec![vec!["h"], vec!["k"]]),
         ("after_a", vec![vec!["b"]]),
         ("after_a_skip", vec![vec!["b"], vec!["skip"]]),
         ("after_b", vec![vec!["h"], vec!["skip"]]),
-        ("not_after_a", vec![vec!["a"], vec!["deep"], vec!["f"], vec!["g"], vec!["h"], vec!["inner"], vec!["k"], vec!["skip"], vec!["z"]]),
+        ("not_after_a", vec![vec!["a"], vec!["deep"], vec!["f"], vec!["g"], vec!["h"], vec!["inner"], vec!["k"], vec!["skip"]]),
         ("nxt", vec![vec!["a", "b"], vec!["b", "skip"], vec!["inner", "f"], vec!["skip", "h"]]),
-        ("not_before", vec![vec!["f", "f"], vec!["f", "g"], vec!["f", "z"], vec!["g", "g"], vec!["g", "z"], vec!["h", "f"], vec!["h", "g"], vec!["h", "h"], vec!["h", "k"], vec!["h", "z"], vec!["k", "f"], vec!["k", "g"], vec!["k", "k"], vec!["k", "z"], vec!["z", "f"], vec!["z", "g"], vec!["z", "h"], vec!["z", "k"], vec!["z", "z"]]),
+        ("not_before", vec![vec!["f", "f"], vec!["f", "g"], vec!["g", "g"], vec!["h", "f"], vec!["h", "g"], vec!["h", "h"], vec!["h", "k"], vec!["k", "f"], vec!["k", "g"], vec!["k", "k"], vec!["z", "z"]]),
         ("parts", vec![vec!["os", "path"], vec!["os.path", "join"]]),
         ("in_os", vec![vec!["path"]]),
         ("of_join", vec![vec!["os.path"]]),

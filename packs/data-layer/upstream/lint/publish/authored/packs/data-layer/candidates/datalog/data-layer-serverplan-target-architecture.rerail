@@ -75,14 +75,16 @@ spta_rc_type("type").
 .decl spta_entry_point(on: number)
 .decl spta_kw_name(x: node)
 .decl spta_rc_annotation(c: node, field_name: symbol, name: symbol)
-.decl spta_rc_application_field(ok: number)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl spta_rc_application_field(ok: number) cross_file staged
 .decl spta_rc_assign_node(a: node)
 .decl spta_rc_base(c: node, name: symbol)
 .decl spta_rc_class(p: symbol, name: symbol, c: node)
 .decl spta_rc_class_body_assign(c: node, a: node, name: symbol)
 .decl spta_rc_class_last(p: symbol, name: symbol, s: number)
 .decl spta_rc_dataclass(f: node)
-.decl spta_rc_executor_method(ok: number)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl spta_rc_executor_method(ok: number) cross_file staged
 .decl spta_rc_finding(p: symbol, code: symbol)
 .decl spta_rc_frozen(c: node)
 .decl spta_rc_kw_true(al: node, name: symbol)
@@ -93,7 +95,8 @@ spta_rc_type("type").
 .decl spta_rc_module_stmt(n: node)
 .decl spta_rc_nearest_right(x: node, a: node)
 .decl spta_rc_param(f: node, name: symbol)
-.decl spta_rc_planning_method(ok: number)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl spta_rc_planning_method(ok: number) cross_file staged
 .decl spta_rc_raw_class(p: symbol, c: node, name: symbol, s: number)
 .decl spta_rc_raw_method(c: node, f: node, name: symbol, s: number)
 .decl spta_rc_req_enum(p: symbol, cls: symbol, name: symbol)
@@ -104,9 +107,11 @@ spta_rc_type("type").
 .decl spta_rc_return(f: node, name: symbol)
 .decl spta_rc_right_of(x: node, a: node, s: number)
 .decl spta_rc_splat(q: node)
-.decl spta_rc_symbol(p: symbol, name: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl spta_rc_symbol(p: symbol, name: symbol) cross_file staged
 .decl spta_rc_typed(a: node)
-.decl spta_rc_union(p: symbol, alias: symbol, name: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl spta_rc_union(p: symbol, alias: symbol, name: symbol) cross_file staged
 .decl spta_ref(x: node, s: symbol)
 .decl spta_required_shape(on: number)
 .decl spta_second(p: node, c: node)

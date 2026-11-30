@@ -19,7 +19,9 @@ git_source_file(v, p, m, b) :-
     git_selected_view(v, r, _, base, _, s), base != "", git_inventory_file(r, s, full, m, b),
     prefix(cat(base, "/"), full), p = substr(full, strlen(base) + 1, strlen(full)).
 
-.decl source_document(view: symbol, path: symbol, module: symbol, grammar: symbol, profile: symbol, parsed: tape, document: number)
+.decl source_document(view: symbol, path: symbol, module: symbol, grammar: symbol, profile: symbol, parsed: tape, document: doc)
 source_document(v, p, m, g, profile, t, d) :-
-    git_source_file(v, p, _, _), doc(d, p, m), doc_grammar(d, g), tape_of(d, t),
-    source_tape_version(build, format), profile = cat(build, "/", to_string(format)).
+    git_source_file(v, p, _, _), doc(d, p, m), doc_grammar(d, g), tape_of(d, t), source_profile(profile).
+// The run's tape profile: of the run's own fact alone, a run constant (decision 0729 rule 3).
+.decl source_profile(profile: symbol)
+source_profile(cat(build, "/", to_string(format))) :- source_tape_version(build, format).

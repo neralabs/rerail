@@ -487,46 +487,13 @@ fn atoms_source<'a>(store: &ContentStore, types: &[(String, String)], rows: impl
             out.push(match v {
                 front::Value::Int(i) => *i,
                 front::Value::Branded(a) => a.value(),
-                front::Value::Str(s) if path.get(c) == Some(&true) => atoms.next().expect("an atom per string") << 32 | split(s.as_str())?.1,
+                front::Value::Str(s) if path.get(c) == Some(&true) => rerail_blocks::located::path(atoms.next().expect("an atom per string"), split(s.as_str())?.1 as u32),
                 front::Value::Str(_) => atoms.next().expect("an atom per string"),
             });
         }
         relation.push(&out);
     }
     Ok(Arc::new(relation))
-}
-
-/// A semi-join's distinct values by column, for the corpus batch's estimates (`give_distinct`), of its statistics at
-/// the held nodes (`st`: name, rows, distinct, ...) and its rows' count (`total`). Its node's column (`n`) holds
-/// one row a node, so as many values as rows; another column's values (a document, a line) are about as many at the
-/// held nodes as over every node, so they are the held ones. (Scaled to every row as the node's are, a document
-/// column had one row a document: a maintained join then probed `docof` by its document, making every one.)
-pub fn held_distinct(rel: &str, st: &[(String, i64, i64, i64, i64)], total: i64) -> Vec<Option<usize>> {
-    let node = super::super::sql::select::input_columns(rel).and_then(|input| input.iter().position(|n| *n == "n").map(|i| input[i]));
-    st.iter().map(|m| usize::try_from(if node == Some(m.0.as_str()) { total.max(m.2) } else { m.2 }).ok()).collect()
-}
-
-/// A semi-join's statistics as the cross part's plan reads the relation (the batch's model, `held_distinct`): every
-/// node's rows (`total`), of which the held nodes' (`st`: name, rows, distinct, squares, squares by document) are a
-/// sample. Its node's column (`n`) holds one row a node: as many values as rows, each once. Another column (a
-/// document, a line) keeps its distinct values at the held nodes, each with `total / rows` times as many rows, so its
-/// squares by that squared. At the held nodes alone, a probe of `docof` by its document was priced at a row or two,
-/// where it reads every node of the document; a removal join led with it and made every document it named.
-pub fn held_model(rel: &str, st: &[(String, i64, i64, i64, i64)], total: i64) -> Vec<(String, i64, i64, i64, i64)> {
-    let node = super::super::sql::select::input_columns(rel).and_then(|input| input.iter().position(|n| *n == "n").map(|i| input[i]));
-    st.iter()
-        .map(|(c, rows, ndv, sq, sqd)| {
-            if *rows <= 0 || total <= *rows {
-                return (c.clone(), *rows, *ndv, *sq, *sqd);
-            }
-            if node == Some(c.as_str()) {
-                return (c.clone(), total, total.max(*ndv), total, total);
-            }
-            let f = total as f64 / *rows as f64;
-            let scaled = |x: i64| (x as f64 * f * f).round() as i64;
-            (c.clone(), total, *ndv, scaled(*sq), scaled(*sqd))
-        })
-        .collect()
 }
 
 /// Statistics under `columns`' names, in order (a kept count's columns are named as the source it was first made of).
@@ -636,6 +603,35 @@ fn external_inputs(prog: &mut Edit<'_>, shape: &shape::Shape, root: &Path) -> Re
 /// (extensions) holding a tenth of its source bytes or more, in order, and its files' size, as the power of 4 of its mean
 /// bytes per file. Per-document relations (`doc`, `path_part`) grow with files, not nodes, so a chunk of many small
 /// files is not a chunk of a few large ones scaled. Documents are `(path, source bytes)`, independent of the tape representation.
+/// A relation's rows as they leave the chunk (decision 0724 §9: a node leaves its file as `Located`, made with its
+/// document's key): where its node columns (by its declaration, `types`) hold based cells, the relation made once with
+/// each of them located by the chunk's cells (`Cells::located`), the chunk's own then forgotten; else `rows` itself.
+fn located_rows(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, types: &[&str], rows: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
+    let Some(cells) = cells else { return rows };
+    let nodes: Vec<usize> = types.iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
+    let n = rows.len();
+    if nodes.is_empty() || n == 0 || !(0..n).any(|r| nodes.iter().any(|&c| rerail_blocks::located::is_based_cell(rows.value(r, c)))) {
+        return rows;
+    }
+    let names = rows.columns();
+    let values = (0..names.len())
+        .map(|c| {
+            let node = nodes.contains(&c);
+            Some((0..n).map(|r| if node { cells.located(rows.value(r, c)) } else { rows.value(r, c) }).collect::<Vector<i64>>())
+        })
+        .collect();
+    crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+}
+
+/// The chunk's cells unbound from its connection as its evaluation ends.
+struct Unbound<'a>(&'a Connection);
+
+impl Drop for Unbound<'_> {
+    fn drop(&mut self) {
+        crate::code_rule_dsl::facts::vtab::bind_cells(self.0, None);
+    }
+}
+
 fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
     let mut files = 0;
@@ -1107,7 +1103,12 @@ fn flat_source(width: usize, flat: &[i64]) -> Arc<dyn crate::code_rule_dsl::fact
 /// pass ran on (`rr_fresh_roots_<pass>`), with its roots there (`rr_kept_roots_<pass>`) and its rows of each frontier
 /// relation (those whose document column, the first, is the value's). A value made no frontier row of has an entry
 /// all the same: a later chunk is given its roots, and none of its rows.
+///
+/// An entry outlives the chunk, whose cells are its own (decision 0724 §9): a node is kept located (`Cells::located`),
+/// and read back as the reading chunk's cell (`kept_of`, `kept_nodes`).
 fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Version, made: &guests::Guests) -> Vec<(i64, String, String, memo::Entry)> {
+    let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
+    let located = |x: i64| cells.as_ref().map_or(x, |c| c.located(x));
     // A relation the engine holds is read from it; one a SQL stratum derived, from its table (as a chunk's exports).
     let derived = |rel: &str| -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
         crate::code_rule_dsl::logic::native::component::derived(db, rel)
@@ -1118,7 +1119,7 @@ fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Ve
     for kept_roots in inputs.iter().filter(|r| r.contains(guests::KEPT_ROOTS)) {
         let Some(rows) = derived(&kept_roots.replace(guests::KEPT_ROOTS, guests::FRESH_ROOTS)) else { continue };
         for i in 0..rows.len() {
-            let root = rows.value(i, 0);
+            let root = located(rows.value(i, 0));
             let key = rerail_blocks::located::Located::key_wide(root);
             if made.tape_text(key).is_none() {
                 continue;
@@ -1131,9 +1132,10 @@ fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Ve
         let rel = &kept[..kept.len() - guests::KEPT.len()];
         let Some(rows) = derived(&format!("{rel}{}", guests::TAPE)) else { continue };
         let width = rows.columns().len();
+        let nodes = kept_nodes(v, kept, width);
         for i in 0..rows.len() {
             if let Some(e) = by.get_mut(&rows.value(i, 0)) {
-                e.rows.entry(rel.to_owned()).or_insert_with(|| (width, Vector::new())).1.extend((0..width).map(|c| rows.value(i, c)));
+                e.rows.entry(rel.to_owned()).or_insert_with(|| (width, Vector::new())).1.extend((0..width).map(|c| if nodes[c] { located(rows.value(i, c)) } else { rows.value(i, c) }));
             }
         }
     }
@@ -1143,6 +1145,12 @@ fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Ve
             Some((key, grammar.to_owned(), text.to_owned(), entry))
         })
         .collect()
+}
+
+/// Which of kept input `rel`'s `width` columns are nodes, by its declaration: a kept roots relation's one column is.
+fn kept_nodes(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, width: usize) -> Vec<bool> {
+    let declared: Vec<bool> = v.columns_of(rel).map(|c| c.iter().map(|(_, t)| t == "node").collect()).unwrap_or_default();
+    (0..width).map(|c| declared.get(c).copied().unwrap_or(rel.contains(guests::KEPT_ROOTS))).collect()
 }
 
 /// A tape value made of a string asked as `grammar` (`Got::New`), counted for rule 8's measure (`tape_texts`): a
@@ -1719,10 +1727,12 @@ pub fn run_handed(
         Ok(None) => {
             // The run's manifest names its frame (`reuse::Naming`), kept once it ends.
             let _naming = frame_key.map(reuse::Naming::enter);
-            run_observed(&texts, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image.as_deref_mut()).and_then(|report| {
+            run_observed(&texts, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image.as_deref_mut()).and_then(|mut report| {
                 refuse_unplaced(out)?;
+                // The outputs as written, moved to the frame.
+                let written = report.outputs_image.take();
                 if let Some(key) = &frame_key {
-                    reuse::record(&texts, key, root, out, options, &report, image.as_deref().map(Vec::as_slice))?;
+                    reuse::record(&texts, key, root, out, options, &report, image.as_deref().map(|b| b.as_slice().into()).or(written.map(Into::into)))?;
                     return Ok(Report { frame: Some(*key), ..report });
                 }
                 Ok(report)
@@ -2114,24 +2124,18 @@ fn run_observed_within(
     let mut shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     drop(combining);
-    // A flag over every file that only gates per-file work is applied last (decision 0686): each file derives the
-    // relations above it under each of its values, and the cross-file part takes each row from its document's value.
-    if let Some(gated) = phases::flags_last(&v, options)? {
-        v = gated;
-        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-    }
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
-    let _stage = match phases::stage(&v, options)? {
-        Some((left, held)) => {
-            v = left;
-            shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-            Some(held)
-        }
-        None => None,
-    };
+    // A stage's layers (decision 0729 rule 4): a staged relation over a per-file relation that reads another staged one
+    // is the next stage's, cut from the program the first left, which reads the first's exports as inputs.
+    let mut _stages = Layers(Vec::new());
+    while let Some((left, held)) = phases::stage(&v, options, !_stages.0.is_empty())? {
+        v = left;
+        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
+        _stages.0.push(held);
+    }
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
     // one. Run here, a phase took the constants' option for its own, and wrote none of its exports.
@@ -2962,8 +2966,6 @@ fn run_observed_within(
             let domains = lower::domains_of(&version)?;
             let _step = crate::code_rule_dsl::logic::profile::span(|| "split the file-local and cross-file parts".into());
             let split = crate::code_rule_dsl::typing::file_local::programs_of(version.clone()).map_err(Error::Plan)?;
-            // No relation is cross-file without a declaration (decision 0652).
-            crate::code_rule_dsl::typing::file_local::crossings_checked(&split).map_err(Error::Plan)?;
             // A callable's requests are the cross part's to make: made in each file, they never reach a call, and the
             // file's own rows (a router's table of its own module alone) route them.
             if let Some((req, by)) = requests.iter().find(|(r, _)| split.file_local.contains(r)) {
@@ -3326,10 +3328,7 @@ fn run_observed_within(
     };
     let memoised = memoised && w_graph.is_none();
     crate::code_rule_dsl::logic::profile::decision("per-file memo", || match (&located, memoised) {
-        (_, true) => format!("each file's file-local rows are memoised under its content, path and the run's plan; {} relations given a document column; {}", located.as_ref().map_or(0, Vec::len), match prepared_placed.fields().map(|f| crate::code_rule_dsl::typing::file_local::moved_in(&f)).unwrap_or_default() {
-            m if m.is_empty() => "none moved to the cross-file part".to_owned(),
-            m => format!("moved to the cross-file part, their rows naming no document (decision 0290): {m:?}"),
-        }),
+        (_, true) => format!("each file's file-local rows are memoised under its content, path and the run's plan; {} relations given a document column", located.as_ref().map_or(0, Vec::len)),
         (Err(blocked), _) => format!("off: rows of {blocked:?} name no document"),
         _ => format!("off ({})", if memo.is_none() { "no persistent store" } else if t.is_some() { "T's facts" } else if unlocated.is_empty() { "typing, RERAIL_CORPUS_MEMO=off or the run's `memo: off`" } else { return format!("off (relations without a location column: {unlocated:?})") }),
     });
@@ -3760,6 +3759,48 @@ fn run_observed_within(
         }
         stored.push((rel.clone(), named.iter().map(|c| (*c).to_owned()).collect()));
     }
+    // Decision 0727: the cross part reads no base relation. A document's own facts (`doc`, `kind`, `text`, ...) are
+    // read in its file's rules, and what crosses is derived from them there; the corpus batch is never the cross
+    // part's input. Refused whatever made the read: a rule as written, or a pass of the split's.
+    if !stored.is_empty() {
+        // The long-text nodes' binding is listed for a node read (`@rr_node_text(n)`, `syntax::NODE_READS`), which no
+        // atom names: such a rule is shown by its call.
+        let node_read = stored.iter().any(|(s, _)| s == crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES);
+        let reading: Vec<String> = cross_run
+            .rules()
+            .filter(|r| {
+                r.body().any(|l| match l.view() {
+                    crate::code_rule_dsl::logic::program_image::Lit::Atom(a) | crate::code_rule_dsl::logic::program_image::Lit::Agg { atom: a, .. } => stored.iter().any(|(s, _)| s == cross_run.rel_name(a.rel())),
+                    _ => false,
+                }) || (node_read && crate::code_rule_dsl::typing::file_local::reads_a_node(&cross_run, *r))
+            })
+            .map(|r| {
+                // Why the split put the rule's relation in the cross part, as it records (`RERAIL_SPLIT_DUMP`'s causes).
+                let head = cross_run.rel_name(r.head().rel());
+                let chain: String = crate::code_rule_dsl::typing::file_local::crossing_chain(head, &split.causes).iter().skip(1).map(|l| format!("\n      cross-file because {l}")).collect();
+                match split.causes.get(head) {
+                    Some(why) => format!("  {}   ({head}: {why}){chain}", cross_run.show_rule(r)),
+                    None => format!("  {}", cross_run.show_rule(r)),
+                }
+            })
+            .chain(
+                // A node read the split saw in the program's own form, before the passes the cross part's rules went
+                // through (as `file_local::crossing` lists the binding).
+                split
+                    .program
+                    .rules()
+                    .filter(|r| node_read && !split.file_local.contains(split.program.rel_name(r.head().rel())) && crate::code_rule_dsl::typing::file_local::reads_a_node(&split.program, *r))
+                    .map(|r| format!("  {}   (a node read, in the program's own form)", split.program.show_rule(r))),
+            )
+            .collect();
+        return Err(Error::Plan(format!(
+            "the cross-file part reads the base relation(s) {} (decision 0727). Read a document's facts in its file's own rules and \
+             hand on what they derive (a relation of module names, or of document keys): `mod_doc(d, m) :- doc(d, _, m).`, then \
+             `dep(a, b) :- dep_from(a, m), mod_doc(b, m).`. The cross-file rules reading them:\n{}",
+            stored.iter().map(|(r, _)| format!("`{r}`")).collect::<Vec<_>>().join(", "),
+            reading.join("\n")
+        )));
+    }
     // No measure's key (decision 0364 R6's `ast_depth`, `node_order`) is bound in the cross part: it holds no node
     // (decision 0727), so no component of it is ordered by one.
     // Decide after projection planning: the split's base list can still contain unused inputs.
@@ -3797,42 +3838,6 @@ fn run_observed_within(
     let memo_plan = memo::Program::new(memo_program, &lowered.domains);
     // No hold on the run's plans or the sources it reads (decision 0306 step 4): its collection lease (`reading`) keeps
     // every collector off the store until its record, with the manifest naming them, is applied.
-    // The base relations a chunk keeps only for the nodes its exports hold (`file_local::semijoin_bases`): read by
-    // the cross part only as lookups of those nodes.
-    drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "the semijoin bases".into()));
-    // Kept by the cross part's identity and the base relations (t33 K4): made again in each process, it was a fixed
-    // cost of every warm run.
-    let semijoin_of = || crate::code_rule_dsl::typing::file_local::semijoin_bases(&cross_run, &split.base);
-    let base_given = split.base.join("\0");
-    let semijoin: BTreeSet<String> = super::kept_analyses::kept_value(
-        &cross_run,
-        "semijoin bases",
-        1,
-        &[base_given.as_bytes()],
-        semijoin_of,
-        |s| match s {
-            None => vec![vec![front::Value::Int(0)]],
-            Some(rels) => std::iter::once(vec![front::Value::Int(1)]).chain(rels.iter().map(|r| vec![front::Value::Str(r.as_str().into())])).collect(),
-        },
-        |rows| match rows.first()?.first()? {
-            front::Value::Int(0) => Some(None),
-            front::Value::Int(1) => rows[1..].iter().map(|r| match r.first()? { front::Value::Str(x) => Some(x.to_string()), _ => None }).collect::<Option<BTreeSet<String>>>().map(Some),
-            _ => None,
-        },
-    )
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| stored.iter().any(|(s, _)| s == r))
-        .collect();
-    if !stored.is_empty() {
-        crate::code_rule_dsl::logic::profile::decision("semi-join of the held base relations", || {
-            if semijoin.is_empty() {
-                "none: a cross-file rule reads a base relation other than as a lookup of a node a cross-file relation holds".to_owned()
-            } else {
-                format!("{:?}: each chunk keeps the rows of the nodes its exports hold, not every node's", semijoin)
-            }
-        });
-    }
     // The exports the chunks hand on, each row once, held in memory for the cross-file part to read in place
     // (`exports`). Was: a table of `x` per export, filled by SQL and read back.
     let exports = std::cell::RefCell::new(exports::Exports::default());
@@ -3906,12 +3911,6 @@ fn run_observed_within(
     let mut base_sources: BTreeMap<String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> = BTreeMap::new();
     // Their digests (`base_digest`), which the cross part's cut compares.
     let mut input_digests: HashMap<String, u64> = HashMap::new();
-    // A semi-join's base relations' statistics (`semijoin`): no keeper counts them (it counts every row, the relation
-    // holds those its exports name), so each run measured them, sorting every column (8 sorts of 430k-460k rows on
-    // an edit of ep2). Measured once at their rows, they are kept beside the input's frame (`write_input_kept`)
-    // and read with it on the kept route (`kept_inputs`): by relation, the rows' digest and the statistics.
-    let mut kept_input_stats: HashMap<String, (u64, Vec<(String, i64, i64, i64, i64)>)> = HashMap::new();
-    let mut semijoin_stats: HashMap<String, Vec<(String, i64, i64, i64, i64)>> = HashMap::new();
     // The values the program tests, of any relation and column: per value, the totals count only those (and every
     // value of a column of few, `ValTotals`).
     let tested_values: rustc_hash::FxHashSet<i64> = { let _s = crate::code_rule_dsl::logic::profile::span(|| "the constants tested".into()); own::tested_constants(&prepared_placed.v).0.values().flatten().map(|&(_, v)| v).collect() };
@@ -4487,11 +4486,9 @@ fn run_observed_within(
     let (base_table, mut base_stats_kept, base_counts): (Option<Vec<retain::PlacedDocument>>, BaseStatsKept, retain::BaseCounts) = match (base_binds, memo, looking) {
         (Some(binds), Some(memo::Memo::Stored(_)), true) => {
             let _s = crate::code_rule_dsl::logic::profile::span(|| "the base relations' table and statistics (decision 0458)".into());
-            // A semi-join's too (`semijoin`): its rows are the corpus batch's, every document's (decision 0458), as
-            // every base relation's are, so they are kept and patched as theirs are, none measured off the documents.
             let counted: Vec<String> = stored.iter().map(|(r, _)| r.clone()).collect();
             let stats = retain::base_stats(store, kept_strata::space(root), binds, &counted)?;
-            let table = retain::base_documents(store, kept_strata::space(root), binds, table_tag)?;
+            let table = retain::base_documents(store, kept_strata::space(root), binds)?;
             // Its memo plan, for `same_docs` and the table's write (below).
             if let Some(t) = &table {
                 base_table_plan.set(Some(t.plan));
@@ -4516,7 +4513,7 @@ fn run_observed_within(
     };
     // A session's corpus batch as its last run made it (decision 0616), under the key a kept part's documents' table
     // has (the maintained cross program's): taken out for the run, which renews it, and put back with this run's.
-    // The session holds nothing else of the batch: its documents, statistics, views' counts and semi-joins' rows are
+    // The session holds nothing else of the batch: its documents, statistics and views' counts are
     // the store's, read as a new process reads them (t33 step 3). The batch is valid by the store's facts: a held
     // group is taken only where its documents' keys and digests are the new batch's.
     let session_binds: Option<[u8; 32]> = if in_session && !stored.is_empty() {
@@ -5288,11 +5285,20 @@ fn run_observed_within(
         /// An outer sequencer leaves parser jobs to the pool. Nested sequencers can occupy every
         /// worker simultaneously, so each helps the pool while waiting for its own chunk.
         fn main_wait<T>(&self, site: &'static str, poll: impl FnMut() -> Option<T>) -> T {
-            if crate::threads::max() >= 2 && runs_under_way() <= 1 {
+            // A timeline (dev, `RERAIL_TIMELINE`): what the main thread waits for, and for how long.
+            let timeline = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some());
+            if timeline {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("main waits: {site}"));
+            }
+            let got = if crate::threads::max() >= 2 && runs_under_way() <= 1 {
                 self.bell.wait_as(site, poll)
             } else {
                 rerail_accel::exec::help_until_as(site, poll)
+            };
+            if timeline {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("main waited: {site}"));
             }
+            got
         }
 
         /// The main thread's next message: a chunk, a batch's end (`None`) or an error; `Err` once the builder has
@@ -5624,6 +5630,21 @@ fn run_observed_within(
     // (`sizing`, decision 0435 §4). The chunks in flight together stay within it: 8 chunks each sized to the whole
     // headroom took a cold run at 300 files to 2.3 GB.
     let at_once_allowed = std::sync::atomic::AtomicUsize::new(1);
+    // A timeline (dev, `RERAIL_TIMELINE`): each chunk's size decided, and the room that set how many evaluate at once.
+    // The filed chunks' blocks held at their ends, for the timeline: what of them is still held (`Kept::bytes`).
+    let filed_kept: std::cell::RefCell<Vec<crate::code_rule_dsl::logic::native::setfix::Kept>> = Default::default();
+    let sized_mark = |d: &sizing::Decided, (held, room): (usize, usize), m: &sizing::Measured, kept: Option<&crate::code_rule_dsl::logic::native::setfix::Kept>| {
+        if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+            let mut filed = filed_kept.borrow_mut();
+            filed.extend(kept.cloned());
+            let live = filed.iter().map(|k| k.bytes()).fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            let (once, resident, blocks) = crate::code_rule_dsl::logic::native::setfix::Kept::resident(&filed);
+            crate::code_rule_dsl::logic::profile::timeline_mark(&format!(
+                "sized chunk {} nodes {} at_once {} by {:?} per_node {:.0} room_left {} fit {} held {} room {} spread {:?} chunk_held {} chunk_bytes {} live_run {} live_source {} live_kept {} once {} resident {} blocks {}",
+                d.chunk, d.nodes, d.at_once, d.by, d.per_node, d.room, d.fit, held, room, d.spread, m.held, m.bytes, live[0], live[1], live[2], once, resident, blocks
+            ));
+        }
+    };
     let builders = crate::threads::max().max(2);
     // A file read for its programs is its text's document and its tree, a guest of it (decision 0512).
     let split_host = |d: syntax::Document| if guests::unsplit_host(&d, &host) { guests::file_and_tree(d, &guest_keys).to_vec() } else { vec![d] };
@@ -5707,8 +5728,8 @@ fn run_observed_within(
         /// Its exports' rows measured on its worker (`Totals::measure_rows`), their counts left to the main thread,
         /// which holds them: absorbed into the run's totals there, not measured on its thread.
         export_totals: Totals,
-        /// The base relations the cross part reads, counted over its own files' rows (`chunk_base_count`,
-        /// `chunk_held_counts`; `None`: not countable here), and how many own files it counted.
+        /// The base relations the cross part reads, counted over its own files' rows (`chunk_base_count`; `None`:
+        /// not countable here), and how many own files it counted.
         base_counts: Option<ChunkCounted>,
         /// Its documents, its guests' with them, for the corpus batch the cross part reads its base relations off
         /// (decision 0458); none where the cross part reads none.
@@ -5720,6 +5741,8 @@ fn run_observed_within(
         held: usize,
         /// What its blocks wrote (`in_chunk_measured`): its next chunks' size (`sizing`).
         written: crate::code_rule_dsl::logic::native::setfix::Written,
+        /// The blocks it held when it ended: what of them is still held as later chunks are sized (the timeline's).
+        kept: crate::code_rule_dsl::logic::native::setfix::Kept,
         /// The tape values its passes made rows of, each its entry (decision 0597 rule 8, `kept_rows`): key, grammar,
         /// text and rows.
         kept_values: Vec<(i64, String, String, memo::Entry)>,
@@ -5804,6 +5827,15 @@ fn run_observed_within(
                 (rel, layered)
             }).collect(),
             None => sources,
+        };
+        // The chunk's node cells' documents (decision 0724 §9): its batch's, and where the fixpoint admits tape values
+        // its values' batches' too (`Layered::cells`). The per-file program runs over the whole chunk: the file-local
+        // split (`typing::file_local`) admits a rule only where its locations join in one component, so no rule of it
+        // joins two files' rows.
+        let _cells = {
+            let batch = sources.iter().find_map(|(_, s)| s.python_batch());
+            crate::code_rule_dsl::facts::vtab::bind_cells(db, sources.iter().find_map(|(_, s)| s.cells()).or_else(|| batch.map(|b| b as Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>)));
+            Unbound(db)
         };
         let mut totals_add: Vec<(String, usize, Vec<(String, i64, i64, i64, i64)>)> = Vec::new();
         let mut bound: BTreeSet<String> = BTreeSet::new();
@@ -5915,7 +5947,23 @@ fn run_observed_within(
             let found = m.found_all(&memo_plan, &[(content, path.as_str())]).map_err(|e| Error::Plan(e.to_string()))?;
             let Some(Some(found)) = found.into_iter().next() else { return Ok(Vec::new()) };
             let Some(entry) = found.entry(i64::from(key)).map_err(|e| Error::Plan(e.to_string()))? else { return Ok(Vec::new()) };
-            Ok(entry.rows.into_iter().map(|(rel, (width, flat))| (if guests::kept_input(&rel) { rel } else { format!("{rel}{}", guests::KEPT) }, flat_source(width, &flat))).collect())
+            // Its nodes are kept located (`kept_rows`): read as this chunk's cells.
+            let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
+            Ok(entry
+                .rows
+                .into_iter()
+                .map(|(rel, (width, flat))| {
+                    let rel = if guests::kept_input(&rel) { rel } else { format!("{rel}{}", guests::KEPT) };
+                    let flat: Vec<i64> = match &cells {
+                        Some(c) => {
+                            let nodes = kept_nodes(&local_v, &rel, width);
+                            flat.iter().enumerate().map(|(i, &x)| if nodes[i % width.max(1)] { c.cell_of(x) } else { x }).collect()
+                        }
+                        None => flat.to_vec(),
+                    };
+                    (rel, flat_source(width, &flat))
+                })
+                .collect())
         };
         // A set of values asked together, admitted together (decision 0431 §8): their documents made as one batch
         // (`Grower::admit`), its sources one part of each of the chunk's sources (`Values::add`), found by the values' own
@@ -6000,9 +6048,16 @@ fn run_observed_within(
             let mut given_rows: BTreeMap<String, Vec<Vector<i64>>> = given.iter().map(|g| (g.clone(), Vec::new())).collect();
             // Every row's value asked, answered (`made.admit`), then all of them admitted at once (`admit_values`).
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
+            // A request's node leaves the chunk for the guests (decision 0724 §9): located by the chunk's cells.
+            let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
+            let located = |v: i64| cells.as_deref().map_or(v, |c| c.located(v));
             for row in rows.iter() {
                 // The value asked, the keys of the nodes its rows hold (its own, and its place's or its node's
                 // document's, `Values::add`), and whether it was made here.
+                let row: Vec<i64> = match req {
+                    guests::DEMAND | guests::PARSE | guests::SPLICE => row.iter().enumerate().map(|(c, &v)| if c == 0 { located(v) } else { v }).collect(),
+                    _ => row.to_vec(),
+                };
                 let entry = match (req, &row[..]) {
                     (guests::DEMAND, &[at, g]) => {
                         let Some(grammar) = text(g)? else { continue };
@@ -6050,11 +6105,6 @@ fn run_observed_within(
             Ok(std::mem::take(&mut given_rows).into_iter().collect())
         };
         let answering = values.is_some();
-        // The nodes the exports handed off hold (`hand`): a semi-join's rows are counted at them as at the others'
-        // (`base_counts`). Without them a chunk counted only its exports not handed off, and the stats phase walked
-        // the rest of PostHog's 8.6 M held nodes again, making 29,260 documents.
-        let held_semijoin = cross_bound.iter().any(|(r, _)| semijoin.contains(r));
-        let mut handed_nodes: rustc_hash::FxHashSet<i64> = Default::default();
         let got = match hand {
             None => super::run_atoms_native_hooked(local, db, "main", stats, split.exports.iter().filter(|r| cone.as_ref().is_none_or(|c| c.contains(*r))).cloned().chain(by_name.iter().cloned()).chain(asked_held_rels.iter().filter(|_| cone.is_none()).cloned()).collect(), modes, super::Hooks { texts: Some(Arc::clone(&vocabulary)), answer: answering.then_some(&mut parse_answer as super::Answer<'_>), ..Default::default() })?,
             Some(file) => {
@@ -6068,9 +6118,7 @@ fn run_observed_within(
                     }
                     let _span = crate::code_rule_dsl::logic::profile::span(|| "hand off an export (copy, statistics)".into());
                     let rows = crate::code_rule_dsl::logic::native::component::derived(db, rel).ok_or_else(|| Error::Plan(format!("{rel} is not held")))?;
-                    if held_semijoin {
-                        held_values(rows.as_ref(), &mut handed_nodes);
-                    }
+                    let rows = located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), rows);
                     file(rel, rows).map(|()| true)
                 };
                 super::run_atoms_native_hooked(local, db, "main", stats, split.exports.iter().cloned().chain(by_name.iter().cloned()).chain(asked_held_rels.iter().filter(|_| cone.is_none()).cloned()).collect(), modes, super::Hooks { hand_off: Some(&mut hand), texts: Some(Arc::clone(&vocabulary)), answer: answering.then_some(&mut parse_answer as super::Answer<'_>), ..Default::default() })?
@@ -6078,6 +6126,15 @@ fn run_observed_within(
         };
         drop(running);
         drop(parse_answer);
+        // Its outputs' nodes leave the chunk located (decision 0724 §9): a node column's cells by the chunk's.
+        let mut got = got;
+        if let Some(cells) = crate::code_rule_dsl::facts::vtab::cells_of(db) {
+            for (rel, rows) in got.outputs.iter_mut() {
+                if let Some(cols) = got.nodes.get(rel).filter(|c| !c.is_empty()) {
+                    std::sync::Arc::make_mut(rows).map_columns(cols, |v| cells.located(v));
+                }
+            }
+        }
         // The tape values' files, for the memo: each value's askers, each program's host. Where the fixpoint parsed
         // strings, the chunk's documents were held with them (`kept_guests`), the values admitted among them.
         let mut documents = documents;
@@ -6106,6 +6163,7 @@ fn run_observed_within(
                 None if got.kept.contains(rel) => return Err(Error::Plan(format!("{rel} is not held"))),
                 None => Arc::new(Rows::of(db, rel, &format!("temp.{}", crate::code_rule_dsl::logic::sql::ident(rel)))?),
             };
+            let rows = located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), rows);
             export_rows.push((rel.clone(), rows));
         }
         // An asked phase's held relations (decision 0705), for the entries alone, read as the exports are: a chunk
@@ -6115,6 +6173,7 @@ fn run_observed_within(
             for rel in asked_held_rels.iter() {
                 let rows: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> = crate::code_rule_dsl::logic::native::component::derived(db, rel)
                     .or_else(|| Rows::of(db, rel, &format!("temp.{}", crate::code_rule_dsl::logic::sql::ident(rel))).ok().map(|r| Arc::new(r) as Arc<dyn crate::code_rule_dsl::facts::vtab::Source>));
+                let rows = rows.map(|r| located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), r));
                 held_rows.push((rel.clone(), rows));
             }
         }
@@ -6145,18 +6204,6 @@ fn run_observed_within(
                 let mut claimed = counted_docs_claimed.lock();
                 documents.iter().map(|d| i64::from(d.key)).filter(|k| claimed.insert(*k)).collect()
             });
-            // The nodes of those documents its exports hold, those handed off too.
-            let held_nodes: rustc_hash::FxHashSet<i64> = if held_semijoin {
-                let _s = crate::code_rule_dsl::logic::profile::span(|| "the nodes its exports hold".into());
-                let mut held = std::mem::take(&mut handed_nodes);
-                for (_, rows) in &export_rows {
-                    held_values(rows.as_ref(), &mut held);
-                }
-                held.retain(|v| counting.contains(&rerail_blocks::located::Located::key_wide(*v)));
-                held
-            } else {
-                Default::default()
-            };
             // A text test's rows are strings, which name no document: its distinct values, unioned as chunks are filed.
             let unions: Vec<(String, Vec<i64>)> = cross_bound
                 .iter()
@@ -6169,18 +6216,12 @@ fn run_observed_within(
                     (rel.clone(), values)
                 })
                 .collect();
-            // A semi-join's counts at the held nodes of the documents it counts (`chunk_held_counts`), which the run's
-            // count adds up and walks none of those documents for; its keyed walk refused, every row of the chunk's
-            // documents, as the run counts it whole.
-            let mut held = Vec::new();
             let counts = cross_bound
                 .iter()
                 .filter(|(rel, _)| !unions.iter().any(|(u, _)| u == rel))
                 .filter_map(|(rel, source)| {
                     // Counted where it lies: handed on, its columns' orders read by the run's count (`placed_stats`).
-                    if !semijoin.contains(rel)
-                        && let Some(placed) = source.placed()
-                    {
+                    if let Some(placed) = source.placed() {
                         let columns = source.columns();
                         let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
                         let from: Vec<usize> = (0..columns.len()).filter(|&c| names.contains(&columns[c])).collect();
@@ -6188,20 +6229,11 @@ fn run_observed_within(
                         return Some((rel.clone(), Some(Counted::Placed(Placed { rel: placed, names, from, mine: Arc::clone(&mine), own: Arc::clone(&counting) }))));
                     }
                     let _s = crate::code_rule_dsl::logic::profile::span(|| format!("count {rel}"));
-                    let k = if semijoin.contains(rel) {
-                        if let Some(counted) = chunk_held_counts(rel, source.as_ref(), &held_nodes, &counting) {
-                            held.push((rel.clone(), counted));
-                            return None;
-                        }
-                        chunk_base_count(source.as_ref(), &source.columns(), &mine, &counting)
-                    } else {
-                        let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
-                        chunk_base_count(source.as_ref(), &names, &mine, &counting)
-                    };
-                    Some((rel.clone(), k.map(Counted::Kept)))
+                    let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
+                    Some((rel.clone(), chunk_base_count(source.as_ref(), &names, &mine, &counting).map(Counted::Kept)))
                 })
                 .collect();
-            ChunkCounted { files: own_files.len(), counts, unions, held }
+            ChunkCounted { files: own_files.len(), counts, unions }
         });
         drop(cross_bound);
         // What its relations hold as it ends (those its runs let go after their last reader are gone already), against
@@ -6235,14 +6267,14 @@ fn run_observed_within(
             }
             t.iter().map(|(g, (made, placed, texts))| format!("{g}: {made} made in chunks, {placed} places more, {} texts in the run", texts.len())).collect::<Vec<_>>().join("; ")
         });
-        Ok(Evaluated { got, host_of, askers, answered, totals_add, export_rows, held_rows, export_totals, base_counts, documents, projections, held, written: Default::default(), kept_values })
+        Ok(Evaluated { got, host_of, askers, answered, totals_add, export_rows, held_rows, export_totals, base_counts, documents, projections, held, written: Default::default(), kept: Default::default(), kept_values })
     };
     // A chunk's relations go in blocks of its own, given back with it (Q58): not in blocks every chunk at once
     // shares, which a few rows of each kept whole and the memory line counted whole.
     // Within its view of the run's plans (Q88): what it planned, learnt and observed comes back with it.
     let evaluate = |mut task: Task, db: &Connection, modules: &Modules, hand: Option<Hand<'_>>| -> (Result<Evaluated>, crate::code_rule_dsl::logic::plan::ChunkPlans) {
         let view = task.view.take();
-        let ((mut got, plans), written) = crate::code_rule_dsl::logic::native::setfix::in_chunk_measured(|| {
+        let ((mut got, plans), written, kept) = crate::code_rule_dsl::logic::native::setfix::in_chunk_kept(|| {
             
             match view {
                 Some(v) => crate::code_rule_dsl::logic::plan::in_view(&v, || evaluate_in(task, db, modules, hand)),
@@ -6251,6 +6283,7 @@ fn run_observed_within(
         });
         if let Ok(ev) = &mut got {
             ev.written = written;
+            ev.kept = kept;
         }
         (got, plans)
     };
@@ -6434,7 +6467,9 @@ fn run_observed_within(
                     if chunk_nodes_built > 0 {
                         let mut s = schedule.lock();
                         let n = s.counts().1;
-                        let d = s.file(n, sizing::Measured { nodes: chunk_nodes_built, files: chunk_docs.len(), ..Default::default() });
+                        let m = sizing::Measured { nodes: chunk_nodes_built, files: chunk_docs.len(), ..Default::default() };
+                        let d = s.file(n, m);
+                        sized_mark(&d, s.held(), &m, None);
                         at_once_allowed.store(d.at_once, std::sync::atomic::Ordering::Relaxed);
                     }
                     phase("local", statements.count());
@@ -6502,12 +6537,20 @@ fn run_observed_within(
                 // (decision 0705): its entries' rows, in file order, read as the cone's inputs (`wanted_cone`).
                 let mut sources = sources;
                 if let Some(cone) = &cone {
+                    // An entry's nodes are located (they left their chunk so, decision 0724 §9): read as this chunk's
+                    // cells, which its own rows name them by.
+                    let cells = sources.iter().find_map(|(_, s)| s.cells());
                     for rel in asked_bounds.iter().filter(|r| !cone.contains(*r)) {
-                        let width = local_v.columns_of(rel).map_or(1, |c| c.len());
+                        let columns = local_v.columns_of(rel);
+                        let width = columns.as_ref().map_or(1, |c| c.len());
+                        let nodes: Vec<bool> = columns.iter().flatten().map(|(_, t)| t == "node").collect();
                         let mut flat: Vec<i64> = Vec::new();
                         for (d, ..) in &chunk_docs {
                             if let Some((w, values)) = chunk_partials.get(d).and_then(|e| e.rows.get(rel)) && *w == width {
-                                flat.extend_from_slice(values);
+                                match &cells {
+                                    Some(c) if nodes.contains(&true) => flat.extend(values.iter().enumerate().map(|(i, &v)| if nodes.get(i % width) == Some(&true) { c.cell_of(v) } else { v })),
+                                    _ => flat.extend_from_slice(values),
+                                }
                             }
                         }
                         sources.push((rel.clone(), flat_source(width, &flat)));
@@ -6520,7 +6563,7 @@ fn run_observed_within(
         phase("wait", statements.count());
         statements.enter("local");
         let Ctx { chunk_nodes_built, chunk_docs, chunk_own, at_once, mut chunk_partials, cone } = ctx;
-        let Evaluated { got, host_of, askers, answered, totals_add, export_rows, held_rows, export_totals, base_counts, documents, projections, held, written, kept_values } = ev;
+        let Evaluated { got, host_of, askers, answered, totals_add, export_rows, held_rows, export_totals, base_counts, documents, projections, held, written, kept, kept_values } = ev;
         chunk_counts.add(base_counts);
         totals.absorb(&export_totals);
         drop(export_totals);
@@ -6557,7 +6600,10 @@ fn run_observed_within(
             let d = {
                 let mut s = schedule.lock();
                 let n = s.counts().1;
-                s.file(n, sizing::Measured { nodes: chunk_nodes_built, bytes: written.measure(threads), held: written.held, files: chunk_docs.len() })
+                let m = sizing::Measured { nodes: chunk_nodes_built, bytes: written.measure(threads), held: written.held, files: chunk_docs.len() };
+                let d = s.file(n, m);
+                sized_mark(&d, s.held(), &m, Some(&kept));
+                d
             };
             at_once_allowed.store(d.at_once, std::sync::atomic::Ordering::Relaxed);
             // What the chunk's own work held at its most (`rows::Chunk::held_most`, Q203 item 3): a report beside what its
@@ -6987,6 +7033,9 @@ fn run_observed_within(
             let (ctx, slot) = flight.pop_front().expect("a chunk in flight");
             main_doing.set("wait for a chunk evaluated");
             let (ev, made) = builder.main_wait("the main thread: a chunk evaluated", || slot.lock().take());
+            if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk filed, {} in flight", flight.len()));
+            }
             if let Some(o) = ordered.as_mut() {
                 o.file(made);
             }
@@ -7016,6 +7065,12 @@ fn run_observed_within(
             let Some((mut task, ctx)) = process(Step::Begin(Box::new(chunk), flight.len() + 1))? else { continue };
             task.seq = chunk_seq.get();
             chunk_seq.set(task.seq + 1);
+            // A timeline (dev, `RERAIL_TIMELINE`): each chunk begun, evaluated and filed, and the flight then.
+            let seq = task.seq;
+            let timeline = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some());
+            if timeline {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk {seq} begun, {} in flight, at most {k}", flight.len() + 1));
+            }
             task.view = ordered.as_mut().map(|o| o.next_view());
             if k == 1 {
                 let (ev, made) = if memoised {
@@ -7033,6 +7088,9 @@ fn run_observed_within(
             let into = Arc::clone(&slot);
             let (evaluate, open_worker, worker_conns, bell) = (&evaluate, &open_worker, &worker_conns, &builder.bell);
             jobs.spawn("a chunk evaluated", move |_| {
+                if timeline {
+                    crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk {seq} evaluating"));
+                }
                 let taken = worker_conns.lock().pop();
                 // A panic is the chunk's error: the main thread waits for its slot.
                 let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match taken.map_or_else(open_worker, Ok) {
@@ -7049,6 +7107,9 @@ fn run_observed_within(
                     (Err(Error::Plan("a chunk's evaluation panicked".to_owned())), Default::default())
                 });
                 *into.lock() = Some(got);
+                if timeline {
+                    crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk {seq} evaluated"));
+                }
                 bell.ring();
             });
             flight.push_back((ctx, slot));
@@ -8283,12 +8344,6 @@ fn run_observed_within(
     let mut base_wholes: HashMap<String, Whole> = HashMap::new();
     // The statistics counted or patched this run, with the digest of their rows: kept beside the table.
     let mut base_stats_out: Vec<(String, u64, super::statkeep::RelStats)> = Vec::new();
-    // The semi-joins' counts at the held nodes counted this run, with their documents' digest and statistics: kept
-    // beside the base relations' statistics (`retain::put_semijoin_counts`).
-    let mut semijoin_out: Vec<(String, u64, Vec<[i64; 4]>, keptstats::SemijoinCounts)> = Vec::new();
-    // The changed files' documents' keys, old and new, where their versions were made: a semi-join's kept rows of the
-    // table's documents answer for the other documents' nodes.
-    let mut changed_document_keys: Option<BTreeSet<i64>> = None;
     // The changed files' old documents: made from their old sources and tapes (the kept route's `old_base`).
     let old_documents: Option<Vec<syntax::Input>> = match &old_base {
         Some((changed, olds)) if !corpus_sources.is_empty() && !changed.is_empty() => {
@@ -8326,7 +8381,6 @@ fn run_observed_within(
             changed_docs.retain(|d| !old_ids.contains(&(d.key(), d.digest())));
             let changed_keys: BTreeSet<i64> = old_docs.iter().chain(changed_docs.iter()).map(|d| i64::from(d.key())).collect();
             let changed_documents: BTreeSet<u32> = changed_keys.iter().filter_map(|&k| u32::try_from(k).ok()).collect();
-            changed_document_keys = Some(changed_keys.clone());
             let (old_batch, new_batch) = (batch_of(old_docs)?, batch_of(std::mem::take(&mut changed_docs))?);
             let mut versions = Versions::new();
             for (rel, _) in &stored {
@@ -8500,7 +8554,7 @@ fn run_observed_within(
                 let fields = prog.fields().map_err(|e| e.to_string())?;
                 // The exports alone: the base relations are read off the corpus batch (decision 0458, below).
                 let rels: Vec<String> = split.exports.clone();
-                let kept = retain::kept_inputs(store, kept_strata::space(root), binds, prog, &rels, &semijoin).map_err(|e| e.to_string())?.map_err(|why| format!("no kept inputs of this cross part: {why}"))?;
+                let kept = retain::kept_inputs(store, kept_strata::space(root), binds, prog, &rels).map_err(|e| e.to_string())?.map_err(|why| format!("no kept inputs of this cross part: {why}"))?;
                 let _s1 = crate::code_rule_dsl::logic::profile::span(|| "the changed files' old and new rows".into());
                 // The changed files' entries as the kept inputs hold them: the keeper's, found before the first wave.
                 let mut old_entries = Vec::new();
@@ -8614,10 +8668,7 @@ fn run_observed_within(
                 for (rel, width, bound, source, patch, added) in results {
                     let k = &kept[&rel];
                     input_digests.insert(rel.clone(), patch.digest);
-                    if let Some(st) = &k.stats {
-                        kept_input_stats.insert(rel.clone(), (k.digest, st.clone()));
-                    }
-                    adopted.insert(rel.clone(), retain::KeptInput { source: retain::renamed(Arc::clone(&k.source), bound.clone()), layout: Arc::clone(&k.layout), digest: k.digest, stats: k.stats.clone() });
+                    adopted.insert(rel.clone(), retain::KeptInput { source: retain::renamed(Arc::clone(&k.source), bound.clone()), layout: Arc::clone(&k.layout), digest: k.digest });
                     if let Some(docs) = patch.docs {
                         // Its rows' digests by owner, for the frames written back and the next run.
                         kept_input_docs.insert(rel.clone(), Arc::new(docs));
@@ -8889,62 +8940,6 @@ fn run_observed_within(
             eprintln!("RERAIL_CHUNK_COUNTS_CHECK files {chunk_files}, the chunks' counts {by:?}, base rows {:?}", base_rows.keys().collect::<Vec<_>>());
         }
         let held_of = |columns: &[String], values: &[Option<Vector<i64>>]| -> BTreeSet<String> { columns.iter().zip(values).filter(|(_, v)| v.is_some()).map(|(c, _)| c.clone()).collect() };
-        // Every value the exports hold, the chunks' and the hits' (as `mention` gathered them per chunk before 0458
-        // step 4's copy 2): the nodes a semi-join's relation is looked up at. Made once, before the relations are
-        // counted, when a semi-join's is read off the batch.
-        // A kept semi-join with its delta, its statistics not kept of these rows (`kept_input_stats`): counted at the
-        // held nodes as the batch's are, not measured whole, which made every document (r7's run after an edit).
-        let layered_counted: BTreeSet<String> = base_rows.keys().filter(|r| semijoin.contains(*r) && base_layered.contains_key(*r) && kept_input_stats.get(*r).is_none_or(|(d, _)| input_digests.get(*r) != Some(d))).cloned().collect();
-        let at_held = |r: &str| semijoin.contains(r) && (!base_layered.contains_key(r) || layered_counted.contains(r));
-        // A semi-join's counts at the held nodes, kept beside the documents' table (`retain::semijoin_counts`) with the
-        // memo plan they were counted under: an unchanged file's exports hold the nodes they held only under the same
-        // plan (as its kept inputs stand, `kept_hits`). Of these documents, they are this run's; of the table's, they
-        // answer for the documents no edit changed.
-        let semijoin_rels: Vec<&str> = base_rows.keys().filter(|r| at_held(r)).map(String::as_str).collect();
-        let semijoin_kept: HashMap<String, (u64, retain::KeptSemijoin)> = match base_binds {
-            Some(binds) if !semijoin_rels.is_empty() => retain::semijoin_counts(store, kept_strata::space(root), binds, &semijoin_rels)?,
-            _ => HashMap::new(),
-        };
-        let memo_tag = retain::memo_plan_tag(&memo_whole);
-        // The kept counts of `rel` that may answer, and the documents they may not (none: every one).
-        let semijoin_given = |rel: &str| -> Option<(&retain::KeptSemijoin, Option<&BTreeSet<i64>>)> {
-            let (d, k) = semijoin_kept.get(rel)?;
-            if k.plan != memo_tag {
-                None
-            } else if *d == base_digest(rel) {
-                Some((k, None))
-            } else if Some(*d) == table_digest.map(|t| t ^ tag(rel)) {
-                Some((k, Some(changed_document_keys.as_ref()?)))
-            } else {
-                None
-            }
-        };
-        // A semi-join's distinct values, as the corpus batch's estimates take them (`give_distinct`, `held_distinct`).
-        // Without them its estimate is a document's rows. Of its rows at the held nodes: its every row is not counted,
-        // which would make every document (its `len`), and is not what the cross part reads.
-        let give_held = |rel: &str, st: &[Stat], total: i64| {
-            if let Some(batch) = &corpus_batch {
-                batch.give_distinct(rel, held_distinct(rel, st, total));
-            }
-        };
-        // A semi-join's rows, every node's (not only the held nodes'): kept under its own name as a count with no
-        // column, beside its rows at the held nodes, and patched by its versions' rows as a base relation's count is.
-        // The corpus batch answers its `len` by it (`give_totals`, above): without it, a place relation's span rows
-        // (`places::Places`) were made to count them, and a plan's estimate made every document. Returned with the
-        // count to keep: none where the one kept is of these documents. Where every document's is counted (`every`:
-        // the chunks' and the kept counts', `SemijoinCounts::every_rows`), that count, and no document is made.
-        let held_total = |rel: &str, source: &dyn crate::code_rule_dsl::facts::vtab::Source, kept: Option<&(u64, super::statkeep::RelStats)>, every: Option<i64>| -> (i64, Option<super::statkeep::RelStats>) {
-            let patched = |k: &super::statkeep::RelStats| base_wholes.get(rel).map(|(old, new)| k.rows() - old.as_ref().map_or(0, |s| s.len() as i64) + new.as_ref().map_or(0, |s| s.len() as i64));
-            let rows = match (kept, every) {
-                (Some((d, k)), _) if *d == base_digest(rel) => return (k.rows(), None),
-                (_, Some(n)) => n,
-                (Some((d, k)), None) if Some(*d) == table_digest.map(|t| t ^ tag(rel)) => patched(k).unwrap_or_else(|| source.len() as i64),
-                _ => source.len() as i64,
-            };
-            let mut k = super::statkeep::RelStats::new(Vec::new());
-            k.rows = rows;
-            (rows, base_binds.is_some().then_some(k))
-        };
         // A base relation read off the corpus batch, to count: its source, the columns its rules read, its kept
         // statistics.
         struct Count {
@@ -8953,8 +8948,6 @@ fn run_observed_within(
             held: BTreeSet<String>,
             source: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>,
             kept: Option<(u64, super::statkeep::RelStats)>,
-            /// A kept base relation with its delta (`layered_counted`): bound as it is.
-            layered: bool,
             /// The chunks' counts of it (`ChunkCounts`), where they are of every file.
             chunked: Option<super::statkeep::RelStats>,
         }
@@ -8964,22 +8957,7 @@ fn run_observed_within(
             // A kept base relation with its delta (decision 0117 step 2): bound as it is, its digest taken from its
             // owners', its statistics the keeper's.
             if let Some(source) = base_layered.remove(&rel) {
-                if layered_counted.contains(&rel) {
-                    let columns = source.columns();
-                    let kept = kept_stats.remove(&rel);
-                    counts.push(Count { rel, columns, held, source, kept, layered: true, chunked: None });
-                    continue;
-                }
-                let statistics = if semijoin.contains(&rel) {
-                    // A semi-join's, kept at these rows (`kept_input_stats`; else counted at the held nodes, above).
-                    let st = kept_input_stats.get(&rel).map(|(_, st)| st.clone()).unwrap_or_default();
-                    let (total, keep) = held_total(&rel, source.as_ref(), kept_stats.get(&rel), None);
-                    if let Some(k) = keep {
-                        base_stats_out.push((rel.clone(), base_digest(&rel), k));
-                    }
-                    give_held(&rel, &st, total);
-                    held_model(&rel, &st, total)
-                } else {
+                let statistics = {
                     let held: BTreeSet<&str> = held.iter().map(String::as_str).collect();
                     let (st, how, keep) = base_counted(&rel, source.as_ref(), &held, kept_stats.remove(&rel), None);
                     crate::code_rule_dsl::logic::profile::decision("the base relations' statistics (decision 0458)", || format!("{rel}: {how}"));
@@ -8998,174 +8976,31 @@ fn run_observed_within(
             let source = Arc::clone(corpus_sources.get(&rel).ok_or_else(|| Error::Plan(format!("{rel} is not in the corpus batch (it holds {:?})", corpus_sources.keys().collect::<BTreeSet<_>>())))?);
             // The source's columns, in its rows' order: the keyed walk's positions are of these.
             let columns = source.columns();
-            // A semi-join's too: where its keyed walk is refused, it is counted as a base relation is (`Measured`).
             let kept = kept_stats.remove(&rel);
             let chunked = chunk_counts.of(&rel, chunk_files);
-            counts.push(Count { rel, columns, held, source, kept, layered: false, chunked });
+            counts.push(Count { rel, columns, held, source, kept, chunked });
         }
-        // Each semi-join's counts at the held nodes before any is walked (`Held`): the chunks' of the documents they
-        // counted, the kept counts' of the other documents they answer for; and the documents neither counts, whose
-        // held nodes are walked. A cold run's chunks count every document, and none is walked.
-        struct Held {
-            input: &'static [&'static str],
-            at: Vec<usize>,
-            n_at: usize,
-            counts: keptstats::SemijoinCounts,
-            /// The documents the kept counts answered for, and the chunks'.
-            kept: usize,
-            chunks: usize,
-            /// The documents to walk (`None`: every document no count answers for, the batch's not known).
-            walk: Option<rustc_hash::FxHashSet<i64>>,
-        }
-        enum HeldPlan {
-            /// The kept counts' statistics, of these documents under this memo plan: none counted.
-            Kept(Vec<Stat>, usize),
-            Count(Held),
-        }
-        let batch_docs: Option<rustc_hash::FxHashSet<i64>> = corpus_batch.as_ref().map(|b| b.docs.keys().map(i64::from).collect());
-        let mut held_plans: HashMap<String, parking_lot::Mutex<Option<HeldPlan>>> = HashMap::new();
-        for c in counts.iter().filter(|c| semijoin.contains(&c.rel)) {
-            let plan = (|| {
-                let input = super::super::sql::select::input_columns(&c.rel)?;
-                let at: Vec<usize> = input.iter().map(|n| c.columns.iter().position(|h| h == n)).collect::<Option<_>>()?;
-                let n_at = input.iter().position(|n| *n == "n")?;
-                if let Some((k, None)) = semijoin_given(&c.rel)
-                    && k.stats.len() == c.columns.len()
-                {
-                    let st: Vec<Stat> = c.columns.iter().zip(&k.stats).map(|(n, s)| (n.clone(), s[0], s[1], s[2], s[3])).collect();
-                    return Some(HeldPlan::Kept(st, batch_docs.as_ref().map_or(0, rustc_hash::FxHashSet::len)));
-                }
-                let mut counts = keptstats::SemijoinCounts::new(at.len(), n_at);
-                if let Some(chunks) = chunk_counts.held(&c.rel) {
-                    counts.add(chunks);
-                }
-                let chunks = counts.documents().count();
-                if let Some((k, changed)) = semijoin_given(&c.rel) {
-                    k.add_to(&mut counts, &|d| changed.is_none_or(|ch| !ch.contains(&d)) && batch_docs.as_ref().is_none_or(|b| b.contains(&d)));
-                }
-                let kept = counts.documents().count() - chunks;
-                let walk = batch_docs.as_ref().map(|b| b.iter().copied().filter(|d| !counts.counts(*d)).collect());
-                Some(HeldPlan::Count(Held { input, at, n_at, counts, kept, chunks, walk }))
-            })();
-            if let Some(plan) = plan {
-                held_plans.insert(c.rel.clone(), parking_lot::Mutex::new(Some(plan)));
-            }
-        }
-        // The nodes the exports hold in the documents to walk, where there are any: the exports' values there.
-        let walk_docs: Option<rustc_hash::FxHashSet<i64>> = {
-            let mut any = false;
-            let mut docs: Option<rustc_hash::FxHashSet<i64>> = Some(Default::default());
-            for plan in held_plans.values() {
-                if let Some(HeldPlan::Count(h)) = &*plan.lock() {
-                    match (&h.walk, &mut docs) {
-                        (Some(w), Some(all)) => {
-                            any |= !w.is_empty();
-                            all.extend(w.iter().copied());
-                        }
-                        (None, _) => {
-                            any = true;
-                            docs = None;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            any.then_some(docs).flatten().or_else(|| any.then(Default::default))
-        };
-        let held_nodes: rustc_hash::FxHashSet<i64> = match &walk_docs {
-            None => Default::default(),
-            Some(docs) => {
-                let _s = crate::code_rule_dsl::logic::profile::span(|| "the nodes the exports hold".into());
-                let every = docs.is_empty();
-                let mut held = rustc_hash::FxHashSet::default();
-                let exports = exports.borrow();
-                for rel in &split.exports {
-                    exports.visit(rel, pf.width(rel), |row| held.extend(row.iter().copied().filter(|v| rerail_blocks::located::is_located(*v) && (every || docs.contains(&(rerail_blocks::located::Located::key_wide(*v)))))));
-                }
-                held
-            }
-        };
         // Each relation counted on the pool, side by side: they read the batch alone, which makes a document once,
         // for whichever reads it first (0494). On the run's thread they took 0.6 s of hogql's cold run, one at a time.
-        enum Counted {
-            /// A semi-join's rows at the held nodes (`SemijoinCounts`): their number and statistics, the counts to keep
-            /// (none: the kept ones, of the same documents and plan, stand as they are), and how they were had.
-            /// And its every row's count, where each document's is counted (none walked).
-            Looked(usize, Vec<Stat>, Option<keptstats::SemijoinCounts>, String, Option<i64>),
-            /// A semi-join's every row, its keyed walk refused: counted as a base relation's are (`base_counted`), kept
-            /// beside the documents' table and patched by the changed documents, not measured whole each run, which
-            /// made every document (`docof`, `end_line`, `visit_index` on ep2's edit).
-            Measured(Vec<Stat>, &'static str, Option<super::statkeep::RelStats>),
-            Base(Vec<Stat>, &'static str, Option<super::statkeep::RelStats>),
-        }
+        struct Counted(Vec<Stat>, &'static str, Option<super::statkeep::RelStats>);
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let counted: Vec<Counted> = {
             use rayon::prelude::*;
             let count = |c: &Count| -> Counted {
                 let _in = carry.enter();
-                let source = c.source.as_ref();
-                if !semijoin.contains(&c.rel) {
-                    let held: BTreeSet<&str> = c.held.iter().map(String::as_str).collect();
-                    let (st, how, keep) = base_counted(&c.rel, source, &held, c.kept.clone(), c.chunked.clone());
-                    return Counted::Base(st, how, keep);
-                }
-                // A semi-join's relation is read by the cross part only at the nodes the exports hold: its statistics
-                // are those rows' (`keptstats::SemijoinCounts`): the chunks' and the kept counts', and of the documents
-                // neither counts, their held nodes' rows read off the batch (`for_rows_keyed`), not every node's
-                // measured: the view's every row is computed from the tape (1.2-1.5 M rows on hogql, 1 s to measure).
-                // Else every row is measured.
-                let looked = (|| {
-                    let plan = held_plans.get(&c.rel)?.lock().take()?;
-                    let Held { input, at, n_at, mut counts, kept, chunks, walk } = match plan {
-                        HeldPlan::Kept(st, docs) => {
-                            let how = format!("{docs} of {docs} documents answered by kept counts, of these documents and memo plan");
-                            return Some(Counted::Looked(st.first().map_or(0, |s| s.1 as usize), st, None, how, None));
-                        }
-                        HeldPlan::Count(h) => h,
-                    };
-                    let _s = crate::code_rule_dsl::logic::profile::span(|| format!("{}'s rows at the held nodes, counted", c.rel));
-                    let walking = |d: i64| walk.as_ref().map_or_else(|| !counts.counts(d), |w| w.contains(&d));
-                    let nodes: rustc_hash::FxHashSet<i64> = held_nodes.iter().copied().filter(|v| walking(rerail_blocks::located::Located::key_wide(*v))).collect();
-                    let walked_docs: Vec<i64> = match &walk {
-                        Some(w) => w.iter().copied().collect(),
-                        None => nodes.iter().map(|v| rerail_blocks::located::Located::key_wide(*v)).collect::<BTreeSet<i64>>().into_iter().collect(),
-                    };
-                    if !nodes.is_empty() {
-                        let mut seen: rustc_hash::FxHashSet<i64> = Default::default();
-                        source
-                            .for_rows_keyed(at[n_at], &nodes, &at, &mut |_, row| {
-                                if seen.insert(row[n_at]) {
-                                    counts.row(row);
-                                }
-                                true
-                            })
-                            .then_some(())?;
-                    }
-                    for d in &walked_docs {
-                        counts.document(*d);
-                    }
-                    let st = counts.statistics(input, &c.columns)?;
-                    let total = counts.documents().count();
-                    let how = format!("{kept} of {total} documents answered by kept counts, {chunks} by the chunks' counts, {} walked at {} held nodes", walked_docs.len(), nodes.len());
-                    let every = walked_docs.is_empty().then(|| counts.every_rows());
-                    Some(Counted::Looked(st.first().map_or(0, |s| s.1 as usize), st, Some(counts), how, every))
-                })();
-                looked.unwrap_or_else(|| {
-                    let held: BTreeSet<&str> = c.held.iter().map(String::as_str).collect();
-                    let (st, how, keep) = base_counted(&c.rel, source, &held, c.kept.clone(), c.chunked.clone());
-                    Counted::Measured(st, how, keep)
-                })
+                let held: BTreeSet<&str> = c.held.iter().map(String::as_str).collect();
+                let (st, how, keep) = base_counted(&c.rel, c.source.as_ref(), &held, c.kept.clone(), c.chunked.clone());
+                Counted(st, how, keep)
             };
             // Counted in waves within a share of the budget (decision 0126): a column's pass lists each row's
             // document and value (`RelStats::count`, `ROW_BYTES` a row), so every relation of millions of rows counted
             // at once held 1.2 GB more on 901 files. A wave is side by side, and has one relation at least. Kept
-            // statistics (a text test's, a patch's) count no row, and a semi-join's only its held nodes'; neither is
-            // asked its rows here, which would make its documents.
+            // statistics (a text test's, a patch's) count no row, nor are they asked their rows here, which would make
+            // their documents.
             const ROW_BYTES: usize = 48;
             let allowance = rerail_accel::budget::share(256 << 20);
             let bytes = |c: &Count| match () {
                 () if c.kept.is_some() || c.chunked.is_some() => 0,
-                () if semijoin.contains(&c.rel) => held_nodes.len().max(1) * ROW_BYTES,
                 // Answered by the source from its structure (`base_counted`): no row is listed, and `len` would make them.
                 () if c.source.statistics().is_some() => 0,
                 () => c.source.len() * ROW_BYTES,
@@ -9194,38 +9029,9 @@ fn run_observed_within(
         };
         // Applied in the relations' order, as one thread gave them.
         for (c, counted) in counts.into_iter().zip(counted) {
-            let Count { rel, columns, source, kept: kept_count, .. } = c;
+            let Count { rel, source, .. } = c;
             let (rows, statistics) = match counted {
-                Counted::Looked(rows, st, kept, how, every) => {
-                    // Counted at the held nodes, a semi-join's statistics are kept as measured ones are, for the next
-                    // run's kept route (`kept_input_stats`): kept of these rows, a warm run reads them and measures
-                    // nothing. Its counts are kept beside the documents' table, for a run of another program's
-                    // (`semijoin_kept`).
-                    crate::code_rule_dsl::logic::profile::decision("a semi-join's rows at the held nodes", || format!("{rel}: {how}"));
-                    semijoin_stats.insert(rel.clone(), st.clone());
-                    if let Some(counts) = kept {
-                        semijoin_out.push((rel.clone(), base_digest(&rel), st.iter().map(|s| [s.1, s.2, s.3, s.4]).collect(), counts));
-                    }
-                    let (total, keep) = held_total(&rel, source.as_ref(), kept_count.as_ref(), every);
-                    if let Some(k) = keep {
-                        base_stats_out.push((rel.clone(), base_digest(&rel), k));
-                    }
-                    give_held(&rel, &st, total);
-                    // Planned as the batch reads it: every node's rows (`held_model`).
-                    let model = held_model(&rel, &st, total);
-                    (model.first().map_or(rows, |s| usize::try_from(s.1).unwrap_or(rows)), model)
-                }
-                Counted::Measured(st, how, keep) => {
-                    crate::code_rule_dsl::logic::profile::decision("a semi-join's rows counted whole", || format!("{rel}: columns {columns:?}, input {:?}: {how}", super::super::sql::select::input_columns(&rel)));
-                    if let Some(k) = keep {
-                        base_stats_out.push((rel.clone(), base_digest(&rel), k));
-                    }
-                    // A semi-join's, kept beside its frame for the next run's kept route (`kept_input_stats`).
-                    semijoin_stats.insert(rel.clone(), st.clone());
-                    // Its rows its statistics', never its `len`, which made every document (Q332).
-                    (st.first().map_or_else(|| source.len(), |s| usize::try_from(s.1).unwrap_or(0)), st)
-                }
-                Counted::Base(st, how, keep) => {
+                Counted(st, how, keep) => {
                     crate::code_rule_dsl::logic::profile::decision("the base relations' statistics (decision 0458)", || format!("{rel}: {how}"));
                     if let Some(k) = keep {
                         base_stats_out.push((rel.clone(), base_digest(&rel), k));
@@ -9523,11 +9329,15 @@ fn run_observed_within(
                     // rows (decision 0458), and the rows each was bound with: counted without making a document (a
                     // text test's, its kept statistics', which its `len`, a scan of the batch's strings, is not).
                     let digest_only: BTreeMap<String, Option<usize>> = stored.iter().map(|(r, _)| (r.clone(), totals.rows(r))).collect();
-                    // A base relation's digest was taken when its source was made: its documents' (decision 0458).
-                    let mut digests: HashMap<String, u64> = cross_inputs
-                        .iter()
-                        .map(|(rel, source)| (rel.clone(), input_digests.get(rel).copied().unwrap_or_else(|| retain::digest(source.as_ref(), &retain::cells_of(&store.atoms_handle(), &cross_placed, &cross.domains, rel, source.columns().len())))))
-                        .collect();
+                    // A base relation's digest was taken when its source was made: its documents' (decision 0458). The
+                    // others' are taken beside each other on the cores (decision 0741: 0.14 s on this thread before
+                    // the cross part's first stratum).
+                    let atoms = store.atoms_handle();
+                    let missing: Vec<_> = cross_inputs.iter().filter(|(rel, _)| !input_digests.contains_key(rel)).map(|(rel, source)| (rel, source)).collect();
+                    let made: Vec<(String, u64)> = crate::code_rule_dsl::logic::profile::par_pieces("an input's digest", &missing, 1, |piece| {
+                        piece.iter().map(|(rel, source)| ((*rel).clone(), retain::digest(source.as_ref(), &retain::cells_of(&atoms, &cross_placed, &cross.domains, rel, source.columns().len())))).collect()
+                    });
+                    let mut digests: HashMap<String, u64> = cross_inputs.iter().filter_map(|(rel, _)| input_digests.get(rel).map(|&d| (rel.clone(), d))).chain(made).collect();
                     drop(s);
                     let (ckey, binds) = retain::keys(&prepared_key, cross.digest()?);
                     // The Git functors' answers move between runs: an input of the strata that call them, by the
@@ -9576,8 +9386,7 @@ fn run_observed_within(
                     // The documents whose content and key are its last run's, under its memo plan:
                     // those the base relations' documents' table names and the compare before the first wave found
                     // unchanged (`old_base`, decision 0458). An input's rows of them are as they were, and only the
-                    // others' rows are hashed (`retain::document_delta_except`, t43 step 14). Not a semi-join's
-                    // relation, whose rows of a document follow what other documents' exports mention.
+                    // others' rows are hashed (`retain::document_delta_except`, t43 step 14).
                     let plan_now = table_tag;
                     let same_docs: Option<rustc_hash::FxHashSet<i64>> = match cell.as_ref() {
                         Some(kept) => {
@@ -9594,7 +9403,7 @@ fn run_observed_within(
                                     let docs: Option<&[retain::PlacedDocument]> = match (&base_table, base_table_plan.get()) {
                                         (Some(docs), _) => Some(docs),
                                         (None, None) => {
-                                            read = kept.bound_space().map(|b| retain::base_documents_in(store, b, binds, plan_now)).transpose()?.flatten();
+                                            read = kept.bound_space().map(|b| retain::base_documents_in(store, b, binds)).transpose()?.flatten();
                                             if let Some(t) = &read {
                                                 base_table_plan.set(Some(t.plan));
                                             }
@@ -9635,11 +9444,8 @@ fn run_observed_within(
                     // Decision 0117 step 4: a maintained run reads the kept rows where a stratum it reaches reads them.
                     let drive = cross_f.gates().is_empty() && std::env::var_os("RERAIL_MAINTAIN_WHOLE").is_none();
                     // A changed input's old rows of the unchanged documents are its new rows, read in place
-                    // (`retain::OldInput`); not a semi-join's (above).
+                    // (`retain::OldInput`).
                     let new_input = |rel: &str| -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
-                        if semijoin.contains(rel) {
-                            return None;
-                        }
                         cross_inputs.iter().find(|(r, _)| r == rel).map(|(_, s)| Arc::clone(s))
                     };
                     let news = same_docs.as_ref().map(|same| retain::NewInputs { same, source: &new_input });
@@ -9724,7 +9530,7 @@ fn run_observed_within(
                             return None;
                         };
                         let _s = crate::code_rule_dsl::logic::profile::span(|| "session/input delta by document".into());
-                        let same = same_docs.as_ref().filter(|_| !semijoin.contains(rel));
+                        let same = same_docs.as_ref();
                         let Some((delta, docs)) = retain::document_delta_except(rel, old, kept.input_docs(rel).map(|d| d.as_ref()), new, retain::group_col(&cross_placed, &split.locations, rel), &retain::cells_of(&store.atoms_handle(), &cross_placed, &cross.domains, rel, new.columns().len()), same, kept.input_ranges(rel).map(|r| r.as_ref())) else {
                             if trace { eprintln!("rerail: input delta of {rel}: not by document (old columns {:?}, new {:?}, {} and {} rows), diffed by rules", old.columns(), new.columns(), old.len(), new.len()); }
                             if live {
@@ -9743,7 +9549,10 @@ fn run_observed_within(
                     // Decision 0117 step 3: with a kept part, the run walks the base program and makes a stratum's
                     // maintained form when a changed read reaches it (`Driver`); the inputs' deltas are taken here.
                     // `RERAIL_MAINTAIN_WHOLE` rewrites the whole program first, as before.
-                    let driven = cell.is_some() && drive;
+                    // A part that keeps nothing (its first run) is not driven: the driver would derive every stratum
+                    // again, one at a time on this thread, where the scoreboard runs them at once (decision 0736: on
+                    // the rules over `all`, 122 strata, 11.2 s on one core, 19 of them on the critical path).
+                    let driven = cell.as_ref().is_some_and(|c| !c.keeps_nothing()) && drive;
                     let mut seeds: Vec<String> = Vec::new();
                     let mut given_rels: BTreeSet<String> = BTreeSet::new();
                     let mut maintained = if driven {
@@ -9887,19 +9696,29 @@ fn run_observed_within(
                     // The inputs' frames, before the run: they depend on the inputs alone.
                     let inputs_done = match (&was_kept, let_go_inputs) {
                         (Some(was), true) => {
-                            let written = retain::write_input_kept(store, was, &cross_placed, &cross.domains, &split.locations, &cross_inputs, &digests, &|rel: &str| input_docs.get(rel).cloned(), &semijoin_stats, &digest_only);
+                            let written = retain::write_input_kept(store, was, &cross_placed, &cross.domains, &split.locations, &cross_inputs, &digests, &|rel: &str| input_docs.get(rel).cloned(), &digest_only);
                             crate::content_store::write_back::end_wave(crate::content_store::write_back::Boundary::CrossInputs);
                             Some(written)
                         }
                         _ => None,
                     };
+                    // Read after the run (`wanted`) or written as an output: its rows are held to the run's end, but its
+                    // entry is put here as a handed one's is, once no later stratum reads it, so the store's writer packs
+                    // it while the run goes on, not after it (the cross part's largest, `public_candidate`, `rf_method`,
+                    // `rf_super_method`, were 0.5 s of puts written after the run). Its reads are told at the write.
+                    let put_early: std::cell::RefCell<HashMap<String, retain::Handed>> = std::cell::RefCell::new(HashMap::new());
                     // `false`: not taken, so the run holds it to its end as before.
                     let mut hand = |rel: &str| -> Result<bool> {
-                        if wanted.contains(rel) || fields.is_output(rel) || (driven && !derived_again.borrow().contains(rel)) {
+                        if driven && !derived_again.borrow().contains(rel) {
                             return Ok(false);
                         }
+                        let held_to_end = wanted.contains(rel) || fields.is_output(rel);
                         let Some(held) = crate::code_rule_dsl::logic::native::component::held(db, rel) else { return Ok(false) };
                         let Some(h) = retain::Handed::of(store, &cross_placed, &cross.domains, rel, &held, was_kept.as_ref()) else { return Ok(false) };
+                        if held_to_end {
+                            put_early.borrow_mut().insert(rel.to_owned(), h);
+                            return Ok(false);
+                        }
                         handed.borrow_mut().insert(rel.to_owned(), h);
                         Ok(true)
                     };
@@ -10257,10 +10076,10 @@ fn run_observed_within(
                     if let Some(was) = &was_kept {
                         // A cross part with nothing to run changed nothing it keeps (t33 K4): no input, no derived
                         // relation; with every statistic it measured kept already, nothing is put, nor looked at.
-                        let written = if quiet && was.holds_all_stats(&semijoin_stats, &digests) {
+                        let written = if quiet {
                             0
                         } else {
-                            next.write_kept(store, was, &cross_placed, &cross.domains, &split.locations, &cross_sccs, &cut, &cross_inputs, &digests, &unchanged_rels, &run_deltas, handed, inputs_done, &semijoin_stats, &digest_only)?
+                            next.write_kept(store, was, &cross_placed, &cross.domains, &split.locations, &cross_sccs, &cut, &cross_inputs, &digests, &unchanged_rels, &run_deltas, handed.into_iter().chain(put_early.take()).collect(), inputs_done, &digest_only)?
                         };
                         // The base relations' documents, as this run read them (decision 0458): the next run's change, by
                         // which it takes a kept input's rows of an unchanged document as they were (`same_docs`). Kept for
@@ -10274,9 +10093,10 @@ fn run_observed_within(
                             // Written with the digests it is the documents of: when one changed (or none was kept). With
                             // no digest-only input, when the table kept under this plan names other documents.
                             let unchanged = if digest_only.is_empty() {
-                                let kept = was.bound().and_then(|b| retain::base_documents_in(store, b, binds, plan).ok().flatten());
+                                let kept = was.bound().and_then(|b| retain::base_documents_in(store, b, binds).ok().flatten());
                                 kept.is_some_and(|t| {
-                                    t.docs.len() == table.len()
+                                    t.plan == Some(plan)
+                                        && t.docs.len() == table.len()
                                         && t.docs.iter().zip(&table).all(|(((p, k, c), _), (q, l, d))| p == q && keptstats::same((*c, *k), (*d, *l)))
                                 })
                             } else {
@@ -10298,10 +10118,6 @@ fn run_observed_within(
                         if let Some(binds) = base_binds {
                             for (rel, digest, stats) in &base_stats_out {
                                 retain::put_base_stats(store, was, binds, rel, *digest, stats);
-                            }
-                            // Under this run's memo plan: a next run of it takes them for its unchanged documents.
-                            for (rel, digest, stats, counts) in &semijoin_out {
-                                retain::put_semijoin_counts(store, was, binds, rel, *digest, plan_now, stats, counts);
                             }
                         }
                         // The corpus batch's documents' views' counts (decision 0494), when one was not kept: a cold
@@ -10392,12 +10208,18 @@ fn run_observed_within(
                     let mut kept_strata = (durable.is_some() && one_fixpoint).then(|| kept_strata::Kept::new(store, kept_strata::space(root), &cross_inputs, cross_inputs.iter().map(|(r, _)| (r.clone(), retain::types_of(&typed_by, &cross.domains, r))).collect()).typed(&typed_by, &cross.domains));
                     let loaded = kept_strata.as_ref().map(|k| std::rc::Rc::clone(&k.loaded));
                     let mut load = |rels: &[String]| -> Result<()> {
-                        for rel in rels.iter().filter(|r| exported.contains(r)) {
+                        let bound: Vec<String> = rels.iter().filter(|r| exported.contains(*r)).cloned().collect();
+                        for rel in &bound {
                             let src = exports.borrow_mut().source(rel, pf.width(rel));
                             if let Some(loaded) = &loaded {
                                 loaded.borrow_mut().insert(rel.clone(), Arc::clone(&src));
                             }
                             modules.bind(db, rel, src)?;
+                        }
+                        // An input opened over an export's binding before its load (bound empty above) read no rows:
+                        // its rows are bound now, so it is opened again where its first reader reads it.
+                        if !bound.is_empty() {
+                            crate::code_rule_dsl::logic::native::component::forget_inputs_of(db, &bound);
                         }
                         Ok(())
                     };
@@ -10444,6 +10266,7 @@ fn run_observed_within(
     crate::content_store::write_back::end_wave(crate::content_store::write_back::Boundary::Cross);
     statements.enter("write");
     let writing = crate::code_rule_dsl::logic::profile::span(|| "write the outputs".into());
+    let mut outputs_image: Option<Vec<u8>> = None;
     // Every output has its file, empty when nothing made a row: a run read whole from the memo hands no rows of a
     // file-local output no file made (`rr_embed_req`), which an evaluated run writes empty (O109).
     for rel in &head_outputs {
@@ -10494,7 +10317,7 @@ fn run_observed_within(
     // only what changed is written: an overlay of each output's rows gone and added, an output whole where most of
     // it changed, nothing where none did. Otherwise, or at the stack's depth, a base of them all.
     {
-        let flags = if own { output::flags::OWN } else { 0 } | if syntax::definition_ids() { output::flags::DEFINITION_IDS } else { 0 };
+        let flags = if own { output::flags::OWN } else { 0 };
         // A session's stack here, as its file holds it.
         let held: Option<session::Stack> = (in_session && !capturing).then(|| session::Stack::read(out)).flatten();
         let mut image = output::Builder::new(flags, false);
@@ -10656,9 +10479,15 @@ fn run_observed_within(
                 1
             }
         };
+        // The outermost run's outputs whole, moved to the frame it names (`reuse::record`): a nested run (a phase's),
+        // and a run that names none, keeps none.
+        let whole_bytes = bytes.len();
+        if !nested && !capturing && !reuse::naming().is_empty() {
+            outputs_image = Some(bytes);
+        }
         if over.is_some() {
             crate::code_rule_dsl::logic::profile::decision("the outputs' overlay (0239 stage 4)", || {
-                format!("{} of {} outputs unchanged, {whole} written whole, {partly} by their rows gone and added ({changed} rows); {wrote} bytes written, where the outputs whole are {}; depth {depth}", made.len() - whole - partly, made.len(), bytes.len())
+                format!("{} of {} outputs unchanged, {whole} written whole, {partly} by their rows gone and added ({changed} rows); {wrote} bytes written, where the outputs whole are {}; depth {depth}", made.len() - whole - partly, made.len(), whole_bytes)
             });
         }
     }
@@ -10794,7 +10623,7 @@ fn run_observed_within(
         CorpusDocs { from_tape: built(&hit_docs_built.0), parsed: built(&hit_docs_built.1), made, documents }
     };
     crate::code_rule_dsl::logic::profile::decision("the corpus batch's documents (Q332)", || format!("{corpus_docs:?}"));
-    let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
+    let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, outputs_image, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
     Ok(report)
 }
@@ -11640,9 +11469,6 @@ struct ChunkCounts {
     /// A text test's rows (`strtest_<k>(s)`): the distinct strings of the batch that pass it, the union of the chunks'
     /// (an atom is the store's, the same in every chunk), not their sum. `None` past `UNION_MOST`.
     unions: HashMap<String, (usize, Option<rustc_hash::FxHashSet<i64>>)>,
-    /// A semi-join's counts at the held nodes of the documents the chunks counted (`chunk_held_counts`), added up:
-    /// the run's count takes them, and walks none of those documents. `None` once two chunks' would not add.
-    held: HashMap<String, Option<keptstats::SemijoinCounts>>,
 }
 /// One chunk's counts (`Evaluated::base_counts`).
 struct ChunkCounted {
@@ -11652,8 +11478,6 @@ struct ChunkCounted {
     counts: Vec<(String, Option<Counted>)>,
     /// Each text test's distinct values.
     unions: Vec<(String, Vec<i64>)>,
-    /// Each semi-join's counts at the chunk's held nodes (`chunk_held_counts`).
-    held: Vec<(String, keptstats::SemijoinCounts)>,
 }
 /// A run of rows' owning files (`owners` in the export's attribution): the askers' list where it lies, or one file.
 enum Owners<'a> {
@@ -11783,19 +11607,7 @@ fn placed_stats(placed: &[Placed]) -> Option<super::statkeep::RelStats> {
 const UNION_MOST: usize = 1 << 16;
 impl ChunkCounts {
     fn add(&mut self, counts: Option<ChunkCounted>) {
-        let Some(ChunkCounted { files, counts, unions, held }) = counts else { return };
-        for (rel, counted) in held {
-            match self.held.entry(rel) {
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(Some(counted));
-                }
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    if e.get_mut().as_mut().is_some_and(|have| !have.add(&counted)) {
-                        e.insert(None);
-                    }
-                }
-            }
-        }
+        let Some(ChunkCounted { files, counts, unions }) = counts else { return };
         for (rel, values) in unions {
             let (n, have) = self.unions.entry(rel).or_insert_with(|| (0, Some(Default::default())));
             *n += files;
@@ -11847,10 +11659,6 @@ impl ChunkCounts {
         }
         self.by.get(rel).filter(|(n, _)| *n == files).and_then(|(_, k)| k.as_ref()?.stats())
     }
-    /// Semi-join `rel`'s counts at the held nodes of the documents the chunks counted, of any files.
-    fn held(&self, rel: &str) -> Option<&keptstats::SemijoinCounts> {
-        self.held.get(rel).and_then(Option::as_ref).filter(|_| Self::on())
-    }
 }
 
 /// One chunk's statistics of a base relation the cross part reads (decision 0458), counted over its own files' rows
@@ -11884,51 +11692,6 @@ fn chunk_base_count(source: &dyn crate::code_rule_dsl::facts::vtab::Source, held
         }
     }
     Some(k)
-}
-
-/// The values of `rows` that may be nodes (a node's id has its document in its high half), added to `held`: the
-/// nodes the exports hold are among them.
-fn held_values(rows: &dyn crate::code_rule_dsl::facts::vtab::Source, held: &mut rustc_hash::FxHashSet<i64>) {
-    let width = rows.columns().len();
-    rows.for_rows(&(0..width).collect::<Vec<_>>(), &mut |_, row| {
-        held.extend(row.iter().copied().filter(|v| rerail_blocks::located::is_located(*v)));
-    });
-}
-
-/// One chunk's counts of a semi-join's base relation (Q396) at the nodes its exports hold (`held_nodes`, of the
-/// documents it counts), each node's row once: `counting`'s documents counted, those with no held node with no row.
-/// A file's nodes are held only by its own chunk's exports, so no other chunk counts its documents. `None` where the
-/// run's count would not walk the relation by its node column.
-fn chunk_held_counts(rel: &str, source: &dyn crate::code_rule_dsl::facts::vtab::Source, held_nodes: &rustc_hash::FxHashSet<i64>, counting: &rustc_hash::FxHashSet<i64>) -> Option<keptstats::SemijoinCounts> {
-    let columns = source.columns();
-    let input = super::super::sql::select::input_columns(rel)?;
-    let at: Vec<usize> = input.iter().map(|n| columns.iter().position(|h| h == n)).collect::<Option<_>>()?;
-    let n_at = input.iter().position(|n| *n == "n")?;
-    if columns.first().map(String::as_str) != input.first().copied() {
-        return None;
-    }
-    let mut counts = keptstats::SemijoinCounts::new(at.len(), n_at);
-    for &d in counting {
-        counts.document(d);
-    }
-    // A layered source may give a node's row from its base and a part (`values::Layered`): counted once.
-    let mut seen: rustc_hash::FxHashSet<i64> = Default::default();
-    source
-        .for_rows_keyed(at[n_at], held_nodes, &at, &mut |_, row| {
-            if seen.insert(row[n_at]) {
-                counts.row(row);
-            }
-            true
-        })
-        .then_some(())?;
-    // Each document's every row, by the documents its rows lie in (no row made): the relation's whole count, which
-    // the stats phase took from the corpus batch's `len`, making every document again.
-    source.documents_of(at[n_at], &mut |_, d| {
-        if counting.contains(&d) {
-            counts.every_row(d);
-        }
-    });
-    Some(counts)
 }
 
 /// A chunk's rows of a relation (columns `c0`, `c1`, …), read once to measure them.
@@ -13030,4 +12793,14 @@ fn row_hash(s: &dyn crate::code_rule_dsl::facts::vtab::Source, r: u32, width: us
         h.write_i64(s.value(r as usize, c));
     }
     h.finish()
+}
+
+/// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the
+/// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
+struct Layers(Vec<phases::Staged>);
+
+impl Drop for Layers {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
 }

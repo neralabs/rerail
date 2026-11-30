@@ -39,7 +39,7 @@ const SCAN_ITEMS: u32 = 4;
 /// A sort's tile (`UKL_RADIX_TILE`) and its digits.
 const RADIX_TILE: u32 = 1024;
 const RADIX_DIGITS: usize = 256;
-const VIEW_PLACED: u32 = 64;
+const VIEW_PLACED: u32 = 256;
 const IX_LIVE: u32 = 0x8000_0000;
 
 // What an item runs (`Item::what >> 24`).
@@ -159,7 +159,7 @@ struct PlacedDir {
     pad: u32,
 }
 const _: () = assert!(size_of::<ViewRow>() == 320 && size_of::<ViewDir>() == 208 && size_of::<PlacedDir>() == 32);
-const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 172);
+const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 176);
 
 #[repr(C)]
 struct Copy {
@@ -505,6 +505,22 @@ unsafe fn vrow_dir(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     Row::View(d, lo, k.min(reads::LAST_VIEW), i)
 }
 
+/// `def_unit`'s view (`views::VIEWS`, the last).
+const UNIT_VIEW: u32 = reads::LAST_VIEW;
+
+/// The column of view `k` that is its row's own id (`by_own`): a `Loc` view's and `def_unit`'s first, `field`'s its
+/// child's (2), `node`'s and `child`'s second.
+#[inline(always)]
+fn own_col(k: u32) -> u32 {
+    if (5..=8).contains(&k) || k == UNIT_VIEW {
+        0
+    } else if k == 2 {
+        2
+    } else {
+        1
+    }
+}
+
 /// The document a walk's view reads last found (`Row::get`): its directory, its row there and its reads (one `Doc`,
 /// which keeps the node it last selected). A walk's rows come in order, most of them in the document of the row
 /// before: such a row neither searches the directory again nor makes the document's reads again, and the row after
@@ -513,22 +529,32 @@ struct Found<'a> {
     d: *const ViewDir,
     lo: u32,
     doc: Option<rerail_reads::view_reads::Doc<'a>>,
+    /// The walk of its document's units (`Doc::unit_walked`), reset when another document is found.
+    units: rerail_reads::units::UnitWalk,
 }
 
 impl<'a> Found<'a> {
     /// None found yet.
     fn new() -> Self {
-        Found { d: core::ptr::null(), lo: NONE, doc: None }
+        Found { d: core::ptr::null(), lo: NONE, doc: None, units: rerail_reads::units::UnitWalk::new() }
     }
 
     /// Directory `d`'s document `lo`'s reads: the one found, else made (and kept).
     #[inline]
     unsafe fn doc(&mut self, d: *const ViewDir, lo: u32) -> &rerail_reads::view_reads::Doc<'a> {
+        unsafe { self.doc_units(d, lo).0 }
+    }
+
+    /// `doc`, and the walk of its units.
+    #[inline]
+    unsafe fn doc_units(&mut self, d: *const ViewDir, lo: u32) -> (&rerail_reads::view_reads::Doc<'a>, &mut rerail_reads::units::UnitWalk) {
         if self.d != d || self.lo != lo || self.doc.is_none() {
-            *self = Found { d, lo, doc: Some(doc(d, view_rows(d).add(lo as usize))) };
+            (self.d, self.lo) = (d, lo);
+            self.doc = Some(doc(d, view_rows(d).add(lo as usize)));
+            self.units.reset();
         }
         match &self.doc {
-            Some(doc) => doc,
+            Some(doc) => (doc, &mut self.units),
             None => unreachable!("made just above"),
         }
     }
@@ -547,7 +573,10 @@ impl Row {
     #[inline(always)]
     unsafe fn get(&self, col: u32, f: &mut Found<'_>) -> i64 {
         match *self {
-            Row::View(d, lo, k, i) => reads::col(f.doc(d, lo), k, i, col) as i64,
+            Row::View(d, lo, k, i) => {
+                let (doc, units) = f.doc_units(d, lo);
+                reads::col(doc, units, k, i, col) as i64
+            }
             Row::Rel(t, a0, r, far) => rel_get(t, a0, r, col, far) as i64,
         }
     }
@@ -576,14 +605,10 @@ fn key_vals(s: &Stage) -> u32 {
 /// A range's end: its value, and whether it is in the range.
 type End = (i64, bool);
 
-/// The stage's range's ends, each a value and whether it is in, from the binding's values past its keys (`kv`): a
-/// document `d`'s nodes `[d << 32, (d + 1) << 32)`.
+/// The stage's range's ends, each a value and whether it is in, from the binding's values past its keys (`kv`). A
+/// document's nodes (`RNG_DOC`) are no range of values: `St::in_range` reads each one's document.
 fn range_ends(s: &Stage, kv: &[i64; 8]) -> (Option<End>, Option<End>) {
     let at = s.nkeys as usize & 7;
-    if s.rng & RNG_DOC != 0 {
-        let d = kv[at];
-        return (Some((((d as u64) << 32) as i64, true)), Some(((((d + 1) as u64) << 32) as i64, false)));
-    }
     let lo = (s.rng & RNG_LO != 0).then(|| (kv[at], s.rng & RNG_LO_IN != 0));
     let hi = (s.rng & RNG_HI != 0).then(|| (kv[(at + usize::from(lo.is_some())) & 7], s.rng & RNG_HI_IN != 0));
     (lo, hi)
@@ -779,13 +804,13 @@ impl St<'_> {
             }
             _ => self.slot(s.col_idx[k], t),
         };
-        if s.col_doc[k] != 0 { v >> 32 } else { v }
+        if s.col_doc[k] != 0 { cell_doc(s.v_dir, v) } else { v }
     }
 
     unsafe fn parval(&self, k: u32, t: u32) -> i64 {
         let (s, k) = (self.s, k as usize);
         let v = if s.par_kind[k] == 0 { s.par_const[k] } else { self.slot(s.par_slot[k], t) };
-        if s.par_doc[k] != 0 { v >> 32 } else { v }
+        if s.par_doc[k] != 0 { cell_doc(s.v_dir, v) } else { v }
     }
 
     /// Arithmetic bind `j`'s value, as the CPU's checked arithmetic gives it: none on an overflow or a zero divisor.
@@ -1003,6 +1028,11 @@ impl St<'_> {
             return true;
         }
         let x = self.rget(r, s.rng_col);
+        // A document's nodes: those whose cell's document is `d` (`cell_doc`, decision 0724 §9).
+        if s.rng & RNG_DOC != 0 {
+            let d = kv[s.nkeys as usize & 7];
+            return d >= 0 && cell_doc(s.v_dir, x) == d;
+        }
         let (lo, hi) = range_ends(s, kv);
         lo.is_none_or(|(a, eq)| if eq { x >= a } else { x > a }) && hi.is_none_or(|(b, eq)| if eq { x <= b } else { x < b })
     }
@@ -1021,9 +1051,11 @@ impl St<'_> {
     }
 
     /// Whether a walk's candidates hold the binding's only key by their making: a parent's children (walks 2 and 6, a
-    /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe.
+    /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe; a unit's
+    /// nodes (walk 8, `by_unit`), whose unit column (`def_unit`'s 1) is the unit's id, checked once by the probe.
     fn parent_known(&self, how: u32) -> bool {
-        (how == 2 || how == 6) && self.s.nkeys == 1 && self.s.key_rcol[0] == 0
+        let s = self.s;
+        s.nkeys == 1 && (((how == 2 || how == 6) && s.key_rcol[0] == 0) || (how == 8 && s.key_rcol[0] == 1))
     }
 
     /// Whether row `r`'s keys are `kv`: the column the walk holds by its making (`known`) not read again.
@@ -1033,15 +1065,14 @@ impl St<'_> {
     }
 
     /// The key column walk `how`'s candidates hold by their making (`known`): the parent's (column 0) for a parent's
-    /// children (walks 2 and 6, its parent's id checked by the probe), the id's for a node's own row (`by_own`).
+    /// children (walks 2 and 6, its parent's id checked by the probe), the unit's (1) for a unit's nodes (walk 8), the
+    /// id's for a node's own row (`by_own`).
     fn known_col(&self, how: u32) -> u32 {
         let s = self.s;
         match (how, s.v_parent) {
             (2 | 6, 1) => 0,
-            (0, 2) if s.v_has == 0 => {
-                let k = s.r_view.wrapping_sub(1);
-                if (5..=8).contains(&k) { 0 } else if k == 2 { 2 } else { 1 }
-            }
+            (8, 4) => 1,
+            (0, 2) if s.v_has == 0 => own_col(s.r_view.wrapping_sub(1)),
             _ => NONE,
         }
     }
@@ -1053,12 +1084,12 @@ impl St<'_> {
             return None;
         }
         let mut f = self.found.borrow_mut();
-        let a = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, if f.d == d { f.lo } else { NONE });
+        let a = ViewDir::doc_of_cell(d, key, if f.d == d { f.lo } else { NONE });
         if a == NONE {
             return None;
         }
         let e = view_rows(d).add(a as usize);
-        let l = f.doc(d, a).number(key as u32);
+        let l = f.doc(d, a).number(ViewDir::pos_of_cell(d, key));
         (l != NONE).then_some((e, l))
     }
 
@@ -1075,9 +1106,7 @@ impl St<'_> {
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
         let k = s.r_view - 1;
         let loc = (5..=8).contains(&k);
-        // A `field` row's own id is its child's (column 2).
-        let own = if loc { 0 } else if k == 2 { 2 } else { 1 };
-        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == own) else { return none };
+        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == own_col(k)) else { return none };
         if loc {
             return self.by_own_loc(k, kv[i]);
         }
@@ -1104,10 +1133,50 @@ impl St<'_> {
         if k == 1 && l == 0 {
             return none;
         }
-        let local = l - k;
+        // A `child` row's node is its number past the root's; a `node` or `def_unit` row's, its number.
+        let local = if k == 1 { l - 1 } else { l };
         let r = (*e).rows[k as usize].wrapping_add(local);
         self.seat(r, a, k, local, l, x, NONE);
         Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 }
+    }
+
+    /// `def_unit` probed by its unit (`Stage::v_parent` 4, `Batch::by_unit`): the unit's nodes, walked on the tape
+    /// (`each`'s walk 8 from the unit's own row, `units::each_of_unit`), as the host's probe by a unit; their key is
+    /// theirs by the walk (`parent_known`). Unit -1, the roots' (a document's root has none): every row, each one's
+    /// unit read (`matches`).
+    unsafe fn by_unit(&self, kv: &[i64; 8]) -> Walk {
+        let s = self.s;
+        let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
+        if kv[0] == -1 {
+            return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+        }
+        let Some((e, l)) = self.doc_node(kv[0]) else { return none };
+        let d = s.v_dir;
+        let a = e.offset_from(view_rows(d)) as u32;
+        if self.found.borrow_mut().doc(d, a).node_id(l) != kv[0] {
+            return none;
+        }
+        let r = (*e).rows[UNIT_VIEW as usize].wrapping_add(l);
+        Walk { lo: r, hi: r.wrapping_add(1), how: 8, tag: 0 }
+    }
+
+    /// A unit's walk (`how` 8, `by_unit`) from `def_unit` row `q`, the unit's own: each node of the unit in preorder
+    /// (`units::each_of_unit_while`, on a document's reads of its own: a candidate's columns are read through `Found`),
+    /// its row given to `f` until it returns false, each kept as the stage's last (`row`).
+    unsafe fn walk_unit(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
+        let d = self.s.v_dir;
+        let k = UNIT_VIEW;
+        let a = {
+            let fd = self.found.borrow();
+            ViewDir::doc_of_row(d, k, q, if fd.d == d { fd.lo } else { NONE })
+        };
+        let first = (*view_rows(d).add(a as usize)).rows[k as usize];
+        let walk = doc(d, view_rows(d).add(a as usize));
+        rerail_reads::units::each_of_unit_while(&walk, q.wrapping_sub(first), |l| {
+            let r = first.wrapping_add(l);
+            self.last.set((r, Some(Row::View(d, a, k, l))));
+            f(r)
+        });
     }
 
     /// `by_own` of `Loc` view `k` by id `key`: its document, its position there, its one row.
@@ -1118,15 +1187,15 @@ impl St<'_> {
             return none;
         }
         let mut fd = self.found.borrow_mut();
-        let a = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, if fd.d == d { fd.lo } else { NONE });
+        let a = ViewDir::doc_of_cell(d, key, if fd.d == d { fd.lo } else { NONE });
         if a == NONE {
             return none;
         }
         let e = view_rows(d).add(a as usize);
         let dd = fd.doc(d, a);
-        let p = dd.loc_number(key as u32);
+        let p = dd.loc_number(ViewDir::pos_of_cell(d, key));
         let past = if a + 1 < (*d).ndocs { (*e.add(1)).rows[k as usize] } else { (*d).ends[k as usize] };
-        if p == NONE || p >= past.wrapping_sub((*e).rows[k as usize]) || reads::col(dd, k, p, 0) as i64 != key {
+        if p == NONE || p >= past.wrapping_sub((*e).rows[k as usize]) || reads::col(dd, &mut rerail_reads::units::UnitWalk::new(), k, p, 0) as i64 != key {
             return none;
         }
         let r = (*e).rows[k as usize].wrapping_add(p);
@@ -1137,7 +1206,8 @@ impl St<'_> {
 
     /// The candidates of keys `kv`: [lo, hi) and how they are walked (0 rows, 1 an index's entries, 2 a parent's
     /// children by their next siblings, 3 a node's numbered ancestors, 4 `nearest`'s subtree less what lies below a
-    /// nearer member, 5 a kind's candidates (`by_kind`), 6 a parent's field rows, 7 a subtree's rows in order).
+    /// nearer member, 5 a kind's candidates (`by_kind`), 6 a parent's field rows, 7 a subtree's rows in order, 8 a unit's nodes from its own
+    /// `def_unit` row `lo`).
     unsafe fn probe(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         if s.nkeys == 0 {
@@ -1220,6 +1290,9 @@ impl St<'_> {
         }
         if s.v_parent == 3 {
             return self.by_kind(kv);
+        }
+        if s.v_parent == 4 {
+            return self.by_unit(kv);
         }
         if s.v_parent != 0 {
             // `child` by its parent: its numbered tape children (walk 2); `field` by its parent: its fielded tape
@@ -1447,6 +1520,10 @@ impl St<'_> {
             if q < w.hi {
                 self.walk_subtree(w.how, q, w.hi, |r| f(r, r, known));
             }
+            return;
+        }
+        if w.how == 8 {
+            self.walk_unit(q, |r| f(r, r, known));
             return;
         }
         // The walk's last place of the tag: none (0), its key `kv` (1), another (2).
@@ -1926,12 +2003,12 @@ pub(super) unsafe fn node_order(d: *const ViewDir, v: i64, memo: &mut u32) -> Op
     if d.is_null() || v < 0 {
         return None;
     }
-    let m = ViewDir::doc_of_key(d, ((v as u64) >> 32) as u32, *memo);
+    let m = ViewDir::doc_of_cell(d, v, *memo);
     if m == rerail_reads::views::NO_DOC {
         return None;
     }
     *memo = m;
-    reads::node_order(d, m, v as u32).map(|k| k as i64)
+    reads::node_order(d, m, ViewDir::pos_of_cell(d, v)).map(|k| k as i64)
 }
 
 /// The node view stage `s` reads nodes' texts through (`join_stages`' `node_dir`): its own where it reads another
@@ -1959,15 +2036,99 @@ unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
     if key < 0 || d.is_null() || (*d).ndocs == 0 {
         return Err(NoText::Unheld);
     }
-    let m = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, NONE);
+    let m = ViewDir::doc_of_cell(d, key, NONE);
     if m == NONE {
         return Err(NoText::Unheld);
     }
-    match reads::node_span(d, m, key as u64 as u32) {
+    match reads::node_span(d, m, ViewDir::pos_of_cell(d, key)) {
         None => Err(NoText::Unheld),
         Some((_, _, true)) if !lines => Err(NoText::Line),
         Some((p, n, _)) => Ok(Txt::raw(p, n)),
     }
+}
+
+/// Node `key`'s text and whether its name is the text whole (`KIND_VARIABLE`), as `@rr_node_name` reads it
+/// (`TEXTFN_NODE_NAME`, `reads::node_name_span`): `NoText::Line` (no row) for a node of no `name` kind or a line's span,
+/// `NoText::Unheld` (the host's) for a node the directory does not hold or whose kind's flags its entry has none of.
+unsafe fn node_name_txt(s: &Stage, key: i64) -> Result<(Txt, bool), NoText> {
+    use rerail_reads::views::{KIND_NAME, KIND_UNHELD, KIND_VARIABLE};
+    let d = s.v_dir;
+    if key < 0 || d.is_null() || (*d).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_cell(d, key, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    match reads::node_name_span(d, m, ViewDir::pos_of_cell(d, key)) {
+        None => Err(NoText::Unheld),
+        Some((_, _, KIND_UNHELD)) => Err(NoText::Unheld),
+        Some((p, n, f)) if f & u32::from(KIND_VARIABLE) != 0 => Ok((Txt::raw(p, n), true)),
+        Some((p, n, f)) if f & u32::from(KIND_NAME) != 0 => Ok((Txt::raw(p, n), false)),
+        Some(_) => Err(NoText::Line),
+    }
+}
+
+/// Node `key`'s operator at place `i` as `@rr_node_op_at` reads it (`TEXTFN_NODE_OP_AT`, `reads::node_op_at`): its name's
+/// bytes through the atoms directory `d`, empty past its last (or at a place below 0), as the host's `""`; `NoText::Line`
+/// (no row) for a line's span; `NoText::Unheld` (the host's) for a node the directory does not hold, an entry with no
+/// flags or names, or a name no atom of `d` is.
+unsafe fn node_op_txt(s: &Stage, d: *const u8, key: i64, i: i64) -> Result<Txt, NoText> {
+    use rerail_reads::views::{NO_ROW, OP_UNHELD};
+    let v = s.v_dir;
+    if key < 0 || v.is_null() || (*v).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_cell(v, key, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    let Ok(i) = u32::try_from(i) else { return Ok(Txt::raw(d, 0)) };
+    match reads::node_op_at(v, m, ViewDir::pos_of_cell(v, key), i) {
+        Err(true) => Err(NoText::Line),
+        Err(false) | Ok(OP_UNHELD) => Err(NoText::Unheld),
+        Ok(NO_ROW) => Ok(Txt::raw(d, 0)),
+        Ok(atom) => {
+            let mut unheld = false;
+            let (p, n) = sym_text(d, i64::from(atom), &mut unheld);
+            if unheld { Err(NoText::Unheld) } else { Ok(Txt::raw(p, n)) }
+        }
+    }
+}
+
+/// Node `key`'s value as `@rr_node_value` reads it (`TEXTFN_NODE_VALUE`, `reads::node_value`): its atom's bytes through
+/// the atoms directory `d`; `NoText::Line` (no row) for a line's span or a node with no value, as the host's none;
+/// `NoText::Unheld` (the host's) for a node the directory does not hold, an entry with no values, or a value no atom of
+/// `d` is.
+unsafe fn node_value_txt(s: &Stage, d: *const u8, key: i64) -> Result<Txt, NoText> {
+    use rerail_reads::views::{NO_ROW, VALUE_UNHELD};
+    let v = s.v_dir;
+    if key < 0 || v.is_null() || (*v).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_cell(v, key, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    match reads::node_value(v, m, ViewDir::pos_of_cell(v, key)) {
+        Err(true) | Ok(NO_ROW) => Err(NoText::Line),
+        Err(false) | Ok(VALUE_UNHELD) => Err(NoText::Unheld),
+        Ok(atom) => {
+            let mut unheld = false;
+            let (p, n) = sym_text(d, i64::from(atom), &mut unheld);
+            if unheld { Err(NoText::Unheld) } else { Ok(Txt::raw(p, n)) }
+        }
+    }
+}
+
+/// A byte of a name (`core_rr::name_of_text`, ASCII's): a letter or digit, `_`, `$`, `.`, `:`, `\\`.
+fn name_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.' | b':' | b'\\')
+}
+
+/// An ASCII byte `char::is_whitespace` holds of: tab to carriage return, and the space.
+fn name_space(c: u8) -> bool {
+    matches!(c, 9..=13 | 32)
 }
 
 /// Mode 7's test of pattern `x`'s bytes [xs, xs + lx) against subject `y`: by op 0 equal, 1 a prefix, 2 a suffix.
@@ -2009,23 +2170,78 @@ unsafe fn strcmp_value(st: &St, t: u32, d: *const u8, a: *const u32, unheld: &mu
         return x.chars() as i64;
     }
     let y = st.txt_of(t, d, a, 2, s.agg[1] >> 4, unheld);
+    if s.agg[0] == 2 {
+        // `instr`: where y first is in x, in characters from 1 (as `str::find`); 0 where it is not.
+        let (lx, ly) = (x.len(), y.len());
+        let mut at = 0;
+        while at + ly <= lx {
+            if x.same(at, &y, 0, ly) {
+                return (0..at).filter(|&i| x.byte(i) & 0xc0 != 0x80).count() as i64 + 1;
+            }
+            at += 1;
+        }
+        return 0;
+    }
     x.cmp(&y) as i64
 }
 
-/// An automaton's table (`text::table::Table`): its 256 byte classes, then its transitions, `s` states of `c` classes,
-/// then its states after the end and their verdicts. Its classes of 64 bytes are four lookups of 64 bytes each.
+/// Whether a trim takes byte `c`: a space (`spaces`), else one of `y`'s bytes.
+unsafe fn trim_has(y: &Txt, spaces: bool, c: u8) -> bool {
+    if spaces {
+        return c == b' ';
+    }
+    (0..y.len()).any(|i| y.byte(i) == c)
+}
+
+/// A test's automata (`text::table::Table`), `parts` of them from `g`: a text passes where any part accepts it. The
+/// first part's byte classes are held for every row of the group's (`Automaton::new`); the others' read as each is
+/// walked.
+struct Automata {
+    first: Automaton,
+    g: *const u8,
+    parts: u32,
+}
+
+impl Automata {
+    unsafe fn new(g: *const u8, parts: u32) -> Self {
+        Automata { first: Automaton::new(g), g, parts }
+    }
+
+    /// Whether any part accepts `x`.
+    unsafe fn verdict(&self, x: &Txt) -> bool {
+        if self.first.verdict(x) {
+            return true;
+        }
+        let mut p = self.g.add(self.first.size as usize);
+        for _ in 1..self.parts {
+            let a = Automaton::new(p);
+            if a.verdict(x) {
+                return true;
+            }
+            p = p.add(a.size as usize);
+        }
+        false
+    }
+}
+
+/// A part of a test's table (`text::table::Table`): a header of four words (its states `s`, classes `c`, start state
+/// and size in bytes), its 256 byte classes, then its transitions, `s` states of `c` classes, then its states after
+/// the end and their verdicts. Its classes of 64 bytes are four lookups of 64 bytes each.
 struct Automaton {
     tab: *const u8,
     classes: [u8x64; 4],
     s: u32,
     c: u32,
     start: u32,
+    size: u32,
 }
 
 impl Automaton {
-    unsafe fn new(tab: *const u8, s: u32, c: u32, start: u32) -> Self {
+    unsafe fn new(part: *const u8) -> Self {
+        let h = part as *const u32;
+        let tab = part.add(16);
         let classes = core::array::from_fn(|k| ld(tab.add(64 * k)));
-        Automaton { tab, classes, s, c, start }
+        Automaton { tab, classes, s: h.read_unaligned(), c: h.add(1).read_unaligned(), start: h.add(2).read_unaligned(), size: h.add(3).read_unaligned() }
     }
 
     /// Bytes `v`'s classes: an index past a table's 64 gives 0 there, so the four lookups' or is the class.
@@ -2443,7 +2659,7 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
             let (a, b) = substr_range(f, n0, n1, x.chars() as i64);
             (x.char_byte(a), x.char_byte(b), false)
         }
-        0 => (0, n, x.any_high()),
+        0 | 23 => (0, n, x.any_high()),
         _ => (0, n, false),
     }
 }
@@ -2451,6 +2667,7 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
 // ---- The stages' functions, a thread a binding (or a candidate row). ----
 
 /// The buffers an item's job reaches (`Job`, its words placed in the arena where its size script placed them).
+mod dedup;
 mod dedup_lanes;
 pub mod reads;
 mod stage_lanes;
@@ -2829,7 +3046,7 @@ impl St<'_> {
         let s = self.s;
         let kv = self.scan_keys();
         let rows = if *j.totals.add(s.in_slot as usize) == 0 { 0 } else { self.rows() };
-        if s.nkeys == 0 || s.v_parent == 1 || s.v_has != 0 || rows == 0 {
+        if s.nkeys == 0 || s.v_parent == 1 || s.v_parent == 4 || s.v_has != 0 || rows == 0 {
             return ScanCands { lo: s.r_from, n: rows, tag: 0, how: 0 };
         }
         // Its keys' index group, a node's own row (`by_own`), or a kind's candidates (`by_kind`).
@@ -2904,13 +3121,13 @@ unsafe fn scan_scatter_all(st: &St, c: &ScanCands, o: *mut i64, r: u32, a: u32, 
             let v = ln::rel_get::<N>(at_(st.r as *const u8, s.r_at), rows, from, st.far);
             for x in 0..N {
                 let w = v[x] as i64;
-                *dst.add((q as usize) + x) = if shift { w >> 32 } else { w };
+                *dst.add((q as usize) + x) = if shift { cell_doc(s.v_dir, w) } else { w };
             }
             q += N as u32;
         }
         for q in q..len {
             let w = st.rget(id0 + q, from);
-            *dst.add(q as usize) = if shift { w >> 32 } else { w };
+            *dst.add(q as usize) = if shift { cell_doc(s.v_dir, w) } else { w };
         }
     }
 }
@@ -3119,47 +3336,10 @@ unsafe fn lat_rows(p: &LatP, cnt: *const u32) -> u32 {
     if p.counted & 1 != 0 { (*cnt).min(p.n) } else { p.n }
 }
 
-/// Code 4 (a set's map, `Dedup::seen`): row `s` of the relation's first `n` placed instead, each row a key of its own.
-/// Code 7 (a set's map its dedup only read, `Dedup::seen` 2): row `s` of a round's new rows written past the
-/// relation's rows (`Batch::append_live`), as many as the word at `h0_at` of `ob` holds (at most `n`), placed as code
-/// 4's, after its head's gate: a park before it grew the map with every row it held.
-/// Code 6 (a set's held bitmap, t58 increment A): row `s`'s bit set, at its index under the key past `p` (`held_index`).
+/// A lattice's map grown: place `s` of the old map moved to the new. A set's codes (4, 6, 7) are
+/// `dedup::place_range`'s.
 unsafe fn lat_rehash_one(r: *const u8, ob: *const u8, hb: *mut u8, p: &LatP, s: u32) {
-    if p.code == 6 {
-        if s >= p.n {
-            return;
-        }
-        let k = &*((p as *const LatP).add(1) as *const HeadKeyP);
-        let x = held_index(k, |c| lat_r(r, p, s, c) as u64);
-        at((hb.add(p.h_at as usize) as *mut u32).add((x >> 5) as usize)).fetch_or(1 << (x & 31), Ordering::Relaxed);
-        return;
-    }
-    if p.code == 4 || p.code == 7 {
-        let row = if p.code == 7 {
-            if s >= (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n) {
-                return;
-            }
-            rows_len(r, p.r_rows_at) + s
-        } else if s >= p.n {
-            return;
-        } else {
-            s
-        };
-        let h = hb.add(p.h_at as usize) as *mut u32;
-        let mut key = [0i64; 8];
-        for c in 0..p.nkeys.min(8) {
-            key[c as usize] = lat_r(r, p, row, c);
-        }
-        let mut a = lat_hash(&key, p.nkeys, p.hmask);
-        for _ in 0..=p.hmask {
-            if at(h.add(3 * a as usize)).compare_exchange(NONE, row, SeqCst, SeqCst).is_ok() {
-                return;
-            }
-            a = (a + 1) & p.hmask;
-        }
-        return;
-    }
-    // A program's tail's growth of a map that did not grow (`omask` all ones, `Batch::lattice_tail`): nothing.
+    debug_assert!(!dedup::places(p.code), "a set's rows are placed in lanes (`dedup::place_range`)");
     if s > p.omask || p.omask == NONE {
         return;
     }
@@ -3404,19 +3584,41 @@ unsafe fn fill_i64(dst: *mut i64, n: u32, v: i64) {
     }
 }
 
-/// `n` values from `src` to `dst`: one copy, or each shifted to its document (`doc`: its high word), 4 a step.
-unsafe fn copy_col(src: *const i64, dst: *mut i64, n: u32, doc: bool) {
-    if !doc {
+/// Node cell `v`'s document's key (decision 0724 §9, `join_stages`' `cell_doc`): a cell of its document's base and
+/// its tape position by its page in directory `d` (`ViewDir::doc_of_cell`), -1 where it names none; a keyed cell's
+/// its high word, and every value's where `d` is none (no cells: the host's `JoinRule::document` too).
+#[inline]
+unsafe fn cell_doc(d: *const ViewDir, v: i64) -> i64 {
+    // A based cell is 32 bits, not negative (`located::is_based_cell`).
+    if !d.is_null() && u32::try_from(v).is_ok() {
+        let a = ViewDir::doc_of_cell(d, v, NONE);
+        return if a == NONE { -1 } else { i64::from((*view_rows(d).add(a as usize)).key) };
+    }
+    v >> 32
+}
+
+/// `n` values from `src` to `dst`: one copy, or each its document's key (`doc`, the stage's directory: `cell_doc`),
+/// keyed cells 4 a step.
+unsafe fn copy_col(src: *const i64, dst: *mut i64, n: u32, doc: Option<*const ViewDir>) {
+    let Some(d) = doc else {
         core::ptr::copy(src, dst, n as usize);
         return;
-    }
+    };
     let mut i = 0;
     while i + 4 <= n as usize {
-        st(dst.add(i), ld::<i64, 4>(src.add(i)) >> i64x4::splat(32));
+        let v = ld::<i64, 4>(src.add(i));
+        // Four keyed cells (each `1 << 32` or more): their high words. Else each its document's (`cell_doc`).
+        if v.simd_ge(i64x4::splat(1 << 32)).all() {
+            st(dst.add(i), v >> i64x4::splat(32));
+        } else {
+            for x in 0..4 {
+                *dst.add(i + x) = cell_doc(d, *src.add(i + x));
+            }
+        }
         i += 4;
     }
     for i in i..n as usize {
-        *dst.add(i) = *src.add(i) >> 32;
+        *dst.add(i) = cell_doc(d, *src.add(i));
     }
 }
 
@@ -3566,14 +3768,6 @@ unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     st.unheld_out(j.counters);
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn dedup_mark_range(t: *const i64, totals: *const u32, p: *const u32, counts: *mut u32, r: *const u8, hb: *const u8, d: &Dedup, x0: u32, x1: u32) {
-    let x1 = x1.min(d.cap.saturating_add(1));
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    // Its counts are its rows' and one (`level_sizes`): none past them written.
-    fill_u32(counts, x0.max(n), x1.min(n + 1), 0);
-    dedup_lanes::dedup_mark_lanes::<{ stage_lanes::LANES }>(t, p, counts, r, hb, d, x0.min(n), x1.min(n));
-}
 
 unsafe fn stage_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     let s = st.s;
@@ -3602,7 +3796,7 @@ unsafe fn stage_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     kept_runs(offsets, o0, t0, t1.min(n), |t, a, len| {
         let len = below(a, len, s.cap_out);
         for k in 0..s.nslots {
-            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, false);
+            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, None);
         }
         for i in 0..len {
             st.write_binds(t + i, 0, o, a + i);
@@ -3622,10 +3816,10 @@ unsafe fn row_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     kept_runs(offsets, o0, t0, t1.min(n), |t, a, len| {
         let len = below(a, len, s.cap_out);
         for k in 0..s.nslots {
-            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, false);
+            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, None);
         }
         if op != 3 && op != 5 {
-            copy_col(b.v.add(t as usize), colp_mut(o, s.bind_slot[0], s.cap_out, a), len, false);
+            copy_col(b.v.add(t as usize), colp_mut(o, s.bind_slot[0], s.cap_out, a), len, None);
         }
     });
 }
@@ -3706,6 +3900,7 @@ unsafe fn head_key(t: *const i64, d: &Dedup, p: &HeadKeyP, x: u32) -> u64 {
     if p.rank_shift >= 64 { k } else { k | u64::from(p.rank) << p.rank_shift }
 }
 
+
 /// A row's index among every row its key's bounds allow (a held bitmap's, `HeldBits`): its parts less their least,
 /// end to end, no tag; `val(c)` its value in column `c` of the key's.
 #[inline(always)]
@@ -3740,84 +3935,9 @@ unsafe fn head_row(mut k: u64, p: &HeadKeyP, o: *mut i64, ocap: u32, at: u32) {
     }
 }
 
-/// Rows `x0..x1`' keys at `eb` of the level's wide sort (`dedup_key_one`).
-unsafe fn dedup_key_range(t: *const i64, totals: *const u32, keys: *mut u64, d: &Dedup, p: &HeadKeyP, eb: u32, x0: u32, x1: u32) {
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    for x in x0..x1.min(n) {
-        *keys.add((eb + x) as usize) = head_key(t, d, p, x);
-    }
-}
 
-/// Sorted keys `t0..t1`: each kept where it is not the one before it, and its held bit (where it has a bitmap) is
-/// clear (`dedup_mark_sorted_one`).
-unsafe fn dedup_mark_sorted_range(totals: *const u32, keys: *const u64, counts: *mut u32, d: &Dedup, vc: *mut u8, eb: u32, t0: u32, t1: u32) {
-    let t1 = t1.min(d.cap.saturating_add(1));
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    // Its counts are its rows' and one (`level_sizes`): none past them written.
-    fill_u32(counts, t0.max(n), t1.min(n + 1), 0);
-    let k = keys.add(eb as usize);
-    match held_bits(d, vc) {
-        None => {
-            for s in t0..t1.min(n) {
-                *counts.add(s as usize) = u32::from(s == 0 || *k.add(s as usize) != *k.add(s as usize - 1));
-            }
-        }
-        Some((bits, mask)) => {
-            for s in t0..t1.min(n) {
-                let key = *k.add(s as usize);
-                let x = key & mask;
-                let held = (*bits.add((x >> 5) as usize) >> (x & 31)) & 1;
-                *counts.add(s as usize) = u32::from((s == 0 || key != *k.add(s as usize - 1)) && held == 0);
-            }
-        }
-    }
-}
 
-/// Sorted keys `t0..t1`' rows where they were kept, decoded from them, in their order, and each one's held bit set
-/// (`dedup_scatter_sorted_one`).
-#[allow(clippy::too_many_arguments)]
-unsafe fn dedup_scatter_sorted_range(totals: *mut u32, offsets: *const u32, o: *mut i64, d: &Dedup, vc: *mut u8, p: &HeadKeyP, keys: *const u64, eb: u32, t0: u32, t1: u32) {
-    let bits = held_bits(d, vc);
-    let o0 = *offsets;
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    if t0 == 0 && t1 > 0 {
-        *totals.add(d.out_slot as usize) = (*offsets.add(n as usize)).wrapping_sub(o0);
-    }
-    let k = keys.add(eb as usize);
-    for s in t0..t1.min(n) {
-        let at = (*offsets.add(s as usize)).wrapping_sub(o0);
-        if (*offsets.add(s as usize + 1)).wrapping_sub(o0) == at || at >= d.ocap {
-            continue;
-        }
-        let key = *k.add(s as usize);
-        head_row(key, p, o, d.ocap, at);
-        if let Some((bits, mask)) = bits {
-            let x = key & mask;
-            (*(bits.add((x >> 5) as usize) as *const AtomicU32)).fetch_or(1 << (x & 31), Ordering::Relaxed);
-        }
-    }
-}
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn dedup_scatter_range(t: *const i64, totals: *mut u32, offsets: *const u32, o: *mut i64, r: *const u8, hb: *mut u8, d: &Dedup, x0: u32, x1: u32) {
-    let o0 = *offsets;
-    // The rows they become (`Dedup::seen`): the relation's rows as the device holds them, and their places among the
-    // new ones (`Batch::append_live` writes them there).
-    let had = if d.seen == 1 { rows_len(r, d.r_rows_at) } else { 0 };
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    if x0 == 0 && x1 > 0 {
-        *totals.add(d.out_slot as usize) = (*offsets.add(n as usize)).wrapping_sub(o0);
-    }
-    kept_runs(offsets, o0, x0, x1.min(n), |x, a, len| {
-        let len = below(a, len, d.ocap);
-        for c in 0..d.ncols.min(16) {
-            copy_col(colp(t, d.cols[c as usize], d.cap, x), colp_mut(o, c, d.ocap, a), len, false);
-        }
-        if d.seen == 1 {
-            dedup_lanes::dedup_place_lanes::<{ stage_lanes::LANES }>(t, hb, d, x, len, had + a);
-        }
-    });
-}
 
 /// A stage's map of its bindings' columns: each bind's column over the range, a document's high words 2 a step.
 unsafe fn stage_map_range(s: &Stage, bb: *mut i64, totals: *const u32, t0: u32, t1: u32) {
@@ -3832,12 +3952,12 @@ unsafe fn stage_map_range(s: &Stage, bb: *mut i64, totals: *const u32, t0: u32, 
         if s.bind_kind[b] == 1 {
             if s.par_kind[k] == 0 {
                 let v = s.par_const[k];
-                fill_i64(dst, cnt, if s.par_doc[k] != 0 { v >> 32 } else { v });
+                fill_i64(dst, cnt, if s.par_doc[k] != 0 { cell_doc(s.v_dir, v) } else { v });
             } else {
-                copy_col(colp(bb, s.par_slot[k], s.cap_in, t0), dst, cnt, s.par_doc[k] != 0);
+                copy_col(colp(bb, s.par_slot[k], s.cap_in, t0), dst, cnt, (s.par_doc[k] != 0).then_some(s.v_dir));
             }
         } else {
-            copy_col(colp(bb, s.col_idx[k], s.cap_in, t0), dst, cnt, s.col_doc[k] != 0);
+            copy_col(colp(bb, s.col_idx[k], s.cap_in, t0), dst, cnt, (s.col_doc[k] != 0).then_some(s.v_dir));
         }
     }
 }
@@ -3864,7 +3984,7 @@ unsafe fn rows_copy_range(src: *const u8, rf: *const u8, dst: *mut u8, totals: *
         let d = colp_mut(dst as *mut i64, k, c.dst_stride, a);
         match c.src[k as usize] {
             NONE => fill_i64(d, t1 - t0, c.konst[k as usize]),
-            from => copy_col(colp(src as *const i64, from, c.src_stride, t0), d, t1 - t0, false),
+            from => copy_col(colp(src as *const i64, from, c.src_stride, t0), d, t1 - t0, None),
         }
     }
 }
@@ -4259,7 +4379,7 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     let op = s.agg[0] & 15;
     let want = (s.agg[0] >> 8) & 1 != 0;
     // A test's automaton, its byte classes in registers for every row of the group's.
-    let dfa = (op == 3 || op == 5).then(|| Automaton::new(g, pw(2), pw(3), pw(4)));
+    let dfa = (op == 3 || op == 5).then(|| Automata::new(g, pw(2)));
     let counter = |bits: u32| {
         if s.counter != NONE {
             at(j.counters.add(s.counter as usize)).fetch_or(bits, SeqCst);
@@ -4301,16 +4421,44 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     }
     // The regex group's thread lists (`rx_group_range`), grown to its program's states.
     let mut rx_scratch = Vec::new();
-    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`): X is key 5's node's, read where its source lies.
+    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`; `TEXTFN_NODE_NAME`'s, with its kind's flags): X is key
+    // 5's node's, read where its source lies.
     let fnk = (s.agg[0] >> 16) & 255;
-    let node_text = op == 4 && (fnk == 15 || fnk == 16);
+    let node_name = op == 4 && fnk == 24;
+    let node_op = op == 4 && fnk == 25;
+    let node_value = op == 4 && fnk == 26;
+    let node_text = op == 4 && (fnk == 15 || fnk == 16 || fnk == 24 || fnk == 25 || fnk == 26);
     let mut row = sg;
     while row < n {
         let r = row;
         row += groups;
         let mut unheld = false;
-        let x = if node_text {
-            match node_txt(s, st.key_value(r, 5), fnk == 15) {
+        let mut whole = false;
+        let x = if node_name {
+            match node_name_txt(s, st.key_value(r, 5)) {
+                Ok((x, w)) => {
+                    whole = w;
+                    x
+                }
+                Err(NoText::Unheld) => {
+                    unheld = true;
+                    Txt::raw(d, 0)
+                }
+                Err(NoText::Line) => {
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 0;
+                    continue;
+                }
+            }
+        } else if node_text {
+            let read = if node_op {
+                node_op_txt(s, d, st.key_value(r, 5), st.key_value(r, 6))
+            } else if node_value {
+                node_value_txt(s, d, st.key_value(r, 5))
+            } else {
+                node_txt(s, st.key_value(r, 5), fnk == 15)
+            };
+            match read {
                 Ok(x) => x,
                 Err(NoText::Unheld) => {
                     unheld = true;
@@ -4367,7 +4515,10 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             Rx(Txt),
             Digits { neg: bool, u: u64, ndig: u32, pad: u32 },
             Lit(Txt, Txt),
+            Join(u32, Txt, Txt),
             Range(u32),
+            /// A name's text less its spaces (`TEXTFN_NODE_NAME`).
+            Name,
         }
         let (make, len) = if op <= 1 {
             let dot = (op == 0 && lx > 0) as u32;
@@ -4426,6 +4577,14 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 continue;
             };
             (Make::Range(from), to - from)
+        } else if f == 22 {
+            // join_nonempty(x, y, z): y and z (keys 2, 4, each of its kind as str_between's) joined by the separator
+            // x; the other alone where one is empty.
+            let y = st.txt_of(r, d, a, 2, (s.agg[1] >> 4) & 15, &mut unheld);
+            let z = st.txt_of(r, d, a, 4, (s.agg[1] >> 8) & 15, &mut unheld);
+            let dot = if y.len() > 0 && z.len() > 0 { lx } else { 0 };
+            let len = y.len() + dot + z.len();
+            (Make::Join(dot, y, z), len)
         } else if f == 15 || f == 16 {
             // A node's text whole; `rr_node_text`'s only past `text`'s inline bound (`core_rr::TEXT_INLINE`, 256 bytes):
             // no row for a shorter one, as the host's `long_text` has none.
@@ -4435,6 +4594,54 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 continue;
             }
             (Make::Range(0), lx)
+        } else if f == 24 {
+            // name(n): a `KIND_VARIABLE` node's text whole; a `KIND_NAME` node's less its spaces, where every other
+            // byte is a name's (`name_byte`) and one is; no row where one is not or none is. Past ASCII the host's
+            // (Unicode's letters and spaces).
+            if whole {
+                (Make::Range(0), lx)
+            } else {
+                let (mut kept, mut bad, mut high) = (0, false, false);
+                for i in 0..lx {
+                    let c = x.byte(i);
+                    high |= c >= 0x80;
+                    bad |= c < 0x80 && !name_space(c) && !name_byte(c);
+                    kept += u32::from(!name_space(c));
+                }
+                if high {
+                    counter(2);
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 1;
+                    continue;
+                }
+                if bad || kept == 0 {
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 0;
+                    continue;
+                }
+                (if kept == lx { Make::Range(0) } else { Make::Name }, kept)
+            }
+        } else if (17..=21).contains(&f) {
+            // The trims: spaces (17 both ends, 18 its start) or the characters of y (19 both ends, 20 its start, 21 its
+            // end), a byte at a time; a set past ASCII is the host's (its characters, not its bytes).
+            if f >= 19 && (0..y.len()).any(|i| y.byte(i) >= 0x80) {
+                counter(2);
+                *vv.add(r as usize) = -1;
+                *counts.add(r as usize) = 1;
+                continue;
+            }
+            let (mut a0, mut b0) = (0, lx);
+            if f != 21 {
+                while a0 < b0 && trim_has(&y, f < 19, x.byte(a0)) {
+                    a0 += 1;
+                }
+            }
+            if matches!(f, 17 | 19 | 21) {
+                while b0 > a0 && trim_has(&y, f < 19, x.byte(b0 - 1)) {
+                    b0 -= 1;
+                }
+            }
+            (Make::Range(a0), b0 - a0)
         } else if f == 6 {
             let y = st.txt_of(r, d, a, 2, 0, &mut unheld);
             let z = st.txt_of(r, d, a, 4, 0, &mut unheld);
@@ -4442,8 +4649,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             (Make::Lit(y, z), len)
         } else {
             let (from, to, high) = text_range(f, &x, st.key_value(r, 5), st.key_value(r, 6));
-            if f == 0 && high {
-                // `lower` past ASCII: Unicode's mapping is the host's.
+            if (f == 0 || f == 23) && high {
+                // `lower` or `nfkc` past ASCII: Unicode's mapping is the host's.
                 counter(2);
                 *vv.add(r as usize) = -1;
                 *counts.add(r as usize) = 1;
@@ -4465,8 +4672,24 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 Make::Rx(y) => {
                     rx_replace_txt(g, &x, &y, Some(o));
                 }
+                Make::Name => {
+                    let mut k = 0;
+                    for i in 0..lx {
+                        let c = x.byte(i);
+                        if !name_space(c) {
+                            *o.add(k) = c;
+                            k += 1;
+                        }
+                    }
+                }
                 Make::Lit(y, z) => {
                     lit_replace_txt(&x, &y, &z, Some(o));
+                }
+                Make::Join(dot, y, z) => {
+                    let ly = y.len();
+                    y.write(0, ly, o, 0);
+                    x.write(0, dot, o.add(ly as usize), 0);
+                    z.write(0, z.len(), o.add((ly + dot) as usize), 0);
                 }
                 Make::Digits { neg, u, ndig, pad } => {
                     let sign = neg as u32;
@@ -4510,11 +4733,33 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     }
 }
 
+/// A string join's order of rows `a` and `b` (`strjoin_cmp`): by its `by` columns (`col_idx[1..ncols]`), then x
+/// (`col_idx[0]`), each a number by value or, where `agg[1]` has its bit, a symbol by its name's bytes (as the host's
+/// `Sortable`). A symbol not held: `unheld`.
+unsafe fn strjoin_cmp(st: &St, d: *const u8, a: u32, b: u32, unheld: &mut bool) -> core::cmp::Ordering {
+    use core::cmp::Ordering::*;
+    let s = st.s;
+    let nc = s.ncols;
+    for i in 1..=nc {
+        let c = if i < nc { i } else { 0 };
+        let (va, vb) = (st.rget(a, s.col_idx[c as usize]), st.rget(b, s.col_idx[c as usize]));
+        if va == vb {
+            continue;
+        }
+        if (s.agg[1] >> c) & 1 == 0 {
+            return va.cmp(&vb);
+        }
+        let ((ta, la), (tb, lb)) = (sym_text(d, va, unheld), sym_text(d, vb, unheld));
+        let o = core::slice::from_raw_parts(ta, la as usize).cmp(core::slice::from_raw_parts(tb, lb as usize));
+        return if o == Equal { va.cmp(&vb) } else { o };
+    }
+    Equal
+}
+
 /// A string join's rows of SIMD group `sg` (`ROW_STRJOIN`, decision 0661, `row_strjoin`): each binding's matching
-/// rows (its candidates, as an aggregate's), their distinct (by, x) ordered by `by` (column `col_idx[1]`, a number)
-/// then x (column `col_idx[0]`, a symbol), their x's names joined by the separator's (`par_const[0]`) into the arena;
-/// "" for none. More matches than a SIMD group's lanes, or two names at one `by` (ordered by their bytes, which their
-/// ids are not): the counter's bit 2, and the stratum runs on the host.
+/// rows (its candidates, as an aggregate's), their distinct (by..., x) ordered by `strjoin_cmp`, their x's names joined
+/// by the separator's (`par_const[0]`) into the arena; "" for none. More matches than a SIMD group's lanes: the
+/// counter's bit 2, and the stratum runs on the host.
 unsafe fn row_strjoin(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     let s = st.s;
     let (counts, vv, p, a, d) = (b.c, b.v, j.p, j.a, j.d);
@@ -4538,7 +4783,7 @@ unsafe fn row_strjoin(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
         let mut kv = [0i64; 8];
         let w = st.candidates(r, j.f, &mut kv);
         // The matches, a lane's each on a GPU: past its lanes, `over`.
-        let mut m: [(i64, i64); SGW as usize] = [(0, 0); SGW as usize];
+        let mut m = [0u32; SGW as usize];
         let (mut k, mut over) = (0usize, false);
         st.each(w, &kv, |q, _, key| {
             if !st.matches(q, &kv, key) {
@@ -4548,29 +4793,29 @@ unsafe fn row_strjoin(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 over = true;
                 return false;
             }
-            m[k] = (st.rget(q, s.col_idx[1]), st.rget(q, s.col_idx[0]));
+            m[k] = q;
             k += 1;
             true
         });
         let m = &mut m[..k];
-        m.sort_unstable();
-        let tie = m.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1);
-        // The kept names (a pair once), each its bytes; whether each is held.
+        let mut cu = false;
+        m.sort_unstable_by(|&a, &b| strjoin_cmp(st, d, a, b, &mut cu));
+        // The kept names (equal rows once), each its bytes; whether each is held.
         let mut names: [(*const u8, u32); SGW as usize] = [(d, 0); SGW as usize];
-        let (mut kept, mut held, mut first_held) = (0usize, true, true);
-        for (i, &(by, x)) in m.iter().enumerate() {
-            if i > 0 && m[i - 1] == (by, x) {
+        let (mut kept, mut held, mut first_held) = (0usize, !cu, !cu);
+        for i in 0..m.len() {
+            if i > 0 && strjoin_cmp(st, d, m[i - 1], m[i], &mut cu) == core::cmp::Ordering::Equal {
                 continue;
             }
             let mut u = false;
-            names[kept] = sym_text(d, x, &mut u);
+            names[kept] = sym_text(d, st.rget(m[i], s.col_idx[0]), &mut u);
             held &= !u;
             if kept == 0 {
-                first_held = !u;
+                first_held &= !u;
             }
             kept += 1;
         }
-        if over || tie || !held || unheld {
+        if over || !held || unheld {
             // Its counter's bit as the group's first lane finds it: 2 where its own name and the separator are held.
             if s.counter != NONE {
                 at(j.counters.add(s.counter as usize)).fetch_or(if first_held && !unheld { 2 } else { 4 }, SeqCst);
@@ -4699,9 +4944,79 @@ struct Prog {
     ctl: *mut u32,
     counts: *mut u32,
     a: ProgP,
+    /// Its items' time by kind (`join_run_timed`, the join lab's), none for the kernel's own run.
+    clock: *mut ItemClock,
+}
+
+/// A replay's items by kind (`join_run_timed`, the join lab's profile): each kind's items run and their nanoseconds.
+/// Indexed by the item's kind (`Item::what`'s top byte, `PK_*`), named by `item_kind_name`.
+#[derive(Clone, Debug)]
+pub struct ItemClock {
+    pub nanos: [u64; 64],
+    pub items: [u64; 64],
+}
+
+impl Default for ItemClock {
+    fn default() -> ItemClock {
+        ItemClock { nanos: [0; 64], items: [0; 64] }
+    }
+}
+
+/// An item kind's name (`PK_*`, lower case), `?` for one the program has not.
+pub fn item_kind_name(kind: usize) -> &'static str {
+    match kind as u32 {
+        PK_COPY => "copy",
+        PK_IX_KEY => "ix_key",
+        PK_RADIX_HIST => "radix_hist",
+        PK_RADIX_SCATTER => "radix_scatter",
+        PK_IX_PLACE => "ix_place",
+        PK_IX_OFFS => "ix_offs",
+        PK_IX_MARK => "ix_mark",
+        PK_DEDUP_KEY => "dedup_key",
+        PK_SET_PLACE => "set_place",
+        PK_DEDUP_CLEAR => "dedup_clear",
+        PK_DEDUP_CLAIM => "dedup_claim",
+        PK_MAP => "map",
+        PK_STAGE_COUNT => "stage_count",
+        PK_SCAN_COUNT => "scan_count",
+        PK_WITNESS_COUNT => "witness_count",
+        PK_ROW_TEXT => "row_text",
+        PK_DEDUP_MARK => "dedup_mark",
+        PK_SCAN_SUMS => "scan_sums",
+        PK_SCAN_TILES => "scan_tiles",
+        PK_STAGE_SCATTER => "stage_scatter",
+        PK_SCAN_SCATTER => "scan_scatter",
+        PK_ROW_SCATTER => "row_scatter",
+        PK_DEDUP_SCATTER => "dedup_scatter",
+        PK_LAT_HCLEAR => "lat_hclear",
+        PK_LAT_REHASH => "lat_rehash",
+        PK_LAT_CLEAR => "lat_clear",
+        PK_LAT_CLAIM => "lat_claim",
+        PK_LAT_BEST => "lat_best",
+        PK_LAT_MERGE => "lat_merge",
+        PK_SUM => "sum",
+        PK_GATE => "gate",
+        PK_ROUND => "round",
+        PK_SIZE => "size",
+        _ => "?",
+    }
 }
 
 impl Prog {
+    /// `item_counted`, its time added to its kind's where the run keeps a clock (`join_run_timed`).
+    unsafe fn timed(&self, it: Item) -> bool {
+        if self.clock.is_null() {
+            return self.item_counted(it);
+        }
+        let t = std::time::Instant::now();
+        let whole = self.item_counted(it);
+        let c = &mut *self.clock;
+        let k = (it.what >> 24) as usize & 63;
+        c.nanos[k] += t.elapsed().as_nanos() as u64;
+        c.items[k] += 1;
+        whole
+    }
+
     unsafe fn ctl(&self, i: usize) -> &AtomicU32 {
         at(self.ctl.add(i))
     }
@@ -4870,6 +5185,18 @@ impl Prog {
             let p = &*((*self.jobs.add(x as usize)).p as *const IxP);
             let rows = if kind == PK_IX_KEY && it.group == 0 { u64::from(p.n) } else { 0 };
             return (kind, (p.kind as u32 & 31) << 4 | (p.ncols & !IX_LIVE).min(15), rows);
+        }
+        // A dedup's: held through a map (`seen`) or sorted, at bits 0 and 2, its columns at bit 4; its rows in at its
+        // mark's first group, its rows kept at its scatter's.
+        if matches!(kind, PK_DEDUP_CLAIM | PK_DEDUP_MARK | PK_DEDUP_SCATTER | PK_DEDUP_KEY) {
+            let j = &*self.jobs.add(x as usize);
+            let d = &*j.dd;
+            let rows = match kind {
+                PK_DEDUP_MARK if it.group == 0 => u64::from((*j.totals.add(d.in_slot as usize)).min(d.cap)),
+                PK_DEDUP_SCATTER if it.group == 0 => u64::from(*j.totals.add(d.out_slot as usize)),
+                _ => 0,
+            };
+            return (kind, d.seen.min(3) | d.sorted.min(1) << 2 | d.ncols.min(15) << 4, rows);
         }
         if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
             return (kind, 0, 0);
@@ -5054,18 +5381,12 @@ impl Prog {
             PK_IX_PLACE => ix_place_range(b.l as *const u8, j.vc as *const u32, j.counters, &*(j.p as *const IxP), b.eb, t0, t1),
             PK_IX_OFFS => ix_offs_range(b.l as *const u8, b.v as *const u32, j.a, &*(j.p as *const IxP), b.kb, b.eb, t0, t1),
             PK_IX_MARK => ix_mark_range(b.l as *const u8, j.rf, b.v as *const u32, j.vc as *const u32, j.a, j.counters, &*(j.p as *const IxP), b.kb, b.eb, t0, t1),
-            // Threads [t0, t1) clear places 4 t0 to 4 t1, within those the rows use (`dedup_mask`).
-            PK_DEDUP_CLEAR => {
-                let end = dedup_mask(j.totals, &*j.dd) as u64 + 1;
-                let (a, z) = ((4 * t0 as u64).min(end) as u32, (4 * t1 as u64).min(end) as u32);
-                fill_u32(b.h, a, z, NONE)
+            // A set's dedup (`dedup`): its composition, by its words. A sorted one's `h` is its wide sort's region.
+            PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
+                let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb };
+                dedup::phase(kind, &cx, t0, t1)
             }
             PK_MAP => stage_map_range(&*j.s, b.o, j.totals, t0, t1),
-            PK_DEDUP_CLAIM => {
-                let d = &*j.dd;
-                let n = (*j.totals.add(d.in_slot as usize)).min(d.cap);
-                dedup_lanes::dedup_claim_lanes::<{ stage_lanes::LANES }>(b.l, b.h, d, dedup_mask(j.totals, d), t0.min(n), t1.min(n))
-            }
             PK_STAGE_COUNT => stage_count_range(&stage(j.s), j, b, t0, t1),
             PK_SCAN_COUNT => scan_count_range(&stage(j.s), j, b, t0, t1),
             PK_SCAN_PREP => {
@@ -5076,29 +5397,15 @@ impl Prog {
                 }
             }
             PK_WITNESS_COUNT => witness_count_range(&stage(j.s), j, b, t0, t1),
-            // A sorted dedup's (t58 increment A): `h` its keys in, `w[0]` its places in; `w[1]`, `w[2]` its keys and
-            // places sorted.
-            PK_DEDUP_KEY => {
-                let p = &*(j.p as *const HeadKeyP);
-                dedup_key_range(b.l, j.totals, wide_at(b.h, p.total).keys[0], &*j.dd, p, b.eb, t0, t1)
-            }
-            PK_DEDUP_MARK if (*j.dd).sorted != 0 => {
-                let p = &*(j.p as *const HeadKeyP);
-                dedup_mark_sorted_range(j.totals, wide_at(b.h, p.total).keys[p.odd as usize], b.c, &*j.dd, j.vc, b.eb, t0, t1)
-            }
-            PK_DEDUP_MARK => dedup_mark_range(b.l, j.totals, b.h, b.c, j.s_, j.vc, &*j.dd, t0, t1),
             PK_STAGE_SCATTER => stage_scatter_range(&stage(j.ws), j, b, t0, t1),
             PK_SCAN_SCATTER => scan_scatter_range(&stage(j.s), j, b, t0, t1),
             PK_ROW_SCATTER => row_scatter_range(&stage(j.s), j, b, t0, t1),
-            PK_DEDUP_SCATTER if (*j.dd).sorted != 0 => {
-                let p = &*(j.p as *const HeadKeyP);
-                dedup_scatter_sorted_range(j.totals, b.c, b.o, &*j.dd, j.vc, p, wide_at(b.h, p.total).keys[p.odd as usize], b.eb, t0, t1)
-            }
-            PK_DEDUP_SCATTER => dedup_scatter_range(b.l, j.totals, b.c, b.o, j.s_, j.vc, &*j.dd, t0, t1),
             PK_LAT_HCLEAR => lat_hclear_range(j.vc, lat(), t0, t1),
             // A program's tail's growth of a map that did not grow (`omask` all ones, `Batch::lattice_tail`): no
             // thread has a place to move, so the range is skipped whole rather than thread by thread.
             PK_LAT_REHASH if lat().omask == NONE => {}
+            // A set's held rows placed, in lanes (`dedup::place_range`).
+            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, j.g, j.vc, lat(), t0, t1),
             PK_LAT_CLEAR => lat_clear_range(b.la, b.lt, b.h, lat(), t0, t1),
             PK_SUM if t0 == 0 && t1 > 0 => sum_one(j.p as *const SumP),
             PK_ROUND if t0 == 0 && t1 > 0 => round_one(j.p as *const RoundP, self.ctl),
@@ -5165,7 +5472,7 @@ impl Prog {
             let whole = item == NONE || {
                 let mut it = *self.items.add(item as usize);
                 it.group = group;
-                self.item_counted(it)
+                self.timed(it)
             };
             let q = self.finish(p, item, whole, back, d, ph + 1 < JOIN_INLINE);
             let (next, groups) = if q != 0 {
@@ -5235,6 +5542,15 @@ impl Prog {
 /// `argv` holds the kernel's arguments (each the address of its bytes: a buffer's address, the `ProgP`'s bytes), its
 /// buffers as the host made them.
 pub unsafe fn join_run(argv: *const *const u8, l: &Launch) {
+    join_run_timed(argv, l, core::ptr::null_mut());
+}
+
+/// `join_run`, each item's time added to its kind's in `clock` (the join lab's profile; none: `join_run`).
+///
+/// # Safety
+///
+/// As `join_run`'s; `clock` is null or an `ItemClock` of the caller's, which only this group's run writes.
+pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut ItemClock) {
     let threads = l.block[0] * l.block[1] * l.block[2];
     assert!(threads == TG, "join_run: a group of {TG} threads, not {threads}");
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
@@ -5250,6 +5566,7 @@ pub unsafe fn join_run(argv: *const *const u8, l: &Launch) {
         ctl: buf(7) as *mut u32,
         counts: buf(8) as *mut u32,
         a,
+        clock,
     };
     // Its groups run one after another on one thread (the CPU device's), each as the kernel's group.
     prog.group(l.group[0]);
@@ -5315,9 +5632,35 @@ mod tests {
         counts.fill(NEXT);
         totals[0] = rows;
         dedup.cap = cap;
-        let keys: Vec<u64> = (0..room as u64).collect();
-        unsafe { dedup_mark_sorted_range(totals.as_ptr(), keys.as_ptr(), counts.as_mut_ptr(), &dedup, core::ptr::null_mut(), 0, 0, cap + 1) };
+        // Its keys sorted where its wide sort leaves them (`HeadKeyP::odd` 0: the region's first keys), no held rows.
+        dedup.sorted = 1;
+        let mut key: HeadKeyP = unsafe { core::mem::zeroed() };
+        key.total = room as u32;
+        let mut keys: Vec<u64> = (0..room as u64).collect();
+        let cx = dedup::Cx {
+            d: &dedup,
+            t: core::ptr::null(),
+            totals: totals.as_mut_ptr(),
+            h: keys.as_mut_ptr().cast::<u32>(),
+            c: counts.as_mut_ptr(),
+            o: core::ptr::null_mut(),
+            rel: core::ptr::null(),
+            vc: core::ptr::null_mut(),
+            key: (&raw const key).cast::<u32>(),
+            eb: 0,
+        };
+        unsafe { dedup::phase(PK_DEDUP_MARK, &cx, 0, cap + 1) };
         assert!(counts[..rows as usize].iter().all(|&c| c == 1), "a sorted dedup's distinct keys kept");
         past(&counts, "a sorted dedup");
+        // Its keys in equal pairs, sorted, the first block's among them: each pair's first kept, its second not (a
+        // block at position 0 compared its lanes past the first with no key, so kept both).
+        counts.fill(NEXT);
+        for (x, k) in keys.iter_mut().enumerate() {
+            *k = 10 + x as u64 / 2;
+        }
+        unsafe { dedup::phase(PK_DEDUP_MARK, &cx, 0, cap + 1) };
+        let want: Vec<u32> = (0..rows).map(|x| u32::from(x % 2 == 0)).collect();
+        assert_eq!(counts[..rows as usize], want[..], "a sorted dedup's equal keys kept once");
+        past(&counts, "a sorted dedup of equal keys");
     }
 }

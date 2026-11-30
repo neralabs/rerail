@@ -1,0 +1,365 @@
+.policy "rr-document-columns" revision 1
+.description "Placement is declared, never inferred: a cross-file relation reads relations that name their document, holds no place, and a per-file rule reads it only when staged (decision 0729)."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+
+// Decision 0729: a relation not declared `cross_file` is per file, and each of its rules is over one document. A
+// `cross_file` relation spans files, and nothing becomes one by reading one. The rules here check the declarations
+// alone, as the engine does when it loads a program:
+//
+//   RR320  a cross-file relation's rule reads a per-file relation that names no document (no `doc` column)
+//   RR321  a cross-file relation declares a place column (`node`, `line`, `match`, `token`, `place`)
+//   RR322  a per-file relation's rule reads a cross-file relation that is not `staged`
+//   RR323  a per-file relation's rule joins the run's relation of no document (the repository's facts, a load's
+//          answer) with a document's rows: the run's lie in the cross part alone (one of the run's values alone is a
+//          run constant, folded before the program). Declared `cross_file`, the rule's other reads are the cross
+//          part's, and RR320 checks them (the request the lowering derives from what binds an answer's path)
+//   RR303  a per-file rule names two documents: two groups of its reads, each naming one by a `doc` column, that no
+//          place or document variable ties (`key(q) :- imp(_, q), defined(_, q)`). A per-file rule is read at one
+//          document (rule 2); a pair across files is a `cross_file` relation's. A pair of one file's nodes (`e(x, y)
+//          :- s(x), s(y)`) names no document, and is one file's
+//   RR324  a per-file rule binds no document (no positive read of a document's rows) and negates or aggregates a
+//          document's relation: evaluated at each document, it asks of one document's rows (`VMI001(s) :-
+//          vmi_expected(s), !vmi_seen(s)`). The relation of every file's rows is declared `cross_file staged`
+//
+// A `staged` relation is made before the program, by a stage (decision 0709): its rules that read a cross-file
+// relation are the stage's cross part, checked as the cross part's are; the others are a union of each document's.
+//
+// RR301 (rr-cross-part-reads-a-base-relation) finds a cross-file rule reading a base relation.
+//
+//   .decl imp(d: doc, m: symbol)                     per file, names its document
+//   imp(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
+//   .decl dep(a: doc, b: doc) cross_file
+//   dep(a, b) :- imp(a, m), mod_doc(b, m).          fine: both name their document
+//   .decl named(m: symbol) cross_file staged         a relation of names, derived before the program
+//   named(m) :- imp(_, m).
+//   .violation UNUSED(at: node) …
+//   UNUSED(i) :- kind(i, "import"), text(i, m), !named(m).   fine: a staged relation is a route into a file
+//
+// A relation no rule of its program derives is an input (a setting, an earlier phase's export: `py_names__reads_at`),
+// and a relation derived from those and facts alone is a run constant: both are read anywhere. Each file is a
+// program; it sees the declarations of the library files it `#include`s, and theirs (decision 0089), and a name
+// none of those declares, a library file's that declares it (a policy reads its language's library whole).
+
+// ---- each file's program ---------------------------------------------------------------------------------------
+
+// dc_key(d, k): document d's rules are program k's, named `program <its path>`. A name, not the path: the split
+// today reads a path column as placing its row in that file (decision 0665's path keys, which 0729 step 4 deletes),
+// and a program's declarations are no file's rows.
+.decl dc_key(d: doc, k: symbol)
+// A scratch tree (`tmp/`, a build's `target/`, a tool pack's fetched `upstream/*/authored/`: copies of other trees'
+// rule files, git-ignored) is no program: its
+// declarations would be seen by the tree's own files through their includes, by name.
+dc_key(d, k) :- doc(d, p, _), !match("(?:.*/)?(?:tmp|target)/.*", p), !match("(?:.*/)?packs/[^/]+/upstream/[^/]+/authored/.*", p), k = cat("program ", p).
+
+// dc_lib(k): program k is a library file's.
+.decl dc_lib(k: symbol)
+dc_lib(k) :- dc_key(_, k), match("program (?:.*/)?lib/.*", k).
+
+// dc_lib_name(k, s): library file k is `#include "s"`: its path under `lib/`.
+.decl dc_lib_name(k: symbol, s: symbol)
+dc_lib_name(k, s) :- dc_key(_, k), match("program (?:.*/)?lib/(?<s>.*)", k).
+
+// dc_sees(k, o): program k includes library file o, or a file it includes does.
+.decl dc_sees(k: symbol, o: symbol) staged
+dc_sees(k, o) :- kind(i, "include"), field(i, "path", ps), text(ps, t), match("\"(?<s>[^\"]*)\"", t), docof(i, d),
+    dc_key(d, k), dc_lib_name(o, s).
+dc_sees(k, o) :- dc_sees(k, l), dc_sees(l, o).
+
+// ---- what each program declares -------------------------------------------------------------------------------
+
+// dc_tested(x): declaration, clause or atom x is a `.test` block's: a test's program, not the file's. The tests'
+// programs are checked as programs of their own (`no_test_program_breaks_the_document_rules`).
+.decl dc_tested(x: node)
+dc_tested(x) :- kind(t, "test_block"), within(x, t), (kind(x, "declaration") ; kind(x, "violation_declaration") ;
+    kind(x, "clause") ; kind(x, "atom")).
+
+// dc_decl(x, k, r): declaration x of program k declares r: a `.decl`, or a `.violation`, whose findings are made in
+// their files (0727 §3).
+.decl dc_decl(x: node, k: symbol, r: symbol)
+dc_decl(x, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), docof(x, d), dc_key(d, k), !dc_tested(x).
+dc_decl(x, k, r) :- kind(x, "violation_declaration"), field(x, "name", n), text(n, r), docof(x, d), dc_key(d, k), !dc_tested(x).
+
+.decl dc_declared(k: symbol, r: symbol) staged
+dc_declared(k, r) :- dc_decl(_, k, r).
+
+// dc_qual(k, r, q): program k declares r with qualifier q.
+.decl dc_qual(k: symbol, r: symbol, q: symbol) staged
+dc_qual(k, r, q) :- dc_decl(x, k, r), field(x, "modifier", w), text(w, q).
+
+// dc_cross(k, r): program k declares r `cross_file`, or `staged` (a cross-file relation of names).
+.decl dc_cross(k: symbol, r: symbol) staged
+dc_cross(k, r) :- dc_qual(k, r, "cross_file").
+dc_cross(k, r) :- dc_qual(k, r, "staged").
+
+
+// dc_col(x, k, r, t): declaration x of program k gives r a column of type t.
+.decl dc_col(x: node, k: symbol, r: symbol, t: symbol)
+dc_col(x, k, r, t) :- dc_decl(x, k, r), kind(x, "declaration"), field(x, "columns", cl), child(cl, col, _), field(col, "type", ty),
+    field(ty, "name", tn), text(tn, t).
+
+.decl dc_has_doc(k: symbol, r: symbol) staged
+dc_has_doc(k, r) :- dc_col(_, k, r, "doc").
+
+.decl dc_place_type(t: symbol)
+dc_place_type("node").
+dc_place_type("line").
+dc_place_type("match").
+dc_place_type("token").
+dc_place_type("place").
+
+// dc_vis(k, r, o): r as program k reads or derives it is program o's: its own declaration's, else the library's. Only
+// for the names k's rules use: every library relation for every program is millions of rows.
+.decl dc_vis(k: symbol, r: symbol, o: symbol) staged
+dc_vis(k, r, k) :- dc_declared(k, r).
+dc_vis(k, r, o) :- dc_used(k, r), !dc_declared(k, r), dc_sees(k, o), dc_declared(o, r).
+// A library file a program includes reads the program's relations too (`py-names-handed` reads `py_names`'s).
+dc_vis(k, r, o) :- dc_used(k, r), !dc_declared(k, r), dc_sees(o, k), dc_declared(o, r).
+dc_vis(k, r, o) :- dc_used(k, r), !dc_declared(k, r), !dc_seen(k, r), dc_lib(o), dc_declared(o, r).
+
+// dc_seen(k, r): a library file program k includes declares r, or a program that includes k does.
+.decl dc_seen(k: symbol, r: symbol) staged
+dc_seen(k, r) :- dc_used(k, r), dc_sees(k, o), dc_declared(o, r).
+dc_seen(k, r) :- dc_used(k, r), dc_sees(o, k), dc_declared(o, r).
+
+// dc_used(k, r): an atom of program k names r (a read, or a head).
+.decl dc_used(k: symbol, r: symbol) staged
+dc_used(k, r) :- kind(a, "atom"), field(a, "relation", an), text(an, r), docof(a, d), dc_key(d, k), !dc_tested(a).
+dc_used(k, r) :- dc_defined(k, r).
+
+// ---- rules ------------------------------------------------------------------------------------------------------
+
+// dc_read(a, k, h, r): atom a of a rule of program k with head h reads r at a variable (positive, negated or in an
+// aggregate).
+.decl dc_read(a: node, k: symbol, h: symbol, r: symbol)
+dc_read(a, k, h, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h),
+    field(c, "body", b), kind(a, "atom"), within(a, b), dc_has_var(a), field(a, "relation", an), text(an, r),
+    docof(c, d), dc_key(d, k), !dc_tested(c).
+
+.decl dc_has_var(a: node)
+dc_has_var(a) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, _), kind(v, "variable").
+
+// dc_run(r): the run's relation of no document, as the engine's load check lists it (`document_rules::the_runs`):
+// the repository's facts, and a load's answers (the file system's, the engine's, `loaded`; a language's the engine
+// adds). Not the options, the keyed settings (`.keyed`, read beside every file) nor the functions of strings.
+.decl dc_run(r: symbol)
+dc_run("git_root_repo"). dc_run("git_root_view"). dc_run("git_repository"). dc_run("git_source_tree").
+dc_run("git_source_commit"). dc_run("git_rev"). dc_run("source_grammar_suffix"). dc_run("source_grammar_registry").
+dc_run("source_tape_version"). dc_run("file"). dc_run("signed_list"). dc_run("input_error"). dc_run("loaded").
+dc_run("dir_entry"). dc_run("file_line"). dc_run("file_digest"). dc_run("file_interface").
+dc_run("p0_module_lowered"). dc_run("p0_module_tailed"). dc_run("git_view_revision_of"). dc_run("git_revision_of").
+dc_run("git_object_of"). dc_run("git_payload_of"). dc_run("git_inventory_child_of"). dc_run("analysis_history_of").
+
+// dc_col_at(o, r, i, t): program o declares r's column i of type t.
+.decl dc_col_at(o: symbol, r: symbol, i: number, t: symbol)
+dc_col_at(o, r, i, t) :- dc_decl(x, o, r), kind(x, "declaration"), field(x, "columns", cl), child(cl, col, i),
+    field(col, "type", ty), field(ty, "name", tn), text(tn, t).
+
+// dc_unbound(a): atom a binds no variable: under a negation, or in an aggregate's own body.
+.decl dc_unbound(a: node)
+dc_unbound(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+dc_unbound(a) :- kind(a, "atom"), kind(g, "aggregate"), within(a, g).
+
+// dc_per_file_rule(c, k, h): clause c of program k derives h, a per-file relation.
+.decl dc_per_file_rule(c: node, k: symbol, h: symbol)
+dc_per_file_rule(c, k, h) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), docof(c, d),
+    dc_key(d, k), !dc_tested(c), dc_vis(k, h, oh), !dc_cross(oh, h).
+
+// dc_doc_read(c, a, o, r): atom a of per-file clause c reads r, program o's, a document's rows read in a file: a base
+// relation, or a per-file relation that holds them.
+.decl dc_doc_read(c: node, a: node, o: symbol, r: symbol)
+dc_doc_read(c, a, o, r) :- dc_per_file_rule(c, k, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r), dc_vis(k, r, o), dc_base(r), !dc_defined(k, r).
+dc_doc_read(c, a, o, r) :- dc_per_file_rule(c, k, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r), dc_vis(k, r, o), dc_rows(o, r), !dc_cross(o, r).
+
+// dc_place_arg(c, a, x): binding atom a of per-file clause c holds variable x in a `doc` or place column: x is the
+// document a is read in, or a place of it.
+.decl dc_place_arg(c: node, a: node, x: symbol)
+dc_place_arg(c, a, x) :- dc_per_file_rule(c, k, _), field(c, "body", b), kind(a, "atom"), within(a, b), !dc_unbound(a),
+    field(a, "relation", an), text(an, r), dc_vis(k, r, o), field(a, "arguments", al), child(al, v, i),
+    kind(v, "variable"), text(v, x), x != "_", dc_col_at(o, r, i, t), dc_doc_or_place(t).
+
+// dc_binds(c): per-file clause c binds a document: a positive read of a document's rows, or of a place.
+.decl dc_binds(c: node)
+dc_binds(c) :- dc_doc_read(c, a, _, _), !dc_unbound(a).
+dc_binds(c) :- dc_place_arg(c, _, _).
+// A pattern of the tree (`n ~ \`$S.format($$$A)\``) binds a node of the rule's document.
+dc_binds(c) :- dc_per_file_rule(c, _, _), field(c, "body", b), kind(q, "pattern_match"), within(q, b), !dc_unbound_cmp(q).
+
+// dc_same(c, x, y): per-file clause c's body says x = y (a comparison stores no `=`: its text says it).
+.decl dc_same(c: node, x: symbol, y: symbol)
+dc_same(c, x, y) :- dc_per_file_rule(c, _, _), field(c, "body", b), kind(q, "comparison"), within(q, b), !dc_unbound_cmp(q),
+    field(q, "left", l), kind(l, "variable"), field(q, "right", r), kind(r, "variable"), text(q, s),
+    match("\\s*(?<x>[A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(?<y>[A-Za-z_][A-Za-z0-9_]*)\\s*", s).
+
+// dc_unbound_cmp(q): comparison or pattern q binds nothing: under a negation, or in an aggregate's own body.
+.decl dc_unbound_cmp(q: node)
+dc_unbound_cmp(q) :- (kind(q, "comparison") ; kind(q, "pattern_match")), kind(g, "negation"), within(q, g).
+dc_unbound_cmp(q) :- (kind(q, "comparison") ; kind(q, "pattern_match")), kind(g, "aggregate"), within(q, g).
+
+// dc_vlink(c, x, y): in clause c, x and y are one document's: places of one binding read, or equal.
+.decl dc_vlink(c: node, x: symbol, y: symbol)
+dc_vlink(c, x, y) :- dc_place_arg(c, a, x), dc_place_arg(c, a, y).
+dc_vlink(c, x, y) :- dc_same(c, x, y).
+dc_vlink(c, y, x) :- dc_same(c, x, y).
+
+.decl dc_vreach(c: node, x: symbol, y: symbol)
+dc_vreach(c, x, y) :- dc_vlink(c, x, y).
+dc_vreach(c, x, z) :- dc_vreach(c, x, y), dc_vlink(c, y, z).
+
+// dc_link(r, i): core's relation r links a host's node to another document, a guest's or a tape value's, by its
+// column i (decision 0431): one the host's part holds, which ties nothing (the engine's `doc_key` reads them so).
+.decl dc_link(r: symbol, i: number)
+dc_link("parsed", 2).
+dc_link("guest_of", 0).
+dc_link("guest_place", 0).
+dc_link("tape_of", 0).
+
+// dc_foreign(c, x): in clause c, x is a place of a document reached through a link, or one tied to it by a read that
+// is no link.
+.decl dc_foreign(c: node, x: symbol)
+dc_foreign(c, x) :- dc_per_file_rule(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b), !dc_unbound(a),
+    field(a, "relation", an), text(an, r), dc_link(r, i), field(a, "arguments", al), child(al, v, i), kind(v, "variable"),
+    text(v, x), x != "_".
+dc_foreign(c, y) :- dc_foreign(c, x), dc_place_arg(c, a, x), dc_place_arg(c, a, y), field(a, "relation", an), text(an, r),
+    !dc_link(r, _).
+
+// dc_names_doc(c, a, r): binding atom a of clause c reads r, a document's rows, by a `doc` column: the rule's own
+// document, not one reached through a link.
+.decl dc_names_doc(c: node, a: node, r: symbol)
+dc_names_doc(c, a, r) :- dc_doc_read(c, a, o, r), !dc_unbound(a), dc_col_at(o, r, _, "doc"), !dc_reached(c, a).
+.decl dc_reached(c: node, a: node)
+dc_reached(c, a) :- dc_place_arg(c, a, x), dc_foreign(c, x).
+
+// dc_tied(c, a, b): reads a and b of clause c, each naming a document, are of one: their variables are tied.
+.decl dc_tied(c: node, a: node, b: node)
+dc_tied(c, a, b) :- dc_names_doc(c, a, _), dc_names_doc(c, b, _), dc_place_arg(c, a, x), dc_place_arg(c, b, y),
+    dc_vreach(c, x, y).
+
+// dc_holds_place_var(a): read a holds a variable in a `doc` or place column.
+.decl dc_holds_place_var(a: node)
+dc_holds_place_var(a) :- dc_doc_read(_, a, o, r), field(a, "arguments", al), child(al, v, i), kind(v, "variable"),
+    text(v, x), x != "_", dc_col_at(o, r, i, t), dc_doc_or_place(t).
+
+// dc_stage_cross(c): clause c derives a staged relation from a cross-file relation that is not staged. A staged
+// relation is made by a stage before the program (decision 0709), and its readers read it as a placeless input
+// (0729's rule 4); a clause of it that reads a cross-file relation is the stage's cross part, checked as one. A
+// clause that reads none is a union of each document's rows.
+.decl dc_stage_cross(c: node)
+dc_stage_cross(c) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), docof(c, d),
+    dc_key(d, k), dc_vis(k, h, oh), dc_qual(oh, h, "staged"), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r), dc_vis(k, r, o), dc_qual(o, r, "cross_file"), !dc_qual(o, r, "staged"),
+    !dc_tested(c).
+// One reading the run's relation of no document is the stage's cross part too.
+dc_stage_cross(c) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), docof(c, d),
+    dc_key(d, k), dc_vis(k, h, oh), dc_qual(oh, h, "staged"), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r), dc_run(r), !dc_defined(k, r), !dc_tested(c).
+
+// dc_defined(k, r): a clause of program k derives r (a rule or a fact).
+.decl dc_defined(k: symbol, r: symbol) staged
+dc_defined(k, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r), docof(c, d),
+    dc_key(d, k), !dc_tested(c).
+
+// dc_base(r): a document's own facts: a relation of core.rerail's that no rule derives, with a `doc` column or a
+// place's. The others (`file_digest`, `dir_entry`, the repository's facts, the functions of strings) are the run's.
+.decl dc_base(r: symbol) staged
+dc_base(r) :- dc_col(_, k, r, t), dc_doc_or_place(t), doc(d, p, _), dc_key(d, k), match("(?:.*/)?lib/core\\.rerail", p),
+    !dc_lib_defined(r), !dc_setting(r), !dc_function(r).
+
+// dc_lib_defined(r): a library file's clause derives r. Staged, as `dc_base` that reads it is: a file's rule reading
+// `dc_defined` inside `dc_base`'s stage would read rows the stage holds only once every file's are made.
+.decl dc_lib_defined(r: symbol) staged
+dc_lib_defined(r) :- dc_defined(k, r), dc_lib(k).
+
+.decl dc_doc_or_place(t: symbol)
+dc_doc_or_place("doc").
+dc_doc_or_place(t) :- dc_place_type(t).
+
+// dc_setting(r): the repository's and the run's facts: one value for the run, the same beside every file.
+.decl dc_setting(r: symbol)
+dc_setting("git_root_repo").
+dc_setting("git_root_view").
+dc_setting("git_repository").
+dc_setting("git_source_tree").
+dc_setting("git_source_commit").
+dc_setting("git_rev").
+dc_setting("source_grammar_suffix").
+dc_setting("source_grammar_registry").
+dc_setting("source_tape_version").
+dc_setting("file").
+dc_setting("package").
+dc_setting("package_export").
+dc_setting("package_for").
+dc_setting("package_field").
+dc_setting("tsconfig").
+dc_setting("tsconfig_for").
+dc_setting("tsconfig_path").
+dc_setting("option").
+dc_setting("option_item").
+dc_setting("signed_list").
+dc_setting("input_error").
+dc_setting("env").
+
+// dc_function(r): core's functions of strings, and its searches of the graphs it is given (`dfs_first(r, hit, first,
+// edge, target)` over the relations `edge` and `target`): no document's rows.
+.decl dc_function(r: symbol)
+dc_function("dfs_first").
+dc_function("dfs_first_memo").
+dc_function("parse_of").
+dc_function("unparse_of").
+dc_function("splice_of").
+dc_function("split_dot").
+
+// dc_rows(o, r): r, as program o declares it, holds a document's rows: a rule of it (in o, or in a program that sees
+// o's r: a library's relation another file derives) reads a base relation, or a per-file relation that does. A base
+// relation is one the program does not derive (a program in T's shape declares the engine's `node` as its input). A
+// relation that does not is an input (derived by no rule), a run constant, or derived from cross-file relations and
+// those alone: read anywhere.
+.decl dc_rows(o: symbol, r: symbol) staged
+dc_rows(o, r) :- dc_read(_, k, r, b), dc_base(b), !dc_defined(k, b), dc_vis(k, r, o).
+dc_rows(o, r) :- dc_read(_, k, r, x), dc_vis(k, x, o2), dc_rows(o2, x), !dc_cross(o2, x), dc_vis(k, r, o).
+// dc_callable(k, r): program k declares r `.callable`: the cross part asks it, and each ask is answered in the one
+// file its bound columns or its router name, a route as a staged relation is.
+.decl dc_callable(k: symbol, r: symbol) staged
+dc_callable(k, r) :- kind(x, "setting"), field(x, "name", n), text(n, "callable"), text(x, t),
+    match("(?s:.*?)callable[ \\t]+(?<r>[A-Za-z_][A-Za-z0-9_]*)(?s:.*)", t), docof(x, d), dc_key(d, k), !dc_tested(x).
+
+// ---- the findings ----------------------------------------------------------------------------------------------
+
+.violation per_file_read_names_no_document(at: node, h: symbol, r: symbol) code "RR320"
+    "A cross-file relation's rule reads this per-file relation, whose rows name no document: declare a `doc` column on it and fill it from `docof` or `doc` (decision 0729)"
+// A rule is the cross part's when its head is declared `cross_file` and not `staged`, or its head is staged and it
+// reads a cross-file relation that is not (`dc_stage_cross`).
+per_file_read_names_no_document(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), dc_qual(oh, h, "cross_file"), !dc_qual(oh, h, "staged"),
+    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r), !dc_callable(o, r).
+per_file_read_names_no_document(a, h, r) :- dc_read(a, k, h, r), dc_stage_cross(c), field(c, "body", b), within(a, b),
+    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r), !dc_callable(o, r).
+
+.violation cross_file_holds_a_place(at: node, r: symbol, t: symbol) code "RR321"
+    "A cross-file relation declares a place column: no node, line, match or token crosses (decisions 0677, 0727). Hand on a symbol, a document key or a node path"
+cross_file_holds_a_place(x, r, t) :- dc_col(x, k, r, t), dc_place_type(t), dc_cross(k, r).
+
+.violation per_file_reads_cross_file(at: node, h: symbol, r: symbol) code "RR322"
+    "A per-file relation's rule reads a cross-file relation that is not staged: declare it `staged` (a relation of names, derived before the program) or this relation `cross_file` (decision 0729)"
+// A staged head is no per-file relation: a stage makes it (`dc_stage_cross`).
+per_file_reads_cross_file(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), !dc_cross(oh, h), dc_vis(k, r, o),
+    dc_cross(o, r), !dc_qual(o, r, "staged").
+
+.violation per_file_reads_the_run(at: node, h: symbol, r: symbol) code "RR323"
+    "A per-file relation's rule joins the run's relation of no document with a document's rows: the run's lie in the cross part alone. Declare this relation `cross_file` (decision 0729)"
+// Joined with a document's rows: a rule of the run's values alone is a run constant, folded before the program.
+per_file_reads_the_run(a, h, r) :- dc_per_file_rule(c, k, h), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r), dc_run(r), !dc_defined(k, r), dc_doc_read(c, _, _, _).
+
+.violation per_file_names_two_documents(at: node, h: symbol, r: symbol) code "RR303"
+    "A per-file rule names two documents by `doc` columns no place ties: it is read at one document (rule 2). Tie them, or declare the relation `cross_file` for a pair across files (decision 0729)"
+per_file_names_two_documents(b, h, r) :- dc_per_file_rule(c, _, h), dc_names_doc(c, a, _), dc_names_doc(c, b, r), a != b,
+    !dc_tied(c, a, b).
+
+.violation per_file_negates_at_no_document(at: node, h: symbol, r: symbol) code "RR324"
+    "A per-file rule binds no document and negates or aggregates a document's relation: evaluated at each document (rule 2), it asks of one document's rows. Declare that relation `cross_file staged` for every file's rows, or bind the rule's document (decision 0729)"
+// One that holds a place or document variable (`!top_has(d, …)`, `!kind(f, …)`) asks of that one's document.
+per_file_negates_at_no_document(a, h, r) :- dc_per_file_rule(c, _, h), !dc_binds(c), dc_doc_read(c, a, _, r), dc_unbound(a),
+    !dc_holds_place_var(a).

@@ -48,7 +48,7 @@
 // module node.
 collect_file(d) :- doc(d, p, _), collect_root(r), prefix(r, p), file_name(d, x), match("test_.*\\.py", x),
     modnode(d, _), !collect_disabled(p).
-.decl pyc_mod(d: number, m: node)
+.decl pyc_mod(d: doc, m: node)
 pyc_mod(d, m) :- collect_file(d), modnode(d, m).
 .decl pyc_test_name(x: symbol)
 pyc_test_name(x) :- def_name(_, x), collect_fn_prefix(p), prefix(p, x).
@@ -59,7 +59,7 @@ pyc_testish(x) :- pyc_test_name(x).
 pyc_testish(x) :- pyc_class_name(x).
 // pyc_ns(d, x, f): the module's namespace, as pytest walks it: its live definitions, and the definitions its
 // from-imports bind. `from .base import test_shared` collects test_shared again in this module.
-.decl pyc_ns(d: number, x: symbol, f: node)
+.decl pyc_ns(d: doc, x: symbol, f: node)
 pyc_ns(d, x, f) :- pyc_mod(d, m), live_def(m, x, f), pyc_testish(x).
 pyc_ns(d, x, f) :- pyc_mod(d, m), ifrom(m, x, mq, y), pyc_testish(x), pyc_res(@dot(mq, y), q), pyc_end(q), qualname(f, q),
     (kind(f, "function_definition") ; kind(f, "class_definition")).
@@ -119,7 +119,7 @@ pyc_class_ok(c) :- class_def(c, q), !pyc_has_init(q), !pyc_test_off(q), !pyc_rep
 
 // pyc_class(d, c, p): Test class c is collected in module d inside p: d's module node, or the Test class whose
 // body defines it.
-.decl pyc_class(d: number, c: node, p: node)
+.decl pyc_class(d: doc, c: node, p: node)
 pyc_class(d, c, m) :- pyc_ns(d, x, c), kind(c, "class_definition"), pyc_class_name(x), pyc_class_ok(c), pyc_mod(d, m).
 pyc_class(d, c2, c) :- pyc_class(d, c, _), defn(c, x, c2), kind(c2, "class_definition"), pyc_class_name(x),
     pyc_class_ok(c2).
@@ -129,7 +129,7 @@ pyc_class(d, c2, c) :- pyc_class(d, c, _), class_def(c, q), pyc_anc(q, b, _), cl
 .decl pyc_own_class(q: symbol, x: symbol)
 pyc_own_class(q, x) :- class_def(c, q), defn(c, x, c2), kind(c2, "class_definition").
 // pyc_chain(d, o, c): class c is o or encloses o, in o's collection.
-.decl pyc_chain(d: number, o: node, c: node)
+.decl pyc_chain(d: doc, o: node, c: node)
 pyc_chain(d, c, c) :- pyc_class(d, c, _).
 pyc_chain(d, c, a) :- pyc_class(d, c, p), pyc_chain(d, p, a).
 
@@ -147,7 +147,7 @@ pyc_mro(q, x, f) :- pyc_anc(q, b, n), pyc_own(b, x, f), !method(q, x, _),
     n = min k : { pyc_anc(q, b2, k), pyc_own(b2, x, _) }.
 
 // The templates: (module, owner, def). A def is not a test when it is a fixture.
-.decl pyc_tmpl(d: number, o: node, f: node)
+.decl pyc_tmpl(d: doc, o: node, f: node)
 pyc_tmpl(d, m, f) :- pyc_ns(d, x, f), kind(f, "function_definition"), pyc_test_name(x), !pyc_isfix(f), pyc_mod(d, m).
 pyc_tmpl(d, c, f) :- pyc_class(d, c, _), class_def(c, q), pyc_mro(q, _, f), !pyc_isfix(f).
 
@@ -167,7 +167,7 @@ pyc_cmark(c, e, k) :- dexpr(c, e), pyc_mark(e, k).
 pyc_cmark(c, e, k) :- pyc_pytestmark(c, e), pyc_mark(e, k).
 // pyc_tmark(d, o, f, e, k): mark e of kind k applies to the template: on the def, on a class of its chain, or in
 // the collecting module's pytestmark.
-.decl pyc_tmark(d: number, o: node, f: node, e: node, k: symbol)
+.decl pyc_tmark(d: doc, o: node, f: node, e: node, k: symbol)
 pyc_tmark(d, o, f, e, k) :- pyc_tmpl(d, o, f), dexpr(f, e), pyc_mark(e, k).
 pyc_tmark(d, o, f, e, k) :- pyc_tmpl(d, o, f), pyc_chain(d, o, c), pyc_cmark(c, e, k).
 pyc_tmark(d, o, f, e, k) :- pyc_tmpl(d, o, f), pyc_mod(d, m), pyc_pytestmark(m, e), pyc_mark(e, k).
@@ -274,7 +274,7 @@ len_of(e, k) :- pyc_local(e, g, x), pyc_bf(g, x, n, k), pyc_nb(g, x, n).
 // class of the template's chain. pyc_vis(d, o, s, r): scope s is visible from owner o of module d at rank r.
 .decl pyc_conftest(dir: symbol, m: node)
 pyc_conftest(@replace_all(p, "conftest\\.py$", ""), m) :- doc(c, p, _), file_name(c, "conftest.py"), modnode(c, m).
-.decl pyc_vis(d: number, o: node, s: node, r: number)
+.decl pyc_vis(d: doc, o: node, s: node, r: number)
 pyc_vis(d, m, s, strlen(dir)) :- pyc_mod(d, m), doc(d, p, _), pyc_conftest(dir, s), prefix(dir, p).
 pyc_vis(d, m, m, 100000) :- pyc_mod(d, m).
 pyc_vis(d, c, s, r) :- pyc_class(d, c, p), pyc_vis(d, p, s, r).
@@ -288,19 +288,19 @@ pyc_fx(s, x, g) :- pyc_conftest(_, s), ifrom(s, x, mq, y), !pyc_fx_here(s, x), p
 pyc_fx_here(s, x) :- pyc_fixture(g, x), defstmt(g, st), stmt(st, s).
 // pyc_fxv(d, o, x, g, r): a visible definition; pyc_pick: the nearest one at or below rank b (a fixture that
 // requests its own name reaches the definition below its own).
-.decl pyc_owner(d: number, o: node)
+.decl pyc_owner(d: doc, o: node)
 pyc_owner(d, o) :- pyc_tmpl(d, o, _).
-.decl pyc_fxv(d: number, o: node, x: symbol, g: node, r: number)
+.decl pyc_fxv(d: doc, o: node, x: symbol, g: node, r: number)
 pyc_fxv(d, o, x, g, r) :- pyc_owner(d, o), pyc_vis(d, o, s, r), pyc_fx(s, x, g).
-.decl pyc_bound(d: number, o: node, x: symbol, b: number)
+.decl pyc_bound(d: doc, o: node, x: symbol, b: number)
 pyc_bound(d, o, x, 1000000) :- pyc_fxv(d, o, x, _, _).
 pyc_bound(d, o, x, r - 1) :- pyc_fxv(d, o, x, _, r).
-.decl pyc_top(d: number, o: node, x: symbol, b: number, r: number)
+.decl pyc_top(d: doc, o: node, x: symbol, b: number, r: number)
 pyc_top(d, o, x, b, r) :- pyc_bound(d, o, x, b), pyc_fxv(d, o, x, _, r0), r0 <= b,
     r = max r2 : { pyc_fxv(d, o, x, _, r2), r2 <= b }.
-.decl pyc_fxv_later(d: number, o: node, x: symbol, g: node, r: number)
+.decl pyc_fxv_later(d: doc, o: node, x: symbol, g: node, r: number)
 pyc_fxv_later(d, o, x, g, r) :- pyc_fxv(d, o, x, g, r), pyc_fxv(d, o, x, g2, r), g2 > g.
-.decl pyc_pick(d: number, o: node, x: symbol, b: number, g: node, r: number)
+.decl pyc_pick(d: doc, o: node, x: symbol, b: number, g: node, r: number)
 pyc_pick(d, o, x, b, g, r) :- pyc_top(d, o, x, b, r), pyc_fxv(d, o, x, g, r), !pyc_fxv_later(d, o, x, g, r).
 
 // pyc_arg(g, x): a parameter that names a fixture: positional without a default, or keyword-only; not self,
@@ -310,11 +310,11 @@ pyc_arg(g, x) :- sig_param(g, _, nm, _, k, _, dv), (k = "pos" ; k = "posonly"), 
     x != "self", x != "cls", x != "request".
 pyc_arg(g, x) :- sig_param(g, _, nm, _, "kwonly", _, _), text(nm, x), x != "self", x != "cls", x != "request".
 // pyc_direct(d, o, f, x): a parametrize on the template supplies x, which hides any fixture x.
-.decl pyc_direct(d: number, o: node, f: node, x: symbol)
+.decl pyc_direct(d: doc, o: node, f: node, x: symbol)
 pyc_direct(d, o, f, x) :- pyc_tmark(d, o, f, e, "parametrize"), pyc_pz(e), pyc_pz_name(e, x).
 // pyc_need(d, o, f, x, b): the template requests fixture x, resolved at or below rank b: its own arguments,
 // usefixtures marks and the visible autouse fixtures, then each fixture's arguments.
-.decl pyc_need(d: number, o: node, f: node, x: symbol, b: number)
+.decl pyc_need(d: doc, o: node, f: node, x: symbol, b: number)
 pyc_need(d, o, f, x, 1000000) :- pyc_tmpl(d, o, f), pyc_arg(f, x).
 pyc_need(d, o, f, x, 1000000) :- pyc_tmark(d, o, f, e, "usefixtures"), kind(e, "call"), posarg(e, _, a),
     str_const(a, x).
@@ -322,7 +322,7 @@ pyc_need(d, o, f, x, 1000000) :- pyc_tmpl(d, o, f), pyc_fxv(d, o, x, g, _), pyc_
 pyc_need(d, o, f, x, r - 1) :- pyc_need(d, o, f, x, b), !pyc_direct(d, o, f, x), pyc_pick(d, o, x, b, g, r), pyc_arg(g, x).
 pyc_need(d, o, f, a, 1000000) :- pyc_need(d, o, f, x, b), !pyc_direct(d, o, f, x), pyc_pick(d, o, x, b, g, _),
     pyc_arg(g, a), a != x.
-.decl pyc_reach(d: number, o: node, f: node, g: node)
+.decl pyc_reach(d: doc, o: node, f: node, g: node)
 pyc_reach(d, o, f, g) :- pyc_need(d, o, f, x, b), !pyc_direct(d, o, f, x), pyc_pick(d, o, x, b, g, _).
 
 // ---- 6. the count ------------------------------------------------------------------------------------------------
@@ -330,26 +330,27 @@ pyc_reach(d, o, f, g) :- pyc_need(d, o, f, x, b), !pyc_direct(d, o, f, x), pyc_p
 .decl pyc_pz_len(e: node, k: number)
 pyc_pz_len(e, max(k, 1)) :- pyc_pz_vals(e, v), len_size(v, k).
 pyc_pz_len(e, 1) :- pyc_pz(e), !pyc_pz_vals(e, _).
-.decl pyc_factor(d: number, o: node, f: node, site: node, w: number)
+.decl pyc_factor(d: doc, o: node, f: node, site: node, w: number)
 pyc_factor(d, o, f, e, w) :- pyc_tmark(d, o, f, e, "parametrize"), pyc_pz_len(e, w).
 pyc_factor(d, o, f, g, max(w, 1)) :- pyc_reach(d, o, f, g), pyc_fx_params(g, v), len_size(v, w).
 
-.decl collect_open(d: number, o: node, f: node)
+.decl collect_open(d: doc, o: node, f: node)
 collect_open(d, o, f) :- pyc_tmark(d, o, f, e, "parametrize"), pyc_pz_vals(e, v), !len_size(v, _).
 collect_open(d, o, f) :- pyc_reach(d, o, f, g), pyc_fx_params(g, v), !len_size(v, _).
 
-.decl collect_item(d: number, o: node, f: node, k: number)
+.decl collect_item(d: doc, o: node, f: node, k: number)
 collect_item(d, o, f, k) :- pyc_tmpl(d, o, f), k = product w : { pyc_factor(d, o, f, _, w) }.
-.decl collected_file(d: number, n: number)
+.decl collected_file(d: doc, n: number)
 collected_file(d, n) :- collect_file(d), n = sum k : { collect_item(d, _, _, k) }.
-.decl collected(n: number)
+// The run's totals, over every file's: the cross part's (decision 0729 rule 3).
+.decl collected(n: number) cross_file
 collected(n) :- n = sum k : { collected_file(_, k) }.
-.decl pyc_rel(d: number, s: symbol)
+.decl pyc_rel(d: doc, s: symbol)
 pyc_rel(d, substr(p, strlen(r), strlen(p) - strlen(r))) :- collect_file(d), doc(d, p, _), collect_root(r), prefix(r, p).
-.decl pyc_group(d: number, g: symbol)
+.decl pyc_group(d: doc, g: symbol)
 pyc_group(d, g) :- pyc_rel(d, s), match("(?<g>[^/]+)/.+", s).
 pyc_group(d, "root") :- pyc_rel(d, s), !match(".+/.+", s).
-.decl collected_dir(g: symbol, n: number)
+.decl collected_dir(g: symbol, n: number) cross_file
 collected_dir(g, n) :- pyc_group(_, g), n = sum k : { pyc_group(d, g), collected_file(d, k) }.
 
 // ---- 7. names ----------------------------------------------------------------------------------------------------

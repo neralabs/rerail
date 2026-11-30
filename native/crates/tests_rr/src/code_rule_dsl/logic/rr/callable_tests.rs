@@ -7,22 +7,22 @@ use std::path::Path;
 /// Two functions that touch a name in common (`same_globals`, callable), compared only where one function calls both
 /// (`runs_in`, cross-file). `touches` and `calls_in` are each file's.
 const PROGRAM: &str = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl node(d: doc, n: node, kind: symbol, start: number, end: number)
 .decl field(p: node, f: symbol, c: node)
 .decl text(n: node, s: symbol)
 .input node, field, text
-.decl fname(d: number, f: node, s: symbol)
+.decl fname(d: doc, f: node, s: symbol)
 fname(d, f, s) :- node(d, f, "function_definition", _, _), field(f, "name", x), text(x, s).
-.decl touches(d: number, g: symbol, v: symbol)
+.decl touches(d: doc, g: symbol, v: symbol)
 touches(d, g, v) :- fname(d, f, g), node(d, f, _, fs, fe), node(d, i, "identifier", s, e), fs < s, e <= fe, text(i, v).
-.decl calls_in(d: number, b: symbol, g: symbol)
+.decl calls_in(d: doc, b: symbol, g: symbol)
 calls_in(d, b, g) :- fname(d, f, b), node(d, f, _, fs, fe), node(d, c, "call", s, e), fs < s, e <= fe, field(c, "function", x), text(x, g).
-.decl runs_in(b: symbol, d: number, g: symbol) cross_file   // calls made together: a corpus's question (decision 0652)
+.decl runs_in(b: symbol, d: doc, g: symbol) cross_file   // calls made together: a corpus's question (decision 0652)
 runs_in(b, d, g) :- calls_in(d, b, g).
-.decl same_globals(d: number, f: symbol, g: symbol, v: symbol)
+.decl same_globals(d: doc, f: symbol, g: symbol, v: symbol)
 .callable same_globals bbbf
 same_globals(d, f, g, v) :- touches(d, f, v), touches(d, g, v), f != g.
-.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)
+.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file
 unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).
 .output unsafe_pair
 "#;
@@ -70,19 +70,19 @@ fn decided(dir: &Path, topics: &[&str]) -> Vec<String> {
 /// language's library reads a name's home off it. No column of `qsame` names a document (what it reads does: a file's
 /// held rows are kept by it).
 const ROUTED: &str = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl node(d: doc, n: node, kind: symbol, start: number, end: number)
 .decl field(p: node, f: symbol, c: node)
 .decl text(n: node, s: symbol)
 .input node, field, text
-.decl fname(d: number, f: node, s: symbol)
+.decl fname(d: doc, f: node, s: symbol)
 fname(d, f, s) :- node(d, f, "function_definition", _, _), field(f, "name", x), text(x, s).
-.decl touches(d: number, g: symbol, v: symbol)
+.decl touches(d: doc, g: symbol, v: symbol)
 touches(d, g, v) :- fname(d, f, g), node(d, f, _, fs, fe), node(d, i, "identifier", s, e), fs < s, e <= fe, text(i, v).
-.decl calls_in(d: number, b: symbol, g: symbol)
+.decl calls_in(d: doc, b: symbol, g: symbol)
 calls_in(d, b, g) :- fname(d, f, b), node(d, f, _, fs, fe), node(d, c, "call", s, e), fs < s, e <= fe, field(c, "function", x), text(x, g).
-.decl runs_in(b: symbol, d: number, g: symbol) cross_file
+.decl runs_in(b: symbol, d: doc, g: symbol) cross_file
 runs_in(b, d, g) :- calls_in(d, b, g).
-.decl qtouch(d: number, q: symbol, v: symbol)
+.decl qtouch(d: doc, q: symbol, v: symbol)
 qtouch(d, q, v) :- touches(d, f, v), q = cat(to_string(d), ":", f).
 .decl qhome__ask(q: symbol)
 .decl qhome(q: symbol, d: number) cross_file   // every file's path: a router reads them all
@@ -90,10 +90,13 @@ qhome(q, d) :- qhome__ask(q), match("(?<x>[0-9]+):.*", q), d = to_number(x).
 .decl qsame(f: symbol, g: symbol, v: symbol)
 .callable qsame bbf by qhome
 qsame(f, g, v) :- qtouch(d, f, v), qtouch(d, g, v), f != g.
-.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)
+.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file
 unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), qf = cat(to_string(d), ":", f), qg = cat(to_string(d), ":", g), qsame(qf, qg, v).
 .output unsafe_pair
 "#;
+
+/// `qsame` made whole: a relation of names each file's rows make, which the cross part reads (decision 0729, staged).
+const WHOLE_QSAME: &str = ".decl qsame(f: symbol, g: symbol, v: symbol) staged\n";
 
 /// The program with `same_globals` made whole, as it was before it was callable.
 fn whole() -> String {
@@ -124,7 +127,7 @@ fn a_call_routed_by_its_key_is_answered_in_the_file_the_key_names() {
     // The asks reached the calls, each in the file its key names (a router made in each file routes none).
     let calls = decided(&prof, &["callable relations' calls"]);
     assert!(calls.iter().any(|l| !l.contains("batches, 0 requests") && l.contains("(0 requests of no file)")), "{calls:?}");
-    let made = findings(&ROUTED.replace(".callable qsame bbf by qhome\n", ""), &corpus("callable-routed-whole", &files));
+    let made = findings(&ROUTED.replace(".decl qsame(f: symbol, g: symbol, v: symbol)\n.callable qsame bbf by qhome\n", WHOLE_QSAME), &corpus("callable-routed-whole", &files));
     assert_eq!(called, made);
     assert_eq!(called, [["run", "f0", "f2", "x"], ["run", "f2", "f0", "x"]]);
 }
@@ -135,7 +138,7 @@ fn a_call_routed_by_its_key_is_answered_in_the_file_the_key_names() {
 fn two_callables_asked_together_are_answered_in_one_call() {
     let files = [("a.py", A), ("b.py", B), ("c.py", C)];
     let second = ".decl qtouched(q: symbol, v: symbol)\n.callable qtouched bf by qhome\nqtouched(q, v) :- qtouch(_, q, v).\n\
-        .decl touch_any(b: symbol, f: symbol, v: symbol)\ntouch_any(b, f, v) :- runs_in(b, d, f), qf = cat(to_string(d), \":\", f), qtouched(qf, v).\n.output touch_any\n";
+        .decl touch_any(b: symbol, f: symbol, v: symbol) cross_file\ntouch_any(b, f, v) :- runs_in(b, d, f), qf = cat(to_string(d), \":\", f), qtouched(qf, v).\n.output touch_any\n";
     let program = format!("{ROUTED}{second}");
     let dir = corpus("callable-together", &files);
     let prof = dir.join("prof");
@@ -145,7 +148,7 @@ fn two_callables_asked_together_are_answered_in_one_call() {
     let touched = crate::code_rule_dsl::logic::plan::output::shown(&dir.join("out"), "touch_any").unwrap();
     let calls = decided(&prof, &["callable relations' calls"]);
     assert!(calls.iter().any(|l| l.contains(": 1 batches") && !l.contains("batches, 0 requests")), "{calls:?}");
-    let whole = program.replace(".callable qsame bbf by qhome\n", "").replace(".callable qtouched bf by qhome\n", "");
+    let whole = program.replace(".decl qsame(f: symbol, g: symbol, v: symbol)\n.callable qsame bbf by qhome\n", WHOLE_QSAME).replace(".decl qtouched(q: symbol, v: symbol)\n.callable qtouched bf by qhome\n", ".decl qtouched(q: symbol, v: symbol) staged\n");
     let made_dir = corpus("callable-together-whole", &files);
     assert_eq!(called, findings(&whole, &made_dir));
     assert_eq!(touched, crate::code_rule_dsl::logic::plan::output::shown(&made_dir.join("out"), "touch_any").unwrap());
@@ -175,7 +178,7 @@ fn a_routed_call_under_demand_keeps_its_router() {
 fn a_routers_table_of_the_files_is_each_files_relation() {
     let program = ROUTED.replace(
         r#"qhome(q, d) :- qhome__ask(q), match("(?<x>[0-9]+):.*", q), d = to_number(x)."#,
-        ".decl fdoc(d: number, x: symbol)\nfdoc(d, to_string(d)) :- node(d, _, \"module\", _, _).\nqhome(q, d) :- qhome__ask(q), match(\"(?<x>[0-9]+):.*\", q), fdoc(d, x).",
+        ".decl fdoc(d: doc, x: symbol)\nfdoc(d, to_string(d)) :- node(d, _, \"module\", _, _).\nqhome(q, d) :- qhome__ask(q), match(\"(?<x>[0-9]+):.*\", q), fdoc(d, x).",
     );
     assert!(program.contains("fdoc(d, x)"), "{program}");
     let v = crate::code_rule_dsl::logic::rr::parse_version(&program).unwrap();
@@ -299,7 +302,7 @@ fn a_run_names_the_relations_it_could_call() {
 fn the_asks_of_exported_relations_are_recorded_by_shape() {
     use crate::code_rule_dsl::logic::plan::corpus::preparation::asks;
     // With the run's `doc` (a document's path), which a corpus run's programs read.
-    let program = format!("{}.decl doc(d: number, p: symbol, q: symbol)\n.input doc\n", whole());
+    let program = format!("{}.decl doc(d: doc, p: symbol, q: symbol)\n.input doc\n", whole());
     let v = crate::code_rule_dsl::logic::rr::parse_version(&program).unwrap();
     let pre = crate::code_rule_dsl::typing::file_local::programs_of(v.clone()).unwrap();
     let got = asks::recorded(&v, &pre.file_local, &pre.locations).unwrap();

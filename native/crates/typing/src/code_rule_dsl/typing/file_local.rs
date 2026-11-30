@@ -186,12 +186,12 @@ fn solve(trees: &Trees<'_>, sets: &[Vector<i64>], binding: Binding) -> StoreResu
 }
 
 mod on_version;
-pub use on_version::{FLAG_COPY, FileLocal, LastFlags, flag_copy};
+pub use on_version::FileLocal;
 pub use on_version::reads_a_node;
 mod node_crossings;
-pub use node_crossings::{MAKES_A_NODE, NodeColumns, NodeCrossing, crossings_under, node_crossings, nodes_checked, regex_group_only};
+pub use node_crossings::{MAKES_A_NODE, NodeColumns, NodeCrossing, crossing_chain, crossings_under, node_crossings, nodes_checked, regex_group_only};
 mod passes;
-pub use passes::{FactorCaches, FactorizeExports, Locate, MoveCrossFile, PushLocalJoins, RequestsFileLocal, factorize_intermediates, locate_all};
+pub use passes::{FactorCaches, FactorizeExports, Locate, PushLocalJoins, RequestsFileLocal, factorize_intermediates, locate_all};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use passes::Readers;
 pub mod export_demand;
@@ -368,10 +368,6 @@ pub struct Programs {
     /// The cross part's position reads (decision 0649): `(rule's head, position relation)`, outside the rules that
     /// place a finding.
     pub positions: Vec<(String, String)>,
-    /// The split's undeclared crossings (`FileLocal::crossings`, decision 0652).
-    pub crossings: std::collections::BTreeMap<String, String>,
-    /// The moved relations that are unions of one document's rows (`FileLocal::moved_unions`, decision 0680).
-    pub moved_unions: std::collections::BTreeSet<String>,
     /// The cross part's relations that hold or read a node id (decision 0677, `node_crossings`).
     pub nodes: Vec<NodeCrossing>,
 }
@@ -386,9 +382,11 @@ pub const POSITIONS: &[&str] = &["visit_index", "node_order", "line", "col", "en
 /// (`violation_at`, `fl…_violation_at`).
 fn position_reads(cross: &crate::code_rule_dsl::logic::program_image::Version, outputs: &std::collections::BTreeSet<&str>) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let readers = node_crossings::readers_of(cross);
+    let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
     let placing = |h: &str| {
         let h = h.strip_suffix("_at").filter(|r| cross.rel(r).is_some()).unwrap_or(h);
-        outputs.contains(h) || lowering_source(cross, h).is_some_and(|s| outputs.contains(s.as_str()))
+        outputs.contains(h) || lowering_source_in(cross, h, &readers).is_some_and(|s| outputs.contains(s.as_str()))
     };
     for r in cross.rules() {
         let head = cross.rel_name(r.head().rel());
@@ -438,8 +436,6 @@ pub fn programs_of(version: std::sync::Arc<crate::code_rule_dsl::logic::program_
     let (local, constants) = split.found();
     let mut programs = assemble(version, local, constants, split.views(), split.locations.clone(), split.same_doc.clone())?;
     programs.causes = split.causes.clone();
-    programs.crossings = split.crossings.clone();
-    programs.moved_unions = split.moved_unions.clone();
     crossings_under(&programs.program, &mut programs.nodes, &programs.causes);
     nodes_checked(&programs.nodes)?;
     Ok(programs)
@@ -464,12 +460,13 @@ pub fn assemble(
     let in_cross = |rel: &str| !is_local(rel) || projected.contains(rel);
     // Each part's inputs and outputs; its rules and other fields are a view of the program's version (below), an
     // overlay over it (decision 0244).
-    let local_outputs: Vec<String> = f.outputs().filter(|o| is_local(o)).map(str::to_owned).chain(exports.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    // An output the cross part derives its own of (`projected`: a constant's) is its to write, once.
+    let local_outputs: Vec<String> = f.outputs().filter(|o| is_local(o) && !projected.contains(*o)).map(str::to_owned).chain(exports.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let local_inputs: Vec<String> = f.inputs().map(str::to_owned).collect();
     // An output the cross part reads too (an export: a pack's `rr_found_through` over a file-local finding) is handed
     // on by it, read where its input is bound: the file-local part keeps its exports in the engine for the cross part,
     // not decoded, so an exported output is the cross part's to write.
-    let cross_outputs: Vec<String> = f.outputs().filter(|o| !is_local(o) || exports.iter().any(|x| x == o)).map(str::to_owned).collect();
+    let cross_outputs: Vec<String> = f.outputs().filter(|o| !is_local(o) || exports.iter().any(|x| x == o) || projected.contains(*o)).map(str::to_owned).collect();
     let cross_inputs: Vec<String> = base_read.into_iter().chain(exports.iter().cloned()).collect();
     let versions = {
         use crate::code_rule_dsl::logic::program_image::PartFields;
@@ -499,7 +496,7 @@ pub fn assemble(
         let _step = crate::code_rule_dsl::logic::profile::span(|| "the cross-file part's node ids (decision 0677)".into());
         node_crossings(&version, &f, &versions.cross, &local)
     };
-    Ok(Programs { exports, base, locations, same_doc, file_local: local, constants, views, versions, program: version, causes: Default::default(), positions, crossings: Default::default(), moved_unions: Default::default(), nodes })
+    Ok(Programs { exports, base, locations, same_doc, file_local: local, constants, views, versions, program: version, causes: Default::default(), positions, nodes })
 }
 
 /// Whether the factorized store is on (decision 0099): it is, unless `RERAIL_FACTORIZE=off` or the run's option
@@ -539,141 +536,16 @@ pub fn helper_name(prefix: &str, rel: &str, content: &str, existing: impl Fn(&st
 const FACTOR_RULES: usize = 4;
 const FACTOR_COPIES: usize = 8;
 
-/// The base relations the cross-file part can take as a semi-join: of each, a chunk keeps only the rows of the nodes
-/// its exports' rows hold, not every node's. Decided per relation, so that in a pack one policy's cross-file rule that
-/// walks the tree does not make every other policy's lookups hold every node's rows.
-///
-/// A node attribute (`docof`, `line`, `text`, `node`: a node `n` and no other node) can be a semi-join when every read
-/// of it looks up a node that is *held*: bound, in the same body, by a positive read of a relation whose nodes all trace
-/// back to an export's row. Nodes that do not trace back are *tainted*. They come from a base relation that reaches
-/// nodes and is not an attribute (`child(p, c)`, `within`), from a native step over one (`dfs_first`), from an
-/// attribute read with an unbound node (`node(d, n, ...)` enumerating a document's nodes: that attribute is then kept
-/// whole), and from any relation a rule derives from such nodes. A finding's decoding reads `node` of the findings'
-/// nodes, so `node` is kept whole when a tainted relation is an output. The sets shrink to a fixpoint. `Some` always:
-/// the empty set where no attribute qualifies.
-///
-/// On the full data-layer tree, `lazy-architecture`'s cross part held 673 MB of these for about ten thousand
-/// lookups; on 200 files, the 66-rule pack's held 1.1M rows of each of `line`, `col` and `docof`, because one rule's
-/// walk turned the semi-join off for all of them.
-pub fn semijoin_bases(cross: &crate::code_rule_dsl::logic::program_image::Version, base: &[String]) -> Option<std::collections::BTreeSet<String>> {
-    use crate::code_rule_dsl::logic::program_image::{AtomRef, Lit, Slot, TermRef};
-    use std::collections::{BTreeMap, BTreeSet};
-    let v = cross;
-    let name = |a: AtomRef<'_>| v.rel_name(a.rel());
-    let types_of = |rel: &str| -> Option<Vec<&str>> { v.decl_of(rel).map(|d| d.cols().map(|(_, t)| v.text(t)).collect()) };
-    // Each attribute relation's node column: the base ones, and a view the cross part derives from one
-    // (`kind($n, $k) :- node(_, $n, $k, _, _)`), keyed where the node lands in its head.
-    let mut key: BTreeMap<String, usize> = BTreeMap::new();
-    for rel in base {
-        let (Some(columns), Some(types)) = (crate::code_rule_dsl::logic::sql::select::input_columns(rel), types_of(rel)) else { continue };
-        let Some(k) = columns.iter().position(|c| *c == "n") else { continue };
-        // Another column of nodes: by its type, or by its name where the type is a number (`tape`'s parent `par`, an
-        // ancestor `a`, `ast_match`'s pattern root `p`, `host_node`'s host `h`); a walk up `tape(p, par)` reaches
-        // parents no export holds.
-        let others_nodes = types.iter().enumerate().any(|(i, t)| i != k && (matches!(*t, "node" | "place") || matches!(columns[i], "par" | "a" | "p" | "h")));
-        if !others_nodes && columns.len() == types.len() {
-            key.insert(rel.clone(), k);
-        }
-    }
-    // A view's base: a view is a semi-join exactly when its base is.
-    let mut view_of: BTreeMap<String, String> = BTreeMap::new();
-    let mut heads: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for rule in v.rules() {
-        *heads.entry(name(rule.head())).or_default() += 1;
-    }
-    for rule in v.rules() {
-        let mut body = rule.body();
-        let (Some(only), None) = (body.next(), body.next()) else { continue };
-        let Lit::Atom(a) = only.view() else { continue };
-        let Some(TermRef::Var(n)) = key.get(name(a)).and_then(|&k| a.args().nth(k)).filter(|_| !a.neg()) else { continue };
-        let head = rule.head();
-        let Some(at) = head.args().position(|t| t.var() == Some(n)) else { continue };
-        let sole = heads.get(name(head)) == Some(&1);
-        if sole && !key.contains_key(name(head)) && !view_of.contains_key(name(a)) {
-            key.insert(name(head).to_owned(), at);
-            view_of.insert(name(head).to_owned(), name(a).to_owned());
-        }
-    }
-    let root = |rel: &str| view_of.get(rel).cloned().unwrap_or_else(|| rel.to_owned());
-    // A relation with no node column reaches no node.
-    let reaches_nodes = |rel: &str| types_of(rel).is_none_or(|ts| ts.iter().any(|t| matches!(*t, "node" | "place")));
-    let is_base = |rel: &str| base.iter().any(|b| b == rel);
-    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
-    let natives = &about.natives;
-    let outputs: Vec<&str> = v.outputs().map(|a| v.text(a)).collect();
-    // The attributes still taken as semi-joins (by their base relation), and the relations whose nodes may not trace
-    // back to an export.
-    let mut semi: BTreeSet<String> = key.keys().filter(|r| !view_of.contains_key(*r)).cloned().collect();
-    let mut tainted: BTreeSet<String> = BTreeSet::new();
-    loop {
-        let (semi_before, tainted_before) = (semi.len(), tainted.len());
-        // A source of tainted nodes: a base relation that reaches nodes and is no attribute, or a tainted relation.
-        let source = |a: AtomRef<'_>, tainted: &BTreeSet<String>| !a.neg() && !key.contains_key(name(a)) && (tainted.contains(name(a)) || (is_base(name(a)) && reaches_nodes(name(a))));
-        for native in natives.iter() {
-            for r in native.reads.iter().map(|r| v.rel_name(*r)) {
-                if key.contains_key(r) {
-                    semi.remove(&root(r));
-                }
-                if tainted.contains(r) || (is_base(r) && reaches_nodes(r)) || key.contains_key(r) {
-                    tainted.insert(v.rel_name(native.rel).to_owned());
-                }
-            }
-        }
-        for rule in v.rules().filter(|r| !view_of.contains_key(name(r.head()))) {
-            // Held variables: bound by a positive read of a relation that is no attribute and holds no tainted node.
-            let positive: Vec<AtomRef<'_>> = rule.body().filter_map(|l| if let Lit::Atom(a) = l.view() { Some(a) } else { None }).filter(|a| !a.neg()).collect();
-            let vars = |a: AtomRef<'_>| a.args().filter_map(TermRef::var).collect::<Vec<Slot>>();
-            // A variable equal to a held one is held; one equal to a loose one is loose (`m = n`).
-            let equal = var_equalities_in(v, rule);
-            let mut held: BTreeSet<Slot> = positive.iter().filter(|a| !key.contains_key(name(**a)) && !source(**a, &tainted)).flat_map(|a| vars(*a)).collect();
-            close_under(&mut held, &equal);
-            let mut loose: BTreeSet<Slot> = positive.iter().filter(|a| source(**a, &tainted)).flat_map(|a| vars(*a)).collect();
-            for l in rule.body() {
-                let (a, in_agg) = match l.view() {
-                    Lit::Atom(a) => (a, false),
-                    Lit::Agg { atom: a, .. } => (a, true),
-                    _ => continue,
-                };
-                let Some(&k) = key.get(name(a)) else { continue };
-                match a.args().nth(k) {
-                    Some(TermRef::Var(s)) if held.contains(&s) => {}
-                    found => {
-                        // A lookup of a node that may not be held, or an enumeration: the attribute is kept whole.
-                        semi.remove(&root(name(a)));
-                        // Its node, not held, is tainted or new (an enumeration).
-                        if let (Some(TermRef::Var(s)), false, false) = (found, a.neg(), in_agg) {
-                            loose.insert(s);
-                        }
-                    }
-                }
-            }
-            close_under(&mut loose, &equal);
-            let head = rule.head();
-            let head_tainted = head.args().any(|t| t.var().is_some_and(|s| loose.contains(&s) && !held.contains(&s)));
-            if head_tainted {
-                tainted.insert(name(head).to_owned());
-            }
-        }
-        if outputs.iter().any(|o| tainted.contains(*o)) {
-            semi.remove("node");
-        }
-        if semi.len() == semi_before && tainted.len() == tainted_before {
-            break;
-        }
-    }
-    Some(semi)
-}
-
-/// The qualifier of a cross-file relation: declared (`.decl r(...) cross_file`, decision 0652), or given by
-/// `locate_all` to a relation whose rows name no document (decision 0290). The split holds it cross-file.
+/// The qualifier of a cross-file relation, declared (`.decl r(...) cross_file`, decisions 0652, 0729): the split holds
+/// it cross-file, unless it is `staged`.
 pub const CROSS_FILE: &str = "cross_file";
 
-/// The qualifier `locate_all` gives a relation it moved, beside `CROSS_FILE`: a move, not a declaration (0652).
-pub const MOVED_CROSS_FILE: &str = "moved_cross_file";
+/// The qualifier declaring a relation a stage's (decision 0729 rule 4): made before the program, and read by each file
+/// as a placeless input. Its rows may name documents (`later(d: doc, t)`), which its readers join with their own.
+pub const STAGED: &str = "staged";
 
 /// The qualifier `locate` gives a relation the cross-file part reads back from its located form (`r(…) :- r_at(_,
-/// …)`, decision 0665): a union of the chunks' rows, cross-file by what it is for, though a path it keeps (a column
-/// `FileLocal::path_keys` names) would place it in one file. Neither a declaration nor a move (0652).
+/// …)`, decision 0665): a union of the chunks' rows, held in the cross part.
 pub const READ_LOCATED: &str = "read_located";
 
 /// The qualifier `locate` gives each located form it makes, `q_at(d, …)` beside `q(…)` (decision 0680): its rows are
@@ -686,67 +558,7 @@ pub const LOCATED_FORM: &str = "located_form";
 /// chunk it is the chunk's choice.
 pub const STRATEGY: &str = "strategy";
 
-/// The relations `locate_all` moved to the cross-file part (`MOVED_CROSS_FILE`), read from the program's version.
-pub fn moved_in<'v>(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'v>) -> Vec<&'v str> {
-    f.decls_by_name().into_iter().map(|(r, _)| r).filter(|r| f.qualified(r, MOVED_CROSS_FILE)).collect()
-}
-
-/// The run's split checked (decision 0652): the split's undeclared crossings (`FileLocal::crossings`), and the
-/// relations `locate` moved whose rows are read on (not only written, as a finding placed by `@place` is). The error
-/// names each, with its cause and its rule, and for a relation the lowering made, the source relation reading it.
-pub fn crossings_checked(p: &Programs) -> Result<(), String> {
-    let v = &p.program;
-    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(v.clone());
-    let f = placed.fields().map_err(|e| e.to_string())?;
-    // A helper the lowering made shares its source relation's declaration: a pooled negation's set (`rr_not…`) or a
-    // deferred join's factor of a relation declared `cross_file`. A `@place` finding's relation (`rr_place_…`, a path
-    // and a line) is about the corpus by what `@place` says, as 0290 moves it.
-    let declared = |rel: &str| f.qualified(rel, CROSS_FILE) && !f.qualified(rel, MOVED_CROSS_FILE);
-    // A stage's probe (decision 0709 §3) found cross-file keys no entry: its export is read whole.
-    let meant = |rel: &str| {
-        rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
-            || lowering_source(v, rel).is_some_and(|s| s.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE))
-            || (rel.starts_with("rr_place_") && placement_only(v, &f, rel))
-            || declared(rel)
-            || lowering_source(v, rel).is_some_and(|s| declared(&s))
-    };
-    // Each with why it is cross-file, read down the split's causes, as a node crossing is shown (`node_crossings`).
-    let why_cross = |rel: &str| -> String { node_crossings::crossing_chain(rel, &p.causes).iter().map(|l| format!("\n      cross-file because {l}")).collect() };
-    let mut refused: Vec<String> =
-        p.crossings.iter().filter(|(rel, _)| !meant(rel)).map(|(rel, why)| crossing_shown(v, rel, &format!("{why}{}", why_cross(rel)))).collect();
-    for rel in moved_in(&f) {
-        // A function of strings (`match_all`) moved for a cross-file reader joins no documents.
-        let functional = f.native(rel).is_some_and(|nat| matches!(nat.spec, crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec::MatchAll { .. })) || f.qualified(rel, STRATEGY);
-        // A union of one document's rows whose documents no read names (decision 0680) is where it was before: no
-        // crossing.
-        if !functional && !placement_only(v, &f, rel) && !meant(rel) && !p.moved_unions.contains(rel) {
-            refused.push(crossing_shown(v, rel, "its rows name no document (moved by `locate`), and are read on"));
-        }
-    }
-    if refused.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "the split: {} relation(s) are cross-file without a declaration (decision 0652). Join each rule's reads through a location \
-         (a node, `docof`, `earlier`), or declare the relation `cross_file` if it is meant to span files:\n{}",
-        refused.len(),
-        refused.join("\n")
-    ))
-}
-
-/// Whether `rel`'s rows are only written: an output, or read by outputs' rules alone.
-fn placement_only(v: &crate::code_rule_dsl::logic::program_image::Version, f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, rel: &str) -> bool {
-    f.is_output(rel)
-        || v.rules().filter(|r| r.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == rel)).all(|r| f.is_output(v.rel_name(r.head().rel())))
-}
-
-/// One refused relation: its name, the relation of the source that reads it when the lowering made it (`rr_…`), and
-/// why, with its rule.
-fn crossing_shown(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, why: &str) -> String {
-    crossing_shown_with(lowering_source(v, rel).as_deref(), rel, why)
-}
-
-/// A refused relation shown (`crossing_shown`), its lowering's source relation `source` found.
+/// A refused relation shown, its lowering's source relation `source` found.
 fn crossing_shown_with(source: Option<&str>, rel: &str, why: &str) -> String {
     let of = match source {
         Some(s) => format!(" (made by the lowering of {s})"),
@@ -755,13 +567,28 @@ fn crossing_shown_with(source: Option<&str>, rel: &str, why: &str) -> String {
     format!("  {rel}{of}: {why}")
 }
 
-/// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
-/// did not make; `None` for a relation of the source.
-fn lowering_source(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str) -> Option<String> {
-    lowering_source_in(v, rel, &|r: &str| v.rules().filter(|x| x.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == r)).map(|x| v.rel_name(x.head().rel()).to_owned()).collect())
+/// Whether `rel` is one a context's pass made (decision 0597, `.pass <name> of <host> roots …`): an instance of one of
+/// its relations (`rr_pass_<name>_…`), its fresh or kept roots (`rr_fresh_roots_<name>`, `rr_kept_roots_<name>`), or
+/// the host's read of a frontier relation (`rr_read_<name>_…`, rule 8), under any prefix. Each is the pass's, over its
+/// guests' documents or its host's file, whatever reads it: no reader's placement is its (decision 0729 rule 3).
+fn of_a_pass(passes: &[String], rel: &str) -> bool {
+    passes.iter().any(|p| {
+        rel.contains(&format!("rr_pass_{p}_"))
+            || rel.contains(&format!("rr_read_{p}_"))
+            || rel.ends_with(&format!("rr_fresh_roots_{p}"))
+            || rel.ends_with(&format!("rr_kept_roots_{p}"))
+    })
 }
 
-/// `lowering_source`, each relation's readers' heads given by `readers` (an index made once, for many relations).
+/// The names of the passes program `v` was made into (its `.pass` settings, as `passes_made::made` reads them).
+fn pass_names(v: &crate::code_rule_dsl::logic::program_image::Version) -> Vec<String> {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields as _;
+    v.setting_values("pass").iter().filter_map(|t| t.split_whitespace().next().map(str::to_owned)).collect()
+}
+
+/// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
+/// did not make; `None` for a relation of the source. Each relation's readers' heads are given by `readers`, an index
+/// made once for many relations (`node_crossings::readers_of`): scanned per relation, the rules were read once for each.
 fn lowering_source_in(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, readers: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
     // `rr_…` under a program's prefix (`p3_rr_…`), and the passes' helpers by their hashed prefixes (`helper_name`):
     // a factor `fz…_`, its key `fzk…_`, a pushed join's `fl…_`, an export's `xd_`.

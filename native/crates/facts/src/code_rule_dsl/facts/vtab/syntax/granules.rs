@@ -188,6 +188,11 @@ pub const OWNER: u8 = 8;
 pub const SPREAD: u8 = 16;
 /// A comment (`core_rr::is_comment`): no lexeme (`ranks::Item::Lexeme`).
 pub const COMMENT: u8 = 32;
+/// `name`'s kinds (`core_rr::name_flags`, of a kind and its language's family): its text of name characters, less its
+/// spaces; its text whole. Set in the dialect's table by family (`Dialect::granule_kind`), not by `kind_flags`.
+pub const NAME: u8 = 64;
+pub const VARIABLE: u8 = 128;
+const _: () = assert!(NAME == rerail_clif::view_reads::KIND_NAME && VARIABLE == rerail_clif::view_reads::KIND_VARIABLE);
 
 /// Declarations named by what they bind.
 fn binds(kind: &str) -> bool {
@@ -1008,23 +1013,6 @@ impl Table {
         }
     }
 
-    /// The low bits of `item` number `k`'s id (a node's local id; a token's number among the tokens): no select
-    /// (`Numbering::low_of`; the CLIF's `num_low_of`).
-    #[inline]
-    pub fn low_of(&self, r: &Ranks, item: Item, k: u32) -> Option<u32> {
-        // SAFETY: the projection's descriptor, whose runs point at this table and `r`.
-        let low = unsafe { r.numbering().low_of(item as u32, k) };
-        (low != rerail_clif::ids::NONE).then_some(low)
-    }
-
-    /// `low_of`, the granule searched from `hint` (`Numbering::low_of_near`): probes in key order.
-    #[inline]
-    pub fn low_of_near(&self, r: &Ranks, item: Item, k: u32, hint: &mut u32) -> Option<u32> {
-        // SAFETY: as `low_of`.
-        let low = unsafe { r.numbering().low_of_near(item as u32, k, hint) };
-        (low != rerail_clif::ids::NONE).then_some(low)
-    }
-
     /// The innermost granule whose subtree holds tape node `x`, its start included (`None` outside the document's).
     pub fn granule_of(&self, x: u32) -> Option<usize> {
         let mut g = self.starts().partition_point(|&s| s <= x).checked_sub(1)?;
@@ -1059,46 +1047,6 @@ impl Table {
         self.whole
     }
 
-    /// The item whose id's low 32 bits are `low` (`low_of`'s inverse): what it is and its number (`num_number_of`).
-    #[inline]
-    pub fn number_of(&self, r: &Ranks, low: u32) -> Option<(Item, u32)> {
-        self.number_of_near(r, low, &mut { rerail_clif::ids::NONE })
-    }
-
-    /// `number_of`, its slot's entry first looked for at `hint` (`Numbering::number_of_near`): probes in key order.
-    pub fn number_of_near(&self, r: &Ranks, low: u32, hint: &mut u32) -> Option<(Item, u32)> {
-        let _kind = rerail_prof::work::doing(rerail_prof::work::NODE);
-        // SAFETY: as `low_of`.
-        let (item, k) = unsafe { r.numbering().number_of_near(low, hint) }?;
-        Some((if item == 0 { Item::Node } else { Item::Token }, k))
-    }
-
-    /// Node number `l`'s order key (`order`), from its number alone (`num_order_of`).
-    #[inline]
-    pub fn order_of(&self, r: &Ranks, l: u32) -> Option<u32> {
-        // SAFETY: as `low_of`.
-        let key = unsafe { r.numbering().order_of(l) };
-        (key != rerail_clif::ids::NONE).then_some(key)
-    }
-
-    /// The node number whose order key is `key` (`order_of`'s inverse, `num_number_of_order`).
-    #[inline]
-    pub fn number_of_order(&self, r: &Ranks, key: u32) -> Option<u32> {
-        // SAFETY: as `low_of`.
-        let l = unsafe { r.numbering().number_of_order(key) };
-        (l != rerail_clif::ids::NONE).then_some(l)
-    }
-
-    /// Node `x`'s order key (`node_order`'s low 32 bits, `order`): its run's rank, then its index in its granule.
-    pub fn order(&self, r: &Ranks, x: u32) -> Option<u32> {
-        self.order_of(r, r.local(Item::Node, x)?)
-    }
-
-    /// The tape node whose order key is `key` (`order`'s inverse).
-    pub fn node_of_order(&self, r: &Ranks, key: u32) -> Option<u32> {
-        r.select(Item::Node, self.number_of_order(r, key)?)
-    }
-
     /// Bytes the table holds.
     pub fn bytes(&self) -> usize {
         4 * (self.starts().len() * 3 + self.nodes().len() * 2 + self.at().len() + self.slots().len() + 3 * self.by_slot().len() + self.first_kid().len() + self.runs().len() + 2 * self.run_at().len() + 4 * self.starts().len() + self.col(JUMPS).len() + self.col(JUMPS + 1).len())
@@ -1117,102 +1065,12 @@ impl Table {
     pub fn is_empty(&self) -> bool {
         self.starts().is_empty()
     }
-
-    /// Tape node `x`'s id's low 32 bits, and what it is; `None` for a node the projection does not number.
-    pub fn id(&self, r: &Ranks, x: u32) -> Option<(u32, Item)> {
-        let item = if r.is(Item::Node, x) {
-            Item::Node
-        } else if r.is(Item::Token, x) {
-            Item::Token
-        } else {
-            return None;
-        };
-        Some((self.low_of(r, item, r.rank(item, x))?, item))
-    }
-
-    /// Granule `g`'s item `index`'s low bits.
-    #[inline]
-    fn low(&self, g: usize, index: u32) -> u32 {
-        self.slots()[(self.at()[g] + index / INDEX) as usize] << INDEX_BITS | (index % INDEX)
-    }
-
-    /// The tape node whose id's low 32 bits are `low` (`id`'s inverse), and what it is.
-    pub fn node(&self, r: &Ranks, low: u32) -> Option<(u32, Item)> {
-        let (item, k) = self.number_of(r, low)?;
-        Some((r.select(item, k)?, item))
-    }
-
-    /// Every numbered node and token of the document, in preorder, with its id's low bits: one walk over the rank
-    /// index's set bits that carries the innermost granule and its running counts.
-    pub fn scan(&self, r: &Ranks, mut out: impl FnMut(u32, u32, Item)) {
-        // The open granules, innermost last: (granule, its nodes so far, its tokens so far).
-        let mut open: Vec<(usize, u32, u32)> = Vec::new();
-        let mut next = 0;
-        for (x, item) in r.iter_both() {
-            while open.last().is_some_and(|&(q, _, _)| x >= self.ends()[q]) {
-                open.pop();
-            }
-            if next < self.starts().len() && self.starts()[next] == x {
-                open.push((next, 0, 0));
-                next += 1;
-            }
-            let Some((q, n, t)) = open.last_mut() else { continue };
-            if item == Item::Node {
-                out(x, self.low(*q, *n), item);
-                *n += 1;
-            } else {
-                out(x, self.low(*q, self.nodes()[*q + 1] - self.nodes()[*q] + *t), item);
-                *t += 1;
-            }
-        }
-    }
 }
 
-/// Every numbered `item` of a projection in order, with its number and its id's low bits: `(number, tape node, low)`.
-/// One walk over the item's set bits that carries the open granules and their counts (`Table::scan`, for one item);
-/// with no table (ids in preorder), the low bits are the local id.
-pub fn ids<'a>(table: Option<&'a Table>, r: &'a Ranks, item: Item, nodes: u32) -> Ids<'a> {
-    Ids { table, it: r.iter(item), item, open: Vec::new(), next: 0, past: if item == Item::Node { 0 } else { nodes } }
-}
-
-/// `ids`.
-pub struct Ids<'a> {
-    table: Option<&'a Table>,
-    it: super::ranks::Iter<'a>,
-    item: Item,
-    /// The open granules, innermost last, each with its `item`s so far.
-    open: Vec<(usize, u32)>,
-    /// The next granule to open.
-    next: usize,
-    /// What a local id adds to the item's number (the nodes, for a token), where ids are in preorder.
-    past: u32,
-}
-
-impl Iterator for Ids<'_> {
-    type Item = (u32, u32, u32);
-    #[inline]
-    fn next(&mut self) -> Option<(u32, u32, u32)> {
-        let (k, x) = self.it.next()?;
-        let Some(t) = self.table else { return Some((k, x, self.past + k)) };
-        // Open each granule starting at or before `x`, closing those it is past.
-        while self.next < t.starts().len() && t.starts()[self.next] <= x {
-            let s = t.starts()[self.next];
-            while self.open.last().is_some_and(|&(q, _)| s >= t.ends()[q]) {
-                self.open.pop();
-            }
-            self.open.push((self.next, 0));
-            self.next += 1;
-        }
-        while self.open.last().is_some_and(|&(q, _)| x >= t.ends()[q]) {
-            self.open.pop();
-        }
-        let (q, n) = self.open.last_mut().expect("a numbered item is in a granule");
-        let index = match self.item {
-            Item::Node => *n,
-            _ => t.nodes()[*q + 1] - t.nodes()[*q] + *n,
-        };
-        *n += 1;
-        Some((k, x, t.low(*q, index)))
-    }
+/// Every numbered `item` of a projection in order, with its number and its local id: `(number, tape node, local)`
+/// (a token's local id past the `nodes`).
+pub fn ids(r: &Ranks, item: Item, nodes: u32) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
+    let past = if item == Item::Node { 0 } else { nodes };
+    r.iter(item).map(move |(k, x)| (k, x, past + k))
 }
 

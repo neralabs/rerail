@@ -2228,6 +2228,78 @@ fn not_inside_a_field_of_any_parent_finds_ws_roots() {
     assert_eq!(program.roots(&tape).unwrap(), expected);
 }
 
+/// A domain of kinds (`domain`, its set made from the code table's index by kind) is the nodes whose kind
+/// (`transducer_kind`) is one of them, in order: each kind of a tape with syntax errors, `ERROR_SYMBOL` (whose nodes'
+/// codes may be of any kind), several kinds at once, a kind the tape lacks, and a domain within a set.
+#[test]
+fn a_domain_of_kinds_is_the_nodes_of_those_kinds() {
+    use super::compile_matcher::Domain;
+    use crate::code_rule_dsl::tape::ERROR_SYMBOL;
+    let tape = python_tape("def f(x):\n    return x +\nclass C:\n    def g(self): pass\n)\nprint(f(1), [y for y in z])\n");
+    let kinds: BTreeSet<u16> = (0..tape.transducer_len() as u32).map(|n| tape.transducer_kind(n)).collect();
+    assert!(kinds.contains(&ERROR_SYMBOL), "the tape has error nodes");
+    let scan = |of: &[u16]| -> Vec<u32> { (0..tape.transducer_len() as u32).filter(|&n| of.contains(&tape.transducer_kind(n))).collect() };
+    let absent = (1..u16::MAX).find(|k| !kinds.contains(k)).expect("a kind the tape lacks");
+    let mut cases: Vec<Vec<u16>> = kinds.iter().map(|&k| vec![k]).collect();
+    cases.push(kinds.iter().copied().step_by(2).collect());
+    cases.push(vec![absent]);
+    cases.push(vec![absent, ERROR_SYMBOL]);
+    for of in cases {
+        let mut sorted = of.clone();
+        sorted.sort_unstable();
+        let set = super::compile_sets::Set::All;
+        for d in [Domain::Kinds(sorted.iter().copied().collect()), Domain::Within(Some(sorted.iter().copied().collect()), set)] {
+            let got: Vec<u32> = domain(&d, &tape, &[]).collect();
+            assert_eq!(got, scan(&of), "kinds {of:?}");
+        }
+    }
+}
+
+/// A root program whose walk is a node-set formula with no text test has its roots read as the formula (`Set::of`
+/// within the domain) on the CPU, as a label pass's are: for every clause on the fixtures (10), the roots the walks
+/// find (`RERAIL_SETS=walk`). Where a walk went to W, its candidates hold the formula's roots.
+#[test]
+fn root_formulas_find_the_walks_roots() {
+    use super::compile_matcher::Backend;
+    let mut tapes = fixtures();
+    tapes.truncate(10);
+    let compiled = clauses();
+    let lowered: Vec<_> = compiled
+        .iter()
+        .flat_map(|(_, compiled)| python_matchers(compiled).filter_map(|(_, grammar)| LoweredMatcher::lower(&match_tree(grammar).ok()?).ok()).collect::<Vec<_>>())
+        .collect();
+    let waves: Vec<LoweredWave> = lowered.chunks(16).map(|chunk| LoweredWave::new(&chunk.iter().collect::<Vec<_>>()).unwrap()).collect();
+    let run = |mode: &str| -> Vec<_> {
+        let _mode = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_SETS", mode)]);
+        waves
+            .iter()
+            .map(|wave| {
+                let active = vec![vec![true; tapes.len()]; wave.clauses.len()];
+                wave.roots_batch(Backend::Cpu, &tapes, &active).map(|(roots, run)| (roots, run.limited)).unwrap()
+            })
+            .collect()
+    };
+    let walked = run("walk");
+    let formulas = run("formulas");
+    let (mut same, mut within) = (0, 0);
+    for (w, ((walk_roots, walk_limited), (set_roots, set_limited))) in walked.iter().zip(&formulas).enumerate() {
+        for (c, (walk, set)) in walk_roots.iter().zip(set_roots).enumerate() {
+            for (t, (walk, set)) in walk.iter().zip(set).enumerate() {
+                let to_w = |limited: &[(usize, usize)]| limited.contains(&(c, t));
+                if to_w(walk_limited) && !to_w(set_limited) {
+                    assert!(set.is_subset(walk), "wave {w}, clause {c}, tape {t}: a root outside W's candidates");
+                    within += 1;
+                } else {
+                    assert_eq!(walk, set, "wave {w}, clause {c}, tape {t}");
+                    same += 1;
+                }
+            }
+        }
+    }
+    eprintln!("root formulas: {same} (clause, tape) the same, {within} within W's candidates");
+    assert!(same > 1000, "the clauses ran on the fixtures");
+}
+
 /// A kind domain's nodes are listed from the tape's codes 64 at a time, against its kinds' codes, a block whose
 /// presence holds none of its kinds not read (`Domain::kind_nodes`): the same nodes, in order, as a read of each
 /// node's kind. The tape spans many presence blocks and its classes lie in its last lines alone, so blocks are

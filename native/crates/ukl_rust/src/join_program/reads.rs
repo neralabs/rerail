@@ -89,6 +89,54 @@ pub unsafe fn node_span(d: *const ViewDir, m: u32, low: u32) -> Option<(*const u
     Some((source.add(from as usize), to.saturating_sub(from), false))
 }
 
+/// Node `low`'s text in directory `d`'s document `m` as `@rr_node_name` reads it (`TEXTFN_NODE_NAME`): its bytes and
+/// its kind flags (`Doc::kind_flags`: `views::KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`); flags 0 for a line's span,
+/// which is no node and has no name. None for a node the document does not number.
+pub unsafe fn node_name_span(d: *const ViewDir, m: u32, low: u32) -> Option<(*const u8, u32, u32)> {
+    let doc = doc(d, m);
+    let source = doc.source.as_ptr();
+    if doc.line_span(low) != u64::MAX {
+        return Some((source, 0, 0));
+    }
+    let l = doc.number(low);
+    if l == rerail_reads::views::NO_ROW {
+        return None;
+    }
+    let span = doc.text_span(l);
+    let (from, to) = ((span >> 32) as u32, span as u32);
+    Some((source.add(from as usize), to.saturating_sub(from), doc.kind_flags(l)))
+}
+
+/// Node `low`'s operator at place `i` in directory `d`'s document `m` (`@rr_node_op_at`, `TEXTFN_NODE_OP_AT`): its name
+/// atom (`Doc::op_at`), `NO_ROW` past its last, `OP_UNHELD` where the entry holds none; `Err(true)` for a line's span
+/// (no node: no row), `Err(false)` for a node the document does not number.
+pub unsafe fn node_op_at(d: *const ViewDir, m: u32, low: u32, i: u32) -> Result<u32, bool> {
+    let doc = doc(d, m);
+    if doc.line_span(low) != u64::MAX {
+        return Err(true);
+    }
+    let l = doc.number(low);
+    if l == rerail_reads::views::NO_ROW {
+        return Err(false);
+    }
+    Ok(doc.op_at(l, i))
+}
+
+/// Node `low`'s value in directory `d`'s document `m` (`@rr_node_value`, `TEXTFN_NODE_VALUE`): its atom (`Doc::value`),
+/// `NO_ROW` for a node with none, `VALUE_UNHELD` where the entry holds no values; `Err(true)` for a line's span (no
+/// node: no row), `Err(false)` for a node the document does not number.
+pub unsafe fn node_value(d: *const ViewDir, m: u32, low: u32) -> Result<u32, bool> {
+    let doc = doc(d, m);
+    if doc.line_span(low) != u64::MAX {
+        return Err(true);
+    }
+    let l = doc.number(low);
+    if l == rerail_reads::views::NO_ROW {
+        return Err(false);
+    }
+    Ok(doc.value(l))
+}
+
 /// Node `low`'s preorder key in directory `d`'s document `m` (`@rr_node_order`, `ARITH_NODE_ORDER`; the `order`
 /// view's column 1, `Doc::order_row`): none for a node the document does not number, as the host's
 /// (`LongTexts::order_any`).
@@ -120,39 +168,40 @@ impl<'a> At<'a> {
         &self.d
     }
 
-    /// Its column `col`.
+    /// Its column `col` (a row alone: its unit climbed, no walk on from a row before).
     #[inline]
     pub fn col(&self, c: u32) -> u64 {
-        col(&self.d, self.k, self.r, c)
+        col(&self.d, &mut rerail_reads::units::UnitWalk::new(), self.k, self.r, c)
     }
 }
 
-/// The last view (`views::VIEWS`), `doc`: a kind past it reads it.
+/// The last view (`views::VIEWS`), `def_unit`: a kind past it reads it.
 pub const LAST_VIEW: u32 = (rerail_reads::views::VIEWS.len() - 1) as u32;
 
 /// Column `col` of view `k`'s (`views::VIEWS`) row `r` of document `d`: through `d`, which keeps the tape node it last
-/// selected, so a row's columns select it once.
+/// selected, so a row's columns select it once, and `def_unit`'s by the reader's walk of `d`'s units (`units`, reset
+/// for `d`).
 #[inline]
-pub fn col(d: &Doc<'_>, k: u32, r: u32, col: u32) -> u64 {
+pub fn col(d: &Doc<'_>, units: &mut rerail_reads::units::UnitWalk, k: u32, r: u32, col: u32) -> u64 {
     (match k {
         0 => d.node(r, col),
         1 => d.child(r, col),
         2 => d.field(r, col),
         3 => d.core(r, col),
         4 => d.line(r, col),
-        5 => d.loc(Place::Line, r, col),
-        6 => d.loc(Place::EndLine, r, col),
-        7 => d.loc(Place::Col, r, col),
-        8 => d.loc(Place::Docof, r, col),
+        // A token's `Loc` views (13 to 16, decision 0724 §3) read as a node's: a row is its position.
+        5 | 13 => d.loc(Place::Line, r, col),
+        6 | 14 => d.loc(Place::EndLine, r, col),
+        7 | 15 => d.loc(Place::Col, r, col),
+        8 | 16 => d.loc(Place::Docof, r, col),
         9 => d.tape_row(r, col),
         10 => d.depth_row(r, col),
         11 => d.order_row(r, col),
         12 => d.op(r, col),
-        13 => d.token_loc(Place::Line, r, col),
-        14 => d.token_loc(Place::EndLine, r, col),
-        15 => d.token_loc(Place::Col, r, col),
-        16 => d.token_loc(Place::Docof, r, col),
-        _ => d.doc(col),
+        17 => d.doc(col),
+        18 => d.visit(r, col),
+        19 => d.text_row(r, col),
+        _ => d.unit_walked(r, col, units),
     }) as u64
 }
 

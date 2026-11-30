@@ -26,6 +26,7 @@ mod nearest;
 pub mod parts;
 pub mod text;
 pub mod kept;
+pub mod doc_key;
 pub use merge::{DropRepeated, MergeIdentical, congruence};
 pub use prune::Prune;
 pub use nearest::Nearest;
@@ -337,6 +338,8 @@ pub(super) fn front_of(version: Arc<Version>, dialect: crate::code_rule_dsl::lan
         p.program(&mut kept::Kept);
     }
     p.program(&mut simplify::BaseInputs);
+    // Each per-file relation keyed by its document, each per-file rule read over one (decision 0729 rule 2).
+    p.program(&mut doc_key::DocKey);
     // Only the rules an output reads, directly or through other rules (T's front prunes the same way).
     p.program(&mut prune::Prune::default());
     // Bodies simplified (decision 0038), then pruned again.
@@ -443,7 +446,11 @@ pub fn run(version: Arc<Version>, factorize: bool, last: Option<Run>, bound: imp
     for line in &demand.lines {
         crate::code_rule_dsl::logic::profile::decision("export demand", || line.clone());
     }
-    let located = crate::code_rule_dsl::typing::file_local::locate_all(&mut p, &mut pushed);
+    let located = crate::code_rule_dsl::typing::file_local::locate_all(&mut p);
+    // A located rule reads its document by `docof` of the place it binds (`Locate`'s `Doc::Through`), written after the
+    // reads were written by their values' types: a match's or a line's `docof` read as its own type's (decision 0724
+    // §3), or it has no row (a match's located rows were none: `match_all` over a node's text gave no finding).
+    p.program(&mut lowering_tail::TypedReads);
     let mut merge = MergeIdentical::default();
     let mut repeats = DropRepeated::default();
     if std::env::var("RERAIL_SAME").is_ok_and(|v| v == "off") {

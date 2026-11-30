@@ -92,6 +92,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_line", params: &[I32], ret: I32, hot: true, body: line },
     Read { family: Family::Tape, name: "tape_line_start", params: &[I32], ret: I32, hot: true, body: line_start },
     Read { family: Family::Tape, name: "tape_has_kind", params: &[I32, I32], ret: I32, hot: true, body: has_kind },
+    Read { family: Family::Tape, name: "tape_cells", params: &[], ret: I32, hot: true, body: cells },
     Read { family: Family::Relation, name: "rows_col", params: &[I32], ret: I64, hot: true, body: crate::relation::rows_col },
     Read { family: Family::Relation, name: "col_at", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_at },
     Read { family: Family::Relation, name: "col_get", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_get },
@@ -115,12 +116,6 @@ pub const READS: &[Read] = &[
     Read { family: Family::Relation, name: "num_is", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::is },
     Read { family: Family::Relation, name: "num_rank", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::rank },
     Read { family: Family::Relation, name: "num_select", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::select },
-    Read { family: Family::Relation, name: "num_granule", params: &[I32, I32], ret: I64, hot: false, body: crate::id_reads::granule },
-    Read { family: Family::Relation, name: "num_low_of", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::low_of },
-    Read { family: Family::Relation, name: "num_number_in", params: &[I32, I32, I32, I32], ret: I32, hot: false, body: crate::id_reads::number_in },
-    Read { family: Family::Relation, name: "num_number_of", params: &[I32], ret: I64, hot: true, body: crate::id_reads::number_of },
-    Read { family: Family::Relation, name: "num_order_of", params: &[I32], ret: I32, hot: true, body: crate::id_reads::order_of },
-    Read { family: Family::Relation, name: "num_number_of_order", params: &[I32], ret: I32, hot: true, body: crate::id_reads::number_of_order },
     // A view's rows (decision 0353 step 4c): row `l` of the document's rows, column `col`.
     Read { family: Family::Lines, name: "lines_select", params: &[I32, I32], ret: I32, hot: false, body: line_select },
     Read { family: Family::Lines, name: "lines_line", params: &[I32], ret: I32, hot: true, body: lines_line },
@@ -166,6 +161,9 @@ pub const READS: &[Read] = &[
     Read { family: Family::View, name: "view_field_first", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_first },
     Read { family: Family::View, name: "view_field_next", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_next },
     Read { family: Family::View, name: "view_end", params: &[I32], ret: I32, hot: false, body: crate::view_reads::end },
+    Read { family: Family::View, name: "view_unit_root", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_root },
+    Read { family: Family::View, name: "view_unit_wrapped", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_wrapped },
+    Read { family: Family::View, name: "view_unit_step", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_step },
     // `tape`, `ast_depth` and `node_order` read in place (decision 0353 step 6: they were uploaded from the host).
     Read { family: Family::View, name: "view_tape", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tape },
     Read { family: Family::View, name: "view_depth", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::depth },
@@ -208,12 +206,31 @@ pub const READS: &[Read] = &[
     // A `Loc` view probed by its id (`docof`'s, decision 0706 step 0): the id's position, no index of the view. Last,
     // so no other read's number moves.
     Read { family: Family::View, name: "view_loc_number", params: &[I32], ret: I32, hot: false, body: crate::view_reads::loc_number },
-    // A token's `Loc` views (decision 0724 §3): its document's tokens alone, which a node's leave out. Last, so no other
-    // read's number moves.
-    Read { family: Family::View, name: "view_tok_line", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_line },
-    Read { family: Family::View, name: "view_tok_end", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_end },
-    Read { family: Family::View, name: "view_tok_col", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_col },
-    Read { family: Family::View, name: "view_tok_docof", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_docof },
+    // `visit_index` read in place: each node's id and its place in the visit order, in its entry's `visits`. Last, so
+    // no other read's number moves.
+    Read { family: Family::View, name: "view_visit", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::visit },
+    // `text` read in place: each node's and position's id with text and its text's atom, in its entry's `texts`. Last,
+    // so no other read's number moves.
+    Read { family: Family::View, name: "view_text", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::text },
+    // `def_unit` read in place: each node's id and its unit's, climbed by its language's granule flags in its entry's
+    // `unit_flags`. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_unit", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::unit },
+    // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
+    // hop). Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
+    // A numbered node's kind flags (`granules::kind_flags`: a unit's, `name`'s), its code's byte in its language's
+    // table in its entry's `unit_flags`: what `@rr_node_name` reads of its kind. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_kind_flags", params: &[I32], ret: I32, hot: false, body: crate::view_reads::kind_flags },
+    // A numbered node's operator at a place (`op_at`'s, `@rr_node_op_at` on the device): a walk of its tape children by
+    // their codes' `KIND_OPERATOR`, its name atom. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_op_at", params: &[I32, I32], ret: I32, hot: false, body: crate::view_reads::op_at },
+    // A numbered node's value's atom (`value`'s, `@rr_node_value` on the device), its local id's in its entry's
+    // `values`. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_value", params: &[I32], ret: I32, hot: false, body: crate::view_reads::value },
+    // A node cell's document and tape position (decision 0724 §9): a based cell's from its page, a keyed one's by its
+    // key (the descriptor is the directory). Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
+    Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by
@@ -523,7 +540,7 @@ pub struct B<'a, 'c> {
     /// The tape's view (the tape's family alone).
     view: Option<Value>,
     /// A view read's tape: its base and its view (the view's family alone).
-    doc_tape: Option<(Value, Value)>,
+    pub(crate) doc_tape: Option<(Value, Value)>,
     /// A view read's lines' base (the view's family alone).
     lines: Option<Value>,
     /// A view read's codes' directory (the view's family alone).
@@ -1036,6 +1053,12 @@ fn f16_side_of(b: &mut B<'_, '_>, k: Value, i: Value) -> Value {
 }
 
 /// The node's subtree's size (itself and its descendants).
+/// The view's node cells' base and one where the batch's cells are based, else 0 (`TapeView::cells`, decision 0724
+/// §9): a view's read reaches the view through the tape's reads, which take it where it lies (a kernel's `v`).
+fn cells(b: &mut B<'_, '_>) -> Value {
+    b.view(at::CELLS)
+}
+
 fn size(b: &mut B<'_, '_>) -> Value {
     b.by_format(
         I32,
@@ -3056,6 +3079,7 @@ mod ukl_header {
             ("LINES", off(at::LINES)),
             ("LINE_COUNT", off(at::LINE_COUNT)),
             ("PRESENCE", off(at::PRESENCE)),
+            ("CELLS", off(at::CELLS)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
             ("K", F16_K.into()),

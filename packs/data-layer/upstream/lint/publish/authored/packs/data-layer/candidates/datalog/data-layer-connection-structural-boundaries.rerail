@@ -42,7 +42,8 @@ cs_fdef("function_definition").
 .decl cs_metric_doc(d: number, p: symbol)
 .decl cs_mixin(s: symbol)
 .decl cs_over(d: number, k: number)
-.decl cs_present(p: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl cs_present(p: symbol) cross_file staged
 .decl cs_receiver(o: node, r: node)
 .decl cs_residual(s: symbol)
 .decl cs_role(r: symbol, p: symbol)

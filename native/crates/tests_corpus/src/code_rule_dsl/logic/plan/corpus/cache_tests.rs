@@ -10,15 +10,18 @@ use std::path::Path;
 const PROGRAM: &str = r#"
 .decl def(n: node, q: symbol)
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
-.decl imp(q: symbol)
-imp(@dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl body(q: symbol, b: symbol)
-body(q, b) :- def(n, q), field(n, "body", bn), text(bn, b).
+.decl imp(d: doc, q: symbol)
+imp(d, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x), docof(n, d).
+.decl body(d: doc, q: symbol, b: symbol)
+body(d, q, b) :- def(n, q), field(n, "body", bn), text(bn, b), docof(n, d).
+.decl defined(d: doc, q: symbol)
+defined(d, q) :- def(n, q), docof(n, d).
+// A file's import of another file's function: across files, declared (decision 0729 rule 3).
 .cache info by key
-.decl key(q: symbol, v: symbol)
-key(q, "V") :- imp(q), def(_, q).
-.decl info(q: symbol, v: symbol, b: symbol)
-info(q, v, b) :- key(q, v), body(q, b).
+.decl key(q: symbol, v: symbol) cross_file
+key(q, "V") :- imp(_, q), defined(_, q).
+.decl info(q: symbol, v: symbol, b: symbol) cross_file
+info(q, v, b) :- key(q, v), body(_, q, b).
 .output info
 "#;
 
@@ -119,8 +122,8 @@ fn a_cache_is_facts_and_a_version_bump_derives_it_again() {
 #[test]
 fn a_cache_keyed_by_a_digest_keeps_it_as_a_symbol() {
     let program = PROGRAM
-        .replace(".decl key(q: symbol, v: symbol)\nkey(q, \"V\") :- imp(q), def(_, q).", ".decl key(q: symbol, h: digest, v: symbol)\nkey(q, h, \"v1\") :- imp(q), body(q, b), h = @sha256(b).")
-        .replace(".decl info(q: symbol, v: symbol, b: symbol)\ninfo(q, v, b) :- key(q, v), body(q, b).", ".decl info(q: symbol, h: digest, b: symbol)\ninfo(q, h, b) :- key(q, h, _), body(q, b).");
+        .replace(".decl key(q: symbol, v: symbol) cross_file\nkey(q, \"V\") :- imp(_, q), defined(_, q).", ".decl key(q: symbol, h: digest, v: symbol) cross_file\nkey(q, h, \"v1\") :- imp(_, q), body(_, q, b), h = @sha256(b).")
+        .replace(".decl info(q: symbol, v: symbol, b: symbol) cross_file\ninfo(q, v, b) :- key(q, v), body(_, q, b).", ".decl info(q: symbol, h: digest, b: symbol) cross_file\ninfo(q, h, b) :- key(q, h, _), body(_, q, b).");
     assert!(program.contains("h: digest, v: symbol") && program.contains("info(q, h, b)"), "{program}");
     let c = Corpus::of("cache-digest", &program);
     c.write("a.py", "def f():\n    pass\n");

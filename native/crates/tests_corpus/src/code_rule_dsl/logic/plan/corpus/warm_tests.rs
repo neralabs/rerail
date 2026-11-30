@@ -14,14 +14,16 @@ use crate::code_rule_dsl::typing::file_local::Binding;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Cross-file: identifiers of two files joined on their text. Each side's `kind`, `text` and `docof` go into its
-/// file's chunk (the push's attributes, 7ff884a7aa), so the cross part reads no base relation: every file's document
+/// Cross-file: identifiers of two files joined on their text. Each file gives its identifiers' texts with its document
+/// (`ident_in`), so the cross part reads no base relation (decision 0727): every file's document
 /// is in phase 1's corpus batch (`sources.rerail` reads `doc`), which `Ran::corpus` counts with the run's. (A
 /// cross-file `finding` would be decoded off the run's own batch, but its stratum runs again on a warm run by design,
 /// `kept_strata::Part`: the hosted tests below read it.)
 const PROGRAM: &str = r#"
+.decl ident_in(t: symbol, d: doc)
+ident_in(t, d) :- kind(a, "identifier"), text(a, t), docof(a, d).
 .decl named(t: symbol) cross_file
-named(t) :- kind(a, "identifier"), text(a, t), docof(a, d), kind(b, "identifier"), text(b, t), docof(b, e), d < e, contains("o", t).
+named(t) :- ident_in(t, d), ident_in(t, e), d < e, contains("o", t).
 .output named
 "#;
 
@@ -268,10 +270,10 @@ fn a_warm_edits_own_batch_makes_the_changed_document_alone() {
 }
 
 /// A JavaScript run over the scripts HTML files hold (`.embedded on`, decision 0470 step 2): each name a script calls
-/// that `d.js` defines, at its line. `defines` is the names any file defines, staged before the program (decision
-/// 0709), and `named` and `finding` read it in the calling file: no node crosses, a finding's place neither
+/// that `d.js` defines, at its line. `defines` is the names any file defines, declared `cross_file staged` and so
+/// staged before the program (decisions 0709, 0729 rule 4), and `named` and `finding` read it in the calling file: no node crosses, a finding's place neither
 /// (decision 0727).
-const HOSTED: &str = ".language javascript\n.embedded on\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"identifier\"), text(c, x).\n.decl defined(x: symbol, f: number)\ndefined(x, f) :- kind(d, \"function_declaration\"), field(d, \"name\", n), text(n, x), docof(d, f).\n.decl defines(x: symbol)\ndefines(x) :- defined(x, _).\n.decl named(x: symbol, l: number)\nnamed(x, l) :- called(c, x), defines(x), node_line_number(c, l).\n.decl finding(category: symbol, q: symbol, n: node)\nfinding(\"used\", x, c) :- called(c, x), defines(x).\n.output named, finding\n";
+const HOSTED: &str = ".language javascript\n.embedded on\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"identifier\"), text(c, x).\n.decl defined(x: symbol, f: number)\ndefined(x, f) :- kind(d, \"function_declaration\"), field(d, \"name\", n), text(n, x), docof(d, f).\n.decl defines(x: symbol) cross_file staged\ndefines(x) :- defined(x, _).\n.decl named(x: symbol, l: number)\nnamed(x, l) :- called(c, x), defines(x), node_line_number(c, l).\n.decl finding(category: symbol, q: symbol, n: node)\nfinding(\"used\", x, c) :- called(c, x), defines(x).\n.output named, finding\n";
 
 /// The host files, HTML files whose scripts call `foo`, and the script of the run's own grammar that defines it.
 const HOSTS: &[(&str, &str)] = &[

@@ -1690,7 +1690,6 @@ pub enum TailStep {
     ScopeGlobs,
     /// Both rounds of `lower::ON_REQUEST`.
     SourcesOnRequest,
-    OrderNodes,
     DeclareAxes,
     /// Each place read by its value's type (decision 0724 step 3), once the findings' and core's reads are written: its
     /// types inferred over every rule's heads, so the whole program's.
@@ -1707,9 +1706,9 @@ pub enum TailStep {
 }
 
 /// The tail's steps in the order `whole` runs them.
-pub const TAIL: [TailStep; 28] = {
+pub const TAIL: [TailStep; 27] = {
     use TailStep::*;
-    [ContextPasses, CrossingCycles, HostCopiesOut, PassesOnce, Declared, ThreeValued, Findings, CoreDecls, SpanPatterns, GrammarNames, BuiltinsOut, WithinRead, KindSets, Unit, BooleanRelations, ScopeGlobs, SourcesOnRequest, OrderNodes, DeclareAxes, TypedReads, Checks, AggregateDemand, Unit, LiteralsOnce, DropSelfRules, DropRepeated, FactsOnce, Widen]
+    [ContextPasses, CrossingCycles, HostCopiesOut, PassesOnce, Declared, ThreeValued, Findings, CoreDecls, SpanPatterns, GrammarNames, BuiltinsOut, WithinRead, KindSets, Unit, BooleanRelations, ScopeGlobs, SourcesOnRequest, DeclareAxes, TypedReads, Checks, AggregateDemand, Unit, LiteralsOnce, DropSelfRules, DropRepeated, FactsOnce, Widen]
 };
 
 /// The tail's steps that read what the whole program reads (decision 0639 §6, downward), in `TAIL`'s order: those
@@ -1873,9 +1872,6 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                 TailStep::SourcesOnRequest => {
                     p.program(&mut SourcesOnRequest { round: lower::ON_REQUEST[part] });
                 }
-                TailStep::OrderNodes => {
-                    p.program(&mut lowering_tail::OrderNodes);
-                }
                 TailStep::DeclareAxes => {
                     p.program(&mut lowering_tail::DeclareAxes);
                 }
@@ -1988,7 +1984,7 @@ impl TailStep {
             // which its readers read; a context's pass, which each module that reads it states as its scope makes it,
             // and the host's copies its instance, made in a reader, holds.
             AggregateDemand | Widen | WithinRead | PassesOnce | HostCopiesOut => Place::Across,
-            Declared | Findings | CoreDecls | GrammarNames | BuiltinsOut | Unit | BooleanRelations | ScopeGlobs | OrderNodes | DeclareAxes | LiteralsOnce | DropSelfRules | DropRepeated | FactsOnce => Place::Local,
+            Declared | Findings | CoreDecls | GrammarNames | BuiltinsOut | Unit | BooleanRelations | ScopeGlobs | DeclareAxes | LiteralsOnce | DropSelfRules | DropRepeated | FactsOnce => Place::Local,
         }
     }
 }
@@ -2099,7 +2095,7 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
 
 /// The alias the library linked from modules `keys` is kept under.
 /// The values of the switches that change lowering (`plan::corpus::COMBINING`: `RERAIL_NODE_SOURCES` in
-/// `on_request::SourcesOnRequest`, `RERAIL_ORDER_RAW` and `RERAIL_NODE_IDS` in `lowering_tail::OrderNodes`), for an image's
+/// `on_request::SourcesOnRequest`, `RERAIL_NODE_IDS` in the ids a lowering reads), for an image's
 /// key: an image lowered under one value is not another's. Only those set: an unset switch keeps the key every run
 /// has had, and the engine's shipped images (decision 0264) with it.
 fn switched(bytes: &mut Vec<u8>) {
@@ -3500,7 +3496,7 @@ mod key_tests {
         let mut bytes = format!("rerail linked library {}\0{}\0", crate::code_rule_dsl::logic::program_image::FORMAT, crate::code_rule_dsl::build_ids::engine()).into_bytes();
         bytes.extend_from_slice(&scope[0].sha256_bytes().unwrap_or_default());
         assert_eq!(default.2, crate::content_store::HashKey::sha256(&bytes));
-        for switch in ["RERAIL_NODE_SOURCES", "RERAIL_ORDER_RAW", "RERAIL_NODE_IDS"] {
+        for switch in ["RERAIL_NODE_SOURCES", "RERAIL_NODE_IDS"] {
             let _set = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[(switch, "eager")]);
             assert_ne!(program_key("x(1).", &scope), default.0, "{switch}");
             assert_ne!(planned_key(&plan).unwrap(), default.1, "{switch}");

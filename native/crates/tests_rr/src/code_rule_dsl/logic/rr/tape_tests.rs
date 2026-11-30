@@ -230,6 +230,37 @@ fn a_rule_about_rules_runs_over_rule_files() {
     assert!(found[0].0.ends_with("a.rerail") && found[1].0.ends_with("c.rerail"), "{found:?}");
 }
 
+/// `packs/rr/rr-substr-sql-numbering.rerail` flags an `@substr` written with SQL's numbering: a start of 1 (RR102), a
+/// start of `@length(h) + 1` or `@add(@length(h), 1)` (RR103), two arguments (RR104); a start of 0 or of `@length(h)`
+/// is fine.
+#[test]
+fn a_substr_with_sql_numbering_is_found() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-substr");
+    std::fs::create_dir_all(&root).unwrap();
+    let lines = [
+        "a(n) :- b(n), @substr(n, 1, 1) != \"_\".",
+        "a(n) :- b(n), @substr(n, 0, 1) != \"_\".",
+        "c(t, q) :- d(t, h), q = @substr(t, @length(h) + 1, @length(t)).",
+        "c(t, q) :- d(t, h), q = @substr(t, @add(@length(h), 1), @length(t)).",
+        "c(t, q) :- d(t, h), q = @substr(t, @length(h), @length(t)).",
+        "e(p, q) :- f(p), q = @substr(p, 5).",
+    ];
+    let src = format!(".decl a(n: symbol)\n.decl b(n: symbol)\n.decl c(t: symbol, q: symbol)\n.decl d(t: symbol, h: symbol)\n.decl e(p: symbol, q: symbol)\n.decl f(p: symbol)\n{}\n", lines.join("\n"));
+    std::fs::write(root.join("a.rerail"), &src).unwrap();
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-substr-sql-numbering.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join("out"), &serde_json::Value::Null).unwrap();
+    let mut found: Vec<(i64, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1), d["code"].as_str().or(d["rule"].as_str()).unwrap_or("").to_owned()))
+        .collect();
+    found.sort();
+    let _ = std::fs::remove_dir_all(&root);
+    let want: Vec<(i64, String)> = [(7, "RR102"), (9, "RR103"), (10, "RR103"), (12, "RR104")].iter().map(|(l, c)| (*l, (*c).to_owned())).collect();
+    assert_eq!(found, want, "{report:#}");
+}
+
 /// `packs/ukl/ukl-join-one-candidate-walk.rerail` (decision 0672) holds the join program's kernel to one candidate walk
 /// a body, each walker reached from one site: its own cases (a stage body of its own, a second walk, a walker called
 /// twice; the kernel's shape), then the kernel itself, `join_stages.uglykl`'s expansion read as C, with nothing to
@@ -894,6 +925,364 @@ fn ruff_ruf013_finds_an_implicit_optional() {
     assert_eq!(lines, [3], "{report:#}");
 }
 
+/// Decision 0727 checked with rules (`packs/rr/rr-cross-part-reads-a-base-relation.rerail`): the findings of `rule`
+/// over `root`, each `file:line relation reads base` (its relative path, its line, the rule's head and the base
+/// relation read).
+fn cross_base_reads(root: &std::path::Path, out: &std::path::Path) -> Vec<String> {
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-cross-part-reads-a-base-relation.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, root, out, &serde_json::Value::Null).unwrap();
+    let mut found: Vec<String> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let file = d["file"].as_str().or(d["path"].as_str()).unwrap_or("");
+            let line = d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1);
+            let p = &d["parameters"];
+            format!("{file}:{line} {} reads {}", p["h"].as_str().unwrap_or("?"), p["r"].as_str().unwrap_or("?"))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// A root holding the library's core.rerail (`lib/core.rerail`, which names the base relations) and `files`.
+fn cross_base_root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::copy(crate::source_tree::native().join("../docs/rule-syntax/lib/core.rerail"), root.join("lib/core.rerail")).unwrap();
+    for (path, text) in files {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    root
+}
+
+/// A cross-file relation's rule reading `doc` is found; one reading what the files derive from it is not. What is
+/// cross-file is what is declared so (decision 0729): `closes`, declared `cross_file`, is, and its read of `doc` is
+/// found; `reach` is not, and its rules are per file; `named`, declared `staged`, is derived per document in a stage,
+/// and its read of `doc` is not found; `wide`, staged too, is derived from the cross-file `dep`, in the stage's cross
+/// part, and its read of `doc` is found.
+#[test]
+fn a_cross_part_read_of_a_base_relation_is_found() {
+    let bad = r#".decl dep_from(a: number, m: symbol)
+dep_from(a, m) :- impmod(i, m), docof(i, a).
+.decl dep(a: number, b: number) cross_file
+dep(a, b) :- dep_from(a, m), doc(b, _, m).
+.decl reach(a: number, b: number)
+reach(a, b) :- dep(a, b).
+.decl closes(ma: symbol, m: symbol) cross_file
+closes(ma, m) :- dep_from(a, m), doc(a, _, ma), reach(_, a).
+.decl named(m: symbol) staged
+named(m) :- doc(_, _, m).
+.violation CYC(at: node) code "CYC" "x"
+CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
+.decl wide(m: symbol) cross_file staged
+wide(m) :- dep(a, _), doc(a, _, m).
+"#;
+    let good = r#".decl dep_from(a: number, m: symbol)
+dep_from(a, m) :- impmod(i, m), docof(i, a).
+.decl mod_doc(d: number, m: symbol)
+mod_doc(d, m) :- doc(d, _, m).
+.decl dep(a: number, b: number) cross_file
+dep(a, b) :- dep_from(a, m), mod_doc(b, m).
+"#;
+    let root = cross_base_root("rr-cross-base", &[("bad.rerail", bad), ("good.rerail", good)]);
+    let found = cross_base_reads(&root, &root.with_extension("out"));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(root.with_extension("out"));
+    assert_eq!(found, ["bad.rerail:14 wide reads doc", "bad.rerail:4 dep reads doc", "bad.rerail:8 closes reads doc"]);
+}
+
+/// Decision 0729 checked with rules (`packs/rr/rr-document-columns.rerail`): the findings over `root`, each `file:line
+/// code` and the finding's relations (its head and the relation read, or the relation and its place type).
+fn document_findings(root: &std::path::Path, out: &std::path::Path) -> Vec<String> {
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-document-columns.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, root, out, &serde_json::Value::Null).unwrap();
+    let mut found: Vec<String> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let file = d["file"].as_str().or(d["path"].as_str()).unwrap_or("");
+            let line = d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1);
+            let code = d["code"].as_str().or(d["rule"].as_str()).unwrap_or("?");
+            let p = &d["parameters"];
+            let names: Vec<&str> = ["h", "r", "t"].iter().filter_map(|k| p[*k].as_str()).collect();
+            format!("{file}:{line} {code} {}", names.join(" "))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Each break of 0729's rules is found, and none in the same program written to them: a cross-file relation reading a
+/// per-file one that names no document (RR320), one holding a node (RR321), a per-file rule reading a cross-file
+/// relation not staged (RR322), one reading the run's relation of no document (RR323, `file_line`), one naming two
+/// documents no place ties (RR303), one binding no document that negates a document's relation (RR324), a staged relation's rule that reads a cross-file one (the stage's cross part) reading
+/// a per-file one that names no document (RR320). An input (`py_names__reads_at`, derived by no rule) and a run
+/// constant are read anywhere; a staged relation, a stage's cross part's too, is a route into a file.
+#[test]
+fn a_relation_that_names_no_document_is_found() {
+    let bad = r#".decl imp(m: symbol)
+imp(m) :- kind(i, "import"), text(i, m).
+.decl dep(a: doc, m: symbol) cross_file
+dep(a, m) :- imp(m), mod_doc(a, m).
+.decl mod_doc(d: doc, m: symbol)
+mod_doc(d, m) :- doc(d, _, m).
+.decl held(n: node, m: symbol) cross_file
+held(n, m) :- defs(n, m).
+.decl defs(d: doc, n: node, m: symbol)
+defs(d, n, m) :- kind(n, "def"), text(n, m), docof(n, d).
+.decl late(m: symbol)
+late(m) :- dep(_, m).
+.decl wide(m: symbol) cross_file staged
+wide(m) :- dep(_, m), imp(m).
+.decl ln(t: symbol)
+ln(t) :- file_line(p, _, t), doc(_, p, _).
+.decl imp2(d: doc, m: symbol)
+imp2(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
+.decl key(q: symbol)
+key(q) :- imp2(_, q), defs(_, _, q).
+.decl want_m(m: symbol)
+want_m("a").
+.decl gone(m: symbol)
+gone(m) :- want_m(m), !imp2(_, m).
+"#;
+    let good = r#".decl imp(d: doc, m: symbol)
+imp(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
+.decl mod_doc(d: doc, m: symbol)
+mod_doc(d, m) :- doc(d, _, m).
+.decl dep(a: doc, b: doc) cross_file
+dep(a, b) :- imp(a, m), mod_doc(b, m).
+.decl named(m: symbol) staged
+named(m) :- imp(_, m), dep(_, _).
+.decl py_names__reads_at(p: symbol, m: symbol)
+.decl sides(s: symbol)
+sides("left").
+.decl seen(m: symbol) cross_file
+seen(m) :- py_names__reads_at(_, m), sides(_), named(m).
+.violation UNUSED(at: node) code "U" "x"
+UNUSED(i) :- kind(i, "import"), text(i, m), !named(m), py_names__reads_at(_, m).
+.decl reached(m: symbol) cross_file staged
+reached(m) :- dep(a, _), mod_doc(a, m).
+.violation FAR(at: node) code "F" "x"
+FAR(i) :- kind(i, "import"), text(i, m), reached(m).
+.decl sg(m: symbol)
+.callable sg f
+sg(m) :- kind(n, "x"), text(n, m).
+.decl ask(m: symbol) cross_file
+ask(m) :- sg(m).
+.decl pair(a: node, b: node)
+pair(a, b) :- kind(a, "def"), kind(b, "def").
+.decl seen2(m: symbol) cross_file staged
+seen2(m) :- imp(_, m).
+.decl gone(m: symbol)
+gone(m) :- sides(m), !seen2(m).
+.decl lines(t: symbol) cross_file
+lines(t) :- file_line("a.txt", _, t).
+.decl tied(q: symbol)
+tied(q) :- imp(d, q), mod_doc(d, q).
+"#;
+    // A library file's relations as the program that includes it declares them (`py-names-handed` in `py_names`):
+    // `res`, `cross_file staged`, is read per file; the library's cross-file `h_cls` reads the program's staged `cls`.
+    let handed = r#".decl res(k: symbol, q: symbol) cross_file staged
+res(k, k) :- sym_at(k).
+.decl sym_at(k: symbol) staged
+sym_at(k) :- kind(n, "name"), text(n, k).
+.decl h_cls(q: symbol) cross_file
+h_cls(q) :- cls(q).
+"#;
+    let names = r#"#include "handed.rerail"
+.decl cls(q: symbol) staged
+cls(q) :- kind(n, "class"), text(n, q).
+.decl handed(q: symbol)
+handed(q) :- res(_, q).
+#include "env.rerail"
+unit(t) :- kind(n, "unit"), text(n, t).
+.decl req(t: symbol) cross_file
+req(t) :- unit(t).
+"#;
+    // A library's relation another file derives from its own facts (`c_tu` of `c/env`, derived in
+    // `compile-commands`): its rows are a document's, as the library declares the relation.
+    let env = ".decl unit(t: symbol) extensible\n";
+    // A program in T's shape declares the engine's facts as its own inputs: they are a document's still.
+    let own = ".decl text(n: node, s: symbol)\n.input text\n.decl tn(s: symbol)\ntn(s) :- text(_, s).\n.decl tw(s: symbol) cross_file\ntw(s) :- tn(s).\n";
+    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good), ("lib/handed.rerail", handed), ("lib/env.rerail", env), ("names.rerail", names), ("own.rerail", own)]);
+    let found = document_findings(&root, &root.with_extension("out"));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(root.with_extension("out"));
+    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:16 RR323 ln file_line", "bad.rerail:20 RR303 key defs", "bad.rerail:20 RR303 key imp2", "bad.rerail:24 RR324 gone imp2", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node", "names.rerail:9 RR320 req unit", "own.rerail:6 RR320 tw tn"]);
+}
+
+/// The rule files of the repository against 0729's rules: every finding, by rule, as the size of the rewrite. Each
+/// must be fixed; until then the count is printed and the test fails.
+#[test]
+fn no_rule_file_breaks_the_document_rules() {
+    // The rules read every rule file of the tree at once: 1 GB of device memory does not hold their rows.
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
+    let root = crate::source_tree::native().join("..");
+    let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-doc-columns-shipped");
+    let found: Vec<String> = document_findings(&root, &out).into_iter().filter(|f| !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
+    let _ = std::fs::remove_dir_all(&out);
+    let mut by_code: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for f in &found {
+        *by_code.entry(f.split(' ').nth(1).unwrap_or("?")).or_default() += 1;
+    }
+    assert!(found.is_empty(), "{} rules break decision 0729 ({by_code:?}):\n{}", found.len(), found.join("\n"));
+}
+
+/// No rule file of the repository reads a base relation in its cross part: the rule over every `.rerail` file under
+/// the root (the library, the packs, the engine's own programs).
+#[test]
+fn no_rule_file_reads_a_base_relation_in_its_cross_part() {
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
+    let root = crate::source_tree::native().join("..");
+    let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-cross-base-shipped");
+    // `packs/data-layer/upstream` too, rewritten to the rules (the user, decision 0729).
+    let found: Vec<String> = cross_base_reads(&root, &out).into_iter().filter(|f| !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
+    let _ = std::fs::remove_dir_all(&out);
+    assert!(found.is_empty(), "{} cross-file rules read a base relation (decision 0727):\n{}", found.len(), found.join("\n"));
+}
+
+/// No program a test runs reads a base relation in its cross part: each string of the tests' sources that holds a
+/// `.decl`, as a rule file of its own beside the library. Not the split's own unit tests (`typing/file_local`, the
+/// preparation's passes, the demand), whose programs cross files on purpose to test what the split moves and
+/// refuses, and run no cross part: the engine's check is the run's (`corpus.rs`). Nor the programs of `NOT_RUN`.
+#[test]
+fn no_test_program_reads_a_base_relation_in_its_cross_part() {
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
+    let found = test_program_findings("rr-cross-base-tests", cross_base_reads, |f, h| f.contains(&format!(" {h} reads ")));
+    assert!(found.is_empty(), "{} cross-file rules of the tests' programs read a base relation (decision 0727):\n{}", found.len(), found.join("\n"));
+}
+
+/// No program a test runs breaks 0729's rules (`no_rule_file_breaks_the_document_rules`, over the tests' programs as
+/// `no_test_program_reads_a_base_relation_in_its_cross_part` reads them).
+#[test]
+fn no_test_program_breaks_the_document_rules() {
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
+    let found = test_program_findings("rr-doc-columns-tests", document_findings, |f, h| f.split(" | ").nth(1).is_some_and(|g| g.split(' ').nth(2) == Some(h)));
+    let mut by_code: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for f in &found {
+        *by_code.entry(f.split(" RR").nth(1).map_or("?", |c| &c[..3])).or_default() += 1;
+    }
+    assert!(found.is_empty(), "{} rules of the tests' programs break decision 0729 (RR3xx: {by_code:?}):\n{}", found.len(), found.join("\n"));
+}
+
+/// The findings of `rule` over every program a test runs: each string of the tests' sources that holds a `.decl`, as
+/// a rule file of its own beside the library, with the test source its program is in and its rule's line. Not the
+/// split's own unit tests (`typing/file_local`, the preparation's passes, the demand), whose programs cross files on
+/// purpose to test what the split moves and refuses, and run no cross part. Nor the programs of `NOT_RUN`: a finding
+/// `of_head` its head.
+fn test_program_findings(name: &str, rule: fn(&std::path::Path, &std::path::Path) -> Vec<String>, of_head: fn(&str, &str) -> bool) -> Vec<String> {
+    let crates = crate::source_tree::native().join("crates");
+    let analysis_only = |p: &std::path::Path| {
+        let p = p.to_string_lossy();
+        ["/typing/file_local/", "/plan/corpus/preparation/", "/plan/demand/"].iter().any(|d| p.contains(d))
+    };
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut origin: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut stack = vec![crates];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests_rr/src/code_rule_dsl/logic/rr/tape_tests.rs") && !analysis_only(&p) {
+                // Not this file: its programs are the rules' examples, the bad among them.
+                let src = std::fs::read_to_string(&p).unwrap_or_default();
+                let rel = p.strip_prefix(crate::source_tree::native()).unwrap().to_string_lossy().replace(['/', '.'], "_");
+                for (i, s) in rust_strings(&src).into_iter().filter(|s| s.contains(".decl ")).enumerate() {
+                    let name = format!("t/{rel}_{i}.rerail");
+                    origin.insert(name.clone(), p.strip_prefix(crate::source_tree::native()).unwrap().to_string_lossy().into_owned());
+                    files.push((name, s));
+                }
+            }
+        }
+    }
+    let text: std::collections::BTreeMap<&str, &str> = files.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let root = cross_base_root(name, &files);
+    let found: Vec<String> = rule(&root, &root.with_extension("out"))
+        .into_iter()
+        .map(|f| {
+            let (at, _) = f.split_once(' ').unwrap_or((&f, ""));
+            let (file, line) = at.rsplit_once(':').unwrap_or((at, "0"));
+            let rule = text.get(file).and_then(|t| t.lines().nth(line.parse::<usize>().unwrap_or(1).saturating_sub(1))).unwrap_or("").trim();
+            format!("{} | {f} | {rule}", origin.get(file).map_or("?", String::as_str))
+        })
+        .filter(|f| !NOT_RUN.iter().any(|(src, head, _)| f.starts_with(&format!("{src} | ")) && of_head(f, head)))
+        .collect();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(root.with_extension("out"));
+    found
+}
+
+/// The tests' programs no run reads, by source and head, and why: the input of a rewrite or of an analysis, whose
+/// cross-file rule is its subject.
+const NOT_RUN: &[(&str, &str, &str)] = &[
+    ("crates/json_rules/src/code_rule_dsl/logic/json_rules/engine_dialect.rs", "h_eq", "the input of `host_reads_by_text`, whose output declares no crossing"),
+    ("crates/json_rules/src/code_rule_dsl/logic/json_rules/engine_dialect.rs", "F", "the input of `host_reads_by_text`, whose output declares no crossing"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr301_kinds", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR301 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr321_at", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR321 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr320_dep", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR320 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr322_seen", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR322 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr323_ls", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR323 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr303_key", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR303 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr324_gone", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR324 case: refused at load"),
+];
+
+/// The string literals of Rust source `src`: raw (`r#"…"#`) as written, plain ones with `\n`, `\"` and `\\` read.
+fn rust_strings(src: &str) -> Vec<String> {
+    let b = src.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == b'r' && b.get(i + 1) == Some(&b'#') && b.get(i + 2) == Some(&b'"') {
+            let start = i + 3;
+            let Some(end) = src[start..].find("\"#") else { break };
+            out.push(src[start..start + end].to_owned());
+            i = start + end + 2;
+        } else if b[i] == b'"' && (i == 0 || b[i - 1] != b'\'') {
+            let mut s = String::new();
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                if b[j] == b'\\' && j + 1 < b.len() {
+                    match b[j + 1] {
+                        b'n' => s.push('\n'),
+                        b'"' => s.push('"'),
+                        b'\\' => s.push('\\'),
+                        b'\n' => {
+                            j += 2;
+                            while j < b.len() && (b[j] == b' ' || b[j] == b'\n') {
+                                j += 1;
+                            }
+                            continue;
+                        }
+                        c => {
+                            s.push('\\');
+                            s.push(c as char);
+                        }
+                    }
+                    j += 2;
+                } else {
+                    s.push(b[j] as char);
+                    j += 1;
+                }
+            }
+            out.push(s);
+            i = j + 1;
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            i = src[i..].find('\n').map_or(b.len(), |n| i + n);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// The library's rules read a node's nearest member and the member's child that holds it as one literal,
 /// `nearest_in_field(n, a, S, "F")` or `nearest(n, a, S, p)` (`rr_near_child_<set>`, one row a node), not as
 /// `nearest(n, a, S)`, `field(a, _, p)` (or `child(a, p, _)`) and `within(n, p)`: that chain lists every node under `p`
@@ -963,8 +1352,10 @@ fn the_library_reads_a_nearest_members_child_as_one_literal() {
             let has = |rel: &str, a: &str, p: &str| atoms.iter().any(|(r, x)| r == rel && x.len() == 3 && ((rel == "field" && x[0] == a && x[2] == p) || (rel == "child" && x[0] == a && x[1] == p)));
             for (rel, x) in &atoms {
                 // `nearest(n, a, S, p), field(a, "F", p)`: `nearest_in_field(n, a, S, "F")`, no field read.
-                if rel == "nearest" && x.len() == 4 && let Some((_, w)) = atoms.iter().find(|(r, w)| r == "field" && w.len() == 3 && w[0] == x[1] && w[2] == x[3] && w[1].starts_with('"')) {
-                    found.push(format!("{}: {}: write nearest_in_field({}, {}, {}, {}) for nearest(.., {}) and its field", path.strip_prefix(&lib).unwrap().display(), head.trim(), x[0], x[1], x[2], w[1], x[3]));
+                if rel == "nearest" && x.len() == 4 {
+                    if let Some((_, w)) = atoms.iter().find(|(r, w)| r == "field" && w.len() == 3 && w[0] == x[1] && w[2] == x[3] && w[1].starts_with('"')) {
+                        found.push(format!("{}: {}: write nearest_in_field({}, {}, {}, {}) for nearest(.., {}) and its field", path.strip_prefix(&lib).unwrap().display(), head.trim(), x[0], x[1], x[2], w[1], x[3]));
+                    }
                 }
                 if rel != "nearest" || x.len() != 3 {
                     continue;

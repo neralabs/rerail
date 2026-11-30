@@ -52,7 +52,7 @@
 #include "data-layer/signing.rerail"
 
 // ---- 1. file classes -----------------------------------------------------------------------------------------------
-.decl la_in(d: number, what: symbol)                   // the script's _is_*_file tests
+.decl la_in(d: doc, what: symbol)                   // the script's _is_*_file tests
 la_in(d, "sensitive") :- doc(d, p, _), la_set("LAZY_SENSITIVE_EXACT_FILES", p).
 la_in(d, "sensitive") :- doc(d, p, _), la_set("LAZY_SENSITIVE_PREFIXES", x), prefix(x, p).
 la_in(d, "sensitive") :- doc(d, p, _),
@@ -359,7 +359,7 @@ la_at(f, w, l) :- la_canon_of(f, g), la_line(g, w, l).
 la_find(c, p, l, s) :- la_hit(c, d, l, s), doc(d, p, _).
 // la_hit(c, d, l, sym): la_find at its document's id, which places it in its file: the budget counts these across
 // files (la_over), where la_find, placed by its path, is the findings' (decision 0695).
-.decl la_hit(c: symbol, d: number, l: number, sym: symbol)
+.decl la_hit(c: symbol, d: doc, l: number, sym: symbol)
 la_hit(c, d, l, s) :- la_ffind(c, f, l), la_fact(f, d, s, _, _).
 la_hit(c, d, l, s) :- la_nfind(c, n, s), docof(n, d), node_line_number(n, l).
 .decl la_nfind(c: symbol, n: node, sym: symbol)
@@ -380,7 +380,7 @@ la_ffind("LA-012", f, l) :- la_fact(f, _, _, _, _), !la_legacy(f), la_first(f, "
 // of visit index j and line l. Found in the fact's file; the delegate, maybe another file's, is joined by its
 // symbol in the cross-file part, and the finding is a document key and a line (decision 0677), a hit the budget
 // counts (la_hit, decision 0695).
-.decl la_defer(d: number, s: symbol, k: number, j: number, l: number, t: symbol)
+.decl la_defer(d: doc, s: symbol, k: number, j: number, l: number, t: symbol)
 la_defer(d, s, k, j, l, t) :- la_fact(f, d, s, _, x), suffix("_lazy", x), !la_pure(f), node_line_number(f, k),
     la_deferred(f, c, t), visit_index(c, j), node_line_number(c, l).
 la_hit("LA-009", d, l, s) :- la_defer(d, s, k, i, l, t), la_eager_delegate(t),
@@ -411,7 +411,7 @@ la_server_phase("post_op").
 // la_eager_delegate(s): fact s does plan I/O itself, or calls something whose symbol ends in a plan I/O name. The
 // linter looks a deferred symbol up in every file's facts (facts_by_symbol): this is the set of those names, each
 // file's own, and a deferring file reads it by name (a stage, decision 0709; decision 0695).
-.decl la_eager_delegate(s: symbol)
+.decl la_eager_delegate(s: symbol) staged
 la_eager_delegate(s) :- la_fact(t, _, s, _, _), la_canon(t), la_has(t, "io").
 la_eager_delegate(s) :- la_fact(t, _, s, _, _), la_canon(t), la_call(t, c), la_func(c, g),
     la_local_last(t, g, x), la_set("PLAN_IO_NAMES", x).
@@ -420,7 +420,7 @@ la_eager_delegate(s) :- la_fact(t, _, s, _, _), la_canon(t), la_call(t, c), la_f
 // plan or grammar calls, each directly or down its calls. At f.
 la_ffind("LA-008", f, l) :- la_byname(d, x, f), la_in(d, "transaction"), la_byname(d, cat(x, "_async"), a),
     la_at(f, "grammar", _), la_at(a, "async", _), node_line_number(f, l).
-.decl la_byname(d: number, x: symbol, f: node)
+.decl la_byname(d: doc, x: symbol, f: node)
 la_byname(d, x, f) :- la_fact(f, d, _, _, x), count : { la_fact(g, d, _, _, x), g > f } = 0.
 
 // ---- 5. whole-file scans ---------------------------------------------------------------------------------------------------
@@ -455,7 +455,7 @@ la_dead_surface(x) :- la_set("DELETED_SCHEMA_SIDECAR_SURFACES", x).
 .input la_allow_line(IO=lines, filename="scripts/allowlists/lint_lazy_architecture_allowlist.txt")
 .decl la_script_line(l: number, t: symbol)
 .input la_script_line(IO=lines, filename="scripts/lint_lazy_architecture.py")
-.decl la_allowed(k: symbol)
+.decl la_allowed(k: symbol) staged
 la_allowed(k) :- la_allow_line(_, t), match("\\s*(?<k>[^#\\s](?:.*\\S)?)\\s*", t).
 allow_entry("lazy_architecture", k) :- la_allowed(k).
 allow_sig("lazy_architecture", "lint_lazy_architecture", s) :- la_script_line(_, t),
@@ -467,7 +467,7 @@ allow_sig("lazy_architecture", "lint_lazy_architecture", s) :- la_script_line(_,
 LA(@place(p, l), c, s) :- la_find(c, p, _, s), !la_allowed(cat(c, "::", s)), l = min k : { la_find(c, p, k, s) }.
 
 // The plugin checks the signature before reporting; a list that fails it is the only finding.
-.violation LA_000(at: node) code "LA-000" "The lazy-architecture allowlist has been modified without re-signing."
+.violation LA_000(at: node) cross_file code "LA-000" "The lazy-architecture allowlist has been modified without re-signing."
 LA_000(@place("scripts/lint_lazy_architecture.py", 1)) :- allow_sig("lazy_architecture", _, _),
     !allow_status("lazy_architecture", "valid").
 .gate LA_000
@@ -484,10 +484,10 @@ la_ceil(c, 0) :- la_ceiling(_, _), (c = "LA-013" ; c = "LA-017"), !la_ceiling(c,
 .violation LA_budget(at: node, c: symbol) code {c} "{c} count exceeds signed budget"
 LA_budget(@place(".ratchet-baselines/lint_lazy_architecture.json", 1), c) :- la_over(c).
 // la_over(c): code c's sites in every file, counted against its ceiling: a crossing meant (decision 0695).
-.decl la_over(c: symbol) cross_file
+.decl la_over(c: symbol) cross_file staged
 la_over(c) :- la_ceil(c, n), count : { la_hit(c, _, _, _) } > n.
 // Like the signature check, only where the script itself is present.
-.violation LA_000_budget(at: node) code "LA-000" "Could not load the lazy-architecture budget."
+.violation LA_000_budget(at: node) cross_file code "LA-000" "Could not load the lazy-architecture budget."
 .gate LA_000_budget
 LA_000_budget(@place(".ratchet-baselines/lint_lazy_architecture.json", 1)) :- allow_sig("lazy_architecture", _, _),
     la_set("RULES", c), !la_ceil(c, _).

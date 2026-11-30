@@ -701,6 +701,8 @@ fn count_binds(steps: &[Step]) -> usize {
 /// A chunk's columns and the program's values, kept from chunk to chunk.
 #[derive(Default)]
 pub(super) struct Scratch {
+    /// The chunk's node cells (`JoinRule::cells`): a `Word::Doc` column's documents read by them.
+    pub(super) cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
     pub(super) columns: Vec<Vector<i64>>,
     pub(super) params: Vector<i64>,
     pub(super) values: Vector<u64>,
@@ -964,7 +966,11 @@ impl Fused {
                     (&b[0], &mut a[k])
                 };
                 dst.clear();
-                dst.extend(src.iter().map(|&x| rerail_blocks::located::Located::key_wide(x)));
+                let cells = s.cells.as_deref();
+                dst.extend(src.iter().map(|&x| match cells {
+                    Some(c) if rerail_blocks::located::is_based_cell(x) => c.document(x).unwrap_or(-1),
+                    _ => rerail_blocks::located::Located::key_wide(x),
+                }));
             }
         }
         // On the stack (decision 0687): a fused chunk's columns and outputs are few.

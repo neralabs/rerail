@@ -43,11 +43,9 @@ pub const COMBINING: &[&str] = &[
     "RERAIL_SCOPE_GUARDS",
     // The combine's tail kept or run whole (`=whole`), or checked against the whole (`=check`, decision 0393).
     "RERAIL_COMBINE_TAIL",
-    // The `.rerail` lowering: source attributes answered eagerly (`on_request::SourcesOnRequest`), node ids compared raw
-    // (`lowering_tail::OrderNodes`).
+    // The `.rerail` lowering: source attributes answered eagerly (`on_request::SourcesOnRequest`).
     "RERAIL_NODE_SOURCES",
-    "RERAIL_ORDER_RAW",
-    // Node ids by definition or in preorder (`syntax::definition_ids`, read by `order_nodes`).
+    // Node ids as tape positions or in preorder (`syntax::node_ids`).
     "RERAIL_NODE_IDS",
     // Identical relations merged (`combining::same_relations`, in combining and again in preparing).
     "RERAIL_SAME",
@@ -192,6 +190,9 @@ pub struct Report {
     /// The run's own record (decision 0441: what it met of its limits, the trees it decoded), where it was the
     /// outermost run.
     pub run: Option<crate::code_rule_dsl::logic::run::Record>,
+    /// The outputs as the run wrote them, one image whole, where the outermost run names a frame (`reuse::Naming`):
+    /// moved to it (`reuse::record`), not read back from the file (0.27 s of a cold run's end); none otherwise.
+    pub outputs_image: Option<Vec<u8>>,
 }
 
 /// The parts of a run's combined program that `changes` reads, and nothing else: whether it reads `declared_ret`,

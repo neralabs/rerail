@@ -46,19 +46,19 @@ fn program(kind: &str) -> String {
 called(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x).
 .decl defined(d: node, x: symbol)
 defined(d, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x).
-.decl call_col(x: symbol, k: number)
-call_col(x, k) :- called(c, x), node_start_column(c, k).
-.decl def_name(x: symbol)
-def_name(x) :- defined(_, x).
+.decl call_col(d: doc, x: symbol, k: number)
+call_col(d, x, k) :- called(c, x), node_start_column(c, k), docof(c, d).
+.decl def_name(d: doc, x: symbol)
+def_name(d, x) :- defined(n, x), docof(n, d).
 .decl at(x: symbol, k: number) cross_file
-at(x, k) :- call_col(x, k), def_name(x).
-.decl def_in(a: number, x: symbol)
+at(x, k) :- call_col(_, x, k), def_name(_, x).
+.decl def_in(a: doc, x: symbol)
 def_in(a, x) :- defined(d, x), docof(d, a).
 .decl both(a: number, b: number, x: symbol) cross_file
 both(a, b, x) :- def_in(a, x), def_in(b, x), a != b.
-.decl doubled(x: symbol)
+.decl doubled(x: symbol) cross_file
 doubled(x) :- both(_, _, x).
-.decl many(x: symbol)
+.decl many(x: symbol) cross_file
 many(x) :- doubled(x), at(x, _).
 .decl flagged(n: node)
 flagged(n) :- kind(n, "assert_statement"), !kind(n, "{kind}").
@@ -173,9 +173,9 @@ fn a_new_builds_first_edit_counts_every_file_in_so_its_next_edit_is_steady() {
     assert_eq!(first.stats_kept, Some(Ok((3, 0))), "the new build's first edit counts every file in");
     // Nor is anything of the old build's cross-file part read (decision 0077 §4: kept per engine build): no
     // stratum's rows (their identities are of the build), and no input's rows, which it read to make deltas with
-    // nothing to apply them to. So every input is new to it, `def_name_at` too, which the edit leaves as it was.
+    // nothing to apply them to. So every input is new to it, `def_in` too, which the edit (a call) leaves as it was.
     assert!(first.cross_kept.is_none_or(|(run, all)| run == all), "the new build derives every cross-file stratum: {:?}", first.cross_kept);
-    assert!(first.cross_changed.iter().any(|r| r == "def_name_at"), "no input compared with the old build's rows: {:?} changed", first.cross_changed);
+    assert!(first.cross_changed.iter().any(|r| r == "def_in"), "no input compared with the old build's rows: {:?} changed", first.cross_changed);
     assert!(first.cross_handed > 0, "its cross-file relations handed off as it goes");
     assert!(first.cross_unloaded > 0, "its cross-file inputs let go after their last reader");
     let tail = "\nhelper(6)\n";
@@ -267,18 +267,18 @@ fn spans_program(kind: &str) -> String {
 defined(d, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x).
 .decl noted(c: node, x: symbol)
 noted(c, x) :- comment(c, x).
-.decl def_name(x: symbol)
-def_name(x) :- defined(_, x).
-.decl noted_at(x: symbol, l: number, k: number)
-noted_at(x, l, k) :- noted(c, x), node_line_number(c, l), node_start_column(c, k).
+.decl def_name(d: doc, x: symbol)
+def_name(d, x) :- defined(n, x), docof(n, d).
+.decl noted_at(d: doc, x: symbol, l: number, k: number)
+noted_at(d, x, l, k) :- noted(c, x), node_line_number(c, l), node_start_column(c, k), docof(c, d).
 .decl remark(x: symbol, l: number, k: number) cross_file
-remark(x, l, k) :- noted_at(x, l, k), def_name(x).
+remark(x, l, k) :- noted_at(_, x, l, k), def_name(_, x).
 .decl said(sp: place, x: symbol)
 said(sp, x) :- document_line(_, sp), place_text(sp, x).
-.decl said_at(x: symbol, l: number, k: number)
-said_at(x, l, k) :- said(sp, x), place_line_number(sp, l), place_start_column(sp, k).
+.decl said_at(d: doc, x: symbol, l: number, k: number)
+said_at(d, x, l, k) :- said(sp, x), place_line_number(sp, l), place_start_column(sp, k), place_document(sp, d).
 .decl spoken(x: symbol, l: number, k: number) cross_file
-spoken(x, l, k) :- said_at(x, l, k), def_name(x).
+spoken(x, l, k) :- said_at(_, x, l, k), def_name(_, x).
 .decl flagged(n: node)
 flagged(n) :- kind(n, "assert_statement"), !kind(n, "{kind}").
 .decl flag_col(k: number, l: number)
@@ -320,9 +320,10 @@ fn listing_program(dir: &str) -> String {
     format!(
         r#"
 .decl dir_entry(dir: symbol, name: symbol, is_dir: number)
-.decl defined(d: node, x: symbol)
-defined(d, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x).
-.decl listed(n: symbol, x: symbol)
+// Each file's functions by its document, read by the cross-file rule by that column (decision 0729 rule 3).
+.decl defined(d: doc, x: symbol)
+defined(d, x) :- kind(f, "function_definition"), field(f, "name", n), text(n, x), docof(f, d).
+.decl listed(n: symbol, x: symbol) cross_file
 listed(n, x) :- defined(_, x), {dir}.
 .output listed
 "#
@@ -355,9 +356,9 @@ fn an_unchanged_directory_listing_is_no_change_of_the_cross_part() {
     listing_is_no_change(r#"s = cat("su", "b"), dir_entry(s, n, 0)"#);
 }
 
-/// A constant directory lowers to a request fact (`rr_dir_req("sub")`), which no stratum derives: the stratum of
-/// its answers is not replayed from kept rows (none are kept of a fact) but runs, and the cross part's inputs are as
-/// they were.
+/// A constant directory lowers to a rule binding it (`rr_dir_req(k) :- k = "sub"`), as a computed one's: the request
+/// is in the cone of requests, `dir_entry` is answered for the cross part, and its inputs are as they were. Lowered
+/// to a fact, no rule derived the request, and the cross part read `dir_entry` unanswered (no statistics for it).
 #[test]
 fn an_unchanged_constant_directory_listing_is_no_change_of_the_cross_part() {
     listing_is_no_change(r#"dir_entry("sub", n, 0)"#);

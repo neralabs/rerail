@@ -337,13 +337,15 @@ pub enum Item {
     Pragma(Vec<String>),
     /// `.violation V(at: place, …) "message"`, its `fix` lines, its `suppress` lines, and `options { … }`.
     /// `code {c}` names the column holding the finding's code (`in "re"`: the codes it may produce), `code "X"` gives
-    /// it, and `tag {t}` names an extra key field.
+    /// it, and `tag {t}` names an extra key field. `cross_file` after the columns makes its findings the run's.
     Violation {
         name: String,
         cols: Vec<(String, String)>,
         code: Option<Code>,
         code_in: Option<String>,
         tag: Option<String>,
+        /// Declared `cross_file` (decision 0729 rule 3): its findings are the run's, as a `.decl`'s qualifier says.
+        cross_file: bool,
         message: String,
         fixes: Vec<Fix>,
         suppress: Vec<Suppress>,
@@ -1050,6 +1052,11 @@ impl<'s> Parser<'s> {
                 let name = self.id()?;
                 self.field(Field::Name);
                 let cols = self.columns()?;
+                let cross_file = self.is_id("cross_file");
+                if cross_file {
+                    self.bump_as(Kind::Identifier);
+                    self.field(Field::Modifier);
+                }
                 // `code {c}`: the finding's code, from a column (`in "re"` after it: the codes it may produce);
                 // `code "X"`: a constant code; `tag {t}`: an extra key field.
                 let (mut code, mut code_in, mut tag) = (None, None, None);
@@ -1128,7 +1135,7 @@ impl<'s> Parser<'s> {
                         break;
                     }
                 }
-                Item::Violation { name, cols, code, code_in, tag, message, fixes, suppress }
+                Item::Violation { name, cols, code, code_in, tag, cross_file, message, fixes, suppress }
             }
             "policy" if self.is_p("{") => {
                 let text = self.json(Field::Document)?;

@@ -35,7 +35,7 @@ lti_eager_call(c, x) :- kind(c, "call"), field(c, "function", e), sym_of(e, q), 
 lti_eager_call(c, x) :- kind(c, "call"), field(c, "function", e), kind(e, "identifier"), text(e, y), docof(c, d),
     lti_alias(d, y, x).
 // lti_alias(d, y, x): document d's module body assigns `y = <x>`, x one of the non-lazy functions.
-.decl lti_alias(d: number, y: symbol, x: symbol)
+.decl lti_alias(d: doc, y: symbol, x: symbol)
 lti_alias(d, y, x) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, y), field(a, "right", r),
     sym_of(r, q), split_dot(q, "django.utils.translation", x), lti_eager(x), nearest(a, m, scope), kind(m, "module"),
     docof(a, d).

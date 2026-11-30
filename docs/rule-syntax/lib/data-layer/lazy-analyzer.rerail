@@ -48,7 +48,7 @@ la_cls(k, d, @dot(p, x)) :- kind(k, "class_definition"), ast_parent(k, o), la_cl
 // la_fact(F, d, sym, q, x): a function the script collects (module level or directly in a collected class), or a
 // side-queue field declared in a collected class body (la_field, a "pseudo fact" the script makes lazy and
 // @pure_lazy, with one bootstrap mutation at its own line).
-.decl la_fact(f: node, d: number, sym: symbol, q: symbol, x: symbol)
+.decl la_fact(f: node, d: doc, sym: symbol, q: symbol, x: symbol)
 la_fact(f, d, @dot(m, x), x, x) :- kind(f, "function_definition"), ast_parent(f, p), kind(p, "module"),
     def_name(f, x), docof(f, d), path_module(d, m).
 la_fact(f, d, @dot(m, q), q, x) :- kind(f, "function_definition"), ast_parent(f, k), la_cls(k, d, p),
@@ -130,22 +130,22 @@ la_ann_head(t, h) :- kind(t, "generic_type"), child(t, h, 0).
 la_ann_head(t, t) :- kind(t, k), k != "subscript", k != "generic_type".
 // la_ann_q(d, h, q): annotation head h, in document d, names q through d's imports. The document is h's own:
 // without it every identifier of the repository would meet every import of the same name.
-.decl la_ann_q(d: number, h: node, q: symbol)
+.decl la_ann_q(d: doc, h: node, q: symbol)
 la_ann_q(d, h, q) :- kind(h, "identifier"), docof(h, d), text(h, x), la_imp(d, x, q).
 la_ann_q(d, h, cat(m, ".", a)) :- attr_of(h, o, a), kind(o, "identifier"), docof(h, d), text(o, x), la_impmod(d, x, m).
 
 // ---- module-level names -----------------------------------------------------------------------------------------------
 // la_imp(d, x, q): `from m import a as x` at module level gives x -> "m.a" (imported_names). A relative import
 // keeps its module as written without dots; `from . import a` is skipped.
-.decl la_imp(d: number, x: symbol, q: symbol)
+.decl la_imp(d: doc, x: symbol, q: symbol)
 // A later import of the same name overwrites an earlier one (each is a dict).
 la_imp(d, x, cat(m, ".", a)) :- la_imp_at(d, x, i), la_from(i, m, a, x), count : { la_imp_at(d, x, i2), i2 > i } = 0.
-.decl la_imp_at(d: number, x: symbol, i: node)
+.decl la_imp_at(d: doc, x: symbol, i: node)
 la_imp_at(d, x, i) :- modnode(d, mn), child(mn, i, _), la_from(i, _, _, x).
 // la_impmod(d, x, m): `import m as x` at module level (imported_modules); `import a.b` keys "a.b". The last wins.
-.decl la_impmod(d: number, x: symbol, m: symbol)
+.decl la_impmod(d: doc, x: symbol, m: symbol)
 la_impmod(d, x, m) :- la_impmod_at(d, x, i), la_import(i, m, x), count : { la_impmod_at(d, x, i2), i2 > i } = 0.
-.decl la_impmod_at(d: number, x: symbol, i: node)
+.decl la_impmod_at(d: doc, x: symbol, i: node)
 la_impmod_at(d, x, i) :- modnode(d, mn), child(mn, i, _), la_import(i, _, x).
 // la_from(i, m, a, x) / la_import(i, m, x): the aliases of one import statement.
 .decl la_from(i: node, m: symbol, a: symbol, x: symbol)
@@ -157,16 +157,16 @@ la_import(i, m, m) :- kind(i, "import_statement"), field(i, "name", n), kind(n, 
 la_import(i, m, x) :- kind(i, "import_statement"), field(i, "name", n), kind(n, "aliased_import"),
     field(n, "name", mn), text(mn, m), field(n, "alias", xn), text(xn, x).
 // la_grhs(d, x, v): the last module-level `x = v` (module_rhs_bindings; later ones overwrite).
-.decl la_grhs(d: number, x: symbol, v: node)
+.decl la_grhs(d: doc, x: symbol, v: node)
 la_grhs(d, x, v) :- la_gasg(d, s, x, v), count : { la_gasg(d, s2, x, _), s2 > s } = 0.
-.decl la_gasg(d: number, s: node, x: symbol, v: node)
+.decl la_gasg(d: doc, s: node, x: symbol, v: node)
 la_gasg(d, s, x, v) :- modnode(d, mn), child(mn, s, _), asgstmt(a, s), !assign_ann(a, _), assign_target(a, t),
     kind(t, "identifier"), text(t, x), assign_value(a, v0), unparen(v0, v).   // plain Assign only, not `x: T = v`
 // la_gleaf(d, x, s): _resolve_module_global_name: follow `x = y`, `x = y(…)` at module level; `x = o.a` gives "a";
 // then an imported name gives its "m.a"; else x itself. Asked for through la_gneed.
-.decl la_gneed(d: number, x: symbol)
+.decl la_gneed(d: doc, x: symbol)
 la_gneed(d, y) :- la_gneed(d, x), la_grhs(d, x, v), la_name_step(v, y).
-.decl la_gleaf(d: number, x: symbol, s: symbol)
+.decl la_gleaf(d: doc, x: symbol, s: symbol)
 la_gleaf(d, x, s) :- la_gneed(d, x), la_grhs(d, x, v), la_name_step(v, y), la_gleaf(d, y, s).
 la_gleaf(d, x, a) :- la_gneed(d, x), la_grhs(d, x, v), attr_of(v, _, a).
 la_gleaf(d, x, q) :- la_gneed(d, x), la_grhs(d, x, v), !la_name_step(v, _), !kind(v, "attribute"), la_imp(d, x, q).
@@ -320,7 +320,7 @@ la_local_last(f, e, s) :- la_local(f, e, s), !contains(".", s).
 .decl la_func(c: node, g: node)
 la_func(c, g) :- kind(c, "call"), field(c, "function", g0), unparen(g0, g).
 // la_gcstr(d, e, s): the same with no local state (the script passes {} for `vars(…).get`).
-.decl la_gcstr(d: number, e: node, s: symbol)
+.decl la_gcstr(d: doc, e: node, s: symbol)
 la_gcstr(d, e, s) :- la_ask_gcstr(e), kind(e, "identifier"), text(e, x), docof(e, d), la_gleaf(d, x, s).
 la_gcstr(d, e, a) :- la_ask_gcstr(e), attr_of(e, _, a), docof(e, d).
 la_gcstr(d, e, s) :- la_ask_gcstr(e), kind(e, "call"), field(e, "function", g), la_gcstr(d, g, s).

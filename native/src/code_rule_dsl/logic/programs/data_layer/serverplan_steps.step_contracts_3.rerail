@@ -142,7 +142,7 @@ copy_callee("list"). copy_callee("tuple"). copy_callee("dict"). copy_callee("set
 // raw_shapers (E0 #55): a set recursion over the in-file call graph by name, keyed by (__path, name): a function with
 // a raw parameter that iterates it (its RIGHT) or copies it (first argument of list/tuple/dict/set/sorted), or calls
 // a shaper.
-.decl raw_shapers(d: number, name: symbol)
+.decl raw_shapers(d: doc, name: symbol)
 raw_shapers(d, fn) :- functions(f, fn), docof(f, d), raw_parameters(f, p), descendants(f, n), kind(n, k), loop_kind(k), field(n, "right", rt),
     descendants(rt, r), kind(r, "identifier"), text(r, p).
 raw_shapers(d, fn) :- functions(f, fn), docof(f, d), raw_parameters(f, p), descendants(f, n), calls(n, _, _, t, _), copy_callee(t),

@@ -3,7 +3,8 @@
 //! of `N` places, each lane's probe masked past its end. A claim's compare-and-swap is each lane's (no CPU has a
 //! vector one): its places come from the lanes' hashes.
 //!
-//! Each lane's result is `dedup_mark_held`'s, `dedup_claim_one`'s, `dedup_place`'s and `ix_key`'s for its row.
+//! Each lane's result is `dedup_held`'s, `dedup_claim_one`'s, `dedup_place`'s and `ix_key`'s for its row; the dedup's
+//! mark is its composition's (`dedup::mark`).
 
 use super::*;
 use crate::lanes as ln;
@@ -57,31 +58,44 @@ where
     Mask::from_bitmask(if n as usize >= N { u64::MAX } else { (1u64 << n) - 1 })
 }
 
-/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, unmasked).
-struct Rows<const N: usize>
+/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, unmasked): the low half,
+/// a place's, and the high, the fingerprint a map's place keeps beside its row (`fingerprint`).
+pub(super) struct Rows<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
 {
     v: [I<N>; 16],
     h: R<N>,
+    fp: R<N>,
+}
+
+/// A row's fingerprint in a set's map (decision 0747, `IdFp`): its key hash's high half, kept in its place's second
+/// word beside its row, so a probe reads a row only where the fingerprints are equal.
+#[inline(always)]
+pub(super) fn fingerprint<const N: usize>(h: U<N>) -> R<N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    (h >> U::splat(32)).cast::<u32>()
 }
 
 impl<const N: usize> Rows<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
+    pub(super) unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
         let mut v = [I::splat(0); 16];
         let mut h = U::splat(KEY_SEED);
         for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
             *v = load(colp(t, d.cols[c], d.cap, x), n);
             h = ln::key_mix(h, v.cast::<u64>());
         }
-        Rows { v, h: h.cast::<u32>() }
+        Rows { v, h: h.cast::<u32>(), fp: fingerprint(h) }
     }
 
-    /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place.
-    unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
+    /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place, a row
+    /// read only where its place's fingerprint is the lane's.
+    pub(super) unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
         let m = hb.add(d.h_at as usize) as *const u32;
         let rd = rel.wrapping_add(d.r_at as usize);
         let (mut at, mut go, mut held) = (self.h & sr(d.hmask), on, Mask::splat(false));
@@ -92,53 +106,32 @@ where
             // Each lane's place, walking or not, is one of the map's.
             let y = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(3), 2), sr(NONE));
             go &= y.simd_ne(sr(NONE));
-            let Some(f) = go.first_set() else { break };
-            // A lane done reads the first walking lane's row: every read is of a row there is.
-            let y = go.select(y, sr(y[f]));
-            // The set's own relation, one part in its block: no far base.
-            let row = ln::rel_at(rd, y, rd);
-            let mut same = go;
-            for c in 0..d.ncols.min(16) as usize {
-                same &= row.get(c as u32).cast::<i64>().simd_eq(self.v[c]).cast::<i32>();
+            if !go.any() {
+                break;
             }
-            held |= same;
-            go &= !same;
+            let fp = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(3) + sr(1), 2), !self.fp);
+            let maybe = go & fp.simd_eq(self.fp);
+            if let Some(f) = maybe.first_set() {
+                // A lane not compared reads the first compared lane's row: every read is of a row there is.
+                let y = maybe.select(y, sr(y[f]));
+                // The set's own relation, one part in its block: no far base.
+                let row = ln::rel_at(rd, y, rd);
+                let mut same = maybe;
+                for c in 0..d.ncols.min(16) as usize {
+                    same &= row.get(c as u32).cast::<i64>().simd_eq(self.v[c]).cast::<i32>();
+                }
+                held |= same;
+                go &= !same;
+            }
             at = (at + sr(1)) & sr(d.hmask);
         }
         held
     }
 }
 
-/// Rows `x0..x1` of a dedup (all below its rows): each kept (1) where its place (its claim's, past the places) holds
-/// it, the least of its equal rows, and, less a relation's (`Dedup::seen`), the relation holds no equal row.
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn dedup_mark_lanes<const N: usize>(t: *const i64, p: *const u32, counts: *mut u32, rel: *const u8, hb: *const u8, d: &Dedup, x0: u32, x1: u32)
-where
-    LaneCount<N>: SupportedLaneCount,
-{
-    let mut x = x0;
-    while x < x1 {
-        let n = (x1 - x).min(N as u32);
-        let me = sr::<N>(x) + iota::<N>();
-        let mut a = [NONE; N];
-        core::ptr::copy_nonoverlapping(p.add((d.places + x) as usize), a.as_mut_ptr(), n as usize);
-        let at = Simd::from_array(a);
-        let on = at.simd_ne(sr(NONE));
-        // A lane with no place reads place 0, and is not kept.
-        let y = ln::gather32_ix(p.cast::<u8>(), on.select(at, sr(0)), 2);
-        let mut keep = on & y.simd_eq(me);
-        if d.seen != 0 && keep.any() {
-            keep &= !Rows::<N>::of(d, t, x, n).held(d, rel, hb, keep);
-        }
-        let c: [u32; N] = keep.select(sr(1), sr(0)).to_array();
-        core::ptr::copy_nonoverlapping(c.as_ptr(), counts.add(x as usize), n as usize);
-        x += n;
-    }
-}
-
-/// Rows `x0..x1` of a dedup (all below its rows) claim their places: each lane's compare-and-swap from its hash's
-/// place, as `dedup_claim_one`.
-pub(super) unsafe fn dedup_claim_lanes<const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, x0: u32, x1: u32)
+/// Rows `x0..x1` of a dedup (all below its rows) claim their places: each lane's claim (`M`'s) from its hash's place,
+/// as `dedup_claim_one`.
+pub(super) unsafe fn dedup_claim_lanes<M: super::dedup::Cells, const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, x0: u32, x1: u32)
 where
     LaneCount<N>: SupportedLaneCount,
 {
@@ -150,14 +143,14 @@ where
             let me = x + i as u32;
             let (mut a, mut ended) = (a0, NONE);
             for _ in 0..=mask {
-                let place = at(p.add(a as usize));
-                match place.compare_exchange(NONE, me, SeqCst, SeqCst) {
-                    Ok(_) => {
+                let place = p.add(a as usize);
+                match M::claim(place, me) {
+                    Ok(()) => {
                         ended = a;
                         break;
                     }
                     Err(seen) if same_row(d, t, seen, me) => {
-                        place.fetch_min(me, SeqCst);
+                        M::lower(place, me);
                         ended = a;
                         break;
                     }
@@ -181,15 +174,10 @@ where
     let mut k = 0;
     while k < n {
         let c = (n - k).min(N as u32);
-        let at0 = (Rows::<N>::of(d, t, x + k, c).h & sr(d.hmask)).to_array();
-        for (i, &a0) in at0.iter().enumerate().take(c as usize) {
-            let mut a = a0;
-            for _ in 0..=d.hmask {
-                if at(m.add(3 * a as usize)).compare_exchange(NONE, id + k + i as u32, SeqCst, SeqCst).is_ok() {
-                    break;
-                }
-                a = (a + 1) & d.hmask;
-            }
+        let rows = Rows::<N>::of(d, t, x + k, c);
+        let (at0, fp) = ((rows.h & sr(d.hmask)).to_array(), rows.fp.to_array());
+        for i in 0..c as usize {
+            super::dedup::Map::put(m, d.hmask, at0[i], id + k + i as u32, fp[i]);
         }
         k += c;
     }
@@ -225,6 +213,7 @@ where
             continue;
         }
         let doc = doc(d, e);
+        let mut units = rerail_reads::units::UnitWalk::new();
         while t < stop {
             let n = (stop - t).min(N as u32);
             // Each key column's values of the lanes' rows (0 past them, their keys not written).
@@ -232,7 +221,7 @@ where
             for j in 0..n as usize {
                 let r = t - first + j as u32;
                 for (c, &col) in v[..nk].iter_mut().zip(&p.cols) {
-                    c[j] = reads::col(&doc, k.min(reads::LAST_VIEW), r, col);
+                    c[j] = reads::col(&doc, &mut units, k.min(reads::LAST_VIEW), r, col);
                 }
             }
             let mut h = U::<N>::splat(KEY_SEED);

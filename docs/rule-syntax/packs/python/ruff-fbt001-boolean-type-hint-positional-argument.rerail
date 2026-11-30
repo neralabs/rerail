@@ -45,5 +45,5 @@ typing_head(h, x) :- ruff_qual(h, q), (split_dot(q, "typing", x) ; split_dot(q, 
     (seen_module(d, "typing") ; seen_module(d, "typing_extensions")).
 seen_ask("typing"). seen_ask("typing_extensions").
 // bool_rebound(d): the module binds `bool` itself, so the name is not the builtin.
-.decl bool_rebound(d: number)
+.decl bool_rebound(d: doc)
 bool_rebound(d) :- binding(s, "bool", _, _), kind(s, "module"), docof(s, d).

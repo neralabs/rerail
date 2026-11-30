@@ -117,3 +117,23 @@
         assert_eq!(document_of(keys[0] << 32 | 9), keys[0]);
         assert_eq!(document_of(keys[1]), keys[1]);
     }
+
+    /// Decision 0729 step 5 ("keep probing, sorted"): a key is its path's hash, whatever order the run lists its paths
+    /// in; of two paths of one hash, the lesser keeps it and the other moves, to a key that is no other path's hash.
+    #[test]
+    fn colliding_paths_are_keyed_in_path_order() {
+        let alone = |p: &str| doc_keys(&[p.to_owned()])[0];
+        let mut seen = std::collections::HashMap::new();
+        let (a, b) = (0..400_000)
+            .map(|i| format!("m{i}.py"))
+            .find_map(|p| seen.insert(alone(&p), p.clone()).map(|q| if q < p { (q, p) } else { (p, q) }))
+            .expect("two paths of one hash");
+        let other = "z/other.py".to_owned();
+        let forward = doc_keys(&[a.clone(), b.clone(), other.clone()]);
+        let backward = doc_keys(&[other.clone(), b.clone(), a.clone()]);
+        assert_eq!(forward[0], alone(&a), "the lesser path keeps its hash");
+        assert_ne!(forward[1], forward[0]);
+        assert_eq!((forward[0], forward[1], forward[2]), (backward[2], backward[1], backward[0]), "the keys do not follow the order of the paths");
+        assert_eq!(forward[2], alone(&other), "a path of its own hash keeps it");
+        assert_eq!(doc_keys(&[b.clone()])[0], alone(&b), "alone, the other path has its own hash");
+    }

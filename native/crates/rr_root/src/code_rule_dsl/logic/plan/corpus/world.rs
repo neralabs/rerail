@@ -57,8 +57,8 @@ pub fn wanted(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape)
     std::iter::once(LOAD).chain(WORLD.iter().map(|(_, req)| *req)).any(|req| asks(prog, shape, req))
 }
 
-/// Whether `prog` makes request `req`: by a rule, or as facts (a constant key lowers to one: `dir_entry("sub", …)`
-/// asks with the fact `rr_dir_req("sub")`, `rr::lower`'s `world_demand`).
+/// Whether `prog` makes request `req`: by a rule (a constant key's too: `dir_entry("sub", …)` asks with
+/// `rr_dir_req(k) :- k = "sub"`, `rr::lower`'s `world_demand`), or as facts a program states.
 fn asks(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, req: &str) -> bool {
     shape.made.contains(req) || prog.has_fact_rows(req)
 }

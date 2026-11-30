@@ -39,7 +39,7 @@
 er_doc(d, @replace_all(m, "/", ".")) :- doc(d, p, _), match("(?<m>.*)\\.py", p),
     !match("(conform/.*|(.*/)?(tests|test_[^/]*)(/.*)?)", p).
 // er_serverplan(d): the file is under one of the ServerPlan lazy packages.
-.decl er_serverplan(d: number)
+.decl er_serverplan(d: doc)
 er_serverplan(d) :- er_doc(d, _), doc(d, p, _), er_serverplan_prefix(q), prefix(q, p).
 
 .decl er_frame(k: symbol)
@@ -70,9 +70,9 @@ er_cls_of(f, k) :- er_sym(f, _), inside(f, k, er_cls_kind).
 .decl er_cls_kind(k: symbol)
 er_cls_kind("class_definition").
 // er_top(d, x, t): top-level def x. er_method(d, cs, x, t): def x directly in a class, with only classes around.
-.decl er_top(d: number, x: symbol, t: symbol)
+.decl er_top(d: doc, x: symbol, t: symbol)
 er_top(d, x, t) :- er_sym(f, t), !nearest(f, _, er_frame), def_name(f, x), docof(f, d).
-.decl er_method(d: number, cs: symbol, x: symbol, t: symbol)
+.decl er_method(d: doc, cs: symbol, x: symbol, t: symbol)
 er_method(d, cs, x, t) :- er_sym(f, t), nearest(f, k, er_frame), kind(k, "class_definition"),
     !inside(f, _, er_fn_kind), er_cls(f, cs), def_name(f, x), docof(f, d).
 .decl er_fn_kind(k: symbol)
@@ -384,25 +384,25 @@ er_only_stmt(b, s) :- body_stmt(b, s, 1), count : { body_stmt(b, _, _) } = 2, bo
 
 // ---- 4. the scans --------------------------------------------------------------------------------------------------
 // er_site(d, l, c, s): a site with pattern c and symbol s at line l, before the first-line rule.
-.decl er_site(d: number, l: number, c: symbol, s: symbol)
+.decl er_site(d: doc, l: number, c: symbol, s: symbol)
 
 // text: a line matching a pattern, not blank, not a comment, not in a multi-line string (an f-string is not a
 // string token in Python 3.12, so it does not hide its lines).
-.decl er_hit(d: number, l: number, c: symbol)
+.decl er_hit(d: doc, l: number, c: symbol)
 er_hit(d, l, c) :- er_doc(d, _), document_line(d, sp), line_number(sp, l), line_text(sp, t), er_text_pattern(re, c), match(re, t),
     !match("\\s*#.*", t), !er_in_string(d, l).
-.decl er_in_string(d: number, l: number)
+.decl er_in_string(d: doc, l: number)
 er_in_string(d, l) :- document_line(d, sp), line_number(sp, l), line_text(sp, t), er_text_pattern(re, _), match(re, t), kind(s, "string"),
     docof(s, d), node_line_number(s, a), node_end_line_number(s, b), a < b, a <= l, l <= b, !er_fstring(s).
 .decl er_fstring(s: node)
 er_fstring(s) :- kind(s, "string"), child(s, q, _), kind(q, "string_start"), text(q, x), icontains("f", x).
 // er_line_sym(d, l, s): the innermost def whose lines hold line l, else "module::<module>".
-.decl er_holds(d: number, l: number, f: node)
+.decl er_holds(d: doc, l: number, f: node)
 er_holds(d, l, f) :- er_hit(d, l, _), er_sym(f, _), docof(f, d), node_line_number(f, a), node_end_line_number(f, b), a <= l, l <= b.
-.decl er_line_sym(d: number, l: number, s: symbol)
+.decl er_line_sym(d: doc, l: number, s: symbol)
 er_line_sym(d, l, s) :- er_holds(d, l, f), er_sym(f, s), !er_holds_inner(d, l, f).
 er_line_sym(d, l, cat(m, "::<module>")) :- er_hit(d, l, _), er_doc(d, m), !er_holds(d, l, _).
-.decl er_holds_inner(d: number, l: number, f: node)
+.decl er_holds_inner(d: doc, l: number, f: node)
 er_holds_inner(d, l, f) :- er_holds(d, l, f), er_holds(d, l, g), within(g, f).
 er_site(d, l, c, s) :- er_hit(d, l, c), er_line_sym(d, l, s), document_line(d, sp), line_number(sp, l), line_text(sp, t),
     !er_text_ignored(d, c, s, t).
@@ -466,7 +466,7 @@ er_io_does(s, c) :- er_sym(f, s), er_dec_base(f, x), er_io_dec(x), er_tr(f, k), 
 .decl er_io_exempt(s: symbol, c: symbol)
 er_io_exempt(s, c) :- er_io_does(s, c), er_io_symbol(s).
 // er_io_pattern(c): what a signed external-I/O boundary may do.
-.decl er_io_pattern(c: symbol)
+.decl er_io_pattern(c: symbol) staged
 er_io_pattern(c) :- er_tr(_, k), c = cat("transitive:", k), (prefix("non-lazy-call:", k) ; k = "*.resolve()" ;
     k = "*.resolve_async()" ; k = "*.result()").
 // A dirty symbol is reported at its def (the last def of that name, as the linter's map keeps it).
@@ -479,7 +479,7 @@ er_site(d, l, cat("external-io-boundary:", x, "()"), s) :- er_sym(f, s), er_dec_
 // er_ignored(d, c, s): the linter's per-file exemptions for transitive sites; er_text_ignored for text sites.
 // A facade module's own symbols, by the file's path and the symbol's name, as _should_ignore_pattern_violation tests
 // them: every reader asks at a symbol of the file it is in (decision 0695).
-.decl er_facade_site(d: number, s: symbol)
+.decl er_facade_site(d: doc, s: symbol)
 er_facade_site(d, s) :- er_sym(f, s), docof(f, d), doc(d, p, _), (p = "l2055_lazy_result/lazy_result.py" ;
     p = "l2055_lazy_result/lazy_seq.py"), (er_facade(s) ; er_facade_prefix(q), prefix(q, s)).
 .decl er_ignored(d: number, c: symbol, s: symbol)
@@ -490,7 +490,7 @@ er_ignored(d, "transitive:*._ref_id", s) :- er_dirty(_, s, "transitive:*._ref_id
 er_ignored(d, c, s) :- er_dirty(_, s, c), er_doc(d, _), !er_serverplan(d),
     (contains("__dict__", c) ; contains("getattr_static(", c) ; prefix("transitive:peek_", c)).
 er_ignored(d, c, s) :- er_dirty(_, s, c), er_doc(d, _), er_io_symbol(s), er_io_pattern(c).
-.decl er_text_ignored(d: number, c: symbol, s: symbol, t: symbol)
+.decl er_text_ignored(d: doc, c: symbol, s: symbol, t: symbol)
 er_text_ignored(d, c, s, t) :- er_hit(d, l, c), er_line_sym(d, l, s), document_line(d, sp), line_number(sp, l), line_text(sp, t),
     ( er_facade_site(d, s) ;
       c = ".resolve()", doc(d, "l2055_lazy_result/lazy_result.py", _), s = "l2055_lazy_result.lazy_result.LazyResult.result" ;
@@ -502,13 +502,13 @@ er_text_ignored(d, c, s, t) :- er_hit(d, l, c), er_line_sym(d, l, s), document_l
 // The external-I/O allowlist: `symbol signature` per line, each entry signed alone (its own one-entry list).
 .input er_io_line(IO=lines, filename="scripts/allowlists/lint_eager_resolve_external_io_boundaries.txt")
 .decl er_io_line(n: number, t: symbol)
-.decl er_io_entry(n: number, s: symbol, sig: symbol)
+.decl er_io_entry(n: number, s: symbol, sig: symbol) staged
 er_io_entry(n, s, g) :- er_io_line(n, t), match("\\s*(?<s>[^#\\s]\\S*)\\s+(?<g>\\S+)\\s*", t).
 er_io_entry(n, s, "") :- er_io_line(n, t), match("\\s*(?<s>[^#\\s]\\S*)\\s*", t).
 allow_entry(cat("eager_io:", s), s) :- er_io_entry(_, s, _).
 allow_sig(cat("eager_io:", s), "lint_eager_resolve:external_io_boundary", g) :- er_io_entry(_, s, g).
 // er_io_symbol(s): a symbol with a valid signed entry.
-.decl er_io_symbol(s: symbol)
+.decl er_io_symbol(s: symbol) staged
 er_io_symbol(s) :- er_io_entry(_, s, _), allow_status(cat("eager_io:", s), "valid").
 
 // The grandfathered list: one fragment per source file, `path<TAB>id<TAB>pattern<TAB>symbol` per line. A site is
@@ -516,10 +516,10 @@ er_io_symbol(s) :- er_io_entry(_, s, _), allow_status(cat("eager_io:", s), "vali
 .input er_grand_line(IO=lines, dir="scripts/allowlists/architecture_grandfathered/eager_resolve/")
 .decl er_grand_line(file: symbol, n: number, t: symbol)
 // er_grand_text(g, n, e): line n of fragment g (a .txt file, its path relative to the directory), stripped.
-.decl er_grand_text(g: symbol, n: number, e: symbol)
+.decl er_grand_text(g: symbol, n: number, e: symbol) staged
 er_grand_text(g, n, e) :- er_grand_line(g, n, t), suffix(".txt", g), match("\\s*(?<e>.*?)\\s*", t).
 // er_grand_bad(g, n, m): the loader's error for a line it does not accept.
-.decl er_grand_bad(g: symbol, n: number, m: symbol)
+.decl er_grand_bad(g: symbol, n: number, m: symbol) staged
 er_grand_bad(g, n, "blank lines are not permitted") :- er_grand_text(g, n, "").
 er_grand_bad(g, n, "expected 4 non-empty tab-separated fields") :- er_grand_text(g, n, e), e != "",
     !match("[^\\t]+\\t[^\\t]+\\t[^\\t]+\\t[^\\t]+", e).
@@ -528,11 +528,11 @@ er_grand_bad(g, n, "source path must be a normalized repository-relative path") 
 er_grand_bad(g, n, cat("entry source '", p, "' does not match fragment '", q, "'")) :-
     er_grand_fields(g, n, _, p, _, _), match("(?<q>.*)\\.txt", g), p != q,
     !prefix("/", p), !match("(.*/)?\\.\\.?(/.*)?", p), !contains("//", p), !suffix("/", p).
-.decl er_grand_fields(g: symbol, n: number, e: symbol, p: symbol, c: symbol, s: symbol)
+.decl er_grand_fields(g: symbol, n: number, e: symbol, p: symbol, c: symbol, s: symbol) staged
 er_grand_fields(g, n, e, p, c, s) :- er_grand_text(g, n, e),
     match("(?<p>[^\\t]+)\\t[^\\t]+\\t(?<c>[^\\t]+)\\t(?<s>[^\\t]+)", e).
 // er_grand(e, p, c, s): an accepted entry and its payload (path, pattern, symbol).
-.decl er_grand(e: symbol, p: symbol, c: symbol, s: symbol)
+.decl er_grand(e: symbol, p: symbol, c: symbol, s: symbol) staged
 er_grand(e, p, c, s) :- er_grand_fields(g, n, e, p, c, s), !er_grand_bad(g, n, _).
 allow_entry("eager_resolve", e) :- er_grand(e, _, _, _).
 
@@ -542,7 +542,7 @@ ER(@place(p, l), c, s, t) :- er_site(d, _, c, s), l = min a : { er_site(d, a, c,
     match("\\s*(?<t>.*?)\\s*", r).
 // er_io_site_signed(d, c, s): document d's external-I/O site of s is signed. Keyed by the site's document, which ER
 // reads it at: a site of any document (`er_site(_, _, c, s)`) was a read of every file's sites (decision 0695).
-.decl er_io_site_signed(d: number, c: symbol, s: symbol)
+.decl er_io_site_signed(d: doc, c: symbol, s: symbol)
 er_io_site_signed(d, c, s) :- er_site(d, _, c, s), prefix("external-io-boundary:", c), er_io_symbol(s).
 // An external-I/O entry that does not verify is reported where it stands.
 ER(@place("scripts/allowlists/lint_eager_resolve_external_io_boundaries.txt", n),
@@ -552,7 +552,7 @@ ER(@place("scripts/allowlists/lint_eager_resolve_external_io_boundaries.txt", n)
 
 // EAGER-ALLOWLIST: the lists themselves. Entries that match no site, a ceiling line without its two fields, and
 // either signature not verifying.
-.violation EAGER_ALLOWLIST(at: match, m: symbol) code "EAGER-ALLOWLIST" "{m}"
+.violation EAGER_ALLOWLIST(at: match, m: symbol) cross_file code "EAGER-ALLOWLIST" "{m}"
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1), cat("spurious allowlist entry: ", e)) :-
     er_grand(e, p, c, s), !er_reported_payload(p, c, s).
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1), cat(g, ":", to_string(n), ": ", m)) :-
@@ -560,7 +560,8 @@ EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_reso
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1),
     cat("duplicate entry appears ", to_string(k), " times: ", e)) :-
     er_grand(e, _, _, _), k = count : { er_grand_fields(g2, n2, e, _, _, _), !er_grand_bad(g2, n2, _) }, k > 1.
-.decl er_reported_payload(p: symbol, c: symbol, s: symbol)
+// A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl er_reported_payload(p: symbol, c: symbol, s: symbol) cross_file staged
 er_reported_payload(p, c, s) :- er_site(d, _, c, s), doc(d, p, _).
 .input er_ceiling_line(IO=lines, filename="scripts/allowlists/architecture_burn_down_ceilings/eager_resolve.txt")
 .decl er_ceiling_line(n: number, t: symbol)

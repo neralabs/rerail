@@ -328,12 +328,29 @@ fn relation(k: usize, m: usize) -> String {
     if m == 0 { format!("{PREFIX}{k}") } else { format!("{PREFIX}{k}_{m}") }
 }
 
-/// The names an `ast` literal's matcher text makes in its `transform`: they bind text, not nodes.
-fn transformed(text: &str) -> BTreeSet<String> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|v| v.get("transform")?.as_object().map(|t| t.keys().cloned().collect()))
-        .unwrap_or_default()
+/// The names an `ast` literal's matcher text binds to text, not nodes: the names its `transform` makes, and the named
+/// groups of its regexes that no pattern binds as a metavariable (a group binds its text, as the data layer's
+/// `capture.NAME` reads it; a metavariable of the same name wins). The matcher wave binds them so (`ast_wave`).
+pub fn transformed(text: &str) -> BTreeSet<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return BTreeSet::new() };
+    let mut made: BTreeSet<String> = v.get("transform").and_then(|t| t.as_object()).map(|t| t.keys().cloned().collect()).unwrap_or_default();
+    fn strings<'v>(v: &'v serde_json::Value, key: Option<&'v str>, out: &mut Vec<(Option<&'v str>, &'v str)>) {
+        match v {
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| strings(x, Some(k), out)),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, key, out)),
+            serde_json::Value::String(s) => out.push((key, s)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    strings(&v, None, &mut all);
+    let metavariable = |name: &str| all.iter().any(|(key, s)| *key != Some("regex") && regex::Regex::new(&format!(r"\$(?:\$\$)?{name}\b")).is_ok_and(|r| r.is_match(s)));
+    for (_, s) in all.iter().filter(|(key, _)| *key == Some("regex")) {
+        if let Ok(regex) = regex::Regex::new(s) {
+            made.extend(regex.capture_names().flatten().filter(|name| !metavariable(name)).map(str::to_owned));
+        }
+    }
+    made
 }
 
 impl RulePass for MatcherRelations {
@@ -550,10 +567,8 @@ impl RulePass for HeadReads {
 /// `core.rerail`'s per-node relations a node read answers (decision 0353 step 3), each with its read: `text`'s at any
 /// length, and the values `CoreRows::node` makes (`syntax::LongTexts`). (`structural_*` is a view of the tape,
 /// `tape_rows`: its lookup by node reads it in place.)
-const NODE_READ_OF: [(&str, &str); 5] = [
+const NODE_READ_OF: [(&str, &str); 4] = [
     ("text", "rr_node_text_any"),
-    // A token's own read of its text (decision 0724 §3): the same read, of the token's id.
-    ("token_text", "rr_node_text_any"),
     ("name", "rr_node_name"),
     ("comment", "rr_node_comment"),
     ("strprefix", "rr_node_strprefix"),
@@ -571,7 +586,9 @@ fn node_reads_of(v: &Version) -> Vec<(&'static str, &'static str)> {
     } else {
         TRel::ALL.into_iter().map(|r| (r.relation(false), r.read())).collect()
     };
-    of.into_iter().filter(|(rel, _)| inputs.contains(rel)).collect()
+    // `text` is read where a typed reader of it is an input (`TEXT_ALIASES`): a program that reads a token's text alone
+    // has no `text` input of its own.
+    of.into_iter().filter(|(rel, _)| inputs.contains(rel) || *rel == "text" && TEXT_ALIASES.iter().any(|a| inputs.contains(a))).collect()
 }
 
 /// `r(v, x)` of a per-node relation `r` of `core.rerail` (`NODE_READ_OF`), of a node `v` the rest of the body binds,
@@ -666,18 +683,37 @@ fn node_tests(v: &Version, of: &[(&'static str, &'static str)]) -> HashMap<Strin
     tests
 }
 
-/// core.rerail's base columns of the spans `text_any` reads off the source: a document's `source`, its lines, and
-/// the token relations' tokens (`token_text`'s, decision 0724 §3: a token is a position the tape stores). A rule reads
-/// a line's text as its own relation's (`line_text`, made where it is read: `Extra::line_reads`, 0724 step 3), no
-/// node read's.
-const LINE_SPANS: [(&str, usize); 6] = [("source", 1), ("src_line", 2), ("first_token", 1), ("last_token", 1), ("token_before", 1), ("token_after", 1)];
+/// core.rerail's base columns of the spans `text_any` reads off the source: a document's `source`, its lines and the
+/// token relations' tokens (`token_text`'s, decision 0724 §3: a token is a position the tape stores), by the engine's
+/// names and by the typed ones a rule writes (decision 0724 §4: `document_source`, `document_line`,
+/// `document_line_by_number`, `node_to_first_token`, …), which the lowering reads as the engine's after this pass
+/// (`lower::core`).
+const LINE_SPANS: [(&str, usize); 13] = [
+    ("source", 1),
+    ("src_line", 2),
+    ("document_source", 1),
+    ("document_line", 1),
+    ("document_line_by_number", 2),
+    ("first_token", 1),
+    ("last_token", 1),
+    ("token_before", 1),
+    ("token_after", 1),
+    ("node_to_first_token", 1),
+    ("node_to_last_token", 1),
+    ("node_to_token_before", 1),
+    ("node_to_token_after", 1),
+];
 
-/// Relation `name`, as the engine's per-node read where it is a typed name of one: `place_text`, which the lowering
-/// reads as `text` (`lower::core::ALIASES`), a node's text where its place is a node. A line's and a match's texts
-/// (`line_text`, `match_text`) are their own relations' (0724 step 3), read as rows; a token's (`token_text`) is its
-/// own per-node read.
+/// The typed readers of a place's text that are the engine's `text` to the lowering (decision 0724 §4, `lower::core::
+/// ALIASES`): `token_text` and `place_text`. This pass reads them as `text`, so a token's text a rule binds is read in
+/// place as a node's is (a token is a position the tape stores). Not `match_text` nor `line_text`: a match's and a
+/// line's id is its number in its document and its text its own relation's (`Extra::match_reads`, 932e507f14;
+/// `Extra::line_reads`, 7622dea3e2), no node read's.
+const TEXT_ALIASES: [&str; 2] = ["token_text", "place_text"];
+
+/// Relation `name`, as the engine's per-node read where it is a typed reader of one (`TEXT_ALIASES`).
 fn read_name(name: &str) -> &str {
-    if name == "place_text" { "text" } else { name }
+    if TEXT_ALIASES.contains(&name) { "text" } else { name }
 }
 
 /// The columns of `v`'s relations that hold nodes alone (and, with `more`, those base columns too): a base relation's, `core.rerail`'s declared `node`
@@ -701,8 +737,10 @@ fn node_columns(v: &Version, matchers: &BTreeSet<String>, local: &BTreeSet<Strin
     // A line's span (`src_line`'s): no node, but the reads answer it in place (`LongTexts::text_any` its text, the
     // others none), so `text(sp, t)` of a line a rule binds reads that line, and no line's text is made for it
     // (`text_demand`: a `text` row of a line made every line's text, D411's docstring lines all of a file's).
-    if !derived.contains("src_line") && v.declares("src_line") {
-        cols.insert("src_line".to_owned(), BTreeSet::from([2]));
+    for (rel, c) in [("src_line", 2), ("document_line", 1), ("document_line_by_number", 2)] {
+        if !derived.contains(rel) && v.declares(rel) {
+            cols.insert(rel.to_owned(), BTreeSet::from([c]));
+        }
     }
     for rel in matchers.iter().filter(|r| !derived.contains(r.as_str())) {
         if let Some(d) = v.decl_of(rel) {
@@ -879,15 +917,18 @@ impl RulePass for NodeReads {
         let spans_bound = node_bound(v, r, &self.spans);
         // Each body atom of a per-node relation, or of a node test (`h(v)`, read as `r(v, _)`): its relation, its read,
         // and whether its node is bound.
+        // A typed read (`line_text`, `match_text`, decision 0724 step 3) is read as its node read's counterpart
+        // (`text`): a line's text off the source, as `text` of a line was (0353 row 7). Matched by its own name, a
+        // program's `line_text` was no per-node read, and its lines' text was made as rows.
         let of = |l: &LitRef<'_>| match l.view() {
             Lit::Atom(a) if !a.neg() => {
                 let written = v.rel_name(a.rel());
-                let name = read_name(written);
+                let name = read_name(crate::code_rule_dsl::facts::core::counterpart(written));
                 let rel = self.tests.get(written).map(|t| t.0).or_else(|| self.of.iter().find(|(rel, _)| name == *rel).map(|&(rel, _)| rel))?;
                 let read = self.of.iter().find(|(x, _)| *x == rel).expect("a per-node relation").1;
                 let a = args(a);
                 let arity = if self.tests.contains_key(written) { 1 } else { 2 };
-                let bound = if matches!(rel, "text" | "token_text") { &spans_bound } else { &bound };
+                let bound = if rel == "text" { &spans_bound } else { &bound };
                 Some((rel, read, a.len() == arity && matches!(a[0], TermRef::Var(x) if bound.contains(&x))))
             }
             _ => None,
@@ -1392,7 +1433,7 @@ fn vocabulary_columns(v: &Version) -> (HashMap<String, HashSet<usize>>, HashSet<
                         .filter_map(|l| l.atom())
                         .filter(|a| !a.neg())
                         .flat_map(|atom| {
-                            let rel = v.rel_name(atom.rel());
+                            let rel = read_name(v.rel_name(atom.rel()));
                             let a = args(atom);
                             columns.get(rel).into_iter().flatten().filter(move |&&col| a.get(col).is_some_and(|t| t.var() == Some(value))).map(|&col| answered.contains(&(rel.to_owned(), col))).collect::<Vec<_>>()
                         })
@@ -1481,7 +1522,8 @@ impl RulePass for TextRelations {
                 if a.neg() {
                     continue;
                 }
-                let rel = v.rel_name(a.rel());
+                // A typed reader of a place's text (`place_text`, `token_text`) is `text` here, as the lowering reads it.
+                let rel = read_name(v.rel_name(a.rel()));
                 let a = args(a);
                 for &c in vocabulary_columns.get(rel).into_iter().flatten() {
                     let Some(TermRef::Var(x)) = a.get(c) else { continue };
