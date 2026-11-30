@@ -17,11 +17,11 @@
 
 // Pairs (two 32-bit words, the first in the low half) as sort keys: the first word above the second's p[2] bits,
 // written as 64 bits when p[1], else 32. p0: the pairs.
-DEFINE_KERNEL2(join, pair_keys,
-               ROBUFFER, uint64_t, words, "[a.p0]",
-               RWBUFFER, uint32_t, out,   "[2 * a.p0]",
-               ARGS,     JoinP,    a,     ,
-               GID0,     uint32_t, t,     )
+UKL_DEFINE_KERNEL(join, pair_keys,
+                  ROBUFFER, uint64_t, words, "[a.p0]",
+                  RWBUFFER, uint32_t, out,   "[2 * a.p0]",
+                  ARGS,     JoinP,    a,     ,
+                  GID0,     uint32_t, t,     )
 {
   if (t >= a.p0) return;
   uint64_t w = words[t];
@@ -55,15 +55,15 @@ UKL_INLINE void join_tg_span(UKL_LOCAL int64_t* L, UKL_LOCAL int64_t* H, uint32_
 }
 
 // Each tile's least and greatest into `part`. p: the rows, `at` (low, high), the relation's column + 1 (0: values).
-DEFINE_KERNEL2(join, col_span,
-               ROBUFFER, int64_t,  src,  "[rows]",
-               RWBUFFER, int64_t,  part, "[2 * tiles]",
-               ROBUFFER, uint8_t,  far,  "[its far base's block]",
-               ARGS,     JoinP,    a,    ,
-               SHARED,   int64_t,  L,    256,
-               SHARED,   int64_t,  H,    256,
-               TGID0,    uint32_t, g,    ,
-               LID0,     uint32_t, t,    )
+UKL_DEFINE_KERNEL(join, col_span,
+                  ROBUFFER, int64_t,  src,  "[rows]",
+                  RWBUFFER, int64_t,  part, "[2 * tiles]",
+                  ROBUFFER, uint8_t,  far,  "[its far base's block]",
+                  ARGS,     JoinP,    a,    ,
+                  SHARED,   int64_t,  L,    256,
+                  SHARED,   int64_t,  H,    256,
+                  TGID0,    uint32_t, g,    ,
+                  LID0,     uint32_t, t,    )
 {
   uint32_t n = a.p0;
   uint64_t at = (uint64_t)a.p1 | ((uint64_t)a.p2 << 32);
@@ -80,13 +80,13 @@ DEFINE_KERNEL2(join, col_span,
 }
 
 // One threadgroup: the tiles' (p[0] of them) least and greatest; the base, and whether the span passes 32 bits.
-DEFINE_KERNEL2(join, col_base,
-               ROBUFFER, int64_t,  part, "[2 * a.p0]",
-               RWBUFFER, int64_t,  span, "[2]",
-               ARGS,     JoinP,    a,    ,
-               SHARED,   int64_t,  L,    256,
-               SHARED,   int64_t,  H,    256,
-               LID0,     uint32_t, t,    )
+UKL_DEFINE_KERNEL(join, col_base,
+                  ROBUFFER, int64_t,  part, "[2 * a.p0]",
+                  RWBUFFER, int64_t,  span, "[2]",
+                  ARGS,     JoinP,    a,    ,
+                  SHARED,   int64_t,  L,    256,
+                  SHARED,   int64_t,  H,    256,
+                  LID0,     uint32_t, t,    )
 {
   uint32_t groups = a.p0;
   int64_t lo = JOIN_MOST, hi = JOIN_LEAST;
@@ -99,13 +99,13 @@ DEFINE_KERNEL2(join, col_base,
 }
 
 // Each value less the base as a sort key: 32 bits wide, or 64 when p[3]. p: the rows, `at`, wide, the column + 1.
-DEFINE_KERNEL2(join, col_narrow,
-               ROBUFFER, int64_t,  src,  "[rows]",
-               ROBUFFER, int64_t,  span, "[2]",
-               RWBUFFER, uint8_t,  keys, "[8 * a.p0]",
-               ROBUFFER, uint8_t,  far,  "[its far base's block]",
-               ARGS,     JoinP,    a,    ,
-               GID0,     uint32_t, r,    )
+UKL_DEFINE_KERNEL(join, col_narrow,
+                  ROBUFFER, int64_t,  src,  "[rows]",
+                  ROBUFFER, int64_t,  span, "[2]",
+                  RWBUFFER, uint8_t,  keys, "[8 * a.p0]",
+                  ROBUFFER, uint8_t,  far,  "[its far base's block]",
+                  ARGS,     JoinP,    a,    ,
+                  GID0,     uint32_t, r,    )
 {
   uint32_t n = a.p0;
   if (r >= n) return;
@@ -161,15 +161,15 @@ UKL_INLINE uint64_t ld(UKL_GLOBAL const uint8_t* p, uint32_t w, uint32_t i)
 
 // A threadgroup a small sort (at most 2,048 rows): a bitonic sort of the keys and their rows in threadgroup memory,
 // then the runs. The keys are offsets from `long`'s least (the runs' keys `^ 1 << 63`).
-DEFINE_KERNEL2(join, sort_all,
-               ROBUFFER, SortJob,  jobs, "[groups]",
-               ARGS,     JoinP,    a,    ,
-               SHARED,   int64_t,  K,    2048,
-               SHARED,   uint16_t, I,    2048,
-               SHARED,   uint32_t, part, JOIN_SGS,
-               TGID0,    uint32_t, g,    ,
-               LID0,     uint32_t, t,    ,
-               LANE,     uint32_t, lane, )
+UKL_DEFINE_KERNEL(join, sort_all,
+                  ROBUFFER, SortJob,  jobs, "[groups]",
+                  ARGS,     JoinP,    a,    ,
+                  SHARED,   int64_t,  K,    2048,
+                  SHARED,   uint16_t, I,    2048,
+                  SHARED,   uint32_t, part, JOIN_SGS,
+                  TGID0,    uint32_t, g,    ,
+                  LID0,     uint32_t, t,    ,
+                  LANE,     uint32_t, lane, )
 {
   UKL_GLOBAL const SortJob* j = &jobs[g];
   uint32_t n = j->n, m = j->m;
@@ -241,19 +241,19 @@ UKL_INLINE bool fused_same(UKL_GLOBAL const ProbeJob* j, uint32_t r, uint32_t q)
 
 // A threadgroup a block of 1,024 left rows of any probe. The table: per threadgroup (job, the block's number in the
 // arena's blocks, its number in the job, 0). p0: the arena's capacity in pairs.
-DEFINE_KERNEL2(join, probe_all,
-               ROBUFFER, ProbeJob, jobs,   "[probes]",
-               ROBUFFER, uint32_t, table,  "[4 * groups]",
-               RWBUFFER, uint32_t, arena,  "[2 * a.p0]",
-               RWBUFFER, uint32_t, head,   "[1]",
-               RWBUFFER, uint32_t, blocks, "[2 * blocks]",
-               RWBUFFER, uint32_t, flags,  "[1]",
-               ARGS,     JoinP,    a,      ,
-               SHARED,   uint32_t, part,   JOIN_SGS,
-               SHARED,   uint32_t, place,  2,
-               TGID0,    uint32_t, g,      ,
-               LID0,     uint32_t, t,      ,
-               LANE,     uint32_t, lane,   )
+UKL_DEFINE_KERNEL(join, probe_all,
+                  ROBUFFER, ProbeJob, jobs,   "[probes]",
+                  ROBUFFER, uint32_t, table,  "[4 * groups]",
+                  RWBUFFER, uint32_t, arena,  "[2 * a.p0]",
+                  RWBUFFER, uint32_t, head,   "[1]",
+                  RWBUFFER, uint32_t, blocks, "[2 * blocks]",
+                  RWBUFFER, uint32_t, flags,  "[1]",
+                  ARGS,     JoinP,    a,      ,
+                  SHARED,   uint32_t, part,   JOIN_SGS,
+                  SHARED,   uint32_t, place,  2,
+                  TGID0,    uint32_t, g,      ,
+                  LID0,     uint32_t, t,      ,
+                  LANE,     uint32_t, lane,   )
 {
   uint32_t ex = table[4u * g], ey = table[4u * g + 1u], ez = table[4u * g + 2u];
   UKL_GLOBAL const ProbeJob* j = &jobs[ex];

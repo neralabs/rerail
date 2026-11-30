@@ -701,10 +701,7 @@ pub(in crate::code_rule_dsl) fn kernels_ahead() -> Vec<super::device::KernelAhea
         v.push(made(&format!("interpreter {format}"), move || interpreter_kernel(format).map(drop)));
         v.push(made(&format!("resident interpreter {format}"), move || compile_resident_interpreter_cached(format).map(drop)));
         v.push(made(&format!("label passes {format}"), move || label_passes::compile_labels(format)));
-        // Not where NVRTC compiles (`rerail_metal::nvrtc_unbounded`).
-        if !rerail_metal::nvrtc_unbounded() {
-            v.push(made(&format!("label sweep {format}"), move || compile_sweep_cached(format).map(drop)));
-        }
+        v.push(made(&format!("label sweep {format}"), move || compile_sweep_cached(format).map(drop)));
     }
     v
 }

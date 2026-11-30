@@ -429,6 +429,26 @@ impl Tape16 {
     }
 }
 
+/// A stored tape's bytes where they lie, held by someone else (a block's, pinned by an operation that reads it), read
+/// with `lang`'s choices: `Tape16::reader` over bytes it does not hold (decision 0736: an operation's twin reads a
+/// tape in its slot, and nothing copies it).
+pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F16<'a>, String> {
+    let p = placement(bytes)?;
+    let source_len = u64_at(bytes, head::SOURCE_LEN)?;
+    if bytes[head::MARK] != lang.revision || p.widths != lang.widths {
+        return Err(format!("a tape of revision {} (widths {:?}), read with revision {} ({:?})", bytes[head::MARK], p.widths, lang.revision, lang.widths));
+    }
+    let frame = p.frame_of(source_len).ok_or("a format 16 tape whose source is past 4 GiB: the reads' offsets do not reach it")?;
+    presence::of_lang(p.presence_in(bytes), lang)?;
+    Ok(F16 { bytes, view: bind(frame, lang)?, lang })
+}
+
+/// `read_in_place`, for a reader whose interface names no heap type (an operation's twin): `None` when it refuses the
+/// bytes (its reason is `read_in_place`'s).
+pub fn read_checked<'a>(bytes: &'a [u8], lang: &'a Lang) -> Option<F16<'a>> {
+    read_in_place(bytes, lang).ok()
+}
+
 /// Where a format 16 tape's parts lie, as its header says, for a reader that reads them there without this crate
 /// (the device's, `device_tape.h`): block 0's start and the blocks' stride (`column`), each side list's start, each
 /// one's part starts (u32s, a part a block and one more at the end), the newline index, the end; the node count, the
@@ -707,13 +727,13 @@ typedef struct ReadArgs {
 } ReadArgs;
 UKL_REFLECT_STRUCT(ReadArgs, n, pad)
 
-DEFINE_KERNEL2(tests, t_reads,
-               ARGS,     ReadArgs, args,      ,
-               RWBUFFER, uint8_t,  tape,      "[bytes]",
-               ROBUFFER, uint32_t, view,      "[32]",
-               ROBUFFER, uint32_t, parentEnd, "[n]",
-               RWBUFFER, uint32_t, out,       "[n * 23]",
-               GID0,     uint32_t, i,         )
+UKL_DEFINE_KERNEL(tests, t_reads,
+                  ARGS,     ReadArgs, args,      ,
+                  RWBUFFER, uint8_t,  tape,      "[bytes]",
+                  ROBUFFER, uint32_t, view,      "[32]",
+                  ROBUFFER, uint32_t, parentEnd, "[n]",
+                  RWBUFFER, uint32_t, out,       "[n * 23]",
+                  GID0,     uint32_t, i,         )
 {
     if (i >= args.n)
         return;
@@ -743,13 +763,13 @@ UKL_REFLECT_STRUCT(RandomArgs, n, threads, rounds, cache)
 // Each thread's reads of `rounds` nodes at random (its code, start, end and parent, against `want`'s): how many were
 // wrong, and how many of those were wrong with no failure yet counted by the cache (at `cache` in the tape), in its
 // own two words (no counter shared by every thread).
-DEFINE_KERNEL2(tests, t_random,
-               ARGS,     RandomArgs, args,  ,
-               RWBUFFER, uint8_t,    tape,  "[bytes]",
-               ROBUFFER, uint32_t,   view,  "[32]",
-               ROBUFFER, uint32_t,   want,  "[n * 4]",
-               RWBUFFER, uint32_t,   out,   "[threads * 2]",
-               GID0,     uint32_t,   i,     )
+UKL_DEFINE_KERNEL(tests, t_random,
+                  ARGS,     RandomArgs, args,  ,
+                  RWBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   want,  "[n * 4]",
+                  RWBUFFER, uint32_t,   out,   "[threads * 2]",
+                  GID0,     uint32_t,   i,     )
 {
     if (i >= args.threads)
         return;

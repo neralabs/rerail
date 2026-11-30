@@ -6,23 +6,30 @@
 //!
 //! - **The block** (`block`): one mapping (anonymous, or a file), bump-allocated, frozen once, and checked by its
 //!   header (magic, kind, state, length).
-//! - **References** (`refs`): `Ptr<T>` and `Span<T>`, each relative to its own address, so a range of a block
-//!   moves by `memcpy`.
+//! - **References**: the floor's `Rel<T>` and `RelSpan<T>` (`rerail_delta_core::flat`), each relative to its own
+//!   field, so a range of a block moves by `memcpy`.
 //! - **Rows** (`rows`): columns in chunks that double. A row's chunk is one `clz`, and claims are atomic, so
 //!   many host threads or GPU threads can append.
 //! - **Relations** (`relation`): rows, kills, dead bits, a canonical order, hash indexes and statistics, all in
 //!   one descriptor. `freeze` builds what reads need, so that they come in a fixed order. `View` reads a full
 //!   relation, or a base and its delta, as one.
-//! - **Blocks of the engine:** `facts`, `chunk`, `program` and `journal`. `gpu` holds the join's UKL
+//! - **Blocks of the engine:** `facts`, `chunk` and `journal`. `gpu` holds the join's UKL
 //!   kernels, which read and write the same structures through generated UKL, on every backend.
 //!
 //! Descriptors are never `Copy`: a reference is only meaningful at its own address, so a descriptor is only ever
 //! reached by reference into its block.
 
+// blocks' `clippy.toml` lists the twins' disallowed paths (decision 0736): denied only where the twins' rules hold, in
+// the layer writing the twins call (`relation::layer_write`); the rest of blocks may use them.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
+
 pub mod alloc;
 pub mod atoms;
+pub mod bistate;
+pub mod blob;
 pub mod block;
 pub mod bloom;
+pub mod change;
 #[cfg(target_vendor = "apple")]
 mod census;
 #[cfg(not(target_vendor = "apple"))]
@@ -41,6 +48,8 @@ pub mod col;
 pub mod deferrable;
 pub mod facts;
 pub mod free;
+pub mod gens;
+pub mod ids;
 /// A relation's reads in UKL, for every kernel that reads a relation in its block (decision 0325; the host's are
 /// written directly, decision 0536, and the CLIF's are the JIT's, `rerail_clif::relation`): the library's header,
 /// which a kernel source including it is preprocessed with (the device layer's programs; decision 0440 §3.3).
@@ -60,14 +69,15 @@ pub mod mem;
 pub mod node_keyed;
 pub mod packed;
 pub mod ranged;
-pub mod program;
-pub mod refs;
 pub mod region;
 pub mod order;
 pub mod relation;
 pub mod rows;
 pub mod scratch;
+pub mod sketch;
 pub mod sort;
+pub mod table;
+pub mod layer;
 
 /// The flag an anonymous mapping takes to be address space reserved, its pages committed as they are written: Linux's
 /// `MAP_NORESERVE`. Without it Linux's overcommit heuristic refuses a reservation larger than memory and swap (a 64
@@ -81,130 +91,40 @@ mod windows;
 pub mod gpu;
 
 pub use block::{Block, Cells, Frozen, Header};
-pub use refs::{Ptr, Span};
+pub use rerail_delta_core::flat::{Rel, RelSpan};
 
 /// A type whose bytes are its value (`rerail_vector::Pod`, below the tape format: decision 0628 §3).
 pub use rerail_vector::Pod;
 
-/// How a type is declared in UKL, and the declarations it needs first: C's fixed-width types, a structure a
-/// `typedef`, its assertions `UKL_STATIC_ASSERT`s, for a kernel on every backend (decision 0440).
-pub trait KernelField {
-    fn ty() -> String;
-    /// Its empty value (every number 0, every reference none): what a structure writes of itself where it is made,
-    /// since a block's memory is never zeroed for it (a chunk taken again holds what was there).
-    fn empty() -> Self
-    where
-        Self: Sized;
-    fn decl(name: &str) -> String {
-        format!("{} {}", Self::ty(), name)
-    }
-    fn deps(_out: &mut Vec<String>) {}
-}
-
-macro_rules! scalar {
-    ($($t:ty => $c:literal),*) => {$(
-        impl KernelField for $t { fn ty() -> String { $c.into() } fn empty() -> Self { 0 } }
-    )*};
-}
-macro_rules! atomic {
-    ($($t:ty => $c:literal),*) => {$(
-        impl KernelField for $t { fn ty() -> String { $c.into() } fn empty() -> Self { <$t>::new(0) } }
-    )*};
-}
-scalar!(u8 => "uint8_t", u16 => "uint16_t", u32 => "uint32_t", u64 => "uint64_t", i32 => "int32_t", i64 => "int64_t");
-// A field that changes while its block is open (a counter, a chunk's offset, a span set at freeze) is an atomic:
-// written through a shared reference, which Rust allows only by interior mutability. On ARM a relaxed load is a
-// plain load. UKL declares it as the plain type; a kernel that claims passes it to `ukl_atomic_add`.
-atomic!(std::sync::atomic::AtomicU32 => "uint32_t", std::sync::atomic::AtomicU64 => "uint64_t", std::sync::atomic::AtomicI64 => "int64_t");
-
-impl<T: KernelField, const N: usize> KernelField for [T; N] {
-    fn ty() -> String {
-        T::ty()
-    }
-    fn decl(name: &str) -> String {
-        format!("{} {}[{}]", T::ty(), name, N)
-    }
-    fn empty() -> Self {
-        std::array::from_fn(|_| T::empty())
-    }
-    fn deps(out: &mut Vec<String>) {
-        T::deps(out)
-    }
-}
+/// How a type is declared in UKL, and the declarations it needs first: the floor's one definition
+/// (`rerail_delta_core::kernel`), written into a `fmt::Write` with no allocator; `structure!` declares a structure
+/// that lives in a block.
+pub use rerail_delta_core::kernel::{Decls, KernelField};
+pub use rerail_delta_core::structure;
+/// Structures in flat memory: offsets, arenas and the working forms over them (`rerail_delta_core::flat`).
+pub use rerail_delta_core::flat;
+/// The hash every index and every kernel uses for a key: the floor's (`rerail_delta_core::hash`).
+pub use rerail_delta_core::hash::{SEED, key_hash, mix};
 
 /// The UKL declarations of `T` and of everything it nests: structs in dependency order, each followed by its size and
 /// offset assertions against the Rust layout.
 pub fn ukl_of<T: KernelField>() -> String {
-    let mut out = Vec::new();
-    T::deps(&mut out);
-    out.concat()
-}
-
-/// Declares a structure that lives in a block: `#[repr(C)]`, every byte a named field (padding is an error, so
-/// a kernel cannot lay it out differently), never `Copy`, and with its UKL text and offset assertions.
-#[macro_export]
-macro_rules! structure {
-    ($(#[$m:meta])* pub struct $name:ident { $($(#[$fm:meta])* pub $f:ident : $t:ty),* $(,)? }) => {
-        $(#[$m])*
-        #[repr(C)]
-        pub struct $name { $($(#[$fm])* pub $f: $t),* }
-        const _: () = {
-            let sum = 0 $(+ core::mem::size_of::<$t>())*;
-            assert!(sum == core::mem::size_of::<$name>(), concat!(stringify!($name), ": implicit padding; name it as a field"));
-        };
-        unsafe impl $crate::Pod for $name {}
-        impl $crate::KernelField for $name {
-            fn ty() -> String { stringify!($name).into() }
-            fn empty() -> Self { $name { $($f: <$t as $crate::KernelField>::empty()),* } }
-            fn deps(out: &mut Vec<String>) {
-                $(<$t as $crate::KernelField>::deps(out);)*
-                let mut s = format!("typedef struct {} {{\n", stringify!($name));
-                $(s += &format!("    {};\n", <$t as $crate::KernelField>::decl(stringify!($f)));)*
-                s += &format!("}} {};\n", stringify!($name));
-                s += &format!("UKL_STATIC_ASSERT(sizeof({0}) == {1}, \"{0}: size\");\n", stringify!($name), core::mem::size_of::<$name>());
-                $(s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF({0}, {1}) == {2}, \"{0}.{1}\");\n",
-                    stringify!($name), stringify!($f), core::mem::offset_of!($name, $f));)*
-                if !out.contains(&s) { out.push(s); }
+    struct Out {
+        names: Vec<&'static str>,
+        text: String,
+    }
+    impl Decls for Out {
+        fn declare(&mut self, name: &'static str, text: &dyn Fn(&mut dyn std::fmt::Write) -> std::fmt::Result) -> std::fmt::Result {
+            if self.names.contains(&name) {
+                return Ok(());
             }
+            self.names.push(name);
+            text(&mut self.text)
         }
-        impl $name {
-            /// Writes it empty at `p` (`KernelField::empty`), every field: a structure made in a block's memory, which
-            /// is never zeroed for it.
-            ///
-            /// # Safety
-            /// `p` is writable, aligned, and nothing else reads or writes it meanwhile.
-            pub unsafe fn write_empty(p: *mut Self) {
-                unsafe { p.write(<$name as $crate::KernelField>::empty()) };
-            }
-        }
-    };
-}
-
-/// The hash every index and every kernel uses for a key: one value at a time, the same arithmetic in UKL.
-pub const SEED: u64 = 0x243F_6A88_85A3_08D3;
-/// The arithmetic is the CLIF's `rel_key_mix` (decision 0325 step 5), which the kernels and the JIT call, and
-/// `rerail_ukl_rust::lanes::key_mix`, a lane a key.
-///
-/// In 32-bit multiplies only, the multiply every vector unit and GPU has: the hash and the value are two 32-bit
-/// halves each, `x` the low halves' xor and `y` the high's. Each half is multiplied with the other half turned by 16
-/// bits folded in, `a` and `b`, independent (two multiplies side by side, no chain); each is shifted down into its
-/// low bits; and each folds the other's top half into its own. A key differing from another in one half only
-/// differs in `a` (`x ^ rotl(y, 16)` is a bijection of either half), so the bucket bits (the low half, `h & mask`)
-/// see every input bit: node ids whose document's bits are high (`doc << 32 | i`) spread as random keys do, where
-/// one 64-bit multiply's low bits saw only the input's low 41.
-#[inline(always)]
-pub fn mix(h: u64, v: i64) -> u64 {
-    let v = v as u64;
-    let x = h as u32 ^ v as u32;
-    let y = (h >> 32) as u32 ^ (v >> 32) as u32;
-    let a = (x ^ y.rotate_left(16)).wrapping_mul(0x9E37_79B1);
-    let b = (y ^ x.rotate_left(16)).wrapping_mul(0x85EB_CA77);
-    let (a, b) = (a ^ (a >> 15), b ^ (b >> 13));
-    u64::from(b ^ (a >> 16)) << 32 | u64::from(a ^ (b >> 16))
-}
-#[inline]
-pub fn key_hash(vals: &[i64]) -> u64 {
-    vals.iter().fold(SEED, |h, &v| mix(h, v))
+    }
+    let mut out = Out { names: Vec::new(), text: String::new() };
+    T::deps(&mut out).expect("a String takes every write");
+    out.text
 }
 
 /// Instructions retired by this process so far (macOS), for measuring work, not wall time.

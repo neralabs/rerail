@@ -3011,8 +3011,8 @@ fn the_kernels_id_reads_are_the_hosts() {
     const KERNEL: &str = r#"
 typedef struct IdsP { uint64_t d; uint32_t n; uint32_t pad; } IdsP;
 UKL_REFLECT_STRUCT(IdsP, d, n, pad)
-DEFINE_KERNEL2(syntax_tests, ids_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, IdsP, p, , RWBUFFER, uint32_t, out, "[n * 6]",
-               GID0, uint32_t, x, )
+UKL_DEFINE_KERNEL(syntax_tests, ids_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, IdsP, p, , RWBUFFER, uint32_t, out, "[n * 6]",
+                  GID0, uint32_t, x, )
 {
     if (x >= p.n) return;
     uint64_t d = p.d;
@@ -3116,8 +3116,8 @@ fn the_view_reads_are_the_hosts_rows() {
 // resident): no binding.
 typedef struct ViewP { uint64_t d; uint64_t tt; uint64_t ll; uint64_t cd; uint32_t n; uint32_t nf; } ViewP;
 UKL_REFLECT_STRUCT(ViewP, d, tt, ll, cd, n, nf)
-DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
-               RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
+                  RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
 {
     // A thread a (local, slot): each read is called once with its column a value, so the compiler makes one copy of
     // each (a column a constant, unrolled, had it make sixteen, each with 16z's decoder: minutes of compile on an M3).
@@ -4922,8 +4922,8 @@ fn the_kernels_directory_searches_are_the_hosts() {
     const KERNEL: &str = r#"
 typedef struct DirP { uint64_t d; uint32_t n; uint32_t pad; } DirP;
 UKL_REFLECT_STRUCT(DirP, d, n, pad)
-DEFINE_KERNEL2(syntax_tests, dir_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, DirP, p, , ROBUFFER, uint32_t, ask, "[n * 4]",
-               RWBUFFER, uint32_t, out, "[n]", GID0, uint32_t, x, )
+UKL_DEFINE_KERNEL(syntax_tests, dir_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, DirP, p, , ROBUFFER, uint32_t, ask, "[n * 4]",
+                  RWBUFFER, uint32_t, out, "[n]", GID0, uint32_t, x, )
 {
     if (x >= p.n) return;
     UKL_GLOBAL const uint32_t* a = ask + x * 4u;

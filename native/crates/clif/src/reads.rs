@@ -69,6 +69,19 @@ pub struct Read {
     body: fn(&mut B<'_, '_>) -> Value,
 }
 
+/// The reads of a block's family whose result is an address in their block (an offset from its base), which their
+/// UKL returns as a `uint32_t` (a block is at most 4 GiB): the others' 64-bit results are values, or a pair or flags
+/// packed in 64 bits (`rel_group`, the caches' entries).
+pub const OFFSET_RESULTS: &[&str] = &["rows_col", "col_at", "rows_at"];
+
+/// Whether `read` reads one block only (its offsets below 4 GiB of its base, computed in 32 bits in its UKL): every
+/// read of a block's family but those that reach other blocks: the atoms' (a launch's blocks, by their addresses,
+/// decision 0478) and the caches' (`verdict_*`, `text_*`, `cache_*`: a cache may lie anywhere from its base, decision
+/// 0353 step 4b).
+pub fn one_block(read: &Read) -> bool {
+    read.family != Family::Tape && !["atoms_", "verdict_", "text_", "cache_"].iter().any(|p| read.name.starts_with(p))
+}
+
 /// Every read.
 pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_f16_side", params: &[I32, I32], ret: I64, hot: false, body: f16_side },
@@ -105,6 +118,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Relation, name: "rel_get", params: &[I32, I32, I64], ret: I64, hot: true, body: crate::relation::rel_get },
     Read { family: Family::Relation, name: "rel_dead", params: &[I32], ret: I32, hot: true, body: crate::relation::rel_dead },
     Read { family: Family::Relation, name: "rel_len", params: &[], ret: I32, hot: true, body: crate::relation::rel_len },
+    Read { family: Family::Relation, name: "rel_lower_bound", params: &[I32, I64, I32, I32, I64], ret: I32, hot: false, body: crate::relation::rel_lower_bound },
     Read { family: Family::Relation, name: "rel_group", params: &[I32, I64], ret: I64, hot: true, body: crate::relation::rel_group },
     Read { family: Family::Relation, name: "rel_group_row", params: &[I32, I32], ret: I32, hot: true, body: crate::relation::rel_group_row },
     Read { family: Family::Relation, name: "rel_key_mix", params: &[I64, I64], ret: I64, hot: true, body: crate::relation::rel_key_mix },

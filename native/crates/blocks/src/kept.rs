@@ -4,7 +4,8 @@
 //!
 //! Each file is a block whose root holds a directory of entries sorted by key (`rel`, `ident`, `part`): an entry is
 //! found by a binary search in place, and a relation's entries (its documents' and its granules') are adjacent. An
-//! entry's rows are a `packed::Packed` (0456 K1): its live rows in canonical order, each column an `IntCol` in the
+//! entry's rows are a `packed::Packed` (0456 K1): its live rows in its put's order (`packed::Order`: a relation's
+//! sorted on column 0, a store table's on every column, or as given), each column an `IntCol` in the
 //! bits its values need, and its rows' levels. A packed relation is one contiguous range of its file with relative
 //! references only, so a roll-up moves it by `memcpy`.
 //!
@@ -14,22 +15,61 @@
 
 use crate::block::{Block, FROZEN, Flush, kind};
 use crate::packed::{Packed, Prepared};
-use crate::refs::{Ptr, Span};
+use rerail_delta_core::flat::{Rel, RelSpan};
 use crate::structure;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+/// A kept trace's folder (P§12: `Placement::KeptFile`, "the traces' directory"): its layers' blocks, a file each,
+/// named by block id. The engine's executor keeps a trace's blocks here, through these alone.
+pub mod trace_folder {
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    /// Block `id`'s file in `folder`.
+    pub fn block_path(folder: &Path, id: u32) -> PathBuf {
+        folder.join(format!("{id:08}.blk"))
+    }
+
+    /// The blocks kept in `folder`: each one's id and file, ascending by id.
+    pub fn blocks(folder: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
+        crate::mapped::check_folder(folder)?;
+        let mut found = Vec::new();
+        for e in std::fs::read_dir(folder)? {
+            let p = e?.path();
+            if let Some(id) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".blk")).and_then(|n| n.parse::<u32>().ok()) {
+                found.push((id, p));
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// A kept block's file, once its block is gone.
+    pub fn remove_block(path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    /// The folder and every block kept in it.
+    pub fn remove(folder: &Path) -> io::Result<()> {
+        for (_, p) in blocks(folder)? {
+            remove_block(&p)?;
+        }
+        std::fs::remove_dir(folder)
+    }
+}
+
 structure! {
     /// A kept file's root.
     pub struct KeptRoot {
         /// Its maker's tag, which the store's row of it records too: a file not the row's is refused.
         pub tag: u64,
-        pub entries: Span<KeptEntry>,
-        pub reads: Span<ReadDigest>,
+        pub entries: RelSpan<KeptEntry>,
+        pub reads: RelSpan<ReadDigest>,
         /// The names of relations, and the entries' value types.
-        pub strings: Span<u8>,
+        pub strings: RelSpan<u8>,
     }
 }
 
@@ -39,6 +79,12 @@ pub const ROWS: u32 = 0;
 pub const GONE: u32 = 1;
 /// The rows are the newest older entry's of the same key; the reads are this entry's.
 pub const SAME: u32 = 2;
+
+/// The most files a space's chain holds: each is a block a launch reading the chain binds, and a launch binds at most
+/// 30 (`delta_twins::MAX_SLOTS`: Metal's argument table less the params'). A quarter of them, so that two chains and
+/// an operation's own blocks fit one launch. A chain's rows stay in the file they were written in until a write would
+/// pass this; that write merges the newest files to free their slots (the user, 2026-11-28).
+pub const MAX_FILES: usize = 8;
 
 /// `KeptEntry::atoms_max` of rows with no atom.
 pub const NO_ATOMS: i64 = i64::MIN;
@@ -62,7 +108,8 @@ structure! {
         /// `ROWS`, `GONE` or `SAME`.
         pub what: u32,
         pub pad: u32,
-        pub rows: Ptr<Packed>,
+        pub rows: Rel<Packed>,
+        pub rows_pad: u32,
         /// Its rows' range of the file (`ROWS`): what a roll-up copies.
         pub rows_at: u64,
         pub rows_len: u64,
@@ -116,12 +163,12 @@ impl<'b> Kept<'b> {
         self.range.1
     }
 
-    /// Row `i` (in canonical order).
+    /// Row `i` (in its put's order).
     pub fn row(&self, i: usize) -> Vec<i64> {
         (0..self.rows.arity as usize).map(|c| self.rows.get(i, c)).collect()
     }
 
-    /// Every row in canonical order, handed to `f` one at a time: each column resolved for reads once (`Col::dec`),
+    /// Every row in its put's order, handed to `f` one at a time: each column resolved for reads once (`Col::dec`),
     /// not per cell as `row` resolves it, and decoded a chunk of rows at a time as it goes (`ColDec::fill`, a run's
     /// value once per run), the row read into one buffer the rows share.
     pub fn each_row(&self, mut f: impl FnMut(&[i64])) {
@@ -531,9 +578,6 @@ pub struct Put {
     pub in_order: bool,
 }
 
-/// The columns a packed entry records its order on (`Packed::okey`).
-const MAX_ORDER: usize = 8;
-
 /// A kept file being written: the next of a space's chain, or a roll-up of it. Each put's rows are packed into it as
 /// they are put; the directory, sorted, is written by `finish`, which freezes the file and puts it on the disk.
 pub struct KeptW {
@@ -590,11 +634,11 @@ impl KeptW {
     }
 
     /// `n` rows of `a` columns (`cols`, column-major) with each row's level when they have one, prepared and packed
-    /// (`put`), in the calling thread's scratch. In canonical order (columns 0, 1, … ascending), the order recorded
-    /// on its first `MAX_ORDER` columns, so a probe of a leading column is a range (`Packed::leads`); or as given.
+    /// (`put`), in the calling thread's scratch, in order `given` (`packed::Order`) with column 0 its sort column:
+    /// `Column`, sorted on column 0 only, so a probe of it is a range (`Packed::leads`); `Rows`, sorted on every
+    /// column, the first `MAX_KEY` recorded; or as given.
     pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
-        let order = (0..a.min(MAX_ORDER) as u16).collect();
-        let spec = crate::relation::Spec { widths: vec![8; a], order, indexes: Vec::new(), min_log: 0 };
+        let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
             let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given);
             self.put(meta, &prepared)
@@ -605,21 +649,24 @@ impl KeptW {
     /// columns first.
     pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
         let a = rows.arity();
-        let order = (0..a.min(MAX_ORDER) as u16).collect();
-        let spec = crate::relation::Spec { widths: vec![8; a], order, indexes: Vec::new(), min_log: 0 };
+        let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
             let prepared = crate::packed::prepare_rows(s, rows, &spec, levels, given);
             self.put(meta, &prepared)
         })
     }
 
-    /// An entry of another file of the chain, its rows copied whole (a roll-up, K4: one `memcpy`, nothing
-    /// re-encoded), with `meta` in place of what it records when given (new reads, its rows the same).
+    /// An entry of another file of the chain, its rows moved whole into this one (a merge, K4: one `memcpy`, nothing
+    /// re-encoded), with `meta` in place of what it records when given (new reads, its rows the same). Only a merge
+    /// calls it: the chain past `MAX_FILES`, or most of it replaced; the merged files are swept once it commits.
     pub fn copy(&mut self, kept: &Kept, meta: Option<Meta>) -> io::Result<()> {
         let (from, len) = kept.range;
         let at = self.block.try_alloc(len, 8).ok_or_else(room)?;
+        // The chain outgrew the blocks a launch binds (`MAX_FILES`), or its bytes are mostly replaced: its newest
+        // files' rows move once into one file, and the files they leave are swept (0353 rule 5).
         // SAFETY: `len` bytes just allocated in this open block; the source is the frozen file's range of the rows,
         // whose references are relative and all within it (`Prepared::place_in`), both 8-aligned.
+        // copy: growth (a merge's move, above)
         unsafe { std::ptr::copy_nonoverlapping(kept.file.base_ptr().add(from), self.block.base_ptr().add(at), len) };
         let reads: Vec<(&str, u64)> = kept.reads().collect();
         let meta = meta.unwrap_or(Meta { key: kept.key, digest: kept.digest, reads: &reads, types: kept.types });
@@ -669,6 +716,7 @@ impl KeptW {
         let mut name = |s: &str, strings: &mut Vec<u8>| {
             *names.entry(s.to_owned()).or_insert_with(|| {
                 let at = strings.len() as u32;
+                // copy: not block data: the relations' names, a string table being built.
                 strings.extend_from_slice(s.as_bytes());
                 (at, s.len() as u32)
             })
@@ -683,6 +731,7 @@ impl KeptW {
                 reads.push((at, len, *d));
             }
             let types_at = strings.len() as u32;
+            // copy: not block data: the entry's types, the same table.
             strings.extend_from_slice(&p.types);
             entries.push((rel_at, rel_len, reads_at, types_at));
         }
@@ -692,6 +741,7 @@ impl KeptW {
         let root: *mut KeptRoot = self.block.ptr(self.root);
         // SAFETY: the arrays were just allocated in this open block, sized as written; the root is its own.
         unsafe {
+            // copy: not block data: the string table built above, into the file it describes.
             std::ptr::copy_nonoverlapping(strings.as_ptr(), ss, strings.len());
             for (i, &(at, len, d)) in reads.iter().enumerate() {
                 let r = &mut *rs.add(i);
@@ -713,14 +763,14 @@ impl KeptW {
                 (*e).what = p.what;
                 (*e).atoms_max = p.atoms_max;
                 if p.what == ROWS {
-                    Ptr::set(&raw const (*e).rows, self.block.ptr::<Packed>(p.rows.0));
+                    self.block.rel(&raw const (*e).rows, self.block.ptr::<Packed>(p.rows.0));
                     (*e).rows_at = p.rows.0 as u64;
                     (*e).rows_len = p.rows.1 as u64;
                 }
             }
-            Span::set(&raw const (*root).entries, es, self.pending.len());
-            Span::set(&raw const (*root).reads, rs, reads.len());
-            Span::set(&raw const (*root).strings, ss, strings.len());
+            self.block.span(&raw const (*root).entries, es, self.pending.len());
+            self.block.span(&raw const (*root).reads, rs, reads.len());
+            self.block.span(&raw const (*root).strings, ss, strings.len());
         }
         #[cfg(any(unix, windows))]
         {
@@ -763,7 +813,7 @@ mod tests {
     /// Rows of two columns, as columns.
     fn put(w: &mut KeptW, m: Meta, rows: &[(i64, i64)], levels: Option<&[u32]>) -> Put {
         let cols: Vec<i64> = rows.iter().map(|r| r.0).chain(rows.iter().map(|r| r.1)).collect();
-        w.put_cols(m, &cols, rows.len(), 2, levels, crate::packed::Order::Canonical).unwrap()
+        w.put_cols(m, &cols, rows.len(), 2, levels, crate::packed::Order::Column).unwrap()
     }
 
     fn rows_of(k: &Kept) -> Vec<Vec<i64>> {
@@ -802,6 +852,35 @@ mod tests {
         }
         assert!(chain.get(&FactKey { rel: "calls", ident: &B, part: 0 }).is_none());
         assert!(KeptFacts::open(&d.join("c1.blk"), 12).is_err(), "a file not the row's is refused");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A kept relation's columns resolved once (`Read::column`) and its fills of several columns (`Read::fill`, a run
+    /// of `FILL` rows at a time) read what its cells read, across a fill's runs and from any row.
+    #[test]
+    fn a_kept_relations_columns_and_fills_read_what_cells_read() {
+        use crate::bistate::{ColumnRead, Read};
+        use crate::ids::{ColumnIndex, RowId};
+        let d = dir("fills");
+        let data: Vec<(i64, i64)> = (0..600).map(|i| (i * 3, (i * 7919) % 601 - 300)).collect();
+        let mut w = KeptW::create(&d.join("c1.blk"), 11, 16 << 20).unwrap();
+        put(&mut w, meta(FactKey { rel: "r", ident: &A, part: 0 }, 1), &data, None);
+        w.finish(Flush::Synced).unwrap();
+        let files = [KeptFacts::open(&d.join("c1.blk"), 11).unwrap()];
+        let chain = KeptChain { files: &files };
+        let got = chain.get(&FactKey { rel: "r", ident: &A, part: 0 }).unwrap();
+        let cols = [ColumnIndex::new(1), ColumnIndex::new(0)];
+        let c = got.column(cols[0]);
+        for id in (0..600).rev().map(RowId::new) {
+            assert_eq!(c.get(id), Read::get(&got, id, cols[0]), "row {id}");
+        }
+        let (from, n) = (37u32, 563usize);
+        let mut out = vec![0i64; 2 * n];
+        got.fill(&cols, RowId::new(from), &mut out);
+        for i in 0..n {
+            let id = RowId::new(from + i as u32);
+            assert_eq!([out[i], out[n + i]], [Read::get(&got, id, cols[0]), Read::get(&got, id, cols[1])], "row {id} of the fill");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

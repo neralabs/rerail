@@ -93,7 +93,9 @@ today" is the inventory, and "The plan" removes it step by step.
    comment naming this record and its step (`copy (0353 step N)`). The list only shrinks.
 5. **A block that outgrows its space** moves once to a larger one (`facts::rows`'s tail, as a vector grows). It is
    named and counted in the profile. Blocks reserve address space, not memory, so that this does not happen (as the
-   chunk block does). It is not a way to change a layout.
+   chunk block does). It is not a way to change a layout. A chain of kept files that outgrows the blocks a launch
+   binds is the same (2026-11-28, 0456 K4): its rows stay in the file they were written in until it would hold more
+   than `kept::MAX_FILES`, and then its newest files' entries move once into one file, whose merged files are swept.
 
 ## Where data lives
 

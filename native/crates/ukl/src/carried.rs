@@ -40,7 +40,11 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/histogram.h", include_str!("../lib/ukl/histogram.h")),
     ("ukl/radix.h", include_str!("../lib/ukl/radix.h")),
     ("ukl/hash.h", include_str!("../lib/ukl/hash.h")),
+    // The flat layer's working forms in place (*Flat Views and Lifecycles* step 7: `rerail_delta_core::flat`).
+    ("ukl/flat.h", include_str!("../lib/ukl/flat.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
+    ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),
     ("ukl/chain.h", include_str!("../lib/ukl/chain.h")),
     ("ukl/clif.h", include_str!("../lib/ukl/clif.h")),
@@ -73,4 +77,19 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // What the C preprocessor's passes share (rerail-metal's evaluator), held from `pp_arena::prelude_ukl`: the
     // tape's view and reads, the stages, the arena's slots.
     ("ukl/pp.h", include_str!("../lib/ukl/pp.h")),
+    // The delta operations' library (decision 0736): the twins' block layouts (generated from them) and what every
+    // operation's kernel shares; its kernels are `rerail-delta-exec`'s (`delta_exec/ukl/`).
+    ("ukl/delta/layout.h", include_str!("../lib/ukl/delta/layout.h")),
+    ("ukl/delta/op.h", include_str!("../lib/ukl/delta/op.h")),
+    ("ukl/delta/runs.h", include_str!("../lib/ukl/delta/runs.h")),
+    ("ukl/delta/parts.h", include_str!("../lib/ukl/delta/parts.h")),
+    ("ukl/delta/trace.h", include_str!("../lib/ukl/delta/trace.h")),
+    ("ukl/delta/docs.h", include_str!("../lib/ukl/delta/docs.h")),
+    ("ukl/delta/cache.h", include_str!("../lib/ukl/delta/cache.h")),
+    ("ukl/delta/text.h", include_str!("../lib/ukl/delta/text.h")),
+    ("ukl/delta/atoms.h", include_str!("../lib/ukl/delta/atoms.h")),
+    ("ukl/delta/par.h", include_str!("../lib/ukl/delta/par.h")),
+    ("ukl/delta/rr.h", include_str!("../lib/ukl/delta/rr.h")),
+    ("ukl/delta/relw.h", include_str!("../lib/ukl/delta/relw.h")),
+    ("ukl/delta/sketch.h", include_str!("../lib/ukl/delta/sketch.h")),
 ];

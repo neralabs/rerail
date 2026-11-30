@@ -205,115 +205,144 @@ pub fn col(d: &Doc<'_>, units: &mut rerail_reads::units::UnitWalk, k: u32, r: u3
     }) as u64
 }
 
-/// An atoms directory's layout (`rerail_blocks::atoms::AtomsDirRoot`, `DirEntry`; a test holds it to it): its
-/// runs' count and entries, and each entry's first id, end, the id its strings start at, their ends and bytes, and
-/// its table from hash to id (decision 0666).
+/// The atoms reads' layouts (`rerail_blocks::atoms::AtomsArgs`, `AtomsDirRoot`, `DirEntry`; a test holds them to
+/// them): a launch's arguments (how many blocks, which is the directory's and its root's offset there, each block's
+/// stable id and its descriptor's offset from the record), the directory's runs' count and entries, and each entry's
+/// first id, end, the id its strings start at, its block's stable id, and the byte offsets there of its ends,
+/// strings and hash table from hash to id (0666's: `atoms_find`'s), with its slots.
 pub(crate) mod atoms_at {
+    pub const A_N: usize = 0;
+    pub const A_DIR: usize = 4;
+    pub const A_ROOT: usize = 8;
+    pub const A_IDS: usize = 16;
+    pub const A_ARGS: usize = 136;
     pub const DIR_N: usize = 0;
     pub const DIR_ENTRIES: usize = 8;
     pub const E_FIRST: usize = 0;
     pub const E_END: usize = 4;
     pub const E_FROM: usize = 8;
+    pub const E_DESC: usize = 12;
     pub const E_ENDS: usize = 16;
-    pub const E_STRINGS: usize = 32;
-    pub const E_TABLE: usize = 48;
-    pub const E_SIZE: usize = 64;
-    /// A span's length, after its offset.
-    pub const SPAN_LEN: usize = 8;
-}
-
-/// The address a span at `p + o` names (its own place plus its offset).
-#[inline(always)]
-unsafe fn follow(p: *const u8, o: usize) -> *const u8 {
-    p.wrapping_add(o).wrapping_add(p.add(o).cast::<i64>().read_unaligned() as usize)
+    pub const E_STRINGS: usize = 20;
+    pub const E_TABLE: usize = 32;
+    pub const E_SLOTS: usize = 36;
+    pub const E_SIZE: usize = 40;
 }
 
 #[inline(always)]
-unsafe fn r32(p: *const u8, o: usize) -> u32 {
+unsafe fn u32_at(p: *const u8, o: usize) -> u32 {
     p.add(o).cast::<u32>().read_unaligned()
 }
 
+/// The address a floor span (`RelSpan<T>`) at `p + o` names: its 32-bit offset, in units of `T`'s alignment
+/// (`align`), from its own place rounded down to one.
 #[inline(always)]
-unsafe fn r64(p: *const u8, o: usize) -> u64 {
-    p.add(o).cast::<u64>().read_unaligned()
+unsafe fn follow_rel(p: *const u8, o: usize, align: usize) -> *const u8 {
+    let field = p.wrapping_add(o);
+    let units = field.cast::<i32>().read_unaligned() as isize;
+    field.wrapping_sub(field as usize & (align - 1)).wrapping_offset(units * align as isize)
 }
 
-/// Directory `dir`'s runs: their count and their entries.
+/// The address of argument `k`'s block (its descriptor's) in the launch's arguments at `t`.
 #[inline(always)]
-unsafe fn atoms_runs(dir: *const u8) -> (u32, *const u8) {
+unsafe fn atoms_arg(t: *const u8, k: u32) -> *const u8 {
+    t.wrapping_offset(t.add(atoms_at::A_ARGS + 8 * k as usize).cast::<i64>().read_unaligned() as isize)
+}
+
+/// The directory's root, its runs' count and entries.
+#[inline(always)]
+unsafe fn atoms_dir(t: *const u8) -> (u32, *const u8) {
     use atoms_at::*;
-    (r64(dir, DIR_N) as u32, follow(dir, DIR_ENTRIES))
+    let dir = atoms_arg(t, u32_at(t, A_DIR)).wrapping_add(u32_at(t, A_ROOT) as usize);
+    (u32_at(dir, DIR_N), follow_rel(dir, DIR_ENTRIES, 4))
 }
 
-/// The entry of directory `dir`'s run holding atom `id`, if one does: the last whose first id is at most `id`, if
-/// `id` is below its end.
+/// Entry `e`'s block: the argument whose stable id is the entry's (`ids` ascending), if the launch passes it.
 #[inline]
-unsafe fn atoms_entry(dir: *const u8, id: u32) -> Option<*const u8> {
+unsafe fn atoms_block(t: *const u8, e: *const u8) -> Option<*const u8> {
     use atoms_at::*;
-    let (n, entries) = atoms_runs(dir);
-    let entry = |t: u32| entries.wrapping_add(t as usize * E_SIZE);
+    let (desc, n) = (u32_at(e, E_DESC), u32_at(t, A_N));
     let (mut lo, mut hi) = (0u32, n);
     while lo < hi {
         let m = lo + (hi - lo) / 2;
-        if r32(entry(m), E_FIRST) <= id { lo = m + 1 } else { hi = m }
+        if u32_at(t, A_IDS + 4 * m as usize) < desc { lo = m + 1 } else { hi = m }
     }
-    let e = entry(lo.max(1) - 1);
-    (lo != 0 && id < r32(e, E_END)).then_some(e)
+    (lo < n && u32_at(t, A_IDS + 4 * lo as usize) == desc).then(|| atoms_arg(t, lo))
 }
 
-/// The offsets in its run's strings where atom `id` of entry `e` begins and ends.
+/// The entry of the run holding atom `id`, and its block, if one does and the launch passes it: the last entry whose
+/// first id is at most `id`, if `id` is below its end.
 #[inline]
-unsafe fn atoms_bounds(e: *const u8, id: u32) -> (u64, u64) {
+unsafe fn atoms_entry(t: *const u8, id: u32) -> Option<(*const u8, *const u8)> {
     use atoms_at::*;
-    let i = id.wrapping_sub(r32(e, E_FROM)) as usize;
-    let ends = follow(e, E_ENDS).cast::<u64>();
+    let (n, entries) = atoms_dir(t);
+    let entry = |r: u32| entries.wrapping_add(r as usize * E_SIZE);
+    let (mut lo, mut hi) = (0u32, n);
+    while lo < hi {
+        let m = lo + (hi - lo) / 2;
+        if u32_at(entry(m), E_FIRST) <= id { lo = m + 1 } else { hi = m }
+    }
+    let e = entry(lo.max(1) - 1);
+    if lo == 0 || id >= u32_at(e, E_END) {
+        return None;
+    }
+    Some((e, atoms_block(t, e)?))
+}
+
+/// The offsets in its run's strings where atom `id` of entry `e` (its block at `block`) begins and ends.
+#[inline]
+unsafe fn atoms_bounds(e: *const u8, block: *const u8, id: u32) -> (u64, u64) {
+    use atoms_at::*;
+    let i = id.wrapping_sub(u32_at(e, E_FROM)) as usize;
+    let ends = block.wrapping_add(u32_at(e, E_ENDS) as usize).cast::<u64>();
     (if i == 0 { 0 } else { ends.add(i - 1).read_unaligned() }, ends.add(i).read_unaligned())
 }
 
-/// The length of atom `id`'s string in directory `dir`, `u32::MAX` for an id no run holds (0 for id 0): the CLIF's
-/// `atoms_len` (`rerail_blocks::atoms::str_in`'s).
+/// The length of atom `id`'s string through the launch's arguments at `t`, `u32::MAX` for an id no run holds (0 for
+/// id 0): the CLIF's `atoms_len` (`rerail_blocks::atoms::str_in`'s).
 #[inline]
-pub unsafe fn atoms_len(dir: *const u8, id: u32) -> u32 {
+pub unsafe fn atoms_len(t: *const u8, id: u32) -> u32 {
     if id == 0 {
         return 0;
     }
-    match atoms_entry(dir, id) {
-        Some(e) => {
-            let (start, end) = atoms_bounds(e, id);
+    match atoms_entry(t, id) {
+        Some((e, block)) => {
+            let (start, end) = atoms_bounds(e, block, id);
             end.wrapping_sub(start) as u32
         }
         None => u32::MAX,
     }
 }
 
-/// The address of atom `id`'s string's first byte in directory `dir` (the directory's own for an id no run holds, or
-/// for id 0's empty string): the CLIF's `atoms_at`.
+/// The address of atom `id`'s string's first byte through the launch's arguments at `t` (theirs for an id no run
+/// holds, or for id 0's empty string): the CLIF's `atoms_at`.
 #[inline]
-pub unsafe fn atoms_str(dir: *const u8, id: u32) -> *const u8 {
+pub unsafe fn atoms_str(t: *const u8, id: u32) -> *const u8 {
     if id == 0 {
-        return dir;
+        return t;
     }
-    match atoms_entry(dir, id) {
-        Some(e) => follow(e, atoms_at::E_STRINGS).wrapping_add(atoms_bounds(e, id).0 as usize),
-        None => dir,
+    match atoms_entry(t, id) {
+        Some((e, block)) => block.wrapping_add(u32_at(e, atoms_at::E_STRINGS) as usize).wrapping_add(atoms_bounds(e, block, id).0 as usize),
+        None => t,
     }
 }
 
-/// The `want`th atom (from 0, the runs in order) whose slot in its run's table, probed from hash `h` to the first
-/// empty slot, has `h`'s high half, whose id is one of the run's own (`first..end`), and whose string is `len` bytes;
-/// `u32::MAX` past the last: the CLIF's `atoms_find` (decision 0666). The caller compares each one's bytes with its
-/// string's and asks for the next on a difference: a string is one atom, so it stops at the first equal.
-pub unsafe fn atoms_find(dir: *const u8, h: u64, len: u32, want: u32) -> u32 {
+/// The `want`th atom (from 0, the runs in order) through the launch's arguments at `t` whose slot in its run's table,
+/// probed from hash `h` to the first empty slot, has `h`'s high half, whose id is one of the run's own, and whose
+/// string is `len` bytes; `u32::MAX` past the last: the CLIF's `atoms_find` (decision 0666). A run whose block the
+/// launch does not pass holds none. The caller compares each one's bytes.
+pub unsafe fn atoms_find(t: *const u8, h: u64, len: u32, want: u32) -> u32 {
     use atoms_at::*;
-    let (n, entries) = atoms_runs(dir);
+    let (n, entries) = atoms_dir(t);
     let tag = h & 0xFFFF_FFFF_0000_0000;
     let mut seen = 0u32;
     for r in 0..n {
         let e = entries.wrapping_add(r as usize * E_SIZE);
-        let table = follow(e, E_TABLE).cast::<u64>();
-        let slots = r64(e, E_TABLE + SPAN_LEN);
+        let Some(block) = atoms_block(t, e) else { continue };
+        let table = block.wrapping_add(u32_at(e, E_TABLE) as usize).cast::<u64>();
+        let slots = u64::from(u32_at(e, E_SLOTS));
         let mask = slots.wrapping_sub(1);
-        let (first, end) = (r32(e, E_FIRST), r32(e, E_END));
+        let (first, end) = (u32_at(e, E_FIRST), u32_at(e, E_END));
         let mut i = h & mask;
         for _ in 0..slots {
             let v = table.add(i as usize).read_unaligned();
@@ -322,7 +351,7 @@ pub unsafe fn atoms_find(dir: *const u8, h: u64, len: u32, want: u32) -> u32 {
             }
             let id = (v as u32).wrapping_sub(1);
             if v & 0xFFFF_FFFF_0000_0000 == tag && id >= first && id < end {
-                let (s0, s1) = atoms_bounds(e, id);
+                let (s0, s1) = atoms_bounds(e, block, id);
                 if s1.wrapping_sub(s0) as u32 == len {
                     if seen == want {
                         return id;

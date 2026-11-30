@@ -312,6 +312,7 @@ pub struct Layer {
 pub fn layer() -> Option<Layer> {
     crate::blocks::install();
     let one = rerail_device::shared::get()?;
+    rerail_blocks::ledger::hold_give_backs(rerail_device::device::populates(&one.device));
     Some(Layer { device: &one.device, queue: &one.queue, max_buffer: one.device.max_buffer_length() })
 }
 
@@ -1151,6 +1152,7 @@ pub(crate) fn big_leases() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::relation::RelationW;
     use super::*;
 
     /// Decision 0487 steps 2 and 3: what the process's queue reaches is held by the submission's fence, with no caller
@@ -1329,7 +1331,7 @@ mod tests {
         }
         let _big = big_leases();
         set_slab_idle_limit(1 << 30);
-        let spec = Spec { widths: vec![4, 4], order: vec![0, 1], indexes: vec![vec![1]], min_log: 10 };
+        let spec = Spec { widths: vec![4, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
         let lock = Mutex::new(());
         // 23 MiB: a class (24 MiB) no other test leases.
         let b = lease_block(kind::FACTS, 23 << 20).unwrap();
@@ -1381,7 +1383,7 @@ mod tests {
             return;
         }
         let _big = big_leases();
-        let spec = Spec { widths: vec![4, 4], order: vec![0, 1], indexes: vec![vec![1]], min_log: 10 };
+        let spec = Spec { widths: vec![4, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
         let lock = Mutex::new(());
         let b = lease_block(kind::FACTS, 17 << 20).unwrap();
         let off = {
@@ -1429,10 +1431,9 @@ mod tests {
         };
         assert_eq!(live(), before + class(SLAB_MIN), "a deferrable lease counts in the budget while open");
         journal::init(d.block(), 8);
-        let src = rerail_blocks::Block::anon(kind::SCRATCH, 1 << 20);
-        let start = src.alloc(4096, 64);
-        unsafe { std::ptr::write_bytes(src.ptr::<u8>(start), 0x5a, 4096) };
-        journal::add(d.block(), &src, start, start + 4096, start, 7, 0xfeed);
+        // An entry written where it is kept, by its maker.
+        let at = journal::place(d.block(), 4096, 64, 7, 0xfeed).expect("room for the entry");
+        unsafe { std::ptr::write_bytes(d.block().ptr::<u8>(at), 0x5a, 4096) };
         let slab_len = d.slab_len();
         let sealed = d.seal();
         assert_eq!(live(), before, "the seal takes it out of the budget");

@@ -4,7 +4,8 @@ use crate::chunk::{CHUNK, Chunk, WORDS};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Rows, Src};
 use crate::site::{ProgramSite, Site};
 use core::marker::PhantomData;
-use rerail_blocks::relation::Relation;
+use rerail_blocks::relation::{Relation, RelationW};
+use rerail_blocks::rows::RowsW;
 
 /// What makes a class's chunks: its first step.
 pub trait Source<const S: usize> {
@@ -387,7 +388,7 @@ impl Out {
         self.own.get_or_init(|| {
             let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::FACTS, OUT_RESERVE);
             // A class of no slots counts its rows (a column held, never written).
-            let spec = rerail_blocks::relation::Spec { widths: vec![8; self.width.max(1)], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+            let spec = rerail_blocks::relation::Spec { widths: vec![8; self.width.max(1)], sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
             let rel: *const Relation = Relation::create(&block, &spec, None);
             // SAFETY: the relation lies in `block`, which `Own` holds (its mapping never moves).
             unsafe { &*rel }.rows.reserve(&block, self.guess.max(1) as u64);
@@ -1201,7 +1202,7 @@ mod tests {
 
     /// A relation of `n` rows of 3 columns, `(i, i % 7, i % 5)`.
     fn rel(block: &Block, n: i64) -> &Relation {
-        let spec = Spec { widths: vec![8; 3], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        let spec = Spec { widths: vec![8; 3], sort: None, indexes: Vec::new(), min_log: 4 };
         let rel = Relation::create(block, &spec, None);
         let lock = Mutex::new(());
         let flat: Vec<i64> = (0..n).flat_map(|i| [i, i % 7, i % 5]).collect();
@@ -1258,7 +1259,7 @@ mod tests {
 
     /// A relation of `rows`, its hashed index on its column 0 built (`node_keyed`'s tests').
     fn indexed<'b>(block: &'b Block, rows: &[[i64; 2]]) -> &'b Relation {
-        let spec = Spec { widths: vec![8; 2], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };
         let rel = Relation::create(block, &spec, None);
         let lock = Mutex::new(());
         RelW { block, rel, lock: &lock }.extend(&rows.iter().flatten().copied().collect::<Vec<_>>());

@@ -115,10 +115,11 @@ use rerail_blocks::vector::Vector;
             }
             let counts = super::super::step_counts(&db, "dev_test").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_test").unwrap();
+            let unwalked = super::super::unwalked_steps(&db, "dev_test").unwrap();
             super::super::close(&db, "dev_test").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();
-            got.push((rows, counts, ranged));
+            got.push((rows, counts, ranged, unwalked));
         }
         assert!(got[0].0.len() > 1000, "{} rows", got[0].0.len());
         assert_eq!(got[0].0, got[1].0, "the device's rows are the CPU's (held: {held})");
@@ -126,7 +127,7 @@ use rerail_blocks::vector::Vector;
         // comparison bounds (`ranges`, Q245 item 5): there the probe yields only the rows in it (fewer, from the same
         // bindings), and the comparison's step, a filter now of rows that all pass, ends where the device's does.
         let (cpu, dev) = (&got[0].1, &got[1].1);
-        if let Err(e) = counts_agree(cpu, dev, &got[0].2) {
+        if let Err(e) = counts_agree(cpu, dev, &got[0].2, &got[0].3) {
             panic!("{e} (held: {held})");
         }
         for (rule, (c, d)) in cpu.iter().zip(dev).enumerate() {
@@ -166,6 +167,9 @@ use rerail_blocks::vector::Vector;
         ];
         let joined = |l: &str, r: &str| -> u64 { db.query_row(&format!("SELECT count(*) FROM temp.{l} JOIN temp.{r} ON {l}.c1 = {r}.c0"), [], |r| r.get::<_, i64>(0)).unwrap() as u64 };
         let (ab, cd) = (joined("sa", "sb"), joined("sc", "sd"));
+        let kept: u64 = db
+            .query_row("SELECT count(*) FROM temp.sa JOIN temp.sb ON sa.c1 = sb.c0 WHERE sb.c1 NOT IN (SELECT c0 FROM temp.sn)", [], |r| r.get::<_, i64>(0))
+            .unwrap() as u64;
         // The run's records (`profile::merged`) this test's, so it reads them after the stratum's run.
         let _run = crate::code_rule_dsl::logic::profile::test_run();
         crate::code_rule_dsl::logic::profile::set(true);
@@ -185,8 +189,10 @@ use rerail_blocks::vector::Vector;
         let (name, t) = two.unwrap_or_else(|| panic!("no shape run twice making {} rows: {:?}", ab + cd, shapes.iter().map(|(n, t)| (n, t.runs, last(t))).collect::<Vec<_>>()));
         assert_eq!(t.instances.len(), 2, "two joins, one shape: {name}");
         assert!(t.form.contains("kind: derived, arity: 2"), "its inputs are derived relations: {}", t.form);
-        let negated = shapes.iter().filter(|(n, t)| *n != name && t.runs == 1 && t.form.contains("mode: anti")).count();
-        assert_eq!(negated, 1, "the negated join is another shape: {:?}", shapes.keys().collect::<Vec<_>>());
+        // The negated join, another shape: its negated atom an anti stage, or a one-row lookup inside its second stage
+        // (`Looks`), its last stage making the rows the negation keeps.
+        let negated = shapes.iter().filter(|(n, t)| *n != name && t.runs == 1 && last(t) == kept).count();
+        assert_eq!(negated, 1, "the negated join is another shape: {:?}", shapes.iter().map(|(n, t)| (n, t.runs, last(t))).collect::<Vec<_>>());
     }
 
     /// Heads whose sorted dedups' keys are each a full 64 bits (a 16-bit tag and two columns of 24 bits each), four in
@@ -267,7 +273,11 @@ use rerail_blocks::vector::Vector;
     /// 5). There the probe yields only the rows in it (fewer, from the same bindings), and each step after it reads
     /// and yields no more than the device's, until the comparison, a filter now of rows that all pass, ends where the
     /// device's does: from there they are the same again. The first difference past that, else none.
-    pub(super) fn counts_agree(cpu: &[Vec<(i64, i64)>], dev: &[Vec<(i64, i64)>], ranged: &[Vec<bool>]) -> Result<(), String> {
+    ///
+    /// A run of plan steps the CPU walks as one (`unwalked`, `unwalked_steps`: an atom and the tests its row program
+    /// asks of its rows, `rowcode`'s fusion) is one step here, the run's first rows in and its last rows out: the
+    /// device asks an input's tests a step each (`device::fused_at`), so its counts inside the run are its own.
+    pub(super) fn counts_agree(cpu: &[Vec<(i64, i64)>], dev: &[Vec<(i64, i64)>], ranged: &[Vec<bool>], unwalked: &[Vec<bool>]) -> Result<(), String> {
         if cpu.len() != dev.len() {
             return Err(format!("{} rules on the CPU, {} on the device", cpu.len(), dev.len()));
         }
@@ -275,12 +285,32 @@ use rerail_blocks::vector::Vector;
             if c.len() != d.len() {
                 return Err(format!("rule {rule}: {c:?} against {d:?}: its steps"));
             }
+            let inside = |s: usize| unwalked.get(rule).and_then(|u| u.get(s)).copied().unwrap_or(false);
+            // Each run's first step, and its counts: its first in, its last out.
+            let runs = |x: &[(i64, i64)]| -> Vec<(usize, (i64, i64))> {
+                let mut out: Vec<(usize, (i64, i64))> = Vec::new();
+                for (s, &(a, b)) in x.iter().enumerate() {
+                    match out.last_mut() {
+                        Some((_, last)) if s > 0 && inside(s) => last.1 = b,
+                        _ => out.push((s, (a, b))),
+                    }
+                }
+                out
+            };
+            let (rc, rd) = (runs(c), runs(d));
+            let (c, d): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (rc.iter().map(|r| r.1).collect(), rd.iter().map(|r| r.1).collect());
+            let firsts: Vec<usize> = rc.iter().map(|r| r.0).collect();
+            // The counts end at the head's step (`step_tails`): where the run goes on past it, the CPU's last count holds
+            // the tests after the end, the device's not, and the run is compared by its rows in.
+            let cut = inside(c.len()) && !c.is_empty();
+            let (c, d) = (&c, &d);
             let mut narrowed = false;
             for (s, (cs, ds)) in c.iter().zip(d).enumerate() {
-                let at_range = ranged.get(rule).and_then(|r| r.get(s)).copied().unwrap_or(false);
+                let at_range = ranged.get(rule).and_then(|r| r.get(firsts[s])).copied().unwrap_or(false);
                 let probe = at_range && cs.0 == ds.0 && cs.1 < ds.1;
                 let filter = narrowed && cs.0 <= ds.0 && cs.1 <= ds.1;
-                if !(cs == ds || probe || filter) {
+                let at_cut = cut && s + 1 == c.len() && cs.0 == ds.0;
+                if !(cs == ds || probe || filter || at_cut) {
                     return Err(format!("rule {rule}, step {s}: the CPU's {cs:?}, the device's {ds:?}: {c:?} against {d:?} (ranged {:?})", ranged.get(rule)));
                 }
                 narrowed = (narrowed || probe) && cs != ds;
@@ -1648,7 +1678,7 @@ use rerail_blocks::vector::Vector;
                 tested_by_classes += r.class_text_tests;
             }
             let counts = super::super::step_counts(&db, "dev_text").unwrap();
-            let ranged = super::super::step_ranged(&db, "dev_text").unwrap();
+            let ranged = (super::super::step_ranged(&db, "dev_text").unwrap(), super::super::unwalked_steps(&db, "dev_text").unwrap());
             super::super::close(&db, "dev_text").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();
@@ -1661,7 +1691,7 @@ use rerail_blocks::vector::Vector;
         for (who, g) in [("classes", &got[0]), ("checked", &got[1]), ("the program", &got[2])] {
             assert_eq!(g.0, cpu.0, "{who}: the device's text tests are the CPU's");
             // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
-            if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
+            if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2.0, &cpu.2.1) {
                 panic!("{who}: the device's counts per step are the CPU's: {e}");
             }
         }
@@ -2425,7 +2455,7 @@ use rerail_blocks::vector::Vector;
                     }
                 }
                 let counts = super::super::step_counts(&db, "dev_fn").unwrap();
-                let ranged = super::super::step_ranged(&db, "dev_fn").unwrap();
+                let ranged = (super::super::step_ranged(&db, "dev_fn").unwrap(), super::super::unwalked_steps(&db, "dev_fn").unwrap());
                 super::super::close(&db, "dev_fn").unwrap();
                 let mut rows: Vec<(String, i64)> = db
                     .prepare("SELECT sym_text(c0), c1 FROM temp.h0")
@@ -2442,7 +2472,7 @@ use rerail_blocks::vector::Vector;
             for (who, g) in [("classes", &got[0]), ("checked", &got[1]), ("the program", &got[2])] {
                 assert_eq!(g.0, cpu.0, "{case}, {who}: the device's text functions are the CPU's");
                 // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
-                if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
+                if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2.0, &cpu.2.1) {
                     panic!("{case}, {who}: the device's counts per step are the CPU's: {e}");
                 }
             }
@@ -2531,7 +2561,7 @@ use rerail_blocks::vector::Vector;
                 assert_eq!(r.classed > 0, classes == Some(true), "classes {classes:?}: the run by its class: {r:?}");
             }
             let counts = super::super::step_counts(&db, "dev_class").unwrap();
-            let ranged = super::super::step_ranged(&db, "dev_class").unwrap();
+            let ranged = (super::super::step_ranged(&db, "dev_class").unwrap(), super::super::unwalked_steps(&db, "dev_class").unwrap());
             super::super::close(&db, "dev_class").unwrap();
             let mut rows: Vec<(i64, String, i64, i64)> = db
                 .prepare("SELECT c0, sym_text(c1), c2, c3 FROM temp.h0")
@@ -2548,7 +2578,7 @@ use rerail_blocks::vector::Vector;
         assert_eq!(got[1].0, got[0].0, "the class's rows are the CPU's");
         assert_eq!(got[2].0, got[0].0, "the program's rows are the CPU's");
         for (who, g) in [("the class's", &got[1]), ("the program's", &got[2])] {
-            if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+            if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2.0, &g.2.1) {
                 panic!("{who} counts per step are the CPU's: {e}");
             }
         }
@@ -2625,7 +2655,7 @@ use rerail_blocks::vector::Vector;
                     assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {q} classes {classes:?}: the class held to the program: {r:?}");
                 }
                 let counts = super::super::step_counts(&db, "dev_derived").unwrap();
-                let ranged = super::super::step_ranged(&db, "dev_derived").unwrap();
+                let ranged = (super::super::step_ranged(&db, "dev_derived").unwrap(), super::super::unwalked_steps(&db, "dev_derived").unwrap());
                 super::super::close(&db, "dev_derived").unwrap();
                 let mut rows: Vec<Vec<i64>> = db
                     .prepare(if q == 1 { "SELECT c0, c1, c2 FROM temp.h0" } else { "SELECT c0, c1, 0 FROM temp.h0" })
@@ -2649,7 +2679,7 @@ use rerail_blocks::vector::Vector;
                 if g.0 != got[0].0 {
                     wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
                 }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2.0, &g.2.1) {
                     wrong.push(format!("{who} counts per step: {e}"));
                 }
             }
@@ -4022,9 +4052,12 @@ use rerail_blocks::vector::Vector;
                     let r = report.as_ref().expect("a device run");
                     assert!(r.refused.is_none(), "{f}: read on the device: {r:?}");
                     // The head's text of any length made by the join's stage itself (`mj::ARITH_NODE_TEXT`); the
-                    // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own.
+                    // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own. Where
+                    // heads' made texts are found (`found_heads`, decision 0735), by its copy stage: a stage making
+                    // texts never writes the arena of one value a content.
                     if !negated {
-                        assert_eq!(r.stages, if f == "rr_node_text_any" { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
+                        let own = f == "rr_node_text_any" && !super::found_heads();
+                        assert_eq!(r.stages, if own { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
                     }
                 }
                 let counts = super::super::step_counts(&db, "node_text").unwrap();
@@ -4075,7 +4108,8 @@ use rerail_blocks::vector::Vector;
                     // A stranger's run is read on the device or refused, never a row dropped (the rows below).
                     if extra.is_none() {
                         assert!(r.refused.is_none(), "{what}: read on the device: {r:?}");
-                        assert_eq!(r.stages, 2, "{what}: the text made in the view's stage: {r:?}");
+                        // Where heads' made texts are found (`found_heads`, decision 0735), by its copy stage.
+                        assert_eq!(r.stages, if super::found_heads() { 3 } else { 2 }, "{what}: the text made in the view's stage: {r:?}");
                     }
                 }
                 let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
@@ -4162,7 +4196,7 @@ use rerail_blocks::vector::Vector;
                     assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {k} classes {classes:?}: the class held to the program: {r:?}");
                 }
                 let counts = super::super::step_counts(&db, "node_text_class").unwrap();
-                let ranged = super::super::step_ranged(&db, "node_text_class").unwrap();
+                let ranged = (super::super::step_ranged(&db, "node_text_class").unwrap(), super::super::unwalked_steps(&db, "node_text_class").unwrap());
                 super::super::close(&db, "node_text_class").unwrap();
                 let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
                 rows.sort_unstable();
@@ -4184,7 +4218,7 @@ use rerail_blocks::vector::Vector;
                 if g.0 != got[0].0 {
                     wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
                 }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2.0, &g.2.1) {
                     wrong.push(format!("{who} counts per step: {e}"));
                 }
             }
@@ -4903,7 +4937,7 @@ use rerail_blocks::vector::Vector;
                     assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {k} classes {classes:?}: the class held to the program: {r:?}");
                 }
                 let counts = super::super::step_counts(&db, "view_class").unwrap();
-                let ranged = super::super::step_ranged(&db, "view_class").unwrap();
+                let ranged = (super::super::step_ranged(&db, "view_class").unwrap(), super::super::unwalked_steps(&db, "view_class").unwrap());
                 super::super::close(&db, "view_class").unwrap();
                 let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
                 rows.sort_unstable();
@@ -4922,7 +4956,7 @@ use rerail_blocks::vector::Vector;
                 if g.0 != got[0].0 {
                     wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
                 }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2.0, &g.2.1) {
                     wrong.push(format!("{who} counts per step: {e}"));
                 }
             }
@@ -5089,6 +5123,8 @@ use rerail_blocks::vector::Vector;
     /// The same strata on the engine's CPU joins (scalar Rust) and on the device's join program, warm: wall and the
     /// process's CPU time of each, the best of three (a measure: `--ignored`). On the CPU device (`RERAIL_GPU=cpu`) the
     /// program is `rerail_ukl_rust::join_program::join_run`, its SIMD Rust: the only code the CPU device runs.
+    // Its CPU time and faults are `getrusage`'s.
+    #[cfg(unix)]
     #[test]
     #[ignore]
     fn joins_timed_on_the_cpu_and_the_device() {

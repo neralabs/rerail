@@ -22,40 +22,40 @@ UKL_INLINE uint32_t sweep_evaluation(UKL_GLOBAL const Evaluation* evaluations,ui
 #define SWEEP_TASK(E,NODE) {uint32_t sweepEvaluation=(E);UKL_GLOBAL Evaluation* evaluation=&evaluations[sweepEvaluation];lane_begin(lane,evaluation);Task own={sweepEvaluation,0u,evaluation->file,evaluation->program,(NODE),0u,resident_work(chunk,doc,evaluation->workLimit,(NODE)-doc.node_base)};UKL_GLOBAL Status* sweepStatus=&statuses[tid];run_task(own,header,files,nodes,programs,words,longs,children,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,sweepStatus,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,source,valueWork,lineStarts,finalCaptures,outputStorage,lane,evaluation);if(sweepStatus->error==4u)ukl_atomic_or(&evaluation->outcome,own.workLimit<(1u<<26u)?1u:2u);else if(sweepStatus->error!=0u)failed=true;else if((sweepStatus->reserved&0x80000000u)!=0u)changed=true;}
 #define SWEEP_NODE(LOCAL) {uint32_t sweepLocal=(LOCAL),node=doc.node_base+sweepLocal;UKL_GLOBAL const DeviceCode* code=tape_code(chunk,doc,sweepLocal);for(uint32_t e=0u;e<entryCount;e++){UKL_GLOBAL const uint32_t* entry=entries+4u*e;if(entry[0]==0u){if(!code_admits(sweep+entry[3],code))continue;uint32_t at=sweep_evaluation(evaluations,header->evaluationCount,file,entry[1]);if(at!=0xffffffffu)SWEEP_TASK(at,node)}else{uint32_t bit=1u<<(node%32u);UKL_GLOBAL uint32_t* target=&labelBits[entry[1]*labelWords+node/32u];bool set=(ukl_atomic_load(&labelBits[entry[2]*labelWords+node/32u])&bit)==0u;uint32_t old=set?ukl_atomic_or(target,bit):ukl_atomic_and(target,~bit);if(((old&bit)!=0u)!=set)changed=true;}}}
 // The sweep's rows are the batch's (`run_batch`'s, bound alike), then its thread and the grid's size.
-DEFINE_KERNEL2(batch_runtime, label_sweep,
-               ROBUFFER, Task,           tasks,           "[header.taskCount]",
-               ROBUFFER, BatchHeader,    header,          "[1]",
-               ROBUFFER, DocView,        files,           "[header.fileCount]",
-               ROBUFFER, uint8_t,        nodes,           "[the batch's block]",
-               ROBUFFER, Program,        programs,        "[header.programCount]",
-               ROBUFFER, uint32_t,       words,           "[header.structuralWordCount]",
-               ROBUFFER, uint64_t,       longs,           "[longs]",
-               ROBUFFER, uint8_t,        children,        "[header.childCount]",
-               ROBUFFER, Supertype,      supertypes,      "[header.supertypeCount]",
-               RWBUFFER, Pending,        pending,         "[arena 0]",
-               RWBUFFER, Link,           captures,        "[arena 1]",
-               RWBUFFER, Link,           cursors,         "[arena 2]",
-               RWBUFFER, RepeatLink,     repeats,         "[arena 3]",
-               RWBUFFER, uint8_t,        schedulerStorage, "[header's scheduler bytes]",
-               RWBUFFER, Result,         results,         "[results]",
-               RWBUFFER, Status,         statuses,        "[header.taskCount]",
-               ROBUFFER, ValueRecord,    values,          "[header.valueInstructionCount]",
-               ROBUFFER, StringRecord,   strings,         "[header.stringCount]",
-               ROBUFFER, NfaState,       nfaStates,       "[nfa states]",
-               ROBUFFER, uint32_t,       nfaData,         "[nfa data]",
-               ROBUFFER, NfaRange,       nfaRanges,       "[nfa ranges]",
-               ROBUFFER, LuaInstruction, luaInstructions, "[lua instructions]",
-               ROBUFFER, LuaMember,      luaMembers,      "[lua members]",
-               ROBUFFER, Assertion,      assertions,      "[assertions]",
-               ROBUFFER, uint32_t,       assertionData,   "[assertion data]",
-               ROBUFFER, uint8_t,        stringBytes,     "[string bytes]",
-               ROBUFFER, uint8_t,        source,          "[the batch's source]",
-               RWBUFFER, uint32_t,       valueWork,       "[value work]",
-               ROBUFFER, uint8_t,        lineStarts,      "[the batch's block]",
-               RWBUFFER, FinalCapture,   finalCaptures,   "[final captures]",
-               RWBUFFER, uint8_t,        outputStorage,   "[output bytes]",
-               GID0, uint32_t, tid, ,
-               GSZ0, uint32_t, lanesCount, )
+UKL_DEFINE_KERNEL(batch_runtime, label_sweep,
+                  ROBUFFER, Task,           tasks,           "[header.taskCount]",
+                  ROBUFFER, BatchHeader,    header,          "[1]",
+                  ROBUFFER, DocView,        files,           "[header.fileCount]",
+                  ROBUFFER, uint8_t,        nodes,           "[the batch's block]",
+                  ROBUFFER, Program,        programs,        "[header.programCount]",
+                  ROBUFFER, uint32_t,       words,           "[header.structuralWordCount]",
+                  ROBUFFER, uint64_t,       longs,           "[longs]",
+                  ROBUFFER, uint8_t,        children,        "[header.childCount]",
+                  ROBUFFER, Supertype,      supertypes,      "[header.supertypeCount]",
+                  RWBUFFER, Pending,        pending,         "[arena 0]",
+                  RWBUFFER, Link,           captures,        "[arena 1]",
+                  RWBUFFER, Link,           cursors,         "[arena 2]",
+                  RWBUFFER, RepeatLink,     repeats,         "[arena 3]",
+                  RWBUFFER, uint8_t,        schedulerStorage, "[header's scheduler bytes]",
+                  RWBUFFER, Result,         results,         "[results]",
+                  RWBUFFER, Status,         statuses,        "[header.taskCount]",
+                  ROBUFFER, ValueRecord,    values,          "[header.valueInstructionCount]",
+                  ROBUFFER, StringRecord,   strings,         "[header.stringCount]",
+                  ROBUFFER, NfaState,       nfaStates,       "[nfa states]",
+                  ROBUFFER, uint32_t,       nfaData,         "[nfa data]",
+                  ROBUFFER, NfaRange,       nfaRanges,       "[nfa ranges]",
+                  ROBUFFER, LuaInstruction, luaInstructions, "[lua instructions]",
+                  ROBUFFER, LuaMember,      luaMembers,      "[lua members]",
+                  ROBUFFER, Assertion,      assertions,      "[assertions]",
+                  ROBUFFER, uint32_t,       assertionData,   "[assertion data]",
+                  ROBUFFER, uint8_t,        stringBytes,     "[string bytes]",
+                  ROBUFFER, uint8_t,        source,          "[the batch's source]",
+                  RWBUFFER, uint32_t,       valueWork,       "[value work]",
+                  ROBUFFER, uint8_t,        lineStarts,      "[the batch's block]",
+                  RWBUFFER, FinalCapture,   finalCaptures,   "[final captures]",
+                  RWBUFFER, uint8_t,        outputStorage,   "[output bytes]",
+                  GID0, uint32_t, tid, ,
+                  GSZ0, uint32_t, lanesCount, )
 {
  UKL_GLOBAL uint32_t* head=(UKL_GLOBAL uint32_t*)supertypes;
  UKL_GLOBAL uint32_t* sweepFlags=head+2u+(head[0]&0x7fffffffu)*head[1];
@@ -78,8 +78,9 @@ DEFINE_KERNEL2(batch_runtime, label_sweep,
  bool changed=false,failed=false;
  for(uint32_t file=tid;file<header->fileCount;file+=lanesCount){
   DocView doc=files[file];
-  if(!reverse){for(uint32_t here=0u;here<doc.nodes;here++)SWEEP_NODE(here)}
-  else{for(uint32_t here=doc.nodes;here>0u;here--)SWEEP_NODE(here-1u)}
+  // One walk, either way: `SWEEP_NODE` holds the interpreter's `run_task`, and each expansion of it is the whole
+  // interpreter compiled again (two walks took NVRTC past 500 s and Metal's back end 29 s).
+  for(uint32_t k=0u;k<doc.nodes;k++)SWEEP_NODE(reverse?doc.nodes-1u-k:k)
  }
  if(failed)ukl_atomic_or(&sweepFlags[1],1u);
  if(changed)ukl_atomic_or(&changes[round%2u],1u);

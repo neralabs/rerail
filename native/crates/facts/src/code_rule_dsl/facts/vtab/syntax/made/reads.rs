@@ -26,7 +26,7 @@ pub struct RowReads {
     pub lines_device: bool,
     pub source_device: bool,
     /// The slabs its tape, its lines and its source lie in, which a pass that reads them makes resident.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub slabs: Vec<rerail_device::device::Buffer>,
 }
 
@@ -94,9 +94,9 @@ impl Docs {
             .get_or_init(|| {
                 let cache = self.cache()?;
                 // The device's buffer where the batch's cache is in the device's memory (the pool's lease).
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                 let buffer = cache.owner().downcast_ref::<rerail_accel::gpu::shared::Pooled>().map(|lease| lease.device_buffer().clone());
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 let buffer = None;
                 let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };
                 // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1).
@@ -177,7 +177,7 @@ impl Docs {
             tape_device: false,
             lines_device: false,
             source_device: false,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             slabs: Vec::new(),
         };
         if !nodes && !(locs && p.locs() > 0) {
@@ -204,9 +204,9 @@ impl Docs {
         // where it was loaded there (0353 step 7, row 13), else a home of its own no device reads.
         let source = &p.facts.source;
         let source_home = placed::home_of(source.home().room(), source.as_bytes());
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(0, |d| d.0);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let device_of = |_: &placed::HomeOf| 0u64;
         let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
@@ -246,7 +246,7 @@ impl Docs {
             (&raw mut (*at).view).write(view);
             (&raw mut (*at).bytes).write(u32::try_from(bytes.len()).map_err(|_| "views.refused.tape_past_4g")?);
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let slabs: Vec<rerail_device::device::Buffer> = [&tape_home, &lines_home, &source_home].into_iter().filter_map(|h| h.device.as_ref().map(|d| d.1.clone())).collect();
         Ok(RowReads {
             entry: Some(entry),
@@ -255,7 +255,7 @@ impl Docs {
             tape_device: tape_gpu != 0,
             lines_device: lines_gpu != 0,
             source_device: source_gpu != 0,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             slabs,
         })
     }

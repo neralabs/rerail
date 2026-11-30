@@ -89,6 +89,15 @@ struct Api {
     cu_event_destroy: unsafe extern "C" fn(Ptr) -> CUresult,
     /// CUDA's opt-in to more dynamic shared memory than the default; HIP has none (a block may take all its LDS).
     cu_func_set_attribute: Option<unsafe extern "C" fn(Ptr, i32, i32) -> CUresult>,
+    /// The driver's linker (`cuLinkCreate`, `cuLinkAddData`, `cuLinkComplete`, `cuLinkDestroy`), which makes a
+    /// relocatable cubin (`-rdc=true`, `options_for`) one the driver loads (`load`). None on HIP.
+    cu_link: Option<Link>,
+    /// The blocks of a kernel a multiprocessor holds at once, at a block size and dynamic shared memory
+    /// (`cuOccupancyMaxActiveBlocksPerMultiprocessor`): the groups the re-dispatcher launches (`resident`).
+    cu_occupancy: unsafe extern "C" fn(*mut i32, Ptr, i32, usize) -> CUresult,
+    /// A kernel parameter's offset and size in its parameter buffer (`cuFuncGetParamInfo`, CUDA 12.4 on): what a
+    /// device-side enqueue lays the kernel's parameters out by. None before it, and on HIP.
+    cu_func_get_param_info: Option<unsafe extern "C" fn(Ptr, usize, *mut usize, *mut usize) -> CUresult>,
     cu_func_get_attribute: unsafe extern "C" fn(*mut i32, i32, Ptr) -> CUresult,
     /// The blocks of a kernel a multiprocessor holds at once, at a block size and dynamic shared memory.
     cu_get_error_string: unsafe extern "C" fn(CUresult, *mut *const c_char) -> CUresult,
@@ -124,13 +133,34 @@ pub fn needs() -> Option<&'static str> {
 /// The compile's options for `target` (`sm_<N>`, `compute_<N>`, a `gfx` target): the device's compile and a build's
 /// for a target (`compile_offline`) take the same, so a kernel shipped for the device's target is the one its own
 /// compile makes.
+///
+/// A cubin (`sm_<N>`) is relocatable (`-rdc=true`), linked as it loads (`load`), and its functions compiled in parallel
+/// (ptxas's `--split-compile`, `SPLIT`). Compiled whole, ptxas compiles each kernel with every function it calls,
+/// again for each kernel that calls it, and analyses them together: the join program's kernels (decision 0731 §6)
+/// took 9.7 s so, 3.8 s relocatable, 3.0 s in parallel (a GB10, CUDA 13.0). PTX (`compute_<N>`), which the driver
+/// compiles, is whole.
 fn options_for(vendor: Vendor, target: &str) -> Vec<String> {
     match vendor {
+        Vendor::Cuda if target.starts_with("sm_") => {
+            vec![format!("--gpu-architecture={target}"), "-std=c++20".into(), "-default-device".into(), "-rdc=true".into(), SPLIT.into()]
+        }
         Vendor::Cuda => vec![format!("--gpu-architecture={target}"), "-std=c++20".into(), "-default-device".into()],
         // hiprtc's functions are host functions unless marked; UKL's HIP shim marks every one a device's
         // (`force_cuda_host_device`), as NVRTC's `-default-device` does.
         Vendor::Hip => vec![format!("--offload-arch={target}"), "-std=c++20".into(), "-O3".into()],
     }
+}
+
+/// NVRTC's result for an option it does not know.
+const NVRTC_ERROR_INVALID_OPTION: i32 = 5;
+
+/// ptxas's functions compiled in parallel, on every processor (`options_for`): an option a toolkit before it lacks,
+/// whose NVRTC refuses it (`NVRTC_ERROR_INVALID_OPTION`), so the compile runs again without it (`without_split`).
+const SPLIT: &str = "--ptxas-options=--split-compile=0";
+
+/// `options` without `SPLIT`, where they had it: a toolkit's that refused it.
+fn without_split(options: &[String]) -> Option<Vec<String>> {
+    options.iter().any(|o| o == SPLIT).then(|| options.iter().filter(|o| *o != SPLIT).cloned().collect())
 }
 
 /// A runtime compiler alone (NVRTC or hiprtc), without the driver or a GPU: what a build compiles ahead of time
@@ -208,6 +238,10 @@ impl Rtc {
                 return Err(format!("{}'s program creation failed", self.name));
             }
             let r = (self.compile)(prog, ptrs.len() as i32, ptrs.as_ptr());
+            if r == NVRTC_ERROR_INVALID_OPTION && let Some(fewer) = without_split(options) {
+                (self.destroy)(&mut prog);
+                return self.compile(&fewer, source, name);
+            }
             if r != 0 {
                 let mut n = 0;
                 (self.log_size)(prog, &mut n);
@@ -392,6 +426,9 @@ struct Attributes {
     max_shared_per_block_optin: i32,
     pageable_uses_host_page_tables: i32,
     host_pointer_for_registered_mem: i32,
+    /// Whether pages mapped read-only may be registered (`CU_MEMHOSTREGISTER_READ_ONLY`); -1 where the API has no
+    /// such attribute.
+    read_only_host_register: i32,
     warp_size: i32,
     multiprocessors: i32,
 }
@@ -402,6 +439,7 @@ const CUDA_ATTRIBUTES: Attributes = Attributes {
     max_shared_per_block_optin: 97,
     pageable_uses_host_page_tables: 100,
     host_pointer_for_registered_mem: 91,
+    read_only_host_register: 113,
     warp_size: 10,
     multiprocessors: 16,
 };
@@ -412,6 +450,7 @@ const HIP_ATTRIBUTES: Attributes = Attributes {
     max_shared_per_block_optin: 75,
     pageable_uses_host_page_tables: 66,
     host_pointer_for_registered_mem: 4,
+    read_only_host_register: -1,
     warp_size: 87,
     // A Radeon's are its work-group processors (6 on a 680M).
     multiprocessors: 63,
@@ -424,6 +463,8 @@ const HIP_PROPS_ARCH_NAME: usize = 1160;
 const CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED: CUresult = 712;
 const CU_MEMHOSTREGISTER_PORTABLE: u32 = 0x01;
 const CU_MEMHOSTREGISTER_DEVICEMAP: u32 = 0x02;
+const CU_MEMHOSTREGISTER_READ_ONLY: u32 = 0x08;
+const CUDA_ERROR_INVALID_VALUE: CUresult = 1;
 const CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES: i32 = 1;
 const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: i32 = 8;
 
@@ -581,6 +622,18 @@ fn cuda_api() -> Result<Api, String> {
         cu_event_elapsed_time: sym!(cuda, "cuEventElapsedTime_v2" | "cuEventElapsedTime"),
         cu_event_destroy: sym!(cuda, "cuEventDestroy_v2"),
         cu_func_set_attribute: Some(sym!(cuda, "cuFuncSetAttribute")),
+        cu_link: Some(Link {
+            create: sym!(cuda, "cuLinkCreate_v2" | "cuLinkCreate"),
+            add_data: sym!(cuda, "cuLinkAddData_v2" | "cuLinkAddData"),
+            complete: sym!(cuda, "cuLinkComplete"),
+            destroy: sym!(cuda, "cuLinkDestroy"),
+            add_file: sym!(cuda, "cuLinkAddFile_v2" | "cuLinkAddFile"),
+        }),
+        cu_occupancy: sym!(cuda, "cuOccupancyMaxActiveBlocksPerMultiprocessor"),
+        cu_func_get_param_info: {
+            let p = sym_opt!(cuda, "cuFuncGetParamInfo");
+            (!p.is_null()).then(|| sym_as(p))
+        },
         cu_func_get_attribute: sym!(cuda, "cuFuncGetAttribute"),
         cu_get_error_string: sym!(cuda, "cuGetErrorString"),
         nvrtc_create_program: sym!(nvrtc, "nvrtcCreateProgram"),
@@ -654,6 +707,9 @@ fn hip_api() -> Result<Api, String> {
         cu_event_elapsed_time: sym!(hip, "hipEventElapsedTime"),
         cu_event_destroy: sym!(hip, "hipEventDestroy"),
         cu_func_set_attribute: None,
+        cu_link: None,
+        cu_occupancy: sym!(hip, "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor"),
+        cu_func_get_param_info: None,
         cu_func_get_attribute: sym!(hip, "hipFuncGetAttribute"),
         cu_get_error_string: sym!(hip, "hipDrvGetErrorString"),
         nvrtc_create_program: sym!(rtc, "hiprtcCreateProgram"),
@@ -673,6 +729,104 @@ fn hip_api() -> Result<Api, String> {
 }
 
 /// A driver call's result: `Ok`, or an error naming the call and the driver's message.
+/// The driver's linker's entry points (`Api::cu_link`).
+struct Link {
+    create: unsafe extern "C" fn(u32, *mut i32, *mut Ptr, *mut Ptr) -> CUresult,
+    add_data: unsafe extern "C" fn(Ptr, i32, Ptr, usize, *const c_char, u32, *mut i32, *mut Ptr) -> CUresult,
+    complete: unsafe extern "C" fn(Ptr, *mut Ptr, *mut usize) -> CUresult,
+    destroy: unsafe extern "C" fn(Ptr) -> CUresult,
+    add_file: unsafe extern "C" fn(Ptr, i32, *const c_char, u32, *mut i32, *mut Ptr) -> CUresult,
+}
+
+/// The device runtime's library (`libcudadevrt.a`, Windows' `cudadevrt.lib`), which a relocatable cubin's device-side
+/// enqueues (`UKL_HAS_DEVICE_ENQUEUE`) are linked with as it loads (`load`): in the toolkit whose NVRTC the process
+/// opened (beside it, or in its `lib64`, `lib/x64` or `targets/*/lib`), else `CUDA_HOME`'s or `CUDA_PATH`'s. None
+/// (a machine with the driver alone): the cubin is linked with `NO_DEVRT`, and runs no enqueue.
+fn devrt() -> Option<&'static std::path::Path> {
+    if std::env::var_os("RERAIL_NO_CUDADEVRT").is_some() {
+        return None;
+    }
+    static FOUND: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let name = if cfg!(windows) { "cudadevrt.lib" } else { "libcudadevrt.a" };
+            let a = api().ok()?;
+            let mut homes = Vec::new();
+            if let Some(lib) = crate::os::image_of(a.nvrtc_version as *const c_void) {
+                let dir = lib.parent()?.to_path_buf();
+                homes.push(dir.clone());
+                if let Some(up) = dir.parent() {
+                    homes.extend([up.join("lib64"), up.join("lib").join("x64"), up.join("lib")]);
+                    homes.extend(std::fs::read_dir(up.join("targets")).into_iter().flatten().flatten().map(|e| e.path().join("lib")));
+                }
+            }
+            for v in ["CUDA_HOME", "CUDA_PATH"] {
+                if let Some(h) = std::env::var_os(v).map(std::path::PathBuf::from) {
+                    homes.extend([h.join("lib64"), h.join("lib").join("x64"), h.join("lib")]);
+                }
+            }
+            homes.into_iter().map(|d| d.join(name)).find(|f| f.is_file())
+        })
+        .as_deref()
+}
+
+/// Whether `code` is a relocatable ELF (`e_type` 1, `ET_REL`): a cubin compiled with `-rdc=true`, which the driver
+/// links before it loads it.
+fn relocatable(code: &[u8]) -> bool {
+    code.len() > 18 && code[..4] == *b"\x7fELF" && u16::from_le_bytes([code[16], code[17]]) == 1
+}
+
+/// The module of `code` (a cubin, PTX or a code object), loaded: a relocatable cubin linked by the driver first
+/// (`Link`), alone, into the cubin it loads.
+fn load(a: &Api, code: &[u8]) -> Result<(Ptr, bool), String> {
+    let mut module = std::ptr::null_mut();
+    let Some(l) = a.cu_link.as_ref().filter(|_| relocatable(code)) else {
+        ck(unsafe { (a.cu_module_load_data)(&mut module, code.as_ptr().cast()) }, "cuModuleLoadData")?;
+        return Ok((module, false));
+    };
+    unsafe {
+        let mut state = std::ptr::null_mut();
+        ck((l.create)(0, std::ptr::null_mut(), std::ptr::null_mut(), &mut state), "cuLinkCreate")?;
+        // `CU_JIT_INPUT_CUBIN`.
+        let mut added = ck((l.add_data)(state, 0, code.as_ptr() as Ptr, code.len(), c"kernels".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddData");
+        // The device runtime, for the device-side enqueues (`CU_JIT_INPUT_LIBRARY`): only what the code calls is taken.
+        // Without it, its two functions as `NO_DEVRT` gives them (`CU_JIT_INPUT_PTX`, which the driver compiles).
+        let enqueues = devrt().is_some();
+        added = added.and_then(|()| match devrt() {
+            Some(lib) => {
+                let path = CString::new(lib.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+                ck((l.add_file)(state, 4, path.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddFile (cudadevrt)")
+            }
+            None => ck((l.add_data)(state, 1, NO_DEVRT.as_ptr() as Ptr, NO_DEVRT.count_bytes() + 1, c"no-cudadevrt".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddData (no cudadevrt)"),
+        });
+        let (mut image, mut n) = (std::ptr::null_mut(), 0usize);
+        let linked = added.and_then(|()| ck((l.complete)(state, &mut image, &mut n), "cuLinkComplete"));
+        // The image is the link's until it is destroyed: loaded first.
+        let loaded = linked.and_then(|()| ck((a.cu_module_load_data)(&mut module, image), "cuModuleLoadData"));
+        (l.destroy)(state);
+        loaded.map(|()| (module, enqueues))
+    }
+}
+
+/// The device runtime's two functions a device-side enqueue calls, for a machine without it (`devrt`): a parameter
+/// buffer that is none, and a launch that fails. The module's enqueues are then never launched (`Enqueue`); the
+/// functions are only what its link needs. PTX, which the driver compiles for any GPU (the cubin's own ABI's names:
+/// CUDA 12's dynamic parallelism, CDP2).
+const NO_DEVRT: &CStr = c".version 6.0
+.target sm_50
+.address_size 64
+.visible .func (.param .b64 r) __cudaCDP2GetParameterBufferV2(.param .b64 a, .param .align 4 .b8 b[12], .param .align 4 .b8 c[12], .param .b32 d)
+{
+    st.param.b64 [r], 0;
+    ret;
+}
+.visible .func (.param .b32 r) __cudaCDP2LaunchDeviceV2(.param .b64 a, .param .b64 b)
+{
+    st.param.b32 [r], 1;
+    ret;
+}
+";
+
 fn ck(r: CUresult, what: &str) -> Result<(), String> {
     if r == 0 {
         return Ok(());
@@ -716,6 +870,10 @@ pub struct CudaDevice {
     /// and a page registered at open to confirm it: HIP on Windows says so, and maps it elsewhere): then a wrap may
     /// span several registrations (`register_runs`); else each wrap lies in one (`register_mapped`).
     host_pointer: bool,
+    /// Whether the driver registers pages the host maps read-only (a frozen block's), mapped read-only to the device
+    /// (`CU_MEMHOSTREGISTER_READ_ONLY`): a discrete GPU registers every wrap, and without the flag it refuses those
+    /// pages as an invalid value.
+    read_only_register: bool,
 }
 
 unsafe impl Send for CudaDevice {}
@@ -804,6 +962,7 @@ impl CudaDevice {
             let max_shared_per_block = attr(at.max_shared_per_block_optin)? as u32;
             let pageable = attr(at.pageable_uses_host_page_tables).unwrap_or(0) != 0;
             let says_host_pointer = attr(at.host_pointer_for_registered_mem).unwrap_or(0) != 0;
+            let read_only_register = at.read_only_host_register >= 0 && attr(at.read_only_host_register).unwrap_or(0) != 0;
             let simd_width = attr(at.warp_size)? as u32;
             let multiprocessors = attr(at.multiprocessors)? as u32;
             if simd_width != 32 && simd_width != 64 {
@@ -839,7 +998,7 @@ impl CudaDevice {
             // and maps it elsewhere (0440, "The HIP backend": the device then read unmapped addresses, the IOMMU
             // faulted, and the host's hypervisor missed its DPC deadline). A page registered tells.
             let host_pointer = says_host_pointer && registered_at_host_address(a)?;
-            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer })
+            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register })
         }
     }
 
@@ -1059,10 +1218,10 @@ pub unsafe fn wrap_host_memory(device: &CudaDevice, ptr: *mut u8, len: usize) ->
     }
     let a = device.current();
     if device.host_pointer {
-        let runs = register_runs(a, ptr as u64, len as u64)?;
+        let runs = register_runs(a, ptr as u64, len as u64, device.read_only_register)?;
         return wrap(ptr as DevPtr, Registration::Runs(runs));
     }
-    let (dev, registered) = register_mapped(a, ptr as u64, len as u64)?;
+    let (dev, registered) = register_mapped(a, ptr as u64, len as u64, device.read_only_register)?;
     wrap(dev, registered)
 }
 
@@ -1071,7 +1230,7 @@ pub unsafe fn wrap_host_memory(device: &CudaDevice, ptr: *mut u8, len: usize) ->
 /// else its pages become a run of their own; pages the driver pinned itself (`cuMemHostAlloc`'s, error 712) are read
 /// where it maps them, when that is one span. A wrap over pages of several registrations has no single device
 /// address: an error, never an address the device does not map.
-fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration), String> {
+fn register_mapped(a: &Api, at: u64, len: u64, read_only: bool) -> Result<(DevPtr, Registration), String> {
     let page = page_bytes();
     let (lo, hi) = (at / page * page, (at + len.max(1)).div_ceil(page) * page);
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1084,8 +1243,7 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
         [] => {}
         _ => return Err(format!("{len} bytes at {at:#x} span pages of {} registrations: no one device address", over.len())),
     }
-    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
-    let r = unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags) };
+    let r = register(a, lo, hi, read_only);
     let device_pointer = |p: u64| {
         let mut dev = 0;
         ck(unsafe { (a.cu_mem_host_get_device_pointer)(&mut dev, p as Ptr, 0) }, "cuMemHostGetDevicePointer").map(|()| dev)
@@ -1097,7 +1255,7 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
         }
         return Ok((first, Registration::None));
     }
-    ck(r, "cuMemHostRegister")?;
+    ck(r, "cuMemHostRegister").map_err(|e| refused(e, lo, hi))?;
     match device_pointer(lo) {
         Ok(dev) => {
             runs.insert(lo, Run { end: hi, holders: 1, dev });
@@ -1108,6 +1266,46 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
             Err(e)
         }
     }
+}
+
+/// A line of the registrations' trace (`RERAIL_CUDA_REG_TRACE`): each wrap's runs, each release and unregistration.
+fn reg_trace(line: impl FnOnce() -> String) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("RERAIL_CUDA_REG_TRACE").is_some()) {
+        eprintln!("reg-trace {:?} {}", std::thread::current().id(), line());
+    }
+}
+
+/// Registers the pages `[lo, hi)`, mapped for the device. Pages the host maps read-only (a frozen block's) the driver
+/// refuses as an invalid value; where it registers them read-only (`read_only`), they are registered so, and the
+/// device reads them only, as a frozen block is read. (A run keeps its flags while it is held: a frozen block is not
+/// made writable again.)
+fn register(a: &Api, lo: u64, hi: u64, read_only: bool) -> CUresult {
+    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
+    let r = unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags) };
+    if r == CUDA_ERROR_INVALID_VALUE && read_only {
+        return unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags | CU_MEMHOSTREGISTER_READ_ONLY) };
+    }
+    r
+}
+
+/// A registration's refusal `e` of the pages `[lo, hi)`, with the bytes and (on Linux) the process's mappings over
+/// them: the driver registers only pages mapped readable and writable, so a mapping's permissions or its file usually
+/// say why.
+fn refused(e: String, lo: u64, hi: u64) -> String {
+    let mut out = format!("{e}: {} bytes at {lo:#x}", hi - lo);
+    #[cfg(target_os = "linux")]
+    if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
+        let over: Vec<&str> = maps
+            .lines()
+            .filter(|l| {
+                let span = l.split_whitespace().next().and_then(|r| r.split_once('-'));
+                span.and_then(|(a, b)| Some((u64::from_str_radix(a, 16).ok()?, u64::from_str_radix(b, 16).ok()?))).is_some_and(|(a, b)| a < hi && b > lo)
+            })
+            .collect();
+        out.push_str(&format!("; mapped as: {}", if over.is_empty() { "nothing".to_string() } else { over.join(" | ") }));
+    }
+    out
 }
 
 /// A run of pages registered with the driver for wraps (`wrap_host_memory`): its end, and how many wraps hold it.
@@ -1128,7 +1326,7 @@ fn page_bytes() -> u64 {
 }
 
 /// Registers the pages of `[at, at + len)` that no run holds, as runs, and holds every run in it: the runs' starts.
-fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
+fn register_runs(a: &Api, at: u64, len: u64, read_only: bool) -> Result<Vec<u64>, String> {
     let page = page_bytes();
     let (lo, hi) = (at / page * page, (at + len.max(1)).div_ceil(page) * page);
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1148,7 +1346,7 @@ fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
     }
     let mut made = Vec::new();
     for (s, e) in gaps {
-        if let Err(err) = register_gap(a, s, e, page, &mut made) {
+        if let Err(err) = register_gap(a, s, e, page, read_only, &mut made) {
             for (s, _) in made {
                 unsafe { (a.cu_mem_host_unregister)(s as Ptr) };
             }
@@ -1162,20 +1360,20 @@ fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
     for s in &starts {
         runs.get_mut(s).expect("a run").holders += 1;
     }
+    reg_trace(|| format!("wrap {at:#x}+{len:#x} (pages {lo:#x}-{hi:#x}): runs {:?}", starts.iter().map(|s| format!("{s:#x}-{:#x}x{}", runs[s].end, runs[s].holders)).collect::<Vec<_>>()));
     Ok(starts)
 }
 
 /// Registers `[s, e)` (pages) as a run; where some of its pages are pinned otherwise (error 712), the pages that are
 /// not, each stretch a run of its own.
-fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) -> Result<(), String> {
-    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
-    let r = unsafe { (a.cu_mem_host_register)(s as Ptr, (e - s) as usize, flags) };
+fn register_gap(a: &Api, s: u64, e: u64, page: u64, read_only: bool, made: &mut Vec<(u64, u64)>) -> Result<(), String> {
+    let r = register(a, s, e, read_only);
     if r == 0 {
         made.push((s, e));
         return Ok(());
     }
     if r != CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED {
-        return ck(r, "cuMemHostRegister");
+        return ck(r, "cuMemHostRegister").map_err(|err| refused(err, s, e));
     }
     let mapped = |p: u64| {
         let mut dev = 0;
@@ -1191,7 +1389,7 @@ fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) 
         while q < e && !mapped(q) {
             q += page;
         }
-        ck(unsafe { (a.cu_mem_host_register)(p as Ptr, (q - p) as usize, flags) }, "cuMemHostRegister")?;
+        ck(register(a, p, q, read_only), "cuMemHostRegister").map_err(|err| refused(err, p, q))?;
         made.push((p, q));
         p = q;
     }
@@ -1202,8 +1400,12 @@ fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) 
 fn release_runs(starts: &[u64]) {
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
     for s in starts {
-        let Some(r) = runs.get_mut(s) else { continue };
+        let Some(r) = runs.get_mut(s) else {
+            reg_trace(|| format!("release {s:#x}: no such run"));
+            continue;
+        };
         r.holders -= 1;
+        reg_trace(|| format!("release {s:#x}-{:#x}: {} holders left", r.end, r.holders));
         if r.holders == 0 {
             runs.remove(s);
             if let Ok(a) = api() {
@@ -1237,6 +1439,8 @@ pub fn gpu_seconds_awaited() -> f64 {
 pub struct CudaComputeFunctionLibrary {
     module: Ptr,
     device: CudaDevice,
+    /// Whether its device-side enqueues run: it was linked with the device runtime (`load`).
+    enqueues: bool,
 }
 
 unsafe impl Send for CudaComputeFunctionLibrary {}
@@ -1259,12 +1463,11 @@ impl CudaComputeFunctionLibrary {
         unsafe { (a.cu_driver_get_version)(&mut driver) };
         let versions = format!("{kind} rtc {major}.{minor} driver {driver}");
         let key = crate::store::key(&[kind.as_bytes(), versions.as_bytes(), options.join(" ").as_bytes(), preprocessed_source.as_bytes()]);
-        if let Some(cubin) = crate::store::load(kind, &key, "cubin") {
-            let mut module = std::ptr::null_mut();
-            if unsafe { (a.cu_module_load_data)(&mut module, cubin.as_ptr().cast()) } == 0 {
-                crate::store::count(true);
-                return Ok(CudaComputeFunctionLibrary { module, device: *device });
-            }
+        if let Some(cubin) = crate::store::load(kind, &key, "cubin")
+            && let Ok((module, enqueues)) = load(a, &cubin)
+        {
+            crate::store::count(true);
+            return Ok(CudaComputeFunctionLibrary { module, device: *device, enqueues });
         }
         crate::store::count(false);
         crate::store::dump(file_name_to_appear_in_error_messages, if kind == "hip" { "hip" } else { "cu" }, &options.join(" "), preprocessed_source);
@@ -1277,7 +1480,17 @@ impl CudaComputeFunctionLibrary {
             if (a.nvrtc_create_program)(&mut prog, src.as_ptr(), name.as_ptr(), 0, std::ptr::null(), std::ptr::null()) != 0 {
                 return Err(format!("{}'s program creation failed", a.vendor.name()));
             }
-            let r = (a.nvrtc_compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr());
+            let mut r = (a.nvrtc_compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr());
+            // A toolkit without ptxas's `--split-compile`: compiled again without it.
+            if r == NVRTC_ERROR_INVALID_OPTION && let Some(fewer) = without_split(&opts.iter().map(|o| o.to_string_lossy().into_owned()).collect::<Vec<_>>()) {
+                let fewer: Vec<CString> = fewer.into_iter().map(|o| CString::new(o).unwrap()).collect();
+                let ptrs: Vec<*const c_char> = fewer.iter().map(|o| o.as_ptr()).collect();
+                (a.nvrtc_destroy_program)(&mut prog);
+                if (a.nvrtc_create_program)(&mut prog, src.as_ptr(), name.as_ptr(), 0, std::ptr::null(), std::ptr::null()) != 0 {
+                    return Err(format!("{}'s program creation failed", a.vendor.name()));
+                }
+                r = (a.nvrtc_compile_program)(prog, ptrs.len() as i32, ptrs.as_ptr());
+            }
             let mut n = 0;
             (a.nvrtc_get_program_log_size)(prog, &mut n);
             let mut log = vec![0u8; n.max(1)];
@@ -1294,10 +1507,9 @@ impl CudaComputeFunctionLibrary {
             let mut cubin = vec![0u8; n];
             (a.nvrtc_get_cubin)(prog, cubin.as_mut_ptr().cast());
             (a.nvrtc_destroy_program)(&mut prog);
-            let mut module = std::ptr::null_mut();
-            ck((a.cu_module_load_data)(&mut module, cubin.as_ptr().cast()), "cuModuleLoadData")?;
+            let (module, enqueues) = load(a, &cubin)?;
             crate::store::save(kind, &key, "cubin", &cubin);
-            Ok(CudaComputeFunctionLibrary { module, device: *device })
+            Ok(CudaComputeFunctionLibrary { module, device: *device, enqueues })
         }
     }
 
@@ -1305,10 +1517,9 @@ impl CudaComputeFunctionLibrary {
     /// CUDA's SASS or PTX (which the driver compiles), or an AMD code object.
     pub fn from_compiled(device: &CudaDevice, code: &[u8]) -> Result<Self, String> {
         let a = device.current();
-        let mut module = std::ptr::null_mut();
-        ck(unsafe { (a.cu_module_load_data)(&mut module, code.as_ptr().cast()) }, "cuModuleLoadData")?;
+        let (module, enqueues) = load(a, code)?;
         crate::store::count(true);
-        Ok(CudaComputeFunctionLibrary { module, device: *device })
+        Ok(CudaComputeFunctionLibrary { module, device: *device, enqueues })
     }
 
     /// The PTX NVRTC makes of `preprocessed_source` for the device's virtual architecture (`compute_<sm>`), as its
@@ -1319,7 +1530,9 @@ impl CudaComputeFunctionLibrary {
             return Ok(None);
         }
         let a = device.current();
-        let mut options = vec![format!("--gpu-architecture=compute_{}", device.sm), "-std=c++20".to_owned(), "-default-device".to_owned()];
+        // Relocatable, as the library's cubin is (`options_for`): the source was preprocessed for the device's `sm_`,
+        // its kernels' device-side launches (`UKL_HAS_DEVICE_ENQUEUE`) declared only to relocatable code.
+        let mut options = vec![format!("--gpu-architecture=compute_{}", device.sm), "-std=c++20".to_owned(), "-default-device".to_owned(), "-rdc=true".to_owned()];
         options.extend(std::env::var("RERAIL_CUDA_OPTIONS").unwrap_or_default().split_whitespace().map(str::to_owned));
         let src = CString::new(preprocessed_source).map_err(|e| e.to_string())?;
         let name = CString::new(file_name_to_appear_in_error_messages).map_err(|e| e.to_string())?;
@@ -1403,7 +1616,54 @@ impl CudaComputeFunctionLibrary {
         if let Some(set) = a.cu_func_set_attribute {
             ck(unsafe { set(func, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, dynamic_limit as i32) }, "cuFuncSetAttribute")?;
         }
-        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit })
+        // A kernel of an `sm_<N>` target has its trampoline and its tail parameter (`UKL_HAS_DEVICE_ENQUEUE`), whether
+        // or not its module enqueues.
+        let trampoline = self.optional_function(&format!("{function_name}__ukl_enqueue"));
+        let tail = trampoline.is_some();
+        let enqueue = trampoline.and_then(|t| self.enqueue_of(function_name, func, t, param_sizes.len() + 1 + usize::from(tail)));
+        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit, tail, enqueue, resident: Default::default(), device: self.device })
+    }
+
+    /// A kernel of the module, where it has it.
+    fn optional_function(&self, name: &str) -> Option<Ptr> {
+        let a = self.device.current();
+        let c = CString::new(name).ok()?;
+        let mut f = std::ptr::null_mut();
+        (unsafe { (a.cu_module_get_function)(&mut f, self.module, c.as_ptr()) } == 0).then_some(f)
+    }
+
+    /// `function_name`'s device-side enqueue (`trampoline`, its `Name__ukl_enqueue`), where its module is linked with
+    /// the device runtime and the driver says where each of its `params` parameters lies in its parameter buffer
+    /// (`cuFuncGetParamInfo`), and they fit a description's (`ENQUEUE_BYTES`). Its address is its `Name__ukl_fn`'s,
+    /// run once. None: its indirect launches are the re-dispatcher's, and no launch tail-launches it.
+    fn enqueue_of(&self, function_name: &str, kernel: Ptr, trampoline: Ptr, params: usize) -> Option<Enqueue> {
+        if !self.enqueues {
+            return None;
+        }
+        let a = self.device.current();
+        let info = a.cu_func_get_param_info?;
+        let mut at = Vec::with_capacity(params);
+        for i in 0..params {
+            let (mut offset, mut size) = (0usize, 0usize);
+            if unsafe { info(kernel, i, &mut offset, &mut size) } != 0 {
+                return None;
+            }
+            at.push((offset, size));
+        }
+        let bytes = at.iter().map(|&(o, n)| o + n).max().unwrap_or(0);
+        if bytes > ENQUEUE_BYTES {
+            return None;
+        }
+        let address = self.optional_function(&format!("{function_name}__ukl_fn"))?;
+        let out = alloc_uninitialized_array_sync::<u64>(&self.device, 1);
+        let mut to = out.device_address();
+        let mut ps = [(&mut to as *mut u64).cast::<c_void>()];
+        unsafe {
+            ck((a.cu_launch_kernel)(address, 1, 1, 1, 1, 1, 1, 0, std::ptr::null_mut(), ps.as_mut_ptr(), std::ptr::null_mut()), "launching a kernel's address").ok()?;
+            ck((a.cu_stream_synchronize)(std::ptr::null_mut()), "a kernel's address").ok()?;
+        }
+        let fn_address = transfer_to_host_sync::<u64>(&out, 1)[0];
+        Some(Enqueue { trampoline, at, bytes, fn_address })
     }
 }
 
@@ -1416,6 +1676,51 @@ pub struct CudaComputeFunction {
     param_sizes: Vec<usize>,
     /// The dynamic shared memory a launch may take.
     dynamic_limit: u32,
+    /// Whether it has the tail parameter (`__ukl_tail`, after the counts'): a kernel of an `sm_<N>` target's.
+    tail: bool,
+    /// Its device-side enqueue, where it has one (`enqueue_of`).
+    enqueue: Option<Enqueue>,
+    /// The groups the device holds at once, by block size and dynamic shared memory (`resident`).
+    resident: std::sync::Mutex<Vec<((u32, u32), u32)>>,
+    device: CudaDevice,
+}
+
+/// A kernel's device-side enqueue (decision 0731): its one-thread trampoline (`Name__ukl_enqueue`), each of its
+/// parameters' offset and size in its parameter buffer, which a launch's description holds whole (`bytes` of them),
+/// and its address on the device, which a tail launch names (`Name__ukl_fn`'s).
+struct Enqueue {
+    trampoline: Ptr,
+    at: Vec<(usize, usize)>,
+    bytes: usize,
+    fn_address: u64,
+}
+
+/// A launch's description's bytes before its parameters (the shim's `__UklEnqueue`: the kernel's address, the counts',
+/// the block's three words, the shared memory, the parameters' bytes, a pad).
+const DESCRIPTION_HEAD: usize = 40;
+
+/// The parameters' bytes a device-side enqueue carries (the shim's `UKL_ENQUEUE_BYTES`), within the 4 KB a launch's
+/// parameters take on every CUDA device.
+const ENQUEUE_BYTES: usize = 3968;
+
+impl CudaComputeFunction {
+    /// The groups of `threads` threads and `shared` bytes of dynamic shared memory the device holds at once: its
+    /// multiprocessors, each holding as many as the occupancy the driver gives. What the re-dispatcher launches.
+    fn resident(&self, threads: u32, shared: u32) -> u32 {
+        let mut held = self.resident.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(&(_, n)) = held.iter().find(|(k, _)| *k == (threads, shared)) {
+            return n;
+        }
+        let a = self.device.current();
+        let mut per = 0i32;
+        let n = if unsafe { (a.cu_occupancy)(&mut per, self.func, threads as i32, shared as usize) } == 0 && per > 0 {
+            per as u32 * self.device.multiprocessors.max(1)
+        } else {
+            self.device.multiprocessors.max(1)
+        };
+        held.push(((threads, shared), n));
+        n
+    }
 }
 
 unsafe impl Send for CudaComputeFunction {}
@@ -1453,12 +1758,17 @@ static STREAMS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 pub struct CudaQueueRoot {
     device: CudaDevice,
     stream: Ptr,
-    /// HIP's copies and fills, as kernels (`Blit`); `None` on CUDA, whose driver's are fast.
+    /// Copies and fills as kernels (`Blit`): HIP's, and a pageable device's; `None` on a CUDA device of pinned buffers,
+    /// whose driver's are fast and queued.
     blit: Option<Arc<Blit>>,
 }
 
-/// Copies and fills as kernels, for HIP: its runtime's own (`hipMemcpyDtoDAsync`, `hipMemsetD8Async`) are slow on
-/// host memory, which every buffer here is. Measured on a Radeon 680M, 1 MB: a copy 0.25 ms (a kernel's 0.1), a fill
+/// Copies and fills as kernels, for HIP and for a device that reads the host's pageable memory (`CudaDevice::pageable`,
+/// a GB10). HIP's runtime's own (`hipMemcpyDtoDAsync`, `hipMemsetD8Async`) are slow on host memory, which every buffer
+/// here is. CUDA's driver runs a copy or fill of pageable memory synchronously: `cuMemcpyAsync` waited on the device
+/// with `ISSUE` held, the device's other stream held by an armed prediction (`wait_for_event`) until a host thread
+/// fired it, and that thread waited on `ISSUE` (the forest's tests on a GB10, every thread stopped). A kernel launch is
+/// queued and returns. Measured on a Radeon 680M, 1 MB: a copy 0.25 ms (a kernel's 0.1), a fill
 /// 2.7 ms; 16 MB, a fill 31 ms (0.5 in device memory). OpenCL's driver copies and fills by kernels, and the grid's
 /// sort and scan, which fill and copy between their passes, ran 4 to 15 times OpenCL's time (0440, "HIP's copies and
 /// fills"). Each kernel moves elements of its width (16, 4 or 1 bytes): the widest that divides both addresses and the
@@ -1476,15 +1786,20 @@ unsafe impl Sync for Blit {}
 const BLIT_SOURCE: &str = r#"
 typedef unsigned int u32;
 typedef unsigned long long u64;
+typedef unsigned char u8;
+#if defined(__HIP__)
 typedef u32 u32x4 __attribute__((ext_vector_type(4)));
+#else
+typedef uint4 u32x4;
+#endif
 #define BLIT(W, T) \
 extern "C" __global__ void rerail_copy##W(T* d, const T* s, u64 n) { \
     for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = s[i]; } \
 extern "C" __global__ void rerail_fill##W(T* d, u64 n) { \
-    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = (T)0; }
+    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = T{}; }
 BLIT(16, u32x4)
 BLIT(4, u32)
-BLIT(1, unsigned char)
+BLIT(1, u8)
 "#;
 
 /// The threads of a blit's group, and the most groups a blit launches (each thread strides past the grid).
@@ -1493,7 +1808,7 @@ const BLIT_GROUPS: u64 = 4096;
 
 impl Blit {
     fn new(device: &CudaDevice) -> Blit {
-        let library = CudaComputeFunctionLibrary::compile_from_source(device, BLIT_SOURCE, "rerail_blit.hip").unwrap_or_else(|e| panic!("HIP's copy and fill kernels: {e}"));
+        let library = CudaComputeFunctionLibrary::compile_from_source(device, BLIT_SOURCE, "rerail_blit.cu").unwrap_or_else(|e| panic!("the copy and fill kernels: {e}"));
         let f = |name: String| library.function_handle(&name).unwrap_or_else(|e| panic!("{e}"));
         let widths = [16, 4, 1];
         Blit { copy: widths.map(|w| f(format!("rerail_copy{w}"))), fill: widths.map(|w| f(format!("rerail_fill{w}"))), _library: library }
@@ -1550,7 +1865,7 @@ impl CudaQueueRoot {
         let a = device.current();
         let mut stream = std::ptr::null_mut();
         must(unsafe { (a.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
-        let blit = (device.vendor == Vendor::Hip).then(|| Arc::new(Blit::new(&device)));
+        let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| Arc::new(Blit::new(&device)));
         CudaQueueRoot { device, stream, blit }
     }
 }
@@ -1593,9 +1908,13 @@ impl CudaComputeQueue {
 
     /// `newBindContext`: one launch of `function`, on the queue's stream.
     pub fn new_bind_context<'a>(&'a self, function: &'a CudaComputeFunction) -> CudaBindContext<'a> {
-        // The rows' parameters, then the indirect launch's counts (`GEN_OUTER_PARAMETER_GROUPS`: none, a direct launch).
-        let mut params = vec![Vec::new(); function.param_sizes.len() + 1];
-        params[function.param_sizes.len()] = vec![0];
+        // The rows' parameters, then the indirect launch's counts (`GEN_OUTER_PARAMETER_GROUPS`: none, a direct launch),
+        // then the tail's description where the kernel has the parameter (none: no tail).
+        let n = function.param_sizes.len();
+        let mut params = vec![Vec::new(); n + 1 + usize::from(function.tail)];
+        for p in &mut params[n..] {
+            *p = vec![0];
+        }
         CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops }
     }
 
@@ -1683,7 +2002,7 @@ impl CudaComputeQueue {
     }
 }
 
-/// One operation onto `stream`: copies and fills by `blit`'s kernels where it is given (HIP's).
+/// One operation onto `stream`: copies and fills by `blit`'s kernels where it is given (HIP's, a pageable device's).
 fn issue(a: &Api, stream: Ptr, blit: Option<&Blit>, op: Op) -> Result<(), String> {
     match op {
         Op::Launch { func, grid, block, shared, mut params, name } => {
@@ -1869,15 +2188,87 @@ impl CudaBindContext<'_> {
         self.keep.borrow_mut().push(buffer.clone());
     }
 
-    /// CUDA has no indirect launch: `max_groups` are launched, and those past the counts return first (the shim's
-    /// `__ukl_groups`), so the kernel runs on the grid the counts give, with no host read of them.
+    /// CUDA has no indirect launch (decision 0731). Where the kernel has a device-side enqueue (`Enqueue`) and the
+    /// queue's way allows it (`crate::device::indirect`), its trampoline reads the counts on the device and launches
+    /// the kernel at exactly their grid. Else the re-dispatcher (decision 0674): the groups the device holds at once
+    /// (`resident`, at most `max_groups`) are launched, and each runs the virtual groups below the counts (the shim's
+    /// `__ukl_groups`). Neither reads the counts on the host.
     pub fn launch_indirect(&mut self, groups: &CudaBuffer, offset: u64, max_groups: &[u64], block: &[u64]) -> Result<(), String> {
-        let hidden = self.function.param_sizes.len();
+        let f = self.function;
+        let hidden = f.param_sizes.len();
         self.keep.borrow_mut().push(groups.clone());
+        let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1) as u32;
+        if let Some(e) = f.enqueue.as_ref().filter(|_| crate::device::indirect() == crate::device::Indirect::Enqueue) {
+            let Some(description) = self.describe(e, groups.device_address() + offset, block)? else { return Ok(()) };
+            self.ops.borrow_mut().push(Op::Launch { func: e.trampoline, grid: [1, 1, 1], block: [1, 1, 1], shared: 0, params: vec![words(&description)], name: format!("{} (device-side enqueue)", f.name) });
+            return Ok(());
+        }
         self.params[hidden] = vec![groups.device_address() + offset];
-        let r = self.launch(max_groups, block);
+        let threads = d(block, 0) * d(block, 1) * d(block, 2);
+        let launched = [u64::from(f.resident(threads, self.shared as u32)).min(max_groups.first().copied().unwrap_or(1)), max_groups.get(1).copied().unwrap_or(1), max_groups.get(2).copied().unwrap_or(1)];
+        let r = self.launch(&launched, block);
         self.params[hidden] = vec![0];
         r
+    }
+
+    /// Whether this launch launches `tail` itself, as its tail (`launch_tailed`): both have a device-side enqueue, this
+    /// one its tail parameter, and the way allows it.
+    pub fn tails(&self, tail: &CudaComputeFunction) -> bool {
+        crate::device::indirect() == crate::device::Indirect::Enqueue && self.function.tail && self.function.enqueue.is_some() && tail.enqueue.is_some()
+    }
+
+    /// This launch's description (the shim's `__UklEnqueue`, all of it: the driver reads a parameter's whole size) at
+    /// `block`, its counts at `counts` (a device address, or 0 where the launcher gives them): the kernel's address,
+    /// then its parameters where `e` says they lie, its counts and tail parameters none. None: an empty block, nothing
+    /// to launch.
+    fn describe(&self, e: &Enqueue, counts: u64, block: &[u64]) -> Result<Option<Vec<u8>>, String> {
+        let f = self.function;
+        if let Some(i) = self.params[..f.param_sizes.len()].iter().position(|p| p.is_empty()) {
+            let name = f.arguments.iter().find(|a| a.compute_function_arg_index == i as u64).map_or("?", |a| a.name.as_str());
+            return Err(format!("{}: argument {name} was not bound", f.name));
+        }
+        if self.shared > f.dynamic_limit as u64 {
+            return Err(format!("{}: {} bytes of threadgroup memory, more than the {} the device allows", f.name, self.shared, f.dynamic_limit));
+        }
+        let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1) as u32;
+        if (0..3).any(|i| d(block, i) == 0) {
+            return Ok(None);
+        }
+        let mut out = vec![0u8; DESCRIPTION_HEAD + ENQUEUE_BYTES];
+        out[..8].copy_from_slice(&e.fn_address.to_ne_bytes());
+        out[8..16].copy_from_slice(&counts.to_ne_bytes());
+        for (i, w) in [d(block, 0), d(block, 1), d(block, 2), self.shared as u32, e.bytes as u32].iter().enumerate() {
+            out[16 + 4 * i..20 + 4 * i].copy_from_slice(&w.to_ne_bytes());
+        }
+        let n = f.param_sizes.len();
+        for (p, &(at, size)) in self.params[..n].iter().zip(&e.at) {
+            // SAFETY: a parameter's words hold at least its size's bytes (`words`).
+            let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().cast::<u8>(), size.min(8 * p.len())) };
+            out[DESCRIPTION_HEAD + at..DESCRIPTION_HEAD + at + bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(Some(out))
+    }
+
+    /// This launch, then `tail` at the counts it writes (three words at byte `offset` of `counts`) as its tail
+    /// (decision 0731): where both kernels have a device-side enqueue and the way allows it, `tail`'s description
+    /// is this launch's `__ukl_tail`, and its `ukl_tail_launch` launches it, at the counts it wrote, as its tail
+    /// launch; nothing between them. Else this launch, then `tail`'s indirect launch (`launch_indirect`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut CudaBindContext<'_>, counts: &CudaBuffer, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
+        if let (true, Some(e)) = (self.tails(tail.function), tail.function.enqueue.as_ref()) {
+            let Some(description) = tail.describe(e, 0, tail_block)? else { return self.launch(grid, block) };
+            let held = alloc_uninitialized_array_sync::<u8>(&self.function.device, description.len());
+            // SAFETY: the buffer holds the description's bytes, and no launch reads it before this one is issued.
+            unsafe { std::ptr::copy_nonoverlapping(description.as_ptr(), held.contents().cast::<u8>(), description.len()) };
+            self.keep.borrow_mut().extend([held.clone(), counts.clone()]);
+            let at = self.params.len() - 1;
+            self.params[at] = vec![held.device_address()];
+            let r = self.launch(grid, block);
+            self.params[at] = vec![0];
+            return r;
+        }
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
     }
 }
 

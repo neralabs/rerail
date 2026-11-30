@@ -1005,14 +1005,14 @@ struct Args {
 UKL_REFLECT_STRUCT(Args, n)
 
 // Each thread's value through threadgroup memory and a barrier, then summed across its SIMD group by shuffles.
-DEFINE_KERNEL2(t, t_group,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[n]",
-               RWLOCAL,  uint32_t, tmp,  "[64]",
-               LID0,     uint32_t, lid,  ,
-               LSZ0,     uint32_t, lsz,  ,
-               TGID0,    uint32_t, g,    ,
-               LANE,     uint32_t, lane, )
+UKL_DEFINE_KERNEL(t, t_group,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[n]",
+                  RWLOCAL,  uint32_t, tmp,  "[64]",
+                  LID0,     uint32_t, lid,  ,
+                  LSZ0,     uint32_t, lsz,  ,
+                  TGID0,    uint32_t, g,    ,
+                  LANE,     uint32_t, lane, )
 {
     tmp[lid] = g * 1000u + lid;
     ukl_tg_barrier();
@@ -1024,9 +1024,9 @@ DEFINE_KERNEL2(t, t_group,
 
 // Lane 0 ends straight after a reduction: the CPU runs a group's lanes one after another, so the others read the
 // reduction's values after lane 0 is done, and it is in the reduction still.
-DEFINE_KERNEL2(t, t_ends_after,
-               RWBUFFER, uint32_t, out, "[32]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(t, t_ends_after,
+                  RWBUFFER, uint32_t, out, "[32]",
+                  LID0,     uint32_t, lid, )
 {
     uint32_t m = ukl_sg_min(lid == 0u ? 7u : 100u + lid);
     if (lid == 0u)
@@ -1035,9 +1035,9 @@ DEFINE_KERNEL2(t, t_ends_after,
 }
 
 // A SIMD group split: half its lanes at a threadgroup barrier, half at a shuffle that needs them all.
-DEFINE_KERNEL2(t, t_divergent,
-               RWBUFFER, uint32_t, out, "[1]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(t, t_divergent,
+                  RWBUFFER, uint32_t, out, "[1]",
+                  LID0,     uint32_t, lid, )
 {
     if (lid < 16u)
         ukl_tg_barrier();

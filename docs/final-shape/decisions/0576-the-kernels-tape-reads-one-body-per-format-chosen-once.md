@@ -153,7 +153,7 @@ format 16's reads alone.
    called function, left the interpreter as it was (8.1 → 8.5 s, 9.3 → 9.3 s), though each emptied saved 0.6-1.1 s:
    Intel's compile of these kernels follows the code they reach, not the size of a function. A read inlined many
    times is the lever (§18, §19), and code that goes; the split was not kept.
-22. **Intel's compile cost is worked around on OpenCL alone; every kernel uses SIMD groups.** §9-§15 made about
+22. **Intel's compile cost is worked around on OpenCL alone; every kernel uses SIMD groups.** (On Metal, superseded by decision 0731, the user, 2026-11-29: `UKL_LARGE` is a call on every Metal GPU, `UKL_INLINE` and `UKL_SHARED` the compiler's to inline.) §9-§15 made about
    seventy hot bodies calls on every backend (`UKL_COLD`: every `tape_*` read, the `Node_*` reads, `node_next`, the
    interpreter's task and steps, its evaluators, the captures' lookups, the queue's insert, the arenas' reservations,
    the join stages' row helpers, the label walks' `scan_marks` and `micro_test`, 16z's block lookup), and §14 barred

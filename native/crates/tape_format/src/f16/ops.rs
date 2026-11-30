@@ -166,6 +166,12 @@ impl Writer {
         Writer { rooms, ..Writer::empty() }
     }
 
+    /// The tape's bytes (its OUT part) written in `room` from here on: the tape lies where it was written, and
+    /// `finish` gives it there (decision 0736, B4).
+    pub fn out_in(&mut self, room: std::sync::Arc<dyn rerail_vector::Room>) {
+        self.parts[part::OUT as usize] = crate::Vector::new_in(room);
+    }
+
     /// The next document, in this writer: as `new`, its parts' buffers kept from the documents before (each grown only
     /// where it is short, so a writer used again zeroes no room), as simdjson's parser keeps its tape from one document to
     /// the next. A buffer's bytes are the last document's: the ops write each byte before they read it (in tests every
@@ -886,13 +892,13 @@ typedef struct ReplayArgs {
 } ReplayArgs;
 UKL_REFLECT_STRUCT(ReplayArgs, n, pad)
 
-DEFINE_KERNEL2(writer, replay,
-               ARGS,     ReplayArgs, args, ,
-               RWBUFFER, uint8_t,    r,    "[bytes]",
-               ROBUFFER, uint64_t,   c,    "[calls]",
-               ROBUFFER, uint64_t,   jobs, "[3 * n]",
-               RWBUFFER, uint32_t,   out,  "[n]",
-               GID0,     uint32_t,   id,   )
+UKL_DEFINE_KERNEL(writer, replay,
+                  ARGS,     ReplayArgs, args, ,
+                  RWBUFFER, uint8_t,    r,    "[bytes]",
+                  ROBUFFER, uint64_t,   c,    "[calls]",
+                  ROBUFFER, uint64_t,   jobs, "[3 * n]",
+                  RWBUFFER, uint32_t,   out,  "[n]",
+                  GID0,     uint32_t,   id,   )
 {
     if (id >= args.n)
         return;

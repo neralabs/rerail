@@ -1,5 +1,5 @@
 //! A kernel's arguments from its rows, for the backends without reflection (CUDA, the CPU; decision 0440 §6): UKL's
-//! shims emit beside each kernel the text of its `DEFINE_KERNEL2` rows (`Name__ukl_params`) and each row's type's
+//! shims emit beside each kernel the text of its `UKL_DEFINE_KERNEL` rows (`Name__ukl_params`) and each row's type's
 //! size, alignment and kind (`Name__ukl_rows`), and beside each `ARGS` structure its fields' names
 //! (`Type__ukl_fields`) and their layout (`Type__ukl_layout`). Read here, they give the same
 //! `GridComputeFunctionArgument`s Metal's reflection gives, so the grid binds a kernel the same way on every backend.
@@ -30,14 +30,15 @@ pub fn arguments(
         let buffer = |access| ComputeKernelType { base_type: element(), dims: 1, access };
         let (disposition, kt, param) = match access {
             "ROBUFFER" | "CONSTBUFFER" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::Read), 8),
-            "RWBUFFER" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::ReadWrite), 8),
+            // The contract's outputs, rooms, words and scratch (decision 0731) are read-write buffers.
+            "RWBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::ReadWrite), 8),
             "WOBUFFER" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::Write), 8),
             "ARGS" => (GridComputeFunctionArgumentDisposition::Buffer, ComputeKernelType { base_type: struct_type(ty)?, dims: 0, access: MemoryRegionAccess::Read }, size),
             "LITERAL" | "TUNEABLE" => {
                 let b = basic_type(code, size).ok_or_else(|| format!("{function_name}: {name} is a literal of a type that is not a scalar"))?;
                 (GridComputeFunctionArgumentDisposition::Buffer, ComputeKernelType { base_type: b, dims: 0, access: MemoryRegionAccess::Read }, size)
             }
-            "RWLOCAL" => (GridComputeFunctionArgumentDisposition::Threadgroup, ComputeKernelType { base_type: atom(), dims: 0, access: MemoryRegionAccess::ReadWrite }, 4),
+            "RWLOCAL" | "LOCAL" => (GridComputeFunctionArgumentDisposition::Threadgroup, ComputeKernelType { base_type: atom(), dims: 0, access: MemoryRegionAccess::ReadWrite }, 4),
             // Positions, sizes, lanes and the kernel's own threadgroup storage: no argument.
             _ => continue,
         };

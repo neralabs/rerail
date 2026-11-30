@@ -273,8 +273,8 @@
             position: rerail_blocks::vector![9],
             state: State { pc: 7, ..base },
             kind: Kind::Greedy {
-                body: rerail_blocks::vector![9, 0],
-                last_offer: rerail_blocks::vector![9],
+                body: Box::new(rerail_blocks::vector![9, 0]),
+                last_offer: Box::new(rerail_blocks::vector![9]),
             },
         });
         assert!(matches!(

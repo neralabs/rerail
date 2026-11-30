@@ -27,11 +27,12 @@ pub(super) fn off() -> bool {
 /// A rule's class item, with what it reads held. Fields drop in order: the item before what it reads.
 pub(super) struct ClassItem {
     item: Box<Item>,
-    /// The atoms' directory its text reads use (boxed: the item holds its root's address).
-    _dir: Box<rerail_blocks::atoms::AtomsDir>,
-    /// The blocks its directory's runs lie in, held while it reads them (`Interner::runs`: a pending block is dropped
-    /// once its atoms are stored).
-    _atoms: Vec<std::sync::Arc<rerail_blocks::block::Block>>,
+    /// The atoms' directory its text reads use, which holds the blocks its runs lie in while it reads them
+    /// (`Interner::runs`: a pending block is dropped once its atoms are stored).
+    _dir: rerail_blocks::atoms::AtomsDir,
+    /// The directory's arguments on the host (`AtomsDir::host_args`, decision 0686 flat 10), in a block of their own:
+    /// the item holds their root's address.
+    _args: rerail_blocks::atoms::AtomsBound,
     /// What its parts read: its stages' relations (the delta's, the probes'), held past them.
     _held: Vec<Rc<mj::DevRel>>,
 }
@@ -44,12 +45,12 @@ impl ClassItem {
     /// What `descs` point at (the run's views' records, its automata, the relations in `held`) lives as long as the
     /// item; the program that calls it is done before the item is dropped.
     #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn new(descs: Vec<Desc<'_>>, atoms: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)>, cache: *const u8, slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>], guess: usize, held: Vec<Rc<mj::DevRel>>) -> ClassItem {
-        let (runs, blocks): (Vec<_>, Vec<_>) = atoms.into_iter().unzip();
-        let dir = Box::new(rerail_blocks::atoms::AtomsDir::host(&runs));
-        // SAFETY: the caller's; the directory is boxed, held as long as the item.
-        let item = Box::new(unsafe { Item::new(descs, dir.root(), cache, slots, io, counter, guess) });
-        ClassItem { item, _dir: dir, _atoms: blocks, _held: held }
+    pub(super) unsafe fn new(descs: Vec<Desc<'_>>, atoms: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)>, cache: *const u8, slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>], guess: usize, held: Vec<Rc<mj::DevRel>>) -> Result<ClassItem, String> {
+        let dir = rerail_blocks::atoms::AtomsDir::new(&atoms);
+        let args = dir.host_args()?;
+        // SAFETY: the caller's; the directory and its arguments are held as long as the item.
+        let item = Box::new(unsafe { Item::new(descs, args.root(), cache, slots, io, counter, guess) });
+        Ok(ClassItem { item, _dir: dir, _args: args, _held: held })
     }
 
     /// Its program item's parameters (`Item::params`).

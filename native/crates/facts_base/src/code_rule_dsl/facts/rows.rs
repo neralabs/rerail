@@ -23,6 +23,9 @@
 //! step 6): a chain of forks reads down its descriptors' jumps (O(log n) steps), and parts in several blocks read as
 //! one relation through links where two blocks hold them; past that they are not bound as one, and are read by part.
 
+use rerail_blocks::bloom::BloomW;
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::vector::Vector;
 use std::sync::{Arc, Mutex};
 
@@ -1202,7 +1205,7 @@ fn spec(k: usize) -> Spec {
 
 /// `spec`, the columns `narrow` names (a bit a column) 4 bytes wide: values that fit 32 bits unsigned (atoms).
 fn spec_narrow(k: usize, narrow: u64) -> Spec {
-    Spec { widths: (0..k).map(|c| if c < 64 && narrow >> c & 1 == 1 { 4 } else { 8 }).collect(), order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG }
+    Spec { widths: (0..k).map(|c| if c < 64 && narrow >> c & 1 == 1 { 4 } else { 8 }).collect(), sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG }
 }
 
 /// One relation of a block: a segment or a tail, shared by its holders; its chunks given back to the block's free
@@ -2017,7 +2020,7 @@ impl Part {
     /// `over_key_runs` whose first `keyed` columns are ids under the key runs and the rest plain 4-byte values (a
     /// `nearest` with the child's field atom, `tag << 16 | code`).
     pub fn over_key_runs_of(life: Life, k: usize, keyed: usize, rows: usize, runs: usize) -> (Part, KeyRuns) {
-        let spec = Spec { widths: vec![4; k], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+        let spec = Spec { widths: vec![4; k], sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
         let table = 8 * (runs + 2) + 64;
         let indexes = rerail_blocks::relation::ADDED_INDEXES;
         let mut part = Part::try_new_spec(life, spec, rows, index_room(indexes, rows as u64) + table, false).unwrap_or_else(|e| panic!("an axis of {rows} rows: {e}"));
@@ -2196,6 +2199,12 @@ impl Part {
     /// had it.
     pub fn reserve_room(&self, rows: u64) -> bool {
         !self.capped() && self.reserve_keeping(rows)
+    }
+
+    /// The bytes its rows `from..to` take in its block (reserved), each column's raw chunks (`Rows::spans`): where a
+    /// writer whose memory is made ahead makes it (a head's room on a device that would fault each page in).
+    pub fn spans(&self, from: u64, to: u64, f: impl FnMut(*mut u8, usize)) {
+        self.rel().rows.spans(from, to, f)
     }
 
     /// Whether its block could hold `rows` of its rows in all, with its indexes' room, past what it reserved: the room
@@ -2378,12 +2387,12 @@ impl Part {
 
     /// The bytes of its chunks in memory now (`Rows::resident`).
     fn resident_bytes(&self) -> usize {
-        self.rel().rows.resident()
+        rerail_blocks::rows::resident(&self.rel().rows)
     }
 
-    /// The bytes of its indexes in memory now (`Relation::index_resident`).
+    /// The bytes of its indexes in memory now (`relation::index_resident`).
     fn index_resident_bytes(&self) -> usize {
-        self.rel().index_resident()
+        rerail_blocks::relation::index_resident(self.rel())
     }
 
     /// The bytes its chunks hold.

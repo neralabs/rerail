@@ -43,6 +43,8 @@
 //! A parameter block past a launch's own (a stage's, a copy's, a dedup's, an index's: their arrays and a view's
 //! address) lies in a buffer of its own (`Batch::block`), which the batch keeps until its work completes.
 
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::vector::Vector;
 use super::Error;
 use rerail_accel_gpu::gpu::join::{FREE, Held, Pass, Reach, Scan, Submitted, Width, groups, pipeline, scratch, simd_group};
@@ -419,9 +421,19 @@ pub(in crate::code_rule_dsl) struct Stage {
     /// The node view a stage that reads another view reads nodes' texts through (`bind_node_texts`; 0: its `v_dir`).
     pub(in crate::code_rule_dsl) n_dir: u64,
     pub(in crate::code_rule_dsl) n_pad: u64,
+    /// A keyless stage's range (setfix's `Ranged`, `JoinRule::ranged_scan`): its column `g_col` between constants, its
+    /// rows found by two searches of them in that column's order (`scan_rows`): `g_how` 0 none, 1 the rows themselves
+    /// are in it, 2 the order `r_index` of the relation's directory lists them in it. From the first row not below
+    /// `g_lo` (`g_ends` bit 0) to the first not below `g_hi` (bit 1).
+    pub(in crate::code_rule_dsl) g_lo: i64,
+    pub(in crate::code_rule_dsl) g_hi: i64,
+    pub(in crate::code_rule_dsl) g_how: u32,
+    pub(in crate::code_rule_dsl) g_col: u32,
+    pub(in crate::code_rule_dsl) g_ends: u32,
+    pub(in crate::code_rule_dsl) g_pad: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2384 && std::mem::size_of::<Stage>().is_multiple_of(16));
+const _: () = assert!(std::mem::size_of::<Stage>() == 2416 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 /// `Stage::rng`'s bits.
 pub(in crate::code_rule_dsl) const RNG_LO: u32 = 1;
@@ -510,21 +522,18 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// compiled for the tape format of the views it reads (decision 0576): on an Arc 140V `stage_count` compiled in 36 s
 /// over every format and 16 s over format 16's.
 ///
-/// On Metal it is call-free: its rare and once-only bodies (`UKL_COLD`, `UKL_ONCE`) inlined, not called. On the M3,
-/// an indirect dispatch of a pipeline that makes calls (a call stack) hung the GPU at its second group, even when
-/// every thread returned first (decision 0641). Inlined, its chain runs indirectly, as on every backend. But on the G13
-/// (the M1s, `UKL_METAL_G13`), where an indirect dispatch with calls did not hang (0641, the mini at 106 groups): there
-/// its large bodies are calls (`UKL_LARGE`, decision 0672), as the interpreter's are. Inlined, `main` numbered its loop
-/// exits past 255 (24, the highest 382), which the G13's back end tests by their low byte, and the kernel was refused.
+/// On Metal it makes calls as every kernel does (decision 0731). Decision 0641 made it call-free: on the M3 an
+/// indirect dispatch of a pipeline that made calls hung the GPU at its second group. On 2026-11-29 it did not, at
+/// Metal's default call depth and with the library whole or split, and the calls ran the program in at most the GPU
+/// time the inlined bodies took.
 ///
 /// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
 /// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
 /// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
     let host = rerail_accel::gpu::shared::is_on_host();
-    let inline = if !host && rerail_device::device::is_metal() { "#ifndef UKL_METAL_G13\n#define UKL_COLD static inline\n#define UKL_ONCE static inline\n#endif\n" } else { "" };
     pipeline(&format!("joinprog{format}"), "join_run", || {
-        let text = format!("{inline}#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format));
+        let text = program_source(format);
         if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {
             panic!(
                 "join_stages.uglykl (views of format {format}) is not the text rerail_ukl_rust::join_program was written from ({:#018x}, not of JOIN_PROGRAM): bring the program to it, then its digests",
@@ -533,6 +542,12 @@ fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, S
         }
         text
     })
+}
+
+/// The program's text for views of `format`: what `program_pipe` compiles, and on the CPU what
+/// `rerail_ukl_rust::join_program` must be written from (its digest).
+fn program_source(format: u32) -> String {
+    format!("#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format))
 }
 
 /// The program's kernel for views of `format` (`program_pipe`), as `launch` chains it: the join lab's, which replays a
@@ -958,6 +973,15 @@ impl DevRel {
         self.part.clone().or_else(|| self.kept.clone())
     }
 
+    /// The order of its relation's directory on column `col` of its rows (`Relation::find_order`): a ranged scan's,
+    /// searched where it lies (`Stage::g_how` 2). None for words, a view, or a delta of its rows.
+    pub(in crate::code_rule_dsl) fn order_on(&self, col: u32) -> Option<u32> {
+        if self.at == 0 || self.view.is_some() || self.has.is_some() || self.from != 0 || self.live {
+            return None;
+        }
+        self.relation().find_order(&[u16::try_from(col).ok()?], self.rows as u32).map(|i| i as u32)
+    }
+
     /// Its relation's descriptor.
     pub(in crate::code_rule_dsl) fn relation(&self) -> &rerail_blocks::relation::Relation {
         let home = self.home.as_ref().expect("a relation, not words");
@@ -1001,9 +1025,11 @@ impl DevRel {
     }
 }
 
-/// An atoms directory for the device (decision 0478 step 2b): its spans device addresses, the atoms blocks they reach
-/// (each its device buffer, made resident where a kernel reads through it), and the atoms it holds, below `end`. Kept
-/// with the blocks until its batch's work completes. A device whose buffers have no addresses (OpenCL) has none.
+/// An atoms directory for the device (decision 0478 step 2b), read through the launch's table of it for the device's
+/// addresses (`AtomsDir::table`: the directory's root and each atoms block's base). The directory and the atoms
+/// blocks are each a device buffer, made resident where a kernel reads through the table, and it holds the atoms below
+/// `end`. Kept with the blocks until its batch's work completes. A device whose buffers have no addresses (OpenCL) has
+/// none.
 pub(in crate::code_rule_dsl) struct DevAtoms {
     dir: (Buffer, u64),
     reads: Vec<Buffer>,
@@ -1012,39 +1038,21 @@ pub(in crate::code_rule_dsl) struct DevAtoms {
 }
 
 impl DevAtoms {
-    /// The directory of `runs` (`Atoms::runs`), for the device's addresses.
+    /// The directory of `runs` (`Atoms::runs`), and the launch's arguments for the device: each block's device
+    /// descriptor (its buffer), and the table of which argument is which descriptor's stable id. A directory over more
+    /// blocks than a launch binds is a launch error.
     pub(in crate::code_rule_dsl) fn new(runs: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)>) -> Result<DevAtoms, Error> {
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
-        let mut blocks: Vec<std::sync::Arc<rerail_blocks::block::Block>> = Vec::new();
-        for (_, b) in &runs {
-            if !blocks.iter().any(|k| std::sync::Arc::ptr_eq(k, b)) {
-                blocks.push(b.clone());
-            }
-        }
+        let end = runs.iter().map(|(r, _)| r.end).max().unwrap_or(0);
+        let dir = rerail_blocks::atoms::AtomsDir::new(&runs);
+        let blocks = dir.launch_blocks().map_err(Error::from)?;
         let reads: Vec<Buffer> = blocks.iter().map(|b| b.device_buffer(device)).collect::<Result<_, _>>().map_err(|_| Error::BackendCapacity)?;
-        let addresses: Vector<u64> = reads.iter().map(Buffer::device_address).collect::<Option<_>>().ok_or(Error::BackendCapacity)?;
-        // A host address in a block, as the device's: its buffer's device address plus its offset.
-        let at = |p: *const u8| {
-            let k = blocks.iter().position(|b| (b.base_ptr() as usize..b.base_ptr() as usize + b.reserved()).contains(&(p as usize))).expect("an address in an atoms block");
-            addresses[k] + (p as u64 - blocks[k].base_ptr() as u64)
-        };
-        let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
-        let end = only.iter().map(|r| r.end).max().unwrap_or(0);
-        // The directory's own block's address, once it is made (its spans are offsets from it).
-        let own = std::cell::Cell::new(true);
-        let dir = rerail_blocks::atoms::AtomsDir::new(&only, &at, &|b| match b.device_buffer(device).ok().and_then(|x| x.device_address()) {
-            Some(a) => a,
-            None => {
-                own.set(false);
-                0
-            }
-        });
-        if !own.get() {
-            return Err(Error::BackendCapacity);
-        }
-        let dir_buf = dir.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?;
-        let dir_at = dir.root_at() as u64;
-        Ok(DevAtoms { dir: (dir_buf, dir_at), reads, end, keep: std::sync::Arc::new((dir, blocks)) })
+        // A device whose buffers have no addresses has no arguments by address.
+        let descs: Vec<u64> = reads.iter().map(Buffer::device_address).collect::<Option<_>>().ok_or(Error::BackendCapacity)?;
+        let args = dir.bind(&descs, &|b| b.device_buffer(device).ok().and_then(|x| x.device_address())).map_err(Error::from)?;
+        let args_buf = args.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?;
+        let args_at = args.root_at() as u64;
+        Ok(DevAtoms { dir: (args_buf, args_at), reads, end, keep: std::sync::Arc::new((args, dir)) })
     }
 
     /// The atoms below which it holds every one.
@@ -1424,7 +1432,7 @@ impl Building {
         use rerail_blocks::relation::Relation;
         use std::mem::{offset_of, size_of};
         let now = Building::descriptor(self.rel);
-        let fixed = [(offset_of!(Relation, arity), 4), (offset_of!(Relation, base_rows), 4), (offset_of!(Relation, indexes), size_of::<rerail_blocks::Span<rerail_blocks::relation::Index>>())];
+        let fixed = [(offset_of!(Relation, arity), 4), (offset_of!(Relation, base_rows), 4), (offset_of!(Relation, indexes), size_of::<rerail_blocks::RelSpan<rerail_blocks::relation::Index>>())];
         // An index count only grows: another index reserved meanwhile adds one.
         let count = |b: &[u8]| u32::from_le_bytes(b[offset_of!(Relation, nindex)..][..4].try_into().unwrap());
         if fixed.iter().all(|&(at, n)| now[at..at + n] == self.before[at..at + n]) && count(&now) >= count(&self.before) {
@@ -1968,9 +1976,9 @@ impl Arena {
     /// heads keep made texts.
     pub(in crate::code_rule_dsl) fn canonical(cap: usize) -> Result<Arena, Error> {
         let mut arena = Arena::new(cap)?;
-        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         // At most a place a text of four bytes or more (its length is four), twice over.
         let most = (text_arena_max() / 2).next_power_of_two().max(CANON_START);
+        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         let reserved = reserve(device, CANON_HEADER + 4 * most, CANON_HEADER + 4 * CANON_START, true)?;
         let canon = Canon { reserved: Arc::new(reserved) };
         // SAFETY: its first places' bytes, mapped; nothing uses the table yet.
@@ -2902,7 +2910,7 @@ impl Batch {
             let origin = if rel.view.is_some() { "a view read in place" } else if rel.part.is_some() { "the device's own" } else { "a relation in its block" };
             panic!(
                 "an index of a full relation, not a continuation (Q265): {origin} of {} rows, {} columns, at {} of a block of kind {} (magic {:#x}, {} used of {}); its header: arity {}, base rows {} ({:#x}), {} indexes, {} order keys; when made: arity {}, base rows {}\n  descriptor {}",
-                rel.rows, rel.cols, rel.at, h.kind, h.magic, home.block.used(), home.block.reserved(), r.arity, r.base_rows, r.base_rows, r.nindex.load(std::sync::atomic::Ordering::Relaxed), r.nokey, rel.made.0, rel.made.1,
+                rel.rows, rel.cols, rel.at, h.kind, h.magic, home.block.used(), home.block.reserved(), r.arity, r.base_rows, r.base_rows, r.nindex.load(std::sync::atomic::Ordering::Relaxed), r.nokey.load(std::sync::atomic::Ordering::Relaxed), rel.made.0, rel.made.1,
                 Building::descriptor(std::ptr::from_ref(r)).as_chunks::<8>().0.iter().map(|w| format!("{:016x}", u64::from_le_bytes(*w))).collect::<Vec<_>>().join(" ")
             );
         }
@@ -7359,7 +7367,13 @@ pub mod tests {
             // block's whole reservation (`Block::device_buffer`), which no index is past.
             if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
-                assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
+                // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
+                if rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+                    assert!(end as u64 <= placed.buffer.buffer.length(), "the host's bind holds the index: its block's whole reservation");
+                } else {
+                    assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                }
             }
             assert_eq!(d.mask, w.mask);
             assert_eq!(d.offs.as_slice(), w.offs.as_slice(), "{cols:?}: the buckets");
@@ -7992,7 +8006,7 @@ mod join_rust {
     fn the_join_programs_rust_is_of_this_source() {
         let digests: Vec<u64> = [0, 16, rerail_clif::view::F16Z_FORMAT]
             .iter()
-            .map(|&f| rerail_ukl_rust::digest(&format!("#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", super::view_source(f)), &[]))
+            .map(|&f| rerail_ukl_rust::digest(&super::program_source(f), &[]))
             .collect();
         assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
     }

@@ -196,7 +196,7 @@ pub(super) fn batch_cache(blocks: usize, entry: usize) -> rerail_tape_format::f1
     crate::code_rule_dsl::prof::count("zcache.blocks", blocks);
     crate::code_rule_dsl::prof::count("zcache.entries", spec.entries as usize);
     crate::code_rule_dsl::prof::count("zcache.entry_kb", spec.entry_bytes() >> 10);
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Some(device) = crate::code_rule_dsl::tape::placed::device() {
         let _ = device;
         if let Ok(lease) = rerail_accel::gpu::shared::lease(spec.bytes()) {

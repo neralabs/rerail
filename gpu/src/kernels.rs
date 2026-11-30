@@ -416,6 +416,27 @@ impl<B: GridBindContext> Launch<'_, B> {
         self.ctx.launch(grid, block)
     }
 
+    /// Launched: `grid` threadgroups of `block` threads; then a launch of `tail_function` (`tail` binds it) indirectly
+    /// at the counts this one writes (three u32s at byte `offset` of `counts`), as its tail (decision 0731): the
+    /// kernel calls `ukl_tail_launch(counts)` once it has written them. Where the device launches the tail itself
+    /// (`GridBindContext::tails`) it is bound first and given to this launch; else it is bound and launched after
+    /// this one (a Metal encoder's binding is the last made).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_tailed<'t>(mut self, grid: &[u64], block: &[u64], tail_function: &ComputeFunction, tail: impl FnOnce() -> Launch<'t, B>, counts: &BufferRef, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        if self.ctx.tails(tail_function) {
+            let mut t = tail();
+            if let Some(e) = t.error.take() {
+                return Err(e);
+            }
+            return self.ctx.launch_tailed(grid, block, &mut t.ctx, counts, offset, max_groups, tail_block);
+        }
+        self.ctx.launch(grid, block)?;
+        tail().run_indirect(counts, offset, max_groups, tail_block)
+    }
+
     /// Launched indirectly: as many threadgroups as the three u32s at byte `offset` of `groups` say when it runs,
     /// at most `max_groups` (`GridBindContext::launch_indirect`).
     pub fn run_indirect(mut self, groups: &BufferRef, offset: u64, max_groups: &[u64], block: &[u64]) -> Result<(), String> {

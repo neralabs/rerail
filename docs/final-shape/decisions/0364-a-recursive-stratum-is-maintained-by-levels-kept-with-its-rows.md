@@ -137,7 +137,7 @@ The 85-file version, with `impl/common/l2550_storage_backend`, ran over the 2-mi
 package. Data-layer policies run with `logic` over the tree with their `.scope` lines dropped, because their scopes
 name files these trees do not hold.
 
-**The dense reach and the ring.** The spike (`blocks/examples/maintain.rs`) dumps its `edge` rows per edit
+**The dense reach and the ring.** The spike (`delta_exec/examples/maintain.rs`, at first `blocks/examples/maintain.rs`) dumps its `edge` rows per edit
 (`MAINTAIN_EDGES`). `ynm_reach.py` computes `reach`, its derivations and every method above from those edges. The
 ring is two edge files written by hand. The drift sequence's edges are generated from the spike's first state with
 a fixed seed.

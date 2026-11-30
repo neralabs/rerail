@@ -452,7 +452,7 @@ impl DeviceBags {
         use crate::compute_kernel_grid::ComputeKernelArgument::{Buffer as B, Float, Int};
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         let decoded = crate::device::alloc_uninitialized_array_sync::<crate::randomforest_types::RowWeights>(&shared.device, num_examples);
-        partition.launch("bagRows", &[
+        partition.launch("bagRowsKernel", &[
             ("numExamples", Int(num_examples as i64)),
             ("seed", Int(bag_seed(b) as i64)),
             ("keep24", Int(self.keep24 as i64)),
@@ -808,7 +808,7 @@ mod tests {
         let mut q = crate::device::ComputeQueue::new(&shared.queue);
         for b in [0usize, 1, 57] {
             use crate::compute_kernel_grid::ComputeKernelArgument::{Buffer as B, Float, Int};
-            let k = crate::randomforest_kernels_grid::kernel("bagRows").unwrap();
+            let k = crate::randomforest_kernels_metal::kernel("bagRowsKernel").unwrap();
             let mut ctx = q.new_bind_context(k.function);
             k.enqueue(&[("numExamples", Int(n as i64)), ("seed", Int(bag_seed(b) as i64)), ("keep24", Int(keep24 as i64)), ("sample", Int(1)), ("scale", Float(scale as f64)), ("baseRows", B(&base_buf)), ("decodedRowsOut", B(&out))], &[n as u32], &mut ctx).unwrap();
             drop(ctx);

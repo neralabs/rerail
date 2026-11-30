@@ -241,6 +241,42 @@ fn every_chain_of_links_is_at_most_seven() {
     assert_eq!(longest, 7, "the documents hold a chain of the most links");
 }
 
+/// rerail-ukl-vec's Rust of `exits_lanes` at 8 and 32 lanes: the scalar answers, on values found at each place of
+/// the table and not at all, whose varints are one byte to six, multiples of 3 and not, and keys whose count is
+/// there, taken to 0, or absent; at groups that end in part of a chunk, and of one thread.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_kernels_rust_exits_is_the_scalar_one() {
+    let mut r = 0x2545_F491u32;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        r
+    };
+    let table: Vec<u32> = vec![5, 0, 977, 3, 0xFFFF_FFFF, 12, 7, 130];
+    let m = table.len();
+    let inputs: Vec<Vec<u32>> = vec![
+        vec![],
+        vec![0],
+        (0..37).collect(),
+        (0..64).map(|i| table[i % m]).collect(),
+        (0..100).map(|i| if i % 4 == 0 { 0 } else { 1 << (i % 32) }).collect(),
+        (0..333).map(|_| next()).collect(),
+    ];
+    for input in &inputs {
+        // Each group's pairs (those of its index): the keys in an order of its own, its key never first, some counts 0.
+        let pairs: Vec<u32> = (0..input.len()).flat_map(|i| (0..m).flat_map(move |k| [((k + i) % m) as u32, ((k * 3 + i) % 4) as u32])).collect();
+        for block in [1, 8, 20, 32, 36, 256] {
+            let want = crate::scalar::exits(input, &table, &pairs, block);
+            for (w, k) in [(8, crate::exits_lanes_w8::exits_lanes_w8 as crate::Kernel), (32, crate::exits_lanes_w32::exits_lanes_w32)] {
+                let got = unsafe { crate::exits_run(k, input, &table, &pairs, block) };
+                assert_eq!(got, want, "{} values, groups of {block}, {w} lanes", input.len());
+            }
+        }
+    }
+}
+
 /// rerail-ukl-vec's Rust of `wide_lanes` at 8 lanes (64-bit lanes as their halves): the scalar answers, on values
 /// that carry and borrow between the halves, of each sign, equal in either half, zero, and shifted by every count
 /// that ends below, at and past 32; at groups that end in part of a chunk.
@@ -305,14 +341,15 @@ fn the_label_passes_parents_are_the_hosts() {
 
 /// The label passes' parents as rerail-ukl-vec's Rust do not grow slower (decision 0567 step 3): the thread's
 /// instructions a node, the fewest of 5 runs, at most a tenth over what it took when its lowering was last made
-/// faster (2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
+/// faster (2026-11-28: 88.0, 102.4, 99.7, a phase keeping only the locals it writes and `up` a bit's entries side by
+/// side; 2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
 /// under the host's read of each node's parent (`parent::scalar`). A lowering that makes it faster lowers these.
 /// Where the thread's counter is not read (`counts::instructions`), only its parents are checked.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_label_passes_parents_take_no_more_instructions() {
     let lang = crate::parent::json_lang();
-    for (kind, most) in [("records", 108.0), ("numbers", 129.0), ("random", 114.0)] {
+    for (kind, most) in [("records", 96.8), ("numbers", 112.6), ("random", 109.7)] {
         let text = match kind {
             "numbers" => format!("[{}]", (0..100_000).map(|k| k.to_string()).collect::<Vec<_>>().join(",")),
             "random" => {
@@ -339,6 +376,7 @@ fn the_label_passes_parents_take_no_more_instructions() {
         };
         let host = crate::counts::fewest(5, || drop(std::hint::black_box(crate::parent::scalar(&d)))).unwrap_or(u64::MAX);
         let (rust, host) = (rust as f64 / n, host as f64 / n);
+        eprintln!("{kind}: {rust:.1} instructions a node (at most {most}; the host read's {host:.1})");
         assert!(rust <= most && rust < host, "{kind}: {rust:.1} instructions a node (at most {most}, and under the host read's {host:.1})");
     }
 }

@@ -1914,6 +1914,9 @@ pub fn kernels_ahead() -> Vec<rerail_gpu::kernels::Ahead> {
     v
 }
 
+/// The most seconds one unit's compile may take (decision 0731 §6): a unit past it is a bug report naming it.
+pub const COMPILE_BOUND_S: f64 = 30.0;
+
 /// `rerail-engine kernels` (decision 0395): the compiled kernels, on every backend. The device layer's store
 /// (`rerail_device::store`: CUDA's cubins, OpenCL's binaries, the CPU's shared objects) and, on macOS, Metal's
 /// archive store (`rerail_accel_gpu::gpu::kernels`).
@@ -2063,10 +2066,17 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
                 k::prune(k::max_bytes());
             }
             store::prune(store::max_bytes());
-            match made.iter().find(|m| m.result.is_err()) {
-                Some(m) => Err(format!("{out}{}: {}", m.name, m.result.as_ref().err().map_or("", String::as_str))),
-                None => Ok(out),
+            if let Some(m) = made.iter().find(|m| m.result.is_err()) {
+                return Err(format!("{out}{}: {}", m.name, m.result.as_ref().err().map_or("", String::as_str)));
             }
+            // The compile bound (decision 0731 §6): a unit this process compiled (not loaded) past it is a bug to
+            // fix in the unit, never a wait (`RERAIL_COMPILE_BOUND_S`, 30 s).
+            let bound = std::env::var("RERAIL_COMPILE_BOUND_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(COMPILE_BOUND_S);
+            let over: Vec<String> = made.iter().filter(|m| m.result.is_ok() && !m.skipped && m.loaded == 0 && m.seconds > bound).map(|m| format!("{} ({:.1} s)", m.name, m.seconds)).collect();
+            if !over.is_empty() {
+                return Err(format!("{out}past the compile bound of {bound} s (decision 0731 §6): {}", over.join(", ")));
+            }
+            Ok(out)
         }
         Some("ship") => {
             let dir = Path::new(args.get(1).ok_or("kernels ship <dir> [--from <store dir>] [--air] [--targets <t,...>|metal|cuda|amd|all]")?);

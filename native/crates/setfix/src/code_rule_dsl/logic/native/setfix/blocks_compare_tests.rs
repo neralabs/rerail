@@ -176,7 +176,7 @@ fn blocks_compare_baseline() {
 fn blocks_compare_blocks() {
     let flat = rows();
     let mut m = Meter::new("blocks (rows in a block, freeze)");
-    let spec = Spec { widths: vec![4; K], order: vec![0, 1, 2], indexes: vec![vec![1]], min_log: 10 };
+    let spec = Spec { widths: vec![4; K], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
     let block = Block::anon(kind::FACTS, 1 << 30);
     let lock = std::sync::Mutex::new(());
     let rel = m.time("build: extend (one claim)", || {
@@ -186,7 +186,7 @@ fn blocks_compare_blocks() {
     });
     let st = m.time("freeze (dedup, order, index, stats)", || brel::freeze(&block, rel, &spec, None));
     m.note(format!("{} live rows of {N} pushed; block {} bytes used", st.live, block.used()));
-    let v = View { base: None, top: rel };
+    let v = View::new(None, rel);
 
     let hits = m.time("probe col 1, 1M keys", || {
         let mut n = 0u64;
@@ -227,7 +227,7 @@ fn blocks_compare_blocks() {
         brel::freeze(&delta_block, d, &spec, Some(rel));
         d
     });
-    let dv = View { base: Some(rel), top: d };
+    let dv = View::new(Some(rel), d);
     m.note(format!("after the edit: {} live; delta block {} bytes; probe hits {hits}, scan {scan}", dv.live_len(), delta_block.used()));
     m.print();
 }

@@ -13,7 +13,7 @@
 //! then the slot (a release store), then the count. A reader loads a slot with acquire.
 
 use crate::block::{Block, FROZEN, Flush, PAGE, kind};
-use crate::refs::Span;
+use rerail_delta_core::flat::RelSpan;
 use crate::structure;
 use std::io;
 use std::path::Path;
@@ -40,13 +40,77 @@ structure! {
         /// never cleared, since a reader may be probing past them). An append refuses at three quarters.
         pub placed: AtomicU64,
         /// Each atom's end in `strings`.
-        pub ends: Span<u64>,
+        pub ends: RelSpan<u64>,
         /// Each atom's string's hash, as the store computes it.
-        pub hashes: Span<u64>,
+        pub hashes: RelSpan<u64>,
         /// The slots: a hash's high half, then the id plus one (`0` is empty).
-        pub table: Span<AtomicU64>,
-        pub strings: Span<u8>,
+        pub table: RelSpan<AtomicU64>,
+        pub strings: RelSpan<u8>,
     }
+}
+
+/// An atoms structure laid out in an open block another made (a directory's block, decision 0736 B5), its root set
+/// as the block's: the block must reserve `atoms_bytes(cap, bytes_cap)` past what it holds. Its one writer is then the
+/// operation that holds the block to write (`append_in`), and its readers read it where it lies (`find_in`, `name_in`).
+pub fn lay_out_in(block: &Block, first: u32, cap: u32, bytes_cap: u64) {
+    AtomsW::lay_out(block, first, 0, cap, bytes_cap);
+}
+
+/// The bytes an atoms structure of `cap` atoms and `bytes_cap` string bytes takes.
+pub fn atoms_bytes(cap: u32, bytes_cap: u64) -> usize {
+    AtomsW::need(cap, bytes_cap)
+}
+
+/// The atoms root of a block, from its bytes where they lie (a pinned slot's: the block's own mapping).
+fn root_in(bytes: &[u8]) -> &AtomsRoot {
+    let at = crate::gens::word::<u64>(bytes, std::mem::offset_of!(crate::block::Header, root)) as usize;
+    assert!(at != 0 && at + size_of::<AtomsRoot>() <= bytes.len(), "a block holding atoms (`lay_out_in`)");
+    // SAFETY: the root `lay_out_in` set, inside the block's bytes, which are its mapping: its spans' self-relative
+    // offsets reach the block's regions.
+    unsafe { &*(bytes.as_ptr().add(at) as *const AtomsRoot) }
+}
+
+/// The id of `s` (its hash `h`) in the atoms block `bytes`, if it has one.
+pub fn find_in(bytes: &[u8], s: &str, h: u64) -> Option<u32> {
+    let r = root_in(bytes);
+    let raw = Raw::of_root(r);
+    raw.find(s, h, raw.first + r.count.load(Acquire) as u32)
+}
+
+/// The id of the string whose hash is `h` and which `eq` accepts, in the atoms block `bytes` (`find_in` for a string
+/// read as it streams, compared where the atom lies).
+pub fn find_in_by(bytes: &[u8], h: u64, eq: impl Fn(&str) -> bool) -> Option<u32> {
+    let r = root_in(bytes);
+    let raw = Raw::of_root(r);
+    raw.find_by(h, eq, raw.first + r.count.load(Acquire) as u32)
+}
+
+/// The string of `id` in the atoms block `bytes`.
+pub fn name_in(bytes: &[u8], id: u32) -> Option<&str> {
+    let r = root_in(bytes);
+    let raw = Raw::of_root(r);
+    let s: *const str = raw.str(id, raw.first + r.count.load(Acquire) as u32)?;
+    // SAFETY: the string lies in the block `bytes` is, which outlives this borrow of it.
+    Some(unsafe { &*s })
+}
+
+/// How many atoms the block `bytes` holds.
+pub fn count_in(bytes: &[u8]) -> u32 {
+    root_in(bytes).count.load(Acquire) as u32
+}
+
+/// Appends `s` (its hash `h`) to the atoms block `bytes`, held to write by its one writer: its id, or `None` when the
+/// block is full. As `AtomsW::append`.
+pub fn append_in(bytes: &mut [u8], s: &str, h: u64) -> Option<u32> {
+    let r = root_in(bytes);
+    AtomsW::append_raw(r, &Raw::of_root(r), s, h)
+}
+
+/// Appends a string of `len` bytes (its hash `h`), which `fill` writes where the atom lies, as UTF-8, to the atoms
+/// block `bytes` (`append_in` for a string read as it streams): its id, or `None` when the block is full.
+pub fn append_in_by(bytes: &mut [u8], len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
+    let r = root_in(bytes);
+    AtomsW::append_raw_by(r, &Raw::of_root(r), len, h, fill)
 }
 
 /// What reads a run of atoms, wherever it lies: one block, or a store's chain of them.
@@ -84,7 +148,10 @@ fn slot(h: u64, id: u32) -> u64 {
 
 impl Raw {
     fn of(b: &Block) -> Raw {
-        let r: &AtomsRoot = b.root();
+        Raw::of_root(b.root())
+    }
+
+    fn of_root(r: &AtomsRoot) -> Raw {
         Raw {
             first: r.first as u32,
             cap: r.cap as u32,
@@ -118,6 +185,10 @@ impl Raw {
     }
 
     fn find(&self, s: &str, h: u64, end: u32) -> Option<u32> {
+        self.find_by(h, |t| t == s, end)
+    }
+
+    fn find_by(&self, h: u64, eq: impl Fn(&str) -> bool, end: u32) -> Option<u32> {
         let tag = h & 0xFFFF_FFFF_0000_0000;
         let mut i = h & self.mask;
         loop {
@@ -128,7 +199,7 @@ impl Raw {
             }
             if v & 0xFFFF_FFFF_0000_0000 == tag {
                 let id = (v as u32).wrapping_sub(1);
-                if id >= self.first && id < end && self.str_at((id - self.first) as usize) == s {
+                if id >= self.first && id < end && eq(self.str_at((id - self.first) as usize)) {
                     return Some(id);
                 }
             }
@@ -216,10 +287,10 @@ impl AtomsW {
             r.cap = cap64;
             r.bytes_cap = bytes_cap;
             r.mask = n - 1;
-            Span::set(&r.ends, ends, cap64 as usize);
-            Span::set(&r.hashes, hashes, cap64 as usize);
-            Span::set(&r.table, table, n as usize);
-            Span::set(&r.strings, strings, bytes_cap as usize);
+            block.span(&r.ends, ends, cap64 as usize);
+            block.span(&r.hashes, hashes, cap64 as usize);
+            block.span(&r.table, table, n as usize);
+            block.span(&r.strings, strings, bytes_cap as usize);
         }
         block.set_root(root);
         Raw::of(block)
@@ -299,24 +370,36 @@ impl AtomsW {
 
     /// Appends `s` (its hash `h`): its id, or `None` when the block is full (the caller starts the next).
     pub fn append(&mut self, s: &str, h: u64) -> Option<u32> {
-        let r: &AtomsRoot = self.block.root();
+        let raw = self.raw;
+        Self::append_raw(self.block.root(), &raw, s, h)
+    }
+
+    fn append_raw(r: &AtomsRoot, raw: &Raw, s: &str, h: u64) -> Option<u32> {
+        // copy: derived (an interned string, written once into the atoms)
+        Self::append_raw_by(r, raw, s.len(), h, |to| to.copy_from_slice(s.as_bytes()))
+    }
+
+    /// `append_raw` of a string `fill` writes, `len` bytes of UTF-8, where the atom lies.
+    fn append_raw_by(r: &AtomsRoot, raw: &Raw, len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
         let n = r.count.load(Relaxed);
         let at = r.bytes_len.load(Relaxed);
-        if n >= u64::from(self.raw.cap) || at + s.len() as u64 > self.raw.bytes_cap || r.placed.load(Relaxed) >= (self.raw.mask + 1) / 4 * 3 {
+        if n >= u64::from(raw.cap) || at + len as u64 > raw.bytes_cap || r.placed.load(Relaxed) >= (raw.mask + 1) / 4 * 3 {
             return None;
         }
-        let id = self.raw.first + n as u32;
-        let end = at + s.len() as u64;
+        let id = raw.first + n as u32;
+        let end = at + len as u64;
         // SAFETY: within the regions' room, checked above; this writer is the block's only one, and no reader reads
         // past the end it is told, which this atom is not below yet.
         unsafe {
-            std::ptr::copy_nonoverlapping(s.as_ptr(), self.raw.strings.add(at as usize) as *mut u8, s.len());
-            *(self.raw.ends.add(n as usize) as *mut u64) = end;
-            *(self.raw.hashes.add(n as usize) as *mut u64) = h;
+            let to = std::slice::from_raw_parts_mut(raw.strings.add(at as usize) as *mut u8, len);
+            fill(to);
+            assert!(std::str::from_utf8(to).is_ok(), "an atom's bytes are UTF-8");
+            *(raw.ends.add(n as usize) as *mut u64) = end;
+            *(raw.hashes.add(n as usize) as *mut u64) = h;
         }
         fence(Release);
         r.placed.fetch_add(1, Relaxed);
-        Self::place(&self.raw, h, slot(h, id));
+        Self::place(raw, h, slot(h, id));
         r.bytes_len.store(end, Release);
         r.count.store(n + 1, Release);
         Some(id)
@@ -533,150 +616,253 @@ impl AtomsV {
 
 structure! {
     /// A directory's entry (decision 0478 step 2b): a run of atoms, `first..end`, its block's first id (`from`), and
-    /// spans to the block's `ends` and `strings` whose offsets are in the reader's address space: the host's, or the
-    /// device's (its buffers' GPU addresses).
+    /// where the block holds the run's `ends` and `strings`: the block by its descriptor's stable id (`desc`,
+    /// `Block::desc_id`), and byte offsets into it. No address: each device places the block where it will, and a
+    /// launch passes the block's descriptor as one of its arguments (`AtomsArgs`).
     pub struct DirEntry {
         pub first: u32,
         pub end: u32,
         pub from: u32,
-        pub pad: u32,
-        pub ends: Span<u64>,
-        pub strings: Span<u8>,
-        /// The block's table from hash to id: a slot is the hash's high half, then the id plus one (`0` empty).
-        pub table: Span<u64>,
+        pub desc: u32,
+        pub ends: u32,
+        pub strings: u32,
+        /// The run's `ends` (u64s) and string bytes its block has room for.
+        pub nends: u32,
+        pub nbytes: u32,
+        /// The block's table from hash to id, an offset in it: a slot is the hash's high half, then the id plus
+        /// one (`0` empty); `slots` of them, a power of two.
+        pub table: u32,
+        pub slots: u32,
     }
 }
 
 structure! {
     /// A directory of runs of atoms (decision 0478 step 2b), sorted by first id and not overlapping: the store's chain
-    /// below the process's pending atoms, then theirs. The atoms reads (`atoms_at`, `atoms_len`, in CLIF) take its
-    /// address and find an id's run by a binary search.
+    /// below the process's pending atoms, then theirs. The atoms reads (`atoms_at`, `atoms_len`, in CLIF) find an id's
+    /// run by a binary search, through a launch's arguments (`AtomsArgs`).
     pub struct AtomsDirRoot {
-        pub n: u64,
-        pub entries: Span<DirEntry>,
+        pub n: u32,
+        pub pad: u32,
+        pub entries: RelSpan<DirEntry>,
     }
 }
 
-/// A directory of runs of atoms in a block of its own (decision 0478 step 2b), its spans written for one address
-/// space.
+/// The most blocks a launch binds: Metal's argument table has 31 entries, one of them the params'. A directory and the
+/// atoms blocks it names past it is a launch error.
+pub const LAUNCH_BLOCKS: usize = 30;
+
+structure! {
+    /// A launch's arguments to the atoms reads, in one reader's space (the host's, or one device's): the blocks it
+    /// passes, each its descriptor's address (`args`), and the table of which argument is which descriptor, by its
+    /// stable id (`ids`, ascending; `args` in the same order). A read takes an entry's `desc`, finds its argument in
+    /// `ids`, and reads the block at that argument's address. The directory's own block is argument `dir`, its root
+    /// at `root` in it. An address is the argument's offset from this record: a read's addresses are in its base's
+    /// space (the record's, `t`). Made for each launch and device, held by the launch: no block readers share holds it.
+    pub struct AtomsArgs {
+        pub n: u32,
+        pub dir: u32,
+        pub root: u32,
+        pub pad: u32,
+        pub ids: [u32; LAUNCH_BLOCKS],
+        pub args: [i64; LAUNCH_BLOCKS],
+    }
+}
+
+/// A directory of runs of atoms in a block of its own (decision 0478 step 2b), and the blocks its entries name. It
+/// holds no address: a launch passes it and them as arguments (`launch_blocks`, `bind`).
 pub struct AtomsDir {
     block: Block,
+    blocks: Vec<std::sync::Arc<Block>>,
 }
 
 // SAFETY: written once when made, before any reader is given it; read-only after.
 unsafe impl Send for AtomsDir {}
 unsafe impl Sync for AtomsDir {}
 
-impl AtomsDir {
-    /// `runs` (sorted by first id, not overlapping) as a directory, for the host. Its spans' offsets are host
-    /// addresses' differences.
-    pub fn host(runs: &[Run]) -> AtomsDir {
-        AtomsDir::new(runs, &|p| p as u64, &|b| b.base_ptr() as u64)
-    }
+/// A launch's arguments (`AtomsArgs`) in a block of its own, for one reader's space: the table sent with the blocks.
+pub struct AtomsBound {
+    block: Block,
+}
 
-    /// `runs` (sorted by first id, not overlapping) as a directory. `at` gives a run's host address's value in the
-    /// reader's address space: the identity for the host, its block's GPU address plus the offset for the device.
-    /// `own` gives the directory's block's first byte's, once the block is made.
-    pub fn new(runs: &[Run], at: &dyn Fn(*const u8) -> u64, own: &dyn Fn(&Block) -> u64) -> AtomsDir {
-        assert!(runs.windows(2).all(|w| w[0].end <= w[1].first), "a directory's runs sorted and apart");
-        let block = Block::anon(kind::ATOMS, 4 * PAGE + std::mem::size_of_val(runs) * 2 + 256);
-        let root: *mut AtomsDirRoot = block.alloc_t(1);
-        let entries: *mut DirEntry = block.alloc_t(runs.len().max(1));
-        let (base, base_at) = (block.base_ptr() as u64, own(&block));
-        let here = |p: *const u8| (p as u64).wrapping_sub(base).wrapping_add(base_at);
-        // A span's offset: from the span's own address to its target's, both in the reader's space.
-        let set = |span: *const u8, off: &AtomicI64Ref, len: &AtomicU64Ref, target: u64, n: u64| {
-            off.store((target as i64).wrapping_sub(here(span) as i64), Relaxed);
-            len.store(n, Relaxed);
-        };
-        // SAFETY: the pointers are into this block, which no reader has yet.
-        unsafe {
-            let r = &mut *root;
-            r.n = runs.len() as u64;
-            set(std::ptr::from_ref(&r.entries).cast(), &r.entries.off, &r.entries.len, here(entries.cast()), runs.len() as u64);
-            for (k, run) in runs.iter().enumerate() {
-                let e = &mut *entries.add(k);
-                e.first = run.first;
-                e.end = run.end;
-                e.from = run.from;
-                e.pad = 0;
-                set(std::ptr::from_ref(&e.ends).cast(), &e.ends.off, &e.ends.len, at(run.ends.cast()), u64::from(run.cap));
-                set(std::ptr::from_ref(&e.strings).cast(), &e.strings.off, &e.strings.len, at(run.strings), run.bytes_cap);
-                set(std::ptr::from_ref(&e.table).cast(), &e.table.off, &e.table.len, at(run.table.cast()), run.slots);
-            }
-        }
-        block.set_root(root);
-        AtomsDir { block }
-    }
+// SAFETY: as `AtomsDir`'s.
+unsafe impl Send for AtomsBound {}
+unsafe impl Sync for AtomsBound {}
 
-    /// The directory's address on the host: what the atoms reads take.
+impl AtomsBound {
+    /// The record's address on the host: what the host's reads take (`str_in`, the JIT's `atoms_at`, `atoms_len`).
     pub fn root(&self) -> *const u8 {
-        std::ptr::from_ref(self.block.root::<AtomsDirRoot>()).cast()
+        std::ptr::from_ref(self.block.root::<AtomsArgs>()).cast()
     }
 
-    /// Its block (a device binds its wrap at `root`'s offset).
+    /// Its block (a device binds its buffer at `root_at`).
     pub fn block(&self) -> &Block {
         &self.block
     }
 
-    /// The root's offset in its block.
     pub fn root_at(&self) -> usize {
         self.block.offset_of(self.root())
     }
 }
 
-type AtomicI64Ref = std::sync::atomic::AtomicI64;
-type AtomicU64Ref = std::sync::atomic::AtomicU64;
+impl AtomsDir {
+    /// `runs` (sorted by first id, not overlapping), each with the block that holds it, as a directory.
+    pub fn new(runs: &[(Run, std::sync::Arc<Block>)]) -> AtomsDir {
+        assert!(runs.windows(2).all(|w| w[0].0.end <= w[1].0.first), "a directory's runs sorted and apart");
+        let mut blocks: Vec<std::sync::Arc<Block>> = Vec::new();
+        let block = Block::anon(kind::ATOMS, 4 * PAGE + std::mem::size_of_val(runs) * 2 + 256);
+        let root: *mut AtomsDirRoot = block.alloc_t(1);
+        let entries: *mut DirEntry = block.alloc_t(runs.len().max(1));
+        // SAFETY: the pointers are into this block, which no reader has yet.
+        unsafe {
+            for (k, (run, home)) in runs.iter().enumerate() {
+                if !blocks.iter().any(|b| std::sync::Arc::ptr_eq(b, home)) {
+                    blocks.push(std::sync::Arc::clone(home));
+                }
+                let off = |p: *const u8| {
+                    assert!(home.holds(p), "a run's arrays in its block");
+                    u32::try_from(home.offset_of(p)).expect("an atoms block's arrays within 4 GiB of its start")
+                };
+                entries.add(k).write(DirEntry {
+                    first: run.first,
+                    end: run.end,
+                    from: run.from,
+                    desc: home.desc_id(),
+                    ends: off(run.ends.cast()),
+                    strings: off(run.strings),
+                    nends: run.cap,
+                    nbytes: u32::try_from(run.bytes_cap).expect("an atoms block's strings within 4 GiB"),
+                    table: off(run.table.cast()),
+                    slots: u32::try_from(run.slots).expect("an atoms block's table within 2^32 slots"),
+                });
+            }
+            (*root).n = runs.len() as u32;
+            block.span(&raw const (*root).entries, entries, runs.len());
+        }
+        block.set_root(root);
+        AtomsDir { block, blocks }
+    }
 
-/// The string of `id` in the directory at `dir` (host addresses), as the CLIF's `atoms_len` and `atoms_at` read it
-/// (the kernels' and the JIT's): the last run whose first id is at most `id`, if `id` is below its end; its string
-/// ends at `ends[id - from]` and begins where the one before ends (`0` for the run's first). Id 0 is the empty
-/// string; `None` for an id none of its runs holds.
+    /// Its block, and the blocks its entries name.
+    pub fn block(&self) -> &Block {
+        &self.block
+    }
+
+    pub fn blocks(&self) -> &[std::sync::Arc<Block>] {
+        &self.blocks
+    }
+
+    /// The root's offset in its block.
+    pub fn root_at(&self) -> usize {
+        self.block.offset_of(std::ptr::from_ref(self.block.root::<AtomsDirRoot>()))
+    }
+
+    /// The blocks a launch passes as its arguments, in order: its own, then each its entries name. More than
+    /// `LAUNCH_BLOCKS` is a launch error, which names the count.
+    pub fn launch_blocks(&self) -> Result<Vec<&Block>, String> {
+        let n = self.blocks.len() + 1;
+        if n > LAUNCH_BLOCKS {
+            return Err(format!("an atoms directory over {n} blocks (its own and {} of atoms): a launch binds at most {LAUNCH_BLOCKS}", n - 1));
+        }
+        Ok(std::iter::once(&self.block).chain(self.blocks.iter().map(|b| &**b)).collect())
+    }
+
+    /// The launch's arguments for one reader's space: `descs[i]`, the address there of argument `i`'s descriptor
+    /// (`launch_blocks`' order), passed with the table of which argument is which stable id, in a record of its own
+    /// whose address there is `at(record's block)`.
+    pub fn bind(&self, descs: &[u64], at: &dyn Fn(&Block) -> Option<u64>) -> Result<AtomsBound, String> {
+        let blocks = self.launch_blocks()?;
+        assert_eq!(descs.len(), blocks.len(), "a descriptor for each of the launch's blocks");
+        let block = Block::anon(kind::ATOMS, 2 * PAGE);
+        let t: *mut AtomsArgs = block.alloc_t(1);
+        let here = at(&block).ok_or("the launch's arguments have no address in its space")? + block.offset_of(t) as u64;
+        let mut order: Vec<usize> = (0..blocks.len()).collect();
+        order.sort_by_key(|&i| blocks[i].desc_id());
+        let mut args = AtomsArgs { n: blocks.len() as u32, dir: 0, root: self.root_at() as u32, pad: 0, ids: [0; LAUNCH_BLOCKS], args: [0; LAUNCH_BLOCKS] };
+        for (k, &i) in order.iter().enumerate() {
+            args.ids[k] = blocks[i].desc_id();
+            args.args[k] = descs[i].wrapping_sub(here) as i64;
+            if i == 0 {
+                args.dir = k as u32;
+            }
+        }
+        // SAFETY: the record's room, just allocated in its block, which no reader has yet.
+        unsafe { t.write(args) };
+        block.set_root(t);
+        Ok(AtomsBound { block })
+    }
+
+    /// Its arguments on the host: each block's own memory.
+    pub fn host_args(&self) -> Result<AtomsBound, String> {
+        let descs: Vec<u64> = self.launch_blocks()?.iter().map(|b| b.base_ptr() as u64).collect();
+        self.bind(&descs, &|b| Some(b.base_ptr() as u64))
+    }
+}
+
+/// The string of `id` through the launch's arguments at `args` (host addresses: `AtomsDir::host_args`), as the
+/// CLIF's `atoms_len` and `atoms_at` read it (the kernels' and the JIT's): the last run whose first id is at most `id`,
+/// if `id` is below its end; its string ends at `ends[id - from]` and begins where the one before ends (`0` for the
+/// run's first), both in the run's block: the argument whose stable id is the entry's. Id 0 is the empty string;
+/// `None` for an id none of its runs holds.
 ///
 /// # Safety
-/// `dir` is a directory made for the host (`AtomsDir::new` with host addresses), whose blocks are mapped.
-pub unsafe fn str_in<'a>(dir: *const u8, id: u32) -> Option<&'a [u8]> {
+/// `args` is a live host record of a live directory, whose blocks are mapped.
+pub unsafe fn str_in<'a>(args: *const u8, id: u32) -> Option<&'a [u8]> {
     if id == 0 {
         return Some(&[]);
     }
-    // SAFETY: the caller's: a live directory, its spans in this address space, its runs' blocks mapped.
+    // SAFETY: the caller's: a live record, its arguments in this address space, the directory's blocks mapped.
     unsafe {
-        let root = &*dir.cast::<AtomsDirRoot>();
-        let entries = std::slice::from_raw_parts(root.entries.as_ptr(), root.n as usize);
+        let t = &*args.cast::<AtomsArgs>();
+        let arg = |desc: u32| {
+            let ids = &t.ids[..t.n as usize];
+            let k = ids.partition_point(|&d| d < desc);
+            (ids.get(k) == Some(&desc)).then(|| args.offset(t.args[k] as isize))
+        };
+        let root = &*args.offset(t.args[t.dir as usize] as isize).add(t.root as usize).cast::<AtomsDirRoot>();
+        let entries = root.entries.as_slice();
         let k = entries.partition_point(|e| e.first <= id);
         let e = entries.get(k.checked_sub(1)?)?;
         if id >= e.end {
             return None;
         }
+        let base = arg(e.desc)?;
         let i = (id - e.from) as usize;
-        let ends = e.ends.as_ptr();
+        let ends = base.add(e.ends as usize).cast::<u64>();
         let end = *ends.add(i) as usize;
         let start = if i == 0 { 0 } else { *ends.add(i - 1) as usize };
-        Some(std::slice::from_raw_parts(e.strings.as_ptr().add(start), end - start))
+        Some(std::slice::from_raw_parts(base.add(e.strings as usize + start), end - start))
     }
 }
 
-/// The id of string `s`, whose hash (the store's, `hash_str`) is `h`, in the directory at `dir` (host addresses), as
-/// the CLIF's `atoms_find` finds it with its caller's compare (the kernels'): each run's table probed from `h`, a slot
-/// of `h`'s high half naming an atom of the run's own ids (`first..end`: one its block holds below them is another
-/// run's) whose string is `s`. Id 0 is the empty string; `None` where no run holds `s`.
+/// The id of string `s`, whose hash (the store's, `hash_str`) is `h`, through the launch's arguments at `args` (host
+/// addresses: `AtomsDir::host_args`), as the CLIF's `atoms_find` finds it with its caller's compare (the kernels'):
+/// each run's table probed from `h`, a slot of `h`'s high half naming an atom of the run's own ids (`first..end`: one
+/// its block holds below them is another run's) whose string is `s`, each in the run's block: the argument whose stable
+/// id is the entry's. Id 0 is the empty string; `None` where no run holds `s`.
 ///
 /// # Safety
 /// As `str_in`'s.
-pub unsafe fn find_in(dir: *const u8, s: &[u8], h: u64) -> Option<u32> {
+pub unsafe fn find_through(args: *const u8, s: &[u8], h: u64) -> Option<u32> {
     if s.is_empty() {
         return Some(0);
     }
-    // SAFETY: the caller's: a live directory, its spans in this address space, its runs' blocks mapped.
+    // SAFETY: the caller's: a live record, its arguments in this address space, the directory's blocks mapped.
     unsafe {
-        let root = &*dir.cast::<AtomsDirRoot>();
-        let entries = std::slice::from_raw_parts(root.entries.as_ptr(), root.n as usize);
+        let t = &*args.cast::<AtomsArgs>();
+        let arg = |desc: u32| {
+            let ids = &t.ids[..t.n as usize];
+            let k = ids.partition_point(|&d| d < desc);
+            (ids.get(k) == Some(&desc)).then(|| args.offset(t.args[k] as isize))
+        };
+        let root = &*args.offset(t.args[t.dir as usize] as isize).add(t.root as usize).cast::<AtomsDirRoot>();
         let tag = h & 0xFFFF_FFFF_0000_0000;
-        for e in entries {
-            let (table, slots) = (e.table.as_ptr(), e.table.len.load(Relaxed));
+        for e in root.entries.as_slice() {
+            let slots = u64::from(e.slots);
+            let Some(base) = arg(e.desc) else { continue };
             if slots == 0 {
                 continue;
             }
+            let (table, ends) = (base.add(e.table as usize).cast::<u64>(), base.add(e.ends as usize).cast::<u64>());
             let mut i = h & (slots - 1);
             for _ in 0..slots {
                 let v = *table.add(i as usize);
@@ -686,9 +872,8 @@ pub unsafe fn find_in(dir: *const u8, s: &[u8], h: u64) -> Option<u32> {
                 let id = (v as u32).wrapping_sub(1);
                 if v & 0xFFFF_FFFF_0000_0000 == tag && id >= e.first && id < e.end {
                     let k = (id - e.from) as usize;
-                    let ends = e.ends.as_ptr();
                     let (start, end) = (if k == 0 { 0 } else { *ends.add(k - 1) as usize }, *ends.add(k) as usize);
-                    if std::slice::from_raw_parts(e.strings.as_ptr().add(start), end - start) == s {
+                    if std::slice::from_raw_parts(base.add(e.strings as usize + start), end - start) == s {
                         return Some(id);
                     }
                 }
@@ -718,33 +903,56 @@ mod tests {
             b.append(w, k_hash(w)).unwrap();
         }
         // The second block's first three atoms stored since: its run begins at 12, the store's run covers them.
-        let runs = [a.run_from(1), b.run_from(12)];
-        let dir = AtomsDir::host(&runs);
+        let runs = [(a.run_from(1), a.block().clone()), (b.run_from(12), b.block().clone())];
+        let dir = AtomsDir::new(&runs);
+        let t = dir.host_args().unwrap();
         for id in 1..=20u32 {
-            // SAFETY: a host directory over blocks that live here.
-            let got = unsafe { str_in(dir.root(), id) };
+            // SAFETY: a host table of a directory over blocks that live here.
+            let got = unsafe { str_in(t.root(), id) };
             let want = if (9..12).contains(&id) { None } else { [&a, &b].iter().find_map(|w| w.str(id)).map(str::as_bytes) };
             assert_eq!(got, want, "id {id}");
         }
         // SAFETY: as above.
         unsafe {
-            assert_eq!(str_in(dir.root(), 0), Some(&b""[..]), "id 0, the empty string");
-            assert_eq!(str_in(dir.root(), 21), None, "past every run");
+            assert_eq!(str_in(t.root(), 0), Some(&b""[..]), "id 0, the empty string");
+            assert_eq!(str_in(t.root(), 21), None, "past every run");
         }
         // Found by its hash in its run's table: an id the directory holds; one below the second run's first, in its
         // block but no run's, is not found there; a string no block holds is not.
         for (k, w) in words.iter().enumerate() {
             let id = k as u32 + 1;
             // SAFETY: as above.
-            let got = unsafe { super::find_in(dir.root(), w.as_bytes(), k_hash(w)) };
+            let got = unsafe { super::find_through(t.root(), w.as_bytes(), k_hash(w)) };
             assert_eq!(got, (!(9..12).contains(&id)).then_some(id), "{w}");
         }
         // SAFETY: as above.
         unsafe {
-            assert_eq!(super::find_in(dir.root(), b"", 0), Some(0), "the empty string");
-            assert_eq!(super::find_in(dir.root(), b"absent", k_hash("absent")), None);
-            assert_eq!(super::find_in(dir.root(), b"w1", k_hash("w2z")), None, "another string's hash");
+            assert_eq!(super::find_through(t.root(), b"", 0), Some(0), "the empty string");
+            assert_eq!(super::find_through(t.root(), b"absent", k_hash("absent")), None);
+            assert_eq!(super::find_through(t.root(), b"w1", k_hash("w2z")), None, "another string's hash");
         }
+    }
+
+    /// A launch passes the directory and every block it names among its 30 arguments: a directory over 29 atoms
+    /// blocks binds, and each entry's block is found by its descriptor's stable id; one over 30 is a launch error
+    /// that names the count.
+    #[test]
+    fn a_directory_past_a_launchs_blocks_is_a_launch_error() {
+        use super::{AtomsDir, AtomsW, LAUNCH_BLOCKS, str_in};
+        let made: Vec<AtomsW> = (0..LAUNCH_BLOCKS as u32)
+            .map(|k| {
+                let mut w = AtomsW::anon(k + 1, 1, 64);
+                w.append(&format!("a{k}"), k_hash(&format!("a{k}"))).unwrap();
+                w
+            })
+            .collect();
+        let runs = |n: usize| made[..n].iter().map(|w| (w.run_from(0), w.block().clone())).collect::<Vec<_>>();
+        let fits = AtomsDir::new(&runs(LAUNCH_BLOCKS - 1));
+        let t = fits.host_args().unwrap();
+        // SAFETY: a host table of a directory over blocks that live here.
+        assert_eq!(unsafe { str_in(t.root(), LAUNCH_BLOCKS as u32 - 1) }, Some(&b"a28"[..]), "the last block's atom");
+        let past = AtomsDir::new(&runs(LAUNCH_BLOCKS)).host_args().err().expect("past the launch's blocks");
+        assert!(past.contains("over 31 blocks") && past.contains("at most 30"), "{past}");
     }
 
     fn k_hash(s: &str) -> u64 {

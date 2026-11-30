@@ -24,7 +24,7 @@ pub mod writer16;
 pub mod aux_index;
 pub mod doc_index;
 
-pub use rerail_vector::{Pod, vector::Vector};
+pub use rerail_vector::{Pod, Room as VectorRoom, vector::Vector};
 
 /// The shipped tables' lines and the codes' atoms (decision 0697), shared with the build script.
 pub mod codes;
@@ -41,11 +41,16 @@ const _: () = assert!(KIND_LIMIT == codes::KIND_STRIDE as usize, "a kind atom's 
 pub mod codes_dir {
     const LEN: usize = include!(concat!(env!("OUT_DIR"), "/codes_len.rs"));
     /// Its bytes in a cell, so the static is placed with the binary's writable data (interior mutability).
-    #[repr(C, align(16384))]
+    // Windows' objects (COFF) align a section to 8 KiB at most: there LLVM fails a 16 KiB static at the module's end
+    // (rustc exited `STATUS_ILLEGAL_INSTRUCTION` at every opt level). Windows' pages are 4 KiB.
+    #[cfg_attr(not(windows), repr(C, align(16384)))]
+    #[cfg_attr(windows, repr(C, align(4096)))]
     struct Aligned<T>(core::cell::UnsafeCell<T>);
     // SAFETY: never written; every reader only loads from it.
     unsafe impl<T> Sync for Aligned<T> {}
-    const _: () = assert!(align_of::<Aligned<u8>>() == super::codes::ALIGN && LEN.is_multiple_of(super::codes::ALIGN));
+    const _: () = assert!(LEN.is_multiple_of(super::codes::ALIGN) && super::codes::ALIGN.is_multiple_of(align_of::<Aligned<u8>>()));
+    #[cfg(not(windows))]
+    const _: () = assert!(align_of::<Aligned<u8>>() == super::codes::ALIGN);
     const _: () = assert!(cfg!(target_endian = "little"), "the directory's image is little-endian");
     const _: () = assert!(size_of::<rerail_clif::view_reads::CodesLang>() == super::codes::LANG_BYTES, "a language's place, as the reads read it");
     static DIR: Aligned<[u8; LEN]> = Aligned(core::cell::UnsafeCell::new(*include_bytes!(concat!(env!("OUT_DIR"), "/codes.bin"))));
@@ -325,6 +330,9 @@ pub type Target = Result<Sixteen, String>;
 /// code the table lacks, and the writer writes no tape).
 #[derive(Clone)]
 pub struct Sixteen {
+    /// Where the tape's bytes are written (`None`: the writer's own vector): a block's room, which the tape lies in
+    /// as written, once (decision 0736, B4; 0353).
+    pub room: Option<std::sync::Arc<dyn rerail_vector::Room>>,
     pub lang: &'static f16::Lang,
     pub terminators: newlines::Terminators,
     pub tag: u8,
@@ -447,6 +455,7 @@ pub struct Named {
 impl Named {
     pub fn new(tag: u8, terminators: newlines::Terminators, name: impl Fn(u32) -> Option<KeyNames> + Send + Sync + 'static) -> Self {
         let target = f16::lang(tag).ok_or_else(|| format!("tape tag {tag} has no format 16 table")).map(|lang| Sixteen {
+            room: None,
             lang,
             terminators,
             tag,
@@ -734,9 +743,13 @@ impl<L: Layout> Writer<L> {
                 return self;
             }
         };
+        // The machine's writer, used again, its tape written in the target's rooms (0353 row 17) or its one room
+        // (`Sixteen::room`, decision 0736 B4), and the source's digest its reader took (0703).
         let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)) };
-        // The machine's writer, used again, its tape written in the target's rooms (0353 row 17).
         let mut w = Writers::take_for(t.writers.as_deref(), t.rooms.clone());
+        if let Some(room) = &t.room {
+            w.out_in(room.clone());
+        }
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
         self.sixteen = Ok(Box::new(Passing { w, number: t.number, numbers: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
         // The columns hold the window: the nodes since the last commit (more grow it).
@@ -1679,7 +1692,7 @@ mod tests {
             let (kind, field) = (k & 0x3ff, k >> KIND_BITS & 0x3f);
             (k >> 16 == 0 && kind < 16 && field < 8).then_some(kind + 16 * field)
         };
-        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, blocks: true, number: std::sync::Arc::new(number), writers: None, sha256: None, rooms: None })
+        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None })
     }
 
     /// The rows of the tape `w` finishes.
@@ -1783,7 +1796,7 @@ mod tests {
             f16::Lang::new(CodeTable::new(entries), [1, 1, 1], 1).unwrap()
         });
         let number = |k: u32| (k >> 16 == 0 && k & 0x3ff < 16 && k >> 10 < 8).then(|| (k & 0x3ff) + 16 * (k >> 10));
-        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, blocks: true, number: std::sync::Arc::new(number), writers: None, sha256: None, rooms: None });
+        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
         let src = vec![b' '; 200_000];
         // 0: the calls joined; 1: the joined calls; 2: the plain ones (no chain, no node passed on).
         let build = |way: u8| {

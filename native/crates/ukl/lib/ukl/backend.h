@@ -34,7 +34,14 @@ typedef uint32_t ukl_mask_t;
 
 // Qualifiers: a function the library inlines; a struct's method; device memory; device memory another threadgroup
 // of the same dispatch writes (coherent); threadgroup memory; a thread's own.
-#define UKL_INLINE static inline
+//
+// On Metal the compiler decides what it inlines (the user, 2026-11-29, decision 0731): a small function is `static`,
+// no hint (`unused`: a header's functions a kernel does not call are not warned of). Only a rare case (`UKL_COLD`) and a
+// body compiled once (`UKL_ONCE`, and with it `UKL_LARGE`) are calls by force. A kernel may define `UKL_INLINE`,
+// `UKL_SHARED`, `UKL_COLD` and `UKL_ONCE` before its includes.
+#ifndef UKL_INLINE
+#define UKL_INLINE static __attribute__((unused))
+#endif
 // A function written as a rare case (a generated read marked cold, decision 0310): a call, not inlined. Inlined at
 // every call site, 16z's block decode made the view reads' test kernel take 387 s in Metal's back end (2.9 s as
 // calls). A parent walk calling `clif_tape_parent` runs 1.3% slower than with it inlined. A kernel may define
@@ -51,20 +58,17 @@ typedef uint32_t ukl_mask_t;
 #ifndef UKL_ONCE
 #define UKL_ONCE static __attribute__((noinline))
 #endif
-// A small read many places of a kernel reach (a tape read, a node's, a relation's column): `UKL_SHARED`. A large
-// body many reach (an interpreter's step, its evaluators, a join stage's row writer): `UKL_LARGE`. Both inlined
-// here; calls on CUDA and OpenCL (decision 0576 §22). A rare case's body, called on every
+// A small read many places of a kernel reach (a tape read, a node's, a relation's column): `UKL_SHARED`, the
+// compiler's to inline. A large body many reach (an interpreter's step, its evaluators, a join stage's row writer):
+// `UKL_LARGE`, a call (decision 0731, the user, 2026-11-29: "switch to calls"; 0576 §22 inlined it on Metal). Inlined,
+// the interpreter and the label sweep took 9 to 13 s in the M3's back end, 2.1 to 2.4 s as calls. On the Apple G13
+// (decision 0672) it was a call already: inlined, the interpreter's task, steps and evaluators numbered their loops'
+// exits past 255 in one function, which its back end tests by their low byte. A rare case's body, called on every
 // backend but OpenCL: `UKL_RARE`.
+#ifndef UKL_SHARED
 #define UKL_SHARED UKL_INLINE
-// On the Apple G13 (the M1s: the `apple7-g13` target's `UKL_METAL_G13`, decision 0645) a large body is a call:
-// inlined, the interpreter's task, steps and evaluators numbered their loops' exits past 255 in one function (412 in
-// `run_batch`, 807 in `label_sweep`), and the G13's back end tests an exit's number by its low byte, so a thread past
-// 255 left its loop as though it had returned (decision 0672). Called, each function's highest is under 190.
-#if defined(UKL_METAL_G13)
-#define UKL_LARGE UKL_ONCE
-#else
-#define UKL_LARGE UKL_INLINE
 #endif
+#define UKL_LARGE UKL_ONCE
 #define UKL_RARE UKL_COLD
 #define UKL_GLOBAL device
 #define UKL_COHERENT device coherent(device)
@@ -435,8 +439,10 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // vectorizer's, `UKL_SIMD_WIDTH` lanes; memory is the host's, coherent, so an atomic load is a load.
 #define UKL_INLINE static inline
 #define UKL_FUNC static
+// A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
+// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`), not the lanes' instance.
 #ifndef UKL_COLD
-#define UKL_COLD static __attribute__((noinline))
+#define UKL_COLD static __attribute__((noinline, cold))
 #endif
 #ifndef UKL_ONCE
 #define UKL_ONCE static __attribute__((noinline))
@@ -449,7 +455,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // of many sites, a kernel's code would be the bodies' many times over.
 #define UKL_SHARED static __attribute__((noinline))
 #define UKL_LARGE UKL_SHARED
-#define UKL_RARE UKL_INLINE
+#define UKL_RARE static inline __attribute__((cold))
 #define UKL_GLOBAL
 #define UKL_COHERENT volatile
 #define UKL_LOCAL
@@ -853,4 +859,12 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 #else
 #define ukl_clock_ns() ((uint64_t)0)
 #endif
+#endif
+
+// A kernel's tail call of the launch the host bound as its tail, at the counts it wrote (three words; decision 0731):
+// the CUDA shim's where the target has it (`UKL_HAS_DEVICE_ENQUEUE`). Elsewhere none: 0, and the host launches the
+// tail itself, indirectly, after this launch (`launch_tailed`'s fallback). Called by one thread, after its writes of
+// the counts.
+#ifndef ukl_tail_launch
+#define ukl_tail_launch(Counts) ((void)(Counts), 0)
 #endif

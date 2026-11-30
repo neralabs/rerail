@@ -13,6 +13,9 @@ rerail-simd = { path = "../simd" }
 # tape's reads where it lies. The relations'
 # reads are `lanes`' (rerail-blocks and rerail-clif are above this crate: the device crate that runs it is below them).
 rerail-reads = { path = "../reads" }
+# The relations' formats (decision 0736 flat 9: the floor's `RelSpan`s): `lanes`' layouts are its structures'
+# offsets, so they read what the blocks write.
+rerail-delta-core = { path = "../delta_core" }
 
 [dev-dependencies]
 # The JIT of the CLIF reads, which the Rust reads are held to (`lanes::tests`; the views' in tests_lang).

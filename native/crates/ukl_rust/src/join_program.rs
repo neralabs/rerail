@@ -168,8 +168,17 @@ pub struct Stage {
     // The node view a stage that reads another view reads nodes' texts through (`node_dir`; 0: its `v_dir`).
     pub n_dir: Ref<ViewDir>,
     pub n_pad: u64,
+    // A keyless stage's range (setfix's `Ranged`: its column `g_col` between constants), read in the column's order
+    // (`scan_rows`): `g_how` 0 none, 1 the rows themselves, 2 the order `r_index`'s entries; `g_ends` bit 0 its lower
+    // end `g_lo`, bit 1 its upper `g_hi`.
+    pub g_lo: i64,
+    pub g_hi: i64,
+    pub g_how: u32,
+    pub g_col: u32,
+    pub g_ends: u32,
+    pub g_pad: u32,
 }
-const _: () = assert!(size_of::<Stage>() == 2384 && core::mem::offset_of!(Stage, ops) == 208);
+const _: () = assert!(size_of::<Stage>() == 2416 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
 
 use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
@@ -1028,6 +1037,8 @@ impl St<'_> {
         let a = &self.s.arith[j as usize];
         let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval0(a[1], t, r) };
         let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval0(a[2], t, r) };
+        // i64::MIN is a value like any other (`-9223372036854775807 + -1`): the CPU's call keeps whether a row has a
+        // value apart from it (`rowcode::Word::Has`, 5a0abee0e4).
         match a[0] {
             0 => x.checked_add(y),
             1 => x.checked_sub(y),
@@ -1420,7 +1431,7 @@ impl St<'_> {
     unsafe fn probe(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         if s.nkeys == 0 {
-            return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+            return self.scan_rows();
         }
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
         let d = self.dir;
@@ -1551,10 +1562,40 @@ impl St<'_> {
         self.probe(kv)
     }
 
-    /// Candidate `q`'s row.
+    /// The first of walk places `lo..hi` whose row's column `g_col` is not below `key` (signed): a binary search of a
+    /// ranged stage's rows in that column's order (`g_how`: 1 the rows themselves, 2 the entries of the order
+    /// `r_index`), as the source's `ranged_bound`.
+    unsafe fn ranged_bound(&self, mut lo: u32, mut hi: u32, key: i64) -> u32 {
+        let s = self.s;
+        while lo < hi {
+            let m = lo + ((hi - lo) >> 1);
+            let r = if s.g_how == 2 { rel_group_row(self.r as *const u8, s.r_at, s.r_index, m) } else { m };
+            if self.rget(r, s.g_col) < key { lo = m + 1 } else { hi = m }
+        }
+        lo
+    }
+
+    /// A keyless stage's rows as a walk (the source's `scan_rows`): its rows from `r_from`; of a ranged one
+    /// (`g_how`), those in its range, walked as rows or as the order's entries (9; 6 is a field's walk).
+    unsafe fn scan_rows(&self) -> Walk {
+        let s = self.s;
+        let mut w = Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+        if s.g_how == 0 {
+            return w;
+        }
+        if s.g_how == 2 {
+            w = Walk { lo: 0, hi: s.nr, how: 9, tag: 0 };
+        }
+        let a = if s.g_ends & 1 != 0 { self.ranged_bound(w.lo, w.hi, s.g_lo) } else { w.lo };
+        w.hi = if s.g_ends & 2 != 0 { self.ranged_bound(a, w.hi, s.g_hi) } else { w.hi };
+        w.lo = a;
+        w
+    }
+
+    /// Candidate `q`'s row: an index group's or a range's order's place (1, 9), a kind's (5), else itself.
     unsafe fn cand_row(&self, how: u32, q: u32) -> u32 {
         match how {
-            1 => rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q),
+            1 | 9 => rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q),
             5 => self.kind_row(q),
             _ => q,
         }
@@ -1760,42 +1801,90 @@ impl St<'_> {
         }
     }
 
-    /// An aggregate over the binding's matching rows: its value, else 1 (none), or 2 (a sum past 64 bits).
-    unsafe fn aggregate(&self, t: u32, w: Walk, kv: &[i64; 8]) -> Result<i64, u32> {
+    /// An aggregate's value from its fold: its value, else 1 (none), or 2 (a sum past 64 bits).
+    unsafe fn agg_finish(&self, t: u32, a: AggPart) -> Result<i64, u32> {
         let s = self.s;
         let kind = s.agg[0] & 0xff;
-        let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
-        self.each(w, kv, |r, _, key| {
-            if self.matches(r, kv, key) {
-                cnt += 1;
-                if s.agg[1] != NONE {
-                    let x = self.rget(r, s.agg[1]);
-                    let (y, o) = sum.overflowing_add(x);
-                    over |= o;
-                    sum = y;
-                    mn = if any { mn.min(x) } else { x };
-                    mx = if any { mx.max(x) } else { x };
-                    any = true;
-                }
-            }
-            true
-        });
-        if kind == 1 && over {
+        if kind == 1 && a.over {
             return Err(2);
         }
-        if (kind == 2 || kind == 3) && !any {
+        if (kind == 2 || kind == 3) && !a.any {
             return Err(1);
         }
         let v = match kind {
-            0 => cnt,
-            1 => sum,
-            2 => mn,
-            _ => mx,
+            0 => a.cnt,
+            1 => a.sum,
+            2 => a.mn,
+            _ => a.mx,
         };
         if (s.agg[0] >> 8) & 1 == 0 && self.slot(s.bind_slot[0], t) != v {
             return Err(1);
         }
         Ok(v)
+    }
+
+    /// An aggregate over the binding's matching rows, folded in their order (`agg_finish`).
+    unsafe fn aggregate(&self, t: u32, w: Walk, kv: &[i64; 8]) -> Result<i64, u32> {
+        let s = self.s;
+        let mut a = AggPart::default();
+        self.each(w, kv, |r, _, key| {
+            if self.matches(r, kv, key) {
+                a.cnt += 1;
+                if s.agg[1] != NONE {
+                    let x = self.rget(r, s.agg[1]);
+                    let (y, o) = a.sum.overflowing_add(x);
+                    a.over |= o;
+                    a.sum = y;
+                    a.mn = if a.any { a.mn.min(x) } else { x };
+                    a.mx = if a.any { a.mx.max(x) } else { x };
+                    a.any = true;
+                }
+            }
+            true
+        });
+        self.agg_finish(t, a)
+    }
+
+    /// A row-free aggregate's fold (the source's `agg_row_free`, `agg_group`), once for a group's bindings: none where
+    /// a key is a binding's slot or its candidates are a walk. Each place's match checked by itself, as each lane's
+    /// is there; its sum's `over` that its values' magnitudes pass 64 bits (which any order's running sum passing them
+    /// implies: it refuses every sum the rows' order refuses, and a sum it answers is that order's).
+    unsafe fn agg_once(&self, f: *const u8) -> Option<AggPart> {
+        let s = self.s;
+        if s.mode != 4 || s.v_has != 0 || s.v_parent != 0 || (0..s.nkeys.min(8) as usize).any(|i| s.key_kind[i] == 1) {
+            return None;
+        }
+        let mut kv = [0i64; 8];
+        let w = self.candidates(0, f, &mut kv);
+        if w.how > 1 {
+            return None;
+        }
+        let mut a = AggPart::default();
+        let mut q = w.lo;
+        while q < w.hi {
+            let place = q;
+            q = q.wrapping_add(1);
+            if w.how == 1 && (rel_group_mark(self.r as *const u8, s.r_at, s.r_index, place) ^ w.tag) & !MARK_SAME != 0 {
+                continue;
+            }
+            let r = self.cand_row(w.how, place);
+            if !self.matches(r, &kv, false) {
+                continue;
+            }
+            a.cnt += 1;
+            if s.agg[1] == NONE {
+                continue;
+            }
+            let x = self.rget(r, s.agg[1]);
+            let (mag, o) = a.mag.overflowing_add(x.unsigned_abs());
+            a.over |= o || mag > i64::MAX as u64;
+            a.mag = mag;
+            a.sum = a.sum.wrapping_add(x);
+            a.mn = if a.any { a.mn.min(x) } else { x };
+            a.mx = if a.any { a.mx.max(x) } else { x };
+            a.any = true;
+        }
+        Some(a)
     }
 
     /// Binding `t`'s row `r` out at `at` of `o`: its slots, then its binds.
@@ -1857,6 +1946,19 @@ impl St<'_> {
 /// out lie within `FINDS_MAX` rows of it; else `FINDS_WALK`.
 const FINDS_MAX: u32 = 32;
 const FINDS_WALK: i64 = NONE as i64;
+
+/// An aggregate's fold so far (the source's `AggPart`): its rows, their values' sum, least and greatest, the sum of
+/// their magnitudes (a group's fold's, `agg_once`), whether it has a value, and whether its sum passed 64 bits.
+#[derive(Clone, Copy, Default)]
+struct AggPart {
+    cnt: i64,
+    sum: i64,
+    mn: i64,
+    mx: i64,
+    mag: u64,
+    any: bool,
+    over: bool,
+}
 
 #[derive(Clone, core::marker::Copy)]
 struct Walk {
@@ -2892,7 +2994,8 @@ struct Bufs {
     eb: u32,
 }
 
-unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17]) {
+/// `once`: a row-free aggregate's fold, its group's (`St::agg_once`).
+unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, once: Option<AggPart>, t: u32, acc: &mut [u32; 17]) {
     let s = st.s;
     let counts = b.c;
     if t > s.cap_in {
@@ -2916,6 +3019,14 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
         if s.counter != NONE && (unheld || host) {
             at(j.counters.add(s.counter as usize)).fetch_or(if unheld { 4 } else { 0 } | if host { 2 } else { 0 }, SeqCst);
         }
+        return;
+    }
+    if let Some(a) = once.filter(|_| s.mode == 4) {
+        let got = st.agg_finish(t, a);
+        if got == Err(2) && s.counter != NONE {
+            at(j.counters.add(s.counter as usize)).store(1, SeqCst);
+        }
+        *counts.add(t as usize) = got.is_ok() as u32;
         return;
     }
     let mut kv = [0i64; 8];
@@ -3013,7 +3124,7 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
     }
 }
 
-unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, t: u32) {
+unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, once: Option<AggPart>, t: u32) {
     let s = st.s;
     let (offsets, o) = (b.c, b.o);
     let o0 = *offsets;
@@ -3047,9 +3158,14 @@ unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, t: u32) {
         }
         4 => {
             if kept {
-                let mut kv = [0i64; 8];
-                let w = st.candidates(t, j.f, &mut kv);
-                let v = st.aggregate(t, w, &kv);
+                let v = match once {
+                    Some(a) => st.agg_finish(t, a),
+                    None => {
+                        let mut kv = [0i64; 8];
+                        let w = st.candidates(t, j.f, &mut kv);
+                        st.aggregate(t, w, &kv)
+                    }
+                };
                 st.write_row(t, 0, o, a);
                 if (s.agg[0] >> 8) & 1 != 0 {
                     // A kept row's aggregate is found: the count pass kept it for that.
@@ -3062,7 +3178,8 @@ unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, t: u32) {
             // rows, an index's its group's places.
             let found = *b.v.add(t as usize) as u64;
             let (first, mut bits) = (found as u32, (found >> 32) as u32);
-            let rows = s.nkeys == 0 || s.v_has != 0 || s.v_parent != 0;
+            // A keyless stage's finds are its rows, or its range's order's entries (`scan_rows`, 6).
+            let rows = if s.nkeys == 0 { s.g_how != 2 } else { s.v_has != 0 || s.v_parent != 0 };
             while bits != 0 && a < s.cap_out {
                 let q = first + bits.trailing_zeros();
                 let r = if rows { q } else { st.cand_row(1, q) };
@@ -3214,7 +3331,8 @@ struct ScanCands {
     lo: u32,
     n: u32,
     tag: u32,
-    /// The walk's (`Walk::how`): 1 an index group's places, 5 a kind's candidates (`kind_row`), else rows.
+    /// The walk's (`Walk::how`): 1 an index group's places, 5 a kind's candidates (`kind_row`), 9 a range's order's
+    /// entries, else rows.
     how: u32,
 }
 
@@ -3240,6 +3358,11 @@ impl St<'_> {
         let s = self.s;
         let kv = self.scan_keys();
         let rows = if *j.totals.add(s.in_slot as usize) == 0 { 0 } else { self.rows() };
+        if s.nkeys == 0 && s.g_how != 0 && rows != 0 {
+            // A ranged scan's rows (`scan_rows`): its range's, as rows or the order's entries.
+            let w = self.scan_rows();
+            return ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo), tag: 0, how: w.how };
+        }
         if s.nkeys == 0 || s.v_parent == 1 || s.v_parent == 4 || s.v_has != 0 || rows == 0 {
             return ScanCands { lo: s.r_from, n: rows, tag: 0, how: 0 };
         }
@@ -3255,8 +3378,8 @@ impl St<'_> {
         if r >= c.n {
             return None;
         }
-        if c.how == 5 {
-            return Some(self.kind_row(c.lo.wrapping_add(r)));
+        if c.how == 5 || c.how == 9 {
+            return Some(self.cand_row(c.how, c.lo.wrapping_add(r)));
         }
         if c.how != 1 {
             return Some(c.lo.wrapping_add(r));
@@ -4024,8 +4147,10 @@ unsafe fn stage_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
         crate::stage_prof::tally(14, u64::from(live.saturating_sub(t0)));
         stage_lanes::stage_count_lanes::<{ stage_lanes::LANES }>(st, j, b.c, b.v, t0.min(live), live, &mut acc);
     } else {
+        // A row-free aggregate's value, folded once for the group's bindings (the source's, before its loop).
+        let once = st.agg_once(j.f);
         for t in t0..live {
-            stage_count_one(st, j, b, t, &mut acc);
+            stage_count_one(st, j, b, once, t, &mut acc);
         }
     }
     if s.counter != NONE {
@@ -4098,8 +4223,9 @@ unsafe fn stage_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
         return;
     }
     if !matches!(s.mode, 1 | 2 | 7) {
+        let once = st.agg_once(j.f);
         for t in t0..t1 {
-            stage_scatter_one(st, j, b, t);
+            stage_scatter_one(st, j, b, once, t);
         }
         return;
     }

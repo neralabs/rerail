@@ -5,7 +5,9 @@
 use super::*;
 use rerail_simd::{LaneCount, SupportedLaneCount};
 use rerail_blocks::block::{Block, kind};
-use rerail_blocks::relation::{RelW, Relation, Spec, freeze};
+use rerail_blocks::bloom::BloomW;
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::{RelW, Relation, RelationW, Spec, freeze};
 use std::sync::Mutex;
 
 #[test]
@@ -35,7 +37,7 @@ fn the_lane_reads_are_the_compiled_reads() {
         )
     };
 
-    let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
+    let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
     let lock = Mutex::new(());
     let base_block = Block::anon(kind::FACTS, 16 << 20);
     let base = Relation::create(&base_block, &spec, None);
@@ -117,6 +119,46 @@ fn the_lane_reads_are_the_compiled_reads() {
     relation_lanes::<4>(d, std::ptr::null(), 0, frozen.rows.len(), frozen.rows.len(), &one, false);
     relation_lanes::<8>(d, std::ptr::null(), 0, frozen.rows.len(), frozen.rows.len(), &one, false);
     relation_lanes::<16>(d, std::ptr::null(), 0, frozen.rows.len(), frozen.rows.len(), &one, false);
+
+    // Sealed chunks of every encoding (decision 0622): a frozen relation's full chunks, each column shaped for one of
+    // them (a constant, sorted runs, a line, a small range, a few large values, groups of mixed widths, and scattered
+    // values), every row read at 4, 8 and 16 lanes against the compiled read.
+    let wide_block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
+    let wide = Spec { widths: vec![8, 8, 8, 4, 8, 8, 8], sort: None, indexes: vec![], min_log: 6 };
+    let sealed = Relation::create(&wide_block, &wide, None);
+    let col = |c: usize, i: i64| match c {
+        0 => 7,
+        1 => i / 300 * 5,
+        2 => i * 3 + (i * 2_654_435_761) % 4,
+        3 => (i * 2_654_435_761) % 1000,
+        4 => [1i64 << 40, -3, 1 << 50, 99][(i % 4) as usize] + (i / 1000 % 2),
+        5 => if i % 2_000 < 1_000 { i % 3 } else { (i * 7919) % 100_000 },
+        _ => (i * 2_654_435_761) ^ (i << 40),
+    };
+    let n = 20_000i64;
+    RelW { block: &wide_block, rel: sealed, lock: &lock }.extend(&(0..n).flat_map(|i| (0..7).map(move |c| col(c, i))).collect::<Vec<_>>());
+    freeze(&wide_block, sealed, &wide, None);
+    // SAFETY: the relation is frozen, no writer holds its rows.
+    let (raw, packed) = unsafe { sealed.rows.seal(&wide_block) };
+    assert!(packed < raw && (0..6).all(|c| sealed.rows.is_sealed(c)), "sealed: {packed} bytes for {raw}");
+    let mut tags = std::collections::BTreeSet::new();
+    for c in 0..7 {
+        let dir = sealed.rows.col(c);
+        (0..sealed.rows.nchunks.load(std::sync::atomic::Ordering::Relaxed) as usize).filter_map(|k| dir.sealed(k)).for_each(|ic| {
+            tags.insert(ic.tag);
+        });
+    }
+    assert!(tags.len() >= 5, "the encodings sealed: {tags:?}");
+    let d = std::ptr::from_ref(sealed).cast::<u8>();
+    for i in (0..sealed.rows.len()).step_by(97).chain([63, 64, sealed.rows.len() - 1]) {
+        for c in 0..7u32 {
+            // The host's read of the sealed chunk (its rows as `freeze` ordered them).
+            assert_eq!((one.rel_get)(d, i, c, 0) as i64, sealed.rows.get(i, c as usize), "the compiled read of row {i} column {c}");
+        }
+    }
+    relation_lanes::<4>(d, std::ptr::null(), 0, sealed.rows.len(), sealed.rows.len(), &one, false);
+    relation_lanes::<8>(d, std::ptr::null(), 0, sealed.rows.len(), sealed.rows.len(), &one, false);
+    relation_lanes::<16>(d, std::ptr::null(), 0, sealed.rows.len(), sealed.rows.len(), &one, false);
 
     // A bloom filter's hashes and verdicts, for keys it holds and keys it does not.
     use rerail_blocks::bloom::{self, Bloom};
@@ -226,7 +268,7 @@ fn a_rows_chunk_is_col_ats() {
 #[test]
 fn the_scalar_reads_layouts_are_the_blocks() {
     use crate::join_program::reads::atoms_at as a;
-    use rerail_blocks::atoms::{AtomsDirRoot, DirEntry};
+    use rerail_blocks::atoms::{AtomsArgs, AtomsDirRoot, DirEntry};
     use rerail_blocks::relation::Index;
     use rerail_blocks::rows::Rows;
     use std::mem::{offset_of, size_of};
@@ -238,9 +280,10 @@ fn the_scalar_reads_layouts_are_the_blocks() {
     );
     assert_eq!(KEY_SEED, rerail_blocks::SEED);
     assert_eq!((a::DIR_N, a::DIR_ENTRIES), (offset_of!(AtomsDirRoot, n), offset_of!(AtomsDirRoot, entries)));
+    assert_eq!((a::A_N, a::A_DIR, a::A_ROOT, a::A_IDS, a::A_ARGS), (offset_of!(AtomsArgs, n), offset_of!(AtomsArgs, dir), offset_of!(AtomsArgs, root), offset_of!(AtomsArgs, ids), offset_of!(AtomsArgs, args)));
     assert_eq!(
-        (a::E_FIRST, a::E_END, a::E_FROM, a::E_ENDS, a::E_STRINGS, a::E_TABLE, a::E_SIZE),
-        (offset_of!(DirEntry, first), offset_of!(DirEntry, end), offset_of!(DirEntry, from), offset_of!(DirEntry, ends), offset_of!(DirEntry, strings), offset_of!(DirEntry, table), size_of::<DirEntry>())
+        (a::E_FIRST, a::E_END, a::E_FROM, a::E_DESC, a::E_ENDS, a::E_STRINGS, a::E_TABLE, a::E_SLOTS, a::E_SIZE),
+        (offset_of!(DirEntry, first), offset_of!(DirEntry, end), offset_of!(DirEntry, from), offset_of!(DirEntry, desc), offset_of!(DirEntry, ends), offset_of!(DirEntry, strings), offset_of!(DirEntry, table), offset_of!(DirEntry, slots), size_of::<DirEntry>())
     );
 }
 
@@ -268,7 +311,7 @@ fn the_scalar_reads_are_the_compiled_reads() {
     let (atoms_at, atoms_len) = (jit!("atoms_at": fn(u32) -> u64), jit!("atoms_len": fn(u32) -> u32));
     let atoms_find = jit!("atoms_find": fn(u64, u32, u32) -> u32);
 
-    let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
+    let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
     let lock = Mutex::new(());
     let base_block = Block::anon(kind::FACTS, 16 << 20);
     let base = Relation::create(&base_block, &spec, None);
@@ -357,9 +400,10 @@ fn the_scalar_reads_are_the_compiled_reads() {
     for w in &words[8..] {
         b.append(w, k_hash(w)).unwrap();
     }
-    let runs = [a.run_from(1), b.run_from(12)];
-    let dir = AtomsDir::host(&runs);
-    let root = dir.root();
+    let runs = [(a.run_from(1), a.block().clone()), (b.run_from(12), b.block().clone())];
+    let dir = AtomsDir::new(&runs);
+    let args = dir.host_args().unwrap();
+    let root = args.root();
     for id in 0..=22u32 {
         // SAFETY: a host directory over blocks that live here.
         unsafe {
@@ -395,7 +439,7 @@ fn the_scalar_reads_are_the_compiled_reads() {
 #[test]
 fn col_sealed_reads_each_encoding_as_the_blocks() {
     use int_col::*;
-    use rerail_blocks::col::{self, IntCol};
+    use rerail_blocks::col::{self, IntCol, IntColW};
     use std::mem::offset_of;
     let at = [offset_of!(IntCol, tag), offset_of!(IntCol, bits), offset_of!(IntCol, rbits), offset_of!(IntCol, nruns), offset_of!(IntCol, base), offset_of!(IntCol, slope), offset_of!(IntCol, rmin), offset_of!(IntCol, data), offset_of!(IntCol, runs)];
     assert_eq!([AT_TAG, AT_BITS, AT_RBITS, AT_NRUNS, AT_BASE, AT_SLOPE, AT_RMIN, AT_DATA, AT_RUNS], at.map(|o| o as u64));
@@ -416,18 +460,19 @@ fn col_sealed_reads_each_encoding_as_the_blocks() {
         .iter()
         .map(|v| {
             let p: *mut IntCol = block.alloc_t(1);
-            // SAFETY: zeroed memory in the open block.
+            // SAFETY: a fresh anonymous block's room, never written, in the open block.
             unsafe { IntCol::place(p, &block, &col::encode(v)) };
             (p.cast_const(), v.as_slice())
         })
         .collect();
     // A column of few values spread wide, for reads at random: `DICT`.
-    let c = col::choose_for_reads(&few);
     let p: *mut IntCol = block.alloc_t(1);
-    let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
-    // SAFETY: zeroed memory in the open block, written by this writer alone.
-    let (data, runs) = unsafe { IntCol::lay_out_at(p, words, &c) };
-    col::write(&c, &few, data, runs);
+    col::for_reads(few.as_slice(), |c, v, dict| {
+        let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
+        // SAFETY: a fresh anonymous block's room, never written, written by this writer alone.
+        let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, c) };
+        col::write(c, v, data, runs, dict);
+    });
     cols.push((p.cast_const(), few.as_slice()));
     let mut tags = Vec::new();
     for (p, v) in cols {

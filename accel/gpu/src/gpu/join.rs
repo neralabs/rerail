@@ -618,6 +618,17 @@ pub enum Reach {
     Fixed,
 }
 
+/// A launch's tail (`Pass::launch_with`): its kernel, buffers and parameter block, and the counts the launch before it
+/// writes for it, at most `most`.
+struct Tail<'a> {
+    pipe: &'a Pipe,
+    buffers: &'a [(&'a Buffer, u64)],
+    bytes: &'a [u8],
+    counts: &'a Buffer,
+    offset: u64,
+    most: usize,
+}
+
 /// The launches of one submission on the process's queue, in order: each sees the last's writes. Committed by
 /// `commit`; dropped without it, nothing it holds runs. Each launch is charged to the evaluation's launch budget
 /// (`launch::attempt`) before it is enqueued, and the commit is the budget's check (`launch::check_submission`): a
@@ -661,7 +672,7 @@ impl Pass {
 
     /// `launch`, each buffer bound at its offset.
     fn launch_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>) {
-        self.dispatch_at(pipe, buffers, bytes, grid, None);
+        self.launch_with(pipe, buffers, bytes, grid, None, None);
     }
 
     /// A chain (decision 0674): `pipe` dispatched once a phase, in order, phase `p`'s threadgroups the three words at
@@ -669,35 +680,33 @@ impl Pass {
     /// between two (Metal's over buffers: its blocks are reached by address, which no binding tracks), so each
     /// dispatch, its counts' read too, sees the writes of those before it; the CPU's, CUDA's and OpenCL's queues run
     /// in order. One launch in the ledger, however many phases (the user's); its resident buffers declared once, on
-    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase is `CHAIN_GROUPS` groups
-    /// that run its count's groups between them (the shims' re-dispatcher).
+    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase runs as the device's indirect
+    /// launches do (`rerail_device::device::indirect`, decision 0731: a device-side enqueue, else `CHAIN_GROUPS` groups
+    /// that run its count's groups between them, the shims' re-dispatcher).
     pub fn chain_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
         for (p, &offset) in offsets.iter().enumerate() {
             if p > 0 && self.error.borrow().is_none() {
                 self.queue.memory_barrier();
             }
-            self.dispatch_at(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, Some(p == 0));
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(p == 0));
         }
     }
 
-    /// `launch_at`, or a chain's dispatch (`chained`: whether it is its chain's first, the one charged).
-    fn dispatch_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>, chained: Option<bool>) {
-        if self.error.borrow().is_some() {
-            return;
-        }
-        // Held once a chain, at its first dispatch: every later one binds the same buffers in the same pass, whose
-        // fence holds them already (each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
+    /// A launch's buffers held and its charge to the budget, before it is enqueued: past the budget, the hard failure
+    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first) is charged as the chain's: its
+    /// buffers held once, at its first dispatch (every later one binds the same buffers in the same pass, whose fence
+    /// holds them already: each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
+    fn charge(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], grid: &Grid<'_>, chained: Option<bool>) {
         if chained != Some(false) {
             for (i, (b, _)) in buffers.iter().enumerate() {
                 self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
             }
         }
-        // Charged before it is enqueued: past the budget, the hard failure (decision 0601).
-        let (shape, indirect) = match &grid {
+        let (shape, indirect) = match grid {
             Grid::Groups(groups, threads) => ([*groups as u64 * threads, 1, 1], false),
             Grid::Indirect { .. } => ([0; 3], true),
         };
-        let group = match &grid {
+        let group = match grid {
             Grid::Groups(_, threads) => [*threads, 1, 1],
             Grid::Indirect { .. } => [GROUP, 1, 1],
         };
@@ -706,17 +715,38 @@ impl Pass {
             None => launch::attempt(self.pointer(), &pipe.name, shape, group, indirect, bound),
             Some(first) => launch::attempt_chained(self.pointer(), &pipe.name, shape, group, bound, first),
         }
+    }
+
+    /// `launch_at`, and `tail` (its kernel, buffers, parameter block, and the counts this launch writes for it) as its
+    /// tail (`Launch::run_tailed`, decision 0731): two launches in the ledger and the dispatches, as the two made in
+    /// turn are, however the device runs them.
+    fn launch_with(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>, tail: Option<Tail<'_>>, chained: Option<bool>) {
+        if self.error.borrow().is_some() {
+            return;
+        }
+        self.charge(pipe, buffers, &grid, chained);
+        let launches = 1 + usize::from(tail.is_some());
+        if let Some(t) = &tail {
+            self.charge(t.pipe, t.buffers, &Grid::Indirect { grid: t.counts, offset: t.offset, most: t.most }, None);
+        }
         let made = (|| {
-            if buffers.len() != pipe.buffers.len() {
-                return Err(format!("the kernel {} takes {} buffers, given {}", pipe.name, pipe.buffers.len(), buffers.len()));
+            macro_rules! bound {
+                ($pipe:expr, $buffers:expr, $bytes:expr) => {{
+                    let (pipe, buffers, bytes) = ($pipe, $buffers, $bytes);
+                    if buffers.len() != pipe.buffers.len() {
+                        return Err(format!("the kernel {} takes {} buffers, given {}", pipe.name, pipe.buffers.len(), buffers.len()));
+                    }
+                    let mut l = rerail_gpu::kernels::launch(&self.queue, &pipe.function);
+                    for (name, (b, at)) in pipe.buffers.iter().zip(buffers) {
+                        l = l.buffer_at(name, b, *at);
+                    }
+                    if pipe.args {
+                        l = l.bytes("a", bytes);
+                    }
+                    l
+                }};
             }
-            let mut l = rerail_gpu::kernels::launch(&self.queue, &pipe.function);
-            for (name, (b, at)) in pipe.buffers.iter().zip(buffers) {
-                l = l.buffer_at(name, b, *at);
-            }
-            if pipe.args {
-                l = l.bytes("a", bytes);
-            }
+            let mut l = bound!(pipe, buffers, bytes);
             // Made resident once a span (`residency_span`, Metal's encoder): those added since, or all in a new one.
             let span = self.queue.residency_span();
             let (was, done) = self.applied.get();
@@ -725,9 +755,27 @@ impl Pass {
                 l = if *reach == Reach::Write { l.uses(b) } else { l.uses_read(b) };
             }
             self.applied.set((span, resident.len()));
-            match grid {
-                Grid::Groups(groups, threads) => l.run(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1]),
-                Grid::Indirect { grid, offset, most } => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[GROUP, 1, 1]),
+            match (grid, tail) {
+                (Grid::Groups(groups, threads), None) => l.run(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1]),
+                (Grid::Indirect { grid, offset, most }, None) => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[GROUP, 1, 1]),
+                (Grid::Groups(groups, threads), Some(t)) => {
+                    let mut bad = None;
+                    let r = l.run_tailed(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1], &t.pipe.function, || {
+                        if t.buffers.len() != t.pipe.buffers.len() {
+                            bad = Some(format!("the kernel {} takes {} buffers, given {}", t.pipe.name, t.pipe.buffers.len(), t.buffers.len()));
+                        }
+                        let mut tl = rerail_gpu::kernels::launch(&self.queue, &t.pipe.function);
+                        for (name, (b, at)) in t.pipe.buffers.iter().zip(t.buffers) {
+                            tl = tl.buffer_at(name, b, *at);
+                        }
+                        if t.pipe.args {
+                            tl = tl.bytes("a", t.bytes);
+                        }
+                        tl
+                    }, t.counts, t.offset, &[t.most.max(1) as u64, 1, 1], &[GROUP, 1, 1]);
+                    bad.map_or(r, Err)
+                }
+                (Grid::Indirect { .. }, Some(_)) => Err("an indirect launch with a tail".to_string()),
             }
             .map_err(|e| format!("the kernel {}: {e}", pipe.name))
         })();
@@ -736,7 +784,7 @@ impl Pass {
         }
         // A chain is one launch (decision 0674): counted at its first dispatch.
         if chained != Some(false) {
-            self.dispatches.set(self.dispatches.get() + 1);
+            self.dispatches.set(self.dispatches.get() + launches);
         }
     }
 
@@ -772,6 +820,14 @@ impl Pass {
     /// `run_bytes_indirect`, each buffer bound at its offset.
     pub fn run_bytes_indirect_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: &Buffer, offset: u64, most: usize) {
         self.launch_at(pipe, buffers, bytes, Grid::Indirect { grid, offset, most });
+    }
+
+    /// `run_bytes_at` of one group, then `tail` (`tail_buffers`, `tail_bytes`) indirectly at the three words at
+    /// `offset` of `grid`, at most `most`, which the first writes: on a device with tail launches the first launches
+    /// it itself once it has written them (`ukl_tail_launch`, decision 0731), else the two launches in turn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_bytes_tailed_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], tail: &Pipe, tail_buffers: &[(&Buffer, u64)], tail_bytes: &[u8], grid: &Buffer, offset: u64, most: usize) {
+        self.launch_with(pipe, buffers, bytes, Grid::Groups(1, GROUP), Some(Tail { pipe: tail, buffers: tail_buffers, bytes: tail_bytes, counts: grid, offset, most }), None);
     }
 
     /// `run` of `params`, its threadgroups the three words at `offset` of `grid`, at most `most`.
@@ -1096,12 +1152,12 @@ UKL_INLINE void join_screen_add(UKL_GLOBAL uint8_t* f, uint32_t at, uint64_t key
 fn screen_source(key: Width) -> String {
     format!(
         r#"{COMMON}{reads}
-DEFINE_KERNEL2(join, screen_bloom,
-               ROBUFFER, {k}, rkeys, "[a.p0]",
-               ROBUFFER, uint32_t, nruns, "[1]",
-               RWBUFFER, uint8_t, f, "[screen]",
-               ARGS, JoinP, a, ,
-               GID0, uint32_t, r, )
+UKL_DEFINE_KERNEL(join, screen_bloom,
+                  ROBUFFER, {k}, rkeys, "[a.p0]",
+                  ROBUFFER, uint32_t, nruns, "[1]",
+                  RWBUFFER, uint8_t, f, "[screen]",
+                  ARGS, JoinP, a, ,
+                  GID0, uint32_t, r, )
 {{
   if (r >= a.p0 || r >= nruns[0]) return;
   join_screen_add(f, 0u, (uint64_t)rkeys[r] + (uint64_t)a.b0);
@@ -1540,7 +1596,7 @@ UKL_INLINE bool probe_find(uint64_t key, UKL_GLOBAL const {kt}* rkeys, uint32_t 
 }}
 
 // Each left row's pairs. p0: the left rows; p1: the screen's offset (`NO_SCREEN`: none).
-DEFINE_KERNEL2(join, probe_count,
+UKL_DEFINE_KERNEL(join, probe_count,
 {head}               RWBUFFER, uint32_t, counts, "[a.p0]",
                ARGS, JoinP, a, ,
                GID0, uint32_t, t, )
@@ -1555,7 +1611,7 @@ DEFINE_KERNEL2(join, probe_count,
 }}
 
 // Each left row's pairs at its offset, those within the space of p1 pairs. p0: the left rows; p2: the screen's offset.
-DEFINE_KERNEL2(join, probe_scatter,
+UKL_DEFINE_KERNEL(join, probe_scatter,
 {head}               ROBUFFER, uint32_t, offsets, "[a.p0]",
                RWBUFFER, uint32_t, out, "[2 * a.p1]",
                ARGS, JoinP, a, ,
@@ -2043,6 +2099,7 @@ impl Fused {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::bloom::BloomW;
     use super::*;
 
     fn rows(n: usize, seed: u64, modulus: i64, high: i64) -> Vec<i64> {

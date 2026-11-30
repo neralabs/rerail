@@ -15,6 +15,8 @@ it is (decision 0353, "The rule"):
     // copy: growth            a block that outgrew its space, moved once (named and counted)
     // copy: derived           a fact written once where it is computed (a head row, an axis's answer, a symbol)
     // copy: not block data    a vector of keys, plan state, text being built: nothing a reader reads instead of a block
+    // copy: index             an index, in the block of the relation it indexes, built from the relation
+    // copy: memory hierarchy  registers, caches, a GPU's own memory, a device's image of a buffer kept current
     // copy (0353 step N)      an existing copy, listed in 0353, that step N removes (the list only shrinks)
 
 Usage: check_no_block_copies.py [--all]
@@ -35,6 +37,7 @@ DIRS = (
     "native/crates/blocks/src/",
     "native/crates/facts/src/",
     "native/crates/device_metal/src/",
+    "native/crates/delta_exec/src/",
     "accel/src/gpu/",
     "accel/gpu/src/gpu/",
 )
@@ -47,7 +50,7 @@ COPY = re.compile(
     r"copy_nonoverlapping\s*\(|copy_from_slice\s*\(|extend_from_slice\s*\(|\bupload\s*\(|DevRel::upload|"
     r"expand_view\s*\(|put_pairs\s*\(|copy_rows\s*\(|\brows?\s*\([^;]*\)\s*\.to_vec\s*\(\)|\.row\s*\([^;]*\)\s*\.read\s*\(\)\s*\.to_vec"
 )
-MARK = re.compile(r"copy: (load|growth|derived|not block data)|copy \(0353 step \d+\)")
+MARK = re.compile(r"copy: (load|growth|derived|not block data|index|memory hierarchy)|copy \(0353 step \d+\)")
 
 
 def git(*args):
@@ -109,7 +112,7 @@ def main():
     if problems:
         print("Refused: the commit adds a copy of a block or a tape (decision 0353). Read the data where it lies,", file=sys.stderr)
         print("through a read written once (0310). If it is not such a copy, say which kind on the line or the one", file=sys.stderr)
-        print("above: `copy: load`, `copy: growth`, `copy: derived`, `copy: not block data`, or `copy (0353 step N)`.", file=sys.stderr)
+        print("above: `copy: load`, `copy: growth`, `copy: derived`, `copy: not block data`, `copy: index`, `copy: memory hierarchy`, or `copy (0353 step N)`.", file=sys.stderr)
         for line in problems:
             print("  " + line, file=sys.stderr)
         return 2

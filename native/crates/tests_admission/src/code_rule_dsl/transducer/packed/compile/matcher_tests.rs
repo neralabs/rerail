@@ -34,12 +34,28 @@ fn files(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
 }
 
 fn python_tape(source: &str) -> TapeDoc {
+    // Where the device reads it when the tests run the device (`metal-tests`), as a run bound to Metal makes its
+    // documents: the residency takes them as they lie (decision 0353 step 7, row 13), and the CPU reads them there too.
+    #[cfg(feature = "metal-tests")]
+    let _device = crate::code_rule_dsl::logic::plan::placement::set_device(true);
     let source = Arc::new(crate::code_rule_dsl::tape::Text::from(source));
     let grammar = Grammar::new(GrammarDialect::Python).expect("Python grammar");
     let image = TapeImage::parse(&grammar, &source, &|| false)
         .expect("parser completed")
         .expect("tape image");
     TapeDoc::restore(source, grammar, &image, &|| false).expect("restored tape")
+}
+
+/// Decision 0353 step 7, row 13: a document restored where there is a device lies where the device reads it, its
+/// tape and its source each in a slab's room, so the residency takes it as it lies (`admit_docs`) and no Metal pass
+/// is refused for a document held apart.
+#[cfg(all(target_os = "macos", feature = "metal-tests"))]
+#[test]
+fn a_restored_document_lies_where_the_device_reads_it() {
+    let doc = python_tape("def f(x):\n    return x + 1\n");
+    assert!(doc.image.stored_in_room().is_some(), "the tape is held apart, in no room");
+    assert!(doc.source.home().placed(), "the source is held apart, in no room");
+    assert!(doc.in_place().is_some(), "the document is not in place");
 }
 
 /// The Python pack's AST clauses: (policy/clause, matcher).
@@ -450,17 +466,24 @@ fn metal_passes_skip_the_files_their_presence_rules_out() {
 fn with_block_kinds_cleared(tape: &TapeDoc, block: usize) -> TapeDoc {
     use rerail_tape_format::f16::{Tape16, Tape16Z};
     let mut bytes = tape.image.to_bytes().expect("the tape's stored bytes");
-    let presence = match Tape16::from_bytes(bytes.clone()) {
-        Ok(t) => t.presence_bytes().map(<[u8]>::len),
-        Err(_) => Tape16Z::from_bytes(bytes.clone()).expect("a format 16 or 16z tape").presence_bytes().map(<[u8]>::len),
+    // The presence's offset in the stored bytes: where it lies in the tape read from them (an auxiliary index may
+    // follow it, decision 0656).
+    let offset = |whole: &[u8], presence: Option<&[u8]>| presence.expect("the tape's presence").as_ptr() as usize - whole.as_ptr() as usize;
+    let at = match Tape16::from_bytes(std::sync::Arc::new(bytes.clone())) {
+        Ok(t) => offset(t.extent(), t.presence_bytes()),
+        Err(_) => {
+            let t = Tape16Z::from_bytes(std::sync::Arc::new(bytes.clone())).expect("a format 16 or 16z tape");
+            offset(t.extent(), t.presence_bytes())
+        }
     };
-    let at = bytes.len() - presence.expect("the tape's presence");
     let word = |o: usize| u32::from_le_bytes(bytes[at + o..at + o + 4].try_into().unwrap()) as usize;
     let (kinds, fields, count) = (word(0), word(4), word(8));
     assert!(block + 1 < count, "block {block} of {count} presences");
     let from = at + 16 + (1 + block) * (kinds + fields) * 8;
     bytes[from..from + kinds * 8].fill(0);
     let grammar = Grammar::new(GrammarDialect::Python).expect("Python grammar");
+    // Where the device reads it, as `python_tape`'s.
+    let _device = crate::code_rule_dsl::logic::plan::placement::set_device(true);
     let image = TapeImage::from_bytes(&bytes, &grammar).expect("the tape, read back");
     TapeDoc::restore(Arc::clone(&tape.source), grammar, &image, &|| false).expect("restored tape")
 }
@@ -2072,7 +2095,7 @@ fn the_waves_labels_on_metal_are_the_cpus() {
     let cpu = wave.labelled(&tapes, &active).unwrap();
     // With the root records from every node, as the engine's demand runs them (`waves::matches`).
     let programs = wave.programs();
-    let every: Vec<Vec<u32>> = tapes.iter().map(|tape| (0..tape.transducer_len() as u32).collect()).collect();
+    let every: Vec<rerail_tape_format::Vector<u32>> = tapes.iter().map(|tape| (0..tape.transducer_len() as u32).collect()).collect();
     let jobs = crate::code_rule_dsl::transducer::packed::RootJobs { programs: programs.iter().collect(), starts: vec![every; programs.len()] };
     drop(std::mem::take(&mut *crate::code_rule_dsl::prof::stages()));
     // The evaluation's launches, by kernel, from its ledger (decision 0540).

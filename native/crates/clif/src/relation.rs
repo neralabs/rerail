@@ -18,16 +18,16 @@ use cranelift_codegen::ir::{
     condcodes::IntCC,
     types::{I32, I64},
 };
-use rerail_blocks::refs::Span;
+use rerail_blocks::RelSpan;
 use rerail_blocks::bloom::Bloom;
 use rerail_blocks::relation::{Index, Relation};
 use rerail_blocks::col::IntCol;
 use rerail_blocks::rows::{ColDir, Rows};
 use std::mem::{offset_of, size_of};
 
-/// A span's offset from its own address, and its length (`refs::Span`).
-const SPAN_OFF: i32 = offset_of!(Span<u64>, off) as i32;
-const SPAN_LEN: i32 = offset_of!(Span<u64>, len) as i32;
+/// The floor's `RelSpan<T>` (`flat::rel`): a 32-bit offset, then a 32-bit length.
+const SPAN_LEN: i32 = 4;
+const _: () = assert!(size_of::<RelSpan<u64>>() == 8);
 const ROWS_MIN_LOG: i32 = offset_of!(Rows, min_log) as i32;
 const ROWS_COLS: i32 = offset_of!(Rows, cols) as i32;
 const ROWS_LEN: i32 = offset_of!(Rows, len) as i32;
@@ -68,9 +68,34 @@ impl B<'_, '_> {
     pub(crate) fn word_at(&mut self, ty: cranelift_codegen::ir::Type, p: Value, offset: i32) -> Value {
         self.f.ins().load(ty, fields(), p, offset)
     }
-    /// The address a span at `p + at` refers to: its own address plus its offset.
+    /// The address the floor's `RelSpan<T>` at `p + at` refers to (`flat::offset`'s `Aligned` unit): its 32-bit
+    /// offset counts `T`'s alignment from its field's address rounded down to it.
+    pub(crate) fn follow_rel<T>(&mut self, p: Value, at: i32) -> Value {
+        let units = self.word_at(I32, p, at);
+        let units = self.f.ins().sextend(I64, units);
+        self.follow_units(p, at, units, align_of::<T>() as i64)
+    }
+
+    fn follow_units(&mut self, p: Value, at: i32, units: Value, align: i64) -> Value {
+        let field = self.f.ins().iadd_imm(p, i64::from(at));
+        if align == 1 {
+            return self.f.ins().iadd(field, units);
+        }
+        let base = self.f.ins().band_imm(field, !(align - 1));
+        let off = self.f.ins().imul_imm(units, align);
+        self.f.ins().iadd(base, off)
+    }
+
+    /// The length of the floor's `RelSpan<T>` at `p + at` (its u32), as a u64.
+    pub(crate) fn span_len(&mut self, p: Value, at: i32) -> Value {
+        let n = self.word_at(I32, p, at + SPAN_LEN);
+        self.f.ins().uextend(I64, n)
+    }
+
+    /// The address a tape's run (`ids::Run`: a 64-bit byte offset, then its length) at `p + at` refers to: its own
+    /// address plus its offset.
     pub(crate) fn follow(&mut self, p: Value, at: i32) -> Value {
-        let off = self.word_at(I64, p, at + SPAN_OFF);
+        let off = self.word_at(I64, p, at);
         let span = self.f.ins().iadd_imm(p, i64::from(at));
         self.f.ins().iadd(span, off)
     }
@@ -114,7 +139,7 @@ impl B<'_, '_> {
 
 /// `rows_col(rows, c)`: the address of column `c`'s directory.
 pub fn rows_col(b: &mut B<'_, '_>) -> Value {
-    let cols = b.follow(b.tape, ROWS_COLS);
+    let cols = b.follow_rel::<ColDir>(b.tape, ROWS_COLS);
     let c = b.arg(0);
     b.item(cols, c, COL_SIZE)
 }
@@ -143,7 +168,8 @@ pub fn col_at(b: &mut B<'_, '_>) -> Value {
 }
 
 /// `col_get(dir, min_log, i)`: row `i`'s value in the column whose directory is `dir` (a 4-byte column's
-/// unsigned, over its run's high bits when it has key runs: `rows::ColDir`'s `runs`, `col_high`): a reader of many
+/// unsigned, sign-extended when its values are signed (`rows::SIGNED`), over its run's high bits when it has key runs:
+/// `rows::ColDir`'s `runs`, `col_high`): a reader of many
 /// rows of one column resolves its directory once (`rows::ColRead`).
 pub fn col_get(b: &mut B<'_, '_>) -> Value {
     let (min_log, i) = (b.arg(0), b.arg(1));
@@ -186,10 +212,19 @@ fn col_raw(b: &mut B<'_, '_>, dir: Value, min_log: Value, i: Value) -> Value {
                 plain,
                 |_| low,
                 |b| {
-                    let high = col_high(b, dir, runs, i);
-                    let high = b.f.ins().uextend(I64, high);
-                    let high = b.f.ins().ishl_imm(high, 32);
-                    b.f.ins().bor(high, low)
+                    // Signed values (`rows::SIGNED`): the high bits are the low bits' sign; else the row's run's.
+                    let signed = b.f.ins().icmp_imm(IntCC::Equal, runs, i64::from(rerail_blocks::rows::SIGNED));
+                    b.either(
+                        I64,
+                        signed,
+                        |b| b.f.ins().sextend(I64, v),
+                        |b| {
+                            let high = col_high(b, dir, runs, i);
+                            let high = b.f.ins().uextend(I64, high);
+                            let high = b.f.ins().ishl_imm(high, 32);
+                            b.f.ins().bor(high, low)
+                        },
+                    )
                 },
             )
         },
@@ -243,7 +278,7 @@ pub fn col_sealed(b: &mut B<'_, '_>) -> Value {
         constant,
         |_| base,
         |b| {
-            let data = b.follow(ic, IC_DATA);
+            let data = b.follow_rel::<u64>(ic, IC_DATA);
             let pack = is(b, rerail_blocks::col::PACK);
             b.either(
                 I64,
@@ -295,7 +330,7 @@ fn sealed_runs(b: &mut B<'_, '_>, ic: Value, data: Value, i: Value, bits: Value,
     let rmask = mask_of(b, rbits);
     let nruns = b.word_at(I32, ic, IC_NRUNS);
     let nruns = b.f.ins().uextend(I64, nruns);
-    let starts = b.follow(ic, IC_RUNS);
+    let starts = b.follow_rel::<u64>(ic, IC_RUNS);
     let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
     b.f.append_block_param(head, I64);
     b.f.append_block_param(head, I64);
@@ -331,7 +366,7 @@ fn sealed_dict(b: &mut B<'_, '_>, ic: Value, data: Value, i: Value, bits: Value,
     let rmask = mask_of(b, rbits);
     let cbit = b.f.ins().imul(i, rbits);
     let k = rd_bit(b, data, cbit, rmask);
-    let values = b.follow(ic, IC_RUNS);
+    let values = b.follow_rel::<u64>(ic, IC_RUNS);
     let vbit = b.f.ins().imul(k, bits);
     let v = rd_bit(b, values, vbit, mask);
     b.f.ins().iadd(base, v)
@@ -345,7 +380,7 @@ fn sealed_groups(b: &mut B<'_, '_>, ic: Value, data: Value, i: Value, bits: Valu
     let rmask = mask_of(b, rbits);
     let nruns = b.word_at(I32, ic, IC_NRUNS);
     let nruns = b.f.ins().uextend(I64, nruns);
-    let runs = b.follow(ic, IC_RUNS);
+    let runs = b.follow_rel::<u64>(ic, IC_RUNS);
     // The entries start past the minima's words: `(nruns * bits).div_ceil(64) + 1` words.
     let total = b.f.ins().imul(nruns, bits);
     let total = b.f.ins().iadd_imm(total, 63);
@@ -532,6 +567,37 @@ pub fn rel_get(b: &mut B<'_, '_>) -> Value {
     )
 }
 
+/// `rel_lower_bound(rel, c, key, from, to, far)`: the first id of `from..to` whose column `c` is not below `key`
+/// (signed), `to` when none is: a binary search of a run sorted on `c` (decision 0678 step 6; `table::Table::
+/// lower_bound`, the host's). Each id is read by `rel_get` (`far` as it takes it): the relation's own rows, or, for a
+/// continuation, down its chain. A view's two runs are each searched in the relation that holds them: its version's
+/// in the base's descriptor, its delta's in the delta's (ids from its `base_rows`). An equal range is two of these (the second from the first's answer, at `key + 1`). O(log(to - from))
+/// reads; nothing is copied or collected.
+pub fn rel_lower_bound(b: &mut B<'_, '_>) -> Value {
+    let (c, key, from, to, far) = (b.arg(0), b.arg(1), b.arg(2), b.arg(3), b.arg(4));
+    let (head, step, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(done, I32);
+    b.f.ins().jump(head, &[from.into(), to.into()]);
+    b.f.switch_to_block(head);
+    let (lo, hi) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+    let more = b.f.ins().icmp(IntCC::UnsignedLessThan, lo, hi);
+    b.f.ins().brif(more, step, &[], done, &[lo.into()]);
+    b.f.switch_to_block(step);
+    let half = b.f.ins().isub(hi, lo);
+    let half = b.f.ins().ushr_imm(half, 1);
+    let mid = b.f.ins().iadd(lo, half);
+    let v = b.call("rel_get", &[mid, c, far]);
+    let below = b.f.ins().icmp(IntCC::SignedLessThan, v, key);
+    let past = b.f.ins().iadd_imm(mid, 1);
+    let lo = b.f.ins().select(below, past, lo);
+    let hi = b.f.ins().select(below, hi, mid);
+    b.f.ins().jump(head, &[lo.into(), hi.into()]);
+    b.f.switch_to_block(done);
+    b.f.block_params(done)[0]
+}
+
 /// `rows_len(rows)`: the rows a relation's rows descriptor has claimed (`Rows::len`), read while the device claims
 /// them (decision 0603 step 3).
 pub fn rows_len(b: &mut B<'_, '_>) -> Value {
@@ -549,7 +615,7 @@ pub fn rel_len(b: &mut B<'_, '_>) -> Value {
 /// `rel_dead(rel, id)`: 1 if the relation's dead bits mark row `id` (a delta's kills of its base, or of its own).
 pub fn rel_dead(b: &mut B<'_, '_>) -> Value {
     let id = b.arg(0);
-    let words = b.word_at(I64, b.tape, REL_DEAD + SPAN_LEN);
+    let words = b.span_len(b.tape, REL_DEAD);
     let w = b.f.ins().ushr_imm(id, 6);
     let w = b.f.ins().uextend(I64, w);
     let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, w, words);
@@ -557,7 +623,7 @@ pub fn rel_dead(b: &mut B<'_, '_>) -> Value {
         I32,
         inside,
         |b| {
-            let dead = b.follow(b.tape, REL_DEAD);
+            let dead = b.follow_rel::<u64>(b.tape, REL_DEAD);
             let at = b.f.ins().ishl_imm(w, 3);
             let p = b.f.ins().iadd(dead, at);
             let word = b.word_at(I64, p, 0);
@@ -573,7 +639,7 @@ pub fn rel_dead(b: &mut B<'_, '_>) -> Value {
 
 /// The address of the relation's index `idx`.
 fn index(b: &mut B<'_, '_>, idx: Value) -> Value {
-    let indexes = b.follow(b.tape, REL_INDEXES);
+    let indexes = b.follow_rel::<Index>(b.tape, REL_INDEXES);
     b.item(indexes, idx, INDEX_SIZE)
 }
 
@@ -583,7 +649,7 @@ fn index(b: &mut B<'_, '_>, idx: Value) -> Value {
 pub fn rel_group(b: &mut B<'_, '_>) -> Value {
     let (idx, h) = (b.arg(0), b.arg(1));
     let ix = index(b, idx);
-    let buckets = b.word_at(I64, ix, INDEX_OFFS + SPAN_LEN);
+    let buckets = b.span_len(ix, INDEX_OFFS);
     let none = b.f.ins().icmp_imm(IntCC::Equal, buckets, 0);
     b.either(
         I64,
@@ -592,7 +658,7 @@ pub fn rel_group(b: &mut B<'_, '_>) -> Value {
         |b| {
             let mask = b.word_at(I64, ix, INDEX_MASK);
             let bucket = b.f.ins().band(h, mask);
-            let offs = b.follow(ix, INDEX_OFFS);
+            let offs = b.follow_rel::<u32>(ix, INDEX_OFFS);
             let at = b.f.ins().ishl_imm(bucket, 2);
             let p = b.f.ins().iadd(offs, at);
             let start = b.word_at(I32, p, 0);
@@ -610,7 +676,7 @@ pub fn rel_group(b: &mut B<'_, '_>) -> Value {
 pub fn rel_group_row(b: &mut B<'_, '_>) -> Value {
     let (idx, k) = (b.arg(0), b.arg(1));
     let ix = index(b, idx);
-    let rows = b.follow(ix, INDEX_ROWS);
+    let rows = b.follow_rel::<u32>(ix, INDEX_ROWS);
     let p = b.item(rows, k, 4);
     b.word_at(I32, p, 0)
 }
@@ -620,7 +686,7 @@ pub fn rel_group_row(b: &mut B<'_, '_>) -> Value {
 pub fn rel_group_mark(b: &mut B<'_, '_>) -> Value {
     let (idx, k) = (b.arg(0), b.arg(1));
     let ix = index(b, idx);
-    let marks = b.follow(ix, INDEX_MARKS);
+    let marks = b.follow_rel::<u32>(ix, INDEX_MARKS);
     let p = b.item(marks, k, 4);
     b.word_at(I32, p, 0)
 }
@@ -708,7 +774,7 @@ pub fn bloom_mask(b: &mut B<'_, '_>) -> Value {
 /// not: its word `(h >> 32) & (words - 1)` has every bit of `bloom_mask(h)`. A filter of no words holds every key.
 pub fn bloom_may(b: &mut B<'_, '_>) -> Value {
     let h = b.arg(0);
-    let words = b.word_at(I64, b.tape, BLOOM_WORDS + SPAN_LEN);
+    let words = b.span_len(b.tape, BLOOM_WORDS);
     let none = b.f.ins().icmp_imm(IntCC::Equal, words, 0);
     b.either(
         I32,
@@ -718,7 +784,7 @@ pub fn bloom_may(b: &mut B<'_, '_>) -> Value {
             let at = b.f.ins().ushr_imm(h, 32);
             let less = b.f.ins().iadd_imm(words, -1);
             let at = b.f.ins().band(at, less);
-            let base = b.follow(b.tape, BLOOM_WORDS);
+            let base = b.follow_rel::<u64>(b.tape, BLOOM_WORDS);
             let at = b.f.ins().ishl_imm(at, 3);
             let p = b.f.ins().iadd(base, at);
             let word = b.word_at(I64, p, 0);
@@ -733,13 +799,16 @@ pub fn bloom_may(b: &mut B<'_, '_>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::bloom::BloomW;
     use rerail_blocks::block::{Block, kind};
-    use rerail_blocks::relation::{RelW, Relation, Spec, freeze};
+    use rerail_blocks::relation::{RelW, Relation, RelationW, Spec, freeze};
+    use rerail_blocks::rows::RowsW;
     use std::sync::Mutex;
 
     /// The JIT's relation reads (each called through an exported function, its hot reads inlined into it: the pass
     /// checked as `jit::Reads` builds) read a relation as the blocks crate's host reads do: every row's value in a
-    /// 4-byte and an 8-byte column over many chunks, through its rows and through a column resolved once, its dead
+    /// 4-byte, a signed 4-byte (`rows::I32`) and an 8-byte column over many chunks, through its rows and through a
+    /// column resolved once, its dead
     /// bit and its key's index group, for a frozen base and a frozen delta of it.
     #[test]
     fn the_jits_relation_reads_are_the_hosts() {
@@ -766,11 +835,11 @@ mod tests {
             assert_eq!(rel_key_mix(std::ptr::null(), h, v as u64), rerail_blocks::mix(h, v), "mix of {h:#x} and {v}");
         }
 
-        let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
+        let spec = Spec { widths: vec![8, 4, rerail_blocks::rows::I32], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
         let lock = Mutex::new(());
         let base_block = Block::anon(kind::FACTS, 16 << 20);
         let base = Relation::create(&base_block, &spec, None);
-        let rows: Vec<i64> = (0..5_000i64).flat_map(|i| [(i * 7919) << 33 | i, i % 37]).collect();
+        let rows: Vec<i64> = (0..5_000i64).flat_map(|i| [(i * 7919) << 33 | i, i % 37, [i32::MIN.into(), -1, 0, i32::MAX.into()][i as usize % 4] + i % 4 - i % 4 * (i % 2)]).collect();
         RelW { block: &base_block, rel: base, lock: &lock }.extend(&rows);
         freeze(&base_block, base, &spec, None);
         let top_block = Block::anon(kind::FACTS, 16 << 20);
@@ -779,16 +848,17 @@ mod tests {
         for id in (0..base.rows.len()).step_by(13) {
             w.kill(id);
         }
-        w.extend(&(0..700i64).flat_map(|i| [-i - 1, 40 + i % 5]).collect::<Vec<_>>());
+        w.extend(&(0..700i64).flat_map(|i| [-i - 1, 40 + i % 5, -i]).collect::<Vec<_>>());
         freeze(&top_block, top, &spec, Some(base));
 
         for rel in [base, top] {
             let desc = std::ptr::from_ref(rel).cast::<u8>();
             let rows = std::ptr::from_ref(&rel.rows).cast::<u8>();
-            let cols = [rel.rows.col(0), rel.rows.col(1)];
+            let cols = [rel.rows.col(0), rel.rows.col(1), rel.rows.col(2)];
+            assert!((0..rel.rows.len()).any(|i| rel.rows.get(i, 2) < 0), "the signed column holds negative values");
             for i in 0..rel.rows.len() {
                 let id = rel.base_rows + i;
-                for c in 0..2u32 {
+                for c in 0..3u32 {
                     let want = rel.rows.get(i, c as usize);
                     assert_eq!(rows_get(rows, i, c) as i64, want, "rows_get row {i} column {c}");
                     let dir = std::ptr::from_ref(cols[c as usize]).cast::<u8>();
@@ -807,6 +877,51 @@ mod tests {
         }
     }
 
+    /// The JIT's `rel_lower_bound` finds what the host's table finds (`Table::lower_bound`, `equal_range`): in a
+    /// frozen version's run and in its delta's, for keys below, at, between and past the rows' values, the delta's
+    /// ids read down its chain into the base's block.
+    #[test]
+    fn the_jits_lower_bound_is_the_tables() {
+        use rerail_blocks::bistate::Read;
+        use rerail_blocks::ids::{ColumnIndex, RowId};
+        use rerail_blocks::table::{Run, Table};
+        let reads = crate::jit::Reads::new();
+        type Bound = extern "C" fn(*const u8, u32, u64, u32, u32, u64) -> u32;
+        // SAFETY: the read's signature: its descriptor's address, then its parameters.
+        let bound: Bound = unsafe { std::mem::transmute::<*const u8, Bound>(reads.function("rel_lower_bound")) };
+        let spec = Spec { widths: vec![8, 8], sort: Some(0), indexes: Vec::new(), min_log: 4 };
+        let lock = Mutex::new(());
+        let base_block = Block::anon(kind::FACTS, 16 << 20);
+        let base = Relation::create(&base_block, &spec, None);
+        // Keys 0, 3, 6, ... each three times, unsorted as pushed: freeze sorts them. The second column is not in order
+        // either, or freeze would keep the rows in its order (`relation::in_order_on`).
+        let rows: Vec<i64> = (0..3_000i64).flat_map(|i| [(i * 7) % 1000 * 3 - 600, (i * 31) % 3_000]).collect();
+        RelW { block: &base_block, rel: base, lock: &lock }.extend(&rows);
+        freeze(&base_block, base, &spec, None);
+        let top_block = Block::anon(kind::FACTS, 16 << 20);
+        let top = Relation::create(&top_block, &spec, Some(base));
+        RelW { block: &top_block, rel: top, lock: &lock }.extend(&(0..500i64).flat_map(|i| [i * 5 - 700, -i]).collect::<Vec<_>>());
+        freeze(&top_block, top, &spec, Some(base));
+        let view = rerail_blocks::relation::View::new(Some(base), top);
+        assert_eq!(view.sort(), Some(ColumnIndex::new(0)));
+        let (b, end) = (top.base_rows, view.end().get());
+        let mut checked = 0;
+        for run in [Run::new(0, b), Run::new(b, end), Run::new(5, b - 2), Run::new(b + 7, end - 3)] {
+            let held = if run.from.get() < b { base } else { top };
+            let desc = std::ptr::from_ref(held).cast::<u8>();
+            for key in (-800i64..1900).step_by(7).chain([i64::MIN, i64::MAX, -600, 1797]) {
+                let want = view.lower_bound(run, key);
+                let got = bound(desc, 0, key as u64, run.from.get(), run.to.get(), 0);
+                assert_eq!(got, want.get(), "lower bound of {key} in {run:?}");
+                let eq = view.equal_range(run, key);
+                let hi = if key == i64::MAX { run.to.get() } else { bound(desc, 0, (key + 1) as u64, got, run.to.get(), 0) };
+                assert_eq!((RowId::new(got), RowId::new(hi)), (eq.from, eq.to), "equal range of {key} in {run:?}");
+                checked += usize::from(eq.from < eq.to);
+            }
+        }
+        assert!(checked > 100, "many keys are found: {checked}");
+    }
+
     /// A chain of 500 forks of forks (decision 0353 step 6: never compacted) reads every id in the JIT as on the host,
     /// down its jumps: from the newest, any id is reached in O(log n) steps, not n.
     #[test]
@@ -815,7 +930,7 @@ mod tests {
         type Three = extern "C" fn(*const u8, u32, u32, u64) -> u64;
         // SAFETY: the read's signature: its descriptor's address, then its parameters.
         let rel_get: Three = unsafe { std::mem::transmute::<*const u8, Three>(reads.function("rel_get")) };
-        let spec = Spec { widths: vec![8], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        let spec = Spec { widths: vec![8], sort: None, indexes: Vec::new(), min_log: 4 };
         let block = Block::anon(kind::FACTS, 64 << 20);
         let put = |r: &Relation, v: i64| {
             assert!(r.rows.try_reserve(&block, u64::from(r.rows.len() + 1)));
@@ -919,7 +1034,7 @@ mod tests {
                 std::mem::transmute::<*const u8, Three>(reads.function("rel_get")),
             )
         };
-        let spec = Spec { widths: vec![4, 4, 4, 8], order: vec![], indexes: vec![], min_log: 4 };
+        let spec = Spec { widths: vec![4, 4, 4, 8], sort: None, indexes: vec![], min_log: 4 };
         let block = Block::anon(kind::FACTS, 16 << 20);
         let (firsts, keys) = ([0u32, 1, 700, 701, 3_000, 4_999], [1u32, 2, 77, 1 << 31, u32::MAX - 1, u32::MAX]);
         let before = rerail_blocks::rows::alloc_runs(&block, firsts.len());
@@ -973,7 +1088,7 @@ mod tests {
         type Two = extern "C" fn(*const u8, u32, u32) -> u64;
         // SAFETY: each read's signature: its descriptor's address, then its parameters.
         let (put, get): (Put, Two) = unsafe { (std::mem::transmute::<*const u8, Put>(reads.function("rows_put")), std::mem::transmute::<*const u8, Two>(reads.function("rows_get"))) };
-        let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![], min_log: 4 };
+        let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![], min_log: 4 };
         let lock = Mutex::new(());
         let block = Block::anon(kind::FACTS, 1 << 20);
         let rel = Relation::create(&block, &spec, None);
@@ -1012,7 +1127,7 @@ mod tests {
     /// `chunk_of` is the one `rows_at` gives.
     #[test]
     fn the_hosts_chunk_arithmetic_is_the_reads() {
-        let spec = Spec { widths: vec![8], order: vec![0], indexes: vec![], min_log: 4 };
+        let spec = Spec { widths: vec![8], sort: Some(0), indexes: vec![], min_log: 4 };
         let lock = Mutex::new(());
         let block = Block::anon(kind::FACTS, 16 << 20);
         let rel = Relation::create(&block, &spec, None);
@@ -1081,44 +1196,46 @@ mod tests {
         for w in &words[8..] {
             b.append(w, k_hash(w)).unwrap();
         }
-        let runs = [a.run_from(1), b.run_from(12)];
-        let dir = AtomsDir::host(&runs);
+        let runs = [(a.run_from(1), a.block().clone()), (b.run_from(12), b.block().clone())];
+        let dir = AtomsDir::new(&runs);
+        let t = dir.host_args().unwrap();
         for id in 0..=22u32 {
-            // SAFETY: a host directory over blocks that live here.
-            let host = unsafe { str_in(dir.root(), id) };
-            let n = len(dir.root(), id);
-            let jit = (n != u32::MAX).then(|| unsafe { std::slice::from_raw_parts(at(dir.root(), id) as *const u8, n as usize) });
+            // SAFETY: a host table of a directory over blocks that live here.
+            let host = unsafe { str_in(t.root(), id) };
+            let n = len(t.root(), id);
+            let jit = (n != u32::MAX).then(|| unsafe { std::slice::from_raw_parts(at(t.root(), id) as *const u8, n as usize) });
             assert_eq!(jit, host, "id {id}");
         }
         // A string by its hash (decision 0666): the JIT's candidates, each compared as the kernels compare them,
-        // find what the host's `find_in` finds. Every word, a word under another's hash (a tag that differs), one of
+        // find what the host's `find_through` finds. Every word, a word under another's hash (a tag that differs), one of
         // a length no atom of its tag has, one in no run, and a block of one hash for every atom (each a candidate).
         type Find = extern "C" fn(*const u8, u64, u32, u32) -> u32;
-        // SAFETY: the read's signature: the directory's address, the hash, the length, the candidate's number.
+        // SAFETY: the read's signature: the launch's arguments' address, the hash, the length, the candidate's number.
         let find: Find = unsafe { std::mem::transmute::<*const u8, Find>(reads.function("atoms_find")) };
-        let by_jit = |dir: &AtomsDir, s: &[u8], h: u64| -> Option<u32> {
+        let by_jit = |args: *const u8, s: &[u8], h: u64| -> Option<u32> {
             if s.is_empty() {
                 return Some(0);
             }
-            (0..).map(|k| find(dir.root(), h, s.len() as u32, k)).take_while(|&id| id != u32::MAX).find(|&id| {
+            (0..).map(|k| find(args, h, s.len() as u32, k)).take_while(|&id| id != u32::MAX).find(|&id| {
                 // SAFETY: an id the read gives is one a run holds.
-                (unsafe { str_in(dir.root(), id) }) == Some(s)
+                (unsafe { str_in(args, id) }) == Some(s)
             })
         };
         let mut asked: Vec<(Vec<u8>, u64)> = words.iter().map(|w| (w.as_bytes().to_vec(), k_hash(w))).collect();
         asked.extend([(b"w1".to_vec(), k_hash("w2z")), (b"w1zz".to_vec(), k_hash("w1z")), (b"absent".to_vec(), k_hash("absent")), (Vec::new(), 0)]);
         for (s, h) in &asked {
             // SAFETY: a host directory over blocks that live here.
-            let host = unsafe { rerail_blocks::atoms::find_in(dir.root(), s, *h) };
-            assert_eq!(by_jit(&dir, s, *h), host, "{}", String::from_utf8_lossy(s));
+            let host = unsafe { rerail_blocks::atoms::find_through(t.root(), s, *h) };
+            assert_eq!(by_jit(t.root(), s, *h), host, "{}", String::from_utf8_lossy(s));
         }
         let mut same = AtomsW::anon(1, 32, 1024);
         for w in &words {
             same.append(w, 7 << 32).unwrap();
         }
-        let one = AtomsDir::host(&[same.run_from(1)]);
+        let one = AtomsDir::new(&[(same.run_from(1), same.block().clone())]);
+        let ot = one.host_args().unwrap();
         for (k, w) in words.iter().enumerate() {
-            assert_eq!(by_jit(&one, w.as_bytes(), 7 << 32), Some(k as u32 + 1), "{w}: a candidate of many");
+            assert_eq!(by_jit(ot.root(), w.as_bytes(), 7 << 32), Some(k as u32 + 1), "{w}: a candidate of many");
         }
     }
 }

@@ -11,12 +11,12 @@
 //!   breaks the key; the writer is told (`Broken`), as 0361 checks a key where its rows are written.
 //! - `FAN`: a node's values together, by offsets (`child`-like, a few a node): `each(l)`. Made once from its rows.
 //!
-//! Values are 32 bits (a node's local id, an atom). Every part is a `Span` of the block: the descriptor and its words
+//! Values are 32 bits (a node's local id, an atom). Every part is a floor span of the block (`RelSpan`): the descriptor and its words
 //! are read where they lie, by any reader of the block (decision 0353), with no structure besides them.
 
 use crate::block::Block;
 use crate::structure;
-use crate::refs::Span;
+use rerail_delta_core::flat::RelSpan as Span;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU32, AtomicU64};
 
@@ -53,7 +53,7 @@ structure! {
 
 /// `span`'s items as atomics, for the writers of an open block (the same layout).
 #[inline(always)]
-fn atomic<T, A>(span: &Span<T>) -> &[A] {
+fn atomic<T: crate::Pod, A>(span: &Span<T>) -> &[A] {
     const { assert!(size_of::<T>() == size_of::<A>()) };
     let n = span.len();
     if n == 0 {
@@ -84,7 +84,7 @@ impl NodeKeyed {
             let bits: *mut u64 = block.ptr(bits);
             (*p).nodes = nodes;
             (*p).form = form;
-            Span::set(&raw const (*p).bits, bits, words);
+            block.span(&raw const (*p).bits, bits, words);
             Some(&*p)
         }
     }
@@ -101,7 +101,7 @@ impl NodeKeyed {
         // SAFETY: as `make`.
         unsafe {
             std::slice::from_raw_parts_mut(one, nodes as usize).fill(NONE);
-            Span::set(&raw const p.one, one, nodes as usize);
+            block.span(&raw const p.one, one, nodes as usize);
         }
         Some(p)
     }
@@ -148,8 +148,8 @@ impl NodeKeyed {
                 }
             }
             starts[n] = w;
-            Span::set(&raw const p.starts, starts.as_ptr(), n + 1);
-            Span::set(&raw const p.vals, vals.as_ptr(), w as usize);
+            block.span(&raw const p.starts, starts.as_ptr(), n + 1);
+            block.span(&raw const p.vals, vals.as_ptr(), w as usize);
             p.rows.store(w, Relaxed);
         }
         Some(p)
@@ -231,7 +231,7 @@ impl NodeKeyed {
 mod tests {
     use super::*;
     use crate::block::kind;
-    use crate::relation::{RelW, Relation, Spec, NODE_BITS, NODE_ROWS};
+    use crate::relation::{NODE_BITS, NODE_ROWS, RelW, Relation, RelationW, Spec};
     use std::sync::Mutex;
 
     /// A small generator: the same rows each run.
@@ -244,7 +244,7 @@ mod tests {
     /// relation its readers probe by node.
     fn relation<'b>(block: &'b Block, arity: usize, rows: &[i64]) -> (&'b Relation, usize) {
         let lock = Mutex::new(());
-        let spec = Spec { widths: vec![8; arity], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        let spec = Spec { widths: vec![8; arity], sort: None, indexes: Vec::new(), min_log: 4 };
         let rel = Relation::create(block, &spec, None);
         RelW { block, rel, lock: &lock }.extend(rows);
         let n = rel.rows.len();

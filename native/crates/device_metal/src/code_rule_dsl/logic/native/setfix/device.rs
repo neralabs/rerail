@@ -2172,6 +2172,38 @@ struct Run<'p> {
     check: bool,
     /// A round's rule run by its shape's class inside its program (`class_item`): its stages are the item's.
     item: Option<Box<class_item::ClassItem>>,
+    /// Per stage, its keyless atom's ranged scan (`JoinRule::ranged_scan`): its rows those of the range, as the
+    /// CPU's scan reads them, searched in the column's order where they lie (`mj::Stage::g_how`).
+    ranged: Vec<Option<super::RangedScan>>,
+}
+
+/// `d`, a keyless stage over `rel` (its columns at `place`), reading the rows of its range `g` alone: two searches of
+/// them in its column's order on the device (`scan_rows`), the rows themselves or its order in the relation's
+/// directory. As it was where neither is there to search.
+fn ranged(mut d: mj::Stage, g: &super::RangedScan, rel: &mj::DevRel, place: Option<&[u32]>) -> mj::Stage {
+    let col = place.map_or(g.col as u32, |at| at[g.col]);
+    if d.nkeys != 0 || col == mj::NONE || rel.rows != g.rows as usize {
+        return d;
+    }
+    let order = if g.sorted { None } else { rel.order_on(col) };
+    if !g.sorted && order.is_none() {
+        return d;
+    }
+    (d.g_how, d.g_col, d.g_ends) = (if g.sorted { 1 } else { 2 }, col, 0);
+    if let Some(i) = order {
+        d.r_index = i;
+    }
+    // Each end as the first row not below a key: `x >= a` (`a` in the range) or `x > a`; `x <= b` or `x < b`.
+    match g.lo.map(|(a, eq)| if eq { Some(a) } else { a.checked_add(1) }) {
+        None => {}
+        Some(Some(a)) => (d.g_lo, d.g_ends) = (a, d.g_ends | 1),
+        // Past every value: no row.
+        Some(None) => (d.g_lo, d.g_hi, d.g_ends) = (i64::MAX, i64::MIN, 3),
+    }
+    if d.g_ends != 3 && let Some(Some(b)) = g.hi.map(|(b, eq)| if eq { b.checked_add(1) } else { Some(b) }) {
+        (d.g_hi, d.g_ends) = (b, d.g_ends | 2);
+    }
+    d
 }
 
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
@@ -2573,7 +2605,7 @@ fn column_symbols(rel: &InRel, col: usize) -> Vector<i64> {
 
 impl<'p> Run<'p> {
     /// Its words (`totals`, `counters`) from `slab`: the runs of one encoding share their buffers.
-    fn new(plan: &Plan, stratum: u64, slab: &mut mj::WordsSlab) -> Result<Run<'p>, String> {
+    fn new(plan: &Plan, j: &JoinRule, stratum: u64, slab: &mut mj::WordsSlab) -> Result<Run<'p>, String> {
         let mut io = Vec::new();
         let mut slot = 0;
         let mut counter = Vec::new();
@@ -2615,7 +2647,11 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], look_places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false, item: None, named: std::cell::Cell::new(false) })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], look_places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false, item: None, named: std::cell::Cell::new(false),
+                 ranged: plan.stages.iter().map(|s| match &s.kind {
+                     Kind::Atom { cols, .. } | Kind::Witness { cols, .. } if cols.is_empty() => j.ranged_scan(s.first),
+                     _ => None,
+                 }).collect() })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2816,7 +2852,11 @@ impl<'p> Run<'p> {
                         };
                         batch.row_stage(desc, left, auto.as_ref().map(|(b, p)| (&**b, *p)), id, right, None, i, o, &self.totals, &self.counters, self.counter[k], &out)
                     } else {
-                        let desc = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                        let mut desc = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                        // A keyless stage's range read by two searches where its rows lie (`ranged`).
+                        if let (Some(g), Some((rel, None))) = (&self.ranged[k], &self.rels[k]) {
+                            desc = ranged(desc, g, rel, self.places[k].as_deref());
+                        }
                         let desc = self.look_places[k].as_deref().map_or(desc, |at| narrowed_looks(desc, at));
                         let rest: Vec<(mj::Stage, &mj::DevRel, Option<&mj::DevIndex>)> = self.probes[k].iter().flatten().map(|(r, ix, b)| (*b, &**r, ix.as_deref())).collect();
                         if matches!(s.kind, Kind::Witness { .. }) {
@@ -3101,7 +3141,7 @@ impl<'p> Run<'p> {
         let atoms = names.atoms.runs();
         // SAFETY: what its descriptions point at is the run's (its views' records, automata and relations: `held`), and
         // the run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
-        let item = unsafe { class_item::ClassItem::new(self.descs(), atoms, names.atoms.kept().cache(), &self.uniq_cols, &self.io, &self.counter, self.caps[last], held) };
+        let item = unsafe { class_item::ClassItem::new(self.descs(), atoms, names.atoms.kept().cache(), &self.uniq_cols, &self.io, &self.counter, self.caps[last], held)? };
         self.item = Some(Box::new(item));
         Ok(())
     }
@@ -3804,7 +3844,7 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
         take += 1;
     }
     let mut slab = mj::WordsSlab::new();
-    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan, store.stratum, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
+    let mut runs = rules[..take].iter().map(|(plan, j, _)| Run::new(plan, j, store.stratum, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
     // Each head's rows made distinct in its first order where its bounds pack it (t58 increment A).
     let bounds = head_bounds(&rules[..take], store);
     for (r, (plan, _, h)) in runs.iter_mut().zip(rules) {
@@ -3852,14 +3892,14 @@ fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> R
     if !runs.iter().any(|r| r.check) {
         return Ok(());
     }
-    // Their blocks held while the classes read them (`_blocks`): a pending block is dropped once its atoms are stored, by
+    // Their blocks held by the directory while the classes read them: a pending block is dropped once its atoms are stored, by
     // another stratum meanwhile (a check of the whole corpus read one dropped, 2026-11-29).
-    let (atoms, _blocks): (Vec<rerail_blocks::atoms::Run>, Vec<_>) = names.atoms.runs().into_iter().unzip();
-    let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
+    let dir = rerail_blocks::atoms::AtomsDir::new(&names.atoms.runs());
+    let args = dir.host_args()?;
     for r in runs.iter().filter(|r| r.check) {
         let Some(uniq) = r.uniq.as_ref() else { continue };
         let descs = r.descs();
-        let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
+        let parts = rerail_join_classes::class::parts(&descs, args.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
         let made = rerail_join_classes::class::run(&parts, &r.uniq_cols, r.class_rows())?;
         let shape = r.shape.get().cloned().unwrap_or_default();
         let what = format!("class check of {shape} {:?}", rerail_join_classes::class::names(&parts));
@@ -3916,10 +3956,10 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
     }
     let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "classes: runs by their shapes' classes");
     // The atoms' directory for the host's reads, its runs the store's.
-    // Their blocks held while the classes read them (`_blocks`): a pending block is dropped once its atoms are stored, by
+    // Their blocks held by the directory while the classes read them: a pending block is dropped once its atoms are stored, by
     // another stratum meanwhile (a check of the whole corpus read one dropped, 2026-11-29).
-    let (atoms, _blocks): (Vec<rerail_blocks::atoms::Run>, Vec<_>) = names.atoms.runs().into_iter().unzip();
-    let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
+    let dir = rerail_blocks::atoms::AtomsDir::new(&names.atoms.runs());
+    let args = dir.host_args()?;
     for r in runs.iter_mut().filter(|r| r.class) {
         // Its distinct rows written once, as its last part makes them, straight into the table its head's rows are
         // read from and placed from (`uniq`), as the program's would be: the first of each in order, made distinct
@@ -3930,7 +3970,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
         let uniq = mj::Table::written(w, guess, |dst, cap| {
             made = Some((|| {
                 let descs = r.descs();
-                let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
+                let parts = rerail_join_classes::class::parts(&descs, args.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
                 rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
                 rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
                 rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
@@ -4251,6 +4291,24 @@ fn head_room_in(wave: &dyn Fn() -> Arc<crate::code_rule_dsl::facts::rows::WaveRo
     Ok((super::Placed::Wave { room: wave, r, row, n: bound as u32 }, dst, row as usize))
 }
 
+
+/// A head's room's first `rows` rows (its guess, as Metal maps its first room) made real memory on the host, where the
+/// device would fault each page in itself, several times slower (`rerail_device::device::populates`: on a GB10,
+/// `seeds ×10`'s program took 15 ms of GPU time with its head's pages faulted in by the device, 8.9 ms with them
+/// populated first; decision 0731). Its rows past them are made as written.
+fn populate_room(room: &super::Placed, at: usize, rows: usize) {
+    let Ok(device) = rerail_accel_gpu::gpu::join::device() else { return };
+    if !rerail_device::device::populates(device) {
+        return;
+    }
+    let part = match room {
+        super::Placed::Tail { lent, .. } => lent.tail(),
+        super::Placed::Wave { room, r, .. } => room.part(*r),
+        super::Placed::Part(_) => return,
+    };
+    // SAFETY: each span lies in the part's block, a mapping of this process's.
+    part.spans(at as u64, (at + rows) as u64, |p, len| unsafe { rerail_device::device::populate(device, p, len) });
+}
 
 /// `room` (`head_room`'s) with its `n` rows written: the rows the store takes.
 ///
@@ -4581,6 +4639,7 @@ fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj:
         let k = store.rels[hd.h].k;
         let first = place_first(rooms, hd.bound, hd.rows.cap);
         let (room, dst, at) = head_room(&store.rels[hd.h], &fresh[hd.h], k, hd.bound, first)?;
+        populate_room(&room, at, hd.rows.cap.min(first));
         placed.push((hd, first, room, dst, at));
     }
     // The gate, one for the wave's units: each head's rows within its bound, before any is written there; and within
@@ -5137,7 +5196,7 @@ fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: 
             runs.push(None);
             continue;
         }
-        let mut r = Run::new(plan, store.stratum, &mut slab)?;
+        let mut r = Run::new(plan, j, store.stratum, &mut slab)?;
         // A set head's rule leaves its rows as its last stage wrote them: its head's union is made distinct less the
         // rows the head holds, once (`encode_live_tail`), so made distinct here too its rows were made so twice.
         r.raw = set_head(*h);
@@ -5551,7 +5610,7 @@ struct LiveHead {
     /// A lattice head's key map as its rooms grew it: its offset in its block and its places now, its keys held when
     /// the program began, and the maps grown (the last its map once the program is done).
     lat_map: Option<LatGrowing>,
-    /// A set head's map (`SetHead::map`) as its own room grew it (`set_map_growth`), as `lat_map`.
+    /// A set head's map (`SetHead::map`) as its own room grew it (`map_growth`), as `lat_map`.
     set_map: Option<LatGrowing>,
 }
 
@@ -5911,8 +5970,9 @@ fn device_rounds<'p>(seeds: &[(&'p Plan, &JoinRule, usize)], deltas: &[(&'p Plan
                 None => l.bound,
             };
             l.mapped_now = Rc::new(std::cell::Cell::new(l.mapped));
-            // A lattice head's map grows with its rows (its place once the program's first growth made it).
-            l.lat_map = lp.lattices.get(&h).filter(|_| l.mapped < l.bound).map(|lh| LatGrowing { now: Rc::default(), had: lh.had, grown: Rc::default() });
+            // A lattice head's map grows with its rows (its place once the program's first growth made it): as its
+            // rooms grow them, or, its rows mapped to its bound, as its own gate finds it half full (`lat_grows`).
+            l.lat_map = lp.lattices.get(&h).map(|lh| LatGrowing { now: Rc::default(), had: lh.had, grown: Rc::default() });
             // A set head's map (`SetHead::map`, its key too wide for a held bitmap) grows with its rows too, on any
             // device: it is made for its rows, not its bound (`set_grows`).
             l.set_map = (!lp.lattices.contains_key(&h) && set_key(&store.rels[h], lp.bounds.get(&h)).is_none()).then(|| LatGrowing { now: Rc::default(), had: 0, grown: Rc::default() });
@@ -6086,10 +6146,15 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
     for (&h, l) in live {
         lp.own.total.insert(h, live_rel(&l.total, l.bound, store.rels[h].k, l.indexed(l.mapped))?);
     }
-    // A lattice head's key map with room for its rows mapped at half full (its bound's, where its rows are not mapped
-    // as reached): grown once, before the rounds fold into it, and by the program's tail as its rooms grow.
+    // A lattice head's key map with room for its rows mapped at half full: grown once, before the rounds fold into it,
+    // and by the program's tail as its rooms grow. Where its rows are mapped to its bound (a device whose pages are
+    // committed as touched: `mj::rooms_mapped`), not its bound's: its first phase writes every slot, so a map of its
+    // bound's places was every page of it touched by every program (the GB10's `leveled dist`: 8.4 M places, 96 MB,
+    // for 81 rows, 135-150 ms of its 160 ms on the device). It is made for its rows and twice what a round adds, as a
+    // set head's is, and grows as its gate finds it half full (`lat_grows`, `map_growth`).
     for (&h, lh) in lp.lattices.iter_mut() {
-        let need = (2 * live[&h].mapped).next_power_of_two().max(16);
+        let l = &live[&h];
+        let need = if l.mapped < l.bound { 2 * l.mapped } else { 2 * (2 * (l.len + l.room)).min(l.bound) }.next_power_of_two().max(16);
         if lh.map.as_ref().is_some_and(|m| m.places() >= need) {
             continue;
         }
@@ -6153,7 +6218,7 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
         templates.push(runs);
     }
     // Its tail: each lattice head whose rows are mapped as reached, its map grown with them (`Batch::lattice_tail`).
-    let growing: Vec<usize> = lp.lattices.keys().copied().filter(|h| live[h].mapped < live[h].bound).collect();
+    let growing: Vec<usize> = lp.lattices.keys().copied().filter(|&h| lat_grows(lp, live, h)).collect();
     let set_growing: Vec<usize> = live.keys().copied().filter(|&h| set_grows(lp, live, h)).collect();
     if !growing.is_empty() || !set_growing.is_empty() {
         let (round_word, one) = (mj::Words::zeroed(1).map_err(e)?, mj::Words::zeroed(1).map_err(e)?);
@@ -6223,18 +6288,26 @@ fn room_growth(h: usize, l: &LiveHead, new: impl Fn() -> u32 + 'static) -> mj::R
 /// Whether head `h`'s set map grows within its program (`SetHead::map`): its key too wide for a held bitmap, and its
 /// map, made for its rows, at half its places short of its bound. Its dedup then reads it only (`mj::Batch::dedup_less`
 /// of a map that grows), its round's rows are placed in it after its gate (`mj::Batch::set_place`), and a gate's room
-/// grows it (`set_map_growth`).
+/// grows it (`map_growth`).
 fn set_grows(lp: &Looped<'_>, live: &HashMap<usize, LiveHead>, h: usize) -> bool {
     !lp.lattices.contains_key(&h) && live[&h].set_map.is_some() && lp.sets.get(&h).and_then(|s| s.map.as_ref()).is_some_and(|m| m.places() / 2 < live[&h].bound)
 }
 
-/// Head `l`'s set map's growth for its round's gate (`mj::RoomGrow`), its round's new rows read by `new`: past half its
+/// Whether lattice head `h`'s key map grows within its program: as its rooms grow its rows (`room_growth`), or, its rows
+/// mapped to its bound, its map made for its rows at half its places short of its bound (`map_growth`). Its fold then
+/// reads its map where the growth put it (`mj::LatMap::grows`), and the program's tail places its keys again.
+fn lat_grows(lp: &Looped<'_>, live: &HashMap<usize, LiveHead>, h: usize) -> bool {
+    let l = &live[&h];
+    lp.lattices.get(&h).is_some_and(|lh| l.mapped < l.bound || lh.map.as_ref().is_some_and(|m| m.places() / 2 < l.bound))
+}
+
+/// Head `l`'s map's growth (`g`: a set head's, `SetHead::map`, or a lattice head's whose rows are mapped to its bound,
+/// its keys held `had`) for its round's gate (`mj::RoomGrow`), its round's new rows read by `new`: past half its
 /// places, a map of four times its rows' places (within twice its bound) in its block, its rows placed again in it by
 /// the program's tail (`mj::Batch::lattice_tail`), and its readers re-pointed (`mj::Grown::maps`). Its rounds' gates
 /// share its map (`LatGrowing::now`): a gate whose cap is behind it is given its half.
-fn set_map_growth(h: usize, l: &LiveHead, new: impl Fn() -> u32 + 'static) -> mj::RoomGrow {
+fn map_growth(h: usize, l: &LiveHead, g: &LatGrowing, had: usize, new: impl Fn() -> u32 + 'static) -> mj::RoomGrow {
     let total = l.total.clone();
-    let g = l.set_map.as_ref().expect("a set head's map growing");
     let (now, grown) = (g.now.clone(), g.grown.clone());
     let most = (2 * l.bound).next_power_of_two().max(16);
     let cap = std::cell::Cell::new(now.get().1 / 2);
@@ -6252,7 +6325,7 @@ fn set_map_growth(h: usize, l: &LiveHead, new: impl Fn() -> u32 + 'static) -> mj
         }
         // SAFETY: the tail's growth (`lat_hclear_one`) writes every slot before any read.
         let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * super::keys::SLOT) };
-        let m = super::keys::KeyMap::of(words, 0);
+        let m = super::keys::KeyMap::of(words, had);
         let at = m.words().offset() as u64;
         now.set((at, places));
         grown.borrow_mut().push(m);
@@ -6418,11 +6491,20 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             checks.push((mj::At::Len(total), Some(mj::At::Word(&m.end.words, m.end.slot())), l.mapped));
         }
         // A set head's map (`SetHead::map`), made for the program's rows: its rows at most half its places, past
-        // them the program parks and its map grows (`set_map_growth`), its rows placed in it again by the program's
+        // them the program parks and its map grows (`map_growth`), its rows placed in it again by the program's
         // tail. Its dedup only read it (its rows are placed after this gate, `set_place`), so it holds written rows.
         if m.fresh.is_some() && set_grows(lp, live, m.end.head) {
             let half = lp.sets[&m.end.head].map.as_ref().expect("its map").places() / 2;
-            rooms_grow.push((checks.len(), set_map_growth(m.end.head, l, m.end.words.reader(m.end.slot()))));
+            let g = l.set_map.as_ref().expect("a set head's map growing");
+            rooms_grow.push((checks.len(), map_growth(m.end.head, l, g, 0, m.end.words.reader(m.end.slot()))));
+            checks.push((mj::At::Len(total), Some(mj::At::Word(&m.end.words, m.end.slot())), half));
+        }
+        // A lattice head's map, its rows mapped to its bound: the same, its keys and changed rows at most half its
+        // places (`lat_grows`).
+        if m.fresh.is_none() && l.mapped >= l.bound && lat_grows(lp, live, m.end.head) {
+            let half = lp.lattices[&m.end.head].map.as_ref().expect("its key map").places() / 2;
+            let g = l.lat_map.as_ref().expect("a lattice head's map growing");
+            rooms_grow.push((checks.len(), map_growth(m.end.head, l, g, g.had, m.end.words.reader(m.end.slot()))));
             checks.push((mj::At::Len(total), Some(mj::At::Word(&m.end.words, m.end.slot())), half));
         }
     }
@@ -6442,7 +6524,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
                 let lh = &lp.lattices[&h];
                 let changed = batch.table(k, cap).map_err(e)?;
                 let lv = store.rels[h].keeps_levels().then_some(mj::LatLevel::Word(round));
-                let map = mj::LatMap { grows: (live[&h].mapped < live[&h].bound).then_some(h), ..map_at(lh.map.as_ref().expect("its key map")) };
+                let map = mj::LatMap { grows: lat_grows(lp, live, h).then_some(h), ..map_at(lh.map.as_ref().expect("its key map")) };
                 batch.lattice_fold(&union, cap, &total, 0, k - 1, lh.code, map, mj::MapFirst::Ready, counters, &changed, shared.map(|a| &**a), lv, Some((&end.words, 0))).map_err(e)?;
                 copies.push((changed, cap, ends.len(), ident));
             }

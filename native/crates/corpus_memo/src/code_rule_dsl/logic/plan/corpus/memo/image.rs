@@ -35,13 +35,11 @@ fn bad(what: impl std::fmt::Display) -> StoreError {
     StoreError::Invalid(format!("a corpus memo entry {what}"))
 }
 
-/// The entry's image (`encode_parts`), as bytes.
+/// The entry's image (`encode_parts`), written where it is read: an entry of its own, not stored (a test's).
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn encode(entry: &Entry, syms: &Syms, atoms: &Atoms) -> StoreResult<Vec<u8>> {
+pub fn encode(entry: &Entry, syms: &Syms, atoms: &Atoms) -> StoreResult<SegmentBytes> {
     let made = encode_parts(entry, syms, atoms)?;
-    let mut out = vec![0u8; made.len()];
-    made.write(&mut out);
-    Ok(out)
+    Ok(SegmentBytes::made(made.len(), |out| made.write(out)))
 }
 
 /// The entry's image, made and not yet written (`Finished::write`: into its segment): its symbols' strings read from

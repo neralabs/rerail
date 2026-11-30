@@ -245,9 +245,9 @@ UKL_INLINE void tile_pairs(uint32_t tg, uint32_t t, UKL_GLOBAL const JoinTile* t
   if (!write) counts[tg * 256u + t] = n;
 }}
 
-DEFINE_KERNEL2(join, tile_count,
-               ROBUFFER, JoinTile, tiles, "[groups]",
-               ROBUFFER, int64_t, highs, "[groups]",
+UKL_DEFINE_KERNEL(join, tile_count,
+                  ROBUFFER, JoinTile, tiles, "[groups]",
+                  ROBUFFER, int64_t, highs, "[groups]",
 {rows}               RWBUFFER, uint32_t, counts, "[256 * groups]",
 {shared_rows}               TGID0, uint32_t, tg, ,
                LID0, uint32_t, t, )
@@ -255,9 +255,9 @@ DEFINE_KERNEL2(join, tile_count,
   tile_pairs(tg, t, tiles, highs{la}, counts, counts, counts, counts, counts, false{tga});
 }}
 
-DEFINE_KERNEL2(join, tile_scatter,
-               ROBUFFER, JoinTile, tiles, "[groups]",
-               ROBUFFER, int64_t, highs, "[groups]",
+UKL_DEFINE_KERNEL(join, tile_scatter,
+                  ROBUFFER, JoinTile, tiles, "[groups]",
+                  ROBUFFER, int64_t, highs, "[groups]",
 {rows}               ROBUFFER, uint32_t, offsets, "[256 * groups + 1]",
                ROBUFFER, uint32_t, lperm, "[left rows]",
                ROBUFFER, uint32_t, rperm, "[right rows]",

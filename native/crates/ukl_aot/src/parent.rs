@@ -270,7 +270,7 @@ pub fn documents(lang: &Lang) -> Vec<Doc> {
         ("numbers".into(), format!("[{}]", (0..5000).map(|k| k.to_string()).collect::<Vec<_>>().join(","))),
         ("records".into(), records(700)),
         ("deep".into(), format!("{}1{}", "[0,".repeat(300), "]".repeat(300))),
-        ("deep objects".into(), format!("{}{}", "{\"a\":[1,2,{\"b\":".repeat(120), format!("3{}", "}]}".repeat(120)))),
+        ("deep objects".into(), format!("{}3{}", "{\"a\":[1,2,{\"b\":".repeat(120), "}]}".repeat(120))),
     ];
     for seed in 1..4 {
         let mut g = Gen::new(seed);
