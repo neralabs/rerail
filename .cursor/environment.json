@@ -1,0 +1,4 @@
+{
+  "install": "scripts/dev/cursor-cloud/ci-vm.sh install",
+  "start": "scripts/dev/cursor-cloud/ci-vm.sh start"
+}
