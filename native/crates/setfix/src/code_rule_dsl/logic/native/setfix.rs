@@ -6508,7 +6508,20 @@ impl Csr {
             // host's probe builds it (`InRel::index`), the one the device's stage then finds: whether its key is a
             // lookup is the relation's, not whether a build ahead reached its block first.
             let Some(index) = self.runs(rel) else {
-                return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| kept(&ib, i));
+                if self.keyed {
+                    return false;
+                }
+                // Found built, measured once; else, grown past an index measured, its rows added checked against it
+                // (`InBlock::grown_keys_one`), none built; else built.
+                if let Some((ib, i)) = rel.block_index(&self.cols, false) {
+                    return kept(&ib, i);
+                }
+                if rel.ndead == 0
+                    && let Some(d) = rel.grown_keys_one(&self.cols)
+                {
+                    return d;
+                }
+                return rel.block_index(&self.cols, true).is_some_and(|(ib, i)| kept(&ib, i));
             };
             let m = index.cols.iter().take_while(|c| self.cols.contains(c)).count();
             if m == 0 {
@@ -8879,6 +8892,16 @@ impl InRel {
         let r = ib.relation();
         let i = r.find_node_index(NODE_ROWS, col as u16, ib.rows).or_else(|| r.find_node_index(NODE_BITS, col as u16, ib.rows))?;
         Some((ib, i))
+    }
+    /// Whether its key `cols` names at most one row, from an index measured over fewer of its rows
+    /// (`InBlock::grown_keys_one`): `None` as that's, or for rows in several parts.
+    fn grown_keys_one(&self, cols: &[usize]) -> Option<bool> {
+        if self.view.is_some() || self.k == 0 {
+            return None;
+        }
+        let ib = self.rows.in_one_block().filter(|b| b.rows as usize == self.n)?;
+        let key: Vector<u16> = cols.iter().map(|&c| c as u16).collect();
+        ib.grown_keys_one(&key)
     }
     fn block_index(&self, cols: &[usize], build: bool) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         if self.view.is_some() || self.k == 0 || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY {
