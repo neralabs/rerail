@@ -45,8 +45,7 @@ export interface SkippedTests {
  */
 export function skippedTests(source: string, folder: string): SkippedTests | undefined {
   const lines = source.split("\n");
-  const fenced = fencedLines(lines);
-  const blocks = blocksOf(lines, fenced);
+  const { blocks, fenced } = blocksOf(lines);
   const missingIn = new Map(blocks.map(block => [block, fixtureFiles(lines, fenced, block).filter(file => !existsSync(resolve(folder, file)))]));
   const missingSets = new Set(blocks.filter(block => block.kind === "fixtures" && missingIn.get(block)!.length > 0).map(block => block.name));
   const tests = blocks.filter(block => block.kind === "test");
@@ -65,7 +64,7 @@ export function skippedTests(source: string, folder: string): SkippedTests | und
  */
 export function withFixturesAt(source: string, folder: string): string {
   const lines = source.split("\n");
-  return restOf(lines, fencedLines(lines), [], folder);
+  return restOf(lines, blocksOf(lines).fenced, [], folder);
 }
 
 /** `lines` with the blocks `dropped` blanked, and every fixture's file left made absolute against `folder`. */
@@ -97,28 +96,31 @@ function fixtureFiles(lines: readonly string[], fenced: readonly boolean[], bloc
   return files;
 }
 
-/** Whether each line is inside a fenced fixture's text (after its opening fence, up to its closing one). */
-function fencedLines(lines: readonly string[]): boolean[] {
-  let inside = false;
-  return lines.map(line => {
-    const was = inside;
-    if (odd(line)) inside = !inside;
-    return was;
-  });
-}
-
-/** The `.test` and `.fixtures` blocks of `lines`, each to its `.end`; a fenced fixture's text never ends one. */
-function blocksOf(lines: readonly string[], fenced: readonly boolean[]): Block[] {
+/**
+ * The `.test` and `.fixtures` blocks of `lines`, each to its `.end`, and whether each line is inside a fenced fixture's
+ * text (after its opening fence, up to its closing one). Fences are counted inside a block only, from its first line:
+ * a fence outside every block (a comment's) opens none, so it neither keeps a block from closing nor hides a fixture.
+ */
+function blocksOf(lines: readonly string[]): { blocks: Block[]; fenced: boolean[] } {
   const blocks: Block[] = [];
+  const fenced = lines.map(() => false);
   let open: Omit<Block, "last"> | undefined;
+  let inside = false;
   lines.forEach((line, at) => {
-    if (open === undefined) open = opened(line, at);
-    else if (!fenced[at] && line.trim() === ".end") {
+    if (open === undefined) {
+      open = opened(line, at);
+      inside = open !== undefined && odd(line);
+      return;
+    }
+    fenced[at] = inside;
+    if (!inside && line.trim() === ".end") {
       blocks.push({ ...open, last: at });
       open = undefined;
+    } else if (odd(line)) {
+      inside = !inside;
     }
   });
-  return blocks;
+  return { blocks, fenced };
 }
 
 /** The block `line` (at `at`) opens, if it opens one. */

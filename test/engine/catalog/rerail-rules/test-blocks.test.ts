@@ -92,6 +92,17 @@ describe("the tests of a .rerail file that read a fixture file that is not there
     expect(rest[4]).toBe(`    .fixture "c.py" from ${JSON.stringify(resolve(at, "cases/here.py"))} // "cases/here.py" again`);
   });
 
+  it("counts fences inside a block only, so a stray fence before the tests neither keeps a block open nor hides a fixture", () => {
+    const at = folder();
+    const stray = `// wrap fixtures in \`\`\` fences\n${RULE}`;
+
+    const skipped = skippedTests(stray, at);
+
+    expect(skipped).toMatchObject({ tests: ["reads_gone", "uses_shared"], of: 4, missing: ["cases/gone.py"] });
+    expect(skipped!.rest!.split("\n")[12]).toBe(`    .fixture "a.py" from ${JSON.stringify(resolve(at, "cases/here.py"))}`);
+    expect(withFixturesAt(stray, at)).toContain(JSON.stringify(resolve(at, "cases/here.py")));
+  });
+
   it("makes every fixture's file absolute for a copy read elsewhere, dropping nothing", () => {
     const at = folder();
     expect(withFixturesAt('.test t\n    .fixture "a.py" from "cases/here.py"\n.end\n', at))
