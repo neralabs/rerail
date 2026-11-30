@@ -182,6 +182,104 @@ _ => Err(s as u32),
 /// Each byte's hex digit value, or bits past four digits' where it is none (simdjson's `digit_to_val32`).
 static HEX_VALUE: [u32; 256] = [0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 10, 11, 12, 13, 14, 15, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 10, 11, 12, 13, 14, 15, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000];
 
+/// `string`'s piece from `lo` to `hi` (the long pass's: a `string` a long token from `s`, a chunk of its bytes a piece),
+/// its read (`string`'s) resumed at `lo` in tier 1's state there (`escaped`: byte `lo` an escape's second), its
+/// checks' state the piece before's (`a_in`). Into `out`: its nodes (each counted by the piece its start is found
+/// in: the node and its first content by the first piece, a piece and the content after it by the piece's), the
+/// last one's start, its end where its closer is in the piece (else 0), and its checks' state where it reads past
+/// `hi` (else 0); or the byte it is refused at.
+#[inline(always)]
+pub unsafe fn string_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<(), u32> {
+let (mut nodes, mut last, mut e) = (0u32, 0usize, 0usize);
+let mut p = if escaped { lo + 1 } else { lo };
+if lo == s {
+nodes = 1;
+last = s;
+p = s + 1;
+}
+// The second byte 6 after the string's last `high` piece: the only one a piece reads it at (0: none).
+let mut after2 = 0usize;
+after2 = a_in;
+let mut x = p;
+let (mut lead, mut quote) = unsafe { marks(src, x, 0x5c, 0x22) };
+// A content's start where no part starts at it: the first, the token's; each after a piece, the piece's.
+if lo == s && (lead | quote) & 1 == 0 {
+nodes += 1;
+last = p;
+}
+loop {
+if lead.wrapping_sub(1) & quote != 0 {
+let c = x + quote.trailing_zeros() as usize;
+if c < hi {
+e = c + 1;
+}
+break;
+}
+if lead == 0 {
+x += 32;
+if x >= hi {
+break;
+}
+(lead, quote) = unsafe { marks(src, x, 0x5c, 0x22) };
+continue;
+}
+let q = x + lead.trailing_zeros() as usize;
+if q >= hi {
+break;
+}
+p = q;
+// The grammar's errors at an escape, from its bytes: its second byte `y`.
+let y = p + 1;
+// Its second byte decided once: the words', the checks at the gate's.
+match src[y] {
+0x75 => {
+// Not the low half of the pair the escape 6 before checked (`escaped_string`'s `low_checked`): there no error
+// holds.
+if after2 != y {
+// The 4 digits as a number (simdjson's `hex_to_u32_nocheck`): a byte not hex puts bits past them.
+let cp = HEX_VALUE[usize::from(src[y + 1])] << 12 | HEX_VALUE[usize::from(src[y + 2])] << 8 | HEX_VALUE[usize::from(src[y + 3])] << 4 | HEX_VALUE[usize::from(src[y + 4])];
+let n7 = HEX_VALUE[usize::from(src[y + 7])] << 12 | HEX_VALUE[usize::from(src[y + 8])] << 8 | HEX_VALUE[usize::from(src[y + 9])] << 4 | HEX_VALUE[usize::from(src[y + 10])];
+// mask high
+let m2 = (0xd800..=0xdbff).contains(&cp);
+// mask low
+let m3 = (0xdc00..=0xdfff).contains(&cp);
+// \u without four hex digits
+if cp > 0xffff {
+return Err(y as u32);
+}
+// a lone high surrogate
+if m2 && !(matches!(src[y + 5], 0x5c) && matches!(src[y + 6], 0x75) && (0xdc00..=0xdfff).contains(&n7)) {
+return Err(y as u32);
+}
+// a lone low surrogate
+if m3 {
+return Err(y as u32);
+}
+if m2 {
+after2 = y + 6;
+}
+}
+}
+0x22 | 0x5c | 0x2f | 0x62 | 0x66 | 0x6e | 0x72 | 0x74 => {}
+_ => return Err(p as u32),
+}
+nodes += 1;
+last = p;
+p += 2;
+x = p;
+(lead, quote) = unsafe { marks(src, x, 0x5c, 0x22) };
+if (lead | quote) & 1 == 0 {
+nodes += 1;
+last = p;
+}
+}
+out[0] = nodes;
+out[1] = last as u32;
+out[2] = e as u32;
+out[3] = if after2 >= hi { after2 as u32 } else { 0 };
+Ok(())
+}
+
 /// `string`, its pieces leaves, read at the next record (`ip`): the token's end. `n`: the numbers of its nodes written with its
 /// caller's key, as each place gives them.
 #[inline(always)]

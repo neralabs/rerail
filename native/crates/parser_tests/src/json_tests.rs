@@ -1545,3 +1545,79 @@ fn the_number_automaton_is_its_check() {
     }
     eprintln!("{checked} strings, {matched} matched");
 }
+
+/// A long string's pieces (`one_loop`'s `region`: `string_piece`, the long pass's walk of a chunk of its bytes) sum to
+/// its read: over strings of plain bytes, escapes, `\u` pairs, lone halves, bad escapes and bad digits, cut in pieces
+/// of 3 to 64 bytes, each resumed in the escaped state at its start and the checks' state of the piece before, their
+/// nodes, last node, end and refusal are `token_at`'s of the whole.
+#[test]
+fn a_strings_pieces_are_its_read() {
+    let parts: [&str; 12] = ["a", "xyz", "\\n", "\\\\", "\\\"", "\\u0041", "\\uD83D\\uDE00", "\\uD83D", "\\uDE00", "\\x", "\\u12G4", "\\uD83Dz"];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = |m: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % m as u64) as usize
+    };
+    let (mut strings, mut walks, mut refused) = (0, 0, 0);
+    for _ in 0..3000 {
+        let k = rand(40);
+        let mut body = String::new();
+        for _ in 0..k {
+            // Mostly good parts, a lone half or a bad one in about 1 string of 4 (a lone high half before a lone low
+            // one a pair).
+            let p = if rand(4 * k.max(1)) == 0 { 7 + rand(5) } else { rand(7) };
+            body.push_str(parts[p]);
+        }
+        let file = format!("[\"{body}\"]").into_bytes();
+        let buf = rerail_json_aot::padded(&file);
+        let lx = rerail_json_aot::lex(&buf, file.len());
+        let want = rerail_json_aot::middle::token_at(&buf, &lx, 1);
+        let s = 1usize;
+        // Each byte's state: an escape's second (the reference's walk of the string).
+        let mut escaped = vec![false; buf.len()];
+        let mut i = s + 1;
+        while i < file.len() && buf[i] != b'"' {
+            if buf[i] == b'\\' {
+                escaped[i + 1] = true;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        strings += 1;
+        for c in [3usize, 5, 7, 8, 13, 32, 33, 64] {
+            let (mut nodes, mut last, mut end, mut err, mut a) = (0u32, 0u32, 0u32, rerail_json_aot::middle::NONE, 0usize);
+            let mut lo = s;
+            while lo < file.len() && end == 0 {
+                let hi = if lo == s { s + c } else { lo + c };
+                let mut out = [0u32; 4];
+                // SAFETY: the padded source; the pieces in the token's bytes.
+                match unsafe { rerail_json_aot::string_piece(&buf, s, lo, hi, escaped[lo], a, &mut out) } {
+                    Ok(()) => {
+                        nodes += out[0];
+                        if out[0] != 0 {
+                            last = out[1];
+                        }
+                        end = out[2];
+                        a = out[3] as usize;
+                    }
+                    Err(x) => {
+                        err = x;
+                        break;
+                    }
+                }
+                walks += 1;
+                lo = hi;
+            }
+            if want.err != rerail_json_aot::middle::NONE {
+                refused += 1;
+                assert_eq!(err, want.err, "{body:?} in pieces of {c}: the refusal");
+            } else {
+                assert_eq!((nodes, last, end, err), (want.nodes, want.last, want.end, want.err), "{body:?} in pieces of {c}");
+            }
+        }
+    }
+    eprintln!("{strings} strings, {walks} pieces walked, {refused} refusals equal");
+}

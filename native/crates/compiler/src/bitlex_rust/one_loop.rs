@@ -614,8 +614,10 @@ impl Lp<'_, '_> {
         // The pieces' words of two bytes, the lead's, decided by their second byte once (`escaped_string`'s `c`): the
         // gate's bytes its checks' arm, the other words' an arm of none, any other byte refused.
         let seconds: Option<Vec<u8>> = (*len == 2 && words.iter().all(|w| w.len() == 2)).then(|| words.iter().map(|w| w[1]).collect());
+        let mut resume: Option<Option<String>> = Some(None);
         let state = match crate::bitlex_piece_checks::piece_checks(self.g.x.lexer, part_start, Some(quote)) {
             Ok(pc) => {
+                resume = pc.resume.clone();
                 match (&pc.gate, &seconds) {
                     (Some((g, head, inside)), Some(sec)) if sec.iter().any(|b| g[usize::from(*b)]) && (0..256).all(|b| !g[b] || sec.contains(&(b as u8))) => {
                         let gb: Vec<u8> = sec.iter().copied().filter(|b| g[usize::from(*b)]).collect();
@@ -636,6 +638,56 @@ impl Lp<'_, '_> {
         // stage 2 reads past no bound.
         let bound = if !rd.regions.is_empty() && rd.regions.iter().all(|r| crate::bitlex_lex_rust::refuses_open_at_end(self.g.x.lexer, &r.kind)) { String::new() } else { "if x >= len {\nreturn Err(s as u32);\n}\n".to_owned() };
         let test = if t == T::No { format!("match peek(src, starts, i) {{\n{} => {{}}\n_ => return Err(at(src, starts, i)),\n}}\n", pattern(&self.bytes_of(self.token(&o)?.0))) } else { String::new() };
+        // The long pass's piece of it (`{kind}_piece`): the read from a place inside it, where its checks' state is
+        // resumable.
+        if let Some(after) = &resume {
+            let name = ident(kind);
+            let (a_set, a_out) = match after {
+                Some(v) => (format!("{v} = a_in;\n"), format!("if {v} >= hi {{ {v} as u32 }} else {{ 0 }}")),
+                None => ("let _ = a_in;\n".to_owned(), "0".to_owned()),
+            };
+            let piece = format!(
+                "/// `{kind}`'s piece from `lo` to `hi` (the long pass's: a `{kind}` a long token from `s`, a chunk of its bytes a piece),\n\
+                 /// its read (`{name}`'s) resumed at `lo` in tier 1's state there (`escaped`: byte `lo` an escape's second), its\n\
+                 /// checks' state the piece before's (`a_in`). Into `out`: its nodes (each counted by the piece its start is found\n\
+                 /// in: the node and its first content by the first piece, a piece and the content after it by the piece's), the\n\
+                 /// last one's start, its end where its closer is in the piece (else 0), and its checks' state where it reads past\n\
+                 /// `hi` (else 0); or the byte it is refused at.\n\
+                 #[inline(always)]\n\
+                 pub unsafe fn {name}_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<(), u32> {{\n\
+                 let (mut nodes, mut last, mut e) = (0u32, 0usize, 0usize);\n\
+                 let mut p = if escaped {{ lo + 1 }} else {{ lo }};\n\
+                 if lo == s {{\nnodes = 1;\nlast = s;\np = s + 1;\n}}\n\
+                 {state}{a_set}\
+                 let mut x = p;\n\
+                 let (mut lead, mut quote) = unsafe {{ marks(src, x, {lead:#04x}, {quote:#04x}) }};\n\
+                 // A content's start where no part starts at it: the first, the token's; each after a piece, the piece's.\n\
+                 if lo == s && (lead | quote) & 1 == 0 {{\nnodes += 1;\nlast = p;\n}}\n\
+                 loop {{\n\
+                 if lead.wrapping_sub(1) & quote != 0 {{\n\
+                 let c = x + quote.trailing_zeros() as usize;\n\
+                 if c < hi {{\ne = c + 1;\n}}\n\
+                 break;\n\
+                 }}\n\
+                 if lead == 0 {{\nx += 32;\nif x >= hi {{\nbreak;\n}}\n(lead, quote) = unsafe {{ marks(src, x, {lead:#04x}, {quote:#04x}) }};\ncontinue;\n}}\n\
+                 let q = x + lead.trailing_zeros() as usize;\n\
+                 if q >= hi {{\nbreak;\n}}\n\
+                 p = q;\n{check}\
+                 nodes += 1;\n\
+                 last = p;\n\
+                 p += {len};\n\
+                 x = p;\n\
+                 (lead, quote) = unsafe {{ marks(src, x, {lead:#04x}, {quote:#04x}) }};\n\
+                 if (lead | quote) & 1 == 0 {{\nnodes += 1;\nlast = p;\n}}\n\
+                 }}\n\
+                 out[0] = nodes;\nout[1] = last as u32;\nout[2] = e as u32;\nout[3] = {a_out};\n\
+                 Ok(())\n\
+                 }}\n\n"
+            );
+            if !self.method_code.borrow().contains(&piece) {
+                self.method_code.borrow_mut().push(piece);
+            }
+        }
         // The read, a method of its own (`string` in the lean parser), the node's number its caller's.
         let ns = self.method(&ident(kind), &format!("`{kind}`, its pieces leaves"), |key| {
             let node = self.number(kind, key)?;
