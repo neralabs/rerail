@@ -10,7 +10,7 @@ import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "
 import { applyCodeRuleConfig, CodeRuleOptionError } from "../code-rule/code-rule-options.js";
 import { codeRuleSchema, type CodeRule } from "../code-rule/code-rule-schema.js";
 import { stableJsonText } from "../stable-json.js";
-import type { RerailRule } from "./rerail-rules/rerail-rule.js";
+import type { RerailOptionTakes, RerailRule } from "./rerail-rules/rerail-rule.js";
 import type { RuleCatalog, RuleConfig } from "./repository-model.js";
 
 export type ConfiguredCodeRule = { readonly ok: true; readonly rule: CodeRule | RerailRule } | { readonly ok: false; readonly reason: string };
@@ -74,22 +74,37 @@ function isFactValue(value: unknown): boolean {
 }
 
 /**
+ * Whether `value`, written as JSON, is one `takes` says its option takes: its pattern matches the text whole. A
+ * pattern JavaScript does not read (the engine read it) takes nothing, so the setting is refused rather than unchecked.
+ */
+function taken(takes: RerailOptionTakes, value: unknown): boolean {
+  try {
+    return new RegExp(`^(?:${takes.pattern})$`, "u").test(JSON.stringify(value));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Why `value` cannot be option `name` of `rule`, or undefined: the name is no run setting's, the rule reads the option
- * (any name, where the engine cannot list those it reads), the value is one fact or a list of them, and a list where
- * the rule reads the option only as a list's items (a value that is no list would reach it as nothing).
+ * (any name, where the engine cannot list those it reads), the value is one fact or a list of them, a list where the
+ * rule reads the option only as a list's items (a value that is no list would reach it as nothing), and one the rule
+ * states the option takes, where it states any (`option_takes`).
  */
 function rerailOptionProblem(rule: RerailRule, name: string, value: unknown): string | undefined {
   if (rule.runSettings.includes(name)) return `config.${name}: \`${name}\` is the name of a run's own setting, which no option takes`;
   if (!rule.anyOption && !rule.options.includes(name)) return `config.${name}: \`${name}\` is not an option this rule reads`;
   if (rule.listOptions.includes(name) && !Array.isArray(value)) return `config.${name}: must be an array`;
   const values = Array.isArray(value) ? value : [value];
-  return values.every(isFactValue) ? undefined : `config.${name}: must be text, a number, true, false or null, or a list of them`;
+  if (!values.every(isFactValue)) return `config.${name}: must be text, a number, true, false or null, or a list of them`;
+  const refusing = rule.optionTakes.find(takes => takes.name === name && !taken(takes, value));
+  return refusing === undefined ? undefined : `config.${name}: must be ${refusing.what}`;
 }
 
 /**
  * `rule` with `config`: each name an option the rule reads, each value one an `option` fact holds, a list where the
- * rule reads only a list's items. The rule states no type or allowed values, so nothing else is checked: it decides
- * what a value it does not expect means. The rule is unchanged.
+ * rule reads only a list's items, and one the rule states the option takes (`option_takes`). The rule states no type,
+ * so nothing else is checked: it decides what a value it does not expect means. The rule is unchanged.
  */
 function configuredRerail(rule: RerailRule, config: RuleConfig): ConfiguredCodeRule {
   const problem = Object.entries(config).map(([name, value]) => rerailOptionProblem(rule, name, value)).find(found => found !== undefined);

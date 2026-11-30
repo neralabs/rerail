@@ -34,6 +34,7 @@ export const keptDescriptionSchema = z.object({
   listOptions: z.array(z.string()).default([]),
   anyOption: z.boolean().default(false),
   runSettings: z.array(z.string()).default([]),
+  optionTakes: z.array(z.object({ name: z.string(), pattern: z.string(), what: z.string() })).default([]),
   files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
 }) satisfies z.ZodType<RerailDescription>;
 

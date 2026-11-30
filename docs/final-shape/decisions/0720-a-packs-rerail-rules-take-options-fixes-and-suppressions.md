@@ -34,11 +34,20 @@ the one floor the release scripts knew for them.
    (`!option("option", _)`). A value comes from where a JSON rule's does: a rule setting's `config`, a pack's `config`
    in `.rerail/packs.json`, a port's options mapped from the repository's linter config. `configureBundledCodeRule`
    refuses a name the rule does not read, as it refuses an option a JSON rule does not declare, and a value that is no
-   fact (text, a number, true, false, null, or a list of them). The rule states no type and no allowed values, so
-   none is checked: a value the rule does not expect is the rule's to give a meaning. A name its rules read by
+   fact (text, a number, true, false, null, or a list of them). The rule states no type, so none is checked: a value
+   the rule does not expect is the rule's to give a meaning. A name its rules read by
    `option_item` alone (`listOptions`, read from the rule, not declared) takes only a list, since any other value gives
    that read no row: `configureBundledCodeRule` refuses it (`config.allow: must be an array`), and a repository's ESLint
-   option of another shape is noted as not mapped, as the JSON port's declared list noted it. That is less than a JSON rule's
+   option of another shape is noted as not mapped, as the JSON port's declared list noted it. Where a rule means only
+   some values of an option, it says so in its own logic, as facts of core.rerail's `option_takes(name, pattern,
+   what)`: the values whose JSON text (`10`, `"10"`, `1.5`) the regex matches whole, and which those are in words. The
+   engine runs nothing on them; `describeRr` lists them (`optionTakes`, refusing a file whose pattern is no regex it
+   reads), and `configureBundledCodeRule` refuses any other value of the option (`config.ceiling: must be a whole
+   number of at least 1`), as a JSON rule's declaration refused it. The complexity pack's library states its
+   `ceiling` so (`[1-9][0-9]*`): a JSON number is how the option's integer reaches the facts, `to_number` reads 1.5
+   as 1 and 0 flags every function, so 0, 1.5 and "10" are refused where they are set, as the JSON rules' integer
+   count refused them. An option with no `option_takes` fact takes any fact value, as before; nothing else changes
+   how options are read or run. That is less than a JSON rule's
    declaration checks, on purpose: the alternative was a JSON declaration in every rule file, which the first draft of
    this decision had (the converter's `.options {…}` line) and no hand-written rule carries. The rule's file is not
    rewritten: the checkout catalog keeps the values with the rule (`RerailRuleEntry.config`, and in its line of the

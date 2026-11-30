@@ -36,10 +36,12 @@
 .decl cc_ccn(f: node, k: number)
 cc_ccn(f, 1 + count : { cc_decision(n, i), within_stop(n, f, cc_boundary) }) :- kind(f, b), cc_boundary(b).
 
-// cc_ceiling(c): the `ceiling` option, else 6.
+// cc_ceiling(c): the `ceiling` option, else 6. The option takes a whole number of at least 1, written as one: Rerail
+// refuses a setting of 0, 1.5 or "10" (option_takes), as the JSON rules' integer count refused them.
 .decl cc_ceiling(c: number)
 cc_ceiling(to_number(v)) :- option("ceiling", v).
 cc_ceiling(6) :- !option("ceiling", _).
+option_takes("ceiling", "[1-9][0-9]*", "a whole number of at least 1").
 
 .decl cc_report(f: node, msg: symbol)
 cc_report(f, cat("`", x, "` has cyclomatic complexity ", to_string(k), ", over the ceiling of ", to_string(c),

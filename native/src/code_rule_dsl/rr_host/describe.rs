@@ -100,6 +100,7 @@ fn described(path: &Path) -> Result<Value, String> {
     let (program, files) = checked(path)?;
     let header = Header::of(&program.settings).map_err(|e| format!("{}: {e}", path.display()))?;
     let options = Options::of(&program).map_err(|e| format!("{}: {e}", path.display()))?;
+    let takes = option_takes(&program).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(json!({
         "path": path, "ok": true, "id": header.id, "revision": header.revision, "description": header.description,
         "mode": header.mode, "language": header.language,
@@ -108,8 +109,33 @@ fn described(path: &Path) -> Result<Value, String> {
         "tests": tests(path)?,
         "violations": violations(&program, &header.id),
         "options": options.names, "listOptions": options.lists, "anyOption": options.any, "runSettings": super::run::RUN_SETTINGS,
+        "optionTakes": takes,
         "files": read_files(path, &files)?,
     }))
+}
+
+/// What the policy states an option of it takes: core.rerail's `option_takes(name, pattern, what)` facts, its
+/// includes' among them (an included file's before the file's own), each `{name, pattern, what}`: a value whose JSON
+/// text the regex `pattern` matches whole, `what` saying which in words. The rule reads no other value of the option as
+/// it means to, so the product refuses a setting that gives one (decision 0720 §1). An error for a fact that is no
+/// three texts, or whose pattern is no regex the engine reads.
+fn option_takes(program: &Program) -> Result<Vec<Value>, String> {
+    let text = |value: Option<&FactValue>| match value {
+        Some(FactValue::Str(text)) => Some(text.as_str().to_owned()),
+        _ => None,
+    };
+    let rows = program.facts.get("option_takes").into_iter().flatten();
+    rows.map(|row| {
+        let (Some(name), Some(pattern), Some(what)) = (text(row.first()), text(row.get(1)), text(row.get(2))) else {
+            return Err("an option_takes fact is no three texts: option_takes(name, pattern, what)".to_owned());
+        };
+        if let Err(error) = regex::Regex::new(&format!("^(?:{pattern})$")) {
+            let reason = error.to_string().lines().last().unwrap_or_default().trim_start_matches("error: ").to_owned();
+            return Err(format!("option_takes({name:?}, {pattern:?}, …) gives no regex the engine reads ({reason})"));
+        }
+        Ok(json!({"name": name, "pattern": pattern, "what": what}))
+    })
+    .collect()
 }
 
 /// The policy's `.violation`s, each once in the order its `violation` rules come (`finding_of`), with the `suppress`

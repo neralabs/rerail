@@ -387,6 +387,11 @@ export type RrDescription =
       anyOption: boolean;
       /** The names of a run's own settings, which share the object a run's option values come in: no option takes one. */
       runSettings: string[];
+      /**
+       * What the rule states an option of it takes (core.rerail's `option_takes` facts): a value whose JSON text the
+       * regex `pattern` matches whole, `what` saying which in words. Any other value of that option is refused.
+       */
+      optionTakes: { name: string; pattern: string; what: string }[];
       /** The rule file, then each file it includes: canonical path and the SHA-256 (hex) of its bytes. */
       files: { path: string; sha256: string }[];
     }

@@ -39,6 +39,15 @@ export interface RerailViolation {
   readonly fixes: readonly string[];
 }
 
+/** What a `.rerail` rule states one of its options takes (`option_takes(name, pattern, what)`, core.rerail). */
+export interface RerailOptionTakes {
+  readonly name: string;
+  /** A regex a value's JSON text (`10`, `"10"`) must match whole. */
+  readonly pattern: string;
+  /** Which values those are, in words: "a whole number of at least 1". */
+  readonly what: string;
+}
+
 /**
  * The JSON rule's `violation.suppress` key each tool a `.rerail` `suppress` line may name stands for: Ruff's and
  * flake8's comments are `# noqa`. Set-up reads a port's linters by these, and check 2 its tool's comments.
@@ -85,6 +94,11 @@ export interface RerailRule extends RerailRuleDocument {
   readonly listOptions: readonly string[];
   /** The names of a run's own settings (`inputFiles`, `dialect`, …), which no option takes, as the engine names them. */
   readonly runSettings: readonly string[];
+  /**
+   * The values its documents state an option takes (`option_takes`, decision 0720 §1): a value of option `name` whose
+   * JSON text `pattern` matches whole. A value one of them does not take is refused, as `what` says.
+   */
+  readonly optionTakes: readonly RerailOptionTakes[];
   /** Its documents' `.violation`s and those of the files they include. */
   readonly violations: readonly RerailViolation[];
   /** Its other documents, as `pack.json` lists them (`parts`): each its own language, all run as this rule. */
@@ -164,6 +178,8 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
     listOptions: listOptionsOf(all),
     anyOption: all.some(described => described.anyOption),
     runSettings: first.described.runSettings,
+    // A library its documents include states its facts in each of them: each statement once.
+    optionTakes: [...new Map(all.flatMap(described => described.optionTakes).map(takes => [JSON.stringify(takes), takes])).values()],
     violations: all.flatMap(described => described.violations),
     parts: parts.map(documentOf),
   };

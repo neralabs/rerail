@@ -136,6 +136,7 @@ describe("describeRerailPolicies", () => {
       listOptions: [],
       anyOption: false,
       runSettings: expect.arrayContaining(["inputFiles", "dialect"]),
+      optionTakes: [],
       // The rule file first, then what it reads, as the engine read it: `core.rerail`, then its own library file.
       files: [
         { path: rule, sha256: sha256(SHOUT) },

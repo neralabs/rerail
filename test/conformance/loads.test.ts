@@ -109,7 +109,7 @@ test("loads fails a document written for an earlier contract and compiles it as 
 /** The engine's reading of a `.rerail` document: id, mode, language and scope as given, the rest empty. */
 const reading = (path: string, id: string, over: Partial<Extract<RrDescription, { ok: true }>> = {}): RrDescription => ({
   path, ok: true, id, revision: 1, description: null, mode: "steer", language: "python",
-  scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: ["C"], tests: 0, violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], files: [],
+  scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: ["C"], tests: 0, violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], optionTakes: [], files: [],
   ...over,
 });
 

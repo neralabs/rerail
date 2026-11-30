@@ -1251,8 +1251,9 @@ impl LibraryFile {
 /// reused while every file it read hashes the same, so only an edit to a file it read (or a
 /// file appearing where an include looked) reads and lowers it again.
 /// The relations `core.rerail` declares for libraries to derive: the engine reads them (decision 0055's embeds).
-/// And the documents they load (t21 E2).
-pub const LIBRARY_DERIVED: [&str; 3] = ["embed", "embed_value", "load"];
+/// And the documents they load (t21 E2), and the values a rule states its options take (`option_takes`, which
+/// `describeRr` reads; decision 0720 §1).
+pub const LIBRARY_DERIVED: [&str; 4] = ["embed", "embed_value", "load", "option_takes"];
 /// The library's programs the engine adds to a run itself (decision 0076's import components).
 const ENGINE_FILES: [&str; 1] = ["components.rerail"];
 

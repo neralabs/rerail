@@ -571,6 +571,11 @@
 // option_item("memberSyntaxSortOrder", 0, "none"): element i of a list-valued option, from 0, so its order
 // is kept. A boolean option is "true" or "false"; a list option has no `option` row.
 .decl option_item(name: symbol, i: number, v: symbol) extensible
+// option_takes("ceiling", "[1-9][0-9]*", "a whole number of at least 1"): a rule states, as facts, the values an
+// option of it takes: those whose JSON text the regex matches whole (10 is `10`, "10" is `"10"`), the last column
+// saying which in words. The engine runs nothing on them; describeRr lists them, and Rerail refuses a setting, or a
+// pack's config, that gives the option another value. An option with none takes any value an `option` fact holds.
+.decl option_takes(name: symbol, pattern: symbol, what: symbol) extensible
 // signed_list("allow/exec.txt", "scripts/build.py"): approved exceptions; the signature check is native so a
 // rule cannot accept an edited list. A list whose signature fails has no rows, and an input_error row instead.
 .decl signed_list(path: symbol, entry: symbol)  // entries of a signed allowlist; refused if the signature fails

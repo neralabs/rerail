@@ -712,6 +712,30 @@ fn describe_lists_the_options_a_rule_reads_only_as_lists() {
     assert_eq!((rows[1]["listOptions"].clone(), rows[1]["anyOption"].clone()), (json!([]), json!(true)), "{:#}", rows[1]);
 }
 
+/// Decision 0720 §1: the values a rule states an option takes, as `option_takes` facts, its library's among them, are
+/// listed, an included file's before the file's own; a file whose pattern is no regex the engine reads is refused, and
+/// one stating none lists none.
+#[test]
+fn describe_lists_the_values_a_rule_states_its_options_take() {
+    let rule = |body: &str| format!(".policy \"rr-host-takes\" revision 1\n.language python\n.mode log\n.violation Long(at: node) \"too long\"\n{body}\nLong(c) :- kind(c, \"call\"), option(\"max\", _).\n");
+    let library = "option_takes(\"max\", \"[1-9][0-9]*\", \"a whole number of at least 1\").\n";
+    let stated = rule("#include \"lib/takes.rerail\"\noption_takes(\"mode\", \"\\\"(?:strict|loose)\\\"\", \"\\\"strict\\\" or \\\"loose\\\"\").");
+    let none = rule("");
+    let unread = rule("option_takes(\"max\", \"[1-9\", \"a number\").");
+    let root = folder("rr-host-describe-takes", &[("lib/takes.rerail", library), ("stated.rerail", &stated), ("none.rerail", &none), ("unread.rerail", &unread)]);
+    let rows = describe::describe(&[root.join("stated.rerail"), root.join("none.rerail"), root.join("unread.rerail")]);
+    let _ = std::fs::remove_dir_all(&root);
+    let takes = |name: &str, pattern: &str, what: &str| json!({"name": name, "pattern": pattern, "what": what});
+    assert_eq!(
+        rows[0]["optionTakes"],
+        json!([takes("max", "[1-9][0-9]*", "a whole number of at least 1"), takes("mode", "\"(?:strict|loose)\"", "\"strict\" or \"loose\"")]),
+        "{:#}",
+        rows[0]
+    );
+    assert_eq!(rows[1]["optionTakes"], json!([]), "{:#}", rows[1]);
+    assert!(rows[2]["error"].as_str().is_some_and(|error| error.contains("option_takes(\"max\", \"[1-9\", …) gives no regex the engine reads")), "{:#}", rows[2]);
+}
+
 /// A policy given a value under a run setting's name does not run, and the others run without it: the value would be
 /// the run's own setting.
 #[test]

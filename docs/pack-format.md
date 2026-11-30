@@ -346,9 +346,12 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   `config`, a pack's `config` in `.rerail/packs.json` and a port's options in the repository's linter config give them
   values, and the run hands the rule its values as those facts: a boolean is `"true"` or `"false"`, a number is written
   as in JSON, and null is `"null"`. A name the rule does not read is refused, as an option a JSON rule does not declare
-  is. A value is text, a number, true, false or null, or a list of them; the rule states no type or allowed values, so
-  it decides what a value it does not expect means. No option takes the name of a run's own setting (`inputFiles`,
-  `dialect`, `toolCalls`, …): the engine refuses the file.
+  is. A value is text, a number, true, false or null, or a list of them; the rule states no type, so it decides what a
+  value it does not expect means. Where it means only some values, it states them as facts of core's `option_takes`:
+  `option_takes("ceiling", "[1-9][0-9]*", "a whole number of at least 1").` takes a value whose JSON text the regex
+  matches whole (`10`, not `0`, `1.5` or `"10"`), and Rerail refuses a setting or a pack's `config` that gives the
+  option any other value, saying `config.ceiling: must be a whole number of at least 1`. No option takes the name of a
+  run's own setting (`inputFiles`, `dialect`, `toolCalls`, …): the engine refuses the file.
 - **Fixes.** `fix [safe] F "title"` under a `.violation` offers fix F, whose rules end in edits:
   ``F(b, _) => replace(b, `{$b}`).`` A fix's edits are those of every rule of it that holds for the finding, and a
   finding carries its first fix, in the order of the `fix` lines, whose edits do not overlap, composed into one
