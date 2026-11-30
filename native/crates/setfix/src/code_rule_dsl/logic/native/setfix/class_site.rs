@@ -329,8 +329,15 @@ enum Form<'a> {
     /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
     Group(&'a rerail_blocks::relation::Relation, usize),
     /// A view's source's rows of the key by its index of the key's `lead`th column, those that pass the view's
-    /// filters (`View::find_keyed_into`); the step checks every key.
-    Source(&'a View, &'a [usize], usize, RefCell<Vector<u32>>),
+    /// filters (`View::find_keyed_into`); the step checks every key. The last key's rows are kept with the key (its
+    /// `nkeys` values, none before the first probe), and a probe of the same key reads them again: the walk's memo
+    /// (`LastProbe::memo`). A probe by a constant kind looked the view up for each of `reference_def`'s 480 rows.
+    Source(&'a View, &'a [usize], usize, RefCell<(Vector<u32>, Option<[i64; MAX_KEY]>)>),
+    /// A membership test of a view (a semi or anti probe that reads no column and tests nothing else): the source's
+    /// own test of the key (`View::tests_keys`), else its matches by the lead compared, as the walk's
+    /// (`cands::candidates`, `keys_tested`). A key held has one candidate, its answer (`Probed::exact`). Listing a
+    /// view's rows to test each of `reference_def`'s 289,634 `docof` keys was its class's costliest step.
+    Tested(&'a View, &'a [usize], usize, RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>),
     /// An input's rows of its one key column's value by its value-keyed index in the rows' block (`Csr::by_value`, the
     /// walk's read of a key no order, keyed column or block index finds): none where it has none.
     ByValue(&'a InRel, &'a Csr),
@@ -378,6 +385,10 @@ impl Probed for Ordered<'_> {
     fn empty(&self) -> bool {
         matches!(self.form, Form::None)
     }
+    #[inline(always)]
+    fn exact(&self) -> bool {
+        matches!(self.form, Form::Tested(..))
+    }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
@@ -422,15 +433,35 @@ impl Probed for Ordered<'_> {
                 }
             }
             Form::Source(v, cols, lead, buf) => {
-                let mut buf = buf.borrow_mut();
+                let (buf, last) = &mut *buf.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 for j in 0..n {
                     for (q, k) in key[..nkeys].iter_mut().enumerate() {
                         *k = kv[q * CHUNK + j];
                     }
-                    buf.clear();
-                    v.find_keyed_into(cols, &key[..nkeys], *lead, &mut buf);
-                    self.push_ids(j as u16, &buf, spans);
+                    if last.is_none_or(|l| l[..nkeys] != key[..nkeys]) {
+                        v.find_keyed_into(cols, &key[..nkeys], *lead, buf);
+                        *last = Some(key);
+                    }
+                    self.push_ids(j as u16, buf, spans);
+                }
+            }
+            Form::Tested(v, cols, lead, cursor) => {
+                let mut cursor = cursor.borrow_mut();
+                let mut key = [0i64; MAX_KEY];
+                for j in 0..n {
+                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
+                        *k = kv[q * CHUNK + j];
+                    }
+                    let key = &key[..nkeys];
+                    let held = v.tests_keys(cols, key, *lead, &mut cursor).unwrap_or_else(|| {
+                        let mut hit = false;
+                        v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| v.src.value(r as usize, v.cols[c]) == k));
+                        hit
+                    });
+                    if held {
+                        spans.push((j as u16, 0, 1));
+                    }
                 }
             }
             &Form::ByValue(rel, ix) => {
@@ -469,9 +500,8 @@ pub(super) struct Heads<'a> {
 
 struct HeadState<'a> {
     terms: Vec<Out>,
-    /// Where a term is a made text (`Out::Made`): the run's book, its texts' atoms so far (by their places in it),
-    /// and the walk's interner they are interned by, as the walk's `text_value` interns a text the head reads.
-    made: Option<(Texts, Vec<i64>, &'a mut Interner)>,
+    /// Where a term is a made text (`Out::Made`): its rows held until the run's texts are interned in one batch.
+    made: Option<MadeHead<'a>>,
     fresh: &'a mut [Fresh],
     head: usize,
     rel: Option<&'a Rel>,
@@ -482,6 +512,100 @@ struct HeadState<'a> {
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
+}
+
+/// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
+/// made terms' indexes into `order` (the book's places in first-read order), then the texts not yet interned
+/// interned in one `intern_all`, the held rows' indexes read as their atoms, and the rows passed on. Per text, under
+/// the arena's lease and write lock, `syms.id` was the class's head's whole cost (91.7 ms of `reference_def`'s
+/// 0.26 s; the walk's 0.6 ms).
+struct MadeHead<'a> {
+    book: Texts,
+    /// Per book place, its index in `order` plus one (0: not read yet).
+    index: Vec<u32>,
+    order: Vec<usize>,
+    /// The atoms of `order`'s first texts, interned so far.
+    atoms: Vec<i64>,
+    held: Vec<i64>,
+    syms: &'a mut Interner,
+}
+
+impl MadeHead<'_> {
+    /// The index of book place `at`, the first read of it taking the next.
+    fn index(&mut self, at: usize) -> i64 {
+        if self.index.len() <= at {
+            self.index.resize(at + 1, 0);
+        }
+        if self.index[at] == 0 {
+            self.order.push(at);
+            self.index[at] = self.order.len() as u32;
+        }
+        i64::from(self.index[at] - 1)
+    }
+    /// The texts read since the last settle interned, one batch (a morsel's deferred values where the walk defers).
+    fn intern(&mut self) {
+        let new = &self.order[self.atoms.len()..];
+        if new.is_empty() {
+            return;
+        }
+        let book = self.book.borrow();
+        // SAFETY: the book's texts are its own (setfix's book holds every text it makes).
+        let texts: Vec<&str> = new.iter().map(|&at| std::str::from_utf8(unsafe { book.get(at as i64) }.unwrap_or(&[])).expect("a made text of texts")).collect();
+        if self.syms.deferred.is_some() {
+            for t in texts {
+                self.atoms.push(self.syms.id(t));
+            }
+            return;
+        }
+        match self.syms.atoms.intern_all(&texts) {
+            Ok(a) => self.atoms.extend(a.iter().map(|&a| i64::from(a))),
+            Err(e) => {
+                self.syms.failed.get_or_insert_with(|| e.to_string());
+                self.atoms.resize(self.order.len(), -1);
+            }
+        }
+    }
+}
+
+impl HeadState<'_> {
+    /// A row made (`row`): set aside, collected, or offered to the head's fresh rows up to the run's width cap.
+    fn emit(&mut self) {
+        if let Some(out) = &mut self.aside {
+            out.extend_from_slice(&self.row);
+            return;
+        }
+        if let Some(out) = &mut self.collect {
+            out.extend_from_slice(&self.row);
+            return;
+        }
+        let rel = self.rel.expect("a head relation where nothing collects");
+        if self.fresh[self.head].n + rel.n >= self.cap {
+            self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+            return;
+        }
+        self.fresh[self.head].emitted += 1;
+        self.fresh[self.head].offer(&self.row, rel);
+    }
+    /// The held rows (`MadeHead`) passed on, their texts interned in one batch.
+    fn settle(&mut self) {
+        let Some(mut m) = self.made.take() else { return };
+        m.intern();
+        let w = self.terms.len();
+        for r in m.held.chunks_exact(w) {
+            if self.error.is_some() {
+                break;
+            }
+            self.row.clear();
+            self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
+            self.emit();
+        }
+        m.held.clear();
+        self.made = Some(m);
+    }
+    /// The rows made so far, held ones too.
+    fn aside_len(&self) -> usize {
+        self.aside.as_ref().map_or(0, Vec::len) + self.made.as_ref().map_or(0, |m| if self.aside.is_some() { m.held.len() } else { 0 })
+    }
 }
 
 /// A head term as the class reads it: a slot of its row, a constant (a preset slot's too), or a slot holding a made
@@ -508,39 +632,22 @@ impl Sink for Heads<'_> {
                 st.row.push(match *t {
                     Out::Slot(s) => c.cols[s][r],
                     Out::Const(v) => v,
-                    Out::Made(s) => {
-                        // Each text of the book interned once a run, the first row that reads it: the walk's
-                        // `syms.id` of it (a morsel's deferred value where the walk defers).
-                        let (book, atoms, syms) = st.made.as_mut().expect("a made text's book");
-                        let at = c.cols[s][r] as usize;
-                        if atoms.len() <= at {
-                            atoms.resize(at + 1, i64::MIN);
-                        }
-                        if atoms[at] == i64::MIN {
-                            // SAFETY: the book's texts are its own (setfix's book holds every text it makes).
-                            let b = unsafe { book.borrow().get(at as i64) }.unwrap_or(&[]);
-                            atoms[at] = syms.id(std::str::from_utf8(b).expect("a made text of texts"));
-                        }
-                        atoms[at]
-                    }
+                    Out::Made(s) => st.made.as_mut().expect("a made text's book").index(c.cols[s][r] as usize),
                 });
             }
             st.n += 1;
-            if let Some(out) = &mut st.aside {
-                out.extend_from_slice(&st.row);
+            if let Some(m) = &mut st.made {
+                m.held.extend_from_slice(&st.row);
+                // A runaway's guard: the rows held are past the run's width cap.
+                if let Some(rel) = st.rel
+                    && m.held.len() / st.terms.len().max(1) >= st.cap
+                {
+                    st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
+                    return;
+                }
                 continue;
             }
-            if let Some(out) = &mut st.collect {
-                out.extend_from_slice(&st.row);
-                continue;
-            }
-            let rel = st.rel.expect("a head relation where nothing collects");
-            if st.fresh[st.head].n + rel.n >= st.cap {
-                st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
-                return;
-            }
-            st.fresh[st.head].emitted += 1;
-            st.fresh[st.head].offer(&st.row, rel);
+            st.emit();
         }
     }
 }
@@ -1408,6 +1515,13 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, us
 /// a component relation's best order and the rows no order holds (`Rel::probe_at`); an input's order or chain
 /// (`Csr::runs`), keyed column, or block index (`Csr::get`).
 fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>) -> Ordered<'a> {
+    ordered_as(j, store, src, kcols, cols, range, false)
+}
+
+/// `ordered`, of a probe that only tests its keys where `test` (a semi or anti reading no column, testing nothing
+/// else): a view's membership test (`Form::Tested`) where the walk's probe takes it.
+#[allow(clippy::too_many_arguments)]
+fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool) -> Ordered<'a> {
     let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
@@ -1418,7 +1532,9 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
             match &ix.block {
                 // A whole view's rows are its source's: an index of them in a block holds the source's rows.
                 Some((ib, i)) if v.whole() => Form::Group(ib.relation(), *i),
-                _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new(Vector::new())),
+                // The walk's branch (`cands::candidates`): a view's index read by its source, no sorted or composite read.
+                _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default())),
+                _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None))),
             }
         }
         (Src::In(rel, ix), _) => {
@@ -1918,7 +2034,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             fuse_into(&mut cols, &mut prog, f, &|c| c, &val, None);
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(k), i)).collect();
-        let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
+        let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
+        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test), kv, prog).bounded(ends);
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
         let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
         parts.push(match kind {
@@ -1935,7 +2052,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Term::Cat(..) => unreachable!("no class makes a joined head"),
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
-    let made = (!plan.made_head.is_empty()).then(|| (book.clone().expect("a made text's book"), Vec::new(), syms));
+    let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
     let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new) };
     let heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
@@ -1972,6 +2089,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Drive::Once => {}
                 Drive::Each(_, next) => {
                     let st = &mut *heads.st.borrow_mut();
+                    st.settle();
                     let out = st.collect.as_deref_mut().expect("a join run for each value collects");
                     if !next(out, &mut vals) {
                         break;
@@ -2044,7 +2162,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
             }
             let st = heads.st.borrow();
-            ends.push(st.aside.as_ref().map_or(0, Vec::len));
+            ends.push(st.aside_len());
             if st.error.is_some() || cut {
                 break;
             }
@@ -2084,6 +2202,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);
     let work = class_work(&out, &parts, &spans);
     let st = &mut *heads.st.borrow_mut();
+    if st.error.is_none() {
+        st.settle();
+    }
     match st.error.take() {
         Some(e) => Err(e),
         None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent }),

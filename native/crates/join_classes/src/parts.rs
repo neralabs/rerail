@@ -595,6 +595,12 @@ pub trait Probed: At {
     const EXACT: bool;
     /// Whether it holds no row.
     fn empty(&self) -> bool;
+    /// Whether every candidate holds its key, decided by the probe as built (`EXACT`, or a form whose candidate is
+    /// the answer of a membership test: setfix's `Tested`).
+    #[inline(always)]
+    fn exact(&self) -> bool {
+        Self::EXACT
+    }
     /// Each of the `n` rows' candidate places (their keys' values key by key in `kv`, `CHUNK` a key, then the
     /// probe's `ends`' values likewise), as
     /// `(row's place in the n, first place, past the last)`, in the rows' order, into `spans`.
@@ -954,10 +960,10 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// Whether place `p` holds row `j`'s keys (`kv`'s, key by key).
     #[inline(always)]
     fn holds(&self, p: u32, kv: &[i64], j: usize) -> bool {
-        if <D::Probed<'a> as Probed>::EXACT {
+        let x = &self.probed;
+        if <D::Probed<'a> as Probed>::EXACT || x.exact() {
             return true;
         }
-        let x = &self.probed;
         match self.keys.len() {
             1 => x.at(p, 0) == kv[j],
             2 => (x.at(p, 0) == kv[j]) & (x.at(p, 1) == kv[CHUNK + j]),
