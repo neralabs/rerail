@@ -84,8 +84,32 @@ the CPU (8.7 s against 10.3 s process CPU).
   else the planner's estimates); a relaunch grows them. Test: `strata_the_join_classes_run_are_the_cpus_rows`, thirteen
   rules of the first device test's kinds, alone and as one stratum, head empty and holding rows: each ran as its class
   (`Report::classes`), rows the CPU's; one launch without fan-out, two with (one room retry).
+- Step 4, recursive strata (2026-11-30): a recursive component runs its rounds on the classes, many rounds a launch
+  (`join_classes::device::run_rounds`). A launch: the heads' maps of the rows they have (`class_maps`), then round
+  after round of the component's rules' chains (the seeds the first round, the delta rules after), a gate kernel
+  between two (`class_gate`): it zeroes the distinct tables and the delta maps' half the round read, checks every
+  queue and head against its room, advances each head's rows (`n`, `lo`: its delta `lo..n`), and sizes the next
+  round's first phases from them, none once a round made no rows (the fixpoint) or a room was past (the launch's later
+  rounds do nothing; the host grows that room and launches again from the round it stopped at). A part over a head
+  (`ClassPart::over_head`) reads its delta or its rows so far by the round's words; a keyed one walks a map of the
+  head's rows (open addressing, a row plus one a slot) from its keys' slot to the first empty one, rows outside its
+  range skipped: a delta's map is two, a round's delta in one while the round's emits fill the other, so a delta probe
+  reads the delta alone. Each head's every-column map keeps its rows distinct across rounds (`cp_distinct`). A launch
+  runs 32 rounds first, more after (to 256). Setfix's classes name heads through `CompRows` (`head`, `map`);
+  `fixpoint_classes` makes every rule's class once (a rule with none: the component is the CPU's, before any launch),
+  places each head's rows as they lie, each with its round where the head keeps levels (the seeds' 1, as the CPU's),
+  and hands the component back after a narrow seed round (decision 0657's `narrow_work`: a first launch of one round).
+  Tests: `a_closures_rounds_on_the_device_are_its_rows` (join classes: a path of 40 edges in 26 rounds, one launch;
+  of 220 in 134 rounds, three launches, a head grown at a stop; each row once, both delta rules' rows into their
+  emits, one through the head's map), and setfix's device module: the closure's fixpoint the CPU's in at most two
+  launches (`a_recursive_stratum_on_the_device_is_the_cpus_fixpoint`), its levels the CPU's
+  (`a_leveled_recursion_on_the_device_has_the_cpus_levels`), its hand-back, a set head's map past half full. The
+  program's own room tests went with recursive strata leaving it: its budget's and arena's relaunches
+  (`a_stratum_is_one_launch_and_its_budgets_relaunches`), its rooms mapped in one program
+  (`a_recursive_components_rooms_are_mapped_as_its_rounds_reach_them`, and the leveled test's `RERAIL_ROOMS_MAPPED`
+  half), and its captures (`a_launch_captured_names_its_shapes_and_regions`).
 - Step 4, still to build: device forms of views (`ViewJoin`, `ViewSemi`, `ViewAnti`, a view's scan), texts
-  (`MadeText`, `TextIs`, `TextOp`, `NodeText`, text tests), `Func`, `Witness`; inputs of dead rows; recursive strata
-  (rounds in one launch over the heads' rows, their components' deltas and full rows); the levels' waves (three wave
-  tests lock the program's and are red while class strata run apart); the generator named from
-  `setfix::join_shape_parts`; the index builds (`ix_*`) out of `join_stages.uglykl`; then the program deleted.
+  (`MadeText`, `TextIs`, `TextOp`, `NodeText`, text tests), `Func`, `Witness`; inputs of dead rows; lattice heads of
+  recursive components; the levels' waves (three wave tests lock the program's and are red while class strata run
+  apart); the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of `join_stages.uglykl`;
+  then the program deleted.

@@ -2854,6 +2854,47 @@ impl Check {
     }
 }
 
+/// The rows a class on the device reads that are not an input's (decision 0724, step 4): a recursive component's
+/// heads, which its rounds read on the device (`join_classes::device::run_rounds`). `head(r)`: relation `r`'s head,
+/// its relation in its block and its place among the component's heads. `map(h, cols, delta)`: the place of head
+/// `h`'s map by columns `cols` (in order), of its delta or its rows so far, among the component's maps, made the
+/// first time one asks for it; a probe of the head keyed by them reads it.
+pub trait CompRows {
+    fn head(&self, r: usize) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>;
+    fn map(&self, h: usize, cols: &[u32], delta: bool) -> usize;
+}
+
+/// A stratum's inputs alone: no component's rows.
+pub struct Inputs;
+impl CompRows for Inputs {
+    fn head(&self, _: usize) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        None
+    }
+    fn map(&self, _: usize, _: &[u32], _: bool) -> usize {
+        unreachable!("no head, no map")
+    }
+}
+
+/// The rows an atom over `src` reads on the device: the block holding them, each of `cols` where it lies there (a
+/// whole view's source's column), and where a component's head, the head's place and whether its delta.
+fn source(j: &JoinRule, src: &Src, cols: &[usize], comp: &dyn CompRows) -> std::result::Result<(crate::code_rule_dsl::facts::rows::InBlock, Vec<usize>, Option<(usize, bool)>), &'static str> {
+    match src {
+        Src::In(rel, _) => {
+            let rel = j.bound(rel);
+            if rel.ndead > 0 {
+                return Err("an input of dead rows");
+            }
+            let (b, _) = super::device_placed(rel).ok_or("an input in no block")?;
+            Ok((b, cols.iter().map(|&x| super::owner_col(rel, x)).collect(), None))
+        }
+        &Src::Delta(r) | &Src::Full(r) => {
+            let (b, h) = comp.head(r).ok_or("an atom over a component's rows")?;
+            Ok((b, cols.to_vec(), Some((h, matches!(src, Src::Delta(_))))))
+        }
+        Src::FullMulti(..) => Err("an atom over a component's rows of several waves"),
+    }
+}
+
 /// A rule's class as the device runs it (decision 0724, step 4): its chain's parts' names, each part's record (the
 /// emit's last, its head's relation set when the head is made), and the blocks its relation-reading parts read, in
 /// the chain's order, each held while the run reads it (`InBlock`).
@@ -2869,7 +2910,7 @@ pub struct DeviceClass {
 /// the slots `preset` holds constants: or why it has none on the device. Its parts are the device's
 /// (`join_classes/src/parts.uglykl`) and read their inputs where their blocks hold them (`device_placed`), each probe
 /// by the relation's own index of its keys, built before (decision 0707); its head's terms are slots.
-pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -> std::result::Result<DeviceClass, &'static str> {
+pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], comp: &dyn CompRows) -> std::result::Result<DeviceClass, &'static str> {
     use rerail_join_classes::device::ClassPart;
     let kinds = plan.kinds(true).ok_or("no class of the form that collects")?;
     let preset_of = |s: usize| preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
@@ -2933,30 +2974,33 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
             Kind::Pass => ClassPart::pass(),
             Kind::ViewScan if q > 0 || !plan.first_consts => return Err("a view part (the device reads views in their blocks only)"),
             Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti | Kind::ViewScan => {
-                let Step::Atom { src: Src::In(rel, _), keys, binds, tests, .. } = step else { return Err("an atom over a component's rows (the device reads inputs in blocks)") };
+                let Step::Atom { src, keys, binds, tests, .. } = step else { return Err("an atom's part of no atom") };
                 // A range a later comparison makes of its rows (`Ranged`) only narrows what the CPU reads: the comparison
                 // is a step of its own, which the class's filter applies to every row the part reads.
-                let rel = j.bound(rel);
-                if rel.ndead > 0 {
-                    return Err("an input of dead rows");
-                }
-                let (b, _) = super::device_placed(rel).ok_or("an input in no block")?;
                 let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
                 if let Some(f) = fused {
                     let none = |_: usize| None;
                     fuse_into(&mut cols, &mut prog, f, &|c| c, &val, matches!(kind, Kind::Scan | Kind::ViewScan).then_some(&none as &dyn Fn(usize) -> Option<usize>));
                 }
-                // Each column where its relation's owner holds it (a whole view's source's).
-                let owned: Vec<usize> = cols.iter().map(|&x| super::owner_col(rel, x)).collect();
+                let (b, owned, over) = source(j, src, &cols, comp)?;
+                let nk = keys.len();
+                let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
                 let at = b.at as u64;
+                // A part over a component's head: its delta or rows so far, a keyed one through the head's map of its
+                // keys (`run_rounds`).
+                let headed = |p: ClassPart| match over {
+                    Some((h, d)) => p.over_head(h, d, (!key.is_empty()).then(|| comp.map(h, &key.iter().map(|&x| u32::from(x)).collect::<Vec<_>>(), d))),
+                    None => p,
+                };
                 let part = if kind == Kind::Scan {
                     if !keys.is_empty() {
                         return Err("a first atom keyed");
                     }
-                    ClassPart::scan(at, &owned, &prog)?
+                    headed(ClassPart::scan(at, &owned, &prog)?)
                 } else if kind == Kind::ViewScan {
-                    let nk = keys.len();
-                    let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
+                    if over.is_some() {
+                        return Err("a first atom keyed by constants over a component's rows");
+                    }
                     let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
                     let kv = keys.iter().enumerate().map(|(q, &(_, k))| match val(k) {
                         Val::Const(v) => Ok((v, owned[q])),
@@ -2964,35 +3008,26 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                     }).collect::<std::result::Result<Vec<(i64, usize)>, _>>()?;
                     ClassPart::scan_by(at, index, &kv, &owned[nk..], &prog)?
                 } else {
-                    let nk = keys.len();
-                    let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
-                    // No keys: every row, by id (`cp_bucket`), no index.
-                    let index = if key.is_empty() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
+                    // No keys: every row, by id (`cp_bucket`), no index; a head's through its map.
+                    let index = if key.is_empty() || over.is_some() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
                     let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
-                    ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?
+                    headed(ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?)
                 };
                 c.blocks.push(b);
                 part
             }
             Kind::Agg => {
                 let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { return Err("an aggregate's part of no aggregate") };
-                let Src::In(rel, _) = src else { return Err("an aggregate over a component's rows (the device reads inputs in blocks)") };
-                let rel = j.bound(rel);
-                if rel.ndead > 0 {
-                    return Err("an input of dead rows");
-                }
-                let (b, _) = super::device_placed(rel).ok_or("an input in no block")?;
                 // Its probe's columns: its keys', its tests', then the value's (the CPU's `AggSetup`'s).
                 let (mut cols, prog) = prog_of(keys, &[], tests);
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
                     cols.push(c);
                     cols.len() - 1
                 }));
-                let owned: Vec<usize> = cols.iter().map(|&x| super::owner_col(rel, x)).collect();
+                let (b, owned, over) = source(j, src, &cols, comp)?;
                 let nk = keys.len();
                 let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
-                // No keys: every row, by id (`cp_bucket`), no index.
-                let index = if key.is_empty() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
+                let index = if key.is_empty() || over.is_some() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
                 let kind = match kind {
                     ScalarKind::Count => 0,
@@ -3000,7 +3035,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                     ScalarKind::Max => 3,
                     _ => return Err("an aggregate of no fold the device has"),
                 };
-                let part = ClassPart::agg(b.at as u64, index, &kv, &owned[nk..], &prog, kind, col, bind, out)?;
+                let mut part = ClassPart::agg(b.at as u64, index, &kv, &owned[nk..], &prog, kind, col, bind, out)?;
+                if let Some((h, d)) = over {
+                    part = part.over_head(h, d, (!key.is_empty()).then(|| comp.map(h, &key.iter().map(|&x| u32::from(x)).collect::<Vec<_>>(), d)));
+                }
                 c.blocks.push(b);
                 part
             }

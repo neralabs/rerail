@@ -2443,7 +2443,7 @@ fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(us
     let mut out = Vec::new();
     for k in live(rules) {
         let (_, j, h) = rules[k];
-        let c = match super::device_class(j, &[]) {
+        let c = match super::device_class(j, &[], &super::Inputs) {
             Ok(c) => c,
             Err(why) => return refuse(why),
         };
@@ -3889,7 +3889,139 @@ pub(in crate::code_rule_dsl) fn fixpoint(seeds: &[(&Plan, &JoinRule, usize)], de
 }
 
 fn fixpoint_(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, usize)], heads: &[usize], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<(Vector<u64>, bool), String> {
-    on_lane("stratum rounds", seeds.len() + deltas.len(), || fixpoint_here(seeds, deltas, heads, store, names, fresh))
+    let why = match fixable(heads, store) {
+        Ok(()) => match on_lane("stratum class rounds", seeds.len() + deltas.len(), || fixpoint_classes(seeds, deltas, heads, store, fresh))? {
+            Ok(r) => return Ok(r),
+            Err(why) => why,
+        },
+        Err(why) => why,
+    };
+    let r = on_lane("stratum rounds", seeds.len() + deltas.len(), || fixpoint_here(seeds, deltas, heads, store, names, fresh))?;
+    LAST.with_borrow_mut(|l| {
+        if let Some(r) = l {
+            r.classes_refused = Some(why);
+        }
+    });
+    Ok(r)
+}
+
+/// Whether a recursive component's rounds may run as join classes (`fixpoint_classes`, which refuses it where a
+/// rule has no class on the device): its heads sets, empty.
+fn fixable(heads: &[usize], store: &Store) -> Result<(), &'static str> {
+    let refuse = |why: &'static str| {
+        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", why, 1);
+        Err(why)
+    };
+    for &h in heads {
+        if store.rels[h].device_lattice().is_some() {
+            return refuse("a recursive component's lattice head");
+        }
+        if store.rels[h].n != 0 {
+            return refuse("a recursive component's head holding rows");
+        }
+    }
+    Ok(())
+}
+
+/// A recursive component's heads as its classes read them (`CompRows`): each head's one relation (`parts`), its
+/// place among the heads, and the maps of their rows its probes ask for (`run_rounds`' `maps`).
+struct Comp<'a> {
+    heads: &'a [usize],
+    blocks: &'a [crate::code_rule_dsl::facts::rows::InBlock],
+    maps: std::cell::RefCell<Vec<rerail_join_classes::device::MapOf>>,
+}
+
+impl super::CompRows for Comp<'_> {
+    fn head(&self, r: usize) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        let i = self.heads.iter().position(|&h| h == r)?;
+        Some((self.blocks[i].clone(), i))
+    }
+    fn map(&self, h: usize, cols: &[u32], delta: bool) -> usize {
+        let of = rerail_join_classes::device::MapOf { head: h, cols: cols.to_vec(), delta };
+        let mut maps = self.maps.borrow_mut();
+        maps.iter().position(|m| *m == of).unwrap_or_else(|| {
+            maps.push(of);
+            maps.len() - 1
+        })
+    }
+}
+
+/// A recursive component's fixpoint as join classes (decision 0724, step 4): each head one relation of its own, in
+/// a block with room to grow (`HEAD_ROOM`); its seeds' and delta rules' classes made once, then its rounds on the
+/// device, many a launch (`run_rounds`: a gate between two, the heads' maps for the probes of them), until a round
+/// makes none. Where a rule has no class on the device, the component is the CPU's (`Err`, before any launch). Each
+/// head's rows go to `fresh` as they lie, each with its round where the head keeps levels. Rows per rule, seeds then
+/// deltas, and that it reached the fixpoint.
+fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, usize)], heads: &[usize], store: &Store, fresh: &mut [Fresh]) -> Result<Result<(Vector<u64>, bool), &'static str>, String> {
+    use rerail_join_classes::device::{HeadRun, RuleRun, run_rounds};
+    let _in = in_device();
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "device class rounds".into());
+    let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
+    let parts: Vec<Part> = heads.iter().map(|&h| Part::for_writes_with_room(store.rels[h].k, 1, HEAD_ROOM).map_err(|e| format!("a recursive head's relation: {e}"))).collect::<Result<_, _>>()?;
+    let blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock> = parts.iter().map(|p| p.in_block(0)).collect();
+    let comp = Comp { heads, blocks: &blocks, maps: std::cell::RefCell::new(Vec::new()) };
+    // Each live rule's class (seeds, then deltas: `at` its place among them), its head's place.
+    let mut cs = Vec::new();
+    for (at, seed, rules) in [(0, true, seeds), (seeds.len(), false, deltas)] {
+        for k in live(rules) {
+            let (_, j, h) = rules[k];
+            let i = heads.iter().position(|&x| x == h).ok_or("a rule's head outside its component")?;
+            match super::device_class(j, &[], &comp) {
+                Ok(mut c) => {
+                    c.parts.last_mut().expect("an emit's record").rel = blocks[i].at as u64;
+                    cs.push((at + k, seed, c, i));
+                }
+                Err(why) => {
+                    count(why, 1);
+                    return Ok(Err(why));
+                }
+            }
+        }
+    }
+    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0 }).collect::<Vec<_>>();
+    let (sr, dr) = (runs(true), runs(false));
+    let hruns: Vec<HeadRun<'_>> = blocks.iter().map(|b| HeadRun { block: &b.facts.block, rel: b.relation(), held: None }).collect();
+    let maps = comp.maps.borrow().clone();
+    // A narrow seed round hands the component back to the CPU (decision 0657), where its heads keep no levels: its
+    // first launch the seed round alone, its work the rows its parts made; the CPU's waves go on from its rows.
+    let narrow = if heads.iter().all(|&h| !store.rels[h].keeps_levels()) { narrow_work() } else { 0 };
+    let mut go_on = |r: &rerail_join_classes::device::RoundsRan| narrow == 0 || r.rounds != 1 || r.counts.iter().flatten().map(|&c| u64::from(c)).sum::<u64>() >= u64::from(narrow);
+    let ran = run_rounds(&sr, &dr, &hruns, &maps, if narrow > 0 { 1 } else { 0 }, &mut go_on)?;
+    drop((sr, dr, hruns));
+    if ran.over {
+        return Err("a sum past 64 bits in a join class".into());
+    }
+    let mut made = rerail_blocks::vector![0u64; seeds.len() + deltas.len()];
+    let order = cs.iter().filter(|c| c.1).chain(cs.iter().filter(|c| !c.1));
+    for ((k, ..), counts) in order.zip(&ran.counts) {
+        made[*k] = u64::from(*counts.last().unwrap_or(&0));
+    }
+    let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, ..Report::default() };
+    rep.programs += ran.launches;
+    rep.gpu_seconds += ran.seconds;
+    rep.rounds = ran.rounds;
+    rep.classes = cs.len() as u32;
+    rep.handed = !ran.done;
+    rep.maps_grown = ran.grown;
+    rep.rows = ran.rows.iter().map(|&m| u64::from(m)).sum();
+    // Every row distinct as made, and written where it lies, in its head's block.
+    (rep.distinct, rep.placed) = (rep.rows, rep.rows);
+    count("class rounds", u64::from(ran.rounds));
+    count("class round launches", u64::from(ran.launches));
+    drop(cs);
+    drop(blocks);
+    for ((&h, part), (&m, starts)) in heads.iter().zip(parts).zip(ran.rows.iter().zip(&ran.starts)) {
+        // The rows the rounds claimed, the part's own (`written` takes them from none).
+        part.in_block(0).relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
+        // SAFETY: the launches are done, and wrote every value of their `m` rows, within the rows reserved.
+        unsafe { part.written(m) };
+        // Each row's round, the seeds' the first (the CPU's waves' levels, seeds 1).
+        let rounds = store.rels[h].keeps_levels().then(|| (0..m).map(|x| starts.partition_point(|&s| s <= x) as u32).collect());
+        fresh[h].place(super::Placed::Part(part), rounds);
+    }
+    count("component rows written", rep.rows);
+    LAST.with_borrow_mut(|l| *l = Some(rep));
+    Ok(Ok((made, ran.done)))
 }
 
 /// A lattice head of a device fixpoint (decision 0384 step 5): its fold; its relation, made at its first round, with

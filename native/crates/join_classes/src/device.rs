@@ -34,6 +34,9 @@ pub struct ClassPart {
     pub agg_col: u32,
     pub agg_bind: u32,
     pub agg_slot: u32,
+    /// A scan's rows: `from..to` of its relation (`to` 0: to its length), a component's delta or its rows so far.
+    pub from: u32,
+    pub to: u32,
     pub held: u64,
     /// Each key's value (a read: a slot or a constant), matched to the part's column of its place.
     pub key: [u32; 8],
@@ -48,8 +51,25 @@ pub struct ClassPart {
     pub bind_slot: [u32; 16],
     /// An emit's slots, a column each.
     pub slots: [u32; 16],
+    /// A round's (`run_rounds`): a part over a recursive head's rows, the head (`NONE`: none) and whether it reads
+    /// the head's delta (else its rows so far); a probe's map of them (`over_head`'s map id, which `run_rounds` makes
+    /// its first word in the maps, and its mask).
+    pub hof: u32,
+    pub hdelta: u32,
+    pub map: u32,
+    pub mmask: u32,
+    /// An emit's (`run_rounds`'): the maps its rows go into (each its first word, mask, columns' count and columns),
+    /// its head's every-column map (`hmap`, `hmask`) and its head (`hhead`, `NONE`: none).
+    pub nins: u32,
+    pub hmap: u32,
+    pub hmask: u32,
+    pub hhead: u32,
+    pub ins: [u32; 4],
+    pub ins_mask: [u32; 4],
+    pub ins_n: [u32; 4],
+    pub ins_cols: [[u32; 8]; 4],
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 1992);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2208);
 
 const NONE: u32 = u32::MAX;
 const COL: u32 = 0;
@@ -61,7 +81,6 @@ const DOC: u32 = 1 << 29;
 /// The control words (`parts.uglykl`'s `CTL_*`).
 #[cfg(feature = "device")]
 mod ctl {
-    pub const CTL_PHASE: usize = 0;
     pub const CTL_QCAP: usize = 1;
     pub const CTL_QLEN: usize = 2;
     pub const CTL_TMASK: usize = 51;
@@ -84,7 +103,18 @@ impl ClassPart {
         let mut p: ClassPart = unsafe { std::mem::zeroed() };
         p.last = NONE;
         p.hindex = NONE;
+        (p.hof, p.map, p.hmap, p.hhead) = (NONE, NONE, NONE, NONE);
         p
+    }
+
+    /// A part over a recursive head's rows (`run_rounds`): head `head` (its place in the rounds' heads), its delta
+    /// where `delta` (the rows the round before made) else its rows so far; a probe keyed by them through map `map`
+    /// (its place in `run_rounds`' maps, one of the head's by the probe's key columns, in order).
+    pub fn over_head(mut self, head: usize, delta: bool, map: Option<usize>) -> ClassPart {
+        self.hof = head as u32;
+        self.hdelta = u32::from(delta);
+        self.map = map.map_or(NONE, |m| m as u32);
+        self
     }
 
     /// A constant's place among the record's, added.
@@ -164,6 +194,13 @@ impl ClassPart {
         p.columns(cols)?;
         p.prog(&mut n, prog)?;
         Ok(p)
+    }
+
+    /// This scan's rows `from..to` of its relation (`to` 0: to its length): a recursive component's delta, or its rows
+    /// so far.
+    pub fn rows(mut self, from: u32, to: u32) -> ClassPart {
+        (self.from, self.to) = (from, to);
+        self
     }
 
     /// A first scan keyed by constants alone (`keys`, each its value and the relation's column it matches): its
@@ -434,11 +471,13 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
                 w[CTL_GRID + 2] = 1;
             }
         }
+        // No recursive head's maps or words (`run_rounds`'): no part reads them.
+        let none = Held::zeroed(64)?;
         let pass = Pass::new()?;
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
             let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at)]);
+            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0)]);
             let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
             if k == 0 {
                 pass.chain_at(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
@@ -488,13 +527,423 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
     }
 }
 
+/// A map of a recursive head's rows (`run_rounds`): its head (its place in the rounds' heads) and the columns it is
+/// keyed by, in order (a probe's of the head, `ClassPart::over_head`'s map), and whether of its delta alone (a probe
+/// of its delta's: two maps, a round's delta in one while the round's rows go into the other) or of its rows so far;
+/// each head has besides its every-column map, which its emits' distinct phases read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapOf {
+    pub head: usize,
+    pub cols: Vec<u32>,
+    pub delta: bool,
+}
+
+/// What a recursive component's rounds did (`run_rounds`): each head's rows, each round's first row of each head
+/// (its rows' rounds), each rule's parts' rows out over its rounds (seeds then deltas, as `Ran::counts`), whether a
+/// sum ran past 64 bits, the rounds, launches and the device's seconds.
+#[derive(Debug, Default)]
+pub struct RoundsRan {
+    pub rows: Vec<u32>,
+    pub starts: Vec<Vec<u32>>,
+    pub counts: Vec<Vec<u32>>,
+    pub over: bool,
+    /// Whether at the fixpoint (else handed back where `go_on` said so).
+    pub done: bool,
+    /// The times a head's room (its rows and maps) grew at a stopped launch.
+    pub grown: u32,
+    pub rounds: u32,
+    pub launches: u32,
+    pub seconds: f64,
+}
+
+/// The component's words (`parts.uglykl`'s `RND_*`).
+#[cfg(feature = "device")]
+mod rnd {
+    pub const ROUND: usize = 0;
+    pub const DONE: usize = 1;
+    pub const STOP: usize = 2;
+    pub const NHEADS: usize = 3;
+    pub const HEADS: usize = 8;
+    pub const HW: usize = 4;
+    pub const N: usize = 0;
+    pub const LO: usize = 1;
+    pub const LEN: usize = 2;
+    pub const CAP: usize = 3;
+}
+
+/// The rows a component's rule's queues and a head's room first hold (`run_rounds`).
+#[cfg(feature = "device")]
+const ROUND_ROOM: usize = 1 << 14;
+
+/// The kernel of a component's gate (`CLASS_GATE`) or its maps' making (`CLASS_MAPS`) alone.
+#[cfg(feature = "device")]
+fn round_source(define: &str) -> String {
+    format!("#define {define} 1\n{}{}{}", rerail_accel_gpu::gpu::join::COMMON, rerail_blocks::RELATION_READS, include_str!("parts.uglykl"))
+}
+
+/// A recursive component's fixpoint on the device (decision 0724 step 4, the design's "a recursive stratum runs its
+/// rounds in the same launch"): its seeds a round, then its delta rules a round each, many rounds a launch, a gate
+/// between two (`class_gate`) that sizes the next round's first phases from the heads' rows and stops the rounds at
+/// the fixpoint (a round of no new rows) or where a room ran past. Each part over a head reads its delta or its rows
+/// so far by the round's words (`ClassPart::over_head`), a keyed one through a map of the head's rows (`maps`), which
+/// its emits put their rows into; each head's every-column map keeps its rows distinct across rounds. A launch's
+/// first work makes the maps of the rows the heads have (`class_maps`). A launch stopped at a room is launched again
+/// from the round it stopped at, that room grown (each head's rows before it kept); one not at the fixpoint after its
+/// rounds goes on in another, with more. The heads' relations start empty (`HeadRun::held` none); each head's rules'
+/// emits write its relation, and the head's rows are left claimed (`Rows::len`). Its first launch runs `first` rounds
+/// (0: as many as any); after each launch short of the fixpoint, `go_on` says whether the rounds go on (else they
+/// stop there, `RoundsRan::done` false: the heads' rows so far, the rest the caller's).
+#[cfg(feature = "device")]
+pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRun<'_>], maps: &[MapOf], first: usize, go_on: &mut dyn FnMut(&RoundsRan) -> bool) -> Result<RoundsRan, String> {
+    use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    let all: Vec<&RuleRun<'_>> = seeds.iter().chain(deltas).collect();
+    struct Prep {
+        phases: usize,
+        /// Its first scan: its rows where an input's, else its head and whether its delta.
+        rows: usize,
+        over: Option<(usize, bool)>,
+        pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
+    }
+    let mut preps = Vec::with_capacity(all.len());
+    for r in &all {
+        let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
+        let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+        if parts.len() != chain.len() + 1 {
+            return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
+        }
+        let reads = chain.iter().filter(|n| reads_block(n)).count();
+        if blocks.len() != reads {
+            return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
+        }
+        if r.head >= heads.len() {
+            return Err("a rule of no head".into());
+        }
+        for p in parts {
+            if p.hof != NONE && p.hof as usize >= heads.len() {
+                return Err("a part over no head of the component".into());
+            }
+            if p.map != NONE && maps.get(p.map as usize).is_none_or(|m| m.head != p.hof as usize || m.cols.len() != p.nkeys as usize || m.delta != (p.hdelta != 0)) {
+                return Err("a part's map not its head's of its keys".into());
+            }
+            if p.map == NONE && p.hof != NONE && p.nkeys != 0 {
+                return Err("a keyed part over a head without its map".into());
+            }
+        }
+        let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
+        let fp = &parts[first];
+        let over = (fp.hof != NONE).then_some((fp.hof as usize, fp.hdelta != 0));
+        if over.is_some() && fp.nkeys != 0 {
+            return Err("a first scan keyed by constants over a head".into());
+        }
+        let rows = if over.is_some() { 0 } else { scanned(blocks[0], fp) };
+        let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+        preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows, over, pipe });
+    }
+    for h in heads {
+        if h.held.is_some() || h.rel.rows.len.load(Acquire) != 0 {
+            return Err("a recursive head holding rows before its rounds".into());
+        }
+    }
+    let mut per_head: Vec<Vec<usize>> = vec![Vec::new(); heads.len()];
+    for (m, of) in maps.iter().enumerate() {
+        let h = per_head.get_mut(of.head).ok_or("a map of no head")?;
+        if of.cols.len() > 8 || of.cols.iter().any(|&c| c as usize >= heads[of.head].rel.arity as usize) {
+            return Err("a map of more than 8 columns, or of a column its head has not".into());
+        }
+        h.push(m);
+    }
+    if per_head.iter().any(|m| m.len() > 3) {
+        return Err("a recursive head of more than 3 maps besides its every column's".into());
+    }
+    let gate = pipeline("class_gate", "class_gate", || round_source("CLASS_GATE"))?;
+    let mapper = pipeline("class_maps", "class_maps", || round_source("CLASS_MAPS"))?;
+    let device = rerail_accel_gpu::gpu::join::device()?;
+    let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
+    // A component's rows grow round on round: each rule's queues and each head's rows its room first a few rounds'
+    // worth (`ROUND_ROOM`, or four times its seeds' scans), so few rounds stop at a room.
+    let mut caps: Vec<usize> = preps.iter().zip(&all).map(|(p, r)| p.rows.max(r.guess).max(ROUND_ROOM).next_power_of_two()).collect();
+    for (h, head) in heads.iter().enumerate() {
+        let seeded: usize = preps[..seeds.len()].iter().zip(seeds).filter(|(_, r)| r.head == h).map(|(p, _)| p.rows).sum();
+        let want = (4 * seeded).max(ROUND_ROOM) as u64;
+        if u64::from(head.rel.rows.reserved()) < want && !head.rel.rows.try_reserve(head.block, want) {
+            return Err(format!("a head's block cannot hold {want} rows"));
+        }
+    }
+    let mut ran = RoundsRan { starts: vec![Vec::new(); heads.len()], counts: all.iter().map(|r| vec![0; r.chain.len() + 2]).collect(), ..RoundsRan::default() };
+    // Each head's rows before the round under way (`n`) and before the round before (`lo`): its delta `lo..n`.
+    let mut n = vec![0u32; heads.len()];
+    let mut lo = vec![0u32; heads.len()];
+    let mut at_round = 0usize;
+    let mut many = if first > 0 { first } else { 32 };
+    loop {
+        let nh = heads.len();
+        for (h, &m) in heads.iter().zip(&n) {
+            h.rel.rows.len.store(m, Release);
+            h.rel.rows.needed.store(0, Release);
+        }
+        // Each head's rows its room holds: its maps twice as many slots, so none past half full.
+        let room: Vec<u32> = heads.iter().map(|h| h.rel.rows.reserved()).collect();
+        let slots: Vec<usize> = room.iter().map(|&r| (2 * r.max(1) as usize).next_power_of_two()).collect();
+        // The maps: each head's every-column map, then its others; each its first word.
+        let mut first = vec![0usize; maps.len()];
+        let mut every = vec![0usize; nh];
+        let mut words = 0usize;
+        for h in 0..nh {
+            every[h] = words;
+            words += slots[h];
+            for &m in &per_head[h] {
+                first[m] = words;
+                words += if maps[m].delta { 2 } else { 1 } * slots[h];
+            }
+        }
+        if words >= u32::MAX as usize {
+            return Err(format!("a component's maps of {words} words"));
+        }
+        // An emit's maps of head `h` (`cp_insert`): its every-column map, then its others.
+        let inserting = |p: &mut ClassPart, h: usize| {
+            let arity = heads[h].rel.arity as usize;
+            let mut put = |i: usize, at: usize, cols: &[u32], delta: bool| {
+                p.ins[i] = at as u32;
+                p.ins_mask[i] = (slots[h] - 1) as u32;
+                p.ins_n[i] = cols.len() as u32 | u32::from(delta) << 31;
+                p.ins_cols[i][..cols.len()].copy_from_slice(cols);
+            };
+            let all_cols: Vec<u32> = (0..arity.min(8) as u32).collect();
+            put(0, every[h], &all_cols, false);
+            for (i, &m) in per_head[h].iter().enumerate() {
+                put(i + 1, first[m], &maps[m].cols, maps[m].delta);
+            }
+            p.nins = 1 + per_head[h].len() as u32;
+            p.hhead = h as u32;
+        };
+        // Each rule's records: its parts' maps where they lie, its emit's head's.
+        let mut records = Vec::with_capacity(all.len());
+        for r in &all {
+            let mut parts = r.parts.to_vec();
+            let e = parts.len() - 1;
+            for p in &mut parts[..e] {
+                if p.map != NONE {
+                    let m = p.map as usize;
+                    (p.map, p.mmask) = (first[m] as u32, (slots[maps[m].head] - 1) as u32);
+                }
+            }
+            let emit = &mut parts[e];
+            if heads[r.head].rel.arity as usize > 8 {
+                return Err("a recursive head of more than 8 columns".into());
+            }
+            inserting(emit, r.head);
+            (emit.hmap, emit.hmask) = (every[r.head] as u32, (slots[r.head] - 1) as u32);
+            emit.held = emit.rel;
+            // SAFETY: `ClassPart` is plain integers, `repr(C)`.
+            let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
+            records.push(Held::of(bytes.iter().copied())?);
+        }
+        // Each head's maps' making's record (`class_maps`).
+        let mut makers = Vec::with_capacity(nh);
+        for (h, head) in heads.iter().enumerate() {
+            let mut p = ClassPart::empty();
+            p.rel = offset(head.block, head.rel);
+            p.nslots = head.rel.arity as u32;
+            inserting(&mut p, h);
+            makers.push(p);
+        }
+        // SAFETY: as above.
+        let maker_bytes = unsafe { std::slice::from_raw_parts(makers.as_ptr().cast::<u8>(), std::mem::size_of_val(makers.as_slice())) };
+        let makers_held = Held::of(maker_bytes.iter().copied())?;
+        // This launch's rounds: each a set of rules (the seeds at round 0, else the deltas), a control region each.
+        let set = |round: usize| if round == 0 { 0..seeds.len() } else { seeds.len()..all.len() };
+        let mut regions: Vec<Vec<(usize, usize)>> = Vec::with_capacity(many);
+        let mut nreg = 0usize;
+        for i in 0..many {
+            regions.push(set(at_round + i).map(|k| {
+                nreg += 1;
+                (k, nreg - 1)
+            }).collect());
+        }
+        // Each rule's queues after the rules' before it, each round's run of it the same; each head's table after
+        // the heads' before it, its slots twice its seeds' or its deltas' rows into their distinct phases, the more.
+        let mut qbase = Vec::with_capacity(all.len());
+        let mut items = 0usize;
+        for (p, &cap) in preps.iter().zip(&caps) {
+            qbase.push(items);
+            items += (p.phases - 1) * cap;
+        }
+        if items >= u32::MAX as usize {
+            return Err(format!("a component's queues of {items} items (a table holds their places in 32 bits)"));
+        }
+        let mut tbase = Vec::with_capacity(nh);
+        let mut tslots = Vec::with_capacity(nh);
+        let mut twords = 0usize;
+        for h in 0..nh {
+            let of = |ks: std::ops::Range<usize>| ks.filter(|&k| all[k].head == h).map(|k| caps[k]).sum::<usize>();
+            let slots = (2 * of(set(0)).max(of(set(1))).max(1)).next_power_of_two();
+            tbase.push(twords);
+            tslots.push(slots);
+            twords += slots;
+        }
+        let queues = Held::new((items * ITEM * 8).max(8))?;
+        let table = Held::zeroed(twords.max(1) * 4)?;
+        let ctl = Held::zeroed(nreg.max(1) * CTL_WORDS * 4)?;
+        let mapsb = Held::zeroed(words.max(1) * 4)?;
+        let rwords = rnd::HEADS + rnd::HW * nh + many * nh;
+        let rndb = Held::zeroed(rwords * 4)?;
+        // The delta maps (`MapOf::delta`): each its first word and a half's slots, the gates zero a half each.
+        let dels: Vec<(u32, u32)> = maps.iter().enumerate().filter(|(_, m)| m.delta).map(|(m, of)| (first[m] as u32, slots[of.head] as u32)).collect();
+        let ggroups = dels.iter().map(|d| d.1 as usize).fold(twords, usize::max).div_ceil(TG).clamp(1, 256);
+        // The fixed grids: the gates', then each head's maps' making's.
+        let grids: Vec<u32> = (0..1 + nh).flat_map(|g| {
+            let x = if g == 0 { ggroups } else { (n[g - 1] as usize).div_ceil(TG) };
+            [x as u32, 1, 1, 0]
+        }).collect();
+        let grids = Held::of(grids.into_iter())?;
+        // The gates' words (`class_gate`), each gate's from its first.
+        let mut gw: Vec<u32> = Vec::new();
+        let mut gat = Vec::with_capacity(many);
+        for i in 0..many {
+            gat.push(gw.len());
+            let next: &[(usize, usize)] = if i + 1 < many { &regions[i + 1] } else { &[] };
+            gw.extend([i as u32, twords as u32, ggroups as u32, regions[i].len() as u32, next.len() as u32]);
+            for &(k, reg) in &regions[i] {
+                gw.extend([(reg * CTL_WORDS) as u32, preps[k].phases as u32]);
+            }
+            for &(k, reg) in next {
+                let (h, d) = preps[k].over.map_or((NONE, 0), |(h, d)| (h as u32, u32::from(d)));
+                gw.extend([(reg * CTL_WORDS) as u32, h, d, preps[k].rows as u32]);
+            }
+            gw.push(dels.len() as u32);
+            gw.extend(dels.iter().flat_map(|&(at, half)| [at, half]));
+        }
+        let gwb = Held::of(gw.iter().copied())?;
+        {
+            // SAFETY: the buffers hold the words written, and no launch reads them yet.
+            let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), nreg.max(1) * CTL_WORDS) };
+            for (i, rs) in regions.iter().enumerate() {
+                for &(k, reg) in rs {
+                    let w = &mut w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS];
+                    w[CTL_QCAP] = caps[k] as u32;
+                    w[CTL_QBASE] = qbase[k] as u32;
+                    w[CTL_TMASK] = (tslots[all[k].head] - 1) as u32;
+                    if i == 0 {
+                        let rows = match preps[k].over {
+                            None => preps[k].rows as u32,
+                            Some((h, d)) => n[h] - if d { lo[h] } else { 0 },
+                        };
+                        w[CTL_GRID] = rows.div_ceil(TG as u32);
+                        w[CTL_GRID + 1] = 1;
+                        w[CTL_GRID + 2] = 1;
+                    }
+                }
+            }
+            let r = unsafe { std::slice::from_raw_parts_mut(rndb.buffer.contents().cast::<u32>(), rwords) };
+            r[rnd::NHEADS] = nh as u32;
+            for h in 0..nh {
+                let x = &mut r[rnd::HEADS + rnd::HW * h..rnd::HEADS + rnd::HW * (h + 1)];
+                (x[rnd::N], x[rnd::LO], x[rnd::LEN], x[rnd::CAP]) = (n[h], lo[h], n[h], room[h]);
+            }
+        }
+        let bufs: Vec<Vec<rerail_device::device::Buffer>> = all.iter().map(|r| {
+            let h = &heads[r.head];
+            r.blocks.iter().chain([&h.block, &h.block]).map(|b| b.device_buffer(device)).collect::<Result<_, _>>()
+        }).collect::<Result<_, _>>()?;
+        let hbufs: Vec<rerail_device::device::Buffer> = heads.iter().map(|h| h.block.device_buffer(device)).collect::<Result<_, _>>()?;
+        let pass = Pass::new()?;
+        let mut started = false;
+        let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
+            if started {
+                pass.chain_on(pipe, bound, &[], counts, offsets);
+            } else {
+                pass.chain_at(pipe, bound, &[], counts, offsets);
+                started = true;
+            }
+        };
+        let size = std::mem::size_of::<ClassPart>() as u64;
+        for h in 0..nh {
+            if n[h] != 0 {
+                go(&mapper, &[(&hbufs[h], 0), (&makers_held.buffer, h as u64 * size), (&mapsb.buffer, 0), (&rndb.buffer, 0)], &grids.buffer, &[16 * (1 + h) as u64]);
+            }
+        }
+        for (i, rs) in regions.iter().enumerate() {
+            for &(k, reg) in rs {
+                let at = (reg * CTL_WORDS * 4) as u64;
+                let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
+                bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0)]);
+                let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
+                go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
+            }
+            go(&gate, &[(&rndb.buffer, 0), (&ctl.buffer, 0), (&table.buffer, 0), (&mapsb.buffer, 0), (&gwb.buffer, (gat[i] * 4) as u64)], &grids.buffer, &[0]);
+        }
+        ran.seconds += pass.commit_wait()?;
+        ran.launches += 1;
+        // SAFETY: the launch is done; the buffers hold the words written.
+        let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), nreg.max(1) * CTL_WORDS) };
+        let r = unsafe { std::slice::from_raw_parts(rndb.buffer.contents().cast::<u32>(), rwords) };
+        let done_rounds = r[rnd::ROUND] as usize;
+        for (i, rs) in regions.iter().enumerate().take(done_rounds) {
+            for h in 0..nh {
+                ran.starts[h].push(r[rnd::HEADS + rnd::HW * nh + i * nh + h]);
+            }
+            for &(k, reg) in rs {
+                let c = &w[reg * CTL_WORDS + CTL_COUNT..reg * CTL_WORDS + CTL_COUNT + all[k].chain.len() + 2];
+                for (a, &b) in ran.counts[k].iter_mut().zip(c) {
+                    *a += b;
+                }
+                ran.over |= w[reg * CTL_WORDS + CTL_OVER] != 0;
+            }
+        }
+        for h in 0..nh {
+            n[h] = r[rnd::HEADS + rnd::HW * h + rnd::N];
+            lo[h] = r[rnd::HEADS + rnd::HW * h + rnd::LO];
+            heads[h].rel.rows.len.store(n[h], Release);
+        }
+        at_round += done_rounds;
+        ran.rounds = at_round as u32;
+        if ran.over || r[rnd::DONE] != 0 {
+            ran.rows = n;
+            ran.done = true;
+            return Ok(ran);
+        }
+        ran.rows.clone_from(&n);
+        if !go_on(&ran) {
+            return Ok(ran);
+        }
+        if ran.launches > 24 {
+            return Err(format!("a component of {} rules not at its fixpoint after {} launches ({at_round} rounds)", all.len(), ran.launches));
+        }
+        if r[rnd::STOP] != 0 {
+            // The round stopped at: its rules' queues past their room grown, its heads past theirs.
+            for &(k, reg) in &regions[done_rounds] {
+                let w = &w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS];
+                let wanted = (1..preps[k].phases).map(|q| w[CTL_QLEN + q] as usize).max().unwrap_or(0);
+                // Twice what the round wanted: a component's rounds' rows grow round on round.
+                if wanted > caps[k] {
+                    caps[k] = (2 * wanted).next_power_of_two();
+                }
+            }
+            for (h, head) in heads.iter().enumerate() {
+                let x = &r[rnd::HEADS + rnd::HW * h..rnd::HEADS + rnd::HW * (h + 1)];
+                if x[rnd::LEN] > x[rnd::CAP] {
+                    let need = (2 * u64::from(x[rnd::LEN])).max(4 * u64::from(room[h]));
+                    ran.grown += 1;
+                    if !head.rel.rows.try_reserve(head.block, need) {
+                        return Err(format!("a head's block cannot hold {need} rows"));
+                    }
+                }
+            }
+        } else {
+            many = (2 * many).clamp(32, 256);
+        }
+    }
+}
+
 /// The rows a first scan's grid covers: its relation's, or where it is keyed by constants (`scan_by`), their
 /// bucket's in its index.
 #[cfg(feature = "device")]
 fn scanned(block: &Block, p: &ClassPart) -> usize {
     let rel = rel_at(block, p.rel);
     if p.nkeys == 0 {
-        return rel.rows.len() as usize;
+        let to = if p.to != 0 { p.to } else { rel.rows.len() };
+        return to.saturating_sub(p.from) as usize;
     }
     let h = p.key[..p.nkeys as usize].iter().fold(rerail_blocks::SEED, |h, &k| rerail_blocks::mix(h, p.consts[(k & !(3 << 30)) as usize]));
     rel.group(p.index as usize, h).len()
@@ -592,6 +1041,77 @@ mod tests {
             passed: vec![Some(0), Some(2)],
             ..RowProg::default()
         }
+    }
+
+    /// A transitive closure's rounds on the device (`run_rounds`): its seed, a delta rule scanning the head's delta
+    /// and one probing it through a map, every round's rows distinct, at its fixpoint the CPU's closure. A short path's
+    /// rounds one launch; a long one's past a head's first room (a stopped launch, gone on from) and past a launch's
+    /// rounds (another, with more).
+    #[test]
+    fn a_closures_rounds_on_the_device_are_its_rows() {
+        if !gpu() {
+            return;
+        }
+        closure_rounds(40, 1..=1);
+        closure_rounds(220, 3..=6);
+    }
+
+    /// The closure of a path of `n` edges with a skip of 3 every 5 nodes, run in rounds of `launches`.
+    fn closure_rounds(n: i64, launches: std::ops::RangeInclusive<u32>) {
+        let edges: Vec<(i64, i64)> = (0..n).map(|i| (i, i + 1)).chain((0..n).step_by(5).map(|i| (i, i + 3))).collect();
+        let mut want = Vec::new();
+        for x in 0..=n + 3 {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut todo = vec![x];
+            while let Some(y) = todo.pop() {
+                for &(_, z) in edges.iter().filter(|e| e.0 == y) {
+                    if seen.insert(z) {
+                        todo.push(z);
+                    }
+                }
+            }
+            want.extend(seen.into_iter().map(|z| vec![x, z]));
+        }
+        let eb = Block::anon(kind::FACTS, 16 << 20);
+        let e = relation(&eb, 2, &edges.iter().flat_map(|&(x, y)| [x, y]).collect::<Vec<_>>(), true);
+        let tb = Block::anon(kind::FACTS, 64 << 20);
+        let t = head(&tb, 2);
+        let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+        let bind = |c: usize, slot: usize| RowProg { binds: vec![(col(c), slot)], ..RowProg::default() };
+        let both = RowProg { binds: vec![(col(0), 0), (col(1), 1)], ..RowProg::default() };
+        let (ea, ta) = (offset(&eb, e), offset(&tb, t));
+        // T(x, y) :- E(x, y).
+        let seed = [ClassPart::scan(ea, &[0, 1], &both).unwrap(), ClassPart::emit(ta, &[0, 1]).unwrap()];
+        // T(x, z) :- dT(x, y), E(y, z).
+        let right = [
+            ClassPart::scan(ta, &[0, 1], &both).unwrap().over_head(0, true, None),
+            ClassPart::probe(ea, 0, &[(Val::Slot(1), 0)], &[1], &bind(1, 2)).unwrap(),
+            ClassPart::emit(ta, &[0, 2]).unwrap(),
+        ];
+        // T(x, z) :- E(x, y), dT(y, z): the head probed through its map of column 0.
+        let left = [
+            ClassPart::scan(ea, &[0, 1], &both).unwrap(),
+            ClassPart::probe(ta, 0, &[(Val::Slot(1), 0)], &[1], &bind(1, 2)).unwrap().over_head(0, true, Some(0)),
+            ClassPart::emit(ta, &[0, 2]).unwrap(),
+        ];
+        let chain: &[&str] = &["Scan", "Probe"];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0 }];
+        let deltas = [
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0 },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0 },
+        ];
+        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
+        eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
+        assert_eq!(device_rows(t, 2), want, "the closure, each row once");
+        assert_eq!(ran.rows, vec![want.len() as u32]);
+        assert!(ran.rounds > 10, "a round each step of the longest path");
+        assert_eq!(ran.starts[0].len() as u32, ran.rounds);
+        // The second's rows are the first's of its round (each a path one edge longer), which its distinct phase
+        // finds held: its rows into its emit, through the head's map, none new.
+        assert!(ran.counts[1][2] > 0 && ran.counts[2][2] > 0, "both delta rules' rows into their emits");
+        assert_eq!(ran.counts.iter().map(|c| c[c.len() - 1]).sum::<u32>() as usize, want.len(), "rows distinct across rules and rounds");
+        assert!(launches.contains(&ran.launches), "rounds many a launch: {} launches", ran.launches);
+        assert!(ran.done && (ran.grown > 0) == (n > 100), "a long path's head grown at a stopped launch: {ran:?}");
     }
 
     /// `Scan, Filter` on the device: the CPU class's rows over the same block, its kernel's own counts of each part's

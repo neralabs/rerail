@@ -436,9 +436,12 @@ use rerail_blocks::vector::Vector;
         assert_eq!(r.reruns, 0, "no round of the closure runs again: {r:?}");
         // Written in place into the head's block (decision 0325 step 4): none read back.
         assert!(r.placed > 1000 && r.placed == r.distinct, "the fixpoint's rows written in place: {r:?}");
-        // Its total is probed by `v1` (the left rule) and made distinct of by both columns, each round: its block has
-        // room for both indexes, so neither is refused (decision 0353 step 6).
-        assert!(r.sorts > 0, "every round's indexes in their relations' blocks: {r:?}");
+        // Its three rules' classes on the device, its rounds many a launch (decision 0724: a gate between two).
+        assert_eq!(r.classes, 3, "every rule a class on the device: {r:?}");
+        // Decision 0603 for classes: its rounds one launch, and a launch again where a first room (a queue's, a
+        // head's) was past, from the round it stopped at (decision 0724's design: the host relaunches only to grow
+        // room).
+        assert!(r.programs <= 2 && r.programs < r.rounds, "rounds many a launch: {r:?}");
         assert!(gpu_jobs() > jobs0, "the device's rounds are a job on the GPU lane's scoreboard");
     }
 
@@ -1030,162 +1033,10 @@ use rerail_blocks::vector::Vector;
         }
     }
 
-    /// One capturing test at a time: the machine has one place its captures go (`join_capture::capture_to`).
-    static CAPTURING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn capturing() -> std::sync::MutexGuard<'static, ()> {
-        CAPTURING.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// The join lab's captures (`join_capture`): a stratum's launch on the device written as what it reads, each
-    /// block it reaches once, its own buffers before and after it, its labels the shapes it runs and their stratum;
-    /// finished ("done"). The run is recorded (`run.txt`), and what the stratum made (`strata.txt`, `setfix::replay`):
-    /// its relation's rows, by the identity its labels name.
-    #[test]
-    fn a_launch_captured_names_its_shapes_and_regions() {
-        let _one = capturing();
-        // A machine of its own: its captures hold its launches alone, none of another test's on the tests' machine.
-        let _run = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::on(&crate::code_rule_dsl::logic::profile::Machine::new()));
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            return;
-        }
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        db.execute_batch("CREATE TEMP TABLE g (c0); CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE q (c0, c1);").unwrap();
-        for e in 0..300i64 {
-            db.execute("INSERT INTO g VALUES (?1)", [e]).unwrap();
-            db.execute("INSERT INTO a VALUES (?1, ?2)", [e, 300 + e]).unwrap();
-        }
-        let dir = std::env::temp_dir().join(format!("rerail-join-capture-{}", std::process::id()));
-        crate::code_rule_dsl::transducer::packed::join_capture::capture_to(dir.clone());
-        let g = format!("t:x:{}:{}:i", hex("temp.g"), hex("c0"));
-        let a = format!("t:x:{}:{}:ii", hex("temp.a"), hex("c0, c1"));
-        // q(x, y) :- g(x), a(x, y).  q(y, z) :- q(x, z), a(x, y).
-        let seed = format!("pos {g} v0\npos {a} v0 v1\nhead v0 v1");
-        let step = format!("pos d0 v0 v1\npos {a} v0 v2\nhead v2 v1");
-        let spec = ["name captured".to_owned(), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(&step))].join("\n");
-        super::super::open(&db, &spec).unwrap();
-        super::super::run(&db, "captured", 0).unwrap();
-        let r = super::take_report().expect("a device report");
-        assert!(r.refused.is_none(), "on the device: {r:?}");
-        super::super::close(&db, "captured").unwrap();
-        let waves: Vec<_> = std::fs::read_dir(dir.join("w")).expect("a capture's launches").map(|e| e.unwrap().path()).collect();
-        assert!(!waves.is_empty(), "a launch captured");
-        for w in &waves {
-            let wave = std::fs::read_to_string(w.join("wave.txt")).unwrap();
-            assert!(wave.lines().any(|l| l.starts_with("label ")), "its shapes named: {wave}");
-            assert!(wave.lines().last() == Some("done"), "its outputs written: {wave}");
-            for role in ["descs", "items", "phases", "ctl", "counts"] {
-                assert!(wave.lines().any(|l| l.starts_with(&format!("region {role} {role} "))), "its {role}: {wave}");
-                assert!(w.join(format!("{role}.zst")).exists() && w.join(format!("{role}.after.zst")).exists(), "{role} before and after");
-            }
-            let relocs = zstd::bulk::decompress(&std::fs::read(w.join("relocs.zst")).unwrap(), 1 << 30).unwrap();
-            assert!(!relocs.is_empty() && relocs.len() % 32 == 0, "its addresses as (region, offset, region, offset)");
-            for l in wave.lines().filter(|l| l.starts_with("region ")) {
-                let source = l.rsplit(' ').next().unwrap();
-                if let Some(b) = source.strip_prefix("blocks/") {
-                    assert!(dir.join("blocks").join(b).exists(), "a block it reaches written: {l}");
-                }
-            }
-        }
-        // The join lab's load of each apart from the engine: its regions placed, its addresses bound again where they
-        // lie now, its stage records read in place.
-        for w in rerail_join_lab::Wave::all(&dir).unwrap() {
-            assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}", w.dir.display());
-            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}", w.dir.display());
-            let l = w.load().unwrap();
-            assert!(l.relocations > 0, "its addresses bound again");
-            assert!(!l.records().is_empty(), "its stage records read in place");
-            // Its runs' stratum, and what that stratum made: q's 300 seed rows and the 300 its step adds.
-            let strata = crate::code_rule_dsl::logic::native::setfix::replay::records(&std::fs::read_to_string(dir.join("strata.txt")).expect("the strata's records"));
-            for label in &w.labels {
-                assert_ne!(label.stratum, 0, "a run's stratum named: {label:?}");
-                let r = strata.get(&label.stratum).unwrap_or_else(|| panic!("a record of the stratum {label:?} names: {strata:?}"));
-                assert_eq!(r.name, "captured");
-                assert!(r.rels.iter().any(|(t, n, _)| t == "q" && *n == 600), "q's rows: {r:?}");
-            }
-        }
-        let run = std::fs::read_to_string(dir.join("run.txt")).expect("the run recorded");
-        assert!(run.lines().next().is_some_and(|l| l.starts_with("cwd ")) && run.lines().any(|l| l.starts_with("arg ")), "its directory and arguments: {run}");
-        // The join lab's scalar engine (`join_lab::scalar`): the stratum run again on the scalar joins under a replay
-        // of the capture is known there by the same identity, and makes the same rows: its record is the capture's.
-        use crate::code_rule_dsl::logic::native::setfix::replay;
-        let captured = replay::records(&std::fs::read_to_string(dir.join("strata.txt")).unwrap());
-        let want = captured.values().find(|r| r.name == "captured").expect("the stratum recorded").clone();
-        replay::replay_to(&dir, dir.join("replay.txt"));
-        let scalar = spec.lines().filter(|l| *l != "device").collect::<Vec<_>>().join("\n");
-        super::super::open(&db, &scalar).unwrap();
-        super::super::run(&db, "captured", 0).unwrap();
-        super::super::close(&db, "captured").unwrap();
-        let got = replay::records(&std::fs::read_to_string(dir.join("replay.txt")).expect("the replay's records"));
-        let got = got.get(&want.stratum).unwrap_or_else(|| panic!("the stratum known again by its identity {:016x}: {got:?}", want.stratum));
-        assert_eq!(want.differs(got), None, "the scalar joins make the program's rows");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Decision 0603's test: a stratum is one launch and its budget's relaunches, whatever its rules and rounds. The
-    /// closure's seed round and its rounds are one program, a chain of dispatches (decision 0674); with a chain of 8
-    /// dispatches and a first arena of 16 bytes, its launches go again (each where its chain's dispatches ended with
-    /// phases left, or where a size script parked past the arena's pages, mapped then), and nothing else launches; its
-    /// rows are the CPU's. On every backend alike.
-    #[test]
-    fn a_stratum_is_one_launch_and_its_budgets_relaunches() {
-        use crate::code_rule_dsl::transducer::packed::metal_join::PROGRAM_BUDGET;
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            return;
-        }
-        for (budget, arena) in [(None, None), (Some(8), Some(16))] {
-            let (bs, as_) = (budget.map(|b: u32| b.to_string()), arena.map(|a: usize| a.to_string()));
-            let mut sizes = Vec::new();
-            sizes.extend(bs.as_deref().map(|b| ("RERAIL_PROGRAM_BUDGET", b)));
-            sizes.extend(as_.as_deref().map(|a| ("RERAIL_PROGRAM_ARENA", a)));
-            let r = closure(&sizes);
-            let b = u64::from(budget.unwrap_or(PROGRAM_BUDGET));
-            assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "budget {b}: one launch, and its relaunches: {r:?}");
-            assert_eq!(r.reruns, 0, "budget {b}: no round runs again: {r:?}");
-            assert!(r.rounds > 4, "the closure takes rounds: {r:?}");
-            // A launch that leaves phases ran its chain's dispatches, so its relaunches are its phases run over a chain's
-            // dispatches: none of them a phase's or a round's.
-            assert!(r.launch_items >= b, "budget {b}: a launch's budget is its chain's dispatches: {r:?}");
-            assert!(u64::from(r.relaunches) <= r.taken / r.launch_items + 1, "budget {b}: its relaunches its budget's: {r:?}");
-            if arena.is_none() {
-                // Its first arena is what a round's tables can reach where mapping commits nothing (the CPU backend):
-                // its claims map no more pages. On Metal a mapped page is real memory: its first arena is its claims'
-                // guess, the rest mapped as they reach it, a remap each, a doubling each, none a rerun.
-                let commits = crate::code_rule_dsl::transducer::packed::metal_join::map_commits();
-                let arena = r.remaps - r.room_remaps;
-                assert!(if commits { arena <= 8 } else { arena == 0 }, "the closure's first arena (mapping commits: {commits}): {r:?}");
-            } else {
-                assert!(r.remaps > 0, "a first arena of 16 bytes: its pages mapped as its claims reach them: {r:?}");
-            }
-        }
-    }
-
-    /// Decision 0603's fewer reruns where a mapped page is real memory: a recursive component's rooms (its heads' rows,
-    /// their deltas' and their live indexes') mapped as its rounds reach them, not its reach. Each head's first room
-    /// one row past its rows (`RERAIL_ROOMS_MAPPED=1`, on any device): its gate parks past it, the host maps the room
-    /// further and re-points the program, and the program goes on from the gate, one launch and its remaps, none a
-    /// rerun, its rows the CPU's.
-    #[test]
-    fn a_recursive_components_rooms_are_mapped_as_its_rounds_reach_them() {
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            return;
-        }
-        let r = closure(&[("RERAIL_ROOMS_MAPPED", "1")]);
-        assert_eq!(r.programs, 1, "one program: {r:?}");
-        assert_eq!(r.reruns, 0, "no round runs again: {r:?}");
-        assert!(r.room_remaps >= 2, "its rooms grown as its rounds reach them: {r:?}");
-        assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
-    }
-
     /// A recursive component that keeps levels (decision 0311): the device's rows and each row's level are the CPU's,
     /// for a set head (its rows appended a round at a time) and a `min` lattice head (its values improved in place,
-    /// the level column `lat_merge` writes). Again with each head's room one row past its rows (decision 0603's fewer
-    /// reruns, `RERAIL_ROOMS_MAPPED=1`): its rooms, and the lattice head's key map, grown as its rounds reach them in
-    /// one program, none of its rounds run again.
+    /// the level column `lat_merge` writes). A set head's on join classes (decision 0724), its rounds' first rows its
+    /// levels, the seeds' the first.
     #[test]
     fn a_leveled_recursion_on_the_device_has_the_cpus_levels() {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
@@ -1214,10 +1065,9 @@ use rerail_blocks::vector::Vector;
         let reach = (None, format!("pos {e} v0 v1\nhead v0 v1"), format!("pos d0 v0 v1\npos {e} v1 v2\nhead v0 v2"));
         // dist(y, 1) :- e(0, y).  dist(z, d + 1) :- dist(y, d), e(y, z).  (`min` by y)
         let dist = (Some(format!("lattice 0 1 {} -", hex("min"))), format!("pos {e} i:0 v0\nhead v0 i:1"), format!("pos d0 v0 v1\npos {e} v0 v2\nfunc rr_add v3 v1 i:1\nhead v2 v3"));
-        for (rooms, (lattice, seed, join)) in [None, Some("1")].into_iter().flat_map(|r| [(r, reach.clone()), (r, dist.clone())]) {
+        for (lattice, seed, join) in [reach, dist] {
             let mut got: Vec<Vec<(i64, i64, u32)>> = Vec::new();
             for device in [false, true] {
-                let _rooms = rooms.filter(|_| device).map(|n| crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ROOMS_MAPPED", n)]));
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name dev_lev".to_owned()];
                 if device {
@@ -1239,10 +1089,6 @@ use rerail_blocks::vector::Vector;
                     // in place in its one relation (decision 0384 step 5, R3). Every row placed: none read back (R4).
                     assert!(r.placed > 0, "{r:?}");
                     assert_eq!(r.placed, r.distinct, "no head row read back: {r:?}");
-                    if rooms.is_some() {
-                        assert!(r.programs == 1 && r.reruns == 0 && r.room_remaps > 0, "its rooms grown in one program: {r:?}");
-                        assert!(lattice.is_none() || r.maps_grown > 0, "its key map grown with its rooms: {r:?}");
-                    }
                 }
                 super::super::close(&db, "dev_lev").unwrap();
                 let held = super::super::held(&db, "h0").expect("the relation held");

@@ -44,6 +44,27 @@
 #define CTL_GRID 64u
 #define CTL_WORDS 96u
 
+// A recursive component's words (`rnd`, `device::run_rounds`): the round under way, set once a round made no rows (the
+// fixpoint), set once a room ran past (a queue, a head, a map: the launch's later rounds do nothing, and the host
+// grows the room and launches again from the round before), the heads; each head's words (`RND_HW` of them from
+// `RND_HEADS`): its rows before this round, before the round before (its delta `lo..n`), claimed so far, and the rows
+// its room and maps hold; after them each round's first row of each head (`RND_HEADS + RND_HW * heads`, a round's
+// `heads` words).
+#define RND_ROUND 0u
+#define RND_DONE 1u
+#define RND_STOP 2u
+#define RND_NHEADS 3u
+#define RND_HEADS 8u
+#define RND_HW 4u
+#define RND_N 0u
+#define RND_LO 1u
+#define RND_LEN 2u
+#define RND_CAP 3u
+
+// The heads' maps and their words, every part that may read a head takes them.
+#define CPX_PARAMS , UKL_GLOBAL uint32_t* maps, UKL_GLOBAL uint32_t* rnd
+#define CPX_ARGS , maps, rnd
+
 // A part's record (`device::ClassPart`, its layout asserted there): its stage's fields, as the CPU's setup holds them.
 typedef struct ClassPart {
     int64_t consts[32];
@@ -52,6 +73,8 @@ typedef struct ClassPart {
     // An aggregate's (`AggSetup`): its fold (0 a count, 1 a sum, 2 the least, 3 the most), the column folded, whether it
     // binds its slot (else tests it), and the slot.
     uint32_t agg_kind, agg_col, agg_bind, agg_slot;
+    // A scan's rows: `from..to` of its relation (`to` 0: to its length).
+    uint32_t from, to;
     // An emit's: the relation the head holds already (its offset in the block `held` binds) and its index of every
     // column, in order (`CP_NONE`: none, every row new).
     uint64_t held;
@@ -65,8 +88,17 @@ typedef struct ClassPart {
     uint32_t bind_src[16];
     uint32_t bind_slot[16];
     uint32_t slots[16];
+    // A round's (`device::run_rounds`): a part over a recursive head's rows, the head (its words in `rnd`; `CP_NONE`:
+    // none) and whether it reads the head's delta (else its rows so far); a probe's map of them (its first word in
+    // `maps`, its mask; `CP_NONE`: the relation's index).
+    uint32_t hof, hdelta, map, mmask;
+    // An emit's: the maps its rows go into (`nins`; each its first word, mask, columns), the head's every-column map
+    // its held check walks (`hmap`, `hmask`; `CP_NONE`: none) and the head (`hhead`, its words).
+    uint32_t nins, hmap, hmask, hhead;
+    uint32_t ins[4], ins_mask[4], ins_n[4];
+    uint32_t ins_cols[4][8];
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 1992, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2208, "ClassPart: size");
 
 typedef UKL_GLOBAL const ClassPart* CPP;
 typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
@@ -192,19 +224,63 @@ UKL_INLINE uint64_t cp_qat(UKL_GLOBAL uint32_t* ctl, uint32_t k) {
 
 // ---- The parts ----
 
+// The rows a part reads: a recursive head's delta or its rows so far (`hof`, by the round's words), else its
+// record's `from..to` (`to` 0: to the relation's length).
+UKL_INLINE void cp_range(CPP p, CPB b, UKL_GLOBAL uint32_t* rnd, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
+    if (p->hof == CP_NONE) {
+        *from = p->from;
+        *to = p->to != 0u ? p->to : clif_rel_len(b, p->rel);
+        return;
+    }
+    UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * p->hof;
+    *from = p->hdelta != 0u ? w[RND_LO] : 0u;
+    *to = w[RND_N];
+}
+
+// A part's map's first word: a delta's map is two, its rows of this round's delta in the half the round's parity
+// names (the round before's emits put them there, `cp_insert`), the other taking this round's.
+UKL_INLINE uint32_t cp_map_at(CPP p, UKL_GLOBAL uint32_t* rnd) {
+    return p->map + (p->hdelta != 0u ? (ukl_atomic_poll(&rnd[RND_ROUND]) & 1u) * (p->mmask + 1u) : 0u);
+}
+
 // The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words); with
 // no keys, every row (places are row ids).
-UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
-    // No keys: every row of the relation, by id (no index).
-    if (p->nkeys == 0u) return (uint64_t)clif_rel_len(b, p->rel);
+UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS) {
+    // No keys: every row the part reads (`cp_range`: a recursive head's delta or rows so far, else the relation's),
+    // by id (no index).
+    if (p->nkeys == 0u) {
+        uint32_t from = 0u, to = 0u;
+        cp_range(p, b, rnd, &from, &to);
+        return (uint64_t)from << 32 | (uint64_t)(to > from ? to - from : 0u);
+    }
+    if (p->map != CP_NONE) {
+        // A head's map: the run of its places from the keys' slot to the first empty one (each a row of the head, or
+        // another key's: `cp_holds` tells).
+        uint64_t hm = CP_SEED;
+        for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) hm = clif_rel_key_mix((CPB)0, 0ul, hm, (uint64_t)cp_key(p, s, i));
+        uint32_t slot = (uint32_t)hm & p->mmask, n = 0u, at = cp_map_at(p, rnd);
+        while (n <= p->mmask && ukl_atomic_poll(&maps[at + ((slot + n) & p->mmask)]) != 0u) n++;
+        return (uint64_t)slot << 32 | (uint64_t)n;
+    }
     uint64_t h = CP_SEED;
     for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) h = clif_rel_key_mix(b, p->rel, h, (uint64_t)cp_key(p, s, i));
     return clif_rel_group(b, p->rel, p->index, h);
 }
 
 // Whether the index's place `at` holds the binding's keys: its row, else `CP_NONE`.
-UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_t* s) {
-    uint32_t row = p->nkeys == 0u ? at : clif_rel_group_row(b, p->rel, p->index, at);
+UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_t* s CPX_PARAMS) {
+    uint32_t row;
+    if (p->map != CP_NONE) {
+        // A head's row of the rows the part reads (its delta, or its rows so far): none of this round's.
+        uint32_t e = ukl_atomic_poll(&maps[cp_map_at(p, rnd) + (at & p->mmask)]);
+        if (e == 0u) return CP_NONE;
+        row = e - 1u;
+        uint32_t from = 0u, to = 0u;
+        cp_range(p, b, rnd, &from, &to);
+        if (row < from || row >= to) return CP_NONE;
+    } else {
+        row = p->nkeys == 0u ? at : clif_rel_group_row(b, p->rel, p->index, at);
+    }
     for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
         if (cp_col(p, b, row, i) != cp_key(p, s, i)) return CP_NONE;
     }
@@ -213,13 +289,18 @@ UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_
 
 // `Scan`'s row `row` of its relation (a phase's first part, a lane a row; keyed by constants, a lane a place of their
 // bucket): not dead, its tests and program passed, its binds made.
-UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s) {
+UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s CPX_PARAMS) {
     // Keyed by constants: thread `row` reads place `row` of their bucket (the grid its length, `device::run`).
     if (p->nkeys != 0u) {
-        uint64_t g = cp_bucket(p, b, s);
+        uint64_t g = cp_bucket(p, b, s CPX_ARGS);
         if (row >= (uint32_t)g) return false;
-        row = cp_holds(p, b, (uint32_t)(g >> 32) + row, s);
+        row = cp_holds(p, b, (uint32_t)(g >> 32) + row, s CPX_ARGS);
         if (row == CP_NONE) return false;
+    } else {
+        uint32_t from = 0u, to = 0u;
+        cp_range(p, b, rnd, &from, &to);
+        row += from;
+        if (row >= to) return false;
     }
     if (row >= clif_rel_len(b, p->rel)) return false;
     if (clif_rel_dead(b, p->rel, row) != 0u) return false;
@@ -241,11 +322,11 @@ UKL_INLINE void cp_map(CPP p, UKL_PRIVATE int64_t* s) {
 }
 
 // `Semi` and `Anti`: whether the binding's keys have a match whose row passes the tests (`ProbeSetup::exists`).
-UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
-    uint64_t g = cp_bucket(p, b, s);
+UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS) {
+    uint64_t g = cp_bucket(p, b, s CPX_ARGS);
     uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
     for (uint32_t k = 0u; k < n; k++) {
-        uint32_t row = cp_holds(p, b, at + k, s);
+        uint32_t row = cp_holds(p, b, at + k, s CPX_ARGS);
         if (row != CP_NONE && cp_tested(p, b, row)) return true;
     }
     return false;
@@ -254,13 +335,13 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
 // `Agg`: the binding's matches (its keys held, its tests passed) folded, as `Agg` folds them: their count, sum,
 // least or most of a column. Bound into its slot, or its slot tested equal to it; a least or most of none, or a sum
 // past 64 bits (`CTL_OVER` set), no row.
-UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl) {
-    uint64_t g = cp_bucket(p, b, s);
+UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl CPX_PARAMS) {
+    uint64_t g = cp_bucket(p, b, s CPX_ARGS);
     uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
     int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
     bool any = false, over = false;
     for (uint32_t k = 0u; k < n; k++) {
-        uint32_t row = cp_holds(p, b, at + k, s);
+        uint32_t row = cp_holds(p, b, at + k, s CPX_ARGS);
         if (row == CP_NONE || !cp_tested(p, b, row)) continue;
         cnt++;
         if (p->agg_kind != 0u) {
@@ -291,8 +372,8 @@ UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t
 // prefix sum over the threadgroup, one atomic add a group), each item the binding and its place. Every thread of the
 // group calls it. Past the queue's room, only the length is counted (the host grows the room and launches again).
 UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t* s, UKL_GLOBAL int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k,
-                             uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
-    uint64_t g = live ? cp_bucket(p, b, s) : 0ul;
+                             uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base CPX_PARAMS __UKL_PARAMS) {
+    uint64_t g = live ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
     uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
     uint32_t total = 0u;
     uint32_t off = join_tg_prefix(n, l, lane, part, &total __UKL_ARGS);
@@ -311,13 +392,13 @@ UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t*
 
 // `Probe`'s matches, a phase's first part: item `t` of queue `k` (the binding and a candidate's place), the candidate
 // holding the binding's keys, its tests and program passed, its binds made.
-UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_PRIVATE int64_t* s) {
+UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_PRIVATE int64_t* s CPX_PARAMS) {
     uint32_t cap = ctl[CTL_QCAP];
     uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
     if (t >= n || t >= cap) return false;
     UKL_GLOBAL const int64_t* it = q + (cp_qat(ctl, k) + t) * CP_ITEM;
     for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = it[c];
-    uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s);
+    uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s CPX_ARGS);
     if (row == CP_NONE || !cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
     cp_bind(p, b, row, s);
     return true;
@@ -351,7 +432,7 @@ UKL_INLINE uint64_t cp_row_hash(CPP p, UKL_PRIVATE const int64_t* v) {
 // of the rows equal to it to take a slot of the table `tab` (each slot an item's place in the stratum's queues plus
 // one, taken by a compare and swap from 0: no lock, no wait; the head's table, so an earlier rule's rows count) and the relation the head holds already has none equal to it (its index of
 // every column probed where it lies).
-UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v) {
+UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v CPX_PARAMS) {
     uint32_t cap = ctl[CTL_QCAP];
     uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
     if (t >= n || t >= cap) return false;
@@ -371,6 +452,21 @@ UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GL
         if (same) return false;
         slot = (slot + 1u) & mask;
     }
+    if (p->hmap != CP_NONE) {
+        // A recursive head's rows so far (none of this round's), by its every-column map.
+        uint32_t n = rnd[RND_HEADS + RND_HW * p->hhead + RND_N];
+        uint32_t at = (uint32_t)h & p->hmask;
+        for (uint32_t j = 0u; j <= p->hmask; j++) {
+            uint32_t e = ukl_atomic_poll(&maps[p->hmap + ((at + j) & p->hmask)]);
+            if (e == 0u) break;
+            uint32_t row = e - 1u;
+            if (row >= n) continue;
+            bool same = true;
+            for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
+            if (same) return false;
+        }
+        return true;
+    }
     if (p->hindex == CP_NONE) return true;
     uint64_t g = clif_rel_group(held, p->held, p->hindex, h);
     uint32_t at = (uint32_t)(g >> 32), m = (uint32_t)g;
@@ -384,20 +480,144 @@ UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GL
     return true;
 }
 
+// Row `row` of a head (its columns `v`) put into each map its emit's record names (`ins`): its place by its columns'
+// hash, the first empty one from there taken by a compare and swap (each place a row plus one). A delta's map (the
+// top bit of its `ins_n`) takes the row into the half the next round reads (`cp_map_at`); made at a launch's start
+// (`build`, round 0 its first), only the heads' delta's rows, into the half round 0 reads.
+UKL_INLINE void cp_insert(CPP p, uint32_t row, UKL_PRIVATE const int64_t* v, UKL_GLOBAL uint32_t* maps, UKL_GLOBAL uint32_t* rnd, bool build) {
+    for (uint32_t m = 0u; m < p->nins && m < 4u; m++) {
+        uint32_t mask = p->ins_mask[m], at = p->ins[m], n = p->ins_n[m] & 0xFFu;
+        if ((p->ins_n[m] >> 31) != 0u) {
+            if (build) {
+                if (row < rnd[RND_HEADS + RND_HW * p->hhead + RND_LO]) continue;
+            } else {
+                at += ((ukl_atomic_poll(&rnd[RND_ROUND]) + 1u) & 1u) * (mask + 1u);
+            }
+        }
+        uint64_t h = CP_SEED;
+        for (uint32_t i = 0u; i < n && i < 8u; i++) h = clif_rel_key_mix((CPB)0, 0ul, h, (uint64_t)v[p->ins_cols[m][i]]);
+        uint32_t slot = (uint32_t)h & mask;
+        for (uint32_t tries = 0u; tries <= mask; tries++) {
+            if (ukl_atomic_cas(&maps[at + slot], 0u, row + 1u) == 0u) break;
+            slot = (slot + 1u) & mask;
+        }
+    }
+}
+
 // `Emit`: each live lane's row (`v`, a column each) a row of the head's relation in its block (`h`), claimed by its
 // rows' length (a prefix sum over the threadgroup, one atomic add a group) and written at its place
 // (`clif_rows_put`). A row past the chunks reserved counts into the relation's `needed` (the store's overflow
 // protocol). Every thread calls it.
-UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* v, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
+UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* v, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base CPX_PARAMS __UKL_PARAMS) {
     uint32_t total = 0u;
     uint32_t off = join_tg_prefix(live ? 1u : 0u, l, lane, part, &total __UKL_ARGS);
-    if (l == 0u) *base = total != 0u ? ukl_atomic_add_at(h, p->rel + 40ul, total) : 0u;
+    if (l == 0u) {
+        *base = total != 0u ? ukl_atomic_add_at(h, p->rel + 40ul, total) : 0u;
+        if (total != 0u && p->hhead != CP_NONE) ukl_atomic_add(&rnd[RND_HEADS + RND_HW * p->hhead + RND_LEN], total);
+    }
     ukl_tg_barrier();
     if (live) {
         for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) clif_rows_put(h, p->rel + 40ul, *base + off, c, (uint64_t)v[c]);
+        cp_insert(p, *base + off, v, maps, rnd, false);
     }
     ukl_tg_barrier();
 }
+
+#ifdef CLASS_GATE
+// A recursive component's gate (`device::run_rounds`), between two rounds of one launch: every thread zeroes its
+// words of the distinct tables; the first decides the round. A queue past its room, or a head past the rows its room
+// and maps hold, stops the launch's rounds (`RND_STOP`), the heads' words as before the round, which the host goes on
+// from. Else each head's rows so far are those it claimed, its delta the round's; no head with new rows is the
+// fixpoint (`RND_DONE`). The next round's rules' first phases sized: a head's delta or rows so far, an input's rows;
+// none once stopped or done. Its words (`gw`): the round, the table's words, the round's rules' control words to
+// check (each its first word and phases), then the next round's (each its first word, the head it scans or
+// `CP_NONE`, whether its delta, an input's rows), then the delta maps (each its first word and a half's slots), the
+// half this round read zeroed: the round after next puts its rows there.
+DEFINE_KERNEL2(classes, class_gate,
+               RWBUFFER, uint32_t,  rnd,   "[the component's words]",
+               RWBUFFER, uint32_t,  ctl,   "[every rule's control words]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct tables]",
+               RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
+               ROBUFFER, uint32_t,  gw,    "[the gate's words]",
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l;
+    uint32_t words = gw[1], stride = JOIN_TG * gw[2];
+    uint32_t round = gw[0], nchk = gw[3], nnext = gw[4];
+    UKL_GLOBAL const uint32_t* chk = gw + 5u;
+    UKL_GLOBAL const uint32_t* next = chk + 2u * nchk;
+    UKL_GLOBAL const uint32_t* del = next + 4u * nnext;
+    for (uint32_t x = t; x < words; x += stride) tab[x] = 0u;
+    for (uint32_t d = 0u; d < del[0]; d++) {
+        uint32_t slots = del[2u + 2u * d];
+        UKL_GLOBAL uint32_t* m = maps + del[1u + 2u * d] + (round & 1u) * slots;
+        for (uint32_t x = t; x < slots; x += stride) m[x] = 0u;
+    }
+    if (t != 0u) return;
+    uint32_t nheads = rnd[RND_NHEADS];
+    bool over = rnd[RND_STOP] != 0u || rnd[RND_DONE] != 0u;
+    if (!over) {
+        bool stop = false;
+        for (uint32_t i = 0u; i < nchk; i++) {
+            UKL_GLOBAL const uint32_t* c = ctl + chk[2u * i];
+            for (uint32_t q = 1u; q < chk[2u * i + 1u]; q++) stop = stop || c[CTL_QLEN + q] > c[CTL_QCAP];
+        }
+        for (uint32_t x = 0u; x < nheads; x++) {
+            UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * x;
+            stop = stop || w[RND_LEN] > w[RND_CAP];
+        }
+        if (stop) {
+            rnd[RND_STOP] = 1u;
+        } else {
+            bool any = false;
+            for (uint32_t x = 0u; x < nheads; x++) {
+                UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * x;
+                rnd[RND_HEADS + RND_HW * nheads + round * nheads + x] = w[RND_N];
+                any = any || w[RND_LEN] > w[RND_N];
+                w[RND_LO] = w[RND_N];
+                w[RND_N] = w[RND_LEN];
+            }
+            rnd[RND_ROUND] = round + 1u;
+            if (!any) rnd[RND_DONE] = 1u;
+        }
+        over = rnd[RND_STOP] != 0u || rnd[RND_DONE] != 0u;
+    }
+    for (uint32_t i = 0u; i < nnext; i++) {
+        UKL_GLOBAL const uint32_t* r = next + 4u * i;
+        uint32_t rows = 0u;
+        if (!over) {
+            if (r[1] == CP_NONE) {
+                rows = r[3];
+            } else {
+                UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * r[1];
+                rows = w[RND_N] - (r[2] != 0u ? w[RND_LO] : 0u);
+            }
+        }
+        ukl_chain_set(&ctl[r[0] + CTL_GRID], (rows + JOIN_TG - 1u) / JOIN_TG);
+    }
+}
+#endif
+
+#ifdef CLASS_MAPS
+// A recursive head's maps made of its rows so far (`device::run_rounds`, a launch's first work): each row a thread,
+// put into each map its emit's record names (`cp_insert`). The maps were zero.
+DEFINE_KERNEL2(classes, class_maps,
+               ROBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, ClassPart, parts, "[its emit's record]",
+               RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
+               RWBUFFER, uint32_t,  rnd,   "[the component's words]",
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l;
+    CPP p = &parts[0];
+    if (t >= rnd[RND_HEADS + RND_HW * p->hhead + RND_N]) return;
+    int64_t v[CP_SLOTS];
+    for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) v[c] = (int64_t)clif_rel_get((CPB)h, p->rel, t, c, p->rel);
+    cp_insert(p, t, v, maps, rnd, true);
+}
+#endif
 
 // The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next
 // phase's from its queue's length (at most its room) and sets the phase; past the last, or a queue empty, the chain

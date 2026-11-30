@@ -178,6 +178,8 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         f.push_str("               RWBUFFER, int64_t,   q,     \"[queues]\",\n");
         f.push_str("               RWBUFFER, uint32_t,  tab,   \"[the distinct rows' table]\",\n");
         f.push_str("               RWBUFFER, uint32_t,  ctl,   \"[CTL_WORDS]\",\n");
+        f.push_str("               RWBUFFER, uint32_t,  maps,  \"[the heads' maps]\",\n");
+        f.push_str("               RWBUFFER, uint32_t,  rnd,   \"[the component's words]\",\n");
         f.push_str("               SHARED,   uint32_t,  part,  JOIN_SGS,\n");
         f.push_str("               SHARED,   uint32_t,  base,  1,\n");
         f.push_str("               TGID0,    uint32_t,  g,     ,\n");
@@ -190,18 +192,18 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         for (j, p) in c.iter().enumerate() {
             let b = format!("(CPB)b{j}");
             match p.as_str() {
-                "Scan" => f.push_str(&format!("        live = cp_scan(&parts[{j}], {b}, t, s);\n")),
+                "Scan" => f.push_str(&format!("        live = cp_scan(&parts[{j}], {b}, t, s CPX_ARGS);\n")),
                 "Filter" => f.push_str(&format!("        live = live && cp_filter(&parts[{j}], s);\n")),
                 "Map" => f.push_str(&format!("        if (live) cp_map(&parts[{j}], s);\n")),
                 "Pass" => {}
-                "Semi" => f.push_str(&format!("        live = live && cp_exists(&parts[{j}], {b}, s);\n")),
-                "Anti" => f.push_str(&format!("        live = live && !cp_exists(&parts[{j}], {b}, s);\n")),
-                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl);\n")),
+                "Semi" => f.push_str(&format!("        live = live && cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
+                "Anti" => f.push_str(&format!("        live = live && !cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
+                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl CPX_ARGS);\n")),
                 "Probe" => {
                     phase += 1;
-                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live, s, q, ctl, {phase}u, l, lane, part, base);\n"));
+                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live, s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));
                     f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
-                    f.push_str(&format!("        live = cp_probe_in(&parts[{j}], {b}, q, ctl, {phase}u, t, s);\n"));
+                    f.push_str(&format!("        live = cp_probe_in(&parts[{j}], {b}, q, ctl, {phase}u, t, s CPX_ARGS);\n"));
                 }
                 _ => unreachable!("a device part"),
             }
@@ -211,9 +213,9 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         phase += 1;
         f.push_str(&format!("        cp_rows_out(&parts[{n}], live, s, q, ctl, {phase}u, l, lane, part, base);\n"));
         f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
-        f.push_str(&format!("        live = cp_distinct(&parts[{n}], (CPB)held, q, ctl, {phase}u, t, tab, s);\n"));
+        f.push_str(&format!("        live = cp_distinct(&parts[{n}], (CPB)held, q, ctl, {phase}u, t, tab, s CPX_ARGS);\n"));
         f.push_str(&format!("        cp_count(ctl, {}u, live, lane);\n", n + 1));
-        f.push_str(&format!("        cp_emit(&parts[{n}], (CPB)h, live, s, l, lane, part, base);\n    }}\n"));
+        f.push_str(&format!("        cp_emit(&parts[{n}], (CPB)h, live, s, l, lane, part, base CPX_ARGS);\n    }}\n"));
         f.push_str(&format!("    cp_finish(ctl, phase, {phases}u, l);\n}}\n#endif\n"));
     }
     f
