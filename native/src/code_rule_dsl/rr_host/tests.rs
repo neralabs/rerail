@@ -147,23 +147,72 @@ fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     assert!(file.span(None, 3).is_none());
 }
 
+/// A Vue file whose `<script>` holds calls: its own nodes are the template's and the script element's, the calls a
+/// guest's.
+const VUE: &str = "<template><p>x</p></template>\n<script>\nshout(1);\nshout(\n  2,\n);\n</script>\n";
+
 /// The span the suppressions stage keeps of a finding (`FileSpans::share`, from its read with the matchers' tree) is
 /// the one the findings would read again (`FileSpans::read`): at each node or position of the file, and at a line for
-/// a finding at none. It is kept only while a `Shared` lives.
+/// a finding at none, in a Python file and in a Vue file, whose `<script>` is a guest. It is kept only while a
+/// `Shared` lives.
 #[test]
 fn a_shared_span_is_the_one_a_second_read_of_the_file_gives() {
-    let root = folder("rr-host-shared-spans", &[("m.py", MULTI_LINE)]);
-    let again = FileSpans::read(&root, "m.py", Some("python")).unwrap();
-    let places: Vec<(Option<i64>, i64)> = (0..64).flat_map(|low| (0..=5).map(move |line| (Some(1 << 32 | low), line))).chain((0..=5).map(|line| (None, line))).collect();
-    assert!(places.iter().any(|&(node, line)| node.is_some() && again.span(node, line).is_some() && again.span(node, line) != again.span(None, line)), "no place names a node of the file");
-    let shared = spans::Shared::enter();
-    FileSpans::read_with_tree(&root, "m.py", Some("python")).unwrap().share("m.py", Some("python"), &places);
-    let _ = std::fs::remove_dir_all(&root);
-    for &(node, line) in &places {
-        assert_eq!(spans::shared("m.py", Some("python"), node, line), Some(again.span(node, line)), "{node:?} at line {line}");
+    let root = folder("rr-host-shared-spans", &[("m.py", MULTI_LINE), ("a.vue", VUE)]);
+    for (path, lines) in [("m.py", 5), ("a.vue", 8)] {
+        let label = crate::code_rule_dsl::language::label_of_path(path);
+        let again = FileSpans::read(&root, path, label).unwrap();
+        let places: Vec<(Option<i64>, i64)> = (0..64).flat_map(|low| (0..=lines).map(move |line| (Some(1 << 32 | low), line))).chain((0..=lines).map(|line| (None, line))).collect();
+        assert!(places.iter().any(|&(node, line)| node.is_some() && again.span(node, line).is_some() && again.span(node, line) != again.span(None, line)), "{path}: no place names a node of the file");
+        let shared = spans::Shared::enter();
+        FileSpans::read_with_tree(&root, path, label).unwrap().share(path, label, &places);
+        for &(node, line) in &places {
+            assert_eq!(spans::shared(path, label, node, line), Some(again.span(node, line)), "{path}: {node:?} at line {line}");
+        }
+        drop(shared);
+        assert_eq!(spans::shared(path, label, None, 2), None);
     }
-    drop(shared);
-    assert_eq!(spans::shared("m.py", Some("python"), None, 2), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two policies over one file, one with a `suppress` line (whose stage reads the file and keeps its findings' spans,
+/// `FileSpans::share`) and one without: each finding's span is the one `FileSpans::read` gives for its call (the
+/// call's bytes) or for its line (a guest's node, whose span is its line's), and the two policies' findings on a line
+/// have the same span. In a Python file (one call over three lines) and in a Vue file's `<script>`.
+#[test]
+fn a_findings_span_is_a_read_of_its_file_with_or_without_a_suppress_line() {
+    let python_source = "x = 1\nshout(1)\nshout(\n    2,\n)\n";
+    let root = folder("rr-host-spans-run", &[("m.py", python_source), ("a.vue", VUE)]);
+    let vue = |id: &str, suppress: &str| {
+        format!(".policy \"{id}\" revision 1\n.language vue\n.mode log\n.violation Found(at: node) code \"no-shout\" \"shout() is called here\"{suppress}\n\
+            Found(c) :- kind(se, \"script_element\"), child(se, raw, _), kind(raw, \"raw_text\"), parsed(raw, \"javascript\", p),\n\
+                within(c, p), kind(c, \"call_expression\"), field(c, \"function\", f), text(f, \"shout\").\n")
+    };
+    let python = calls_of("rr-host-span-py-suppress", "python", "call", "shout", "SH001", "ruff \"SH001\"");
+    let files = [
+        ("py-suppress.rerail", python.clone()),
+        ("py.rerail", python.replace("rr-host-span-py-suppress", "rr-host-span-py").replace("\n    suppress ruff \"SH001\"", "")),
+        ("vue-suppress.rerail", vue("rr-host-span-vue-suppress", "\n    suppress eslint \"no-shout\"")),
+        ("vue.rerail", vue("rr-host-span-vue", "")),
+    ];
+    let rules = folder("rr-host-spans-run-rules", &files.iter().map(|(name, text)| (*name, text.as_str())).collect::<Vec<_>>());
+    let result = run_over(&root, &files.map(|(name, _)| rules.join(name)));
+    let findings = result["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 8, "{result:#}");
+    let mut by_line: std::collections::BTreeMap<(String, i64), Vec<Value>> = std::collections::BTreeMap::new();
+    for finding in findings {
+        let (path, line) = (finding["path"].as_str().unwrap(), finding["line"].as_i64().unwrap());
+        let again = FileSpans::read(&root, path, crate::code_rule_dsl::language::label_of_path(path)).unwrap();
+        let source = if path == "m.py" { python_source } else { VUE };
+        // The call starting on the finding's line: from its `shout(` to its `)`.
+        let start = source.match_indices("shout(").map(|(at, _)| at).find(|&at| source[..at].matches('\n').count() as i64 + 1 == line).unwrap();
+        let call = json!(again.bytes(start, start + source[start..].find(')').unwrap() + 1));
+        let span = &finding["span"];
+        assert!(*span == call || Some(span) == again.span(None, line).map(|line| json!(line)).as_ref(), "{path}:{line}: {finding:#}");
+        by_line.entry((path.to_owned(), line)).or_default().push(span.clone());
+    }
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert_eq!(by_line.len(), 4, "{result:#}");
+    assert!(by_line.values().all(|spans| spans.len() == 2 && spans[0] == spans[1]), "{by_line:#?}");
 }
 
 /// A policy of `language` that reports each call (a node of kind `call`) of `name()` with `code`, its `.violation`
