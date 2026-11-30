@@ -17,8 +17,10 @@
 //!   storage, and kernels read them where they are. On a device that reads pageable memory through the host's page
 //!   tables (a GB10's ATS) a block is the host's own pages; elsewhere it is pinned (`cuMemHostAlloc`). On a GB10 the
 //!   pinned path's atomics and fences are slow: a grid barrier of 32 groups 24-42 µs on it, 0.7-1.4 µs on the host's
-//!   pages (decision 0580). On a discrete card the pinned memory reads over the bus, which is correct and slow:
-//!   placing blocks in device memory there is the block directory's work (0440 §7.2, step 10).
+//!   pages (decision 0580). On NVIDIA's discrete cards a block is managed memory
+//!   (`cuMemAllocManaged`), its pages moved into the card's memory where kernels use them: pinned memory there reads
+//!   over the bus at every access (a V100's token pass 680 times slower). Placing blocks in device memory is the
+//!   block directory's work (0440 §7.2, step 10).
 //! - **Arguments without reflection.** UKL's CUDA shim emits beside each kernel the text of its rows
 //!   (`Name__ukl_params`) and each row's type's size, alignment and kind (`Name__ukl_rows`), and for each `args`
 //!   structure its fields' names and a kernel that measures its layout (`Type__ukl_layout`). They give the same
@@ -66,6 +68,9 @@ struct Api {
     cu_ctx_set_current: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_mem_host_alloc: unsafe extern "C" fn(*mut Ptr, usize, u32) -> CUresult,
     cu_mem_host_get_device_pointer: unsafe extern "C" fn(*mut DevPtr, Ptr, u32) -> CUresult,
+    /// Managed memory (`CudaDevice::managed`: the driver migrates its pages to where they are used), where the
+    /// driver has it.
+    cu_mem_alloc_managed: Ptr,
     cu_mem_host_register: unsafe extern "C" fn(Ptr, usize, u32) -> CUresult,
     cu_mem_host_unregister: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_module_load_data: unsafe extern "C" fn(*mut Ptr, *const c_void) -> CUresult,
@@ -602,6 +607,7 @@ fn cuda_api() -> Result<Api, String> {
         cu_ctx_set_current: sym!(cuda, "cuCtxSetCurrent"),
         cu_mem_host_alloc: sym!(cuda, "cuMemHostAlloc"),
         cu_mem_host_get_device_pointer: sym!(cuda, "cuMemHostGetDevicePointer_v2"),
+        cu_mem_alloc_managed: sym_opt!(cuda, "cuMemAllocManaged"),
         cu_mem_host_register: sym!(cuda, "cuMemHostRegister_v2" | "cuMemHostRegister"),
         cu_mem_host_unregister: sym!(cuda, "cuMemHostUnregister"),
         cu_module_load_data: sym!(cuda, "cuModuleLoadData"),
@@ -687,6 +693,7 @@ fn hip_api() -> Result<Api, String> {
         cu_ctx_set_current: sym!(hip, "hipCtxSetCurrent"),
         cu_mem_host_alloc: sym!(hip, "hipHostMalloc" | "hipHostAlloc"),
         cu_mem_host_get_device_pointer: sym!(hip, "hipHostGetDevicePointer"),
+        cu_mem_alloc_managed: sym_opt!(hip, "hipMallocManaged"),
         cu_mem_host_register: sym!(hip, "hipHostRegister"),
         cu_mem_host_unregister: sym!(hip, "hipHostUnregister"),
         cu_module_load_data: sym!(hip, "hipModuleLoadData"),
@@ -874,6 +881,12 @@ pub struct CudaDevice {
     /// (`CU_MEMHOSTREGISTER_READ_ONLY`): a discrete GPU registers every wrap, and without the flag it refuses those
     /// pages as an invalid value.
     read_only_register: bool,
+    /// Whether its blocks are managed memory (`cuMemAllocManaged`): on NVIDIA's discrete cards (not `pageable`) that
+    /// the host may touch while kernels run (`CONCURRENT_MANAGED_ACCESS`), so the driver moves a block's pages into
+    /// the card's memory where kernels use them, in place of every access over the bus. The block directory's
+    /// placing of blocks in the card's memory (0440 §7.2, step 10) replaces it. `RERAIL_CUDA_PINNED` keeps pinned
+    /// blocks, a measurement aid.
+    managed: bool,
 }
 
 unsafe impl Send for CudaDevice {}
@@ -963,6 +976,13 @@ impl CudaDevice {
             let pageable = attr(at.pageable_uses_host_page_tables).unwrap_or(0) != 0;
             let says_host_pointer = attr(at.host_pointer_for_registered_mem).unwrap_or(0) != 0;
             let read_only_register = at.read_only_host_register >= 0 && attr(at.read_only_host_register).unwrap_or(0) != 0;
+            // CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS: without it (Windows, older cards) the host may not touch
+            // managed memory while a kernel runs, and the host reads blocks in place at any time.
+            let managed = a.vendor == Vendor::Cuda
+                && !pageable
+                && !a.cu_mem_alloc_managed.is_null()
+                && attr(89).unwrap_or(0) != 0
+                && std::env::var_os("RERAIL_CUDA_PINNED").is_none();
             let simd_width = attr(at.warp_size)? as u32;
             let multiprocessors = attr(at.multiprocessors)? as u32;
             if simd_width != 32 && simd_width != 64 {
@@ -998,7 +1018,7 @@ impl CudaDevice {
             // and maps it elsewhere (0440, "The HIP backend": the device then read unmapped addresses, the IOMMU
             // faulted, and the host's hypervisor missed its DPC deadline). A page registered tells.
             let host_pointer = says_host_pointer && registered_at_host_address(a)?;
-            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register })
+            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register, managed })
         }
     }
 
@@ -1172,6 +1192,16 @@ fn alloc(device: &CudaDevice, bytes: u64, coherent: bool) -> CudaBuffer {
             return Block { host, dev: host as DevPtr };
         }
         let a = device.current();
+        // Managed memory on a discrete card (`CudaDevice::managed`): the driver moves its pages into the card's
+        // memory where kernels touch them, and back where the host does, against the pinned memory's every access
+        // over the bus (a V100's token pass 972 ms pinned, 1.43 ms managed).
+        if device.managed {
+            let f: unsafe extern "C" fn(*mut DevPtr, usize, u32) -> CUresult = unsafe { std::mem::transmute(a.cu_mem_alloc_managed) };
+            let mut dev = 0;
+            // CU_MEM_ATTACH_GLOBAL: any stream reads it.
+            must(unsafe { f(&mut dev, class as usize, 1) }, "cuMemAllocManaged");
+            return Block { host: dev as *mut u8, dev };
+        }
         if a.vendor == Vendor::Hip && !coherent && class >= page_bytes() {
             return registered_block(a, class);
         }
