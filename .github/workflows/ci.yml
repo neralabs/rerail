@@ -359,8 +359,9 @@ jobs:
               - 'scripts/release/release-notes.mjs'
               - 'scripts/check/check-internal-refs.mjs'
               - 'tsconfig.json'
-            # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, and the packs
-            # the scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts).
+            # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, the packs the
+            # scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts), and the JSON originals
+            # of the pack rules some scenarios install in that form (PACK_COPIES there).
             e2e:
               - *common
               - *package
@@ -371,6 +372,8 @@ jobs:
               - 'packs/python/**'
               - 'packs/typescript/**'
               - 'packs/vue/**'
+              - 'docs/rule-syntax/packs/complexity/originals/**'
+              - 'docs/rule-syntax/packs/typescript/originals/**'
             # The integration tests and the rule packs from npm: the suites, the test support they import, the vitest
             # config, the OMP host they provision, the built package, the scripts updater-cli.test.ts packs this checkout
             # and its engine package with. The packs come from the registry, not packs/, except the complexity pack

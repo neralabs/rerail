@@ -86,9 +86,15 @@ export const GROUPS = {
   },
   e2e: {
     jobs: ["ui-e2e"],
-    // Playwright loads the config and the specs; each worker runs seed-scenario.ts and the daemon from source.
+    // Playwright loads the config and the specs; each worker runs seed-scenario.ts and the daemon from source. A
+    // scenario's pack copy reads its rule's JSON original (PACK_COPIES in e2e/support/scenarios.ts).
     entries: ["playwright.config.ts", "e2e/**/*.ts", "e2e/support/register-tsx.mjs", "src/cli/daemon-entry.ts", ...PACKAGE_BUILD],
-    reads: (root) => [...PACKAGE_READS, ...e2eInstalledPackReads(root)],
+    reads: (root) => [
+      ...PACKAGE_READS,
+      ...e2eInstalledPackReads(root),
+      "docs/rule-syntax/packs/complexity/originals/complexity-cyclomatic-python.json",
+      "docs/rule-syntax/packs/typescript/originals/typescript-eslint-no-explicit-any.json",
+    ],
   },
   integration: {
     jobs: ["integration", "installed-packs"],
