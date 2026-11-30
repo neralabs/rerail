@@ -380,3 +380,362 @@ On the M3, the program's GPU time (`measure_one_program_against_a_launch_a_level
 - The six `setfix::device` tests red on the M3 (the three `parity_*`, `a_views_index_is_in_its_block_for_every_thread`,
   `text_functions_on_the_device_are_the_cpus`, `text_tests_on_the_device_are_the_cpus`) fail with the calls and
   without them.
+
+**An indirect launch where the device has none: a device-side enqueue, else the re-dispatcher** (the user,
+2026-11-29, first "cuda has indirect dispatch, why aren't we using it?", then: "nope / we need both option 1 and 2 /
+device-side enqueue should work where it is supported by the device and the shape; tail-call enqueue is a special case
+that can be called out specifically / otherwise it should fall back / this should be entirely framework-provided").
+
+CUDA's driver has no indirect launch from the host. The earlier form launched the caller's bound (4,096 groups for a
+phase), and the groups past the counts returned. Both ways are now the framework's, inside `launch_indirect`; no
+caller changed:
+
+- **Device-side enqueue (CUDA).** On an `sm_<N>` target each kernel has a one-thread trampoline beside it
+  (`Name__ukl_enqueue`, the shim's `__UKL_ENQUEUE`; the target's `UKL_HAS_DEVICE_ENQUEUE`, so shipped text and the
+  device's own are the same). The host gives it the counts' address and the kernel's parameters as they lie in its
+  buffer (`cuFuncGetParamInfo`). It launches the kernel at exactly the counts' grid as a **tail launch**
+  (`cudaStreamTailLaunch`): that is the shape a host's indirect launch has, a launch that replaces its launcher, and
+  the stream's next work waits for it. The calls are CDP2's buffer pair (`cudaGetParameterBufferV2`,
+  `cudaLaunchDeviceV2`): on the GB10 with CUDA 13.0, `cudaLaunchDevice` refused every launch (`cudaErrorInvalidValue`),
+  in the engine and in a plain nvcc program alike. The relocatable cubin is linked as it loads with the device runtime
+  (`cudadevrt`, found beside the NVRTC the process opened, or `CUDA_HOME`'s/`CUDA_PATH`'s). Without it (a machine with
+  the driver alone, or `RERAIL_NO_CUDADEVRT`), with a PTX stub of the runtime's two functions (`NO_DEVRT`), which the
+  driver compiles: then the module's enqueues are never launched.
+- **Otherwise the re-dispatcher (decision 0674).** CUDA and HIP launch the groups the device holds at once (the
+  multiprocessors times `cuOccupancyMaxActiveBlocksPerMultiprocessor` at the launch's block and shared memory, at most
+  the bound), and each runs the virtual groups `blockIdx.x`, `+ gridDim.x`, … below the counts (the shim's loop, which
+  was already there). OpenCL, which has no occupancy query, launches its compute units times 2,048 threads' groups (at
+  most 32 a unit). HIP has no device-side launch. Metal's indirect dispatch and the CPU device's read of the counts are
+  exact already.
+- `rerail_device::device::indirect()` picks the way, `RERAIL_INDIRECT=redispatch` or `set_indirect` for a test or a
+  measure.
+
+Checked:
+
+- `an_indirect_launch_runs_the_groups_its_counts_give` now runs 3,125 groups under a bound of 64, under both ways,
+  with a launch after it that reads every mark. 9 of 9 `device_tests` pass on CUDA (both ways, and with no
+  `cudadevrt`), on OpenCL (the GB10's), on Metal (the M3) and on the CPU device.
+- The join program's 16 tests and `rerail-ukl`'s 20 pass on CUDA. `setfix::device`: 52 pass, and the same 6 fail
+  under both ways and at HEAD on CUDA (the six red on the M3 too).
+
+The program's GPU time on the GB10 (`measure_one_program_against_a_launch_a_level`, 5 runs; the bound's at 4,096
+from before):
+
+| | Bound of 4,096 | Re-dispatcher, resident | Device-side enqueue |
+|---|---|---|---|
+| seeds ×10 | 324.4 ms | 344.7 ms | 309.0 ms |
+| closure | 112.0 ms | 85.1 ms | 85.5 ms |
+| leveled reach | 62.6 ms | 21.1 ms | 24.1 ms |
+| leveled dist (min) | 225.4 ms | 168.7 ms | 188.9 ms |
+
+- The rows are the same both ways. The enqueue is not faster than the re-dispatcher at these sizes: its trampoline is
+  one more launch a phase.
+- `join_phase` compiles cold in 4.15 s on the GB10, at a load of 15 (2.9 s before, at another load; not measured at
+  the same load). Its load and link take 0.24–0.31 s with `cudadevrt` and without it.
+
+Open:
+
+- OpenCL 2.x device enqueue (`enqueue_kernel`) is not built. Its shim is OpenCL C 1.2, and no device it ran on was
+  checked for one: NVIDIA's OpenCL has no device queue, and the runs on the two Windows PCs did not finish (one host's
+  rustc died with an illegal instruction; the other's run failed after 849 s with nothing printed).
+- A kernel's own tail call (a finisher launching the next phase, 0674) is not offered as a primitive in UKL.
+- Where CUDA's gap to the M3 lies is still not profiled.
+
+**A kernel's tail call, and the compile cost settled** (the user, 2026-11-29, of the two open items above: "address
+these").
+
+*The tail call.* `ukl_tail_launch(counts)` (`ukl/backend.h`; the CUDA shim's `__ukl_tail_launch`) is the special case
+of a device-side enqueue that the user asked to have called out: a kernel that writes the next launch's counts
+launches it itself, at them, as its tail launch, with no trampoline and no host between them (decision 0674's
+finisher). It is called by one thread, after its writes of the counts.
+
+- **Device side.** On an `sm_<N>` target every kernel has a last parameter, `__ukl_tail`, after its counts: the
+  description of the launch the host bound as its tail, or none. `Name__ukl_fn` gives the host each kernel's device
+  address, which a description names. The description (`__UklEnqueue`) now leads with that address. Elsewhere
+  `ukl_tail_launch` is 0, and nothing is launched.
+- **Host side, the framework's.** `GridBindContext::launch_tailed`, `Launch::run_tailed` and
+  `Pass::run_bytes_tailed_at` run a launch with another as its tail, at the counts the first writes.
+  `GridBindContext::tails` says whether the device launches the tail itself: CUDA's, where both kernels have a
+  device-side enqueue and `indirect()` allows it. Then the tail is bound first, its description put in device memory,
+  and given to the launch. Else the launch runs, and only then is the tail bound and launched indirectly. Metal's
+  binding is its encoder's, so a tail bound before the launch was encoded took the launch's place: both indirect tests
+  and the join program's index builds failed on the M3 until the tail was bound after.
+- **The join program.** `join_grid`, the one-thread kernel that sizes a phase, now ends with
+  `ukl_tail_launch(&grids[a.slot])`, and the host gives it its phase's dispatch as its tail. So a phase sized on the
+  device is one host launch on CUDA, not two (or three, with a trampoline). `rerail_ukl_rust::join_program`'s
+  `join_grid` has nothing to launch (the CPU device runs the two in turn); its digests are the new source's.
+
+Checked:
+
+- `a_tailed_launch_runs_its_tail_at_the_counts_it_wrote` (`d_count` sizes `d_mark` and tail-launches it): with the
+  indirect test, 10 of 10 `device_tests` pass on CUDA (both ways, and without `cudadevrt`), on OpenCL, on Metal (the M3)
+  and on the CPU device.
+- The join program's 16 pass on CUDA and on the M3. `setfix::device` is 52 passed and the same 6 failed on both, as at
+  HEAD.
+
+The program's GPU time on the GB10 (`measure_one_program_against_a_launch_a_level`, 5 runs a measure, the median of
+three measures each way, taken in turn at loads of 5 to 12; in one of them the tail ran 32,769 times):
+
+| | Re-dispatcher | Device-side: tail calls, trampolines |
+|---|---|---|
+| seeds ×10 | 384 ms | 322 ms |
+| closure | 99.0 ms | 101.1 ms |
+| leveled reach | 26.8 ms | 21.3 ms |
+| leveled dist (min) | 203.8 ms | 161.6 ms |
+
+The recursive strata are faster for it, where the trampoline alone was slower (dist 189 ms against 169).
+
+*The compile cost.* The 4.15 s above was not this change's. NVRTC reads and writes CUDA's compute cache
+(`~/.nv/ComputeCache`, 1.1 GB on the host), keyed apart from the options: a compile of a text compiled before took
+0.16 s, even with a new `-D`. With the cache off (`CUDA_CACHE_DISABLE=1`), `join_phase`'s text compiled, alternately,
+in 3.12, 2.92, 3.00 and 2.95 s with its trampolines and in 2.94, 2.96, 2.96 and 3.06 s without them (the same binary,
+the define dropped by a switch for the measure): no difference. Its load and link take 0.24–0.31 s with `cudadevrt`
+or the stub. A CUDA compile time taken without the cache off may be a hit.
+
+Still open: OpenCL 2.x device enqueue (above; built 2026-11-29, "OpenCL's device-side enqueue, built").
+
+### The six red `setfix::device` tests (2026-11-29)
+
+The user: "do 1 and 2" (1: the six `setfix::device` tests red on CUDA and on Metal; 2: profile CUDA's gap to the M3).
+They were red on the CPU device too, so none was a backend's. Two causes, both from main:
+
+- **An integer bind of `i64::MIN`.** A typed slot holds NULL as `i64::MIN` (`output::NULL`), and the CPU's function then
+  ends the row's branch; the join program kept the row (`rr_add` of `i64::MIN + 1` and -1). Its `arith` now has no value
+  there, in the UglyCL and in its Rust alike (`join_program.rs`; `JOIN_PROGRAM` digests updated).
+- **The CPU fuses an atom's input tests into its row program** (main's 2026-11-28 work: 96a6387a04, 351cc3d3a3,
+  424486ca61, 0c7c51b7eb), so its counts per step are those of a run of plan steps walked as one; the device asks those
+  tests a step each (`device::fused_at`). `counts_agree` now compares such a run (`unwalked_steps`) as one step: its first
+  rows in, its last rows out, and only its rows in where the head's step cuts it (`step_tails`). The two text tests
+  compare their counts through it too. Rows are compared whole, as before.
+- **`a_views_index_is_in_its_block_for_every_thread`** probed the `node` view by its kind, which since 6b4dcc7634 reads
+  the batches' kind lists and builds no index: it probes the fourth column now, which is indexed.
+
+58 of 58 `setfix::device` tests pass on CUDA (GB10) and on the CPU device; on the M3 those, the join tests and the join
+program's digest test, 74 of 74; the join tests on CUDA, 16 of 16.
+
+### CUDA's gap to the M3, profiled (2026-11-29)
+
+An `nsys` trace of decision 0603's measure (`measure_one_program_against_a_launch_a_level`) on the GB10.
+
+- **`leveled dist`: 160 ms on the device, against the M3's ~20.** One `join_phase` dispatch a run took 135-150 ms of
+  it: 32,768 groups emptying the lattice head's key map (`lat_hclear_one`), 8.4 M places, 96 MB, for 81 rows. Where a
+  mapped page is no real memory (`map_commits` false: CUDA's pageable memory, committed as touched), a head's rows are
+  mapped to its bound, and its map was made for its bound too; its first phase writes every slot, so each run faulted
+  96 MB of fresh pages in from the GPU. Touched from the host first (a test), the stratum took 19.6 ms. Now a lattice
+  head's map, its rows mapped to its bound, is made for its rows and twice what a round adds, as a set head's is, and
+  its gate grows it at half full (`lat_grows`, `map_growth`, the set map's growth made common); where its rows are
+  mapped as reached (Metal) it grows with its rooms, as before. Mapping every room as reached on CUDA
+  (`RERAIL_ROOMS_MAPPED=0`) gave the map the same, but cost `closure` 85 -> 103 ms and `leveled reach` 20.6 -> 27.4 ms
+  in relaunches: the rows' rooms cost nothing at their bound there, only the map did.
+
+  | GB10, device ms (median of 5) | before | after |
+  |---|---|---|
+  | leveled dist (min) | 172.0 | 18.6 |
+  | leveled reach | 20.6 | 19.6 |
+  | closure | 85.3 | 86.9 |
+  | seeds ×10 | 321.7 | 318.3 |
+
+- **`closure`: ~85 ms against the M3's ~38.** Its tail-launched dispatches are not in CUPTI's trace (gaps after each
+  `join_grid`); with the re-dispatcher every launch is the host's and shows. 13 phase dispatches a run hold 58 of its
+  70 ms of phases: each round's radix scatter, sorted dedup's keys, copies and stage scatters, 1-1.5 ms each.
+  `join_phase` takes 238 registers (one group of 256 a multiprocessor); capped at 96 (`--maxrregcount`, two groups),
+  `closure` took 87.0 ms, at 128 80.7, uncapped 79.7: occupancy does not bound them. The GB10 gives no GPU counters, so
+  what does is not measured yet.
+
+### CUDA's `closure`: a GPU's first touch of fresh memory (2026-11-29)
+
+The user: "address these" (1: CUDA's `closure` gap; 2: `seeds ×10` against the M3; 4: OpenCL device enqueue; 5: the
+`rerail-observe` clippy error and 0641's cause).
+
+`closure`'s 13 slow phase dispatches a run cover real rows (230,000 for its copies, 470,000 for its dedup's keys: the
+candidates of its two recursive rules before dedup), the M3's the same; no bound behind them. A copy of 3.7 MB took
+~1.1 ms of them, 3.3 GB/s. A standalone measure on the GB10 (CUDA 13.0, 4 KB pages):
+
+| 3.7 MB copied by one kernel | ms |
+|---|---|
+| into `malloc` memory touched before (by the host or a kernel) | 0.03 |
+| into fresh `malloc` or `mmap` memory, the GPU first to touch it | 6.0-7.5 |
+| into fresh `mmap` memory populated first (`MADV_POPULATE_WRITE`, 0.87 ms on the host) | 0.04 |
+
+The GPU faults a pageable page in itself, ~1.7 ms a MB; the host's kernel populates one ~7 times faster. A program's
+arena and its tables are fresh address space (`device::reserve`) and written whole, so every program paid it. Now
+`device::populates` (a CUDA device that reads pageable memory through the host's page tables) has a reservation's
+mapped pages, first and as it grows, populated where they are mapped (`device::populate`, `os::populate`). The OS fills
+a new page whichever touches it first: nothing more is written.
+
+Mapping commits memory there now only for reservations. A block's rooms stay committed as touched (`map_commits` false):
+mapping them as reached as well (rooms grown by their gates, as on Metal) took `closure` 11 launches, each walked again
+by the host (49,734 `cuLaunchKernel` in 5 runs), 217 ms of wall; populating a block's wrap was that and more.
+
+| GB10, ms (median of 5) | device before | device after | wall before | wall after |
+|---|---|---|---|---|
+| closure | 86.9 | 21.4 | 113.4 | 81.8 |
+| seeds | 34.6 | 13.9 | 60.1 | 41.4 |
+| seeds ×10 | 318.3 | 138.7 | 553.6 | 408.3 |
+| leveled reach | 19.6 | 18.2 | 54.5 | 64.3 |
+| leveled dist (min) | 18.6 | 18.1 | 63.9 | 80.8 |
+
+`closure`'s device time is now under the M3's (~38 ms). `dist` and `reach` pay their arena's guess populated: `dist`'s
+is 64 MB for 81 rows (many jobs' guesses, doubled; Metal maps and commits the same), 14 ms a run on the host. A first
+try populating only the guess and mapping the floor past it unpopulated took `closure` back to 78 ms (its claims reach
+past its guess), so the arena is populated whole.
+
+`native_code` (a test's PTX of a kernel) compiles relocatable (`-rdc=true`), as the library's cubin does: its source,
+preprocessed for the device's `sm_`, declares its kernels' device-side launches, which NVRTC gives only relocatable
+code (`matrix_native_forms_take_the_units_instruction` was red since ddbb4acece).
+
+### `seeds ×10`: the GB10 against the M3 (2026-11-29)
+
+With the populate above (`measure_one_program_against_a_launch_a_level`, 5 runs; the M3 at a load of ~20):
+
+| ms | GB10 device | M3 device | GB10 wall | M3 wall |
+|---|---|---|---|---|
+| closure | 21.4 | 40.8 | 81.8 | 77.9 |
+| seeds | 13.9 | 8.3 | 41.4 | 30.6 |
+| seeds ×10 | 138.7 | 74.9 | 408.3 | 288.0 |
+| leveled reach | 18.2 | 25.9 | 64.3 | 45.7 |
+| leveled dist (min) | 18.1 | 20.4 | 80.8 | 35.5 |
+
+There is a gap at `seeds`' size: the GB10's device time is 1.7-1.85 times the M3's. Under the re-dispatcher (each phase its
+own kernel, so CUPTI times each), 5 of a run's 78 phase dispatches take ~145 ms of its ~160: two `PK_SCAN_SUMS` phases
+(18 scans each, 902 groups) at ~43 and ~38 ms, a `PK_STAGE_SCATTER` at ~25, a one-item `PK_SCAN_SUMS` at 2,716 groups
+at ~21 and a `PK_DEDUP_MARK` at ~18. Registers are not it: `--maxrregcount` 128 and 64 made `seeds ×10` slower
+(163, 195 ms). Not yet known: what each of those scans' tiles reads per row. `RERAIL_INDIRECT=redispatch` and a phase's
+kind and grid (a temporary print in `metal_join.rs`'s walk) found them.
+
+### OpenCL's device-side enqueue: which devices offer it (2026-11-29)
+
+`opencl_devices_device_enqueue` (rerail-device, ignored: run by name) prints each OpenCL GPU's versions and
+its device enqueue (OpenCL 3.0's `CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES`, 2.x's queue on the device). The GB10:
+`OpenCL 3.0 CUDA`, OpenCL C 1.2, no device enqueue (capabilities 0, queues 0). The Linux guests of the Intel and AMD
+PCs have no OpenCL driver, and the Windows sides could not build the probe that day (`rustc` exited
+`STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format`, on both). OpenCL keeps the re-dispatcher until a device
+that offers enqueue can run the program.
+
+### `seeds ×10`: the gap closed (2026-11-29)
+
+Three causes, each found by a measure, not a profile's bucket:
+
+1. **A row-free aggregate folded by every binding.** `seeds ×10`'s `count {b} _ _` has no key a binding gives: its value
+   is the same for each of its 3,000 bindings, and each folded all 40,000 rows itself. Now the group folds them once
+   (`agg_group`, `join_stages.uglykl`): each lane a stride of the candidates, a butterfly over each SIMD group, the
+   SIMD groups' partials staged in the radix's counts (free while a stage runs), and the group's fold left there for
+   its bindings to take (`agg_get`), not held in registers through the bindings' loop. It is a call (`UKL_RARE`), so
+   its frame is not the loop's: `join_phase` keeps CUDA's 238 registers and 1,168 bytes of stack (inlined, 1,272).
+   An aggregate qualifies (`agg_row_free`) when it is mode 4, binds no value or parent, and has no key from a slot;
+   its candidates a scan or an index's group (`how <= 1`), else each binding folds them as before. A sum is refused
+   when its values' magnitudes pass 64 bits: a running sum that passes them in any order implies that, so it refuses
+   every sum the rows' order would. The CPU device's copy (`join_program.rs`, `St::agg_once`) folds once a range.
+   GB10 138.7 -> 47.4 ms, M3 74.9 -> 12.5.
+2. **Pages given back between launches.** The host side's drops (`Region`s, `rows::Held`, a setfix `Run`'s vectors,
+   a sort's scratch) gave 359 ranges back to the OS (`MADV_FREE`, 256 KB each) in a measure, none while a GPU use was
+   queued. On a GB10 the device reads the CPU's own page tables (ATS), and each give flushes its translations of the
+   whole process and splits the huge page the range lies in, so each launch after walks the tables again, over 4 KB
+   pages. A standalone kernel's scattered reads of a populated 128 MB took 0.32 ms, and 38.7 ms while a thread of the
+   same process mapped and unmapped 64 KB in a loop (huge pages: 0.33 ms either way; another process's churn: 0.36).
+   Over 1 GB of 4 KB pages they took 34 ms against 3.5 on huge pages. So where the device reads the CPU's page tables
+   (`rerail_device::device::populates`), the device layer holds give-backs (`ledger::hold_give_backs`): a free keeps
+   its pages, and a run's end gives them (`trim_all`, the only give a hold lets through). Linux counts pages given by
+   `MADV_FREE` in a process's memory until it reclaims them anyway. 47 -> 8.9 ms.
+3. **The head's pages faulted in by the device.** `populate_room` populates a head's room's first rows (its guess) on
+   the host before the program writes them, with `populate`'s huge-page advice: 15 ms without it, 8.9 with it.
+
+Ruled out on the way: the head's block is anonymous (not a file mapping that writeback would protect again) and not
+in a slab; a host thread reading or writing the line of a header the GPU reads costs 0.04 ms; another process on the
+GPU (the other GB10 has none, and measures the same); the CPU's load and the GPU's clock (6% busy, 2,424 MHz, same
+times).
+
+With all three (`measure_one_program_against_a_launch_a_level`, 5 runs; device time, then wall):
+
+| ms | GB10 device | M3 device | GB10 wall | M3 wall |
+|---|---|---|---|---|
+| closure | 25.1 | 44.9 | 48.6 | 81.0 |
+| seeds | 3.1 | 4.9 | 25.5 | 26.7 |
+| seeds ×10 | 8.9 | 12.1 | 204.9 | 211.4 |
+| leveled reach | 19.7 | 25.6 | 51.7 | 44.9 |
+| leveled dist (min) | 18.7 | 20.1 | 59.9 | 33.8 |
+
+The fold's cost to the programs without one, the shader before it and after it, interleaved on one GB10 (10 runs,
+two each, the hold in both): closure 24.9, 23.4 -> 25.4, 25.2; leveled reach 19.2, 19.0 -> 19.6, 19.6; leveled dist
+18.3, 18.2 -> 18.6, 18.6: 1-4%, with the same registers and stack. Single runs of closure vary ±3 ms.
+
+### 0641's hang, reproduced (2026-11-29)
+
+0641's tree (27e6a52042) with its program's calls left in (`UKL_COLD` and `UKL_ONCE` not inlined), on the M3, fails
+0641's test (`a_strata_seeds_on_the_device_are_the_cpus_rows_and_counts`) with `kIOGPUCommandBufferCallbackErrorHang`
+in under 2 s, every run. The macOS has not changed since May (15.7.7), so the code had. The program's pipeline
+compiled in the run (no kernel store, `RERAIL_METAL_KERNELS=off`), at each `maxCallStackDepth` (a temporary override):
+
+| Library | Depth 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 |
+|---|---|---|---|---|---|---|---|---|---|
+| split (decision 0571, which sets 4) | ran | ran | ran | **hung** | ran | ran | ran | ran | ran |
+| whole (`RERAIL_METAL_UNITS=off`) | ran | ran | | ran | | | | | ran |
+
+So the hang was the split library's pipeline at its own depth of 4, not calls under an indirect dispatch: 0641's
+inlined program had no call depth to set. The same program today splits at a depth of 7 (0731's reached code), and
+runs split or whole at 3, 4 and 5 and its own 7. Below the split's depth it runs too, where 0571 found a split
+library's calls page-fault past Metal's default of 1: Metal's compiler may size the stack itself where the
+descriptor's depth is less than the calls'. Which property of that one pipeline at depth 4 the driver hangs on is
+not visible from outside it.
+
+Two traps on the way, both in how the trees ran: a `--tree` run of the old tree from inside this checkout built into
+the checkout's target directory on the host, and each tree's next build then took the other's `bitlex`
+(`rerail-compiler` refused to compile, `Gram` variants missing) until its sources were touched. The first runs of the
+current tree that seemed to hang ran the old tree's binary (`ls -t` of the deps); a test run's own binary is the one
+its build names (`Executable ...`).
+
+### Windows: `rerail-tape-format`'s crash and the probe's links (2026-11-29)
+
+`rustc` exited `STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format` for `x86_64-pc-windows-msvc` at every opt
+level, and `cargo check` passed. `-C llvm-args=-debug-pass=Executions` (one codegen unit) showed every function
+through the assembly printer, then the crash at the module's end, where its globals are written. The codes'
+directory (`codes_dir::DIR`, decision 0697) is a 16 KiB-aligned static, and Windows' objects (COFF) align a section
+to 8 KiB at most. On Windows it is aligned to its 4 KiB pages now, its length still a multiple of 16 KiB. Past it,
+`rerail-vector`'s probe called `pthread_self` and `dladdr`, which Windows has not: its thread's id
+(`GetCurrentThreadId`) and its module's base (`GetModuleHandleExW`) there.
+
+### OpenCL's device-side enqueue: the AMD GPU offers it (2026-11-29)
+
+The probe (`opencl_devices_device_enqueue`) had read the wrong 2.0 constants (0x1052 is the most events on a device,
+0x1054 a global variables' size); it reads the on-device queue's properties, largest size and number now (0x104E,
+0x1050, 0x1051). The AMD PC's GPU, a Radeon 680M (`gfx1035`, OpenCL 2.0 AMD-APP 3652.0, OpenCL C 2.0): an on-device
+queue (properties 0x3: out of order, profiling), up to 8 MiB, one. The 3.0 capabilities query reads 0 there, as a
+2.0 driver answers none. The Intel PC lists no OpenCL GPU; the GB10's OpenCL is C 1.2 with none.
+
+### OpenCL's device-side enqueue, built (2026-11-29)
+
+0731's open item, OpenCL 2.x device enqueue, is built, framework-provided as CUDA's is (no caller changed):
+
+- **Device side** (`ukl_opencl_shim.h`, `__UKL_ENQUEUE`, under `UKL_HAS_DEVICE_ENQUEUE`). Beside each kernel,
+  `Name__ukl_enqueue`: one work-item, with the kernel's own arguments, the counts' buffer and word, and the group's
+  size. It reads the counts where the device wrote them and enqueues the kernel at exactly that grid on the device's
+  default queue (`enqueue_kernel(get_default_queue(), CLK_ENQUEUE_FLAGS_NO_WAIT, ndrange_3D(...), ^{ Name(...); })`),
+  with no counts, so the child's groups are the grid's. A parent completes once its children have, so the host
+  queue's next work waits for it: the shape of CUDA's tail launch.
+- **Host side** (`compute_kernel_opencl.rs`). At the device's opening, `on_device_queue` makes its default queue on
+  the device (`clCreateCommandQueueWithProperties`, `ON_DEVICE | ON_DEVICE_DEFAULT`, out of order) where it offers one:
+  OpenCL 2.x's on-device queue properties and at least one queue, or 3.0's `CL_DEVICE_QUEUE_SUPPORTED`; never with
+  emulated SIMD groups, whose kernels build as OpenCL C 1.2. The device then defines `UKL_HAS_DEVICE_ENQUEUE`, and
+  each function takes its trampoline beside it. `launch_indirect` launches the trampoline as one work-item where the
+  function has one and `RERAIL_INDIRECT` is not `redispatch`; else the re-dispatcher, as before. A kernel with
+  `__local` arguments has no trampoline (a child does not share its parent's group memory), and
+  `RERAIL_OPENCL_ENQUEUE=off` makes no queue.
+
+Checked:
+
+- `an_indirect_launch_is_enqueued_on_the_device_at_the_counts_grid` (rerail-device): counts of 3,000 groups of 32 under
+  a bound of 4,096; every work-item runs once, and the kernel's `get_num_groups(0)` is 3,000 where the device enqueues.
+  The AMD PC's Radeon 680M (OpenCL 2.0): enqueued, 3,000 groups. The GB10's OpenCL (C 1.2, no device queue):
+  re-dispatched, 1,536 groups.
+- `device_tests` with `RERAIL_GPU=opencl` on the Radeon: 10 of 10 pass by the enqueue, 10 of 10 by the
+  re-dispatcher.
+- The join program's measure on the Radeon did not run: the engine's test build there stops at `rerail-ukl`'s build
+  script, which the PC's Application Control policy blocks (os error 4551; the device crates' builds pass it). On
+  the way, `rerail-atoms` named `windows-sys` without depending on it; it does now.
+- Then (the user: "please allow the build script on the PC") the PC's Smart App Control, which has no per-file
+  exceptions, was turned off, and the engine's tests build there: `rerail-facts`' device reads were gated to macOS and
+  Linux though their module was Windows' too (widened), and a measure's `getrusage` is Unix's (the test is). The
+  program then refuses on the Radeon, as on the GB10's OpenCL: `UnsupportedBackend` (decision 0601: a buffer with
+  no device address, OpenCL's without Intel's unified shared memory, runs no join on the device). So the join
+  program on OpenCL waits for its buffers' addresses (OpenCL 2.0's shared virtual memory, `clSVMAlloc`, where the
+  device has it), not for the enqueue.

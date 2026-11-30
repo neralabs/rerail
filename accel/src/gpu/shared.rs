@@ -218,6 +218,7 @@ pub struct Layer {
 pub fn layer() -> Option<Layer> {
     crate::blocks::install();
     let one = rerail_device::shared::get()?;
+    rerail_blocks::ledger::hold_give_backs(rerail_device::device::populates(&one.device));
     Some(Layer { device: &one.device, queue: &one.queue, max_buffer: one.device.max_buffer_length() })
 }
 

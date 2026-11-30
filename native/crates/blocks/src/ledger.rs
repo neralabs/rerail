@@ -74,6 +74,8 @@ struct State {
     /// The bytes of free chunks under `GIVE_MIN` freed since their pages were last given, less those taken again: about
     /// what the lists hold in memory. Past `RESIDENT_FREE_MAX` the block trims (`trim_locked`).
     resident_free: usize,
+    /// A trim gives (`trim`): pages go back even where frees hold theirs (`hold_give_backs`).
+    trimming: bool,
 }
 
 /// A block's ledger. The block holds it, and so does every fence with a use of the block, so its memory outlives the
@@ -325,6 +327,9 @@ impl Ledger {
     /// pages, none live). The bytes given.
     fn give_free_pages(&self, s: &mut State, at: usize, len: usize) -> usize {
         const PER: usize = PAGE / G;
+        if !s.trimming && !may_give_pages() {
+            return 0;
+        }
         let (p0, p1) = (at / PAGE, (at + len).div_ceil(PAGE));
         let mut given = 0;
         let mut p = p0;
@@ -354,7 +359,10 @@ impl Ledger {
             return 0;
         }
         let mut s = self.lock();
-        self.trim_locked(&mut s)
+        s.trimming = true;
+        let given = self.trim_locked(&mut s);
+        s.trimming = false;
+        given
     }
 
     /// `trim` where the lists' small free chunks hold more than `RESIDENT_FREE_MAX` in memory. The bytes given.
@@ -638,6 +646,24 @@ impl<T: Send + 'static> Drop for Tracked<T> {
 /// and wakes, 2026-11-25).
 // state: bookkeeping (the blocks in the process, by address: what is mapped, not what a relation has)
 static BLOCKS: RwLock<Vec<(usize, usize, std::sync::Weak<Ledger>)>> = RwLock::new(Vec::new());
+
+/// Whether the process's device reads memory through the CPU's own page tables (`hold_give_backs`).
+static SHARES_PAGE_TABLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The device reads memory through the CPU's own page tables (`on`: a GB10's ATS, `rerail_device::device::populates`).
+/// There each give of pages to the OS (`madvise`) flushes the device's translations of the whole process, not just
+/// theirs, and splits the huge page it lies in, so the next GPU work walks the tables again, over 4 KB pages: a
+/// program of seeds ×10 took 48 ms of GPU time after the 359 gives its host side's drops made between launches, 9 ms
+/// with them held (decision 0731). So there a free keeps its pages, and a run's end gives them (`trim_all`). Linux
+/// counts pages given by `MADV_FREE` in a process's memory until it reclaims them anyway.
+pub fn hold_give_backs(on: bool) {
+    SHARES_PAGE_TABLES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a free gives its pages to the OS (`hold_give_backs`).
+pub(crate) fn may_give_pages() -> bool {
+    !SHARES_PAGE_TABLES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 type Live = Vec<(usize, usize, std::sync::Weak<Ledger>)>;
 

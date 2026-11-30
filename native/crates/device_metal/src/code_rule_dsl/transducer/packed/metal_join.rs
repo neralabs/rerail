@@ -4122,8 +4122,10 @@ impl Batch {
                 pass.run_bytes_at(&phase, &bufs, &args(q, 0, r.seq, NONE), count as usize);
                 r.seq += 1;
             } else {
-                pass.run_bytes_at(&grid, &[(&kit.phases.buffer, 0), (&kit.segs.buffer, 0), (&r.ctl.buffer.buffer, 0), (&grids.buffer.buffer, 0)], &args(q, 0, 0, slot), 1);
-                pass.run_bytes_indirect_at(&phase, &bufs, &args(q, 0, 0, slot), &grids.buffer.buffer, 4 * u64::from(slot), PHASE_GROUPS);
+                // Its counts the grid's, and its dispatch the grid's tail: launched by the grid on a device with tail
+                // launches (decision 0731), else after it, indirectly.
+                let sized = [(&kit.phases.buffer, 0), (&kit.segs.buffer, 0), (&r.ctl.buffer.buffer, 0), (&grids.buffer.buffer, 0)];
+                pass.run_bytes_tailed_at(&grid, &sized, &args(q, 0, 0, slot), &phase, &bufs, &args(q, 0, 0, slot), &grids.buffer.buffer, 4 * u64::from(slot), PHASE_GROUPS);
             }
             n += 1;
             at = walk_next(&kit.jumps, kit.last, nphases, q);
@@ -6338,7 +6340,13 @@ pub mod tests {
             let (d, w) = (r.index_at(ix.index as usize), h.index_at(hosts));
             if std::ptr::eq(dev, &placed) {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
-                assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
+                // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
+                if rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+                    assert!(end as u64 <= placed.buffer.buffer.length(), "the host's bind holds the index: its block's whole reservation");
+                } else {
+                    assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                }
             }
             assert_eq!(d.mask, w.mask);
             assert_eq!(d.offs.as_slice(), w.offs.as_slice(), "{cols:?}: the buckets");

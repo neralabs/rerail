@@ -80,18 +80,33 @@ fn now() -> u64 {
 }
 
 fn thread() -> u32 {
-    unsafe extern "C" {
-        fn pthread_self() -> usize;
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn pthread_self() -> usize;
+        }
+        // The thread's handle, folded: distinct enough to tell a thread from the one that made a region.
+        let t = unsafe { pthread_self() } as u64;
+        ((t >> 12) ^ (t >> 32)) as u32
     }
-    // The thread's handle, folded: distinct enough to tell a thread from the one that made a region.
-    let t = unsafe { pthread_self() } as u64;
-    ((t >> 12) ^ (t >> 32)) as u32
+    // Windows has no `pthread_self`: its thread's id.
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        unsafe { GetCurrentThreadId() }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        0
+    }
 }
 
 /// The return addresses up the frame-pointer chain (arm64; elsewhere none).
 #[inline(always)]
 fn site() -> [usize; DEPTH] {
-    // Written only on arm64.
     #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
     let mut out = [0usize; DEPTH];
     #[cfg(target_arch = "aarch64")]
@@ -298,6 +313,22 @@ impl crate::Room for ProbeRoom {
     }
 }
 
+/// The address the binary holding this code was loaded at: the sites' origin.
+#[cfg(windows)]
+fn base() -> usize {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const u8, module: *mut usize) -> i32;
+    }
+    // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: the module holding the
+    // address, its handle its base.
+    let mut m = 0usize;
+    unsafe { GetModuleHandleExW(4 | 2, base as *const u8, &mut m) };
+    m
+}
+
+/// The address the binary holding this code was loaded at: the sites' origin.
+#[cfg(not(windows))]
 fn base() -> usize {
     #[repr(C)]
     struct DlInfo {

@@ -92,6 +92,12 @@ struct Api {
     /// The driver's linker (`cuLinkCreate`, `cuLinkAddData`, `cuLinkComplete`, `cuLinkDestroy`), which makes a
     /// relocatable cubin (`-rdc=true`, `options_for`) one the driver loads (`load`). None on HIP.
     cu_link: Option<Link>,
+    /// The blocks of a kernel a multiprocessor holds at once, at a block size and dynamic shared memory
+    /// (`cuOccupancyMaxActiveBlocksPerMultiprocessor`): the groups the re-dispatcher launches (`resident`).
+    cu_occupancy: unsafe extern "C" fn(*mut i32, Ptr, i32, usize) -> CUresult,
+    /// A kernel parameter's offset and size in its parameter buffer (`cuFuncGetParamInfo`, CUDA 12.4 on): what a
+    /// device-side enqueue lays the kernel's parameters out by. None before it, and on HIP.
+    cu_func_get_param_info: Option<unsafe extern "C" fn(Ptr, usize, *mut usize, *mut usize) -> CUresult>,
     cu_func_get_attribute: unsafe extern "C" fn(*mut i32, i32, Ptr) -> CUresult,
     /// The blocks of a kernel a multiprocessor holds at once, at a block size and dynamic shared memory.
     cu_get_error_string: unsafe extern "C" fn(CUresult, *mut *const c_char) -> CUresult,
@@ -621,7 +627,13 @@ fn cuda_api() -> Result<Api, String> {
             add_data: sym!(cuda, "cuLinkAddData_v2" | "cuLinkAddData"),
             complete: sym!(cuda, "cuLinkComplete"),
             destroy: sym!(cuda, "cuLinkDestroy"),
+            add_file: sym!(cuda, "cuLinkAddFile_v2" | "cuLinkAddFile"),
         }),
+        cu_occupancy: sym!(cuda, "cuOccupancyMaxActiveBlocksPerMultiprocessor"),
+        cu_func_get_param_info: {
+            let p = sym_opt!(cuda, "cuFuncGetParamInfo");
+            (!p.is_null()).then(|| sym_as(p))
+        },
         cu_func_get_attribute: sym!(cuda, "cuFuncGetAttribute"),
         cu_get_error_string: sym!(cuda, "cuGetErrorString"),
         nvrtc_create_program: sym!(nvrtc, "nvrtcCreateProgram"),
@@ -696,6 +708,8 @@ fn hip_api() -> Result<Api, String> {
         cu_event_destroy: sym!(hip, "hipEventDestroy"),
         cu_func_set_attribute: None,
         cu_link: None,
+        cu_occupancy: sym!(hip, "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor"),
+        cu_func_get_param_info: None,
         cu_func_get_attribute: sym!(hip, "hipFuncGetAttribute"),
         cu_get_error_string: sym!(hip, "hipDrvGetErrorString"),
         nvrtc_create_program: sym!(rtc, "hiprtcCreateProgram"),
@@ -721,6 +735,39 @@ struct Link {
     add_data: unsafe extern "C" fn(Ptr, i32, Ptr, usize, *const c_char, u32, *mut i32, *mut Ptr) -> CUresult,
     complete: unsafe extern "C" fn(Ptr, *mut Ptr, *mut usize) -> CUresult,
     destroy: unsafe extern "C" fn(Ptr) -> CUresult,
+    add_file: unsafe extern "C" fn(Ptr, i32, *const c_char, u32, *mut i32, *mut Ptr) -> CUresult,
+}
+
+/// The device runtime's library (`libcudadevrt.a`, Windows' `cudadevrt.lib`), which a relocatable cubin's device-side
+/// enqueues (`UKL_HAS_DEVICE_ENQUEUE`) are linked with as it loads (`load`): in the toolkit whose NVRTC the process
+/// opened (beside it, or in its `lib64`, `lib/x64` or `targets/*/lib`), else `CUDA_HOME`'s or `CUDA_PATH`'s. None
+/// (a machine with the driver alone): the cubin is linked with `NO_DEVRT`, and runs no enqueue.
+fn devrt() -> Option<&'static std::path::Path> {
+    if std::env::var_os("RERAIL_NO_CUDADEVRT").is_some() {
+        return None;
+    }
+    static FOUND: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let name = if cfg!(windows) { "cudadevrt.lib" } else { "libcudadevrt.a" };
+            let a = api().ok()?;
+            let mut homes = Vec::new();
+            if let Some(lib) = crate::os::image_of(a.nvrtc_version as *const c_void) {
+                let dir = lib.parent()?.to_path_buf();
+                homes.push(dir.clone());
+                if let Some(up) = dir.parent() {
+                    homes.extend([up.join("lib64"), up.join("lib").join("x64"), up.join("lib")]);
+                    homes.extend(std::fs::read_dir(up.join("targets")).into_iter().flatten().flatten().map(|e| e.path().join("lib")));
+                }
+            }
+            for v in ["CUDA_HOME", "CUDA_PATH"] {
+                if let Some(h) = std::env::var_os(v).map(std::path::PathBuf::from) {
+                    homes.extend([h.join("lib64"), h.join("lib").join("x64"), h.join("lib")]);
+                }
+            }
+            homes.into_iter().map(|d| d.join(name)).find(|f| f.is_file())
+        })
+        .as_deref()
 }
 
 /// Whether `code` is a relocatable ELF (`e_type` 1, `ET_REL`): a cubin compiled with `-rdc=true`, which the driver
@@ -731,25 +778,54 @@ fn relocatable(code: &[u8]) -> bool {
 
 /// The module of `code` (a cubin, PTX or a code object), loaded: a relocatable cubin linked by the driver first
 /// (`Link`), alone, into the cubin it loads.
-fn load(a: &Api, code: &[u8]) -> Result<Ptr, String> {
+fn load(a: &Api, code: &[u8]) -> Result<(Ptr, bool), String> {
     let mut module = std::ptr::null_mut();
     let Some(l) = a.cu_link.as_ref().filter(|_| relocatable(code)) else {
         ck(unsafe { (a.cu_module_load_data)(&mut module, code.as_ptr().cast()) }, "cuModuleLoadData")?;
-        return Ok(module);
+        return Ok((module, false));
     };
     unsafe {
         let mut state = std::ptr::null_mut();
         ck((l.create)(0, std::ptr::null_mut(), std::ptr::null_mut(), &mut state), "cuLinkCreate")?;
         // `CU_JIT_INPUT_CUBIN`.
-        let added = ck((l.add_data)(state, 0, code.as_ptr() as Ptr, code.len(), c"kernels".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddData");
+        let mut added = ck((l.add_data)(state, 0, code.as_ptr() as Ptr, code.len(), c"kernels".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddData");
+        // The device runtime, for the device-side enqueues (`CU_JIT_INPUT_LIBRARY`): only what the code calls is taken.
+        // Without it, its two functions as `NO_DEVRT` gives them (`CU_JIT_INPUT_PTX`, which the driver compiles).
+        let enqueues = devrt().is_some();
+        added = added.and_then(|()| match devrt() {
+            Some(lib) => {
+                let path = CString::new(lib.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+                ck((l.add_file)(state, 4, path.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddFile (cudadevrt)")
+            }
+            None => ck((l.add_data)(state, 1, NO_DEVRT.as_ptr() as Ptr, NO_DEVRT.count_bytes() + 1, c"no-cudadevrt".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddData (no cudadevrt)"),
+        });
         let (mut image, mut n) = (std::ptr::null_mut(), 0usize);
         let linked = added.and_then(|()| ck((l.complete)(state, &mut image, &mut n), "cuLinkComplete"));
         // The image is the link's until it is destroyed: loaded first.
         let loaded = linked.and_then(|()| ck((a.cu_module_load_data)(&mut module, image), "cuModuleLoadData"));
         (l.destroy)(state);
-        loaded.map(|()| module)
+        loaded.map(|()| (module, enqueues))
     }
 }
+
+/// The device runtime's two functions a device-side enqueue calls, for a machine without it (`devrt`): a parameter
+/// buffer that is none, and a launch that fails. The module's enqueues are then never launched (`Enqueue`); the
+/// functions are only what its link needs. PTX, which the driver compiles for any GPU (the cubin's own ABI's names:
+/// CUDA 12's dynamic parallelism, CDP2).
+const NO_DEVRT: &CStr = c".version 6.0
+.target sm_50
+.address_size 64
+.visible .func (.param .b64 r) __cudaCDP2GetParameterBufferV2(.param .b64 a, .param .align 4 .b8 b[12], .param .align 4 .b8 c[12], .param .b32 d)
+{
+    st.param.b64 [r], 0;
+    ret;
+}
+.visible .func (.param .b32 r) __cudaCDP2LaunchDeviceV2(.param .b64 a, .param .b64 b)
+{
+    st.param.b32 [r], 1;
+    ret;
+}
+";
 
 fn ck(r: CUresult, what: &str) -> Result<(), String> {
     if r == 0 {
@@ -1363,6 +1439,8 @@ pub fn gpu_seconds_awaited() -> f64 {
 pub struct CudaComputeFunctionLibrary {
     module: Ptr,
     device: CudaDevice,
+    /// Whether its device-side enqueues run: it was linked with the device runtime (`load`).
+    enqueues: bool,
 }
 
 unsafe impl Send for CudaComputeFunctionLibrary {}
@@ -1386,10 +1464,10 @@ impl CudaComputeFunctionLibrary {
         let versions = format!("{kind} rtc {major}.{minor} driver {driver}");
         let key = crate::store::key(&[kind.as_bytes(), versions.as_bytes(), options.join(" ").as_bytes(), preprocessed_source.as_bytes()]);
         if let Some(cubin) = crate::store::load(kind, &key, "cubin")
-            && let Ok(module) = load(a, &cubin)
+            && let Ok((module, enqueues)) = load(a, &cubin)
         {
             crate::store::count(true);
-            return Ok(CudaComputeFunctionLibrary { module, device: *device });
+            return Ok(CudaComputeFunctionLibrary { module, device: *device, enqueues });
         }
         crate::store::count(false);
         crate::store::dump(file_name_to_appear_in_error_messages, if kind == "hip" { "hip" } else { "cu" }, &options.join(" "), preprocessed_source);
@@ -1429,9 +1507,9 @@ impl CudaComputeFunctionLibrary {
             let mut cubin = vec![0u8; n];
             (a.nvrtc_get_cubin)(prog, cubin.as_mut_ptr().cast());
             (a.nvrtc_destroy_program)(&mut prog);
-            let module = load(a, &cubin)?;
+            let (module, enqueues) = load(a, &cubin)?;
             crate::store::save(kind, &key, "cubin", &cubin);
-            Ok(CudaComputeFunctionLibrary { module, device: *device })
+            Ok(CudaComputeFunctionLibrary { module, device: *device, enqueues })
         }
     }
 
@@ -1439,9 +1517,9 @@ impl CudaComputeFunctionLibrary {
     /// CUDA's SASS or PTX (which the driver compiles), or an AMD code object.
     pub fn from_compiled(device: &CudaDevice, code: &[u8]) -> Result<Self, String> {
         let a = device.current();
-        let module = load(a, code)?;
+        let (module, enqueues) = load(a, code)?;
         crate::store::count(true);
-        Ok(CudaComputeFunctionLibrary { module, device: *device })
+        Ok(CudaComputeFunctionLibrary { module, device: *device, enqueues })
     }
 
     /// The PTX NVRTC makes of `preprocessed_source` for the device's virtual architecture (`compute_<sm>`), as its
@@ -1452,7 +1530,9 @@ impl CudaComputeFunctionLibrary {
             return Ok(None);
         }
         let a = device.current();
-        let mut options = vec![format!("--gpu-architecture=compute_{}", device.sm), "-std=c++20".to_owned(), "-default-device".to_owned()];
+        // Relocatable, as the library's cubin is (`options_for`): the source was preprocessed for the device's `sm_`,
+        // its kernels' device-side launches (`UKL_HAS_DEVICE_ENQUEUE`) declared only to relocatable code.
+        let mut options = vec![format!("--gpu-architecture=compute_{}", device.sm), "-std=c++20".to_owned(), "-default-device".to_owned(), "-rdc=true".to_owned()];
         options.extend(std::env::var("RERAIL_CUDA_OPTIONS").unwrap_or_default().split_whitespace().map(str::to_owned));
         let src = CString::new(preprocessed_source).map_err(|e| e.to_string())?;
         let name = CString::new(file_name_to_appear_in_error_messages).map_err(|e| e.to_string())?;
@@ -1536,7 +1616,54 @@ impl CudaComputeFunctionLibrary {
         if let Some(set) = a.cu_func_set_attribute {
             ck(unsafe { set(func, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, dynamic_limit as i32) }, "cuFuncSetAttribute")?;
         }
-        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit })
+        // A kernel of an `sm_<N>` target has its trampoline and its tail parameter (`UKL_HAS_DEVICE_ENQUEUE`), whether
+        // or not its module enqueues.
+        let trampoline = self.optional_function(&format!("{function_name}__ukl_enqueue"));
+        let tail = trampoline.is_some();
+        let enqueue = trampoline.and_then(|t| self.enqueue_of(function_name, func, t, param_sizes.len() + 1 + usize::from(tail)));
+        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit, tail, enqueue, resident: Default::default(), device: self.device })
+    }
+
+    /// A kernel of the module, where it has it.
+    fn optional_function(&self, name: &str) -> Option<Ptr> {
+        let a = self.device.current();
+        let c = CString::new(name).ok()?;
+        let mut f = std::ptr::null_mut();
+        (unsafe { (a.cu_module_get_function)(&mut f, self.module, c.as_ptr()) } == 0).then_some(f)
+    }
+
+    /// `function_name`'s device-side enqueue (`trampoline`, its `Name__ukl_enqueue`), where its module is linked with
+    /// the device runtime and the driver says where each of its `params` parameters lies in its parameter buffer
+    /// (`cuFuncGetParamInfo`), and they fit a description's (`ENQUEUE_BYTES`). Its address is its `Name__ukl_fn`'s,
+    /// run once. None: its indirect launches are the re-dispatcher's, and no launch tail-launches it.
+    fn enqueue_of(&self, function_name: &str, kernel: Ptr, trampoline: Ptr, params: usize) -> Option<Enqueue> {
+        if !self.enqueues {
+            return None;
+        }
+        let a = self.device.current();
+        let info = a.cu_func_get_param_info?;
+        let mut at = Vec::with_capacity(params);
+        for i in 0..params {
+            let (mut offset, mut size) = (0usize, 0usize);
+            if unsafe { info(kernel, i, &mut offset, &mut size) } != 0 {
+                return None;
+            }
+            at.push((offset, size));
+        }
+        let bytes = at.iter().map(|&(o, n)| o + n).max().unwrap_or(0);
+        if bytes > ENQUEUE_BYTES {
+            return None;
+        }
+        let address = self.optional_function(&format!("{function_name}__ukl_fn"))?;
+        let out = alloc_uninitialized_array_sync::<u64>(&self.device, 1);
+        let mut to = out.device_address();
+        let mut ps = [(&mut to as *mut u64).cast::<c_void>()];
+        unsafe {
+            ck((a.cu_launch_kernel)(address, 1, 1, 1, 1, 1, 1, 0, std::ptr::null_mut(), ps.as_mut_ptr(), std::ptr::null_mut()), "launching a kernel's address").ok()?;
+            ck((a.cu_stream_synchronize)(std::ptr::null_mut()), "a kernel's address").ok()?;
+        }
+        let fn_address = transfer_to_host_sync::<u64>(&out, 1)[0];
+        Some(Enqueue { trampoline, at, bytes, fn_address })
     }
 }
 
@@ -1549,6 +1676,51 @@ pub struct CudaComputeFunction {
     param_sizes: Vec<usize>,
     /// The dynamic shared memory a launch may take.
     dynamic_limit: u32,
+    /// Whether it has the tail parameter (`__ukl_tail`, after the counts'): a kernel of an `sm_<N>` target's.
+    tail: bool,
+    /// Its device-side enqueue, where it has one (`enqueue_of`).
+    enqueue: Option<Enqueue>,
+    /// The groups the device holds at once, by block size and dynamic shared memory (`resident`).
+    resident: std::sync::Mutex<Vec<((u32, u32), u32)>>,
+    device: CudaDevice,
+}
+
+/// A kernel's device-side enqueue (decision 0731): its one-thread trampoline (`Name__ukl_enqueue`), each of its
+/// parameters' offset and size in its parameter buffer, which a launch's description holds whole (`bytes` of them),
+/// and its address on the device, which a tail launch names (`Name__ukl_fn`'s).
+struct Enqueue {
+    trampoline: Ptr,
+    at: Vec<(usize, usize)>,
+    bytes: usize,
+    fn_address: u64,
+}
+
+/// A launch's description's bytes before its parameters (the shim's `__UklEnqueue`: the kernel's address, the counts',
+/// the block's three words, the shared memory, the parameters' bytes, a pad).
+const DESCRIPTION_HEAD: usize = 40;
+
+/// The parameters' bytes a device-side enqueue carries (the shim's `UKL_ENQUEUE_BYTES`), within the 4 KB a launch's
+/// parameters take on every CUDA device.
+const ENQUEUE_BYTES: usize = 3968;
+
+impl CudaComputeFunction {
+    /// The groups of `threads` threads and `shared` bytes of dynamic shared memory the device holds at once: its
+    /// multiprocessors, each holding as many as the occupancy the driver gives. What the re-dispatcher launches.
+    fn resident(&self, threads: u32, shared: u32) -> u32 {
+        let mut held = self.resident.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(&(_, n)) = held.iter().find(|(k, _)| *k == (threads, shared)) {
+            return n;
+        }
+        let a = self.device.current();
+        let mut per = 0i32;
+        let n = if unsafe { (a.cu_occupancy)(&mut per, self.func, threads as i32, shared as usize) } == 0 && per > 0 {
+            per as u32 * self.device.multiprocessors.max(1)
+        } else {
+            self.device.multiprocessors.max(1)
+        };
+        held.push(((threads, shared), n));
+        n
+    }
 }
 
 unsafe impl Send for CudaComputeFunction {}
@@ -1736,9 +1908,13 @@ impl CudaComputeQueue {
 
     /// `newBindContext`: one launch of `function`, on the queue's stream.
     pub fn new_bind_context<'a>(&'a self, function: &'a CudaComputeFunction) -> CudaBindContext<'a> {
-        // The rows' parameters, then the indirect launch's counts (`GEN_OUTER_PARAMETER_GROUPS`: none, a direct launch).
-        let mut params = vec![Vec::new(); function.param_sizes.len() + 1];
-        params[function.param_sizes.len()] = vec![0];
+        // The rows' parameters, then the indirect launch's counts (`GEN_OUTER_PARAMETER_GROUPS`: none, a direct launch),
+        // then the tail's description where the kernel has the parameter (none: no tail).
+        let n = function.param_sizes.len();
+        let mut params = vec![Vec::new(); n + 1 + usize::from(function.tail)];
+        for p in &mut params[n..] {
+            *p = vec![0];
+        }
         CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops }
     }
 
@@ -2008,15 +2184,87 @@ impl CudaBindContext<'_> {
         self.keep.borrow_mut().push(buffer.clone());
     }
 
-    /// CUDA has no indirect launch: `max_groups` are launched, and those past the counts return first (the shim's
-    /// `__ukl_groups`), so the kernel runs on the grid the counts give, with no host read of them.
+    /// CUDA has no indirect launch (decision 0731). Where the kernel has a device-side enqueue (`Enqueue`) and the
+    /// queue's way allows it (`crate::device::indirect`), its trampoline reads the counts on the device and launches
+    /// the kernel at exactly their grid. Else the re-dispatcher (decision 0674): the groups the device holds at once
+    /// (`resident`, at most `max_groups`) are launched, and each runs the virtual groups below the counts (the shim's
+    /// `__ukl_groups`). Neither reads the counts on the host.
     pub fn launch_indirect(&mut self, groups: &CudaBuffer, offset: u64, max_groups: &[u64], block: &[u64]) -> Result<(), String> {
-        let hidden = self.function.param_sizes.len();
+        let f = self.function;
+        let hidden = f.param_sizes.len();
         self.keep.borrow_mut().push(groups.clone());
+        let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1) as u32;
+        if let Some(e) = f.enqueue.as_ref().filter(|_| crate::device::indirect() == crate::device::Indirect::Enqueue) {
+            let Some(description) = self.describe(e, groups.device_address() + offset, block)? else { return Ok(()) };
+            self.ops.borrow_mut().push(Op::Launch { func: e.trampoline, grid: [1, 1, 1], block: [1, 1, 1], shared: 0, params: vec![words(&description)], name: format!("{} (device-side enqueue)", f.name) });
+            return Ok(());
+        }
         self.params[hidden] = vec![groups.device_address() + offset];
-        let r = self.launch(max_groups, block);
+        let threads = d(block, 0) * d(block, 1) * d(block, 2);
+        let launched = [u64::from(f.resident(threads, self.shared as u32)).min(max_groups.first().copied().unwrap_or(1)), max_groups.get(1).copied().unwrap_or(1), max_groups.get(2).copied().unwrap_or(1)];
+        let r = self.launch(&launched, block);
         self.params[hidden] = vec![0];
         r
+    }
+
+    /// Whether this launch launches `tail` itself, as its tail (`launch_tailed`): both have a device-side enqueue, this
+    /// one its tail parameter, and the way allows it.
+    pub fn tails(&self, tail: &CudaComputeFunction) -> bool {
+        crate::device::indirect() == crate::device::Indirect::Enqueue && self.function.tail && self.function.enqueue.is_some() && tail.enqueue.is_some()
+    }
+
+    /// This launch's description (the shim's `__UklEnqueue`, all of it: the driver reads a parameter's whole size) at
+    /// `block`, its counts at `counts` (a device address, or 0 where the launcher gives them): the kernel's address,
+    /// then its parameters where `e` says they lie, its counts and tail parameters none. None: an empty block, nothing
+    /// to launch.
+    fn describe(&self, e: &Enqueue, counts: u64, block: &[u64]) -> Result<Option<Vec<u8>>, String> {
+        let f = self.function;
+        if let Some(i) = self.params[..f.param_sizes.len()].iter().position(|p| p.is_empty()) {
+            let name = f.arguments.iter().find(|a| a.compute_function_arg_index == i as u64).map_or("?", |a| a.name.as_str());
+            return Err(format!("{}: argument {name} was not bound", f.name));
+        }
+        if self.shared > f.dynamic_limit as u64 {
+            return Err(format!("{}: {} bytes of threadgroup memory, more than the {} the device allows", f.name, self.shared, f.dynamic_limit));
+        }
+        let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1) as u32;
+        if (0..3).any(|i| d(block, i) == 0) {
+            return Ok(None);
+        }
+        let mut out = vec![0u8; DESCRIPTION_HEAD + ENQUEUE_BYTES];
+        out[..8].copy_from_slice(&e.fn_address.to_ne_bytes());
+        out[8..16].copy_from_slice(&counts.to_ne_bytes());
+        for (i, w) in [d(block, 0), d(block, 1), d(block, 2), self.shared as u32, e.bytes as u32].iter().enumerate() {
+            out[16 + 4 * i..20 + 4 * i].copy_from_slice(&w.to_ne_bytes());
+        }
+        let n = f.param_sizes.len();
+        for (p, &(at, size)) in self.params[..n].iter().zip(&e.at) {
+            // SAFETY: a parameter's words hold at least its size's bytes (`words`).
+            let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().cast::<u8>(), size.min(8 * p.len())) };
+            out[DESCRIPTION_HEAD + at..DESCRIPTION_HEAD + at + bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(Some(out))
+    }
+
+    /// This launch, then `tail` at the counts it writes (three words at byte `offset` of `counts`) as its tail
+    /// (decision 0731): where both kernels have a device-side enqueue and the way allows it, `tail`'s description
+    /// is this launch's `__ukl_tail`, and its `ukl_tail_launch` launches it, at the counts it wrote, as its tail
+    /// launch; nothing between them. Else this launch, then `tail`'s indirect launch (`launch_indirect`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut CudaBindContext<'_>, counts: &CudaBuffer, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
+        if let (true, Some(e)) = (self.tails(tail.function), tail.function.enqueue.as_ref()) {
+            let Some(description) = tail.describe(e, 0, tail_block)? else { return self.launch(grid, block) };
+            let held = alloc_uninitialized_array_sync::<u8>(&self.function.device, description.len());
+            // SAFETY: the buffer holds the description's bytes, and no launch reads it before this one is issued.
+            unsafe { std::ptr::copy_nonoverlapping(description.as_ptr(), held.contents().cast::<u8>(), description.len()) };
+            self.keep.borrow_mut().extend([held.clone(), counts.clone()]);
+            let at = self.params.len() - 1;
+            self.params[at] = vec![held.device_address()];
+            let r = self.launch(grid, block);
+            self.params[at] = vec![0];
+            return r;
+        }
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
     }
 }
 

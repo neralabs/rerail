@@ -133,10 +133,35 @@ pub fn on_device(device: &Device, b: &Buffer) -> Buffer {
     }
 }
 
-/// Whether the process's device is Metal's (Apple's GPUs), where a join program's kernels are compiled call-free
-/// (decision 0641: on the M3, an indirect dispatch of a pipeline that makes calls hung the GPU).
-pub fn is_metal() -> bool {
-    cfg!(target_os = "macos") && matches!(crate::shared::get().map(|s| &s.device), Some(Device::Native(_)))
+/// How a backend without an indirect launch (CUDA, HIP, OpenCL) runs one (decision 0731): a device-side enqueue
+/// where the device and the kernel have one, else the re-dispatcher (decision 0674). Metal's indirect dispatch and
+/// the CPU's read of the counts as the launch runs are exact already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indirect {
+    Enqueue,
+    Redispatch,
+}
+
+static INDIRECT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+/// The way indirect launches run (`Indirect`): `Enqueue` unless `RERAIL_INDIRECT=redispatch` or `set_indirect` says
+/// otherwise.
+pub fn indirect() -> Indirect {
+    use std::sync::atomic::Ordering::Relaxed;
+    match INDIRECT.load(Relaxed) {
+        0 => Indirect::Enqueue,
+        1 => Indirect::Redispatch,
+        _ => {
+            let way = if std::env::var("RERAIL_INDIRECT").is_ok_and(|v| v == "redispatch") { Indirect::Redispatch } else { Indirect::Enqueue };
+            INDIRECT.store(way as u8, Relaxed);
+            way
+        }
+    }
+}
+
+/// The way the process's indirect launches run from now on (a test's, a measurement's).
+pub fn set_indirect(way: Indirect) {
+    INDIRECT.store(way as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn other() -> ! {
@@ -810,6 +835,30 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
             _ => other(),
         }
     }
+
+    fn tails(&self, tail: &ComputeFunction) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        if let (BindKind::Native(c), ComputeFunction::Native(f)) = (&self.kind, tail) {
+            return c.tails(f);
+        }
+        let _ = tail;
+        false
+    }
+
+    fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut Self, counts: &BufferRef, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
+        #[cfg(not(target_os = "macos"))]
+        if let (BindKind::Native(c), BindKind::Native(t), Buffer::Native(b)) = (&mut self.kind, &mut tail.kind, counts) {
+            if !offset.is_multiple_of(4) || offset + 12 > counts.length() {
+                return Err(format!("a tail launch's counts at byte {offset} of a {}-byte buffer", counts.length()));
+            }
+            if let Some(w) = tail.watch {
+                w.reaches(counts, false, "a tail launch's counts");
+            }
+            return c.launch_tailed(grid, block, t, b, offset, max_groups, tail_block);
+        }
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
+    }
 }
 
 /// `allocUninitializedArraySync`: memory for `length` elements (at least 16 bytes).
@@ -897,7 +946,9 @@ pub fn reserve_grows(device: &Device) -> bool {
 
 /// Whether mapping `reserve`'s pages commits real memory at once: Metal's (a sparse buffer's tiles, a wrap's wired
 /// pages), and Windows' (its pages committed as they are mapped). The CPU backend's on Unix is a count, its pages
-/// committed only as they are touched.
+/// committed only as they are touched. So is CUDA's pageable memory, as a block's rooms are: a head's rows mapped to
+/// their bound cost only the pages written. A reservation's mapped pages are populated there all the same
+/// (`populates`): a program's arena and tables are written whole, and faulted in by the GPU they cost 7 times more.
 pub fn map_commits(device: &Device) -> bool {
     match device {
         #[cfg(target_os = "macos")]
@@ -907,6 +958,29 @@ pub fn map_commits(device: &Device) -> bool {
         Device::Native(d) => !d.pageable,
         Device::Cpu(_) => cfg!(windows),
         _ => true,
+    }
+}
+
+/// Whether `device` reads the host's pageable memory through the host's page tables (a GB10's ATS), so that a page it
+/// is the first to touch is faulted in by the GPU, some 7 µs a 4 KB page (1.7 ms a MB: a program's fresh arena and
+/// tables were most of a round's time, decision 0731): its memory is populated as it is mapped for it (`populate`).
+pub fn populates(device: &Device) -> bool {
+    match device {
+        #[cfg(not(target_os = "macos"))]
+        Device::Native(d) => d.pageable,
+        _ => false,
+    }
+}
+
+/// `[at, at + len)` of the host's memory, about to be mapped for `device`, made real now where `device` would fault
+/// its pages in itself (`populates`); else nothing.
+///
+/// # Safety
+/// The range lies in one mapping of this process's.
+pub unsafe fn populate(device: &Device, at: *mut u8, len: usize) {
+    if populates(device) {
+        // SAFETY: the caller's.
+        unsafe { crate::os::populate(at, len) };
     }
 }
 
@@ -925,6 +999,8 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
         if !unsafe { crate::os::commit(ptr, first) } {
             return Err(format!("{first} bytes of a reservation not committed"));
         }
+        // SAFETY: the first `first` bytes of the range `reserve` gave.
+        unsafe { populate(device, ptr, first) };
         // SAFETY: the pages outlive every wrap: `Reserved` drops its wraps before them (field order), and a clone a
         // queue's work holds is let go before its `Reserved` (the engine holds both together).
         let buffer = unsafe { wrap_host_memory(device, ptr, first)? };
@@ -1022,7 +1098,8 @@ impl Reserved {
     }
 
     /// Its first `bytes` mapped, when no work that uses it is running: false where it cannot be (past its address
-    /// space, or an allocation that cannot grow).
+    /// space, or an allocation that cannot grow). Where its device faults in a page it touches first (`populates`),
+    /// the pages it maps are made real now.
     pub fn map(&self, bytes: usize) -> Result<bool, String> {
         if bytes <= self.mapped() {
             return Ok(true);
@@ -1045,6 +1122,10 @@ impl Reserved {
                 if !unsafe { crate::os::commit(p.ptr, len) } {
                     return Ok(false);
                 }
+                // Its pages past the last wrap's, made real where the device would fault them in.
+                let had = w.lock().expect("the wraps").last().map_or(0, |x| x.1);
+                // SAFETY: within the range `reserve` gave.
+                unsafe { populate(d, p.ptr.add(had), len - had) };
                 // SAFETY: as `reserve`'s first wrap: the pages outlive it.
                 let b = unsafe { wrap_host_memory(d, p.ptr, len)? };
                 w.lock().expect("the wraps").push((b, len));

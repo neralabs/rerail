@@ -118,7 +118,8 @@ pub const LANGS: usize = 256;
 /// (`rerail_clif::view_reads::CodesLang`); 0 for a tag with no table.
 pub const LANG_BYTES: usize = 8;
 /// The directory's alignment and its length's multiple: a page of every host the device wraps it on (Apple's 16 KiB),
-/// as a device's wrap of the host's memory in place takes it (`rerail_device::device::wrap_host_memory`).
+/// as a device's wrap of the host's memory in place takes it (`rerail_device::device::wrap_host_memory`). On Windows
+/// it is aligned to its 4 KiB pages: its objects align a section to 8 KiB at most (`codes_dir`).
 pub const ALIGN: usize = 16 << 10;
 
 /// Each code's kind atom and field atom, by number, of the table `text` of dialect `tag`. A code's kind is its

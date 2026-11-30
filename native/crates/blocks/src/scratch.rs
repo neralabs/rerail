@@ -10,7 +10,7 @@
 //! - **The room** (`StackRoom`) gives a structure a region of the calling thread's stack. Where a region lies is a
 //!   block and an offset (`maps::place_of`), so a kernel reads a structure there in place.
 //! - **Pages** past `KEEP` bytes above the top go back to the OS, in steps of `GIVE_STEP`, and a take that reaches
-//!   them marks them in use again.
+//!   them marks them in use again; none where the device reads the CPU's page tables (`ledger::hold_give_backs`).
 //! - **GPU work** (decision 0487): a kernel that binds the stack's bytes holds the block's ledger; while one is
 //!   queued nothing is popped, so no take writes bytes a kernel reads. The pops wait for its fence.
 //!
@@ -168,7 +168,7 @@ impl Stack {
         self.top.store(top, Relaxed);
         let keep = (top + KEEP).next_multiple_of(crate::block::PAGE);
         let touched = self.touched.load(Relaxed);
-        if touched >= keep + GIVE_STEP {
+        if touched >= keep + GIVE_STEP && crate::ledger::may_give_pages() {
             // SAFETY: the stack's own pages, above its top: no region reaches them.
             unsafe { crate::mem::free_pages(self.base.add(keep), touched - keep) };
             let [from, to] = [self.given[0].load(Relaxed), self.given[1].load(Relaxed)];

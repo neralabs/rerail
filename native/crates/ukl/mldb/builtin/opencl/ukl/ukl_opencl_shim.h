@@ -317,6 +317,63 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 
 #define GEN_OUTER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_OUTER_PARAMETER_, Access, Type, Name)
 
+// The outer parameters passed on as they came (a device-side enqueue's block, `__UKL_ENQUEUE`): each kernel argument
+// by its name. A `__local` one is none there (a child's group memory is not its parent's): the host never takes the
+// enqueue for a kernel that has one.
+#define PASS_OUTER_ARG_RWBUFFER(Type, Name) Name
+#define PASS_OUTER_ARG_ROBUFFER(Type, Name) Name
+#define PASS_OUTER_ARG_LITERAL(Type, Name) Name
+#define PASS_OUTER_ARG_RWLOCAL(Type, Name) ((__local Type *)0)
+#define PASS_OUTER_ARG_TUNEABLE(Type, Name) Name
+#define PASS_OUTER_ARG_GID0(Type, Name)
+#define PASS_OUTER_ARG_GID1(Type, Name)
+#define PASS_OUTER_ARG_GID2(Type, Name)
+#define PASS_OUTER_ARG_GSZ0(Type, Name)
+#define PASS_OUTER_ARG_GSZ1(Type, Name)
+#define PASS_OUTER_ARG_GSZ2(Type, Name)
+#define PASS_OUTER_ARG_LID0(Type, Name)
+#define PASS_OUTER_ARG_LID1(Type, Name)
+#define PASS_OUTER_ARG_LID2(Type, Name)
+#define PASS_OUTER_ARG_LSZ0(Type, Name)
+#define PASS_OUTER_ARG_LSZ1(Type, Name)
+#define PASS_OUTER_ARG_LSZ2(Type, Name)
+#define PASS_OUTER_ARG_ARGS(Type, Name) Name
+#define PASS_OUTER_ARG_CONSTBUFFER(Type, Name) Name
+#define PASS_OUTER_ARG_TGID0(Type, Name)
+#define PASS_OUTER_ARG_TGID1(Type, Name)
+#define PASS_OUTER_ARG_TGID2(Type, Name)
+#define PASS_OUTER_ARG_LANE(Type, Name)
+#define PASS_OUTER_ARG_NLANES(Type, Name)
+#define PASS_OUTER_ARG_SHARED(Type, Name)
+// The launch's counts: none in the child, whose grid is theirs.
+#define PASS_OUTER_ARG_GROUPS(Type, Name) ((__global const Type *)0), 0u
+#define PASS_OUTER_ARG2(Access, Type, Name, Bounds) CALL2_A(PASS_OUTER_ARG_, Access, Type, Name)
+
+// Device-side enqueue of an indirect launch (decision 0731; `UKL_HAS_DEVICE_ENQUEUE`, which the host defines where
+// the device has an on-device default queue: OpenCL 2.0's, or 3.0's with `CL_DEVICE_QUEUE_SUPPORTED`). Beside each
+// kernel, `Name__ukl_enqueue`, launched as one work-item with the kernel's own arguments, the counts' buffer and
+// word, and its group's size: it reads the counts where the device wrote them and enqueues the kernel at exactly
+// that grid on the device's default queue (`enqueue_kernel`), with no counts, so the child's groups are the grid's.
+// A parent is complete once its children are, so the host queue's next work waits for it. CUDA's tail launch is the
+// same shape (`ukl_cuda_shim.h`).
+#if defined(UKL_HAS_DEVICE_ENQUEUE)
+#define __UKL_ENQUEUE(Name, ...) \
+    __kernel void Name ## __ukl_enqueue( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ), \
+        uint __ukl_lx, uint __ukl_ly, uint __ukl_lz ) \
+    { \
+        const uint __ukl_c0 = __ukl_groups[__ukl_groups_at], __ukl_c1 = __ukl_groups[__ukl_groups_at + 1u], \
+                   __ukl_c2 = __ukl_groups[__ukl_groups_at + 2u]; \
+        if (__ukl_c0 == 0u || __ukl_c1 == 0u || __ukl_c2 == 0u) \
+            return; \
+        const size_t __ukl_g[3] = { (size_t)__ukl_c0 * __ukl_lx, (size_t)__ukl_c1 * __ukl_ly, (size_t)__ukl_c2 * __ukl_lz }; \
+        const size_t __ukl_l[3] = { __ukl_lx, __ukl_ly, __ukl_lz }; \
+        enqueue_kernel(get_default_queue(), CLK_ENQUEUE_FLAGS_NO_WAIT, ndrange_3D(__ukl_g, __ukl_l), \
+            ^{ Name ( __UKL_FOREACH_QUAD(PASS_OUTER_ARG2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ) ); }); \
+    }
+#else
+#define __UKL_ENQUEUE(Name, ...)
+#endif
+
 // A type's kind for the host, as the other shims' `ukl_type_code`: f(loat), d(ouble), b(ool), i(nteger, signed),
 // u(nsigned), s(tructure). An expression of the type, not the type: `_Generic` (C11, which clang's OpenCL C accepts).
 #define __UKL_KIND(e) _Generic((e), float: 'f', bool: 'b', char: 'i', signed char: 'i', short: 'i', int: 'i', \
@@ -415,4 +472,5 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
             Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__) __UKL_ARGS ); \
         } \
     } \
+    __UKL_ENQUEUE(Name, __VA_ARGS__) \
     static void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) __UKL_PARAMS )

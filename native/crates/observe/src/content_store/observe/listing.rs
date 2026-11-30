@@ -14,8 +14,11 @@ pub type Listed = Option<(Kind, Stat)>;
 /// The path lookups (an `open` by path) run at once, at most. On macOS a lookup holds a lock of the file system's that
 /// the others spin on: the 29,885 files of a corpus open in 0.34 s on one thread and in 0.70 s on 16, at 8.7 s of
 /// CPU (an M3 Max), and the corpus's read and hash took 11 s of threads' time in `open`; two at once keep the one
-/// thread's wall time, the reads and hashes still on every core. Linux's lookups do not contend so.
-const LOOKUPS_AT_ONCE: usize = 2;
+/// thread's wall time, the reads and hashes still on every core. Linux's lookups do not contend so: no bound (`None`).
+#[cfg(target_os = "macos")]
+const LOOKUPS_AT_ONCE: Option<usize> = Some(2);
+#[cfg(not(target_os = "macos"))]
+const LOOKUPS_AT_ONCE: Option<usize> = None;
 
 /// The machine's path lookups in flight (`lookup`).
 #[derive(Default)]
@@ -26,14 +29,13 @@ pub struct Lookups {
 
 /// `f`, a path lookup, run when fewer than `LOOKUPS_AT_ONCE` are: every `open` of a path the observer and its reads make.
 pub fn lookup<T>(f: impl FnOnce() -> T) -> T {
-    // Off macOS, no gate.
-    if cfg!(not(target_os = "macos")) {
+    let Some(most) = LOOKUPS_AT_ONCE else {
         return f();
-    }
+    };
     let gate = rerail_prof::code_rule_dsl::logic::profile::machine::<Lookups>();
     {
         let mut running = gate.running.lock().unwrap_or_else(|e| e.into_inner());
-        while *running >= LOOKUPS_AT_ONCE {
+        while *running >= most {
             running = gate.freed.wait(running).unwrap_or_else(|e| e.into_inner());
         }
         *running += 1;
