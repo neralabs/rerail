@@ -366,9 +366,9 @@ The JSON object is the only thing on stdout.
 
 In OMP and Pi, `/rerail-start` always runs this picker through the launcher's `rerail start --json`. Each question's
 text shows as a notice, then the question as a select (a text box for a folder or agent ids); the summary shows when
-set-up ends. In a set-up repository the first step starts Rerail and says so. Closing a picker stops set-up and turns
-nothing on. Without a UI (print mode) it shows `rerail start`'s text. Claude Code, Codex and Cursor relay the
-questions as text.
+set-up ends. In a set-up repository the first step starts Rerail and says so, with the dashboard link, as
+`rerail start` does. Closing a picker stops set-up and turns nothing on. Without a UI (print mode) it shows
+`rerail start`'s text. Claude Code, Codex and Cursor relay the questions as text.
 
 </details>
 
@@ -463,6 +463,14 @@ rerail support-bundle    # write a file of diagnostics to attach to an issue, to
 rerail install --remove  # take Rerail out of every coding agent, stop the daemon, back up the database, delete the install
 rerail install --remove --delete-data  # the same, deleting the database, backups, cache, checkouts' session ledgers and the rest of the Rerail home instead
 ```
+
+In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
+running daemon's, even one of another installed version, which a coding agent's next hook replaces. In OMP and Pi
+that comes as soon as `/rerail-start` ends, when the extension attaches its session again. The new daemon tries the
+port the old one had first, so the link still opens unless another program took that port. Where no daemon runs,
+`rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says, in place of the
+link, that the daemon is not running and how to start it, as a session's start does. Where no daemon could be had for
+another reason, it shows the link with the reason after it.
 
 Every coding agent also gets slash commands, from `/rerail` to `/rerail-bug-report`. Restart the coding agent after
 installing or rebuilding to load them.
@@ -719,6 +727,13 @@ Most steps add a column or a table, which older versions read correctly: the flo
 the file, and a hook or the status line runs such steps itself. A step an older version would misread raises the
 floor. It waits for the new version's daemon or a command that writes; until then a hook or the status line says to
 run `rerail daemon start`.
+
+A scan request or an audit whose stored JSON is not a JSON array, which only a damaged file or a hand edit leaves,
+fails no step. A step that reads that JSON (a scan request's audit ids, an audit's violations and rule revisions)
+leaves the row out of what it derives, and the process that ran the step names the row once on its error output, which
+is `daemon.log` for the daemon and the terminal for a `rerail` command; a hook's error output reaches no one. The
+audits such a scan request names stay in its session's history, even once the row is mended, since each step runs
+once.
 
 Storing each new audit's rule provenance once sets no floor, so coding agents on different Rerail versions keep
 sharing the file. An older Rerail reads an empty rule provenance for each audit a newer one wrote or moved, in its

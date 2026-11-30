@@ -140,7 +140,8 @@ describe("repository start state", () => {
     const again = recorder("terminal");
     const restarted = await startRerail(main, again, started(databasePath));
     expect(restarted).toMatchObject({ previous: "stopped", setUpRan: false, ruleCount: complexityRuleCount - 1 });
-    expect(again.lines).toEqual([`● Rerail is on in acme-web. ${complexityRuleCount - 1} rules are on, as you left them.`]);
+    // It ends on the dashboard's link, as set-up does.
+    expect(again.lines).toEqual([`● Rerail is on in acme-web. ${complexityRuleCount - 1} rules are on, as you left them.`, "  http://127.0.0.1:4737/#rules"]);
     expect(attachedPacks(main, databasePath)).toEqual(["complexity@src"]);
     // The session-start note counts the rules on in this checkout, as the person left them.
     expect(sessionNoteRules(main, databasePath)).toEqual({ setUp: true, ruleCount: complexityRuleCount - 1 });
@@ -456,6 +457,21 @@ describe("repository start state", () => {
         "  Rerail steered this session on ts:no-any, acme:no-print and ts:no-unused.",
         "  To turn off only one rule instead, say “turn that rule off”.",
       ].join("\n"));
+
+      // A receipt whose stored text is no JSON names no rule: one byte changed, as a damaged file leaves it.
+      store.recordSteer(session, "r4", ["acme:no-eval"]);
+      const database = new Database(databasePath);
+      database.prepare("UPDATE events SET payload_json = replace(payload_json, '\"ruleIds\":[', '\"ruleIds\":{') WHERE event_id = 'steering-delivered:r4'").run();
+      database.close();
+      const named: string[] = [];
+      const log = { write: (line: string) => named.push(line) > 0 };
+      expect(stopped({ session, log })).toBe([
+        HEAD, "  Start it again with /rerail-start.", DAEMON, "",
+        "  Rerail steered this session on ts:no-any, acme:no-print and ts:no-unused.",
+        "  To turn off only one rule instead, say “turn that rule off”.",
+      ].join("\n"));
+      stopped({ session, log });
+      expect(named.filter(line => line.includes("event steering-delivered:r4 of session s1"))).toHaveLength(1);
 
       // The same id under another coding agent is not this session; Codex names its own commands with `$`.
       expect(stopped({ session: { host: "codex", sessionId: "s1" } })).toBe([
