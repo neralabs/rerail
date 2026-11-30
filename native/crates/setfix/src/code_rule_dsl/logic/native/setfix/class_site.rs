@@ -717,7 +717,7 @@ fn viewed(j: &JoinRule, i: usize, kind: Kind, src: &Src, keys: &[(usize, Key)], 
         || match src {
             Src::In(rel, _) => {
                 let cols: Few<usize, KEYS> = keys.iter().map(|&(c, _)| c).collect();
-                super::residence::residence(j.bound(rel), &cols, true).through_view()
+                super::residence::through_view(j.bound(rel), &cols, true)
             }
             _ => false,
         }
@@ -888,10 +888,11 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             _ => None,
         })
         .collect();
-    let mut parts: Few<Part<'_, SetfixSite>, STEPS_MOST> = plan
-        .parts
-        .iter()
-        .map(|pp| {
+    // Each part set up straight into its place on this call's stack (a part is a kilobyte or so: `collect` would
+    // return the whole room by value).
+    let mut parts: Few<Part<'_, SetfixSite>, STEPS_MOST> = Few::new();
+    for pp in &plan.parts {
+        parts.push({
             let (i, st, k) = (pp.step, &j.steps[pp.step], pp.kind);
             match (st, k) {
                 (Step::Atom { .. }, Kind::Scan) => {
@@ -974,8 +975,8 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                 (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: Few::of(&[(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)]) }),
                 _ => unreachable!("a planned step"),
             }
-        })
-        .collect();
+        });
+    }
     // Each fused part's passed counts so far (`Part::passed`, a run's): its steps' rows out are their growth.
     let mut seen: Vec<Few<u64, { rerail_join_classes::parts::PASSED }>> = vec![Few::new(); plan.parts.len()];
     let emit = EmitSetup::<'_, SetfixSite> { slots: Few::new(), out: &sink };

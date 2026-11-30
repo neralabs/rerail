@@ -1137,6 +1137,10 @@ impl Source for Within {
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.solvable().then(|| self.solved_rows().in_block(self.solved_rows().len()))
     }
+    /// A solvable axis's solve is a relation in a block (`in_block`), not made by the asking.
+    fn whole_in_block(&self) -> bool {
+        self.solvable()
+    }
     fn columns(&self) -> Vec<String> {
         self.names().iter().map(|&c| c.to_owned()).collect()
     }

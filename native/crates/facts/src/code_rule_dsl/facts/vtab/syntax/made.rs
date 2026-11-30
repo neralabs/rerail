@@ -2706,6 +2706,11 @@ impl Source for MadeRows {
     fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.target().in_block_whole()
     }
+    /// `in_block_whole`'s answer, the batch's documents not made for it (decision 0494): its made rows' where they are,
+    /// else a relation in a block, as a whole read makes them.
+    fn whole_in_block(&self) -> bool {
+        self.done().is_none_or(|t| t.whole_in_block())
+    }
     fn own_index(&self, _columns: &[usize]) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         self.done().and_then(|t| t.own_index(_columns))
     }

@@ -51,6 +51,35 @@ pub fn placed(rel: &InRel) -> Option<(InBlock, usize)> {
     }
 }
 
+/// Whether `placed` answers a block, nothing made (`Source::whole_in_block`): a source made on lookup answers from
+/// what it is; any other's `placed` makes nothing.
+fn placed_known(rel: &InRel) -> bool {
+    match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 && view.src.made_on_lookup() => view.src.whole_in_block(),
+        _ => placed(rel).is_some(),
+    }
+}
+
+/// Whether a stage reads `rel` through its view's reader (`residence(..).through_view()`), asked without making a row
+/// (a shape named before any read: setfix's class plan): `residence`'s choices in its order, a block's asked by
+/// `placed_known`.
+pub fn through_view(rel: &InRel, cols: &[usize], keyed: bool) -> bool {
+    let walked = rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [Some(0)] | [Some(1)] | [Some(0), Some(1)] | [Some(1), Some(0)]);
+    if rel.view.as_ref().filter(|_| walked).and_then(|v| v.src.has_walk()).is_some() {
+        return true;
+    }
+    if placed_known(rel) {
+        return false;
+    }
+    let filtered = rel.view.as_ref().filter(|v| keyed && rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= MAX_KEYS);
+    // A filtered view read in place; one in a block, or neither, is read otherwise (a filtered view is not whole).
+    if filtered.is_some() {
+        return filtered.is_some_and(|v| v.src.device_view().is_some());
+    }
+    let n = rel.len() - rel.ndead;
+    matches!(&rel.view, Some(v) if v.whole() && rel.ndead == 0 && v.src.device_view().is_some_and(|d| d.rows == n))
+}
+
 /// How a stage reads `rel`, probed by its columns `cols`, as a stage of mode `keyed` (one that checks keys: a join,
 /// semi-, anti-join, aggregate or witness) reads it. In this order: an axis walked, rows in a block, a filtered view
 /// in place, a filtered view's source in a block, a whole view in place, no rows, else refused.

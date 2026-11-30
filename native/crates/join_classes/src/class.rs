@@ -35,8 +35,8 @@ const RNG_HI_IN: u32 = 8;
 const RNG_DOC: u32 = 16;
 const NONE: u32 = u32::MAX;
 
-/// The witness probes a stage has at most (`Desc::witness`).
-pub const WITNESS_MOST: usize = 8;
+/// The witness probes a stage has at most (`Desc::witness`): a record's (`rec::WITNESS_PROBES`, the plans' bound).
+pub const WITNESS_MOST: usize = rerail_ukl_rust::join_program::rec::WITNESS_PROBES;
 
 /// A stage's record as a part reads it, where it lies (`s`: the job's parameters, the batch's encoding, a catalogue's
 /// entry), with what the record does not say: the relation it reads where it lies, its index's number there, its view
