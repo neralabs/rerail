@@ -2499,6 +2499,9 @@ struct ClassStratum {
     most: Vec<usize>,
     /// The atoms' directory its text parts read symbols through, where a rule has one.
     atoms: Option<rerail_join_classes::device::Atoms>,
+    /// The automata its text tests walk (their block), where a rule has one, and the store's atoms whose one rolling
+    /// cache keeps their verdicts.
+    automata: Option<(Arc<crate::code_rule_dsl::text::automata::Automata>, Arc<crate::content_store::atoms::Atoms>)>,
 }
 
 /// The atoms' directory of the store's atoms now, for classes whose parts read or make texts (`texts`; none else).
@@ -2564,13 +2567,14 @@ impl ClassStratum {
         // A rule's queues' first room: the most rows the planner expects of a stage of it.
         let most = cs.iter().map(|(k, ..)| rules[*k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize).collect();
         let atoms = class_atoms(cs.iter().any(|c| c.1.texts), names)?;
-        Ok(ClassStratum { cs, heads, of, most, atoms })
+        let automata = cs.iter().any(|c| c.1.automata).then(|| (crate::code_rule_dsl::text::automata::automata(), Arc::clone(&names.atoms)));
+        Ok(ClassStratum { cs, heads, of, most, atoms, automata })
     }
 
     /// Its rules and heads as the device runs them.
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
-        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts) }).collect();
+        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata).map(|a| (a.1.kept().block(), a.1.kept().at())) }).collect();
         let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
         (runs, hruns)
     }
@@ -4121,7 +4125,9 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         }
     }
     let atoms = class_atoms(cs.iter().any(|c| c.2.texts), names)?;
-    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts) }).collect::<Vec<_>>();
+    let automata = cs.iter().any(|c| c.2.automata).then(crate::code_rule_dsl::text::automata::automata);
+    let kept = names.atoms.kept();
+    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: c.automata.then(|| (kept.block(), kept.at())) }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
     let hruns: Vec<HeadRun<'_>> = blocks.iter().map(|b| HeadRun { block: &b.facts.block, rel: b.relation(), held: None }).collect();
     let maps = comp.maps.borrow().clone();

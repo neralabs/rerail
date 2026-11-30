@@ -137,7 +137,16 @@ the CPU (8.7 s against 10.3 s process CPU).
   missed the rows killed since). Test: `an_inputs_dead_rows_are_none_of_its_rows` (join classes). `Witness` needs no
   device form: the device runs the class of the form that collects (`Plan::all`), where a witness's steps are its
   probes, semi- and anti-joins, the head's distinct phase taking its rows once; the witness is the offering walk's.
+- Step 4, text tests (2026-11-30): a `Func` of setfix's `TextPart::Test` (a test of constant patterns) is
+  `cp_func`: its table (`text::table`, made once into the automata block, which each kernel binds as `autos`) walked
+  over its subject, a symbol or a made text, a lane a text. A symbol's verdict is read from and kept in the store's
+  one rolling cache (decision 0478 step 2d, `vc`, bound at the cache's offset in its block) by the test's id: the
+  lanes of a group sharing an entry look it up one after another, as the program's did, so none spins on another's
+  making it. Tests: join classes' `a_text_test_on_the_device_walks_its_table` (a table built by hand, over a symbol
+  and a dotted cat), and the device module's `a_text_test_on_the_device_shares_its_verdicts_with_the_cpu`, now
+  asserting its stratum ran as its class: a verdict the CPU kept is the one taken, and those the class made are the
+  CPU's after.
 - Step 4, still to build: device forms of views (read in place through their directories, `vread`, by their own
-  indexes: a view kind is a view not in a block), `NodeText`, text tests, `Func`; lattice heads of recursive
+  indexes: a view kind is a view not in a block), `NodeText`, the other `Func` forms (the text functions); lattice heads of recursive
   components; the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of
   `join_stages.uglykl`; then the program deleted.

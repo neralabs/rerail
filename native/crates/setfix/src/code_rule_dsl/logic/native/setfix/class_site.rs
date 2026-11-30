@@ -2902,9 +2902,12 @@ pub struct DeviceClass {
     pub blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock>,
     /// The head's slots (its columns not constants).
     pub slots: Vec<usize>,
-    /// Whether a part of it reads or makes texts (`MadeText`, `TextIs`, `TextOp`): its run binds the atoms' directory
-    /// they read symbols through.
+    /// Whether a part of it reads or makes texts (`MadeText`, `TextIs`, `TextOp`, `Func`): its run binds the atoms'
+    /// directory they read symbols through.
     pub texts: bool,
+    /// Whether a part of it walks a text test's table (`Func`): its run binds the automata block that holds it
+    /// (`text::automata`), and the store's one rolling cache its verdicts are kept in.
+    pub automata: bool,
 }
 
 /// `j`'s class as the device runs it (`DeviceClass`), its form the one that collects every row (`Plan::all`), with
@@ -2919,7 +2922,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false };
     for (q, &kind) in kinds.iter().enumerate() {
         let (i, span) = plan.steps[q];
         let fused = plan.fused[q].as_ref();
@@ -3071,6 +3074,22 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,
                     TextPart::Node { .. } | TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
                 }
+            }
+            // A text test of constant patterns (`TextPart::Test`): their table (`text::table`, made once into the
+            // automata block, where the device reads it), walked over its subject, a symbol or a made text.
+            Kind::Func if let Some(TextPart::Test { made }) = plan.texts[q] => {
+                use rerail_join_classes::text::Opnd;
+                let Step::Test { s: subj, matcher, want, .. } = step else { return Err("a test's part of no test") };
+                let m = matcher.as_ref().map(|h| j.bound(h)).ok_or("a text test of a pattern no constant")?;
+                let table = crate::code_rule_dsl::text::table::table(m.plans()).map_err(|_| "a text test of no table (a backtracking pattern)")?;
+                // A symbol's verdict kept in the store's one rolling cache by the test's id (decision 0478 step 2d),
+                // the CPU's too; a made text's is made each time.
+                let (x, test) = match (*subj, made & 1 != 0) {
+                    (Key::Slot(x), true) => (Opnd::Made(Val::Slot(x)), None),
+                    (k, _) => (Opnd::Sym(val(k)), crate::code_rule_dsl::text::table::test_id(m.plans())),
+                };
+                (c.texts, c.automata) = (true, true);
+                ClassPart::text_test(x, table.automaton.at as u64, table.states, table.classes, table.start, *want, test)?
             }
             _ => return Err("a part the device has no form of"),
         };

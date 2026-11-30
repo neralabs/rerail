@@ -106,8 +106,13 @@ typedef struct ClassPart {
     // (`InBlock::dead`); 0: its own.
     uint64_t kills;
     uint32_t topnd[3][4];
+    // A function's (`Func`): its form (`CPF_*`); a text test's table, its offset in the automata block (`autos`), its
+    // states, classes and start, the verdict that keeps a row (its subject operand X), and its id in the store's one
+    // rolling cache (`ttest`, the id and 1; 0: its verdicts are not kept).
+    uint64_t tab;
+    uint32_t tfn, tstates, tclasses, tstart, twant, ttest;
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2288, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2320, "ClassPart: size");
 
 typedef UKL_GLOBAL const ClassPart* CPP;
 typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
@@ -919,6 +924,50 @@ UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
     }
     s[p->tto] = cp_made_value(off, len);
     return true;
+}
+
+// A function's forms on the device (`Func`): a text test by its table.
+#define CPF_TEST 1u
+
+// `Func` (`text.rs`'s, setfix's `TextPart::Test`): a text test of X (a symbol, read where the atoms blocks hold it,
+// none where no atom is; or a made text) by its table (`text::table::Table`: 256 bytes' classes, then S states of C
+// classes, each state's at the end of the text, the verdicts), where the automata block `autos` holds it, walked a
+// byte at a time by the lane: the binding kept where the verdict is `twant`. A symbol's verdict is read from and kept
+// in the store's one rolling cache `vc` (decision 0478 step 2d), the CPU's too, where the test has an id there
+// (`ttest`): only a symbol an atom is keeps one. Every lane of the group calls it (`live` its row's).
+UKL_INLINE bool cp_func(CPP p, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t lane __UKL_PARAMS) {
+    if (p->tfn != CPF_TEST) return false;
+    // The verdicts kept: each lane looks up its symbol's, a group's at once. An entry holds 64 symbols of the test,
+    // and a lookup that misses makes it; lanes sharing one would spin on each other's making it, so one lane an
+    // entry looks first, and the lanes that share it after (as the join program's `row_text_one`).
+    UKL_GLOBAL const uint32_t* d = p->topnd[0];
+    int64_t v = live && d[0] == CPO_SYM ? cp_read(p, (CPB)0, 0u, s, d[1]) : -1;
+    bool sym = p->ttest != 0u && v >= 0 && v <= (int64_t)0xffffffffu;
+    uint32_t test = p->ttest - 1u, got = 0u;
+    uint32_t entry = sym ? (uint32_t)v >> 6 : 0xffffffffu;
+    uint32_t todo = ukl_sg_ballot(sym __UKL_ARGS);
+    while (todo != 0u) {
+        uint32_t first = ukl_ctz32(todo);
+        uint32_t its = ukl_sg_shuffle(entry, first __UKL_ARGS);
+        uint32_t sharing = ukl_sg_ballot(sym && entry == its __UKL_ARGS);
+        todo &= ~sharing;
+        if (lane == first) got = clif_verdict_get(vc, 0ul, test, (uint32_t)v);
+        ukl_sg_barrier();
+        if (lane != first && sym && entry == its) got = clif_verdict_get(vc, 0ul, test, (uint32_t)v);
+    }
+    if (!live) return false;
+    if (got != 0u) return (got == 2u) == (p->twant != 0u);
+    bool held = true;
+    CpTxt x = cp_txt(p, 0u, s, &held CPT_ARGS);
+    CPB cls = autos + p->tab;
+    CPB next = cls + 256;
+    uint32_t c = p->tclasses, st = p->tstart, n = cp_txt_len(x);
+    for (uint32_t i = 0u; i < n; i++) st = next[st * c + cls[cp_txt_byte(x, i)]];
+    CPB eoi = next + p->tstates * c;
+    CPB acc = eoi + p->tstates;
+    bool ok = acc[eoi[st]] != 0u;
+    if (sym && held) clif_verdict_put(vc, 0ul, test, (uint32_t)v, ok ? 2u : 1u);
+    return ok == (p->twant != 0u);
 }
 
 // `TextOp` and `TextIs` (`text.rs`'s, a site of atoms' ids): X a pattern (or, `tsplit`, a set of them, 0x1f between),

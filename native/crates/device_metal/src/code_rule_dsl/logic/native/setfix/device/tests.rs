@@ -1296,8 +1296,8 @@ use rerail_blocks::vector::Vector;
         }
     }
 
-    /// Decision 0478 R3: a text test on the device reads and keeps its verdicts in the store's one rolling cache, the
-    /// CPU's too. A verdict the CPU put there before the run (that `zzz` passes `@prefix(_, "foo")`) is the one the
+    /// Decision 0478 R3: a text test on the device (its join class's, decision 0724) reads and keeps its verdicts in
+    /// the store's one rolling cache, the CPU's too. A verdict the CPU put there before the run (that `zzz` passes `@prefix(_, "foo")`) is the one the
     /// device takes; each other symbol's verdict the device made is there for the CPU after, a long name's (past a
     /// chunk of 32 bytes) among them.
     #[test]
@@ -1327,7 +1327,7 @@ use rerail_blocks::vector::Vector;
         super::super::open(&db, &spec).unwrap();
         super::super::run(&db, "dev_verdict", 0).unwrap();
         let report = super::take_report();
-        assert!(report.as_ref().is_some_and(|r| r.refused.is_none()), "the stratum ran on the device: {report:?}");
+        assert!(report.as_ref().is_some_and(|r| r.refused.is_none() && r.classes == 1), "the stratum ran on the device as its class: {report:?}");
         super::super::close(&db, "dev_verdict").unwrap();
         let mut got: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         got.sort_unstable_by_key(|g| g.1);

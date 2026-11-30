@@ -83,8 +83,21 @@ pub struct ClassPart {
     /// (`killed`); 0: its own.
     pub kills: u64,
     pub topnd: [[u32; 4]; 3],
+    /// A function's (`Func`): its form (`CPF_*`); a text test's table, its offset in the automata block, its states,
+    /// classes and start, the verdict that keeps a row, and its id in the store's one rolling cache and 1 (0: its
+    /// verdicts not kept).
+    pub tab: u64,
+    pub tfn: u32,
+    pub tstates: u32,
+    pub tclasses: u32,
+    pub tstart: u32,
+    pub twant: u32,
+    pub ttest: u32,
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2288);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2320);
+
+/// A function's form on the device (`parts.uglykl`'s `CPF_*`): a text test by its table.
+const CPF_TEST: u32 = 1;
 
 /// How a made text is made (`parts.uglykl`'s `CPT_*`, `text::Make`'s).
 const CPT_COPY: u32 = 0;
@@ -208,6 +221,21 @@ impl ClassPart {
         p.opnd(&mut n, 1, Some(y))?;
         p.opnd(&mut n, 2, None)?;
         (p.top, p.tkeep, p.tsplit) = (op.min(2), u32::from(keep), u32::from(split));
+        Ok(p)
+    }
+
+    /// A text test (`Func`, setfix's `TextPart::Test`) of X by its table (`text::table::Table`), at `tab` in the
+    /// automata block its run binds (`RuleRun::automata`), of `states` states and `classes` classes from `start`:
+    /// rows whose verdict is `want` kept. A symbol's verdict is read from and kept in the store's one rolling cache
+    /// (`RuleRun::kept`) by `test` (`text::table::test_id`), where it has one.
+    pub fn text_test(x: Opnd, tab: u64, states: u32, classes: u32, start: u32, want: bool, test: Option<u32>) -> Result<ClassPart, &'static str> {
+        let mut p = ClassPart::empty();
+        let mut n = 0;
+        p.opnd(&mut n, 0, Some(x))?;
+        p.opnd(&mut n, 1, None)?;
+        p.opnd(&mut n, 2, None)?;
+        (p.tfn, p.tab, p.tstates, p.tclasses, p.tstart, p.twant) = (CPF_TEST, tab, states, classes, start, u32::from(want));
+        p.ttest = test.map_or(Ok(0), |t| t.checked_add(1).ok_or("a test id past a word"))?;
         Ok(p)
     }
 
@@ -445,7 +473,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None }], &[HeadRun { block: head_block, rel: head, held }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -459,9 +487,14 @@ pub struct RuleRun<'a> {
     pub head: usize,
     /// Its queues' first room, guessed (the planner's estimate of a stage's rows): at least its scan's rows.
     pub guess: usize,
-    /// The atoms' directory its text parts read symbols through (`MadeText`, `TextIs`, `TextOp`): none where it has
-    /// none.
+    /// The atoms' directory its text parts read symbols through (`MadeText`, `TextIs`, `TextOp`, `Func`): none where
+    /// it has none.
     pub atoms: Option<&'a Atoms>,
+    /// The block of the automata its text tests walk (`Func`): none where it has none.
+    pub automata: Option<&'a Block>,
+    /// The store's one rolling cache its text tests keep their verdicts in (`Func`, decision 0478 step 2d): its
+    /// block and the cache's offset there (`atoms::Kept`); none where it keeps none.
+    pub kept: Option<(&'a Block, usize)>,
 }
 
 /// An atoms' directory for the device (decision 0478 step 2b): the directory's block's buffer and its root's offset
@@ -544,6 +577,21 @@ fn arena(room: usize) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
 fn arena_wanted(tx: &rerail_accel_gpu::gpu::join::Held) -> usize {
     // SAFETY: the launch is done; the buffer holds its four words.
     unsafe { *tx.buffer.contents().cast::<u32>() as usize }
+}
+
+/// Each of `rules`' automata block's buffer, where it has one (its text tests' tables, read where the block holds
+/// them).
+#[cfg(feature = "device")]
+fn automata_of(rules: &[&RuleRun<'_>]) -> Result<Vec<Option<rerail_device::device::Buffer>>, String> {
+    let device = rerail_accel_gpu::gpu::join::device()?;
+    rules.iter().map(|r| r.automata.map(|b| b.device_buffer(device)).transpose().map_err(|e| format!("{e}: the automata block"))).collect()
+}
+
+/// Each of `rules`' rolling cache's buffer and the cache's offset there, where it keeps verdicts (`RuleRun::kept`).
+#[cfg(feature = "device")]
+fn kept_of(rules: &[&RuleRun<'_>]) -> Result<Vec<Option<(rerail_device::device::Buffer, u64)>>, String> {
+    let device = rerail_accel_gpu::gpu::join::device()?;
+    rules.iter().map(|r| r.kept.map(|(b, at)| b.device_buffer(device).map(|d| (d, at as u64))).transpose().map_err(|e| format!("{e}: the rolling cache's block"))).collect()
 }
 
 /// The binding of each of `rules`' atoms' directories, made resident for `pass` (a dummy where a rule has none).
@@ -722,10 +770,12 @@ impl Launch {
         let none = Held::zeroed(64)?;
         let tx = arena(self.arena)?;
         let atoms = atoms_of(&rules.iter().collect::<Vec<_>>(), &none.buffer, pass);
+        let autos = automata_of(&rules.iter().collect::<Vec<_>>())?;
+        let kept = kept_of(&rules.iter().collect::<Vec<_>>())?;
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
             let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0), (&tx.buffer, 0), atoms[k]]);
+            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0), (&tx.buffer, 0), atoms[k], autos[k].as_ref().map_or((&none.buffer, 0), |b| (b, 0)), kept[k].as_ref().map_or((&none.buffer, 0), |(b, at)| (b, *at))]);
             let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
             if k == 0 {
                 pass.chain_at(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
@@ -1119,6 +1169,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let tx = arena(tx_room)?;
         let none = Held::zeroed(64)?;
         let atoms = atoms_of(&all, &none.buffer, &pass);
+        let autos = automata_of(&all)?;
+        let kept = kept_of(&all)?;
         let mut started = false;
         let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
             if started {
@@ -1138,7 +1190,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             for &(k, reg) in rs {
                 let at = (reg * CTL_WORDS * 4) as u64;
                 let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-                bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0), (&tx.buffer, 0), atoms[k]]);
+                bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0), (&tx.buffer, 0), atoms[k], autos[k].as_ref().map_or((&none.buffer, 0), |b| (b, 0)), kept[k].as_ref().map_or((&none.buffer, 0), |(b, at)| (b, *at))]);
                 let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
                 go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
             }
@@ -1370,10 +1422,10 @@ mod tests {
             ClassPart::emit(ta, &[0, 2]).unwrap(),
         ];
         let chain: &[&str] = &["Scan", "Probe"];
-        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None }];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None }];
         let deltas = [
-            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None },
-            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None },
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
         ];
         let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
@@ -1387,6 +1439,67 @@ mod tests {
         assert_eq!(ran.counts.iter().map(|c| c[c.len() - 1]).sum::<u32>() as usize, want.len(), "rows distinct across rules and rounds");
         assert!(launches.contains(&ran.launches), "rounds many a launch: {} launches", ran.launches);
         assert!(ran.done && (ran.grown > 0) == (n > 100), "a long path's head grown at a stopped launch: {ran:?}");
+    }
+
+    /// A text test on the device (`Func`, setfix's `TextPart::Test`): its table walked where its block holds it, a
+    /// lane a text, of a symbol (none where no atom is) and of a made text, each verdict wanted; the rows those whose
+    /// texts the table's language holds (here, texts with an `a`), as the CPU's walk of the table finds them.
+    #[test]
+    fn a_text_test_on_the_device_walks_its_table() {
+        if !gpu() {
+            return;
+        }
+        let words = ["a", "b", "ab", "bb", "xa", "x", "b.b"];
+        let mut w = rerail_blocks::atoms::AtomsW::anon(1, 64, 4096);
+        for s in words {
+            w.append(s, store_hash(s.as_bytes())).expect("room");
+        }
+        let run = w.run_from(1);
+        let dev = Atoms::new(vec![(run, w.block().clone())]).expect("an atoms directory");
+        let text = |v: i64| if (1..=words.len() as i64).contains(&v) { words[v as usize - 1].to_owned() } else { String::new() };
+        // The table of texts holding an `a`: two states of two classes (an `a`, any other byte), from state 0.
+        let mut table = vec![0u8; 256];
+        table[b'a' as usize] = 1;
+        table.extend([0, 1, 1, 1]);
+        table.extend([0, 1]);
+        table.extend([0, 1]);
+        let tb = Block::anon(kind::SCRATCH, 1 << 20);
+        let tab = tb.alloc(table.len(), 64);
+        // SAFETY: `tab` is `table.len()` bytes just allocated in `tb`, which no one reads yet.
+        unsafe { std::ptr::copy_nonoverlapping(table.as_ptr(), tb.ptr::<u8>(tab), table.len()) };
+        let ab = Block::anon(kind::FACTS, 16 << 20);
+        let n = 2_000i64;
+        // Rows (i, x, y): x and y atoms 1 to 8 (8 no atom: no text).
+        let rows: Vec<i64> = (0..n).flat_map(|i| [i, 1 + i % 8, 1 + (i / 8) % 8]).collect();
+        let a = relation(&ab, 3, &rows, false);
+        let binds = RowProg { binds: (0..3).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
+        let (x, y) = (Val::Slot(1), Val::Slot(2));
+        for (what, made, want) in [("a symbol with an a", false, true), ("a dotted cat with no a", true, false)] {
+            let mut want_rows: Vec<Vec<i64>> = (0..n)
+                .filter(|i| {
+                    let (tx, ty) = (text(1 + i % 8), text(1 + (i / 8) % 8));
+                    let t = if made { if tx.is_empty() { ty } else { format!("{tx}.{ty}") } } else { tx };
+                    t.contains('a') == want
+                })
+                .map(|i| vec![i])
+                .collect();
+            want_rows.sort_unstable();
+            let hb = Block::anon(kind::FACTS, 16 << 20);
+            let h = head(&hb, 1);
+            let mut parts = vec![ClassPart::scan(offset(&ab, a), &[0, 1, 2], &binds).unwrap()];
+            if made {
+                parts.push(ClassPart::made_text(Opnd::Sym(x), Make::Cat { dot: true, y: Opnd::Sym(y) }, 4, false).unwrap());
+            }
+            let subject = if made { Opnd::Made(Val::Slot(4)) } else { Opnd::Sym(x) };
+            parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
+            parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
+            let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None }], &[HeadRun { block: &hb, rel: h, held: None }]).expect("runs");
+            eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
+            assert_eq!(device_rows(h, 1), want_rows, "{what}");
+            let kept = ran.counts[0][chain.len() - 1];
+            assert!(kept > 0 && kept < n as u32, "{what}: the test keeps some rows and drops others");
+        }
     }
 
     /// An input's dead rows, marked by a kills delta's bits (`Relation::try_kills`, as setfix's `InRel::in_block` marks
@@ -1507,7 +1620,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev) }], &[HeadRun { block: &hb, rel: h, held: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None }], &[HeadRun { block: &hb, rel: h, held: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];
