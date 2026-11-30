@@ -24,7 +24,7 @@ import {
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
-import { installPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -33,9 +33,10 @@ import { withExperiments } from "../support/environment/experiments.js";
 withExperiments("CONVERSATION_RULES", "BLOCK_MODE");
 
 // Core ships no packs; these tests add, configure and copy the complexity pack's rules, and show the typescript pack's
-// with option values set.
-installPack("complexity");
-installPack("typescript");
+// with option values set. A rule created by you cannot be a copy of a `.rerail` rule, so the rules they copy are the
+// JSON rules their packs shipped before they were written in `.rerail`.
+installJsonPack("complexity");
+installJsonPack("typescript", ["typescript-eslint-consistent-type-definitions"]);
 
 // rules add compiles every installed pack's rules, once in a process while the installed packs stay the same: done
 // here, that one compile is no single case's work, and does not count against that case's time limit.
@@ -1105,7 +1106,7 @@ describe("rerail rules add", () => {
         expect(stderr.split("\n")[0]).toBe(`● ${SHIPPED} does not run, whether it is on or off. ${loadRuleCatalog().notRun.get(SHIPPED)}`);
         expect(loadRuleCatalog().notRun.get(SHIPPED)).toMatch(/^This Rerail no longer runs the rule as Function complexity /u);
       } finally {
-        installPack("complexity");
+        installJsonPack("complexity");
       }
     });
 

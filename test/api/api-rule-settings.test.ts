@@ -15,6 +15,7 @@ import {
   type RuleCatalog,
   CALLER_CWD_HEADER,
   codeRuleSchema,
+  defaultRerailHome,
   PACKAGE_ROOT,
   readRuleCatalog,
   recordCheckout,
@@ -22,6 +23,7 @@ import {
   ruleSettings,
   upsertLibraryRule,
 } from "../../src/engine/index.js";
+import { withJsonRules } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -30,7 +32,13 @@ import { withExperiments } from "../support/environment/experiments.js";
 withExperiments("BLOCK_MODE");
 
 const RULE = "typescript-eslint-consistent-type-definitions";
-const typescriptPack = readRuleCatalog([join(PACKAGE_ROOT, "packs", "typescript"), fixturesPath("packs", "config-regex")]);
+// Option values, their declared types and Block mode are a JSON rule's: a `.rerail` rule declares no option type and
+// does not take Block yet, nor does a pack that holds one. The pack is the JSON rules it shipped before it was written
+// in `.rerail`.
+const typescriptPack = readRuleCatalog([
+  withJsonRules(join(PACKAGE_ROOT, "packs", "typescript"), join(defaultRerailHome(), "json-packs", "typescript")),
+  fixturesPath("packs", "config-regex"),
+]);
 
 /** The API over a machine whose rule catalog is the TypeScript pack and a fixture pack, whose rules declare options. */
 class TypeScriptPackStores extends DatabaseApiStores {
