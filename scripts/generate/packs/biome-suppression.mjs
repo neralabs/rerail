@@ -4,9 +4,11 @@
 //     or group suppresses nothing), which the engine's port of Biome's suppressions reads;
 //   - conformance/biome-same-sources.generated.ts: for each ESLint-family rule name (`no-debugger`,
 //     `react-hooks/rules-of-hooks`, `@typescript-eslint/x`), the Biome lint rules whose `sources` mark it `.same()`;
-//   - and, from that mapping, `suppress.biome.rules` on every violation of a pack port that carries `suppress.eslint`
-//     (packs/<id>/rules and packs/<id>/candidates), edited in place in each document's own formatting; a shipped
-//     document (packs/<id>/rules) that changes bumps its revision. A second run changes nothing.
+//   - and, from that mapping, `suppress.biome.rules` on every violation of a pack port's JSON document that carries
+//     `suppress.eslint` (the JSON originals of the shipped rules, docs/rule-syntax/packs/<id>/originals, and
+//     packs/<id>/candidates), edited in place in each document's own formatting; an original that changes bumps its
+//     revision. A second run changes nothing. The shipped rules, packs/<id>/rules/<rule>.rerail, are written by hand:
+//     a change to an original's suppress.biome is carried into its translation by hand.
 // Run offline, not in CI:
 //   git clone --depth 1 --branch @biomejs/biome@2.5.15 https://github.com/biomejs/biome.git <dir>
 //   node scripts/generate/packs/biome-suppression.mjs <dir>
@@ -224,7 +226,7 @@ function jsonFiles(directory) {
 
 const summary = new Map();
 for (const pack of readdirSync(join(ROOT, "packs"), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)) {
-  for (const [kind, directory] of [["shipped", join(ROOT, "packs", pack, "rules")], ["candidate", join(ROOT, "packs", pack, "candidates")]]) {
+  for (const [kind, directory] of [["shipped", join(ROOT, "docs", "rule-syntax", "packs", pack, "originals")], ["candidate", join(ROOT, "packs", pack, "candidates")]]) {
     for (const path of jsonFiles(directory)) {
       const original = readFileSync(path, "utf8");
       const document = JSON.parse(original);

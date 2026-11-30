@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes lib/vue/elements.rerail: the well-known HTML, SVG and MathML element names and the SVG attributes with
 mixed case, as eslint-plugin-vue 10.11.1 lists them, read from the vue pack's JSON policies (attribute-hyphenation's
+original, originals/eslint-plugin-vue-attribute-hyphenation.json beside this script:
 `custom-tag` util and its `static` clause).
 
     python3 packs/vue/gen-vue-elements.py          (from docs/rule-syntax)
@@ -9,8 +10,7 @@ import json, os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RR = os.path.normpath(os.path.join(HERE, "..", ".."))
-REPO = os.path.normpath(os.path.join(RR, "..", ".."))
-JSON = os.path.join(REPO, "packs", "vue", "rules", "eslint-plugin-vue-attribute-hyphenation.json")
+JSON = os.path.join(HERE, "originals", "eslint-plugin-vue-attribute-hyphenation.json")
 OUT = os.path.join(RR, "lib", "vue", "elements.rerail")
 
 

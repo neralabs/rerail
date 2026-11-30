@@ -1,10 +1,12 @@
-// Builds the Next pack's policies: packs/next/rules/next-<rule>.json (ported rules) and the `rules` lists of
-// packs/next/conformance.json and packs/next/pack.json; packs/next/candidates/rules/next-<rule>.json (rules that cannot
-// pass their fixtures today, or that fail the port readiness gates), which conformance.json lists after the ported
-// rules, so they are scored and reported but gate nothing. The JSON files are the committed artifacts (listed in
-// scripts/generate/README.md; edit this script, not the JSON); this script is
-// their source: it spells the shared JSX/import/path pieces once (notably the plugin's `split('pages')` filename tests as
-// regexes) and keeps the documents consistent. Run offline by a maintainer, never in CI; the output is deterministic.
+// Builds the Next pack's ported policies as JSON documents: docs/rule-syntax/packs/next/originals/next-<rule>.json (the
+// JSON originals of the shipped rules, which the pack ships as their hand-written translations,
+// packs/next/rules/next-<rule>.rerail) and the `rules` lists of packs/next/conformance.json and packs/next/pack.json,
+// which name the .rerail documents; packs/next/candidates/rules/next-<rule>.json (rules that cannot pass their fixtures
+// today, or that fail the port readiness gates), which conformance.json lists after the ported rules, so they are scored
+// and reported but gate nothing. The JSON files are the committed artifacts (listed in scripts/generate/README.md; edit
+// this script, not the JSON); this script is their source: it spells the shared JSX/import/path pieces once (notably
+// the plugin's `split('pages')` filename tests as regexes) and keeps the documents consistent. A change to an original
+// is carried into its translation by hand. Run offline by a maintainer, never in CI; the output is deterministic.
 //
 // Usage (from the repository root): node scripts/generate/packs/next-policies.mjs
 //
@@ -16,8 +18,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PACK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packs", "next");
-const PACK_RULES = join(PACK, "rules");
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const PACK = join(ROOT, "packs", "next");
+const ORIGINALS = join(ROOT, "docs", "rule-syntax", "packs", "next", "originals");
 const CANDIDATES = join(PACK, "candidates", "rules");
 const SCOPE = { include: ["**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"], exclude: [] };
 // The capabilities a port can exercise, in the order conformance.json lists them.
@@ -113,7 +116,7 @@ const OXLINT_NEXTJS_RULES = new Set([
 
 /** The committed document of rule `rule`, wherever it lives now, or undefined. */
 function committedDocument(rule) {
-  for (const directory of [PACK_RULES, CANDIDATES]) {
+  for (const directory of [ORIGINALS, CANDIDATES]) {
     const path = join(directory, `next-${rule}.json`);
     if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8"));
   }
@@ -143,9 +146,9 @@ function policy(rule, description, checks, { candidate = false } = {}) {
       violation: { anchor, code, message, ...(each === undefined ? {} : { each }), suppress: suppress(id) },
     })),
   };
-  const directory = candidate ? CANDIDATES : PACK_RULES;
+  const directory = candidate ? CANDIDATES : ORIGINALS;
   mkdirSync(directory, { recursive: true });
-  rmSync(join(candidate ? PACK_RULES : CANDIDATES, `next-${rule}.json`), { force: true });
+  rmSync(join(candidate ? ORIGINALS : CANDIDATES, `next-${rule}.json`), { force: true });
   const text = `${JSON.stringify(document, null, 2)}\n`;
   writeFileSync(join(directory, `next-${rule}.json`), text);
   const exercised = { syntax: true, scope: text.includes('"resolves"'), value: text.includes('"value"'), suppression: true };
@@ -632,8 +635,9 @@ policy(
 
 const ported = WRITTEN.filter(entry => !entry.candidate);
 const candidates = WRITTEN.filter(entry => entry.candidate);
-// conformance.json lists the ported rules, then the candidates (policy under candidates/rules/), and declares exactly the
-// capabilities they exercise: check 4 fails a declared capability no listed rule covers.
+// conformance.json lists the ported rules (policy: the shipped .rerail document), then the candidates (policy: the JSON
+// document under candidates/rules/), and declares exactly the capabilities they exercise: check 4 fails a declared
+// capability no listed rule covers.
 const listedPorts = [...ported, ...candidates];
 const manifestPath = join(PACK, "conformance.json");
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -641,7 +645,7 @@ manifest.capabilities = CAPABILITIES.filter(capability => listedPorts.some(entry
 manifest.rules = listedPorts.map(({ rule, capabilities, candidate }) => ({
   id: `next-${rule}`,
   upstream: { tool: "eslint-plugin-next", rule: `@next/next/${rule}` },
-  policy: `${candidate ? "candidates/" : ""}rules/next-${rule}.json`,
+  policy: candidate ? `candidates/rules/next-${rule}.json` : `rules/next-${rule}.rerail`,
   capabilities,
   match: "line+column",
 }));
@@ -654,7 +658,7 @@ const title = rule => `${rule[0].toUpperCase()}${rule.slice(1).replaceAll("-", "
 const generated = new Set(["id", "document", "title", "group"]);
 rulePack.rules = ported.map(({ rule }) => ({
   id: `next-${rule}`,
-  document: `rules/next-${rule}.json`,
+  document: `rules/next-${rule}.rerail`,
   title: title(rule),
   group: "Next.js",
   ...Object.fromEntries(Object.entries(listed.get(`next-${rule}`) ?? {}).filter(([key]) => !generated.has(key))),
