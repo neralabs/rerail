@@ -129,6 +129,19 @@ describe("rerail packs add in a checkout", () => {
     }
   }
 
+  /**
+   * A `linkingPackStore` that installs every spec, a tarball, as the pack `folder` holds: npm unpacks the tarball and
+   * records it as `file:<tarball>`, which is how Rerail knows the pack came from it.
+   */
+  function tarballPackStore(home: string, folder: string, packageName: string): ReturnType<typeof linkingPackStore> {
+    const store = linkingPackStore(home, {});
+    store.install = async specs => {
+      store.installs.push([...specs]);
+      for (const spec of specs) installPackDirectory(folder, packageName, home, `file:${spec}`);
+    };
+    return store;
+  }
+
   /** What `rerail packs add <args>` prints run in `checkout`. */
   async function addIn(checkout: string, args: readonly string[], store: PackStore): Promise<string> {
     vi.spyOn(process, "cwd").mockReturnValue(checkout);
@@ -198,7 +211,7 @@ describe("rerail packs add in a checkout", () => {
     const home = temporaryHome();
     const { checkout, repositoryKey } = recordedCheckout(home);
     const folder = thirdPartyPack(checkout, "rerail-pack-web-client", "web-client");
-    execFileSync("mv", [folder, join(checkout, ".rerail")]);
+    renameSync(folder, join(checkout, ".rerail"));
     const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
 
     // Run from the folder holding the checkout, as `rerail packs add ./web-client/.rerail` is.
@@ -215,7 +228,7 @@ describe("rerail packs add in a checkout", () => {
     const home = temporaryHome();
     const { checkout, repositoryKey } = recordedCheckout(home);
     const folder = thirdPartyPack(checkout, "rerail-pack-web-client", "web-client");
-    execFileSync("mv", [folder, join(checkout, ".rerail")]);
+    renameSync(folder, join(checkout, ".rerail"));
     vi.stubEnv("CLAUDECODE", "1");
 
     const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`], linkingPackStore(home, {}));
@@ -236,6 +249,46 @@ describe("rerail packs add in a checkout", () => {
 
     expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
     expect(text).toContain(`Not added to a repository: Rerail does not know ${elsewhere}.`);
+  });
+
+  it("adds a pack installed from a tarball kept in a checkout Rerail knows to that checkout's repository, run from a folder it does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    writeFileSync(join(checkout, "rerail-pack-conventions-1.0.0.tgz"), "");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/rerail-pack-conventions-1.0.0.tgz`], tarballPackStore(home, folder, "rerail-pack-conventions"));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: conventions`);
+  });
+
+  it("adds each pack to the repository of the checkout holding its folder when one command names packs in two checkouts", async () => {
+    const home = temporaryHome();
+    const first = recordedCheckout(home);
+    const second = recordedCheckout(home);
+    renameSync(thirdPartyPack(first.checkout, "rerail-pack-web-client", "web-client"), join(first.checkout, ".rerail"));
+    renameSync(thirdPartyPack(second.checkout, "rerail-pack-conventions", "conventions"), join(second.checkout, ".rerail"));
+
+    const text = await addIn(dirname(first.checkout), [`./${basename(first.checkout)}/.rerail`, `./${basename(second.checkout)}/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, first.checkout, first.repositoryKey).packs).toEqual(["web-client"]);
+    expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain(`Added to ${basename(first.checkout)}, for the whole repository: web-client`);
+    expect(text).toContain(`Added to ${basename(second.checkout)}, for the whole repository: conventions`);
+    expect(text).not.toContain("Not added to a repository");
+  });
+
+  it("sets up a checkout that is not set up with a pack kept in it from a coding agent's session run from a folder Rerail does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    renameSync(thirdPartyPack(checkout, "rerail-pack-web-client", "web-client"), join(checkout, ".rerail"));
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["web-client"], setUp: true });
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client. ${basename(checkout)} is set up with it now.`);
   });
 
   it("only installs outside a checkout Rerail knows, and says where the pack is added", async () => {
@@ -281,12 +334,7 @@ describe("rerail packs add in a checkout", () => {
     const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
     const tarball = join(checkout, "rerail-pack-conventions-1.0.0.tgz");
     writeFileSync(tarball, "");
-    // npm unpacks the tarball and records it as `file:<tarball>`, which is how Rerail knows the pack came from it.
-    const store = linkingPackStore(home, {});
-    store.install = async specs => {
-      store.installs.push([...specs]);
-      for (const spec of specs) installPackDirectory(folder, "rerail-pack-conventions", home, `file:${spec}`);
-    };
+    const store = tarballPackStore(home, folder, "rerail-pack-conventions");
 
     const text = await addIn(checkout, ["./rerail-pack-conventions-1.0.0.tgz"], store);
 
