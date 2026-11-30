@@ -84,7 +84,8 @@ static inline uint __ukl_cl_lid(void)
 // A threadgroup's own storage, declared in a kernel's entry (a `SHARED` row, the SIMD group's scratch): `__local`.
 #define __UKL_LOCAL_STORAGE __local
 
-#if UKL_SIMD_WIDTH > 1 && !defined(UKL_OPENCL_SUBGROUPS)
+// NVIDIA's warps (`UKL_OPENCL_NVIDIA`, ukl/backend.h) are not emulated, and take no scratch.
+#if UKL_SIMD_WIDTH > 1 && !defined(UKL_OPENCL_SUBGROUPS) && !defined(UKL_OPENCL_NVIDIA)
 #define UKL_OPENCL_EMULATED_SG 1
 #define __UKL_PARAMS , __local uint* __ukl_sg
 #define __UKL_ARGS , __ukl_sg
@@ -313,62 +314,122 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 // rows' that no row names (decision 0440 step B). OpenCL 1.2 has no indirect launch: the host launches the caller's
 // bound of groups, and the groups past the counts return first, so a kernel sees the grid the counts give.
 #define GEN_OUTER_PARAMETER_GROUPS(Type, Name) __global const Type * Name, uint Name##_at
+#define __UKL_GROUPS_DECL
+#define __UKL_OUT_PARAM __global ulong * __ukl_out
+#define __UKL_OUT_DECL
+// A device whose kernels follow the host's addresses in place (`UKL_OPENCL_HOST_ADDRESSES`: NVIDIA's on a GB10,
+// whose GPU translates the host's addresses, as CUDA's kernels there read the host's memory): each buffer is its
+// host address, an integer, which the kernel takes as its pointer. The driver's own image of a buffer over host
+// pages is then never used, nor made current (`compute_kernel_opencl`'s `host`).
+#if defined(UKL_OPENCL_HOST_ADDRESSES)
+#undef GEN_OUTER_PARAMETER_RWBUFFER
+#undef GEN_OUTER_PARAMETER_ROBUFFER
+#undef GEN_OUTER_PARAMETER_CONSTBUFFER
+#undef GEN_OUTER_PARAMETER_GROUPS
+#undef PASS_INNER_ARG_RWBUFFER
+#undef PASS_INNER_ARG_ROBUFFER
+#undef PASS_INNER_ARG_CONSTBUFFER
+#undef __UKL_GROUPS_DECL
+#undef __UKL_OUT_PARAM
+#undef __UKL_OUT_DECL
+#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) ulong Name##__at, uint Name##_at
+#define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)Name)
+#define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)Name)
+#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)Name)
+#define __UKL_GROUPS_DECL __global const uint * __ukl_groups = (__global const uint *)__ukl_groups__at;
+#define __UKL_OUT_PARAM ulong __ukl_out__at
+#define __UKL_OUT_DECL __global ulong * __ukl_out = (__global ulong *)__ukl_out__at;
+#endif
 #define GEN_SHARED_DECL_SHARED(Type, Name, Bounds) __UKL_LOCAL_STORAGE Type Name[Bounds];
 
 #define GEN_OUTER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_OUTER_PARAMETER_, Access, Type, Name)
 
-// The outer parameters passed on as they came (a device-side enqueue's block, `__UKL_ENQUEUE`): each kernel argument
-// by its name. A `__local` one is none there (a child's group memory is not its parent's): the host never takes the
-// enqueue for a kernel that has one.
-#define PASS_OUTER_ARG_RWBUFFER(Type, Name) Name
-#define PASS_OUTER_ARG_ROBUFFER(Type, Name) Name
-#define PASS_OUTER_ARG_LITERAL(Type, Name) Name
-#define PASS_OUTER_ARG_RWLOCAL(Type, Name) ((__local Type *)0)
-#define PASS_OUTER_ARG_TUNEABLE(Type, Name) Name
-#define PASS_OUTER_ARG_GID0(Type, Name)
-#define PASS_OUTER_ARG_GID1(Type, Name)
-#define PASS_OUTER_ARG_GID2(Type, Name)
-#define PASS_OUTER_ARG_GSZ0(Type, Name)
-#define PASS_OUTER_ARG_GSZ1(Type, Name)
-#define PASS_OUTER_ARG_GSZ2(Type, Name)
-#define PASS_OUTER_ARG_LID0(Type, Name)
-#define PASS_OUTER_ARG_LID1(Type, Name)
-#define PASS_OUTER_ARG_LID2(Type, Name)
-#define PASS_OUTER_ARG_LSZ0(Type, Name)
-#define PASS_OUTER_ARG_LSZ1(Type, Name)
-#define PASS_OUTER_ARG_LSZ2(Type, Name)
-#define PASS_OUTER_ARG_ARGS(Type, Name) Name
-#define PASS_OUTER_ARG_CONSTBUFFER(Type, Name) Name
-#define PASS_OUTER_ARG_TGID0(Type, Name)
-#define PASS_OUTER_ARG_TGID1(Type, Name)
-#define PASS_OUTER_ARG_TGID2(Type, Name)
-#define PASS_OUTER_ARG_LANE(Type, Name)
-#define PASS_OUTER_ARG_NLANES(Type, Name)
-#define PASS_OUTER_ARG_SHARED(Type, Name)
-// The launch's counts: none in the child, whose grid is theirs.
-#define PASS_OUTER_ARG_GROUPS(Type, Name) ((__global const Type *)0), 0u
-#define PASS_OUTER_ARG2(Access, Type, Name, Bounds) CALL2_A(PASS_OUTER_ARG_, Access, Type, Name)
+
+// A `SHARED` row in a device-side enqueue's block (`__UKL_ENQUEUE`): a kernel's own `__local` arrays are not valid in
+// a block, so each is one of the block's `local void*` parameters, sized at the enqueue, and named as the row inside.
+#define GEN_BLOCK_LOCAL_PARAM_SHARED(Type, Name, Bounds) , local void* __ukl_bl_##Name
+#define GEN_BLOCK_LOCAL_SIZE_SHARED(Type, Name, Bounds) , (uint)(sizeof(Type) * (Bounds))
+#define GEN_BLOCK_LOCAL_NAME_SHARED(Type, Name, Bounds) __local Type* Name = (__local Type*)__ukl_bl_##Name;
+#define GEN_BLOCK_LOCAL_PARAM2(Access, Type, Name, Bounds) __UKL_BLOCK_PICK(GEN_BLOCK_LOCAL_PARAM, Access, Type, Name, Bounds)
+#define GEN_BLOCK_LOCAL_SIZE2(Access, Type, Name, Bounds) __UKL_BLOCK_PICK(GEN_BLOCK_LOCAL_SIZE, Access, Type, Name, Bounds)
+#define GEN_BLOCK_LOCAL_NAME2(Access, Type, Name, Bounds) __UKL_BLOCK_PICK(GEN_BLOCK_LOCAL_NAME, Access, Type, Name, Bounds)
+// Only `SHARED` rows: every other kind gives nothing (`__UKL_IS_SHARED_<Access>`, each of ukl_macros.h's kinds).
+#define __UKL_BLOCK_PICK(Kind, Access, Type, Name, Bounds) __UKL_BLOCK_JOIN(__UKL_BLOCK_PICK_, __UKL_IS_SHARED_##Access)(Kind, Type, Name, Bounds)
+#define __UKL_BLOCK_JOIN(a, b) __UKL_BLOCK_JOIN_I(a, b)
+#define __UKL_BLOCK_JOIN_I(a, b) a##b
+#define __UKL_BLOCK_PICK_0(Kind, Type, Name, Bounds)
+#define __UKL_BLOCK_PICK_1(Kind, Type, Name, Bounds) Kind##_SHARED(Type, Name, Bounds)
+#define __UKL_IS_SHARED_SHARED 1
+#define __UKL_IS_SHARED_RWBUFFER 0
+#define __UKL_IS_SHARED_ROBUFFER 0
+#define __UKL_IS_SHARED_WOBUFFER 0
+#define __UKL_IS_SHARED_CONSTBUFFER 0
+#define __UKL_IS_SHARED_LITERAL 0
+#define __UKL_IS_SHARED_TUNEABLE 0
+#define __UKL_IS_SHARED_ARGS 0
+#define __UKL_IS_SHARED_RWLOCAL 0
+#define __UKL_IS_SHARED_LOCAL 0
+#define __UKL_IS_SHARED_GROUPS 0
+#define __UKL_IS_SHARED_GID0 0
+#define __UKL_IS_SHARED_GID1 0
+#define __UKL_IS_SHARED_GID2 0
+#define __UKL_IS_SHARED_GSZ0 0
+#define __UKL_IS_SHARED_GSZ1 0
+#define __UKL_IS_SHARED_GSZ2 0
+#define __UKL_IS_SHARED_LID0 0
+#define __UKL_IS_SHARED_LID1 0
+#define __UKL_IS_SHARED_LID2 0
+#define __UKL_IS_SHARED_LSZ0 0
+#define __UKL_IS_SHARED_LSZ1 0
+#define __UKL_IS_SHARED_LSZ2 0
+#define __UKL_IS_SHARED_TGID0 0
+#define __UKL_IS_SHARED_TGID1 0
+#define __UKL_IS_SHARED_TGID2 0
+#define __UKL_IS_SHARED_LANE 0
+#define __UKL_IS_SHARED_NLANES 0
+#define __UKL_IS_SHARED_OUTBUF 0
+#define __UKL_IS_SHARED_ROOM 0
+#define __UKL_IS_SHARED_WORD 0
+#define __UKL_IS_SHARED_SCRATCH 0
+#define __UKL_IS_SHARED_DOMAIN 0
+#define __UKL_IS_SHARED_TUNE 0
+#define __UKL_IS_SHARED_GRID 0
+#define __UKL_IS_SHARED_SOLVE 0
 
 // Device-side enqueue of an indirect launch (decision 0731; `UKL_HAS_DEVICE_ENQUEUE`, which the host defines where
 // the device has an on-device default queue: OpenCL 2.0's, or 3.0's with `CL_DEVICE_QUEUE_SUPPORTED`). Beside each
 // kernel, `Name__ukl_enqueue`, launched as one work-item with the kernel's own arguments, the counts' buffer and
-// word, and its group's size: it reads the counts where the device wrote them and enqueues the kernel at exactly
-// that grid on the device's default queue (`enqueue_kernel`), with no counts, so the child's groups are the grid's.
-// A parent is complete once its children are, so the host queue's next work waits for it. CUDA's tail launch is the
-// same shape (`ukl_cuda_shim.h`).
+// word, its group's size and the most groups the device holds at once (`__ukl_most`, the host's `resident`): it reads
+// the counts where the device wrote them and enqueues the kernel's body on the device's default queue
+// (`enqueue_kernel`) at the counts' groups, at most `__ukl_most` along x, each running the virtual groups below the
+// counts as the kernel's entry does. A launch of more groups than the device holds deadlocks a kernel whose groups
+// wait on each other (a program's chain, `ukl_tg_barrier_device`): on the Radeon 680M it hung the GPU, and Windows
+// stopped (bugcheck 0x133). The block is the kernel's entry: its `SHARED` rows the block's local parameters (one
+// more, unused, so the list is never empty), its body the kernel's (`Name_inner`). A parent is complete once its
+// children are, so the host queue's next work waits for it. CUDA's tail launch is the same shape (`ukl_cuda_shim.h`).
 #if defined(UKL_HAS_DEVICE_ENQUEUE)
 #define __UKL_ENQUEUE(Name, ...) \
     __kernel void Name ## __ukl_enqueue( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ), \
-        uint __ukl_lx, uint __ukl_ly, uint __ukl_lz ) \
+        uint __ukl_lx, uint __ukl_ly, uint __ukl_lz, uint __ukl_most ) \
     { \
+        __UKL_GROUPS_DECL \
         const uint __ukl_c0 = __ukl_groups[__ukl_groups_at], __ukl_c1 = __ukl_groups[__ukl_groups_at + 1u], \
                    __ukl_c2 = __ukl_groups[__ukl_groups_at + 2u]; \
         if (__ukl_c0 == 0u || __ukl_c1 == 0u || __ukl_c2 == 0u) \
             return; \
-        const size_t __ukl_g[3] = { (size_t)__ukl_c0 * __ukl_lx, (size_t)__ukl_c1 * __ukl_ly, (size_t)__ukl_c2 * __ukl_lz }; \
+        const size_t __ukl_g[3] = { (size_t)min(__ukl_c0, __ukl_most) * __ukl_lx, (size_t)__ukl_c1 * __ukl_ly, (size_t)__ukl_c2 * __ukl_lz }; \
         const size_t __ukl_l[3] = { __ukl_lx, __ukl_ly, __ukl_lz }; \
         enqueue_kernel(get_default_queue(), CLK_ENQUEUE_FLAGS_NO_WAIT, ndrange_3D(__ukl_g, __ukl_l), \
-            ^{ Name ( __UKL_FOREACH_QUAD(PASS_OUTER_ARG2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ) ); }); \
+            ^(local void* __ukl_bl_none __UKL_FOREACH_QUAD_NOSEP(GEN_BLOCK_LOCAL_PARAM2, __VA_ARGS__)) { \
+                __UKL_FOREACH_QUAD_NOSEP(GEN_BLOCK_LOCAL_NAME2, __VA_ARGS__) \
+                for (uint __ukl_bx = (uint)get_group_id(0); __ukl_bx < __ukl_c0; __ukl_bx += (uint)get_num_groups(0)) { \
+                    if (__ukl_bx != (uint)get_group_id(0)) barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE); \
+                    Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__) __UKL_ARGS ); \
+                } \
+            }, 16u __UKL_FOREACH_QUAD_NOSEP(GEN_BLOCK_LOCAL_SIZE2, __VA_ARGS__)); \
     }
 #else
 #define __UKL_ENQUEUE(Name, ...)
@@ -414,8 +475,9 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
      __ukl_out[__ukl_k++] = sizeof(__ukl_v.Field), \
      __ukl_out[__ukl_k++] = __UKL_SCALAR_KIND(__ukl_v.Field))
 #define UKL_REFLECT_STRUCT(Type, ...) \
-    __kernel void Type ## __ukl_layout(__global ulong * __ukl_out) \
+    __kernel void Type ## __ukl_layout(__UKL_OUT_PARAM) \
     { \
+        __UKL_OUT_DECL \
         __constant char * __ukl_names = #__VA_ARGS__; \
         Type __ukl_v; \
         uint __ukl_k = 1u; \
@@ -433,8 +495,9 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
 // other kernel of the source is only its body, a static function nothing calls, which the compiler does not emit. An
 // OpenCL driver builds every kernel of a program, and Intel's spent 436 s on the 21 join stages of one source.
 #define __UKL_KERNEL_INFO(Name, ...) \
-    __kernel void Name ## __ukl_info(__global ulong * __ukl_out) \
+    __kernel void Name ## __ukl_info(__UKL_OUT_PARAM) \
     { \
+        __UKL_OUT_DECL \
         __constant char * __ukl_text = #__VA_ARGS__; \
         uint __ukl_k = 1u; \
         __UKL_FOREACH_QUAD_NOSEP(GEN_ROW_LAYOUT2, __VA_ARGS__) \
@@ -460,6 +523,7 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
     static void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) __UKL_PARAMS ); \
     __kernel __UKL_SG_ATTR void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ) ) \
     { \
+        __UKL_GROUPS_DECL \
         /* The re-dispatcher (decision 0674): OpenCL 1.2 has no indirect launch; a launched group runs the virtual */ \
         /* groups along x below the counts', its barrier between two. */ \
         if (__ukl_groups && (get_group_id(1) >= __ukl_groups[__ukl_groups_at + 1u] || get_group_id(2) >= __ukl_groups[__ukl_groups_at + 2u])) \

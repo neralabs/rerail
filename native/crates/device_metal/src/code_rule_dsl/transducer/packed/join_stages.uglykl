@@ -972,8 +972,10 @@ UKL_INLINE uint64_t sg_xor64(uint64_t v, uint32_t m __UKL_PARAMS) {
     return ((uint64_t)hi << 32) | lo;
 }
 
-// The words of a fold its SIMD group's partial is staged in (`agg_group`).
+// The words of a fold its SIMD group's partial is staged in (`agg_group`), and the folds the staging holds at once (the
+// radix's counts, free while a stage runs).
 #define AGG_WORDS 12u
+#define AGG_SLOTS 64u
 
 // A fold staged at `w` (`AGG_WORDS` words), and read back.
 UKL_INLINE void agg_put(UKL_LOCAL uint32_t* w, AggPart a) {
@@ -1019,13 +1021,17 @@ UKL_RARE bool agg_group(Bases JB, StageP s, Longs L, RelB R, JSPACE const uint8_
         b.over = ukl_sg_shuffle_xor(a.over, m __UKL_ARGS);
         a = agg_join(a, b);
     }
+    // The SIMD groups' folds staged `AGG_SLOTS` at a time (one round where they all fit: 8 groups of 32 lanes; 256
+    // groups of one lane take four), every thread joining each round's.
     uint32_t sg = l / SGW, groups = JOIN_TG / SGW;
-    if (l % SGW == 0u) agg_put(stage + AGG_WORDS * sg, a);
-    ukl_tg_barrier();
     AggPart t = {0, 0, 0, 0, 0u, 0u, 0u};
-    for (uint32_t k = 0u; k < groups; k++) t = agg_join(t, agg_get(stage + AGG_WORDS * k));
-    // The SIMD groups' words read, the group's fold over the first.
-    ukl_tg_barrier();
+    for (uint32_t first = 0u; first < groups; first += AGG_SLOTS) {
+        if (l % SGW == 0u && sg >= first && sg < first + AGG_SLOTS) agg_put(stage + AGG_WORDS * (sg - first), a);
+        ukl_tg_barrier();
+        for (uint32_t k = first; k < groups && k < first + AGG_SLOTS; k++) t = agg_join(t, agg_get(stage + AGG_WORDS * (k - first)));
+        // The round's words read, before the next's (or the group's fold over the first).
+        ukl_tg_barrier();
+    }
     if (l == 0u) agg_put(stage, t);
     ukl_tg_barrier();
     return folded;
@@ -3718,7 +3724,8 @@ UKL_LARGE bool size_one(Bases JB, UKL_GLOBAL const SizeOp* ops, uint32_t n, uint
 
 // The threadgroup memory the scans' and sorts' tile passes take.
 // A row-free aggregate's SIMD groups' folds are staged in the radix's counts (`agg_group`): free while a stage runs.
-UKL_STATIC_ASSERT(UKL_RADIX_GROUPS * UKL_RADIX_DIGITS >= AGG_WORDS * (JOIN_TG / SGW), "agg_group: its staging words");
+// `AGG_SLOTS` SIMD groups' folds at a time.
+UKL_STATIC_ASSERT(UKL_RADIX_GROUPS * UKL_RADIX_DIGITS >= AGG_WORDS * AGG_SLOTS, "agg_group: its staging words");
 typedef struct ProgLocal {
     UKL_LOCAL uint32_t* scratch;
     UKL_LOCAL uint32_t* h;

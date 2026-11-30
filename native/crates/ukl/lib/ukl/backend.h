@@ -593,7 +593,43 @@ UKL_INLINE int32_t ukl_dot4_i8_native(uint32_t a, uint32_t b, int32_t acc) { ret
 UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { return acc + dot(as_uchar4(a), as_uchar4(b)); }
 #endif
 
-#if defined(UKL_OPENCL_EMULATED_SG)
+#if defined(UKL_OPENCL_NVIDIA)
+// NVIDIA's warps, 32 lanes, by their own instructions in inline PTX (NVIDIA's OpenCL compiler takes it): CUDA's
+// `__shfl_sync` and `__ballot_sync` of the full warp, as the CUDA shim's. A thread's lane is its index in the
+// threadgroup mod 32, as NVIDIA makes warps of it (the host checks both at the device's opening, `nv_warps_are`).
+// Each SIMD group's operation is its own warp's: groups of a threadgroup may take different paths, as on CUDA. The
+// emulation below, whose exchange is the threadgroup's barrier, needs every group at each one; the join program's
+// `join_phase` does not keep that, and faulted on the GB10 (decision 0731).
+UKL_INLINE uint32_t __ukl_nv_read(uint32_t v, uint32_t from)
+{
+    uint32_t r;
+    asm volatile("shfl.sync.idx.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(r) : "r"(v), "r"(from & 31u));
+    return r;
+}
+UKL_INLINE uint32_t ukl_sg_shuffle(uint32_t v, uint32_t lane __UKL_PARAMS) { return __ukl_nv_read(v, lane); }
+UKL_INLINE uint32_t ukl_sg_shuffle_up(uint32_t v, uint32_t d __UKL_PARAMS)
+{
+    uint32_t l = __UKL_CL_LANE;
+    return __ukl_nv_read(v, l >= d ? l - d : l);
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d __UKL_PARAMS)
+{
+    uint32_t l = __UKL_CL_LANE;
+    return __ukl_nv_read(v, l + d < UKL_SIMD_WIDTH ? l + d : l);
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_xor(uint32_t v, uint32_t m __UKL_PARAMS) { return __ukl_nv_read(v, __UKL_CL_LANE ^ m); }
+UKL_INLINE ukl_mask_t ukl_sg_ballot(bool b __UKL_PARAMS)
+{
+    uint32_t r, x = b ? 1u : 0u;
+    asm volatile("{ .reg .pred p; setp.ne.u32 p, %1, 0; vote.sync.ballot.b32 %0, p, 0xffffffff; }" : "=r"(r) : "r"(x));
+    return r;
+}
+UKL_INLINE void ukl_sg_barrier()
+{
+    mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+    asm volatile("bar.warp.sync 0xffffffff;" ::: "memory");
+}
+#elif defined(UKL_OPENCL_EMULATED_SG)
 // The SIMD group through threadgroup memory: each thread writes its value to its word of `__ukl_sg`, and reads its
 // source lane's. A barrier before the write keeps the last operation's reads ahead of it; one after makes the
 // writes seen. OpenCL 1.2's barrier is the workgroup's: every live thread of the threadgroup reaches each operation.

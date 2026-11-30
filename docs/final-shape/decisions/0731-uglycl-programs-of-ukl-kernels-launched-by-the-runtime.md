@@ -739,3 +739,121 @@ Checked:
   no device address, OpenCL's without Intel's unified shared memory, runs no join on the device). So the join
   program on OpenCL waits for its buffers' addresses (OpenCL 2.0's shared virtual memory, `clSVMAlloc`, where the
   device has it), not for the enqueue.
+
+### The join program on plain OpenCL (2026-11-30)
+
+The user: "the join program needs to run on openCL even without extensions / the extension should be an
+optimization, not a requirement". The program's kernels follow addresses that its tables hold (decision 0601's
+jobs, a view's directory, the arena's claims), and OpenCL 1.2 gives the host no buffer's address: before, only
+Intel's unified shared memory gave one, and the program refused (`UnsupportedBackend`) everywhere else.
+
+- **Every buffer's address, read by a kernel** (`AddressProbe`, `compute_kernel_opencl.rs`). A one-work-item kernel
+  that takes the buffer as an argument writes `(ulong)` of it; the address is read once, at the first ask, and kept
+  with the buffer (a region's: its buffer's plus its offset). At the device's opening a check asks what this needs of
+  the driver: a buffer's address read twice, other buffers made between, is the same, and a launch writes through it
+  from a table with the buffer an argument and with it not. NVIDIA's OpenCL on the GB10 and AMD's on the Radeon 680M
+  pass. Where the check fails, buffers have no address and the program runs on the host, as before. Intel's unified
+  shared memory stays, an optimization: its host allocations are their own addresses.
+- **The device's enqueue keeps the re-dispatcher's bound.** The enqueued child (`__UKL_ENQUEUE`) launches at most the
+  groups the device holds at once (the host's `resident`, passed to the launcher), and each runs the virtual groups
+  below the counts, as the kernel's entry does: a launch of more groups than the device holds deadlocks a kernel
+  whose groups wait on each other (a program's chain). A kernel's group memory (`SHARED` rows) is the block's local
+  parameters, as OpenCL 2.0 has it: a kernel's own `__local` arrays are not valid in a block, and the first form, a
+  call of the kernel from the block, ran nothing (an index "marked built" was not).
+- **No enqueue for a kernel with group memory.** Enqueued in the block form, the program's `join_phase` hung the
+  Radeon past its driver's recovery, and Windows stopped (bugcheck 0x133, `DPC_WATCHDOG_VIOLATION`), twice, at the
+  same driver address; within the bound the re-dispatcher's launches are at, which ran it. Such kernels take the
+  re-dispatcher on OpenCL. Why the driver hangs on the enqueued form is not visible from outside it.
+- `RERAIL_OPENCL_FINISH_EACH=1` waits for each launch, so a failed one is named; a submission's own error is now
+  reported before its wait's.
+
+Checked: `a_kernel_writes_through_every_buffers_address` (a buffer made here and memory wrapped in place, reached
+through a table, the addresses the same after a submission) and the enqueue's test (counts of 100 enqueue 100 groups
+on the Radeon, 3,000 the 192 it holds; the GB10's re-dispatcher launches its 1,536) pass on both; `device_tests` 10 of
+10 on both. On the Radeon, `stages_on_the_device_are_the_nested_loops_rows` passes, and the program's measure
+(`measure_one_program_against_a_launch_a_level`, 3 runs, its rows checked against the CPU's):
+
+| | GPU | wall |
+|---|---|---|
+| seeds | 10.4 ms | 58.8 ms |
+| seeds ×10 | 72.2 ms | 706.1 ms |
+| closure | 58.2 ms | 381.8 ms |
+| leveled reach | 45.3 ms | 325.3 ms |
+| leveled dist (min) | 34.0 ms | 219.1 ms |
+
+On the GB10's OpenCL the program's `join_phase` faulted (`-9999`, after which the context is lost) at its first
+launch, in each of the join's tests, while the fused joins' tests (`rerail-accel-gpu`, 22) passed there. Ruled out
+first, each by a temporary check in one run of `stages_on_the_device_are_the_nested_loops_rows`: two wraps of the
+same host pages (none overlapped); a buffer reached by address and never made current (every live buffer made current
+at each submission: the same fault); a bad address in what the host wrote (every word near the device's addresses in
+a live buffer); a read or write past an allocation's end (every allocation 1 MiB longer: the same fault).
+compute-sanitizer does not instrument OpenCL.
+
+### The join program on the GB10's OpenCL (2026-11-30)
+
+Two causes, each fixed; the join's 16 device tests pass there, three runs in parallel, as on the Radeon (16 of 16),
+and rerail-device's OpenCL tests on both (4).
+
+- **The emulated SIMD group.** NVIDIA's OpenCL has no sub-groups, so its SIMD groups were the shim's emulation, whose
+  exchange is the threadgroup's barrier: right only where every SIMD group of a threadgroup reaches each operation.
+  The program's are not: `row_strjoin` returns the groups past its rows (`if (sg >= groups) return;`) and each group
+  loops over its own (`for (row = sg; row < n; row += groups)`), its bitonic sort's shuffles inside, so the groups'
+  barriers pair wrongly. Now NVIDIA's warps are the groups (`Groups::Nvidia`, `UKL_OPENCL_NVIDIA`): their
+  shuffle and ballot in inline PTX (`shfl.sync`, `vote.sync`), each group's its own, as CUDA's; the device's opening
+  checks that a thread's warp lane is its index mod 32 and that a shuffle reads the lane it names (`nv_warps_are`).
+  With the emulation (`RERAIL_OPENCL_SUBGROUPS=0`) the fault is still there. A device with no SIMD group of its own
+  (Apple's OpenCL) still emulates, and does not run the program; one lane a group (`RERAIL_OPENCL_SIMD_WIDTH=1`)
+  is refused by `agg_group`'s staging (`JOIN_TG / SGW` groups' 12 words each).
+- **The driver's images.** NVIDIA's OpenCL keeps its own image of a buffer over host pages, made current at each
+  submission's edges by a map (`synced`): the end's map writes the whole image back over the host's pages, so a
+  descriptor another thread wrote into the same block meanwhile went back to its old bytes ("a relation's
+  descriptor overwritten while its index was built", Q265's check), in the tests run in parallel. The GB10's GPU
+  follows the host's own addresses (as CUDA's kernels there read the host's memory): an OpenCL kernel given one as an
+  integer reads and writes the host's pages, in the heap and in mapped pages, with no map. So on such a device
+  (`follows_host_addresses`, checked at the opening in a context of its own; `RERAIL_OPENCL_HOST_ADDRESSES=0` keeps
+  the images) no OpenCL buffer is made: every buffer is bound as its host address, which the kernel takes as an
+  integer and casts (`UKL_OPENCL_HOST_ADDRESSES`, the shim), and copied by a kernel (`ukl_copy`). Nothing is synced.
+
+A reservation (`device::reserve`) on OpenCL with addresses is the host's pages wrapped, as macOS 15's Metal's is: each
+`map` a larger wrap, at another address where buffers' addresses are probed (the Radeon), at the same where they are
+the host's (the GB10). Before, a fixed allocation, so a program's arena past its first bytes could only run again
+(`a_program_cut_from_one_that_parks_reads_its_rows` failed on OpenCL).
+
+### A device with no SIMD group of its own: two spikes (2026-11-30)
+
+The emulated SIMD group is wrong for the join program (above), so two forms were tried on the GB10's OpenCL, which
+can lose only its own context to a fault.
+
+- **One lane a group** (`RERAIL_OPENCL_SIMD_WIDTH=1`): no exchange, no barrier, right for any program. It was refused
+  by one sizing only: `agg_group` staged every SIMD group's fold at once in the radix's counts (2,048 words), and at
+  one lane a group of 256 threads is 256 groups of 12 words. Now it stages `AGG_SLOTS` (64) at a time, every thread
+  joining each round's: one round at 8 groups of 32 lanes, as before; four at one lane. With that the join's 16 device
+  tests pass at one lane, in parallel, twice; and with NVIDIA's warps, on CUDA, and on Metal (M1 Max, M3). The Rust
+  join program folds sequentially, so only its digests changed. Not measured: a one-lane group's speed, and which of
+  the program's per-group bounds (`row_strjoin`'s matches a lane each, `k == SGW`) send more rows to their overflow
+  paths at one lane.
+- **One SIMD group a threadgroup** (`JOIN_TG` 32 and the host's `join::GROUP` 32, a switch in the spike): the
+  emulation's barrier is then the group's. 1 of 16 tests passed: the radix tile runs `UKL_RADIX_THREADS` (256) threads'
+  work, and a GPU's narrower group only its first (`UKL_RADIX_VT_MAX` 1: the CPU's groups take 8 a thread), so an
+  index's histogram was partial and its build did not run. With `UKL_RADIX_VT_MAX` 8, 0 of 16, faulting: the host sizes
+  the scan's and the sort's tiles for 256 threads (`SCAN_TILE`, `SORT_TILE`: 1,024 values; the size scripts'
+  `Late::Abs(256)`), the kernels' at 32 threads 128, so their tile counts pass the buffers sized for them. The spike's
+  code is not kept.
+
+One lane a group measured on the GB10's OpenCL (`measure_one_program_against_a_launch_a_level`, 5 runs a measure, the
+median; three measures each way, in turn, at a load of 1.2 to 1.8; GPU ms, the three measures):
+
+| | NVIDIA's warps (32 lanes) | one lane a group |
+|---|---|---|
+| seeds | 31.3, 27.8, 30.0 | 27.7, 27.7, 32.2 |
+| seeds ×10 | 247.1, 262.8, 254.4 | 266.3, 268.4, 268.9 |
+| closure | 189.1, 188.2, 192.8 | 173.0, 192.2, 188.8 |
+| leveled reach | 55.5, 53.7, 55.2 | 53.9, 55.1, 54.8 |
+| leveled dist (min) | 31.9, 31.8, 31.8 | 31.9, 31.9, 32.0 |
+
+Each stratum's rows (checked against the CPU's), launches, rounds and remaps are the same at both widths. Only
+`seeds ×10` is slower at one lane, by about 5%. These strata take little of the program's SIMD-group work: the
+measure's columns are integers (no text join: `row_strjoin`, `row_text_one`) and its aggregates are keyed by a
+binding (`min {a} _ v0 ...`: none row-free, `agg_group`), and which of its
+rows go to a per-group bound's overflow path (`row_strjoin`'s `k == SGW`) the program does not count. The width was
+checked in the measuring process (`RERAIL_OPENCL_SIMD_WIDTH=7` panics there).
