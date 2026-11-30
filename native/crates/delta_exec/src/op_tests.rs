@@ -498,6 +498,126 @@ fn a_phase_runs_by_its_axes() {
     assert!(e.contains("phase map relates its units by rounds, and its twin has no finisher"), "{e}");
 }
 
+/// AD-003's residency (R3, R4): a block a device's launch wrote in its own memory domain stays there. Its freeze
+/// reads the body's length word alone (8 bytes) and carries the device's copy to the frozen block, nothing uploaded
+/// again for the next read there; a host read of a range moves that range; a host launch naming it brings the block
+/// back whole, once, counted (`Directory::moved`).
+#[test]
+fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
+    use rerail_blocks::ledger::Fence;
+    use rerail_blocks::region::Mirror;
+    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    #[derive(Default)]
+    struct Dev {
+        mem: Mutex<Vec<u8>>,
+        ups: AtomicU64,
+        down: AtomicU64,
+    }
+    struct Copy(Arc<Dev>);
+    impl Mirror for Copy {
+        fn upload(&self, host: &[u8], _: &Fence) {
+            *self.0.mem.lock().unwrap() = host.to_vec();
+            self.0.ups.fetch_add(1, SeqCst);
+        }
+        fn download(&self, at: usize, host: &mut [u8]) {
+            let m = self.0.mem.lock().unwrap();
+            host.copy_from_slice(&m[at..at + host.len()]);
+            self.0.down.fetch_add(host.len() as u64, SeqCst);
+        }
+        fn device_address(&self) -> Option<u64> {
+            Some(0x9000_0000)
+        }
+    }
+    let mut dir = Directory::default();
+    let out = dir.make(kind::FACTS, 64);
+    let dev = Arc::new(Dev::default());
+    dir.place(out, 1, Box::new(Copy(dev.clone()))).unwrap();
+    // The device's launch: its write lands in its copy alone.
+    let l = dir.launch_device("build", &[(out, true)]).unwrap();
+    let f = Fence::new();
+    assert!(l.to_fence(&f, "build", 1).is_ok());
+    assert_eq!(dev.ups.load(SeqCst), 1, "the new block sent once");
+    {
+        let mut m = dev.mem.lock().unwrap();
+        m[BODY_AT..BODY_AT + 8].copy_from_slice(&24u64.to_le_bytes());
+        m[BODY_AT + 8..BODY_AT + 16].copy_from_slice(&41u64.to_le_bytes());
+    }
+    f.mark_committed();
+    f.complete();
+    assert!(dir.block(out).unwrap().is_host_stale(), "the device's copy is the latest");
+    assert_eq!(dir.moved(), (0, 0), "nothing came back at the launch's end");
+    // A range read: those bytes alone.
+    let r = dir.read_range("a result", out, BODY_AT + 8, 8).unwrap();
+    assert_eq!(r.bytes(), &41u64.to_le_bytes());
+    drop(r);
+    assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((1, 8), 8));
+    // The freeze: the length word alone comes back, and the copy stays the frozen block's.
+    dir.freeze(out).unwrap();
+    assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((2, 16), 16), "the body's length word, 8 bytes");
+    assert!(dir.has_copy_in(out, 1) && dir.block(out).unwrap().is_host_stale());
+    let l = dir.launch_device("step", &[(out, false)]).unwrap();
+    let g = Fence::new();
+    assert!(l.to_fence(&g, "step", 1).is_ok());
+    assert_eq!(dev.ups.load(SeqCst), 1, "the frozen layer read where it lies: nothing sent again");
+    g.complete();
+    // A host launch naming it: the block comes back whole (all its copy holds: its capacity), once.
+    let whole = dir.capacity(out);
+    let l = dir.launch("on the host", &[(out, false)]).unwrap();
+    assert_eq!(dir.moved(), (3, 16 + whole as u64));
+    drop(l);
+    assert_eq!(dir.block(out).unwrap().bytes(BODY_AT + 8, BODY_AT + 16), &41u64.to_le_bytes());
+    assert!(!dir.block(out).unwrap().is_host_stale());
+    assert!(dir.launch("again", &[(out, false)]).is_ok());
+    assert_eq!(dir.moved().0, 3, "nothing behind: no move");
+}
+
+/// AD-003's R6: a device domain's copies held within its budget. Placing one past it evicts the copy no launch
+/// reached for longest, never one of the launch's own; an evicted copy that alone held its block's latest version
+/// comes to the host first (a move, counted) and its bytes stay right; with every copy kept, the placement fails,
+/// naming the budget.
+#[test]
+fn a_device_domains_copies_stay_within_its_budget() {
+    use rerail_blocks::ledger::Fence;
+    use rerail_blocks::region::Mirror;
+    use std::sync::Mutex;
+    struct Copy(Mutex<Vec<u8>>);
+    impl Mirror for Copy {
+        fn upload(&self, host: &[u8], _: &Fence) {
+            *self.0.lock().unwrap() = host.to_vec();
+        }
+        fn download(&self, at: usize, host: &mut [u8]) {
+            host.copy_from_slice(&self.0.lock().unwrap()[at..at + host.len()]);
+        }
+    }
+    let mut dir = Directory::default();
+    let (a, b, c) = (dir.make(kind::FACTS, 64), dir.make(kind::FACTS, 64), dir.make(kind::FACTS, 64));
+    let cap = dir.capacity(a) as u64;
+    let dir = dir.with_device_budget(2 * cap);
+    let place = |dir: &Directory, id: BlockId, keep: &[BlockId]| -> Result<(), String> {
+        dir.reserve_room(1, dir.capacity(id), keep)?;
+        dir.place(id, 1, Box::new(Copy(Mutex::new(Vec::new()))))
+    };
+    // `a` written on the device: its copy alone holds the latest version.
+    place(&dir, a, &[a]).unwrap();
+    let l = dir.launch_device("build", &[(a, true)]).unwrap();
+    let f = Fence::new();
+    assert!(l.to_fence(&f, "build", 1).is_ok());
+    f.mark_committed();
+    f.complete();
+    assert!(dir.block(a).unwrap().is_host_stale());
+    place(&dir, b, &[b]).unwrap();
+    assert_eq!(dir.evicted(), (0, 0), "two copies fit");
+    dir.reached(b);
+    place(&dir, c, &[c]).unwrap();
+    assert_eq!(dir.evicted(), (1, cap), "the copy reached longest ago went");
+    assert!(!dir.has_copy_in(a, 1) && dir.has_copy_in(b, 1) && dir.has_copy_in(c, 1));
+    assert_eq!(dir.moved().0, 1, "its version came to the host first");
+    assert!(!dir.block(a).unwrap().is_host_stale());
+    let e = dir.reserve_room(1, cap as usize, &[b, c]).expect_err("no copy free to go");
+    assert!(e.contains("past its budget of"), "{e}");
+}
+
 /// E1 on a device: a launch handed to its fence (`Launch::to_fence`) holds every slot by its mode and every block it
 /// reaches to read until the fence completes: another launch that writes a slot it reads, or reads the slot it writes,
 /// is refused until then. On a discrete GPU's domain each block reached is the directory's replica there
@@ -530,8 +650,10 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
             *self.0.lock().unwrap() = host.to_vec();
             self.2.fetch_add(1, SeqCst);
         }
-        fn download(&self, host: &mut [u8]) {
-            host.copy_from_slice(&self.0.lock().unwrap());
+        fn download(&self, at: usize, host: &mut [u8]) {
+            let m = self.0.lock().unwrap();
+            let n = host.len().min(m.len().saturating_sub(at));
+            host[..n].copy_from_slice(&m[at..at + n]);
         }
         fn device_address(&self) -> Option<u64> {
             Some(self.1)

@@ -142,6 +142,21 @@ impl Gpu {
         Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, batch: Rc::default() })
     }
 
+    /// The process's device, in the memory domain its memory calls for (AD-003's residency,
+    /// `rerail_gpu::device::MemoryKind`): the host's (0) for unified and managed memory, each block read where it lies;
+    /// one of its own (1) for a card with memory of its own, each block a replica there, born where its writer runs.
+    /// `RERAIL_DEVICE_MEMORY=replicas` takes a domain of its own on any device (0440 step 10's gate: the replicas'
+    /// path checked on a unified device); `=host` the host's on any.
+    pub fn new() -> Option<Gpu> {
+        let shared = rerail_gpu::shared::get()?;
+        let own = match std::env::var("RERAIL_DEVICE_MEMORY").as_deref() {
+            Ok("replicas") => true,
+            Ok("host") => false,
+            _ => shared.device.memory().has_own_domain(),
+        };
+        Some(Gpu { shared, domain: u32::from(own), batch: Rc::default() })
+    }
+
     /// The process's device in memory domain `domain` (1 and up) of its own: each block a kernel reads a replica there
     /// (`replicate`).
     pub fn discrete(domain: u32) -> Option<Gpu> {
@@ -169,6 +184,29 @@ impl Kernels for Gpu {
 
     fn domain(&self) -> u32 {
         self.domain
+    }
+
+    fn memory(&self) -> Option<rerail_delta_exec::dir::Slabs> {
+        // Managed memory (the driver migrates its pages) in the host's domain; elsewhere a block is the host's own
+        // memory (unified) or born in the device's as a replica (`replica`).
+        if self.domain != 0 || self.shared.device.memory() != rerail_gpu::device::MemoryKind::Managed {
+            return None;
+        }
+        let shared = self.shared;
+        Some(Box::new(move |len| rerail_blocks::region::DeviceMemory::new(shared, len).map(|m| Box::new(m) as Box<dyn rerail_blocks::block::Backing>)))
+    }
+
+    fn budget(&self) -> Option<u64> {
+        // A domain of its own: the least of the run's bound (`RERAIL_DEVICE_MB`) and what the device can hold.
+        if self.domain == 0 {
+            return None;
+        }
+        let run = std::env::var("RERAIL_DEVICE_MB").ok().and_then(|v| v.parse::<u64>().ok()).map(|mb| mb << 20);
+        [run, self.shared.device.memory_budget()].into_iter().flatten().min()
+    }
+
+    fn replica(&self, len: usize) -> Option<Box<dyn rerail_blocks::region::Mirror>> {
+        (self.domain != 0).then(|| Box::new(rerail_blocks::region::DeviceCopy::new(self.shared, len)) as Box<dyn rerail_blocks::region::Mirror>)
     }
 
     fn batch_room(&self, w: usize, ns: usize) -> bool {

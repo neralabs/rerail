@@ -812,6 +812,16 @@ impl Runner {
         Ok(Runner { reg, device: None, mix: None, launched: 0.into() })
     }
 
+    /// Where the blocks a run on it makes live (`Kernels::memory`): `None`, the host's memory.
+    pub fn memory(&self) -> Option<crate::dir::Slabs> {
+        self.device.as_ref().and_then(|d| d.memory())
+    }
+
+    /// The bytes its device's domain's copies may hold (`Kernels::budget`).
+    pub fn budget(&self) -> Option<u64> {
+        self.device.as_ref().and_then(|d| d.budget())
+    }
+
     /// A runner on `device`: every operation's UKL version checked there against its twin and registered
     /// (`crate::ukl::register_on`), so `run` runs it there; an operation with none (a host version's) runs its twin.
     pub fn on(device: Box<dyn Kernels>) -> Result<Runner, String> {
@@ -959,6 +969,20 @@ pub trait Kernels {
     fn bind(&self, launch: &Launch, fence: &Arc<Fence>, wide: &[Instance<'_>], rooms: &[Meter]) -> Result<Box<dyn OnDevice>, String>;
     /// Whether its open batch (AD-001) takes one more launch of `w` instances of `ns` slots (else it is flushed first).
     fn batch_room(&self, w: usize, ns: usize) -> bool;
+    /// A copy of `len` bytes in its memory domain's own memory, for a block a launch there reaches (AD-003's
+    /// residency): `None` on a device in the host's domain, which reads blocks where they lie.
+    fn replica(&self, _len: usize) -> Option<Box<dyn rerail_blocks::region::Mirror>> {
+        None
+    }
+    /// Where the blocks a run makes should live, when not in the host's own memory (AD-003's residency, R5): a
+    /// managed device's memory, which the host addresses and the driver migrates. `None`: the host's.
+    fn memory(&self) -> Option<crate::dir::Slabs> {
+        None
+    }
+    /// The bytes its memory domain's copies may hold (0440 §7.3): `None` in the host's domain, or with no bound.
+    fn budget(&self) -> Option<u64> {
+        None
+    }
     /// Commits its open batch's command and waits for it: whether each launch queued (in order) was skipped, an
     /// earlier one of the batch having stopped it (`OnDevice::encode`). No batch open: none.
     fn flush_batch(&self) -> Result<Vec<bool>, String>;
@@ -1113,7 +1137,10 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         if let Some(w) = work {
             modes.push((w, true));
         }
-        let launch = dir.launch(sig.name, &modes)?;
+        // A device's launch in a memory domain of its own pins its blocks for the device: none comes to the host for it
+        // (AD-003's residency). In the host's domain the host's bytes are the device's.
+        let on_own = matches!(v.imp, Impl::Ukl { .. }) && device.is_some_and(|d| d.domain() != 0);
+        let launch = if on_own { dir.launch_device(sig.name, &modes)? } else { dir.launch(sig.name, &modes)? };
         let drove: Vec<Drove> = match v.imp {
             Impl::Twin(twin) | Impl::Host(twin) => {
                 let mut launch = launch;
@@ -1180,6 +1207,7 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
     if !v.devices.has(d.devices()) {
         return Err(format!("{}: {} runs on {:?}, not on the device's {:?}", sig.name, v.name, v.devices, d.devices()));
     }
+    place(dir, d, &launch)?;
     let ids: Vec<Vec<u32>> = wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect(); // copy: not block data (the slots' ids, an argument)
     let insts: Vec<Instance<'_>> = ids.iter().zip(wide).map(|(ids, &(_, params))| Instance { slots: ids, params }).collect(); // copy: not block data (the launch's arguments)
     let fence = Fence::new();
@@ -1224,17 +1252,31 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
             }
         }
     }
-    // A device domain of its own: what the kernels wrote comes back to the host's bytes (`Region::sync_host`).
-    if d.domain() != 0 {
-        for &(slots, _) in wide {
-            for (spec, &id) in sig.slots.iter().zip(slots) {
-                if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
-                    rerail_blocks::region::whole(&b).region().sync_host();
-                }
-            }
-        }
-    }
+    // What the kernels wrote stays in the device's memory (AD-003's residency): a host use brings what it reads.
     r
+}
+
+/// The blocks `launch` reaches placed in `d`'s memory domain where the device has one of its own (AD-003's
+/// residency): a block with no copy there gets one, its capacity's size (its kernels claim within it). A block a
+/// launch there writes is so born in the device's memory, and one it reads goes there once a version.
+fn place(dir: &Directory, d: &dyn Kernels, launch: &Launch) -> Result<(), String> {
+    let domain = d.domain();
+    if domain == 0 {
+        return Ok(());
+    }
+    for &id in launch.ids() {
+        if dir.has_copy_in(id, domain) {
+            dir.reached(id);
+            continue;
+        }
+        // Its capacity, which its kernels claim within (`Directory::grow` grows the copy with it), within the
+        // domain's budget: the copies no launch reached for longest go first.
+        let len = dir.capacity(id);
+        dir.reserve_room(domain, len, launch.ids())?;
+        let m = d.replica(len).ok_or_else(|| format!("a launch in memory domain {domain}, on a device that makes no copy there"))?;
+        dir.place(id, domain, m)?;
+    }
+    Ok(())
 }
 
 /// A launch to queue (AD-001): its operation, its version, its instances' slots and params, its tiling, its kernels,
@@ -1281,6 +1323,7 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     }
     let modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect(); // copy: not block data (the slots' modes)
     let launch = dir.launch_queued(sig.name, &modes)?;
+    place(dir, &*d, &launch)?;
     let held: Vec<Arc<rerail_blocks::block::Block>> = q.wide.iter().flat_map(|(slots, _)| slots.iter().filter_map(|&id| dir.block(id))).collect();
     let rooms: Vec<Meter> = q
         .wide
@@ -1357,13 +1400,10 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             drop(q.bound);
             q.fence.complete();
             if drove.is_some() {
-                for (&(ref slots, _), room) in q.what.wide.iter().zip(&q.rooms) {
+                for ((slots, _), room) in q.what.wide.iter().zip(&q.rooms) {
                     for ((spec, &id), &front) in sig.slots.iter().zip(slots).zip(&room.fronts) {
                         if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
                             b.claimed_to(front);
-                            if device.domain() != 0 {
-                                rerail_blocks::region::whole(&b).region().sync_host();
-                            }
                         }
                     }
                 }

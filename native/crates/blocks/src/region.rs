@@ -58,6 +58,9 @@ struct Access {
     host: u64,
     /// The version each device domain's copy holds (decision 0440 §7.2): one entry a domain that holds a copy.
     devices: Vec<(u32, u64)>,
+    /// The byte ranges `(at, len)` of the latest version the host holds while its bytes are behind it
+    /// (`sync_host_range`: a result code, a header's words): cleared when the version moves.
+    host_ranges: Vec<(usize, usize)>,
 }
 
 impl Access {
@@ -70,6 +73,12 @@ impl Access {
             Some(e) => e.1 = version,
             None => self.devices.push((domain, version)),
         }
+    }
+
+    /// Whether the host holds bytes `at..at + len` of the latest version: all of them, or that range
+    /// (`host_ranges`).
+    fn host_holds(&self, latest: u64, at: usize, len: usize) -> bool {
+        self.host >= latest || self.host_ranges.iter().any(|&(a, l)| a <= at && at + len <= a + l)
     }
 
     /// The domain that holds `latest`: the host's (0) when its bytes do, else the device's whose copy does.
@@ -103,8 +112,9 @@ pub trait Mirror: Send + Sync {
     /// Queues the host's bytes' transfer to the device's copy, ahead of the work encoded after it on `fence`'s
     /// command buffer.
     fn upload(&self, host: &[u8], fence: &Fence);
-    /// Transfers the device's copy into the host's bytes, now: the GPU's writes to it have completed.
-    fn download(&self, host: &mut [u8]);
+    /// Transfers the device's copy's bytes from `at`, `host.len()` of them, into `host`, now: the GPU's writes to it
+    /// have completed. Only that range moves (a result code is its 8 bytes, not its block).
+    fn download(&self, at: usize, host: &mut [u8]);
     /// Where the copy lies on its device, for a descriptor table there to name (E2); `None` when the device gives
     /// its buffers no address.
     fn device_address(&self) -> Option<u64> {
@@ -113,6 +123,15 @@ pub trait Mirror: Send + Sync {
     /// The device's buffer that holds the copy, for a kernel's launch to bind or name as used (`DeviceCopy`'s).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_buffer(&self) -> Option<rerail_device::device::Buffer> {
+        None
+    }
+    /// The bytes it holds: a copy sized to its block's capacity, not its reservation (`Region::grow_copies`).
+    fn capacity(&self) -> usize {
+        usize::MAX
+    }
+    /// A copy of `len` bytes holding this one's, made on its device (nothing moves through the host), for a block
+    /// whose capacity grew past it. `None`: it holds every length it is asked for.
+    fn grown(&self, _len: usize) -> Option<Box<dyn Mirror>> {
         None
     }
 }
@@ -129,9 +148,15 @@ pub struct DeviceCopy {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl DeviceCopy {
-    /// A copy of `len` bytes on `shared`'s device.
+    /// A copy of `len` bytes on `shared`'s device, in its own memory (`device::alloc_private`: CUDA's and HIP's
+    /// device memory, Metal's private storage), which the host reads none of.
+    /// It reads zero until written, as a new block's host memory does: an upload sends the bytes the block uses, and
+    /// a kernel's claims past them are exact, never zeroed (*Flat Views and Lifecycles* L4). Zeroed by the device.
     pub fn new(shared: &'static rerail_device::shared::Shared, len: usize) -> DeviceCopy {
-        let buffer = rerail_device::device::alloc_uninitialized_array_sync::<u8>(&shared.device, len.max(1));
+        let buffer = rerail_device::device::alloc_private(&shared.device, len.max(1));
+        let mut q = rerail_device::device::ComputeQueue::new(&shared.queue);
+        q.enqueue_fill_array::<u8>(&buffer, &0, 0, None);
+        q.flush().await_().unwrap_or_else(|e| panic!("a block's device copy zeroed: {e}"));
         DeviceCopy { shared, buffer, len }
     }
 }
@@ -146,14 +171,62 @@ impl Mirror for DeviceCopy {
         q.enqueue_copy_from_host(&self.buffer, 0, host);
         q.flush().await_().unwrap_or_else(|e| panic!("a block's upload to its device copy: {e}"));
     }
-    fn download(&self, host: &mut [u8]) {
-        let v: Vec<u8> = rerail_device::device::transfer_to_host_sync(&self.buffer, host.len()); // copy: load (the device's bytes back to the block's)
-        host.copy_from_slice(&v);
+    // copy: load (the device's bytes back into the block's own, the range asked: 0440 §7.2)
+    fn download(&self, at: usize, host: &mut [u8]) {
+        assert!(at + host.len() <= self.len, "a block's copy holds its bytes");
+        rerail_device::device::copy_to_host_sync(&self.shared.device, &self.shared.queue, &self.buffer, at as u64, host).unwrap_or_else(|e| panic!("a block's download from its device copy: {e}"));
     }
     fn device_address(&self) -> Option<u64> {
         self.buffer.device_address()
     }
     fn device_buffer(&self) -> Option<rerail_device::device::Buffer> {
+        Some(self.buffer.clone())
+    }
+    fn capacity(&self) -> usize {
+        self.len
+    }
+    // copy: load (a block's copy moved to a larger buffer on its device, as its capacity grew: one copy still)
+    fn grown(&self, len: usize) -> Option<Box<dyn Mirror>> {
+        let bigger = DeviceCopy::new(self.shared, len);
+        let mut q = rerail_device::device::ComputeQueue::new(&self.shared.queue);
+        q.enqueue_copy_between_device_regions(&self.buffer, &bigger.buffer, 0, 0, self.len as u64);
+        q.flush().await_().unwrap_or_else(|e| panic!("a block's device copy grown: {e}"));
+        Some(Box::new(bigger))
+    }
+}
+
+/// A block's memory from its device's own allocation, which the host addresses too (AD-003's residency, R5): on a
+/// device whose memory is managed (`MemoryKind::Managed`, NVIDIA's discrete cards on Linux), the driver moves its
+/// pages to where they are used, so a block a kernel writes stays in the card's memory and a host read moves the
+/// pages it touches. One copy, read in place by both: the memory hierarchy (0353), not a replica.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub struct DeviceMemory {
+    buffer: rerail_device::device::Buffer,
+    len: usize,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl DeviceMemory {
+    /// `len` bytes of `shared`'s device's memory, or `None` where the host does not address it.
+    pub fn new(shared: &'static rerail_device::shared::Shared, len: usize) -> Option<DeviceMemory> {
+        let buffer = rerail_device::device::alloc_uninitialized_array_sync::<u8>(&shared.device, len.max(crate::block::PAGE));
+        if buffer.contents().is_null() || !(buffer.contents() as usize).is_multiple_of(64) {
+            return None;
+        }
+        let len = buffer.length() as usize;
+        Some(DeviceMemory { buffer, len })
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl crate::block::Backing for DeviceMemory {
+    fn base(&self) -> *mut u8 {
+        self.buffer.contents().cast()
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn buffer(&self) -> Option<rerail_device::device::Buffer> {
         Some(self.buffer.clone())
     }
 }
@@ -263,6 +336,50 @@ impl Region {
         m.push((domain, Arc::from(mirror)));
     }
 
+    /// Its copies in device domains holding fewer than `len` bytes made larger, each on its device, its version kept
+    /// (`Mirror::grown`): a block's capacity grew to `len`, and its kernels claim up to it.
+    pub fn grow_copies(&self, len: usize) {
+        let mut m = self.top().mirrors.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, c) in m.iter_mut() {
+            if c.capacity() < len
+                && let Some(g) = c.grown(len)
+            {
+                *c = Arc::from(g);
+            }
+        }
+    }
+
+    /// Whether no use of it is live, so a copy of it may go (`drop_copy`).
+    pub fn drop_copy_ready(&self) -> Result<(), String> {
+        let a = self.lock();
+        if a.write.is_some() || !a.reads.is_empty() || !a.gpu_reads.is_empty() || !a.gpu_writes.is_empty() {
+            return Err(format!("is in use: {}", a.says()));
+        }
+        Ok(())
+    }
+
+    /// The device domains it has copies in.
+    pub fn copy_domains(&self) -> Vec<u32> {
+        self.top().mirrors.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, _)| *d).collect()
+    }
+
+    /// Drops its copy in memory domain `domain` (a device's budget evicting it, AD-003's R6): refused while any use
+    /// of it is live. A copy that alone holds the latest version is brought to the host first (0440 §7.3: an owner
+    /// copy is written back before it goes). The bytes moved.
+    pub fn drop_copy(&self, domain: u32) -> Result<usize, String> {
+        assert!(self.root.is_none() && domain != 0, "a block's copy in a device's domain");
+        self.drop_copy_ready().map_err(|e| format!("its copy in domain {domain} {e}"))?;
+        let alone = {
+            let a = self.lock();
+            let latest = self.top().version.load(Acquire);
+            a.host < latest && a.devices.iter().all(|&(d, v)| d == domain || v < latest)
+        };
+        let moved = if alone { self.sync_host() } else { 0 };
+        self.lock().devices.retain(|(d, _)| *d != domain);
+        self.top().mirrors.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _)| *d != domain);
+        Ok(moved)
+    }
+
     /// Whether it has a copy in memory domain `domain` (0, the host's, always): one placed there (`mirror_in`; a
     /// block's replica, `Directory::replicate`).
     pub fn has_copy_in(&self, domain: u32) -> bool {
@@ -317,8 +434,58 @@ impl Region {
     }
 
     /// Brings the host's bytes up to its latest version: waits for the GPU's queued writes, then (with a device
-    /// copy) transfers it back. A queued write whose work was never committed fails: the wait would never end.
-    pub fn sync_host(&self) {
+    /// copy) transfers back the bytes its block uses. A queued write whose work was never committed fails: the wait
+    /// would never end. The bytes moved (0 when the host held them).
+    pub fn sync_host(&self) -> usize {
+        self.wait_gpu_writes();
+        let top = self.top();
+        let mut a = self.lock();
+        let latest = top.version.load(Acquire);
+        if a.host >= latest {
+            return 0;
+        }
+        let owner = a.owner(latest);
+        let m = self.mirror(owner).expect("a host behind its latest version has a device copy that holds it");
+        let n = self.copy_len(&*m);
+        // SAFETY: no CPU use is live (the host's bytes are behind, so none could begin) and the GPU's writes
+        // completed; the region's bytes are its block's.
+        m.download(0, unsafe { std::slice::from_raw_parts_mut(top.bytes(), n) });
+        a.host = latest;
+        a.host_ranges.clear();
+        self.host_now(&a);
+        n
+    }
+
+    /// Brings bytes `at..at + len` of its latest version to the host, and no others (a result code, a header's
+    /// words: the user, 2026-11-30, "It needs to be possible to read back only a part of a block to the host"): waits
+    /// for the GPU's queued writes, then transfers that range from the domain that holds it into the block's own host
+    /// bytes. A CPU read of that range may then begin (`pin_range`); the rest stays behind. The bytes moved.
+    pub fn sync_host_range(&self, at: usize, len: usize) -> usize {
+        if at + len > self.len {
+            fail(self, format!("a range {at}..{} of {} bytes", at + len, self.len));
+        }
+        self.wait_gpu_writes();
+        let top = self.top();
+        let mut a = self.lock();
+        let latest = top.version.load(Acquire);
+        if len == 0 || a.host_holds(latest, at, len) {
+            return 0;
+        }
+        let owner = a.owner(latest);
+        let m = self.mirror(owner).expect("a host behind its latest version has a device copy that holds it");
+        // SAFETY: no CPU use of the range is live (the host does not hold it, so none could begin) and the GPU's
+        // writes completed; the range lies in the region's bytes.
+        m.download(self.at - top.at + at, unsafe { std::slice::from_raw_parts_mut(top.bytes().add(self.at - top.at + at), len) });
+        a.host_ranges.push((self.at - top.at + at, len));
+        if self.block.is_host_stale() && !self.block.is_writable() && self.at - top.at + at < crate::gens::BODY_AT {
+            // The header came with the range: it is the open block's, and the frozen one's is stamped again.
+            self.block.stamp_frozen();
+        }
+        len
+    }
+
+    /// Waits for the GPU's queued writes of it (each one's work committed, or this fails: the wait would never end).
+    fn wait_gpu_writes(&self) {
         let writers: Vec<_> = self.lock().gpu_writes.iter().map(|(_, op, f, _)| (*op, f.clone())).collect();
         for (op, f) in writers {
             let Some(f) = f.upgrade() else { continue };
@@ -327,17 +494,56 @@ impl Region {
             }
             f.wait();
         }
-        let top = self.top();
-        let mut a = self.lock();
-        let latest = top.version.load(Acquire);
-        if a.host < latest {
-            let owner = a.owner(latest);
-            let m = self.mirror(owner).expect("a host behind its latest version has a device copy that holds it");
-            // SAFETY: no CPU use is live (the host's bytes are behind, so none could begin) and the GPU's writes
-            // completed; the region's bytes are its block's.
-            m.download(unsafe { std::slice::from_raw_parts_mut(top.bytes(), top.len) });
-            a.host = latest;
+    }
+
+    /// The bytes a whole move of copy `m` carries: all it holds within the region. A copy holds its block's capacity
+    /// (`Mirror::capacity`), and a kernel writes anywhere within it, past the block's used bytes too (a cache's order,
+    /// appended at its own cursor): only a range read moves less.
+    fn copy_len(&self, m: &dyn Mirror) -> usize {
+        self.len.min(m.capacity())
+    }
+
+    /// Its block's host bytes marked current or behind, as `a` says (`Block::is_host_stale`, which a read in place
+    /// checks); a frozen block's header stamped once they are current again.
+    fn host_now(&self, a: &Access) {
+        let behind = a.host < self.top().version.load(Acquire);
+        if self.whole {
+            if !behind && self.block.is_host_stale() && !self.block.is_writable() {
+                self.block.stamp_frozen();
+            }
+            self.block.set_host_stale(behind);
         }
+    }
+
+    /// Its copies in device domains that hold its latest version, and whether the host's bytes do: what a freeze
+    /// carries from the open block's region to the frozen one's (`adopt`), so the copies stay (0440 §7.2: a frozen
+    /// version's replicas are never invalidated) and the bytes do not come back to the host to be frozen.
+    pub fn carry(&self) -> Carried {
+        let a = self.lock();
+        let latest = self.top().version.load(Acquire);
+        let copies = self.top().mirrors.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(d, _)| a.held_in(*d).is_some_and(|v| v >= latest)).cloned().collect();
+        Carried { host: a.host >= latest, copies }
+    }
+
+    /// Takes the copies a freeze carried (`carry`) as this region's: each holds its version, and the host's bytes do
+    /// when they did. A frozen block's region, made with no copy yet.
+    pub fn adopt(&self, c: Carried) {
+        if self.root.is_some() {
+            fail(self, "copies adopted by a range (the region it is part of adopts them)".into());
+        }
+        let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+        if !m.is_empty() {
+            drop(m);
+            fail(self, "copies adopted by a region that has some".into());
+        }
+        let mut a = self.lock();
+        let v = self.version.fetch_add(u64::from(!c.host), AcqRel) + u64::from(!c.host);
+        for (d, copy) in c.copies {
+            a.set_in(d, v);
+            m.push((d, copy));
+        }
+        drop(m);
+        self.host_now(&a);
     }
 
     /// The host's bytes are behind its latest version (a GPU write completed on a device copy), or a GPU write is
@@ -402,6 +608,8 @@ impl Region {
         a.write = None;
         // The host's bytes are the latest; a device copy is behind until its next upload.
         a.host = self.top().version.fetch_add(1, AcqRel) + 1;
+        a.host_ranges.clear();
+        self.host_now(&a);
     }
 
     /// A GPU use of it by `op`, pinned on `fence` until it completes (the region kept alive with it), in its one
@@ -459,6 +667,8 @@ impl Region {
                 Some((true, _)) => {
                     a.write = None;
                     a.host = self.top().version.fetch_add(1, AcqRel) + 1;
+                    a.host_ranges.clear();
+                    self.host_now(&a);
                 }
                 Some((false, rid)) => a.reads.retain(|(i, _)| *i != rid),
                 None => {}
@@ -475,13 +685,17 @@ impl Region {
                     let owner = a.owner(latest);
                     let from = self.mirror(owner).expect("the owner domain's copy");
                     // SAFETY: no CPU use is live (the host is behind, so none could begin); the bytes are the region's.
-                    from.download(unsafe { std::slice::from_raw_parts_mut(top.bytes(), top.len) });
+                    let n = self.copy_len(&*from);
+                    from.download(0, unsafe { std::slice::from_raw_parts_mut(top.bytes(), n) });
                     a.host = latest;
+                    a.host_ranges.clear();
+                    self.host_now(&a);
                 }
-                // The domain's copy is behind: the transfer runs first on the same command buffer.
+                // The domain's copy is behind: the transfer runs first on the same command buffer, of all the copy
+                // holds (a kernel reads its block's bytes within its capacity, past its used bytes too).
                 // SAFETY: no CPU write is live (checked above); the bytes are the region's.
                 // copy: memory hierarchy: the domain's image of the region, made current before its command.
-                m.upload(unsafe { std::slice::from_raw_parts(top.bytes(), top.len) }, fence);
+                m.upload(unsafe { std::slice::from_raw_parts(top.bytes(), self.copy_len(&**m)) }, fence);
                 a.set_in(domain, latest);
             }
             if write {
@@ -510,6 +724,8 @@ impl Region {
                     } else {
                         a.set_in(domain, v);
                     }
+                    a.host_ranges.clear();
+                    held.host_now(&a);
                 } else {
                     a.gpu_reads.retain(|(i, _)| *i != id);
                 }
@@ -637,6 +853,73 @@ pub fn pin_block_queued(block: &Arc<Block>, op: &'static str, write: bool) -> Re
         drop(a);
         Ok(BlockPin { r, write: false, id, handed: false, queued: true })
     }
+}
+
+/// A block's copies a freeze carries to its frozen region (`Region::carry`, `Region::adopt`).
+pub struct Carried {
+    host: bool,
+    copies: Vec<(u32, Arc<dyn Mirror>)>,
+}
+
+impl Carried {
+    /// Whether the host's bytes held the latest version.
+    pub fn host(&self) -> bool {
+        self.host
+    }
+}
+
+/// A CPU read of bytes `at..at + len` of a block, pinned: its host bytes there hold the latest version (all of
+/// them, or that range brought by `Region::sync_host_range`), though the rest may be behind a device's copy.
+pub struct RangePin {
+    r: Arc<Region>,
+    id: u64,
+    at: usize,
+    len: usize,
+}
+
+impl RangePin {
+    /// The range's bytes.
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the range lies in the block's bytes, the host holds it at the latest version, and the read pin
+        // keeps any write from beginning.
+        unsafe { std::slice::from_raw_parts(self.r.block.ptr(self.at), self.len) }
+    }
+}
+
+impl Drop for RangePin {
+    fn drop(&mut self) {
+        self.r.end_read(self.id);
+    }
+}
+
+/// A CPU read of bytes `at..at + len` of `block` by `op`, through its own region: refused while something writes it,
+/// or while the host does not hold that range of its latest version (`Region::sync_host_range` brings it).
+pub fn pin_range(block: &Arc<Block>, op: &'static str, at: usize, len: usize) -> Result<RangePin, String> {
+    let r = whole(block).r;
+    if at + len > block.used() {
+        return Err(says(&r, format!("a read by {op} of {at}..{} past its {} bytes", at + len, block.used())));
+    }
+    let id = {
+        let mut a = r.lock();
+        if a.write.is_some() || !a.gpu_writes.is_empty() {
+            let e = format!("a CPU read by {op} while {}", a.says());
+            drop(a);
+            return Err(says(&r, e));
+        }
+        let latest = r.version.load(Acquire);
+        if !a.host_holds(latest, at, len) {
+            drop(a);
+            return Err(says(&r, format!("a CPU read by {op} of {at}..{}: the host does not hold it (sync_host_range first)", at + len)));
+        }
+        let id = a.id();
+        a.reads.push((id, By::Op(op)));
+        id
+    };
+    if let Err(e) = block.ledger().try_cpu(at, len, false) {
+        r.end_read(id);
+        return Err(says(&r, format!("a CPU read by {op}: {e}")));
+    }
+    Ok(RangePin { r, id, at, len })
 }
 
 /// A block pinned as an operation's slot (`pin_block`): its bytes, all of them, header first, read in place.
@@ -1342,8 +1625,10 @@ mod tests {
             *self.0.mem.lock().unwrap() = host.to_vec();
             self.0.ups.fetch_add(1, SeqCst);
         }
-        fn download(&self, host: &mut [u8]) {
-            host.copy_from_slice(&self.0.mem.lock().unwrap());
+        fn download(&self, at: usize, host: &mut [u8]) {
+            let m = self.0.mem.lock().unwrap();
+            let n = host.len().min(m.len().saturating_sub(at));
+            host[..n].copy_from_slice(&m[at..at + n]);
             self.0.downs.fetch_add(1, SeqCst);
         }
         fn device_address(&self) -> Option<u64> {
@@ -1391,6 +1676,63 @@ mod tests {
         assert!(fails(move || drop(m.freeze())), "frozen with its host bytes behind");
     }
 
+    /// AD-003's residency (R3, R3b): after a write in a device domain the host's bytes are behind, a read of them in
+    /// place is refused (`Block::bytes`), and a range brought back alone (a result code) is read while the rest is not.
+    /// A freeze carries the device's copy to the frozen block's region (`carry`, `adopt`): nothing comes back to
+    /// freeze it, a read in the device's domain uploads nothing, and the first download stamps the frozen header.
+    #[test]
+    fn a_range_comes_back_alone_and_a_freeze_keeps_the_device_copy() {
+        let b = Arc::new(Block::anon(kind::FACTS, 1 << 20));
+        let at = b.alloc(4096, 64);
+        let held = whole(&b);
+        let dev = Arc::new(Discrete::default());
+        held.region().mirror_in(1, Box::new(OnDiscrete(dev.clone())));
+        {
+            let mut w = pin_block(&b, "seed", true).unwrap();
+            w.bytes_mut().unwrap()[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
+        }
+        let f = Fence::new();
+        assert!(pin_block(&b, "op", true).unwrap().to_fence(&f, "op", 1).is_ok());
+        assert_eq!(dev.ups.load(SeqCst), 1, "the host's write went up before the device's");
+        assert_eq!(dev.mem.lock().unwrap().len(), b.reserved(), "all the copy holds: a kernel writes past the used bytes too");
+        {
+            let mut m = dev.mem.lock().unwrap();
+            m[at..at + 8].copy_from_slice(&7u64.to_le_bytes());
+            m[at + 8..at + 16].copy_from_slice(&9u64.to_le_bytes());
+        }
+        f.mark_committed();
+        f.complete();
+        assert!(b.is_host_stale(), "the device's copy is the latest");
+        assert!(fails(|| { let _ = b.bytes(at, at + 8); }), "a read in place of bytes behind");
+        assert!(pin_range(&b, "result", at, 8).is_err(), "the range is not the host's yet");
+        assert_eq!(held.region().sync_host_range(at, 8), 8, "8 bytes moved");
+        assert_eq!(pin_range(&b, "result", at, 8).unwrap().bytes(), &7u64.to_le_bytes());
+        assert_eq!(held.region().sync_host_range(at, 8), 0, "held already");
+        assert!(pin_range(&b, "next", at + 8, 8).is_err(), "the rest stays behind");
+        assert!(pin_block(&b, "whole", false).is_err(), "a whole read needs the whole block");
+        assert_eq!(dev.downs.load(SeqCst), 1);
+
+        // A freeze with the host behind: the copy is carried, nothing comes back.
+        let carried = held.region().carry();
+        assert!(!carried.host());
+        drop(held);
+        let open = Arc::try_unwrap(b).ok().expect("nothing else holds the block");
+        let frozen = open.freeze();
+        let placed = whole(frozen.arc());
+        placed.region().adopt(carried);
+        assert_eq!(dev.downs.load(SeqCst), 1, "frozen where it lies");
+        assert!(frozen.is_host_stale() && !frozen.is_writable());
+        let g = Fence::new();
+        assert!(pin_block_queued(frozen.arc(), "step", false).unwrap().to_fence(&g, "step", 1).is_ok());
+        assert_eq!(dev.ups.load(SeqCst), 1, "the frozen copy is the latest: nothing goes up");
+        g.complete();
+        assert!(placed.region().sync_host() > 0);
+        assert!(!frozen.is_host_stale());
+        assert_eq!(frozen.bytes(at + 8, at + 16), &9u64.to_le_bytes(), "the device's bytes");
+        assert_eq!(frozen.header().length as usize, frozen.used(), "the frozen header stamped after the download");
+        assert_eq!(frozen.header().state, crate::block::FROZEN);
+    }
+
     /// Decision 0491 step 4 (0440 §7.2): a region in two device domains besides the host's. A write in one makes it the
     /// owner and the other behind; a read in the other takes the latest through the host (a download from the owner,
     /// an upload to it); a write in one while the other's write is queued fails, and a bind naming no domain fails.
@@ -1436,7 +1778,7 @@ mod tests {
         let g = Fence::new();
         m.bind_write(&g, "build");
         assert!(fails(|| drop(m.read())), "a GPU write is queued");
-        assert!(fails(|| m.region().sync_host()), "its work is not committed");
+        assert!(fails(|| { m.region().sync_host(); }), "its work is not committed");
         g.mark_committed();
         let done = g.clone();
         let t = std::thread::spawn(move || {

@@ -683,6 +683,43 @@ pub fn alloc_uninitialized_array_sync<T>(device: &DeviceRef, length: usize) -> m
     pooled(|| device.new_buffer((length * std::mem::size_of::<T>()).max(16) as u64, metal::MTLResourceOptions::StorageModeShared))
 }
 
+/// `len` bytes of the GPU's own memory, which the host reads none of (private storage): a block's replica in the
+/// device's domain (0440 §7.2), on a Mac whose GPU has memory of its own, or where the replicas are forced.
+pub fn alloc_private(device: &DeviceRef, len: usize) -> metal::Buffer {
+    device.new_buffer(len.max(16) as u64, metal::MTLResourceOptions::StorageModePrivate)
+}
+
+/// `dst.len()` bytes of `buffer` from `offset` into `dst`, now: the work that wrote them has completed. Private
+/// storage is blitted into a shared buffer of that range's size on `queue` (the memory hierarchy between domains,
+/// 0440 §7.2), then read; any other buffer is read where it lies. A ranged read: only these bytes move.
+pub fn copy_to_host_sync(queue: &metal::CommandQueueRef, buffer: &metal::BufferRef, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    let n = dst.len() as u64;
+    if offset + n > buffer.length() {
+        return Err(format!("a read of {n} bytes at {offset} past a buffer of {}", buffer.length()));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+    if buffer.storage_mode() != metal::MTLStorageMode::Private {
+        // SAFETY: the range lies in the buffer, and its writers completed.
+        unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+        return Ok(());
+    }
+    let staging = buffer.device().new_buffer(n, metal::MTLResourceOptions::StorageModeShared); // copy: memory hierarchy (a device's range on its way to the host's bytes, 0440 §7.2)
+    let cb = queue.new_command_buffer();
+    let blit = cb.new_blit_command_encoder();
+    blit.copy_from_buffer(buffer, offset, &staging, 0, n);
+    blit.end_encoding();
+    cb.commit();
+    cb.wait_until_completed();
+    if cb.status() != metal::MTLCommandBufferStatus::Completed {
+        return Err(format!("a read of {n} bytes from a private buffer: its command buffer ended {:?}", cb.status()));
+    }
+    // SAFETY: the staging buffer holds `n` bytes, written by the completed blit.
+    unsafe { std::ptr::copy_nonoverlapping(staging.contents().cast::<u8>(), dst.as_mut_ptr(), dst.len()) };
+    Ok(())
+}
+
 /// A buffer over `len` bytes of the host's memory at `ptr`, read in place (decision 0353): a no-copy buffer, whose
 /// address and length Metal requires page-aligned.
 ///

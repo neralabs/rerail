@@ -77,6 +77,11 @@ struct Api {
     cu_module_get_function: unsafe extern "C" fn(*mut Ptr, Ptr, *const c_char) -> CUresult,
     cu_module_get_global: unsafe extern "C" fn(*mut DevPtr, *mut usize, Ptr, *const c_char) -> CUresult,
     cu_memcpy_dtoh: unsafe extern "C" fn(*mut c_void, DevPtr, usize) -> CUresult,
+    /// The card's own memory (`alloc_private`: a block's replica, 0440 §7.2), and its release.
+    cu_mem_alloc: unsafe extern "C" fn(*mut DevPtr, usize) -> CUresult,
+    cu_mem_free: unsafe extern "C" fn(DevPtr) -> CUresult,
+    /// The card's free and total memory: a device domain's budget (0440 §7.3).
+    cu_mem_get_info: unsafe extern "C" fn(*mut usize, *mut usize) -> CUresult,
     cu_memcpy_async: unsafe extern "C" fn(DevPtr, DevPtr, usize, Ptr) -> CUresult,
     // The byte is CUDA's `unsigned char`, HIP's `int`: passed as a 32-bit register on both.
     cu_memset_d8_async: unsafe extern "C" fn(DevPtr, u32, usize, Ptr) -> CUresult,
@@ -614,6 +619,9 @@ fn cuda_api() -> Result<Api, String> {
         cu_module_get_function: sym!(cuda, "cuModuleGetFunction"),
         cu_module_get_global: sym!(cuda, "cuModuleGetGlobal_v2"),
         cu_memcpy_dtoh: sym!(cuda, "cuMemcpyDtoH_v2"),
+        cu_mem_alloc: sym!(cuda, "cuMemAlloc_v2"),
+        cu_mem_free: sym!(cuda, "cuMemFree_v2"),
+        cu_mem_get_info: sym!(cuda, "cuMemGetInfo_v2"),
         cu_memcpy_async: sym!(cuda, "cuMemcpyAsync"),
         cu_memset_d8_async: sym!(cuda, "cuMemsetD8Async"),
         cu_launch_kernel: sym!(cuda, "cuLaunchKernel"),
@@ -700,6 +708,9 @@ fn hip_api() -> Result<Api, String> {
         cu_module_get_function: sym!(hip, "hipModuleGetFunction"),
         cu_module_get_global: sym!(hip, "hipModuleGetGlobal"),
         cu_memcpy_dtoh: sym!(hip, "hipMemcpyDtoH"),
+        cu_mem_alloc: sym!(hip, "hipMalloc"),
+        cu_mem_free: sym!(hip, "hipFree"),
+        cu_mem_get_info: sym!(hip, "hipMemGetInfo"),
         cu_memcpy_async: sym!(hip, "hipMemcpyDtoDAsync"),
         cu_memset_d8_async: sym!(hip, "hipMemsetD8Async"),
         cu_launch_kernel: sym!(hip, "hipModuleLaunchKernel"),
@@ -887,6 +898,29 @@ pub struct CudaDevice {
     /// placing of blocks in the card's memory (0440 §7.2, step 10) replaces it. `RERAIL_CUDA_PINNED` keeps pinned
     /// blocks, a measurement aid.
     managed: bool,
+}
+
+impl CudaDevice {
+    /// What its memory is to the host (`device::MemoryKind`): the host's own pages (a GB10's), managed memory the
+    /// driver migrates (NVIDIA's discrete cards on Linux), or pinned host memory read over the bus, beside the
+    /// card's own (every other discrete card).
+    /// The bytes free in the card's memory now: what a device domain's copies may hold at most.
+    pub fn free_memory(&self) -> Option<u64> {
+        let a = self.current();
+        let (mut free, mut total) = (0usize, 0usize);
+        ck(unsafe { (a.cu_mem_get_info)(&mut free, &mut total) }, "cuMemGetInfo").ok().map(|()| free as u64)
+    }
+
+    pub fn memory(&self) -> crate::device::MemoryKind {
+        use crate::device::MemoryKind::*;
+        if self.pageable {
+            Unified
+        } else if self.managed {
+            Managed
+        } else {
+            Mapped
+        }
+    }
 }
 
 unsafe impl Send for CudaDevice {}
@@ -1087,8 +1121,49 @@ impl Drop for Allocation {
             }
             return;
         }
+        if self.host.is_null() {
+            PRIVATE_POOL.lock().unwrap().entry(self.class).or_default().push(self.dev);
+            return;
+        }
         POOL.lock().unwrap().entry((self.class, self.coherent)).or_default().push(Block { host: self.host, dev: self.dev });
     }
+}
+
+/// The free blocks of the card's own memory (`alloc_private`), by size class: kept as `POOL` keeps pinned ones, for
+/// the same reason (`cuMemFree` waits for the whole device).
+static PRIVATE_POOL: std::sync::Mutex<std::collections::BTreeMap<u64, Vec<DevPtr>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `bytes` of the card's own memory, which the host reads none of (`contents` is null): a block's replica in the
+/// card's domain (0440 §7.2). Written by a copy or a kernel, read back by `copy_to_host_sync`.
+pub fn alloc_private(device: &CudaDevice, bytes: u64) -> CudaBuffer {
+    let len = bytes.max(16);
+    let class = len.max(256).next_power_of_two();
+    sweep_pending(device.current());
+    let reused = PRIVATE_POOL.lock().unwrap().get_mut(&class).and_then(Vec::pop);
+    let dev = reused.unwrap_or_else(|| {
+        let a = device.current();
+        let mut dev = 0;
+        must(unsafe { (a.cu_mem_alloc)(&mut dev, class as usize) }, "cuMemAlloc");
+        dev
+    });
+    CudaBuffer(Arc::new(Allocation { host: std::ptr::null_mut(), dev, len, class, coherent: false, registered: Registration::None }))
+}
+
+/// `dst.len()` bytes of `buffer` from `offset` into `dst`, now: the work that wrote them has completed (the caller
+/// waited for it). A ranged read: only these bytes cross the bus.
+pub fn copy_to_host_sync(device: &CudaDevice, buffer: &CudaBuffer, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    assert!(offset + dst.len() as u64 <= buffer.length(), "a read past its buffer's end");
+    if dst.is_empty() {
+        return Ok(());
+    }
+    if !buffer.0.host.is_null() {
+        // Memory the host reads in place (pinned, managed, the host's pages).
+        // SAFETY: the range lies in the buffer, and its writers completed.
+        unsafe { std::ptr::copy_nonoverlapping(buffer.0.host.add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+        return Ok(());
+    }
+    let a = device.current();
+    ck(unsafe { (a.cu_memcpy_dtoh)(dst.as_mut_ptr().cast(), buffer.0.dev + offset, dst.len()) }, "cuMemcpyDtoH")
 }
 
 /// A block of a size class, free: the host's pages or pinned memory (`alloc_uninitialized_array_sync`).

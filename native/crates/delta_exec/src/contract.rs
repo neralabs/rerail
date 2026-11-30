@@ -1158,7 +1158,15 @@ impl Bench {
 
     /// A bench in the run's memory whose operations `ops` runs (a device's runner, `Runner::on`).
     pub fn on(ops: Runner) -> Bench {
-        Bench { ops, dir: Directory::default(), blobs: BlobRows::new() }
+        let dir = match ops.memory() {
+            Some(m) => Directory::default().with_memory(m),
+            None => Directory::default(),
+        };
+        let dir = match ops.budget() {
+            Some(b) => dir.with_device_budget(b),
+            None => dir,
+        };
+        Bench { ops, dir, blobs: BlobRows::new() }
     }
 
     /// A bench over the kept blocks in folder `kept` (a store's, `files::Store::kept`): each mapped where it lies, at
