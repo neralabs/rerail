@@ -908,13 +908,15 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
     Ok(())
 }
 
-/// Bound `x < n` on a location variable (`bounded`), the `i`th of its rule. Where `n` is a node column's (`n << 32`),
-/// the bound is on its document (`$d = @doc(x), $d < key`): a node's cell (below `1 << 32`, decision 0724 §9) and a
-/// span's keyed id are not ordered by their documents' keys as one value.
-fn shown_below<'b, 'p>(out: crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p>, x: AtomId, n: i64, i: usize) -> crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p> {
+/// Bound `x < n` on a location variable (`bounded`). Where `n` is a node column's (`n << 32`), the bound is on its
+/// document (`@doc(x) < key`): a node's cell (below `1 << 32`, decision 0724 §9) and a span's keyed id are not ordered
+/// by their documents' keys as one value. One test, placed as soon as `x` is bound, as `x < n` was: written as an
+/// assignment and its test (`$d = @doc(x), $d < key`), the value waited for every atom still to join that reads `x`
+/// (`call_waits`), and the data layer's `ast_walk` read `@doc($f)` past `within($n, $f)`, for 120,408 rows where 755
+/// bound it.
+fn shown_below<'b, 'p>(out: crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p>, x: AtomId, n: i64, _i: usize) -> crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p> {
     if rerail_blocks::located::is_located(n) {
-        let d = format!("rr_shown_doc{i}");
-        out.cmp(T::Var(&d), CmpOp::Eq, T::Call("doc", vec![T::VarAtom(x)])).cmp(T::Var(&d), CmpOp::Lt, T::Int(rerail_blocks::located::Located::key_wide(n)))
+        out.cmp(T::Call("doc", vec![T::VarAtom(x)]), CmpOp::Lt, T::Int(rerail_blocks::located::Located::key_wide(n)))
     } else {
         out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n))
     }

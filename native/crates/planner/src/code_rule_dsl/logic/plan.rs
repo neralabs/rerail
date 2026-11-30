@@ -841,9 +841,9 @@ impl<'a> Run<'a, '_> {
         let vs = Arc::clone(&self.versions);
         let f = vs.whole(self.version);
         // A Rust form reads what it reads where the run holds it: nothing made a table.
-        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, args, within } = &native.spec {
+        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, skip, args, within } = &native.spec {
             let keyed: Vec<(usize, String)> = keyed.iter().zip(demand.iter()).map(|(&k, &d)| (k as usize, f.rel_name(d).to_owned())).collect();
-            let reads: Vec<String> = reads.iter().map(|&d| f.rel_name(d).to_owned()).collect();
+            let reads: Vec<(String, usize)> = reads.iter().enumerate().map(|(i, &d)| (f.rel_name(d).to_owned(), skip.get(i).map_or(0, |&s| s as usize))).collect();
             let args: Vec<&str> = args.iter().map(|&a| f.text(a)).collect();
             let within = within.map(|w| f.rel_name(w).to_owned());
             return self.form_relation(rel, f.text(*form), &keyed, &reads, &args, within.as_deref());
@@ -912,7 +912,7 @@ impl<'a> Run<'a, '_> {
     /// symbols interned once. It reads its relations where the run holds them (decision 0353). With `within` (a pass's
     /// instance's nodes), only the rows whose first node is one of its are kept, as its rules' guards keep the nodes
     /// they read off the tape (`contexts::view_nodes`).
-    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[String], args: &[&str], within: Option<&str>) -> Result<usize> {
+    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[(String, usize)], args: &[&str], within: Option<&str>) -> Result<usize> {
         use super::native::component;
         use crate::code_rule_dsl::facts::vtab::{self, syntax::forms};
         let form = forms::form(name).ok_or_else(|| Error::Plan(format!("{rel}: no Rust form {name} is registered")))?;
@@ -939,9 +939,11 @@ impl<'a> Run<'a, '_> {
             }).collect()
         };
         let mut held = Vec::with_capacity(reads.len());
-        for r in reads {
+        for (r, skip) in reads {
             let source = if self.native_rels.contains(r) { component::derived(self.db, r) } else if self.fields().is_input(r) { vtab::bound_source(self.db, r) } else { None };
-            held.push(source.ok_or_else(|| Error::Plan(format!("{rel}: form {name} reads {r}, which the run does not hold")))?);
+            let source = source.ok_or_else(|| Error::Plan(format!("{rel}: form {name} reads {r}, which the run does not hold")))?;
+            // A per-file relation's keyed form, read where it lies past its document (`NativeSpec::Form::skip`).
+            held.push(if *skip == 0 { source } else { Arc::new(Past { of: source, skip: *skip }) });
         }
         let mut out = forms::FormRows::new(width);
         if calls.iter().any(|(_, k)| k.as_ref().is_none_or(|k| !k.is_empty())) {
@@ -11529,5 +11531,37 @@ fn spike_shapes_line(line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         // One write of the whole line: appends from many threads do not interleave.
         let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// A relation's rows read in place past their first `skip` columns: a form's read of a per-file relation's keyed form
+/// (`NativeSpec::Form::skip`), whose document leads each row. Its projection, made as a relation of its own, cost as
+/// much as the relation (the data layer's `pt_callee`, 36,349 rows of work over 36,347).
+struct Past {
+    of: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>,
+    skip: usize,
+}
+
+impl crate::code_rule_dsl::facts::vtab::Source for Past {
+    fn columns(&self) -> Vec<String> {
+        self.of.columns().split_off(self.skip.min(self.of.columns().len()))
+    }
+    fn len(&self) -> usize {
+        self.of.len()
+    }
+    fn estimated_matches(&self, column: usize, eq: bool) -> usize {
+        self.of.estimated_matches(column + self.skip, eq)
+    }
+    fn indexed(&self, column: usize) -> bool {
+        self.of.indexed(column + self.skip)
+    }
+    fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+        self.of.lookup(column + self.skip, values)
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        self.of.value(row, column + self.skip)
+    }
+    fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
+        self.of.column_counts(c + self.skip)
     }
 }

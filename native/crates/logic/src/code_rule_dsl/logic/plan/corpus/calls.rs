@@ -408,6 +408,8 @@ pub struct Parts {
     parts: Vec<Arc<dyn Source>>,
     /// Each part's first row, and past the last, the rows of all.
     starts: Vec<usize>,
+    /// Each column's rows a value, counted where the rows lie when the planner first asks (`column_counts`).
+    counts: Vec<std::sync::OnceLock<Vec<(i64, u64)>>>,
 }
 
 impl Parts {
@@ -419,7 +421,7 @@ impl Parts {
             at += p.len();
         }
         starts.push(at);
-        Parts { names: (0..width).map(|c| format!("c{c}")).collect(), parts, starts }
+        Parts { names: (0..width).map(|c| format!("c{c}")).collect(), parts, starts, counts: (0..width).map(|_| std::sync::OnceLock::new()).collect() }
     }
     fn part_of(&self, row: usize) -> usize {
         self.starts.partition_point(|&s| s <= row) - 1
@@ -446,6 +448,23 @@ impl Source for Parts {
         let p = self.part_of(row);
         self.parts[p].value(row - self.starts[p], column)
     }
+    /// Column `c`'s rows a value, counted once over the parts where they lie: the counts a derived relation's sketch
+    /// keeps as its rows are made (`Sketch::counts`). A relation the program takes from a stage's entries (decision
+    /// 0734) is an input here, and without them the planner priced a probe of it by the column's average: the data
+    /// layer's `def_name`, 388 rows, was passed over for `def_frame`'s 109,000 (`p13_evo_lazy_around`, 1.5 k rows of
+    /// work derived in the program, 437 k taken).
+    fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
+        let counted = self.counts.get(c)?.get_or_init(|| {
+            let mut by: rustc_hash::FxHashMap<i64, u64> = rustc_hash::FxHashMap::default();
+            for p in &self.parts {
+                for r in 0..p.len() {
+                    *by.entry(p.value(r, c)).or_default() += 1;
+                }
+            }
+            by.into_iter().collect()
+        });
+        Some(counted.clone())
+    }
 }
 
 /// The per-file relations a stage and the program it leaves both derive (`phases::Staged::shared`, decision 0734):
@@ -455,28 +474,16 @@ pub struct Shared {
     pub stage: String,
     /// Below the staged relations, derived and read by the program too.
     pub rels: BTreeSet<String>,
-    pub inner: parking_lot::Mutex<SharedInner>,
+    /// The stage's run's record: one a stage of the run (`SharedInners`), whichever program's run made it.
+    pub inner: Arc<parking_lot::Mutex<SharedInner>>,
 }
 
-#[derive(Default)]
-pub struct SharedInner {
-    /// Those the stage's run held: per file, with a location column, in its file-local part; each with its columns
-    /// there, which the stage's preparation may have narrowed under the relation's name.
-    pub held: std::collections::BTreeMap<String, Option<Vec<(String, String)>>>,
-    /// Whether the stage's run has begun: a run of the stage's phase after it (one nested in it) is not the stage's.
-    pub started: bool,
-    /// The stage's memo program, whose entries the program's chunks read; set only where the stage's run was memoised.
-    pub plan: Option<super::memo::Program>,
-    /// Whether each of the stage's chunks wrote its files' entries (or read them from the memo): a chunk's rows not
-    /// attributable to its files left none, and the program then derives every relation itself.
-    pub complete: bool,
-    /// The stage's run's `ast` matchers, by their patterns: one the program runs too is matched twice.
-    pub matchers: BTreeSet<String>,
-}
+pub use crate::code_rule_dsl::logic::plan::corpus::phases::{SharedInner, SharedInners};
 
-/// The run's `Shared`, bound where its stage is cut, for the stage's run and the program's.
+/// The run's `Shared`s, one a layer of stages, bound where the stages are cut: each for its stage's run and the runs
+/// that read its stage's exports (a later layer's stage, and the program).
 #[derive(Clone, Default)]
-pub struct SharedBound(pub Option<Arc<Shared>>);
+pub struct SharedBound(pub Vec<Arc<Shared>>);
 
 #[cfg(test)]
 mod tests;

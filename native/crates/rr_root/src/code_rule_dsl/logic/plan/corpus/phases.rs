@@ -1696,6 +1696,41 @@ struct Ran {
     run: PhaseRun,
 }
 
+/// What a stage's run held for the programs that read its exports (decision 0734, `calls::Shared`).
+#[derive(Default)]
+pub struct SharedInner {
+    /// Those the stage's run held: per file, with a location column, in its file-local part; each with its columns
+    /// there, which the stage's preparation may have narrowed under the relation's name.
+    pub held: BTreeMap<String, Option<Vec<(String, String)>>>,
+    /// Whether the stage's run has begun: a run of the stage's phase after it (one nested in it) is not the stage's.
+    pub started: bool,
+    /// The stage's memo program, whose entries the program's chunks read; set only where the stage's run was memoised.
+    pub plan: Option<crate::code_rule_dsl::logic::plan::corpus::memo::Program>,
+    /// Whether each of the stage's chunks wrote its files' entries (or read them from the memo): a chunk's rows not
+    /// attributable to its files left none, and the program then derives every relation itself.
+    pub complete: bool,
+    /// The stage's run's `ast` matchers, by their patterns: one the program runs too is matched twice.
+    pub matchers: std::collections::BTreeSet<String>,
+}
+
+/// Each stage's `SharedInner` by its name, for the whole run (bound beside the run's stages made once, `phases`'s
+/// `StageMemo`): a stage two phases' programs both cut is run once, by the first to reach it, and the other's chunks
+/// read the entries that run left. Each program bound its own record before: the second's stayed empty, and it
+/// derived every relation again while the stage's run still held them all (the data layer's `staged_5422c9467f01`,
+/// 206 relations held, none read).
+#[derive(Clone, Default)]
+pub struct SharedInners(pub Option<std::sync::Arc<parking_lot::Mutex<HashMap<String, std::sync::Arc<parking_lot::Mutex<SharedInner>>>>>>);
+
+impl SharedInners {
+    /// Stage `name`'s record: the run's, or a new one where no run is bound.
+    pub fn of(name: &str) -> std::sync::Arc<parking_lot::Mutex<SharedInner>> {
+        match crate::code_rule_dsl::logic::profile::bound::<SharedInners>().0 {
+            Some(all) => all.lock().entry(name.to_owned()).or_default().clone(),
+            None => Default::default(),
+        }
+    }
+}
+
 /// A run's stages' exports, by stage, once each (decision 0733): a stage read by another stage's own run (layered
 /// stages: `facts` in that run plans the stages its program reads again, a stage never being given) takes the rows its
 /// run left, or waits for the run of it under way. Run again, the 50-file data layer's first stage made its rows twice
@@ -1873,6 +1908,8 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
     // The run's stages made once (`StageMemo`): bound by the run's own `facts`, read by every phase's run under it.
     let _memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(StageMemo(Some(Default::default()))));
+    // And what each stage's run held for the programs that read it (decision 0734), as long.
+    let _held = crate::code_rule_dsl::logic::profile::bound::<SharedInners>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(SharedInners(Some(Default::default()))));
     let plan = plan(prog, shape, dir.as_deref(), handed.as_ref())?;
     // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
     // `RERAIL_SOURCES_PHASE=off`) reads none.

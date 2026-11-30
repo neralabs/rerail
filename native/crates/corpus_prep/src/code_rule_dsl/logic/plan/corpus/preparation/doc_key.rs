@@ -143,11 +143,19 @@ fn document_facts(f: &Fields<'_>, rel: &str) -> bool {
     crate::code_rule_dsl::typing::file_local::document_column(rel).is_some() || (f.declared(rel) && f.types(rel).iter().any(|t| is_place(t)))
 }
 
-/// The keyed relations read by name from outside the rules: each keeps its name, read from its keyed form.
-fn named_outside(f: &Fields<'_>, rel: &str) -> bool {
+/// The keyed relations read by name from outside the rules: each keeps its name, read from its keyed form. A Rust
+/// form's read is not one: the form reads the keyed form in place, past its document (`NativeSpec::Form::skip`).
+fn named_outside(v: &Version, f: &Fields<'_>, rel: &str) -> bool {
+    use crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec;
     f.is_output(rel)
         || f.qualifiers_of(rel).iter().any(|q| q.starts_with("part:") || *q == crate::code_rule_dsl::logic::plan::fields::BY_NAME || *q == "extensible")
-        || f.natives_read().contains(rel)
+        || f.natives().iter().any(|n| {
+            n.reads.iter().any(|&r| v.rel_name(r) == rel)
+                && match &n.spec {
+                    ArchivedNativeSpec::Form { reads, demand, within, .. } => !reads.iter().any(|&r| v.rel_name(r) == rel) || demand.iter().any(|&r| v.rel_name(r) == rel) || within.is_some_and(|w| v.rel_name(w) == rel),
+                    _ => true,
+                }
+        })
         || f.demanded_or_gate(rel)
         || !f.tapes_of(rel).is_empty()
 }
@@ -480,7 +488,7 @@ impl ProgramPass for DocKey {
         let read_by_rules: BTreeSet<&str> = v.rules().flat_map(|r| r.reads().map(|a| v.rel_name(a.rel())).collect::<Vec<_>>()).collect();
         let run_level = |r: RuleRef<'_>, t: &Ties| {
             let h = v.rel_name(r.head().rel());
-            t.every && named_outside(&f, h) && !read_by_rules.contains(h) && !r.reads().any(|a| keyed.contains(v.rel_name(a.rel())) && !a.neg())
+            t.every && named_outside(v, &f, h) && !read_by_rules.contains(h) && !r.reads().any(|a| keyed.contains(v.rel_name(a.rel())) && !a.neg())
         };
         let by_id: BTreeMap<u32, RuleRef<'_>> = made.iter().map(|(r, _)| (r.id().0, *r)).collect();
         ties_of.retain(|id, t| !run_level(by_id[id], t));
@@ -506,7 +514,10 @@ impl ProgramPass for DocKey {
             // A native's rule (`dfs_first_memo`'s) is its reads as it reads them: by name (`named_outside`), each its
             // projection of the keyed form. Read keyed, at any document, no rule read the projection, and the native met
             // input relations nothing made.
-            if !r.reads().any(|a| keyed.contains(v.rel_name(a.rel()))) || f.native(head).is_some() {
+            // A Rust form's rule (its order, `forms::ordering_rule`) reads the keyed forms at any document, as the form
+            // reads them (below).
+            let form = f.native(head).is_some_and(|n| n.kind == crate::code_rule_dsl::logic::program_image::NativeKind::Form);
+            if !r.reads().any(|a| keyed.contains(v.rel_name(a.rel()))) || (f.native(head).is_some() && !form) {
                 b.keep(v, r);
                 continue;
             }
@@ -524,7 +535,7 @@ impl ProgramPass for DocKey {
             let pairs: Vec<(&str, &str)> = std::iter::once((DOC, doc_type.as_str())).chain(cols.iter().copied()).collect();
             b.fields().declare(&k, &pairs);
             qualifiers.extend(f.qualifiers_of(rel).into_iter().filter(|q| !q.starts_with("part:")).map(|q| (k.clone(), q.to_owned())));
-            if named_outside(&f, rel) {
+            if named_outside(v, &f, rel) {
                 let row: Vec<String> = (0..cols.len()).map(|i| format!("rr_c{i}")).collect();
                 let head: Vec<T<'_>> = row.iter().map(|s| T::Var(s.as_str())).collect();
                 // Read at its document, named: the projection is its document's rows, per file (the split places a
@@ -537,6 +548,27 @@ impl ProgramPass for DocKey {
         }
         if !qualifiers.is_empty() {
             b.fields().add_qualifiers(&qualifiers);
+        }
+        // Each Rust form's read of a keyed relation, of its keyed form, past its document (`NativeSpec::Form::skip`):
+        // read in place where it lies, with no projection made for it (`named_outside`).
+        {
+            use crate::code_rule_dsl::logic::program_image::Cell;
+            let rows = b.about_rows("native_form_read");
+            let to: BTreeMap<String, String> = keyed.iter().filter(|r| !own.contains_key(*r)).map(|r| (r.clone(), keyed_name(r))).collect();
+            let text = |b: &crate::code_rule_dsl::logic::program_image::Builder<'_>, c: Option<&Cell>| match c {
+                Some(Cell::Str(a)) => Some(b.text(*a).to_owned()),
+                _ => None,
+            };
+            if rows.iter().any(|r| text(b, r.get(3)).is_some_and(|t| to.contains_key(&t))) {
+                let mut out = crate::code_rule_dsl::logic::program_image::Rows::new();
+                for r in rows.iter() {
+                    match text(b, r.get(3)).and_then(|t| to.get(&t).cloned()) {
+                        Some(k) => out.push([r[0], r[1], r[2], Cell::Str(b.atom(&k)), Cell::Int(1)]),
+                        None => out.push(r),
+                    }
+                }
+                b.fields().set_about_rows("native_form_read", out);
+            }
         }
         // Each keyed relation's layout (`.layout`, decision 0361), its keyed form's: its columns one place on, past its
         // document. A key of the relation is one of the keyed form (a row's nodes name its document). Left on the name
