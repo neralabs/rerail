@@ -802,10 +802,43 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         // that binds no document negates it), as a `staged` one's do. The split places a reader of a cross-file relation
         // in the cross part by itself; the declaration kept here put a rule over one document's facts there too
         // (`er_reported_payload(p, …) :- er_site(d, …), doc(d, p, _)`), refused for its read of `doc` (decision 0727).
+        // Only a relation each of whose rules reads one document's rows (`one_document`) drops it: one joining two
+        // documents' rows (`pair(d, e, t) :- name_in(d, t), name_in(e, t), d < e`) is cross-file as written, and
+        // keeps it. Dropped there, the rule ran per document and wrote no column of `pair`.
+        // Each row of a read is one document's: a derived relation's at its placing columns (`FileLocal::placing`,
+        // decision 0665), a base relation's at its document column (`front::document_column`: `doc(d, p, _)`) and its
+        // nodes. A rule's variables placed in one row are one document; the rule reads one document where its rows'
+        // places are joined into one (`name_in(f, d) :- named_in(f, _), docof(f, d)`), and two where they are not
+        // (`pair(d, e, t) :- name_in(d, t), name_in(e, t)`). Not by column type: types are normalized (a `doc` column
+        // reads as `int`), and every number would be a document.
+        let one_document = |rel: &str| {
+            v.rules().filter(|r| v.rel_name(r.head().rel()) == rel).all(|r| {
+                let mut class: Vec<Vec<_>> = Vec::new();
+                for a in r.reads().filter(|a| !a.neg()) {
+                    let name = v.rel_name(a.rel());
+                    let args: Vec<_> = a.args().map(|t| t.var()).collect();
+                    let mut placed: Vec<_> = if derived(name) {
+                        staging.split.placing(name).iter().filter_map(|&c| args.get(c).copied().flatten()).collect()
+                    } else {
+                        let nodes = v.columns_of(name).into_iter().flatten().zip(&args).filter(|((_, t), _)| t == "node").filter_map(|(_, x)| *x);
+                        crate::code_rule_dsl::logic::front::document_column(name).and_then(|c| args.get(c).copied().flatten()).into_iter().chain(nodes).collect()
+                    };
+                    if placed.is_empty() {
+                        continue;
+                    }
+                    // The classes this row's places meet become one.
+                    let (meet, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut class).into_iter().partition(|c| c.iter().any(|x| placed.contains(x)));
+                    class = rest;
+                    placed.extend(meet.into_iter().flatten());
+                    class.push(placed);
+                }
+                class.len() <= 1
+            })
+        };
         let words: Vec<(String, String)> = v.qualifier_map().map_err(Error::Plan)?.into_iter()
             .filter(|(rel, _)| below.contains(rel) || !derived(rel))
             .flat_map(|(rel, ws)| ws.into_iter().map(move |w| (rel.clone(), w)))
-            .filter(|(rel, w)| !(w == crate::code_rule_dsl::typing::file_local::CROSS_FILE && staging.staged.contains(rel)))
+            .filter(|(rel, w)| !(w == crate::code_rule_dsl::typing::file_local::CROSS_FILE && staging.staged.contains(rel) && one_document(rel)))
             .collect();
         b.fields().set_qualifiers(&words);
         b.fields().retain_outputs(|_| false);
