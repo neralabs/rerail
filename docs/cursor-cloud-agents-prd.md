@@ -74,7 +74,8 @@ Rerail registers `preToolUse`, `postToolUse`, `postToolUseFailure`, `beforeSubmi
   follow-up turn alike; `postToolUse`'s `tool_output` is `{"file_path":…,"success":true}`, without the file's text.
 - **A file the agent's VM writes again to its artifacts folder comes back more than once:** the latest under its own
   name, each earlier upload as `<name>.<time>.<id>.conflict.<ext>` (2026-11-30). A reader of the artifacts takes the
-  file under its own name.
+  file under its own name. What the turn's last hook (`stop`) copies may not come back at all: once, the payload log
+  copied with its `stop` line arrived and a file the same hook copied next did not.
 
 ### What Rerail does today without `sessionStart` and `sessionEnd`
 
