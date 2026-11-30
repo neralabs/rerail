@@ -136,6 +136,15 @@ describe("a pack's .rerail rule that reads tool calls", { timeout: CHILD_TIMEOUT
     }
   });
 
+  it("never rejects: a folder it cannot make for the run is a failure that says why, and nothing is found", async () => {
+    const notAFolder = join(folder("rerail-rr-0721-scratch-"), "a-file");
+    writeFileSync(notAFolder, "");
+    const rule = { id: PUBLISH, mode: "steer" as const, documents: [{ path: join(TOOL_CALLS, "rules", `${PUBLISH}.rerail`) }], files: [], config: null };
+    const outcome = await rerailToolCallFindings([rule], bash("caught", PUSH), { scratch: notAFolder });
+    expect(outcome.findings).toEqual([]);
+    expect(outcome.failures).toEqual([expect.stringMatching(/^The \.rerail run at a tool call failed: ENOTDIR/u)]);
+  });
+
   it("steers at a session's call that uploads pack data, as a JSON tool-call rule does, and at no other", async () => {
     installPackDirectory(changed(TOOL_CALLS), "rr-tool-calls", undefined, "0.1.0");
     const root = folder("rerail-rr-0721-session-");

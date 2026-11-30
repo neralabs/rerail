@@ -22,6 +22,7 @@ import { leftRun, type RrRunEnd } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { stableJsonText } from "../stable-json.js";
 
 /**
  * The deadline of a run after an edit: 5 minutes. A steer later than that reaches an agent that has moved on, so a
@@ -291,7 +292,7 @@ export class RerailEditRuns implements RrRunOwner {
   }
 }
 
-/** What identifies a set of rules for a run: each rule's files, content and placement. */
+/** What identifies a set of rules for a run: each rule's files, content, placement and option values. */
 function rulesKey(rules: readonly RerailRuleEntry[]): string {
-  return JSON.stringify(rules.map(rule => [rule.id, rrRunPolicies([rule]), rule.provenance.payloadHash, rule.placement]));
+  return JSON.stringify(rules.map(rule => [rule.id, rrRunPolicies([rule]), rule.provenance.payloadHash, rule.placement, stableJsonText(rule.config) ?? ""]));
 }

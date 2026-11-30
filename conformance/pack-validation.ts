@@ -142,11 +142,6 @@ type Compiled =
 /** The engine's reading of each document of a `.rerail` rule: its document, then its parts. */
 const rerailDocumentsOf = (result: Extract<Compiled, { kind: "rerail" }>): [RerailDescription, ...RerailDescription[]] => [result.described, ...result.parts];
 
-/** A `.rerail` rule read as one description: its document's, with the violations of every document of it. */
-function wholeRerailRule(result: Extract<Compiled, { kind: "rerail" }>): RerailDescription {
-  return { ...result.described, violations: rerailDocumentsOf(result).flatMap(described => described.violations) };
-}
-
 /**
  * Check 3 on one rule's example pair: each path is in the rule's scope and the engine evaluates it, the caught example
  * produces one of the rule's violation codes and the passes example none.
@@ -1225,22 +1220,22 @@ function checkLinterSuppressions({ fail }: Validation, { port, document, gaps, o
 const NO_GAPS: SuppressionGaps = { unsuppressed: [], oxlintApart: [], biomeMissing: { clauses: [], rules: [] }, biomeAlone: [] };
 
 /**
- * The suppression gaps (`suppressionGaps`) of a `.rerail` port of `tool`'s `rule`, from the engine's reading of its
- * file (`described`): each violation's `suppress` lines read as a JSON port's `violation.suppress`, under the key
- * each line's tool stands for.
+ * The suppression gaps (`suppressionGaps`) of a `.rerail` port of `tool`'s `rule`, from the engine's reading of each
+ * of its files (`documents`: its document, then its parts): each violation's `suppress` lines read as a JSON port's
+ * `violation.suppress`, under the key each line's tool stands for, and in the language of the document stating it.
  */
-export function rerailSuppressionGaps(described: RerailDescription, tool: string, rule: string): SuppressionGaps {
+export function rerailSuppressionGaps(documents: readonly RerailDescription[], tool: string, rule: string): SuppressionGaps {
   const suppression = suppressionOf(tool);
-  return suppression === undefined ? NO_GAPS : suppressionGaps(rerailSuppressingViolations(described), suppression, tool, rule);
+  return suppression === undefined ? NO_GAPS : suppressionGaps(documents.flatMap(rerailSuppressingViolations), suppression, tool, rule);
 }
 
 /**
- * A port's suppression gaps: a `.rerail` rule's, as the engine read it (`described`), else those of its JSON document
- * at `path`; undefined for a document that does not read as one (check 1 reports it).
+ * A port's suppression gaps: a `.rerail` rule's, as the engine read each of its documents (`documents`), else those of
+ * its JSON document at `path`; undefined for a document that does not read as one (check 1 reports it).
  */
-function portGaps(path: string, port: Port, described: RerailDescription | undefined): SuppressionGaps | undefined {
+function portGaps(path: string, port: Port, documents: readonly RerailDescription[] | undefined): SuppressionGaps | undefined {
   const { tool, rule } = port.upstream;
-  if (described !== undefined) return rerailSuppressionGaps(described, tool, rule);
+  if (documents !== undefined) return rerailSuppressionGaps(documents, tool, rule);
   const suppression = suppressionOf(tool);
   if (suppression === undefined) return NO_GAPS;
   const violations = jsonSuppressingViolations(readFileSync(path, "utf8"));
@@ -1248,13 +1243,13 @@ function portGaps(path: string, port: Port, described: RerailDescription | undef
 }
 
 /**
- * Check 4 on one port's suppression comments, when its document exists and reads as a rule document. `described` is
- * the engine's reading of the rule that ships it, when that is written in `.rerail`.
+ * Check 4 on one port's suppression comments, when its document exists and reads as a rule document. `documents` is
+ * the engine's reading of each document of the rule that ships it, when that is written in `.rerail`.
  */
-function checkPortSuppression(validation: Validation, port: Port, exempt: boolean, owner: string | undefined, described: RerailDescription | undefined): void {
+function checkPortSuppression(validation: Validation, port: Port, exempt: boolean, owner: string | undefined, documents: readonly RerailDescription[] | undefined): void {
   const path = join(validation.directory, port.policy);
   if (!existsSync(path)) return;
-  const gaps = portGaps(path, port, described);
+  const gaps = portGaps(path, port, documents);
   if (gaps === undefined) return;
   const found: PortSuppression = { port, document: documentPath(port.policy), suppression: suppressionOf(port.upstream.tool), gaps, owner };
   checkSuppressionExemption(validation, found, exempt);
@@ -1277,7 +1272,7 @@ async function checkPorts(validation: Validation, read: ReadPack, loaded: Loaded
   for (const port of loaded.pack.rules) {
     const owner = ports.ruleOfPort.get(port.id);
     const shipped = owner === undefined ? undefined : read.compiled.get(owner);
-    checkPortSuppression(validation, port, exempt.has(port.id), owner, shipped?.kind === "rerail" ? wholeRerailRule(shipped) : undefined);
+    checkPortSuppression(validation, port, exempt.has(port.id), owner, shipped?.kind === "rerail" ? rerailDocumentsOf(shipped) : undefined);
   }
 }
 

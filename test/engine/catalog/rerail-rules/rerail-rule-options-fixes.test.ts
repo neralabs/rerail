@@ -156,7 +156,7 @@ describe("check 4 on a .rerail port's suppress lines", { timeout: CHILD_TIMEOUT 
   const line = (tool: string, ...rules: string[]) => ({ tool, rules });
 
   it("finds no gap in curly's eslint, oxlint and biome lines on each violation", () => {
-    expect(rerailSuppressionGaps(curly(), "eslint", "curly")).toEqual({ unsuppressed: [], oxlintApart: [], biomeMissing: { clauses: [], rules: [] }, biomeAlone: [] });
+    expect(rerailSuppressionGaps([curly()], "eslint", "curly")).toEqual({ unsuppressed: [], oxlintApart: [], biomeMissing: { clauses: [], rules: [] }, biomeAlone: [] });
   });
 
   it("names a violation without its tool's rule, and one with ESLint's comments without Oxlint's", () => {
@@ -165,7 +165,7 @@ describe("check 4 on a .rerail port's suppress lines", { timeout: CHILD_TIMEOUT 
       { name: "B", suppress: [line("eslint", "curly"), line("oxlint", "curly")], fixes: [] },
       { name: "C", suppress: [], fixes: [] },
     ]);
-    expect(rerailSuppressionGaps(described, "eslint", "curly")).toMatchObject({ unsuppressed: ["C"], oxlintApart: ["A"] });
+    expect(rerailSuppressionGaps([described], "eslint", "curly")).toMatchObject({ unsuppressed: ["C"], oxlintApart: ["A"] });
   });
 
   it("reads Ruff's and flake8's lines as noqa codes, and a PHP_CodeSniffer sniff's message codes as its sniff", () => {
@@ -174,8 +174,16 @@ describe("check 4 on a .rerail port's suppress lines", { timeout: CHILD_TIMEOUT 
       { name: "Y", suppress: [line("noqa", "E501")], fixes: [] },
       { name: "Z", suppress: [line("flake8", "W291")], fixes: [] },
     ]);
-    expect(rerailSuppressionGaps(ruff, "ruff", "E501").unsuppressed).toEqual(["Z"]);
+    expect(rerailSuppressionGaps([ruff], "ruff", "E501").unsuppressed).toEqual(["Z"]);
     const phpcs = withViolations("php", [{ name: "L", suppress: [line("phpcs", "Generic.Files.LineLength.TooLong")], fixes: [] }]);
-    expect(rerailSuppressionGaps(phpcs, "phpcs", "Generic.Files.LineLength").unsuppressed).toEqual([]);
+    expect(rerailSuppressionGaps([phpcs], "phpcs", "Generic.Files.LineLength").unsuppressed).toEqual([]);
+  });
+
+  it("reads each document's violations in its own language: a Vue part needs no suppress biome, a TypeScript part does", () => {
+    const eslintOnly = [line("eslint", "curly"), line("oxlint", "curly")];
+    const typescript = withViolations("typescript", [{ name: "T", suppress: eslintOnly, fixes: [] }]);
+    const vue = withViolations("vue", [{ name: "V", suppress: eslintOnly, fixes: [] }]);
+    expect(rerailSuppressionGaps([typescript, vue], "eslint", "curly").biomeMissing.clauses).toEqual(["T"]);
+    expect(rerailSuppressionGaps([vue, typescript], "eslint", "curly").biomeMissing.clauses).toEqual(["T"]);
   });
 });

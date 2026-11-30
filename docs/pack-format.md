@@ -304,10 +304,11 @@ tool_calls`) is a conversation rule (below).
   under `parts` as `rules/<id>.<part>.rerail`, the part named for what it reads (`rules/<id>.php.rerail`,
   `rules/<id>.shell.rerail` for shell scripts read as text). They are one rule: one id, one on or off, one mode, one
   pack.json entry with one example pair, and the options any of them reads, whose values every one of them is given.
-  Each part carries the rule's id, revision and `.mode`, and reads tool calls if the first does; a part that does not
-  is refused, naming the part. The rule's `.description` is its first document's; its codes and violations are every
-  document's. A run runs each document as a policy and reports every finding under the rule's id; a write starts a
-  run when any document's `.language` and `.scope` take the file.
+  Each part carries the rule's id, revision and `.mode`, and reads tool calls exactly when the rule's first document
+  does (all of a rule's documents read files, or all read tool calls); a part that does not is refused, naming the
+  part. The rule's `.description` is its first document's; its codes and violations are every document's. A run runs
+  each document as a policy and reports every finding under the rule's id; a write starts a run when any document's
+  `.language` and `.scope` take the file.
 
   ```json
   { "id": "rerail-generator-placement", "document": "rules/rerail-generator-placement.rerail", "parts": ["rules/rerail-generator-placement.php.rerail", "rules/rerail-generator-placement.python.rerail", "rules/rerail-generator-placement.shell.rerail"], "title": "…", "group": "…", "examples": { … } }
@@ -785,7 +786,7 @@ conformance check (`npm run test:conformance`), not here.
      object with a `match` and no `format`, `parseConversationRule`) whose every pattern the engine accepts
      (`engineRegexIssues`); or a `.rerail` file the engine reads and checks (types and domains, with its includes) and
      whose `.policy` id is the entry's and that is on no `block` mode; each of its parts too, carrying the rule's id,
-     revision and `.mode`, and reading tool calls if the rule's document does.
+     revision and `.mode`, and reading tool calls exactly when the rule's document does.
    - Candidates need not compile. Every rule document under `candidates/` (each JSON file in a `rules/` directory
      there, and any file there whose `format` names a policy, an older `<name>.policy/v<n>` included) must be
      `rerail.policy/v1` or a conversation rule, sit in a `rules/` directory and be named `<id>.json`
@@ -801,8 +802,8 @@ conformance check (`npm run test:conformance`), not here.
    comments of the tool it ports: one with no port entry sets none, and a port sets only its tool's (ESLint's family:
    `eslint`, `oxlint`, `biome`; Ruff: `ruff`, `noqa`, `flake8`; Bandit: `nosec`; Clippy, PHPStan, Psalm,
    PHP_CodeSniffer and SQLFluff: their own). Check 4 holds a `.rerail` port to the suppression conditions below as it
-   does a JSON port, over the violations of every document of it. The conformance gate counts a `.rerail` rule as own
-   without a `conformance.json`.
+   does a JSON port, over the violations of every document of it, each in its own document's language (a Vue part's
+   need no `suppress biome`). The conformance gate counts a `.rerail` rule as own without a `conformance.json`.
 3. **Examples.** A `caught` example must produce a violation of its rule and a `passes` example none, for `pack.json`'s
    examples and a candidate's in `conformance.json`. Each is evaluated alone through the engine, as a one-file
    repository at its `path` (`evaluateExample` in `conformance/pack-validation.ts`). The path must be in the rule's

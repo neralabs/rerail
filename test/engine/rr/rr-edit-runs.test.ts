@@ -313,6 +313,21 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     expect(finished[1]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
   });
 
+  it("kills the run when only a rule's option values change, and runs its files again with the new values", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const rules = [assert];
+    const { runs, finished, edits, write } = session(rules);
+    write(1, written("a.py"));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(runs[0]!.run.options).toEqual({});
+    rules[0] = { ...assert, config: { ceiling: 3 } };
+    edits.rulesChanged();
+    expect(runs[0]!.run.signal?.aborted).toBe(true);
+    expect(finished).toEqual([{ status: "superseded" }]);
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(runs[1]!.run.options).toEqual({ [policyOf(assert)]: { ceiling: 3 } });
+  });
+
   it("leaves the run going when a rule that takes none of its files changes, is turned on or is turned off", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const templates = rule("rr-templates", [{ folder: "", mode: null }], { include: ["**/*.html"], exclude: [], text: [] });

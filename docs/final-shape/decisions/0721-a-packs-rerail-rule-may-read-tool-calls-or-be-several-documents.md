@@ -56,8 +56,9 @@ not ship in a pack:
    one's `suppress` lines to the rule's port; check 3 runs the examples with every document of the rule, and runs
    every document's `.test` blocks. A tool-call rule's examples are commands, as a JSON `tool:*` rule's: each is run
    as a Bash call whose `command` is its text, through `rerailToolCallFindings`, the path a session's call takes.
-   Check 4 reads a port's suppression over every document's violations. A rule that reads tool calls or has parts
-   needs the release that first runs it, 0.2.3: an older core refuses both and leaves the pack out, so check 5 holds
+   Check 4 reads a port's suppression over every document's violations, each in its own document's language (Biome's
+   comments go only with the languages that honour them). A rule that reads tool calls or has parts needs the release
+   that first runs it, 0.2.3: an older core refuses both and leaves the pack out, so check 5 holds
    such a pack's `rerail.core` to `RERAIL_RULE_FEATURES_SINCE`, as for fixes and suppression comments. Check 8 asks a
    tool-call rule for no `.description`, as a conversation rule has none (the shipped translation gives none), and
    checks one it gives; a rule of several documents is described by its first.

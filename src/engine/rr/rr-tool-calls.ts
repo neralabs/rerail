@@ -63,24 +63,38 @@ function outcomeOf(outcome: RrRunOutcome, rules: readonly RerailToolCallRule[]):
   return { findings, failures: outcome.failures.map(failure => `The .rerail engine could not run ${failure.policy ?? "a rule"} at a tool call: ${failure.message}`) };
 }
 
+/** Where a run at a tool call makes its empty corpus folder (`scratch`, the system's temporary folder unless given), and what stops it. */
+export interface RerailToolCallRunOptions {
+  readonly signal?: AbortSignal;
+  readonly scratch?: string;
+}
+
 /**
  * The findings of `rules` at `call`, in one run whose corpus is an empty folder: such a rule reads the call and no
  * file. A rule whose file changed since the catalog read it is left out, with a failure, as a checkout's run leaves
- * it out (`rr-rule-files.ts`). Never rejects for a run that fails: its failure says why.
+ * it out (`rr-rule-files.ts`). Never rejects: a run that fails, or a folder that cannot be made, is a failure that
+ * says why; a folder that cannot be removed afterwards is noted on stderr and costs no finding.
  */
-export async function rerailToolCallFindings(rules: readonly RerailToolCallRule[], call: RrToolCall, signal?: AbortSignal): Promise<RerailToolCallOutcome> {
+export async function rerailToolCallFindings(rules: readonly RerailToolCallRule[], call: RrToolCall, options: RerailToolCallRunOptions = {}): Promise<RerailToolCallOutcome> {
   const { rules: unchanged, failures } = unchangedRules(rules);
   const changed = failures.map(failure => failure.message);
   if (unchanged.length === 0) return { findings: [], failures: changed };
-  const root = await mkdtemp(join(tmpdir(), "rerail-tool-call-"));
+  let root: string | undefined;
   try {
+    root = await mkdtemp(join(options.scratch ?? tmpdir(), "rerail-tool-call-"));
     const outcome = await runRerailPolicies({
       root, policies: rrRunPolicies(unchanged), options: rrRunOptions(unchanged), toolCalls: [call], deadlineMs: TOOL_CALL_DEADLINE_MS,
-      ...(signal === undefined ? {} : { signal }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     const found = outcomeOf(outcome, unchanged);
     return { findings: found.findings, failures: [...changed, ...found.failures] };
+  } catch (error) {
+    return { findings: [], failures: [...changed, `The .rerail run at a tool call failed: ${error instanceof Error ? error.message : String(error)}`] };
   } finally {
-    await rm(root, { recursive: true, force: true });
+    if (root !== undefined) {
+      await rm(root, { recursive: true, force: true }).catch((error: unknown) => {
+        process.stderr.write(`rerail: a .rerail run at a tool call left its folder ${root}: ${error instanceof Error ? error.message : String(error)}\n`);
+      });
+    }
   }
 }
