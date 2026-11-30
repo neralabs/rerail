@@ -10,8 +10,10 @@ This page describes Rerail's default behaviour. Some of it changes with your cod
 
 Deterministic. A code rule is a pattern over a file's text, path or syntax tree, and Rerail's native engine matches
 it. No model decides whether code breaks a rule: not your coding agent, and not a hosted LLM. The same edit against
-the same rules gives the same findings. The engine's limits on work and file size count the input, not the time a check
-takes, so a busy machine does not change the result.
+the same rules gives the same findings. For JSON code rules, the engine's limits on work and file size count the input,
+not the time a check takes, so a busy machine does not change the result. A `.rerail` run also has budgets of time,
+memory and threads: a run that hits one records a `budget-exceeded` gap for its rules instead of findings,
+and `RERAIL_RR_DEADLINE_MS` raises the deadline ([Rules written in .rerail](reference.md#rules-written-in-rerail)).
 
 Your coding agent has two main parts in it:
 
@@ -23,9 +25,9 @@ Your coding agent has two main parts in it:
 <details>
 <summary>Where a model is involved</summary>
 
-Conversation rules, which match what the agent says or does by meaning, score similarity with a small embedding model
-bundled with Rerail, run on your machine. They are [internal testing](internal-testing.md): experimental, and off
-unless you turn them on. Code rules never use it.
+Cosine conversation rules, which match what the agent says by meaning, score similarity with a small embedding model
+bundled with Rerail, run on your machine. Tool-call conversation rules match patterns and use no model. Both kinds are
+[internal testing](internal-testing.md): experimental, and off unless you turn them on. Code rules never use a model.
 
 </details>
 
@@ -118,7 +120,8 @@ that file shows it:
 
 1. **In the same file:** a call sits inside the class, function or block it must not be in.
 2. **In the names:** a module or package marks the boundary, which a rule reads through the file's imports, under
-   any alias.
+   any alias, in Python, PHP, Rust and TypeScript ([what a rule can
+   ask](architecture-rule-examples.md#what-a-rule-can-and-cant-check)).
 3. **In the layout:** a folder or file name says which layer a file is in.
 
 Some constructs look further: at the nearest package manifest, or at how functions call each other across the
