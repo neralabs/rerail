@@ -46,11 +46,22 @@ in_body(n, f) :- (kind(n, "lexical_declaration") ; kind(n, "function_declaration
 // own(site, f): the declaration at site belongs to top function f's own scope: its nearest function is f.
 .decl own(site: node, f: node)
 own(site, f) :- ref_site(_, site), nearest(site, f, function_kind), top(f).
-// reads_component(v, f): v reads a name of f's own scope (a type name too).
+// reads_component(v, f): v reads a name of f's own scope (a type name too), or one of f's type parameters.
 .decl reads_component(v: node, f: node)
 reads_component(v, f) :- candidate(v, f), has(v, r, read_kind), ref_site(r, site), own(site, f).
+reads_component(v, f) :- candidate(v, f), has(v, r, "type_identifier"), type_param_read(r, f).
 .decl read_kind(k: symbol)
 read_kind("identifier"). read_kind("shorthand_property_identifier"). read_kind("type_identifier").
+// type_param_read(r, f): type name r reads a type parameter of top function f: `Row` in `[] as Column<Row>[]` inside
+// `function TypedGrid<Row>(…)`, unless a function or type between them declares a type parameter of that name. The
+// names library binds type parameters (more_site) but resolves no reference to them (ref_site), where the JSON rule's
+// `resolves.binding` did.
+.decl type_param_read(r: node, f: node)
+type_param_read(r, f) :- top(f), more_site(f, x, _, "type_param"), has(f, r, "type_identifier"), text(r, x),
+    !nearer_type_param(r, x, f).
+.decl nearer_type_param(r: node, x: symbol, f: node)
+nearer_type_param(r, x, f) :- top(f), has(f, r, "type_identifier"), text(r, x), more_site(o, x, _, "type_param"), o != f,
+    within(r, o), within(o, f).
 
 // candidate(v, f): the value of a const, or a function declaration, in top function f's body.
 .decl candidate(v: node, f: node)
@@ -104,8 +115,7 @@ invoked(r) :- field(c, "function", r), kind(c, "call_expression").
 invoked(r) :- field(c, "constructor", r), kind(c, "new_expression").
 // `const x: Box<T> = …` with T a type parameter of the component.
 .decl typed_by_component(d: node)
-typed_by_component(d) :- field(d, "type", a), has(a, t, "type_identifier"), ref_site(t, site),
-    inside(site, ps, "type_parameters"), child(f, ps, _), top(f).
+typed_by_component(d) :- field(d, "type", a), has(a, t, "type_identifier"), type_param_read(t, _).
 
 // escape(f, x): a name x declared in f's own scope is passed on by identity in f.
 .decl escape(f: node, x: symbol)
@@ -199,4 +209,34 @@ HOIST_STATIC_FUNCTION(g, x) :- static_function(g, f), !reads_component(g, f), fi
         export const ShortcutTable = () => <Table columns={columns} />;
         ```
     .expect no _
+.end
+
+// A value typed by, or cast to, a type the component's own type parameter fills cannot move to module scope; a
+// generic function inside it that declares a type parameter of the same name reads its own.
+.test a_value_that_reads_the_components_type_parameter_is_not_reported exactly
+    .fixture "src/grid/TypedGrid.tsx" ```
+        import { Grid, Column } from './Grid';
+
+        export function TypedGrid<Row>({ rows }: { rows: Row[] }) {
+          const columns = [] as Column<Row>[];
+          return <Grid rows={rows} columns={columns} />;
+        }
+        ```
+    .fixture "src/table/DataTable.tsx" ```
+        import { Table, type ColumnDef } from './Table';
+
+        export function DataTable<TRow>({ rows }: { rows: TRow[] }) {
+          const columns: ColumnDef<TRow>[] = [{ id: 'select' }];
+          return <Table rows={rows} columns={columns} />;
+        }
+        ```
+    .fixture "src/list/List.tsx" ```
+        import { Items } from './Items';
+
+        export function List<T>({ rows }: { rows: T[] }) {
+          const render = <T,>(item: T) => item;
+          return <Items rows={rows} render={render} />;
+        }
+        ```
+    .expect "HOIST_STATIC_VALUE" at "src/list/List.tsx":4
 .end
