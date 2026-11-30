@@ -672,7 +672,12 @@ pub struct Rel { table: String, types: Vec<u8>, pub k: usize, pub n: usize, data
              /// The room past its rows its wave's writers write their rows into, where they will lie (decision 0353
              /// step 6, row 8; `Fresh`), from the first row a wave derives for it until the wave's end takes them
              /// (`push_fresh`). Nothing is pushed while it is open.
-             room: std::sync::OnceLock<Arc<rows::WaveRoom>> }
+             room: std::sync::OnceLock<Arc<rows::WaveRoom>>,
+             /// A set relation's rows `0..members_n` by their values' hash (`keys::RowSet`, in its rows' block): a
+             /// head row a rule derives again is found there as it is offered (`Fresh::offer`) and never written,
+             /// sorted or merged (on flow0, 2.17M derived for 567k kept). Filled to `n` as each wave's rows land
+             /// (`push_fresh`); read only while it holds every row (`members_n == n`).
+             members: keys::RowSet, members_n: usize }
 
 /// A key a relation's layout declares (decision 0361 step 6): its columns, and an index of the relation's rows by
 /// them in its block (`keys::KeyMap`), each key's first live row. A second live row of a key breaks the fact.
@@ -808,7 +813,7 @@ impl Rel {
         Rel { table: table.to_string(), types: types.to_vec(), k, n: 0, data: Rows::new(k), stored: 0, lo: 0, hi: 0, wave: 0,
               idx: vec![Index::led((0..k).collect())], serves: vec![Vec::new()], indexed: 0, pending: keys::RowSet::default(),
               sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: Default::default(), from: None,
-              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, stats_dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new() }
+              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, stats_dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0 }
     }
     /// Its first order's columns: the order its rows are noted sorted in (`Sorted::note`), by value (no order carries
     /// a tag, decision 0187 P1), which a device writes a head's rows in.
@@ -995,7 +1000,7 @@ impl Rel {
                    // Its rows' bounds as its kept relation's (read once there); a relation it cannot read so, none.
                    ranges: (0..k).map(|c| old.col_range(c).unwrap_or(if old.n > 0 { [i64::MIN, i64::MAX] } else { [i64::MAX, i64::MIN] })).collect(),
                    dead, ndead, summaries: Default::default(), sorted: old.sorted.clone(), from, level,
-                   lbase: 0, leveled: true, stats: old.stats.clone(), stats_dead: old.dead.clone(), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new() })
+                   lbase: 0, leveled: true, stats: old.stats.clone(), stats_dead: old.dead.clone(), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0 })
     }
     /// `based`'s relation, made from `old`'s rows less those of `gone` rather than in place (compacted).
     fn compacted(table: &str, types: &[u8], old: &InRel, gone: Option<&InRel>) -> Rel {
@@ -1026,6 +1031,44 @@ impl Rel {
     #[inline]
     fn dead(&self, id: u32) -> bool {
         is_dead(&self.dead, id) || (self.cap != u32::MAX && self.level.get(id as usize).is_some_and(|&l| l >= self.cap))
+    }
+    /// `members` filled to `n`: its rows `members_n..n` put in (a set relation's: a lattice folds by its key map).
+    fn members_to_n(&mut self) {
+        if self.lat.is_some() {
+            return;
+        }
+        if self.members_n > self.n {
+            self.members = keys::RowSet::default();
+            self.members_n = 0;
+        }
+        let (k, lo, hi) = (self.k, self.members_n, self.n);
+        if lo == hi {
+            return;
+        }
+        self.members.reserve(&self.data, k, hi - lo);
+        for id in lo..hi {
+            self.members.insert(&self.data, k, id as u32);
+        }
+        self.members_n = hi;
+    }
+    /// `members` given rows `from..from + tags.len()` by their tags, as they land after every row it holds.
+    fn members_tagged(&mut self, from: usize, tags: &[u32]) {
+        if self.lat.is_some() || self.members_n != from || tags.is_empty() {
+            return;
+        }
+        self.members.insert_tagged(&self.data, self.k, from as u32, tags);
+        self.members_n = from + tags.len();
+    }
+    /// Whether a live row equal to `row` (of hash `h`, `rerail_blocks::key_hash`'s) is held, by `members`, when it
+    /// holds every row (`None`: it does not).
+    #[inline]
+    fn holds(&self, row: &[i64], h: u64) -> Option<bool> {
+        (self.lat.is_none() && self.members_n == self.n).then(|| self.members.find_hashed(&self.data, self.k, row, h, |id| self.dead(id)).is_some())
+    }
+    /// What the dead rows a held row's test reads depend on: its rows, those killed, and the level cap.
+    #[inline]
+    fn liveness(&self) -> (usize, usize, u32) {
+        (self.n, self.ndead, self.cap)
     }
     fn row(&self, id: usize) -> Row { self.data.row(id as u32, self.k) }
     /// Row `id`'s value in column `c`, read where it lies.
@@ -1200,6 +1243,7 @@ impl Rel {
     fn push_fresh(&mut self, f: Fresh, pend: bool) -> bool {
         let (from, placed, host_placed) = (self.n, !f.placed.is_empty(), f.host_placed);
         let new = self.push_fresh_rows(f, pend);
+        self.members_to_n();
         // A declared key's check over the rows written (decision 0361 step 6). Rows a GPU placed are not read on the
         // host (decision 0384: no host work on the Metal path): their key's check is the device's, left open. Rows the
         // host's run of the program placed are this CPU's, checked here.
@@ -1309,6 +1353,7 @@ impl Rel {
             }
         }
         debug_assert!(room.is_some() || f.n == 0, "a wave's rows with no room");
+        let tags: Option<Vec<u32>> = (!f.untagged && f.tags.len() == f.end).then(|| keep.iter().map(|&q| f.tags[q as usize]).collect());
         drop(f);
         // Each lot by its place in `placed` (`in_order` names them so).
         let lots: Vec<(usize, (Placed, Option<Vector<u32>>))> = placed.into_iter().enumerate().filter(|(_, (p, _))| !matches!(p, Placed::Wave { .. })).collect();
@@ -1319,6 +1364,9 @@ impl Rel {
                 room.lay_out(&src, None);
                 room.finish(&mut self.data, src.len() as u32);
             }
+        }
+        if let Some(tags) = tags {
+            self.members_tagged(from, &tags);
         }
         // The lots' rows come after the room's, in the lots' order.
         let mut at = from + src.len();
@@ -1735,25 +1783,32 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    seen: Seen,
                    /// Each span's columns where their values lie (`SpanCol`, `k` a span), resolved as the span is
                    /// claimed: a row is written, and compared with a row offered again, one access a value.
-                   span_cols: Vec<SpanCol> }
+                   span_cols: Vec<SpanCol>,
+                   /// The relation's rows and dead ones (`Rel::liveness`) when its rows past `settled` were each
+                   /// found not held as offered (`Rel::holds`); `unchecked`: one was written without that test (`add`,
+                   /// a relation `members` did not cover, a change of its rows or their values since). The settle
+                   /// then tests none of them against the relation again.
+                   checked: Option<(usize, usize, u32)>, unchecked: bool,
+                   /// Another writer's rows were absorbed (`absorb`): they may repeat these (each writer's `seen` its
+                   /// own), so the settle drops the repeats.
+                   absorbed: bool,
+                   /// Each slot's hash's tag (`keys::RowSet::tag`), made as its row was offered: the relation's set
+                   /// takes them as the rows land (`Rel::members_tagged`). `untagged`: a row came without one.
+                   tags: Vector<u32>, untagged: bool }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
 /// the settle as before. A settle moves rows (`rows::permute`), an absorb or a change of values (`map_rows`) adds or
 /// changes them: then `stale`, made again from the rows at the next offer.
 #[derive(Default)]
-struct Seen { table: Vector<u64>, n: usize, stale: bool }
+struct Seen { table: Vector<u64>, n: usize, stale: bool, last: usize }
 
 impl Seen {
-    /// A row's hash (FxHash's step over its values, then a finishing mix).
+    /// A row's hash: the key map's (`rerail_blocks::key_hash`), so the relation's set (`keys::RowSet`) is asked
+    /// with the same one.
     #[inline(always)]
     fn hash(vals: impl Iterator<Item = i64>) -> u64 {
-        let mut h = 0u64;
-        for v in vals {
-            h = (h.rotate_left(5) ^ v as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-        h ^= h >> 31;
-        h.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        vals.fold(rerail_blocks::SEED, rerail_blocks::mix)
     }
     /// The slot of a row of hash `h` for which `same` holds, or else `q` entered as the row's (`None`).
     #[inline]
@@ -1769,6 +1824,7 @@ impl Seen {
             if e == 0 {
                 self.table[i] = tag << 32 | u64::from(q + 1);
                 self.n += 1;
+                self.last = i;
                 return None;
             }
             if e >> 32 == tag && same((e as u32) - 1) {
@@ -1795,6 +1851,12 @@ impl Seen {
     #[inline(always)]
     fn place(tag: u64) -> usize {
         (tag.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 16) as usize
+    }
+    /// The entry `find_or_add` added last taken out (its row was not written). The last placed, it ends its probe
+    /// run: no entry placed since was placed past it.
+    fn forget_last(&mut self) {
+        self.table[self.last] = 0;
+        self.n -= 1;
     }
     fn clear(&mut self) {
         self.table.iter_mut().for_each(|e| *e = 0);
@@ -2129,6 +2191,8 @@ impl Fresh {
         self.write(row, rel);
         self.seen.stale = true;
         self.lost = true;
+        self.unchecked = true;
+        self.untagged = true;
     }
     /// A row of the device's fixpoint and the round that made it (decision 0311: its level, above the run's base).
     pub fn add_leveled(&mut self, row: &[i64], round: u32, rel: &Rel) {
@@ -2158,8 +2222,21 @@ impl Fresh {
                 None => room.as_deref().is_some_and(|room| Slots { room, spans }.value(p, k, c) == v),
             })
         };
-        if seen.find_or_add(Seen::hash(row.iter().copied()), q, same).is_some() {
+        let h = Seen::hash(row.iter().copied());
+        if seen.find_or_add(h, q, same).is_some() {
             return;
+        }
+        // A row the relation holds is not written (`Rel::holds`); else it is new to the relation as it stands.
+        match rel.holds(row, h) {
+            Some(true) => {
+                self.seen.forget_last();
+                return;
+            }
+            Some(false) => match self.checked {
+                None => self.checked = Some(rel.liveness()),
+                Some(c) => self.unchecked |= c != rel.liveness(),
+            },
+            None => self.unchecked = true,
         }
         if !self.lost && self.n > self.settled && runs::known_beyond_runs() {
             let cols = &rel.idx[0].cols;
@@ -2173,8 +2250,15 @@ impl Fresh {
                 }
             }
         }
+        if !self.untagged && self.tags.len() == q as usize {
+            self.tags.push(keys::RowSet::tag(h));
+        } else {
+            self.untagged = true;
+        }
         self.write(row, rel);
-        if self.n - self.settled >= FRESH_BATCH.max(self.settled) {
+        // Within the wave, settled only where rows came unchecked (`unchecked`): those may repeat held rows. Rows
+        // each found new as offered repeat none, so the wave's end settles them once.
+        if self.unchecked && self.n - self.settled >= FRESH_BATCH.max(self.settled) {
             self.settle(rel);
         }
     }
@@ -2192,6 +2276,8 @@ impl Fresh {
         self.lost = true;
         self.breaks.clear();
         self.seen.stale = true;
+        self.unchecked = true;
+        self.untagged = true;
     }
     /// Drops the rows `rel` holds and the repeats: the rest, distinct, sorted by `rel`'s first order (so a wave's rows
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
@@ -2246,16 +2332,26 @@ impl Fresh {
         self.breaks.clear();
         self.lost = false;
         let rows_in = order.len();
-        order.dedup_by(|a, b| cmp(*a, *b).is_eq());
+        // Each found not held as it was offered (`Rel::holds`), the relation as it stands: none tested again; and,
+        // none absorbed, none a repeat of another (`seen`).
+        let checked = !self.unchecked && self.checked.is_none_or(|c| c == rel.liveness());
+        if !checked || self.absorbed {
+            order.dedup_by(|a, b| cmp(*a, *b).is_eq());
+        }
         // The new rows' check: rows pushed since the last wave (in no order yet), then the first order.
         let mut held = vec![false; order.len()];
-        let one_by_one = if rel.indexed < rel.n { order.len() } else { 0 };
-        if rel.indexed < rel.n {
-            for (h, &q) in held.iter_mut().zip(&order) {
-                *h = rel.contains(&data.row(q, k));
+        let one_by_one = if !checked && rel.indexed < rel.n { order.len() } else { 0 };
+        if !checked {
+            if rel.indexed < rel.n {
+                for (h, &q) in held.iter_mut().zip(&order) {
+                    *h = rel.contains(&data.row(q, k));
+                }
             }
+            rel.idx[0].held_sorted(&rel.data, k, &data, &order, |id| !rel.dead(id), &mut held);
         }
-        rel.idx[0].held_sorted(&rel.data, k, &data, &order, |id| !rel.dead(id), &mut held);
+        self.checked = None;
+        self.unchecked = false;
+        self.absorbed = false;
         let nheld = held.iter().filter(|&&h| h).count();
         // Merged with the settled rows (sorted, distinct, not held), less those the new rows repeat: the slots each
         // kept row comes from, in order.
@@ -2274,6 +2370,12 @@ impl Fresh {
         let runs = rel.idx[0].runs().saturating_sub(1) * order.len();
         runs::presorted::settled([1, u64::from(whole), rows_in as u64, order.len() as u64, one_by_one as u64, nheld as u64, settled as u64, src.len() as u64, runs as u64]);
         drop(order);
+        if !self.untagged && self.tags.len() == self.end {
+            let tags: Vector<u32> = src.iter().map(|&q| self.tags[q as usize]).collect();
+            self.tags = tags;
+        } else {
+            self.untagged = true;
+        }
         let levels = (!self.levels.is_empty()).then_some(&mut self.levels);
         rows::permute(self.end, &src, |q| data.row(q, k), |q, row| {
             // SAFETY: its slots are this writer's, and it alone reads and writes them now.
@@ -2302,6 +2404,8 @@ impl Fresh {
         if o.n == 0 {
             return;
         }
+        self.absorbed = true;
+        self.untagged = true;
         debug_assert_eq!(o.settled, o.n, "a morsel's rows are settled");
         if self.n == 0 {
             self.order = o.order.clone();
@@ -4595,16 +4699,27 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     }
     let mut new_rows = 0usize;
     if comp.write {
-        // Each relation's new rows into its table, many rows per statement (SQLite binds at most 32766 values).
+        // Each relation's new rows into its table, `WRITE_ROWS` rows a statement: one statement of that many rows a
+        // table, parsed once (cached) and bound again for each batch, its values read where they lie. (A statement of
+        // as many rows as SQLite binds, made anew each batch, was mostly SQLite parsing its text: 13% of flow0's run.)
+        const WRITE_ROWS: usize = 256;
         let store = comp.store.read().unwrap();
+        let sql = conn.sql()?;
         for (ri, rel) in store.rels.iter().enumerate() {
-            if comp.produced.contains(&ri) { continue; }
-            let per = (32000 / rel.k.max(1)).max(1);
+            if comp.produced.contains(&ri) || rel.stored >= rel.n { continue; }
+            let k = rel.k;
+            let per = (32000 / k.max(1)).clamp(1, WRITE_ROWS);
+            let insert = |m: usize| format!("INSERT INTO {} VALUES {}", crate::code_rule_dsl::logic::sql::table(&rel.table), vec![format!("({})", vec!["?"; k].join(", ")); m].join(", "));
+            let values = |lo: usize, hi: usize| rusqlite::params_from_iter((lo..hi).flat_map(move |i| (0..k).map(move |c| rel.value(i, c))));
+            let mut full = sql.prepare_cached(&insert(per))?;
             let mut id = rel.stored;
             while id < rel.n {
                 let end = (id + per).min(rel.n);
-                let holes = vec![format!("({})", vec!["?"; rel.k].join(", ")); end - id].join(", ");
-                conn.sql()?.execute(&format!("INSERT INTO {} VALUES {holes}", crate::code_rule_dsl::logic::sql::table(&rel.table)), rusqlite::params_from_iter(rel.data.to_vec(id, end, rel.k).iter()))?;
+                if end - id == per {
+                    full.execute(values(id, end))?;
+                } else {
+                    sql.prepare_cached(&insert(end - id))?.execute(values(id, end))?;
+                }
                 new_rows += end - id;
                 id = end;
             }
@@ -13385,7 +13500,10 @@ pub mod posted_tests {
                 }
             }
             assert!(!f.lost, "wave {w}: the batch kept its breaks");
-            assert!(f.breaks.len() * 20 < f.n - f.settled + 20, "wave {w}: few breaks");
+            // Few against the rows offered: a row the relation holds is dropped as it is offered (`Rel::holds`), so
+            // by the last waves most are never written, while each stretch's few rows out of order still break it.
+            assert!(f.breaks.len() * 20 < rows + 20, "wave {w}: few breaks");
+            assert!(w == 0 || f.n < rows, "wave {w}: rows the relation holds are not written");
             known.push_fresh(f, false);
             plain.push_fresh(g, false);
             assert_eq!((known.n, known.data.to_vec(0, known.n, 3)), (plain.n, plain.data.to_vec(0, plain.n, 3)), "wave {w}: the same rows in the same places");

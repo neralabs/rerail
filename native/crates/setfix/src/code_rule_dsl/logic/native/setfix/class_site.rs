@@ -517,19 +517,56 @@ impl Site for SetfixSite {
                         *x = rerail_blocks::mix(*x, v);
                     }
                 }
+                // The key columns a bucket's rows may differ in (those the index is not exact on).
                 let exact = o.exact;
-                let rows = &rel.rows;
-                for (j, &p) in at.iter().enumerate() {
-                    for &id in index.group(*gi, h[j]) {
-                        if is_dead(&rel.dead, id) || !(0..nk).all(|i| exact >> cols[i] & 1 != 0 || rows.get(id, cols[i]) == kv.get(i, j)) {
-                            continue;
-                        }
-                        push(pairs, p, id);
-                        if first {
-                            break;
-                        }
+                let mut test: Few<usize, KEYS> = Few::new();
+                for (i, &c) in cols.iter().enumerate().take(nk) {
+                    if exact >> c & 1 == 0 {
+                        test.push(i);
                     }
                 }
+                let rows = &rel.rows;
+                // The chunk's candidates, `CANDS` at a time: each live row's bucket's ids, then each tested column
+                // read for all of them at once (`Rows::gather`: each part, chunk and decoding resolved once a run of
+                // ids), compared, and the survivors given in order (a row's first alone where `first`).
+                const CANDS: usize = 512;
+                let mut cj = [0u16; CANDS];
+                let mut ci = [0u32; CANDS];
+                let mut vals = [0i64; CANDS];
+                let mut ok = [true; CANDS];
+                let mut m = 0;
+                let mut last: Option<u16> = None;
+                let mut flush = |m: usize, cj: &[u16; CANDS], ci: &[u32; CANDS], vals: &mut [i64; CANDS], ok: &mut [bool; CANDS], pairs: &mut _, last: &mut Option<u16>| {
+                    for (o, &id) in ok[..m].iter_mut().zip(&ci[..m]) {
+                        *o = !is_dead(&rel.dead, id);
+                    }
+                    for &i in test.iter() {
+                        rows.gather(cols[i], &ci[..m], &mut vals[..m]);
+                        let want = kv.col(i);
+                        for t in 0..m {
+                            ok[t] &= vals[t] == want[cj[t] as usize];
+                        }
+                    }
+                    for t in 0..m {
+                        if !ok[t] || (first && *last == Some(cj[t])) {
+                            continue;
+                        }
+                        *last = Some(cj[t]);
+                        push(pairs, at[cj[t] as usize], ci[t]);
+                    }
+                };
+                for (j, &hj) in h[..n].iter().enumerate() {
+                    for &id in index.group(*gi, hj) {
+                        if m == CANDS {
+                            flush(m, &cj, &ci, &mut vals, &mut ok, pairs, &mut last);
+                            m = 0;
+                        }
+                        cj[m] = j as u16;
+                        ci[m] = id;
+                        m += 1;
+                    }
+                }
+                flush(m, &cj, &ci, &mut vals, &mut ok, pairs, &mut last);
                 return;
             }
             _ => {}
