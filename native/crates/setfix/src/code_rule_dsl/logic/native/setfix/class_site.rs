@@ -1196,6 +1196,25 @@ fn prog_of<'r>(r: &'r Rec, keyed: &[usize], pre: &'r Preset) -> (Few<usize, SCAN
     (cols, p.with_preset(pre))
 }
 
+/// Whether each rule's class fit is printed (`RERAIL_CLASS_FIT=1`).
+fn fit_trace() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_FIT").is_some())
+}
+
+/// A rule with a class that a call gave to the walk, printed once a rule and reason (`RERAIL_CLASS_FIT=1`).
+fn refused(j: &JoinRule, why: &'static str) {
+    if !fit_trace() {
+        return;
+    }
+    static SEEN: std::sync::Mutex<Vec<(usize, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let key = (std::ptr::from_ref(j) as usize, why);
+    let mut seen = SEEN.lock().unwrap();
+    if !seen.contains(&key) {
+        seen.push(key);
+        eprintln!("class fit: {}: WALKED at this call: {why}", super::shape_key(j));
+    }
+}
+
 /// What a class run of a join returned: its head rows, and whether it ran (`None`: the walk goes on).
 pub(super) type Ran = Option<Result<u64>>;
 
@@ -1211,7 +1230,15 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
     // A level's pairs, where the walk reads them: its first two steps inputs' atoms, not for each value.
     let paired = paired.filter(|_| each.is_none() && matches!((j.steps.first(), j.steps.get(1)), (Some(Step::Atom { src: Src::In(..), .. }), Some(Step::Atom { src: Src::In(..), .. }))));
     let cut = collect.is_none();
-    let plan = match j.class[usize::from(cut)].get_or_init(|| plan(j, cut)) {
+    let plan = match j.class[usize::from(cut)].get_or_init(|| {
+        let p = plan(j, cut);
+        // `RERAIL_CLASS_FIT=1`: each rule's class or why it has none, once, as its plan is made (the rule alone
+        // decides it).
+        if fit_trace() {
+            eprintln!("class fit: {} [{}]: {}", super::shape_key(j), if cut { "cut" } else { "collect" }, p.as_ref().map_or_else(|why| format!("NONE: {why}"), |_| "class".to_owned()));
+        }
+        p
+    }) {
         Ok(p) => p,
         Err(why) => {
             if crate::code_rule_dsl::prof::on() {
@@ -1226,6 +1253,7 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a text part of a preset slot"), 1);
         }
+        refused(j, "a text part of a preset slot");
         return None;
     }
     // The pairs' second step a probe (the walk takes each pair on, none ending its loop), and a slot for the left
@@ -1234,10 +1262,12 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a level's pairs, the second step no probe"), 1);
         }
+        refused(j, "a level's pairs, the second step no probe");
         return None;
     }
     // Rows restricted at a step past the first (a cut's, read where another order reads them) are the walk's.
     if limit.as_ref().and_then(|l| l.only.as_ref()).is_some_and(|o| o.0 != 0) {
+        refused(j, "rows restricted at a step past the first");
         return None;
     }
     // The walk's screen (decision 0488, `join_filter`), chosen as the walk chooses it: a screen of the first step's
@@ -1250,6 +1280,7 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a screen asked a binding at a time"), 1);
         }
+        refused(j, "a screen asked a binding at a time");
         return None;
     }
     if m == Mode::Check {

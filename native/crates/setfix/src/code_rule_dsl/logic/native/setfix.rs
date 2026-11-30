@@ -123,6 +123,29 @@ pub mod residence;
 /// The relational lab's switch between the walk and the classes (`class_site::set_mode`).
 #[cfg(any(test, feature = "test-hooks"))]
 pub use class_site::set_mode as set_class_mode;
+
+/// The relational lab's write-back over the run's setting (`set_write_back`): 0 the run's, 1 on, 2 off.
+#[cfg(any(test, feature = "test-hooks"))]
+static TEST_WRITE_BACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the write-back over the run's (`TEST_WRITE_BACK`): the lab's timed runs without it (2), its checked run with
+/// it (1), the run's again (0).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_write_back(m: u8) {
+    TEST_WRITE_BACK.store(m, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a stratum's new rows are inserted into their tables at its end (`RERAIL_SETFIX_WRITE_BACK=0`: not; the
+/// rows stay where they lie, counted).
+fn write_back() -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    match TEST_WRITE_BACK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETFIX_WRITE_BACK").as_deref() != Ok("0"))
+}
 pub use class_site::class_names;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use class_site::take_checked as take_class_checks;
@@ -4753,7 +4776,13 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         replay::done(&record).map_err(|e| err(format!("the join lab's record of {name}: {e}")))?;
     }
     let mut new_rows = 0usize;
-    if comp.write {
+    // `RERAIL_SETFIX_WRITE_BACK=0`: the rows are kept where they lie and counted, not inserted into their tables
+    // (nothing after the stratum reads them through SQL: a measurement of the engine's own work).
+    let write_back = write_back();
+    if comp.write && !write_back {
+        let store = comp.store.read().unwrap();
+        new_rows = store.rels.iter().enumerate().filter(|(ri, _)| !comp.produced.contains(ri)).map(|(_, rel)| rel.n.saturating_sub(rel.stored)).sum();
+    } else if comp.write {
         // Each relation's new rows into its table, `WRITE_ROWS` rows a statement: one statement of that many rows a
         // table, parsed once (cached) and bound again for each batch, its values read where they lie. (A statement of
         // as many rows as SQLite binds, made anew each batch, was mostly SQLite parsing its text: 13% of flow0's run.)

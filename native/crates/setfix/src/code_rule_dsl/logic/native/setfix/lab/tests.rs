@@ -173,16 +173,24 @@ use rerail_blocks::vector::Vector;
             for &mode in &modes {
                 super::super::set_class_mode(mode);
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
-                for _ in 0..repeat.max(1) {
+                // Timed without the write-back (the rows into SQLite's tables, no part of the join), then once untimed
+                // with it, its tables' rows checked against the run's.
+                for check in std::iter::repeat_n(false, repeat.max(1)).chain([true]) {
+                    super::super::set_write_back(if check { 1 } else { 2 });
                     load(&db, true);
                     super::super::open(&db, &spec).unwrap();
                     let c0 = thread_cpu();
                     { let _run = crate::code_rule_dsl::logic::profile::test_run(); super::super::run(&db, &name, 0).unwrap(); }
-                    best = best.min((thread_cpu() - c0) * 1e3);
+                    if !check {
+                        best = best.min((thread_cpu() - c0) * 1e3);
+                    }
                     counts = super::super::step_counts(&db, &name).unwrap();
                     super::super::close(&db, &name).unwrap();
-                    right &= outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out));
+                    if check {
+                        right &= outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out));
+                    }
                 }
+                super::super::set_write_back(0);
                 sides.push((best, counts, right));
             }
             super::super::set_class_mode(0);
