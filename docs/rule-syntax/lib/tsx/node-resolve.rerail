@@ -138,10 +138,13 @@ pkg_ws_nearer(dir, root) :- pkg_ws_in(dir, root), pkg_ws_in(dir, r), strlen(r) >
 pkg_ws_in(dir, root) :- pkg_ws_rel(dir, root, rel), pkg_ws_pat(root, p, 0), glob(p, rel), !pkg_ws_out(dir, root).
 .decl pkg_ws_out(dir: symbol, root: symbol)
 pkg_ws_out(dir, root) :- pkg_ws_rel(dir, root, rel), pkg_ws_pat(root, p, 1), glob(p, rel).
-.decl pkg_ws_pat(root: symbol, p: symbol, neg: number)  // "./pkgs/*/" gives "pkgs/*"; "!x" is negated
-pkg_ws_pat(root, @replace_all(@replace_all(q, "^\\./", ""), "/+$", ""), n) :- package_field(root, k, raw),
+// "./pkgs/*/" gives "pkgs/*"; "!x" is negated; an extglob group "@(packages|apps)/*", which the plugin's matcher
+// reads, is the glob's alternatives "{packages,apps}/*".
+.decl pkg_ws_pat(root: symbol, p: symbol, neg: number)
+pkg_ws_pat(root, @replace_all(@replace_all(t, "@\\(([^()]*)\\)", "{${1}}"), "\\|", ","), n) :- package_field(root, k, raw),
     match("workspaces/([0-9]+|packages/[0-9]+)", k),
-    (prefix("!", raw), n = 1, q = substr(raw, 1, strlen(raw) - 1) ; !prefix("!", raw), n = 0, q = raw), q != "".
+    (prefix("!", raw), n = 1, q = substr(raw, 1, strlen(raw) - 1) ; !prefix("!", raw), n = 0, q = raw), q != "",
+    t = @replace_all(@replace_all(q, "^\\./", ""), "/+$", "").
 .decl pkg_ws_rel(dir: symbol, root: symbol, rel: symbol)  // dir's path from root, a package.json above it
 pkg_ws_rel(dir, "", dir) :- pkg_file(_, dir, _), dir != "", pkg_ws_pat("", _, _).
 pkg_ws_rel(dir, root, substr(dir, strlen(root) + 1, strlen(dir) - strlen(root) - 1)) :- pkg_file(_, dir, _),
