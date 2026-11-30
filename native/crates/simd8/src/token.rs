@@ -8,6 +8,9 @@ pub const KINDS: u32 = 13;
 pub const NO_TOKEN: u32 = 13;
 pub const REFUSED: u32 = 14;
 pub const LONG: u32 = 15;
+/// A long token's words in the long tokens' area (`<ukl/token.h>`): its record's start, its token's place, its five
+/// words, one unused.
+pub const LONG_WORDS: usize = 8;
 
 /// Token `t` (its end, kind, nodes, last node's start, refusal) of a record starting at `s`: its word, or `None`
 /// where it is long (stored whole).
@@ -24,13 +27,13 @@ pub fn pack(s: u32, t: [u32; 5]) -> Option<u32> {
     }
 }
 
-/// The five words of the token at word `w`, its record starting at `s`, the file's long tokens `long` (five words
-/// each).
+/// The five words of the token at word `w`, its record starting at `s`, the file's long tokens' area `long`
+/// (`LONG_WORDS` each).
 pub fn unpack(s: u32, w: u32, long: &[u32]) -> [u32; 5] {
     match w & 15 {
         NO_TOKEN => [0, NONE, 0, 0, NONE],
         REFUSED => [0, NONE, 0, 0, s + (w >> 4)],
-        LONG => core::array::from_fn(|k| long[5 * (w >> 4) as usize + k]),
+        LONG => core::array::from_fn(|k| long[LONG_WORDS * (w >> 4) as usize + 2 + k]),
         kind => [s + (w >> 16), kind, (w >> 4) & 15, s + ((w >> 8) & 255), NONE],
     }
 }
@@ -42,7 +45,12 @@ mod tests {
         for (s, t) in [(10, [12, 1, 1, 10, super::NONE]), (0, [0, super::NONE, 0, 0, super::NONE]), (7, [0, super::NONE, 0, 0, 9]), (5, [70_000, 0, 3, 60, super::NONE]), (5, [40, 0, 20, 30, super::NONE]), (5, [40, 0, 3, 300, super::NONE])] {
             match super::pack(s, t) {
                 Some(w) => assert_eq!(super::unpack(s, w, &[]), t),
-                None => assert_eq!(super::unpack(s, super::LONG, &t), t),
+                None => {
+                    let mut area = vec![s, 0];
+                    area.extend(t);
+                    area.push(0);
+                    assert_eq!(super::unpack(s, super::LONG, &area), t);
+                }
             }
         }
         assert!(super::pack(5, [70_000, 0, 3, 60, super::NONE]).is_none());

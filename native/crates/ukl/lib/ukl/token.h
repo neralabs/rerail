@@ -9,9 +9,12 @@
 //          past its start (most tokens: a leaf, or a leaf in its delimiters, short);
 //   13     no token;
 //   14     refused: bits 4..31 the byte refused at past its start;
-//   15     long (a field past its bits): bits 4..31 its slot among the file's long tokens, five words each after the
-//          tokens' room (the pool's `UKL_LEX_LONGS` counts them; past `UKL_LEX_LONG_ROOM` none is written, and the
-//          host runs the file again with room for them all).
+//   15     long (a field past its bits): bits 4..31 its slot in the file's long tokens' area.
+//
+// The long tokens' area: after the tokens' room, `UKL_TOKEN_LONG_WORDS` words a long token, each on its own (a kernel
+// over the area alone, launched apart from the token pass, has all it needs): its record's start, its token's place,
+// then its five words. The pool's `UKL_LEX_LONGS` counts them; past `UKL_LEX_LONG_ROOM` none is written, and the host
+// runs the file again with room for them all.
 
 #pragma once
 #include <ukl/lex_pool.h>
@@ -20,6 +23,7 @@
 #define UKL_TOKEN_NONE 13u
 #define UKL_TOKEN_REFUSED 14u
 #define UKL_TOKEN_LONG 15u
+#define UKL_TOKEN_LONG_WORDS 8u
 
 // Byte `q` (below 20) of the 5 little-endian words `w0`..`w4`: a lane block's bytes read once as aligned words (the
 // token pass's first bytes), each picked without an array (private byte arrays misread on the M3).
@@ -44,9 +48,14 @@ UKL_INLINE void ukl_token_put(UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32
     } else {
         uint32_t slot = ukl_atomic_add(&lx[UKL_LEX_LONGS], 1u);
         w = UKL_TOKEN_LONG | (slot << 4);
-        if (slot < lx[UKL_LEX_LONG_ROOM])
+        if (slot < lx[UKL_LEX_LONG_ROOM]) {
+            UKL_GLOBAL uint32_t* at = tokens + room + UKL_TOKEN_LONG_WORDS * slot;
+            at[0] = s;
+            at[1] = r;
             for (uint32_t k = 0u; k < 5u; k++)
-                tokens[room + 5u * slot + k] = t[k];
+                at[2u + k] = t[k];
+            at[7] = 0u;
+        }
     }
     tokens[r] = w;
 }
