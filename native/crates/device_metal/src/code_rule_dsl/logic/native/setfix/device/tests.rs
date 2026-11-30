@@ -917,6 +917,22 @@ head v0 v2");
         assert_eq!(rows[0].len(), 1 << 17);
     }
 
+    /// A set head's rows filed before its run under its table's name (`joins::set_rows_key`, as the planner files a
+    /// recursive head's rows measured before the run, `prior_stats`): its map made at that size, never grown. The same
+    /// closure with nothing filed grows its map (`a_set_heads_map_is_made_at_an_earlier_runs_rows`).
+    #[test]
+    fn a_set_heads_map_is_made_at_its_prior_rows() {
+        let at = |v: i64| v << 40;
+        let e: Vec<(i64, i64)> = (0..600i64).map(|i| (at(i), at(i + 1))).chain((0..598).map(|i| (at(i), at(i + 2)))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
+        let plan = crate::code_rule_dsl::logic::plan::joins::set_rows_key;
+        crate::code_rule_dsl::logic::plan::joins::note_set_rows(plan("q_prior"), (600 * 601 / 2) as f64);
+        let Some((rows, _, r)) = one_rule_run("prior", "q_prior", &e, &step) else { return };
+        assert_eq!(r.maps_grown, 0, "made at its prior rows: {r:?}");
+        assert_eq!(rows.len(), 600 * 601 / 2);
+    }
+
     /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
     #[test]
     fn a_set_dedups_large_map_with_a_held_filter_is_filtered() {

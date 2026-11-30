@@ -3604,7 +3604,13 @@ impl<'a> Run<'a, '_> {
         let nseeds = orders.len();
         for r in &rels {
             let seeded = est.get(r).copied().unwrap_or(0.0).max(1.0);
-            let card = prior_stats(&mut self.model, pf, r).map_or(seeded, |n| n.max(seeded));
+            let prior = prior_stats(&mut self.model, pf, r);
+            // A recursive head's rows measured before this run (statkeep's, decision 0747 step 5): its device map made
+            // at that size at once (`joins::set_rows`), not grown to it.
+            if let Some(n) = prior.filter(|_| scc.contains(r)) {
+                joins::note_set_rows(joins::set_rows_key(r), n);
+            }
+            let card = prior.map_or(seeded, |n| n.max(seeded));
             self.model.stats.card.insert(*r, card);
         }
         // Round 2 (decision 0123): the probes' statistics, and the whole plans' where one is made (below).

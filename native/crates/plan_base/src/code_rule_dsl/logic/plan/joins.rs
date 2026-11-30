@@ -417,6 +417,12 @@ pub fn set_rows(head: u64) -> Option<f64> {
     read(|m| m.set_rows.get(&[head, 0]).copied())
 }
 
+/// A set head's key in the memo of its rows (`set_rows`): its table's name, hashed (FNV-1a). The device's map and
+/// the planner's prior rows (`prior_stats`) both file by it.
+pub fn set_rows_key(table: &str) -> u64 {
+    table.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
 /// A recursive set head's rows at its component's end, for the chunks after this one (`set_rows`): the most stands.
 pub fn note_set_rows(head: u64, rows: f64) {
     write_filed(Op::SetRows { head, rows });

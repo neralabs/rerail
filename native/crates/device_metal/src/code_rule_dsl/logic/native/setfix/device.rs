@@ -4190,9 +4190,9 @@ fn set_rows_before(rel: &super::Rel) -> usize {
     crate::code_rule_dsl::logic::plan::joins::set_rows(set_rows_key(rel)).map_or(0, |r| r.max(0.0) as usize)
 }
 
-/// A set head's key in the run's memo of its rows (`joins::set_rows`): its table's name, hashed (FNV-1a).
+/// A set head's key in the run's memo of its rows (`joins::set_rows_key`).
 fn set_rows_key(rel: &super::Rel) -> u64 {
-    rel.table().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    crate::code_rule_dsl::logic::plan::joins::set_rows_key(rel.table())
 }
 
 /// Whether every rule into head `h` (`rules`) makes the same row of constants: a round's rows are then one row
