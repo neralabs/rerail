@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { codeRuleSchema, defaultRerailDatabasePath, sessionStartNote, type AdapterDelivery, type AdapterEvent, type RerailEventLoop } from "../../../src/engine/index.js";
 import { CLOUD_PROMPT_NOT_CAPTURED } from "../../../src/hosts/cursor/cursor-cloud-session.js";
 import { markCursorCloud } from "../../../src/hosts/cursor/cursor-cloud.js";
-import { handleCursorEvent, runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
+import { CURSOR_FOLLOWUP_LOOP_LIMIT, handleCursorEvent, runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
 import type { HookInput, HookOptions, HookOutput } from "../../../src/harness/index.js";
 import { answering, scriptedLoop, temporaryDirectories } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
@@ -180,6 +180,50 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     const local = daemonLoop();
     await handleCursorEvent(reply("local-session"), local, join(root, "local"));
     expect(local.events.map(event => event.kind)).toEqual(["user-prompt"]);
+  });
+
+  it("follows the end of the agent's run up with the steers held for it, each given once, up to the follow-up bound", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("held-session", root);
+    await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
+    await handleCursorEvent(run.result, daemonLoop(), storage, undefined, true);
+
+    // A steer the turn's end finds (the session's code rules opened after its edits): the follow-up carries it.
+    const followUp = await handleCursorEvent(run.stop, daemonLoop({ "turn-end": [steer("held-session", "Remove print.")] }), storage, undefined, true);
+    expect(followUp).toEqual({ followup_message: expect.stringContaining("Remove print.") });
+    expect(followUp.followup_message).toContain("Begin your next reply with these lines, exactly as written:\n`◆ Rerail · acme:no-print  steered`");
+    // Given at the stop, it is not given again at the next tool result.
+    expect(await handleCursorEvent(run.nextResult, daemonLoop(), storage, undefined, true)).toEqual({});
+
+    // A steer held from a preToolUse, which cannot carry it, goes out at the stop.
+    const call = { ...run.call, tool_use_id: "t3" };
+    expect(await handleCursorEvent(call, daemonLoop({ call: [steer("held-session", "Keep logging.")] }), storage, undefined, true)).toEqual({ permission: "allow" });
+    expect(await handleCursorEvent({ ...run.stop, loop_count: 1 }, daemonLoop(), storage, undefined, true)).toEqual({ followup_message: expect.stringContaining("Keep logging.") });
+
+    // At the bound, the stop carries nothing, and its steer waits for the next tool result.
+    const bound = { ...run.stop, loop_count: CURSOR_FOLLOWUP_LOOP_LIMIT };
+    expect(await handleCursorEvent(bound, daemonLoop({ "turn-end": [steer("held-session", "Remove print again.")] }), storage, undefined, true)).toEqual({});
+    expect(await handleCursorEvent({ ...run.nextResult, tool_use_id: "t4" }, daemonLoop(), storage, undefined, true))
+      .toEqual({ additional_context: expect.stringContaining("Remove print again.") });
+  });
+
+  it("gives a steer a tool result carried at that result only, not again at the end of the run", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("carried-session", root);
+    await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
+    const result = await handleCursorEvent(run.result, daemonLoop({ result: [steer("carried-session", "Remove print.")] }), storage, undefined, true);
+    expect(String(result.additional_context)).toContain("Remove print.");
+    expect(await handleCursorEvent(run.stop, daemonLoop(), storage, undefined, true)).toEqual({});
+  });
+
+  it("keeps a person's machine as it was: the end of the run carries no held steer without the missed-steer digest", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("local-held-session", root);
+    expect(await handleCursorEvent(run.stop, daemonLoop({ "turn-end": [steer("local-held-session", "Remove print.")] }), storage)).toEqual({});
+    expect(await handleCursorEvent(run.nextResult, daemonLoop(), storage)).toEqual({ additional_context: expect.stringContaining("Remove print.") });
   });
 });
 
