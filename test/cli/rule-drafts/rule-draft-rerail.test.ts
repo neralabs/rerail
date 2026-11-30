@@ -264,6 +264,18 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(failing.stderr).toContain("a .test block of ");
   });
 
+  it("leaves a fixture file name whose escapes are not JSON's to the engine, never failing on it itself", async () => {
+    const repo = repository();
+    const file = join(repo, "r.rerail");
+    writeFileSync(file, printRule("local-no-print", { fixture: "b\\q.py" }));
+
+    const added = await run("add", [file, "--repo", repo]);
+
+    expect(added.stderr).not.toContain("SyntaxError");
+    expect(added.stderr).not.toContain("JSON");
+    expect(`${added.stdout}${added.stderr}`).toContain("b\\q.py");
+  });
+
   it("saves a coding agent's edit of your approved rule as a copy, which waits for a person's approval", async () => {
     const repo = repository();
     const file = join(repo, "no-print.rerail");

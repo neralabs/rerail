@@ -982,9 +982,18 @@ function readRerailFile(file: string): RerailFile {
   return { path, source, id, described };
 }
 
-/** The fixture files (`.fixture "<path>" from "<file>"`) the `.rerail` rule at `path`, of text `source`, reads that are not there. */
+/**
+ * The fixture files (`.fixture "<path>" from "<file>"`) the `.rerail` rule at `path`, of text `source`, reads that are
+ * not there. A file name whose escapes are not JSON's (`"b\q.py"`) is left to the engine, whose test run names it.
+ */
 function missingFixtures(path: string, source: string): string[] {
-  const named = [...source.matchAll(/^\s*\.fixture\s+"(?:[^"\\\n]|\\.)*"\s+from\s+("(?:[^"\\\n]|\\.)*")/gmu)].map(match => JSON.parse(match[1]!) as string);
+  const named = [...source.matchAll(/^\s*\.fixture\s+"(?:[^"\\\n]|\\.)*"\s+from\s+("(?:[^"\\\n]|\\.)*")/gmu)].flatMap(match => {
+    try {
+      return [JSON.parse(match[1]!) as string];
+    } catch {
+      return [];
+    }
+  });
   return named.filter(file => !existsSync(resolve(dirname(path), file)));
 }
 
