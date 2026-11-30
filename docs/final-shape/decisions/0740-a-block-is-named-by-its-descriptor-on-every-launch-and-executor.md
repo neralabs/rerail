@@ -167,9 +167,16 @@ checked on that tree): the line above that both pass was stale from step 6 on.
   was not found there); the unbound words are looked for in the program's own buffers alone, not a lease a job
   reaches (another's, written as far as its owner wrote it). The test passes again; a region the launch never
   touched has nothing to compare, so it holds every region equal and some compared.
-- The index test is open: the CPU device builds the index of `[0, 3]` (its 2,000 rows in 1,009 of 2,048 buckets), but
-  row 0 is not in the bucket the host's probe hashes its key to; `[0]` to `[3]`, `[0, 1]` and `[0, 2]` agree, and
-  the build's hash (`dedup_lanes::ix_keys_lanes`) is the host's arithmetic. It failed at 0737 already.
+- The index test: the CPU device built the index of `[0, 3]` over `[0, 2]`'s key. Its parameters held `[0, 3]` when
+  their references were written, and `[0, 2]` when the program ran. The encoder found its parameters' addresses by
+  value (0737): any word equal to an address its job reached was made a reference. The key's columns 0 and 3, as one
+  word, are `3 << 32`, the host address the test's relation's block lay at on the M3, so that word was made the
+  block's reference (descriptor 2, offset 0), which reads as columns 0 and 2. It failed at 0737 already. A job now
+  names the words of its parameters that hold an address (`Job::p_refs`, its record's `Ref` fields in the join
+  program: an index's view directory, a copy's offset and view, a sum's, a gate's and a round's words), and a
+  stage's are its `v_dir`, `v_set` and `n_dir`; only those are made references. Over the tests that failed and
+  those of the texts and rooms, the typed words are the very words the search by value found. Device-metal 164 of
+  165 on the M3's CPU device and on its Metal.
 
 On the M1 Max no kernel is refused any more (the G13's 255), but 53 of device-metal's tests refused in the scans'
 check ("record 0's word at 0 holds 0x15…, in no buffer the program binds"): a reservation for the device alone (a

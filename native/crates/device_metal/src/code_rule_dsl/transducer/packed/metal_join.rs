@@ -2912,6 +2912,7 @@ impl Batch {
             job.names(ix.dir);
         }
         job.p = Some(ix.bytes().to_vec());
+        job.p_refs = vec![std::mem::offset_of!(IxParams, dir)];
         // It reads the relation and writes its index's room in the block, which no queued job reads.
         job.desc.l = job.reach(&buffer.buffer, 0, true)?;
         job.desc.rf = rel.far_reach(&mut job)?;
@@ -3409,6 +3410,7 @@ impl Batch {
             job.names(o);
         }
         job.p = Some(bytes.to_vec());
+        job.p_refs = vec![std::mem::offset_of!(CopyParams, off), std::mem::offset_of!(CopyParams, v_dir)];
         // A placed source: its rows' room the device's, its threads its own at most.
         let src_key = match src {
             Rows::Table(t) => {
@@ -3458,13 +3460,17 @@ impl Batch {
         let oa = job.reach(&offs.buffer, 0, true)?;
         let ta = job.reach(&total.0.buffer.buffer, 0, true)?;
         let mut p: Vec<u64> = vec![srcs.len() as u64, job.names(ta + 4 * total.1 as u64)];
+        // Its total's word, then each part's source and offset (`SumP`).
+        let mut refs = vec![8];
         let mut reads = Vec::new();
         for (i, (_, _, w, slot, _)) in srcs.iter().enumerate() {
             let wa = job.reach(&w.buffer.buffer, 0, false)?;
             reads.push(wa);
+            refs.extend([8 * p.len(), 8 * p.len() + 8]);
             p.extend([job.names(wa + 4 * *slot as u64), job.names(oa + 4 * i as u64)]);
         }
         job.p = Some(as_bytes(&p).to_vec());
+        job.p_refs = refs;
         job.count = 1;
         job.order(&reads, &[oa, ta]);
         self.queue(job)?;
@@ -3507,6 +3513,8 @@ impl Batch {
         }
         let mut job = Job::new(JobKind::Gate, 0, Stage::default());
         let mut p: Vec<u64> = vec![checks.len() as u64, 0];
+        // Each check's count and plus (`GateCheck`).
+        let mut refs = Vec::new();
         let mut reads = Vec::new();
         for (at, plus, cap) in checks {
             let wa = at.reach(&mut job, false)?;
@@ -3518,9 +3526,11 @@ impl Batch {
             let cap = u64::try_from(*cap).ok().filter(|&c| c <= u64::from(u32::MAX)).unwrap_or(u64::from(u32::MAX));
             // Check `t` after the gate's two words, three words a check.
             let room = rooms.iter().any(|r| r.0 == p.len() / 3);
+            refs.extend([8 * p.len(), 8 * p.len() + 8]);
             p.extend([wa, pa, cap | u64::from(plus.is_some()) << 32 | u64::from(room) << 33]);
         }
         job.p = Some(as_bytes(&p).to_vec());
+        job.p_refs = refs;
         job.rooms = rooms;
         job.count = checks.len();
         job.order(&reads, &[]);
@@ -3569,6 +3579,8 @@ impl Batch {
         // Its next the end until a park's release writes it (`Kit::release`).
         let p: Vec<u64> = vec![ra, 1 | u64::from(u32::MAX) << 32, u64::from(TAIL_END), 0, oa, 4 | 1 << 32];
         job.p = Some(as_bytes(&p).to_vec());
+        // Its round's word, its op's to and from (`RoundP`, `RoundOp`).
+        job.p_refs = vec![0, 24, 32];
         job.count = 1;
         job.jump = true;
         job.order(&[oa], &[ra]);
@@ -3597,6 +3609,8 @@ impl Batch {
         let mut job = Job::new(JobKind::Round, 0, Stage::default());
         let ra = job.reach(&round.buffer.buffer, 0, true)?;
         let mut p: Vec<u64> = vec![ra, u64::from(ops.len() as u32) | u64::from(max) << 32, u64::from(next) | u64::from(narrow) << 32];
+        // Its round's word, then each op's to and from (`RoundP`, `RoundOp`).
+        let mut refs = vec![0];
         let (mut reads, mut writes) = (Vec::new(), vec![ra]);
         let word = |job: &mut Job, at: &At<'_>, write: bool| at.reach(job, write);
         for op in ops {
@@ -3621,14 +3635,17 @@ impl Batch {
             if from != 0 {
                 reads.push(from);
             }
+            refs.extend([8 * p.len(), 8 * p.len() + 8]);
             p.extend([to, from, u64::from(code) | (n as u64) << 32]);
         }
         // The arena's top emptied: a round's counts are its own (decision 0603 step 5).
         let top = job.names(self.program.top()?);
+        refs.extend([8 * p.len(), 8 * p.len() + 8]);
         p.extend([top, 0, 2 | 1 << 32]);
         p[1] += 1;
         writes.push(top);
         job.p = Some(as_bytes(&p).to_vec());
+        job.p_refs = refs;
         job.count = 1;
         job.order(&reads, &writes);
         self.queue(job)?;
@@ -3906,28 +3923,23 @@ impl Batch {
                 ]
             })
             .collect();
-        // Each job's parameter words that hold an address it reached, and its rooms and live index, where a room is
-        // mapped as reached: re-pointed when a block they reach is wrapped again (`Kit::grow_rooms`).
-        // Every one, as each becomes a reference into the program's table of bases (decision 0737): the addresses
-        // its job reached, and its stages' views' directories, node directories and kind sets (copied from their relations).
+        // Each job's parameter words that hold an address, typed (the join program's `Ref` fields): its stages'
+        // views' directories, view sets and node directories (`Stage::v_dir`, `v_set`, `n_dir`: its stage's, its
+        // scatter's and its probes'), and its own record's (`Job::p_refs`). Each becomes a reference into the
+        // program's table of bases (decision 0737), and is re-pointed when a block it reaches is wrapped again
+        // (`Kit::grow_rooms`). None is found by its value: a word of other data can equal an address.
         let mut relocs: Vec<u64> = Vec::new();
         {
+            use std::mem::offset_of;
+            let stage_refs = [offset_of!(Stage, v_dir), offset_of!(Stage, v_set), offset_of!(Stage, n_dir)];
             for (j, at) in jobs.iter().zip(&placed) {
-                let views: Vec<u64> = std::iter::once(&*j.stage).chain(j.write.iter().map(|w| &**w)).chain(j.probes.iter().flatten()).flat_map(|s| [s.v_dir, s.v_set, s.n_dir]).filter(|&a| a != 0).collect();
-                let lens = [
-                    Some(j.stage.bytes().len()),
-                    j.write.as_ref().map(|w| w.bytes().len()),
-                    j.probes.as_ref().map(|p| p.iter().map(|s| s.bytes().len()).sum()),
-                    j.dedup.as_ref().map(|d| 4 * d.len()),
-                    j.p.as_ref().map(Vec::len),
-                ];
-                for (a, l) in at.iter().zip(lens) {
-                    let (Some(a), Some(l)) = (a, l) else { continue };
-                    for o in (*a as usize..*a as usize + l).step_by(8).filter(|o| o + 8 <= *a as usize + l) {
-                        let w = u64::from_ne_bytes(params[o..o + 8].try_into().expect("a word"));
-                        if w != 0 && (j.reached.contains(&w) || views.contains(&w)) {
-                            relocs.push(o as u64);
-                        }
+                let size = j.stage.bytes().len();
+                let stages = at[0].into_iter().chain(at[1]).chain(at[2].into_iter().flat_map(|b| (0..j.probes.as_ref().map_or(0, |p| p.len())).map(move |k| b + (k * size) as u64)));
+                let words = stages.flat_map(|b| stage_refs.map(|o| b + o as u64)).chain(at[4].into_iter().flat_map(|b| j.p_refs.iter().map(move |&o| b + o as u64)));
+                for o in words {
+                    let o = o as usize;
+                    if u64::from_ne_bytes(params[o..o + 8].try_into().expect("a word")) != 0 {
+                        relocs.push(o as u64);
                     }
                 }
             }
@@ -6390,9 +6402,13 @@ struct Job {
     out_caps: Vec<(usize, WordAt)>,
     d_caps: Vec<(usize, WordAt)>,
     out_slots: usize,
-    /// The addresses it reached (`reach`): its parameters' words that hold one are found again where a block it
-    /// reaches is wrapped again (`Relocs`).
+    /// The addresses it reached (`reach`), which a capture names.
     reached: Vec<u64>,
+    /// The byte offsets in `p` of its words that hold an address (the join program's `Ref` fields of its parameters'
+    /// record): each made a reference before any launch, and found again where a block it reaches is wrapped again
+    /// (`Rooms::relocs`). Typed, not found by value: a word of keys' columns (0 and 3, as one word 3 << 32) was the
+    /// address of a block the CPU device's relation lay at, and was made that block's reference.
+    p_refs: Vec<usize>,
     /// A gate's rooms (`Batch::gate_rooms`): its check, and what grows its room.
     rooms: Vec<(usize, RoomGrow)>,
     /// A live relation's index build (`queue_index`): its relation's block, its relation's offset there, its entry.
@@ -6501,6 +6517,7 @@ impl Job {
             m: (None, 0),
             out_guess: 0,
             reached: Vec::new(),
+            p_refs: Vec::new(),
             rooms: Vec::new(),
             live_ix: None,
             lat: None,
