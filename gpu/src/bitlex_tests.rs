@@ -499,48 +499,9 @@ fn json_tier1_batch_timings() {
         }
     }
 
-    // The device: one batch, each launch every file's. A first round sizes the rooms (a file past its room runs
-    // the batch again with what it says it needs).
-    q.set_concurrent(true);
+    // The device: one batch, each launch every file's (`device_rounds`).
     let mut kept = Kept::default();
-    let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
-    let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
-    let mut phases = [f64::MAX; 4];
-    let mut round = 0;
-    let all = loop {
-        let specs: Vec<(&[u8], usize, usize)> = inputs.iter().zip(&fs).zip(&rooms).map(|((b, f), &r)| (&b[..], f.len(), r)).collect();
-        let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
-        let all = Lexes::lay(&mut kept, LEX_BATCH, &specs, t1_span());
-        let laid = t.elapsed().as_secs_f64();
-        // Tier 1's three launches and the token pass, each its own command buffer to time it apart.
-        let mut each = [0.0; 4];
-        for (phase, e) in each.iter_mut().enumerate() {
-            let g = crate::device::gpu_seconds_awaited();
-            all.launch(&mut q, p1, p2, phase as u32);
-            q.flush().await_().unwrap();
-            *e = crate::device::gpu_seconds_awaited() - g;
-        }
-        let (w, g) = (t.elapsed().as_secs_f64(), crate::device::gpu_seconds_awaited() - g0);
-        let mut again = false;
-        for (i, l) in all.files.iter().enumerate() {
-            if let Some(need) = l.done(&mut kept) {
-                rooms[i] = need;
-                again = true;
-            }
-        }
-        if again {
-            continue;
-        }
-        if round > 0 {
-            (wall, up, gpu) = (wall.min(w), up.min(laid), gpu.min(g));
-            phases = core::array::from_fn(|k| phases[k].min(each[k]));
-        }
-        round += 1;
-        if round == 4 {
-            break all;
-        }
-    };
-    q.set_concurrent(false);
+    let Rounds { wall, up, gpu, phases, all } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
 
     let names = if t1_shape() == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS"] };
     eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", t1_shape(), (0..4).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
@@ -565,6 +526,143 @@ fn json_tier1_batch_timings() {
     eprintln!("  the device: wall {:.2} ms ({:.0} MB/s): the sources' upload {:.2} ms, the launches {:.2} ms; GPU {:.2} ms ({:.0} MB/s); buffers held {} MB", 1e3 * wall, mbs(wall), 1e3 * up, 1e3 * (wall - up), 1e3 * gpu, mbs(gpu), kept.bytes >> 20);
     eprintln!("  the CPU's {cores} threads: {:.2} ms ({:.0} MB/s)", 1e3 * cpu, mbs(cpu));
     eprintln!("  every file's records and types the CPU's");
+}
+
+/// The device's best of 3 rounds (after one that sizes the rooms) of tier 1 and the token pass over the files `fs`
+/// (`inputs` padded) in one batch, each launch every file's and its own command buffer, to time it apart.
+struct Rounds {
+    wall: f64,
+    up: f64,
+    gpu: f64,
+    /// Each launch's GPU seconds: tier 1's three and the token pass.
+    phases: [f64; 4],
+    all: Lexes,
+}
+
+fn device_rounds(q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, kept: &mut Kept, fs: &[Vec<u8>], inputs: &[Vec<u8>]) -> Rounds {
+    // A first round sizes the rooms (a file past its room runs the batch again with what it says it needs).
+    q.set_concurrent(true);
+    let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
+    let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
+    let mut phases = [f64::MAX; 4];
+    let mut round = 0;
+    let all = loop {
+        let specs: Vec<(&[u8], usize, usize)> = inputs.iter().zip(fs).zip(&rooms).map(|((b, f), &r)| (&b[..], f.len(), r)).collect();
+        let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
+        let all = Lexes::lay(kept, LEX_BATCH, &specs, t1_span());
+        let laid = t.elapsed().as_secs_f64();
+        let mut each = [0.0; 4];
+        for (phase, e) in each.iter_mut().enumerate() {
+            let g = crate::device::gpu_seconds_awaited();
+            all.launch(q, p1, p2, phase as u32);
+            q.flush().await_().unwrap();
+            *e = crate::device::gpu_seconds_awaited() - g;
+        }
+        let (w, g) = (t.elapsed().as_secs_f64(), crate::device::gpu_seconds_awaited() - g0);
+        let mut again = false;
+        for (i, l) in all.files.iter().enumerate() {
+            if let Some(need) = l.done(kept) {
+                rooms[i] = need;
+                again = true;
+            }
+        }
+        if again {
+            continue;
+        }
+        if round > 0 {
+            (wall, up, gpu) = (wall.min(w), up.min(laid), gpu.min(g));
+            phases = core::array::from_fn(|k| phases[k].min(each[k]));
+        }
+        round += 1;
+        if round == 4 {
+            break all;
+        }
+    };
+    q.set_concurrent(false);
+    Rounds { wall, up, gpu, phases, all }
+}
+
+/// The token pass's pathological inputs, each about `RERAIL_PATH_MB` MB (2 where unset; `RERAIL_PATH_CASES` a
+/// comma-separated list of the cases' names, every case where unset): one string, strings of 1 MB, strings of escapes
+/// and of `\u` escapes, one number, numbers of 1 MB, an object of 1 MB keys and values, deep nests, white space,
+/// and the batch's ordinary JSON beside them. Each case's records and tokens the CPU's first; then its tier 1 and
+/// token pass timed apart (`device_rounds`), MB/s by its GPU time. Run by name, a size at a time from small: a walk
+/// of one long token is one thread's.
+#[test]
+#[ignore]
+fn json_tier1_pathological() {
+    use rerail_json_aot::middle;
+    let Some(shared) = crate::shared::get() else { return };
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    let p1 = tier1_program().unwrap();
+    let p2 = tier2_program().unwrap();
+    let mb: usize = std::env::var("RERAIL_PATH_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+    let want_cases: Option<Vec<String>> = std::env::var("RERAIL_PATH_CASES").ok().map(|v| v.split(',').map(str::to_string).collect());
+    let n = mb << 20;
+    // `count` items `item(k)` joined by `sep` between `open` and `close`, as many as reach `n` bytes.
+    let fill = |open: &str, close: &str, sep: &str, item: &dyn Fn(usize) -> String| {
+        let mut f = open.as_bytes().to_vec();
+        let mut k = 0;
+        while f.len() < n {
+            if k > 0 {
+                f.extend_from_slice(sep.as_bytes());
+            }
+            f.extend_from_slice(item(k).as_bytes());
+            k += 1;
+        }
+        f.extend_from_slice(close.as_bytes());
+        f
+    };
+    let letters = |len: usize, seed: usize| (0..len).map(|i| (b'a' + ((i * 7 + seed) % 26) as u8) as char).collect::<String>();
+    let digits = |len: usize| (0..len).map(|i| (b'0' + (i % 10) as u8) as char).collect::<String>();
+    let mib = 1 << 20;
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("ordinary", json_of(n, 0)),
+        ("one_string", format!("\"{}\"", letters(n, 0)).into_bytes()),
+        ("strings_1mb", fill("[", "]", ",", &|k| format!("\"{}\"", letters(mib, k)))),
+        ("strings_64kb", fill("[", "]", ",", &|k| format!("\"{}\"", letters(64 << 10, k)))),
+        ("escapes_1mb", fill("[", "]", ",", &|k| format!("\"{}\"", "ab\\n".repeat((mib / 4) + k % 2)))),
+        ("unicode_1mb", fill("[", "]", ",", &|_| format!("\"{}\"", "\\u00e9x".repeat(mib / 7)))),
+        ("one_number", format!("-1.{}e+5", digits(n)).into_bytes()),
+        ("numbers_1mb", fill("[", "]", ",", &|_| format!("1{}.5", digits(mib)))),
+        ("keys_values_1mb", fill("{", "}", ",", &|k| format!("\"{}\": \"{}\"", letters(mib, k), letters(mib, k + 1)))),
+        ("deep_nest", format!("{}1{}", "[".repeat(n / 2), "]".repeat(n / 2)).into_bytes()),
+        ("white_space", format!("{}1{}", " ".repeat(n / 2), "\n".repeat(n / 2)).into_bytes()),
+        ("short_strings", fill("[", "]", ",", &|k| format!("\"{}\"", letters(1 + k % 8, k)))),
+    ];
+    eprintln!("{}: the pathological cases, about {mb} MB each", crate::device::backend());
+    for (name, f) in cases {
+        if want_cases.as_ref().is_some_and(|w| !w.iter().any(|c| c == name)) {
+            continue;
+        }
+        let input = rerail_json_aot::padded(&f);
+        // Its records and tokens the CPU's.
+        let mut kept = Kept::default();
+        let typed = rerail_json_aot::lex_typed(&input, f.len(), LEX_BLOCKS);
+        let lex = Lex::go(&mut q, &mut kept, p1, p2, &input, f.len(), t1_span());
+        let (refused, count, _) = lex.said();
+        assert!(!refused && !typed.lexed.refused && count == typed.lexed.count, "{name}: refused {refused}, {count} records, the CPU's {}", typed.lexed.count);
+        let want = middle::tokens(&input, &typed.lexed, &typed.types, &middle::in_order);
+        let got = lex.tokens(count, &typed.lexed.starts, &typed.types);
+        for (r, w) in want.iter().enumerate() {
+            assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{name}: record {r}'s token");
+        }
+        let longs = lex.pool_words(32)[24];
+        let (fs, inputs) = (vec![f], vec![input]);
+        let Rounds { gpu, phases, .. } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
+        let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
+        eprintln!(
+            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
+            fs[0].len() as f64 / 1e6,
+            1e3 * phases[0],
+            1e3 * phases[1],
+            1e3 * phases[2],
+            1e3 * phases[3],
+            1e3 * gpu,
+            mbs(gpu),
+            mbs(phases[3])
+        );
+    }
 }
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
@@ -1154,6 +1252,8 @@ impl Lexes {
     /// each pool's layout and header, the table of places. Each `Lex`'s parts are the block, at their places.
     fn lay(kept: &mut Kept, names: [&'static str; 3], files: &[(&[u8], usize, usize)], blocks: usize) -> Lexes {
         let (sw, k) = (crate::device::simd_width() as usize, rerail_json_aot::TYPES + 2);
+        // The masks' shape numbers a chunk's records, newlines and tokens in 16 bits: a chunk of 64 KB at most.
+        assert!(t1_shape() != 2 || 64 * blocks * sw <= 1 << 16, "a chunk of {} bytes: the masks' 16-bit ranks reach 64 KB", 64 * blocks * sw);
         let span = k + 2;
         let up = |x: usize| x.next_multiple_of(256);
         // Each file's chunks, tree nodes and parts' bytes.
