@@ -123,13 +123,16 @@ pub(super) struct Order<'a> {
     reads: u64,
 }
 
-/// Candidates passed over as repeats on the columns their rules read (`Order::repeat`), every run's.
-static REPEATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+std::thread_local! {
+    /// Candidates passed over as repeats on the columns their rules read (`Order::repeat`), by the classes this
+    /// thread ran: a run's own (`check` reads it of the class it ran), not another test's in the same process.
+    static REPEATS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// The candidates passed over as repeats since the last take: a run whose class passed some makes fewer rows at its
 /// later steps than the walk, whose counts are then not the class's.
 pub fn take_repeats() -> u64 {
-    REPEATS.swap(0, std::sync::atomic::Ordering::Relaxed)
+    REPEATS.replace(0)
 }
 
 /// A probe step's read, resolved once for its run (`Order::fast_of`), where its keys are its index's whole key and
@@ -443,18 +446,20 @@ impl Site for SetfixSite {
         let nk = o.keys.len();
         // A candidate equal on the columns the rule reads to the one taken before it for its binding makes the same
         // bindings (`Order::repeat`): passed over. The hashed index's probe (`Fast::Group`) tests a batch at a time.
-        let (orows, _) = candidates_of_src(o.j, o.src, o.store);
-        let width = match orows { Rows::In(r) => r.k, Rows::Comp(r) => r.k, Rows::Source(_) => 0 };
-        let repeat: &[usize] = if !first && !o.repeat.is_empty() && !matches!(o.fast, Fast::Group(..)) && (o.reads.count_ones() as usize) < width { &o.repeat[..] } else { &[] };
+        // The rows read only where a repeat may be passed over (a probe of a store's relations reads them there).
+        let skips = !first && !o.repeat.is_empty() && !matches!(o.fast, Fast::Group(..));
+        let orows = skips.then(|| candidates_of_src(o.j, o.src, o.store).0);
+        let width = match orows { Some(Rows::In(r)) => r.k, Some(Rows::Comp(r)) => r.k, _ => 0 };
+        let repeat: &[usize] = if skips && (o.reads.count_ones() as usize) < width { &o.repeat[..] } else { &[] };
         let mut prev: Option<(u16, [i64; KEYS])> = None;
         let mut push = |pairs: &mut Pairs, p: u16, id: u32| {
             if !repeat.is_empty() {
                 let mut vals = [0i64; KEYS];
                 for (v, &c) in vals.iter_mut().zip(repeat) {
-                    *v = value(orows, id, c);
+                    *v = value(orows.expect("rows read where repeats are passed over"), id, c);
                 }
                 if prev.is_some_and(|(q, w)| q == p && w == vals) {
-                    REPEATS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    REPEATS.set(REPEATS.get() + 1);
                     return;
                 }
                 prev = Some((p, vals));
@@ -659,7 +664,7 @@ impl Site for SetfixSite {
                         bt.prev = Some((bt.cj[keep[nk - 1] as usize], last_vals));
                         let skipped = dup[..nk].iter().filter(|&&d| d).count();
                         if skipped > 0 {
-                            REPEATS.fetch_add(skipped as u64, std::sync::atomic::Ordering::Relaxed);
+                            REPEATS.set(REPEATS.get() + skipped as u64);
                         }
                     }
                     for s in 0..nk {
@@ -737,12 +742,15 @@ impl Site for SetfixSite {
         let mut row = std::mem::take(&mut o.row);
         row.clear();
         row.resize(terms.len(), 0);
-        let rel = &s.store.rels[s.head];
+        // The head's relation, read only where rows are offered to it: a collected head's rows go to the collector,
+        // and a collecting run's store may hold no relation of its head.
+        let rel = || &s.store.rels[s.head];
         let mut rows = std::mem::take(&mut o.rows);
         rows.clear();
         // A head of no terms: its one row offered alone (a batch of rows of no values has no rows to count).
         if terms.is_empty() && o.collect.is_none() && o.error.is_none() && n > 0 {
             o.n += n as u64;
+            let rel = rel();
             if fresh[s.head].n + rel.n >= s.cap {
                 o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
             } else {
@@ -772,6 +780,7 @@ impl Site for SetfixSite {
         if !rows.is_empty() {
             let f = &mut fresh[s.head];
             f.emitted += (rows.len() / row.len().max(1)) as u64;
+            let rel = rel();
             if !f.offer_batch(&rows, rel, s.cap) {
                 o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
             }
@@ -1457,7 +1466,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
     // (`patch`), the first step's rows each window's.
     // Whether a repeat of a binding makes nothing new: the head a set, and no step that folds or counts the rows it
     // reads (an aggregate's, a string join's), no rows collected for a caller.
-    let sets_only = store.rels[head].lat.is_none() && uncollected && paired.is_none()
+    let sets_only = uncollected && store.rels.get(head).is_some_and(|r| r.lat.is_none()) && paired.is_none()
         && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
     let orders: Vec<Option<Order<'_>>> = j
         .steps

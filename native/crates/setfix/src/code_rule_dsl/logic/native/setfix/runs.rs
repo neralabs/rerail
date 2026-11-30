@@ -389,11 +389,15 @@ pub(super) struct Index {
     /// The leading columns its runs keep their ids' prints of (`Run::prints`), 0 for none: a probe whose key holds them
     /// finds its rows by their prints (`rerail_blocks::order::within`).
     printed: usize,
+    /// No runs built, none to be read (`Rel::defer_first`): the relation's first order while no probe binds it and
+    /// its set (`members`) answers which rows it holds. Every reader of the orders passes it over; `Rel::want` builds
+    /// it from the orders its rows are known to lie in (`Sorted`) when a probe first binds it.
+    pub(super) deferred: bool,
 }
 
 impl Clone for Index {
     fn clone(&self) -> Index {
-        Index { cols: self.cols.clone(), runs: self.runs.clone(), rent: AtomicU64::new(0), printed: self.printed }
+        Index { cols: self.cols.clone(), runs: self.runs.clone(), rent: AtomicU64::new(0), printed: self.printed, deferred: self.deferred }
     }
 }
 
@@ -1243,7 +1247,7 @@ fn sort_tupled(ids: &mut [u32], ncols: usize, val: impl Fn(u32, usize) -> i64, c
 
 impl Index {
     pub(super) fn new(cols: Vector<usize>) -> Index {
-        Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0 }
+        Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0, deferred: false }
     }
 
     /// Its runs as one run, merged where they are several (decision 0478 step 5b: a frozen relation's order is one
@@ -1262,7 +1266,7 @@ impl Index {
 
     /// An order of one run, `run` (one read in its relation's block: `Run::in_block`).
     pub(super) fn of_run(cols: Vector<usize>, printed: usize, run: Run) -> Index {
-        Index { cols, runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed }
+        Index { cols, runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed, deferred: false }
     }
 
     /// Whether every run is read where its relation's directory keeps it (`Run::in_block`).

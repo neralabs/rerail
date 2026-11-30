@@ -192,6 +192,18 @@ use rerail_blocks::vector::Vector;
                 }
                 super::super::set_write_back(0);
                 let repeats = super::super::take_class_repeats();
+                // The orders the wave's rows came in (`Fresh::settle_as_came`), every run of this side.
+                let orders = super::super::take_settle_orders();
+                let all: u64 = orders.iter().map(|o| o.2).sum();
+                if all > 0 {
+                    let first: u64 = orders.iter().filter(|(f, c, _)| !c.is_empty() && c.len() >= f.len() && c[..f.len()] == f[..]).map(|o| o.2).sum();
+                    let none: u64 = orders.iter().filter(|(_, c, _)| c.is_empty()).map(|o| o.2).sum();
+                    let mut top: Vec<_> = orders.iter().filter(|(_, c, _)| !c.is_empty()).collect();
+                    top.sort_by_key(|o| std::cmp::Reverse(o.2));
+                    let pct = |x: u64| 100.0 * x as f64 / all as f64;
+                    println!("    mode {mode}: rows settled as they came {all}: in the first order {:.0}%, another {:.0}%, in none {:.0}%; most: {}", pct(first), pct(all - first - none), pct(none),
+                        top.iter().take(4).map(|(f, c, n)| format!("{c:?} (first {f:?}) {:.0}%", pct(*n))).collect::<Vec<_>>().join(", "));
+                }
                 sides.push((best, counts, right, repeats));
             }
             super::super::set_class_mode(0);
