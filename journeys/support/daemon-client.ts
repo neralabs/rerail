@@ -81,29 +81,33 @@ export function daemonClient(sandbox: Pick<Sandbox, "rerailHome">): DaemonClient
 }
 
 /**
- * Fields whose value differs between two reads of the same state, removed from {@link apiSnapshot} wherever they appear.
- * Each is a point in time, an address of the running daemon, or a position in a list; none is data a person keeps.
- * A field whose value an update legitimately changes (a version) is not listed: the journey asserts that change.
+ * Fields removed from {@link apiSnapshot}, by the route they come from, at any depth of that route's answer. Each is a
+ * value that moves when nothing a person keeps has changed: the moment a pack list was read, a session's newest event
+ * or a rule's last sighting (they move whenever one more session runs), and the cursor of a page. Every other field is
+ * kept, a version too: an update that legitimately changes one is asserted by the journey.
  */
-const VOLATILE_FIELDS: ReadonlySet<string> = new Set([
-  // Points in time: when a record was written, read or last seen, and the `since` a response echoes.
-  "at", "since", "startedAt", "endedAt", "lastSeen", "lastEventAt", "createdAt", "updatedAt", "installedAt", "checkedAt", "approvedAt", "timestamp", "generatedAt",
-  // Where the running daemon listens, its process, and the cursor of a page.
-  "port", "pid", "url", "nextCursor",
-]);
+const VOLATILE_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  // When npm was last asked for the list of packs (`readAt`).
+  "/api/rule-packs": new Set(["readAt"]),
+  // A session's newest event moves with each hook the session sends (`lastEventAt`); the next page's position.
+  "/api/sessions": new Set(["lastEventAt", "nextCursor"]),
+  // A rule's last sighting moves when a session sees it again (`lastSeenAt`).
+  "/api/rules/activity": new Set(["lastSeenAt"]),
+  "/api/violations": new Set(["nextCursor"]),
+};
 
-/** `value` without the {@link VOLATILE_FIELDS}, at any depth. */
-function withoutVolatileFields(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutVolatileFields);
+/** `value` without the `drop` fields, at any depth. */
+function withoutFields(value: unknown, drop: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) return value.map((inner) => withoutFields(inner, drop));
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).filter(([name]) => !VOLATILE_FIELDS.has(name)).map(([name, inner]) => [name, withoutVolatileFields(inner)]));
+    return Object.fromEntries(Object.entries(value).filter(([name]) => !drop.has(name)).map(([name, inner]) => [name, withoutFields(inner, drop)]));
   }
   return value;
 }
 
 /**
  * What the dashboard reads of the repository's rules, the library, the packs, the sessions, the violations and the
- * rules' activity, as the daemon answers now, with the volatile fields removed. Two snapshots of the same state are
+ * rules' activity, as the daemon answers now, with the {@link VOLATILE_FIELDS} removed. Two snapshots of the same state are
  * equal, so a journey can compare one taken before an update with one taken after it.
  */
 export async function apiSnapshot(sandbox: Pick<Sandbox, "rerailHome" | "repo">): Promise<Record<string, unknown>> {
@@ -121,5 +125,5 @@ export async function apiSnapshot(sandbox: Pick<Sandbox, "rerailHome" | "repo">)
     "/api/violations": api.get("/api/violations", all),
     "/api/rules/activity": api.get("/api/rules/activity", { since: "0" }),
   };
-  return Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([path, read]) => [path, withoutVolatileFields(await read)])));
+  return Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([path, read]) => [path, withoutFields(await read, VOLATILE_FIELDS[path] ?? new Set())])));
 }

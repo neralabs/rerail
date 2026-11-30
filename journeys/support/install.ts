@@ -30,9 +30,10 @@ interface SetupStep {
 
 /**
  * The person's environment with `RERAIL_AUTOSTART` removed: set-up starts the daemon, as it does on a person's
- * computer, where nothing turns autostart off. Every later step runs with the sandbox's `RERAIL_AUTOSTART=0`.
+ * computer, where nothing turns autostart off. Every later step runs with the sandbox's `RERAIL_AUTOSTART=0` unless a
+ * journey lays this over it, as a person's own steps do.
  */
-const AUTOSTART_ALLOWED: NodeJS.ProcessEnv = { RERAIL_AUTOSTART: undefined };
+export const AUTOSTART_ALLOWED: NodeJS.ProcessEnv = { RERAIL_AUTOSTART: undefined };
 
 function withoutAutostart(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { RERAIL_AUTOSTART: _off, ...rest } = env;
