@@ -254,7 +254,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
 
     const missing = await run("add", [file, "--repo", repo]);
     expect(missing.exit).toBe(0);
-    expect(missing.stdout).toContain("Its .test blocks were not run: they read fixture files that are not there (cases/a.py)");
+    expect(missing.stdout).toContain("Not run: its .test block (print_is_reported) read fixture files that are not there (cases/a.py).");
 
     // Beside it, the fixture is read, and a test that fails refuses the edit.
     mkdirSync(join(repo, "cases"));
@@ -392,9 +392,11 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     expect(report.repository?.matches).toEqual([{ path: "main.py", line: 1, column: 1, text: 'print("starting")' }]);
   });
 
-  it("skips its tests where a fixture they read is not there, in rules test as rules add does, and still checks the repo", async () => {
-    // A test of the pack's own reads its fixture from cases/, which npm does not publish.
-    const fromCases = '.test from_cases\n    .fixture "app/main.py" from "../cases/shop/test.py"\n    .expect P001 at "app/main.py":1\n.end\n';
+  // A test of the pack's own that reads its fixture from cases/, which npm does not publish, beside the rule's inline one.
+  const fromCases = '.test from_cases\n    .fixture "app/main.py" from "../cases/shop/test.py"\n    .expect P001 at "app/main.py":1\n.end\n';
+  const notRun = "1 of its 2 .test blocks (from_cases) read fixture files that are not there (../cases/shop/test.py)";
+
+  it("skips only the tests whose fixture is not there, in rules test as in rules add: the inline one runs, and the repo is checked", async () => {
     const { repo, file } = await savedCopy(text => `${text}\n${fromCases}`);
 
     const tested = await run("test", [file, "--repo", repo, "--json"]);
@@ -402,13 +404,43 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     const added = await run("add", [file, "--repo", repo]);
     const report = JSON.parse(tested.stdout) as RuleDraftReport;
 
-    const notRun = "they read fixture files that are not there (../cases/shop/test.py)";
     expect(tested.exit).toBe(0);
-    expect(report).toMatchObject({ ok: true, valid: true, tests: [], testsNotRun: notRun });
+    expect(report).toMatchObject({ ok: true, valid: true, tests: [{ test: "print_is_reported", status: "pass" }], testsNotRun: notRun });
+    expect(report.tests).toHaveLength(1);
     expect(report.repository?.matches).toEqual([{ path: "main.py", line: 1, column: 1, text: 'print("starting")' }]);
-    expect(text.stdout).toContain(`● Its .test blocks were not run: ${notRun}. rules add would add it untested.`);
+    expect(text.stdout).toContain(`● Every .test block that ran passed, but not all ran: ${notRun}.`);
     expect(added.exit).toBe(0);
-    expect(added.stdout).toContain(`Its .test blocks were not run: ${notRun}`);
+    expect(added.stdout).toContain(`Not run: ${notRun}.`);
+  });
+
+  it("fails on the inline test that runs beside one skipped for its fixture, in rules test and in rules add", async () => {
+    // The inline test expects the print on a line it is not on.
+    const { repo, file } = await savedCopy(text => `${text.replace('.expect P001 at "app/main.py":2', '.expect P001 at "app/main.py":3')}\n${fromCases}`);
+
+    const tested = await run("test", [file, "--repo", repo, "--json"]);
+    const text = await run("test", [file, "--repo", repo]);
+    const added = await run("add", [file, "--repo", repo]);
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+
+    expect(tested.exit).toBe(1);
+    expect(report).toMatchObject({ ok: false, valid: true, tests: [{ test: "print_is_reported", status: "fail" }], testsNotRun: notRun });
+    expect(report.refusal).toContain(`a .test block of ${file} fails: print_is_reported (line `);
+    expect(text.stdout).toContain(`● 1 of the 1 .test blocks that ran failed, but not all ran: ${notRun}.`);
+    expect(added.exit).toBe(1);
+    expect(added.stderr).toContain(`● The rule was not added: a .test block of ${file} fails: print_is_reported (line `);
+    expect(library()).toEqual([]);
+  });
+
+  it("says a file none of whose tests ran is untested, never a plain pass", async () => {
+    const { repo, file } = await savedCopy(text => text.replace(/\.fixture "app\/main\.py" ```[\s\S]*?```/u, '.fixture "app/main.py" from "../cases/shop/main.py"'));
+
+    const tested = await run("test", [file, "--repo", repo, "--json"]);
+    const text = await run("test", [file, "--repo", repo]);
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+
+    expect(report).toMatchObject({ valid: true, tests: [], testsNotRun: "its .test block (print_is_reported) read fixture files that are not there (../cases/shop/main.py)" });
+    expect(text.stdout).toContain("● None of its .test blocks ran, so nothing proves the rule: its .test block (print_is_reported) read");
+    expect(text.stdout).not.toContain("passed");
   });
 
   it("starts from the pack's file, which rules show prints where the pack is added, with what saving an edit of it does", async () => {
@@ -491,7 +523,7 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
 
     expect(added.exit).toBe(0);
     expect(added.stdout).toContain("● Saved your copy of rr-sample-print-call as rr-sample-print-call-copy, added to ");
-    expect(added.stdout).toContain("Its .test blocks were not run: they read fixture files that are not there (cases/main.py)");
+    expect(added.stdout).toContain("Not run: its .test block (print_is_reported) read fixture files that are not there (cases/main.py).");
     expect(library()).toEqual(["rr-sample-print-call-copy"]);
   });
 });
