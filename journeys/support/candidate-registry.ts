@@ -49,10 +49,17 @@ function decompress(body: Buffer, encoding: string | undefined): Buffer {
   }
 }
 
-function forwardedHeaders(headers: IncomingHttpHeaders, host: string, uncompressed: boolean): OutgoingHttpHeaders {
+/** Request headers that let upstream answer 304: a rewritten packument must always be sent whole, or npm keeps its old `latest`. */
+const CONDITIONAL_HEADERS = new Set(["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range"]);
+
+/** What a rewriting request leaves out: compression and conditions. */
+const REWRITE_DROPPED = new Set(["accept-encoding", ...CONDITIONAL_HEADERS]);
+
+/** The request's headers for upstream; `rewriting` asks for an uncompressed, unconditional answer we can change. */
+function forwardedHeaders(headers: IncomingHttpHeaders, host: string, rewriting: boolean): OutgoingHttpHeaders {
   const kept: OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (HOP_HEADERS.has(name) || name === "host" || (uncompressed && name === "accept-encoding")) continue;
+    if (HOP_HEADERS.has(name) || name === "host" || (rewriting && REWRITE_DROPPED.has(name))) continue;
     kept[name] = value;
   }
   kept.host = host;
@@ -97,6 +104,8 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
             delete headers["content-encoding"];
             delete headers.etag;
             delete headers["last-modified"];
+            // Never cached: the next `setLatest` must show on npm's next request.
+            headers["cache-control"] = "no-cache, no-store";
             headers["content-length"] = body.length;
             response.writeHead(200, headers).end(body);
           } catch (error) {

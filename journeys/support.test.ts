@@ -1,12 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startCandidateRegistry } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
+import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { createSandbox } from "./support/sandbox.js";
 
 const CORE = "@neralabs/rerail";
@@ -115,6 +116,7 @@ describe("the candidate registry", () => {
     if (url.endsWith(".tgz")) return void response.writeHead(200, { "content-type": "application/octet-stream", etag: '"tar"' }).end(tarball);
     if (url === "/left-pad") return void response.writeHead(200, { "content-type": "application/json", etag: '"pad"' }).end(JSON.stringify(other));
     if (url === "/@neralabs%2frerail" || url === "/@neralabs/rerail") {
+      if (request.headers["if-none-match"] !== undefined) return void response.writeHead(304).end();
       const abridged = request.headers.accept?.includes("install-v1");
       const body = Buffer.from(JSON.stringify(abridged === true ? abbreviated : full));
       return void response.writeHead(200, { "content-type": "application/json", etag: '"x"', "content-length": body.length }).end(body);
@@ -170,6 +172,16 @@ describe("the candidate registry", () => {
       expect(response.headers.get("content-encoding")).toBeNull();
       expect(JSON.parse(await response.text())["dist-tags"].latest).toBe("0.3.0");
       expect(seen.at(-1)?.acceptEncoding).toBeUndefined();
+    });
+  });
+
+  it("answers a conditional request with the current rewritten packument, never cached", async () => {
+    await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
+      const response = await fetch(`${url}/@neralabs%2frerail`, { headers: { "if-none-match": '"x"', "if-modified-since": "Wed, 01 Jan 2020 00:00:00 GMT" } });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(await response.text())["dist-tags"].latest).toBe("0.3.0");
+      expect(response.headers.get("cache-control")).toBe("no-cache, no-store");
+      expect(response.headers.get("last-modified")).toBeNull();
     });
   });
 
@@ -288,12 +300,91 @@ describe("the sandbox", () => {
     }
   });
 
+  it("keeps a GitHub login and tool configuration locations out, and the safety flags in", async () => {
+    const inherited = { GH_TOKEN: "t", GITHUB_TOKEN: "t", GH_CONFIG_DIR: "/real", XDG_CONFIG_HOME: "/real", GIT_CONFIG_GLOBAL: "/real", RERAIL_MODIFY_PATH: "1", RERAIL_AUTOSTART: "1" };
+    Object.assign(process.env, inherited);
+    const sandbox = await createSandbox({ name: "leaks", repo: "empty" });
+    try {
+      const env = sandbox.env("person");
+      for (const variable of ["GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"]) expect(env[variable]).toBeUndefined();
+      for (const variable of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "GIT_CONFIG_GLOBAL"]) expect(env[variable]?.startsWith(sandbox.home)).toBe(true);
+      expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+      expect(env).toMatchObject({ RERAIL_AUTOSTART: "0", RERAIL_MODIFY_PATH: "0", RERAIL_DEVICE_SECRET_STORE: "file", npm_config_prefer_online: "true" });
+    } finally {
+      for (const variable of Object.keys(inherited)) delete process.env[variable];
+      await sandbox.close();
+    }
+  });
+
+  it("removes every folder holding a real gh from the PATH, whatever platform", async () => {
+    const real = mkdtempSync(join(tmpdir(), "rerail-real-gh-"));
+    for (const file of ["gh", "gh.exe"]) writeFileSync(join(real, file), "");
+    const original = process.env.PATH;
+    process.env.PATH = `${real}${delimiter}${original ?? ""}`;
+    const sandbox = await createSandbox({ name: "gh-path", repo: "empty" });
+    try {
+      const folders = (sandbox.env("person").PATH ?? "").split(delimiter);
+      expect(folders).not.toContain(real);
+      expect(folders[0]).toBe(join(sandbox.root, "bin"));
+    } finally {
+      process.env.PATH = original;
+      await sandbox.close();
+      rmSync(real, { recursive: true, force: true });
+    }
+  });
+
   it("fails to run Rerail before it is installed", async () => {
     const sandbox = await createSandbox({ name: "none", repo: "empty" });
     try {
       expect((await sandbox.rerail(["version"])).status).not.toBe(0);
     } finally {
       await sandbox.close();
+    }
+  });
+});
+
+describe("the port block state", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "rerail-ports-test-"));
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  beforeAll(() => {
+    for (const variable of ["TMPDIR", "TMP", "TEMP"]) process.env[variable] = temporary;
+  });
+  afterAll(() => {
+    for (const [variable, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[variable];
+      else process.env[variable] = value;
+    }
+    rmSync(temporary, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === "win32")("keeps its state in a folder only the user can open", async () => {
+    const block = await takePortBlock();
+    try {
+      expect(statSync(stateFolder()).mode & 0o777).toBe(0o700);
+    } finally {
+      await block.release();
+    }
+  });
+
+  it("reclaims a lock whose holder is dead at once", async () => {
+    const folder = stateFolder();
+    writeFileSync(join(folder, "lock"), "2147483646");
+    const started = Date.now();
+    const block = await takePortBlock();
+    await block.release();
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(existsSync(join(folder, "lock"))).toBe(false);
+  });
+
+  it("refuses a state folder that is a symlink", async () => {
+    const folder = stateFolder();
+    rmSync(folder, { recursive: true, force: true });
+    const elsewhere = mkdtempSync(join(temporary, "elsewhere-"));
+    symlinkSync(elsewhere, folder, "dir");
+    try {
+      await expect(takePortBlock()).rejects.toThrow(/not a plain folder/u);
+    } finally {
+      rmSync(folder, { force: true });
     }
   });
 });

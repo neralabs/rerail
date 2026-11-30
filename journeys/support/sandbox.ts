@@ -5,7 +5,7 @@
  * variable cleared) or as a coding agent (its variables set).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
@@ -67,10 +67,24 @@ function writeFakeGh(bin: string, log: string): void {
   writeFileSync(join(bin, "gh.cmd"), `@echo off\r\necho %* >>"${log}"\r\nexit /b 1\r\n`);
 }
 
-/** This process's environment without another run's Rerail settings, its coding-agent markers and its npm configuration. */
+/** Variables that carry a GitHub login, or point at where a tool keeps its configuration. */
+const LEAKING = /^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$|^GH_CONFIG_DIR$|^XDG_|^GIT_CONFIG/u;
+
+/** This process's environment without another run's Rerail settings, its coding-agent markers, its npm configuration and any GitHub login or tool configuration location. */
 function inheritedEnvironment(): NodeJS.ProcessEnv {
-  const dropped = (name: string): boolean => name.startsWith("RERAIL_") || AGENT_SESSION_VARIABLES.includes(name) || /^npm_config_/iu.test(name);
+  const dropped = (name: string): boolean => name.startsWith("RERAIL_") || AGENT_SESSION_VARIABLES.includes(name) || /^npm_config_/iu.test(name) || LEAKING.test(name);
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !dropped(name)));
+}
+
+/** The names a real `gh` goes by on the platforms we run on. */
+const GH_FILES = ["gh", "gh.exe", "gh.cmd", "gh.bat", "gh.com"];
+
+/** `path` without any folder that holds a `gh`, so none of the user's own (possibly signed-in) is reachable. */
+export function pathWithoutGh(path: string): string {
+  return path
+    .split(delimiter)
+    .filter((folder) => folder !== "" && !GH_FILES.some((file) => existsSync(join(folder, file))))
+    .join(delimiter);
 }
 
 /** Windows keeps per-user data under these, not under the home folder alone. */
@@ -104,14 +118,26 @@ export async function createSandbox(options: { name: string; repo?: "react-ts" |
     HOME: home,
     USERPROFILE: home,
     ...windowsFolders(home),
+    // Safety flags: no daemon started behind a step's back, no change to the real shell profile, no keychain.
+    RERAIL_AUTOSTART: "0",
+    RERAIL_MODIFY_PATH: "0",
+    RERAIL_DEVICE_SECRET_STORE: "file",
     RERAIL_HOME: rerailHome,
     RERAIL_CONTENT_STORE_PATH: join(root, "content-store"),
     npm_config_registry: `${candidateRegistry.url}/`,
     npm_config_cache: join(root, "npm-cache"),
     npm_config_userconfig: join(root, "npmrc"),
     npm_config_globalconfig: join(root, "npmrc-global"),
+    // npm revalidates what it cached, so a moved `latest` shows on its next request.
+    npm_config_prefer_online: "true",
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
     BROWSER: "none",
-    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${bin}${delimiter}${pathWithoutGh(process.env.PATH ?? "")}`,
     ...(actor === "person" ? {} : agentVariables(actor)),
   });
 
