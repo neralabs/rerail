@@ -92,6 +92,12 @@ pub fn simd_width() -> u32 {
     crate::shared::get().map_or(32, |s| s.device.simd_width())
 }
 
+/// The most threads one threadgroup barrier spans in the process's device's kernels shaped by it
+/// (`UKL_MAX_BARRIER_WIDTH`): the join kernels' threadgroup, a scan's and a radix tile's threads.
+pub fn max_barrier_width() -> u32 {
+    crate::shared::get().map_or(256, |s| s.device.max_barrier_width())
+}
+
 /// The most threads a threadgroup of the process's device can have.
 pub fn max_threadgroup() -> u32 {
     crate::shared::get().map_or(1024, |s| s.device.max_threadgroup())
@@ -204,6 +210,16 @@ impl Device {
         match self {
             Device::Native(d) => Some(d),
             _ => None,
+        }
+    }
+
+    /// The most threads one threadgroup barrier spans in its kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
+    /// OpenCL's as its SIMD groups need (`ClDevice::max_barrier_width`); 256 on every other backend, whose kernels are
+    /// built ahead for their target (CUDA's, Metal's) or are the CPU's.
+    pub fn max_barrier_width(&self) -> u32 {
+        match self {
+            Device::OpenCl(d) => d.max_barrier_width(),
+            _ => 256,
         }
     }
 

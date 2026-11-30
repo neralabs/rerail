@@ -857,3 +857,55 @@ measure's columns are integers (no text join: `row_strjoin`, `row_text_one`) and
 binding (`min {a} _ v0 ...`: none row-free, `agg_group`), and which of its
 rows go to a per-group bound's overflow path (`row_strjoin`'s `k == SGW`) the program does not count. The width was
 checked in the measuring process (`RERAIL_OPENCL_SIMD_WIDTH=7` panics there).
+
+### The threadgroup's shape, a parameter (`UKL_MAX_BARRIER_WIDTH`)
+
+The kernels' threadgroup shape is one constant, `UKL_MAX_BARRIER_WIDTH` (ukl/backend.h, 256 unless the device
+defines it): the most threads one threadgroup barrier spans. What was 256 threads follows it, and each tile keeps its
+values whatever its threads:
+
+- the join kernels' group (`JOIN_TG`; accel's `join.uglykl`, `join_sort.uglykl`, the generated tile join): a tile of
+  `JOIN_TILE` (1,024) rows, `JOIN_PER` a thread; the small sort's 2,048 rows, `SORT_PER` a thread (at most 64);
+- the scan's threads (`UKL_SCAN_THREADS`), its tile 1,024 values (`UKL_SCAN_ITEMS` a thread);
+- the radix kernels' threads (`UKL_RADIX_LSZ`), the tile's 256 rows over a narrower group as `UKL_RADIX_VT_MAX`
+  virtual threads each.
+
+The host launches at the same width (`join::group()`, `library::scan_threads()`, `radix_threads()`), from
+`Device::max_barrier_width()`: OpenCL's is `RERAIL_MAX_BARRIER_WIDTH` when set (a power of two from the SIMD width to
+256), else the SIMD width for the emulated SIMD group, else 256; every other backend's is 256 (its kernels are built
+ahead for their target).
+
+Measured on the GB10's OpenCL (the join program's tests, 16; `rerail-accel-gpu`'s, 22):
+
+| | join program | accel |
+|---|---|---|
+| NVIDIA's warps, width 256, 128, 64, 32 | 16 / 16 each | 22 / 22 (256, 32) |
+| one lane a group, width 256, 32 | 16 / 16 each | |
+| the emulated SIMD group, width 32 (its default) and 256 | 1 / 16 (faults, `-36`) | 22 / 22 (256) |
+| CUDA (256) | 16 / 16 | |
+
+At 256 the Mac's Metal passes both (16, 29), and the Radeon's OpenCL the join program's (16) and the device's (4).
+
+The emulated SIMD group is still wrong for the join program at a width of 32, where the threadgroup is the SIMD group
+and every barrier spans the group alone. A check put before each exchange (each lane's call site compared across its
+group, through a barrier) found no exchange whose lanes were at different sites, and with it in place the 16 tests
+passed. Its barriers without the comparison did not help, nor a barrier after each exchange, nor `volatile` exchange
+slots. The fault follows code layout, not a divergent exchange; it is not found.
+
+The join program at each width on NVIDIA's warps (`measure_one_program_against_a_launch_a_level`, 5 runs a measure, the
+median; two measures each, in turn, at a load of 2.3 to 4.8; GPU ms):
+
+| | 256 | 128 | 64 | 32 |
+|---|---|---|---|---|
+| seeds | 31.0, 31.5 | 27.6, 30.6 | 29.1, 34.5 | 27.5, 35.8 |
+| seeds ×10 | 251.6, 263.9 | 268.4, 273.6 | 264.3, 276.8 | 274.0, 292.6 |
+| closure | 189.6, 190.2 | 188.2, 195.8 | 191.1, 198.4 | 194.7, 192.1 |
+| leveled reach | 54.6, 55.4 | 54.4, 55.1 | 56.4, 56.7 | 55.2, 55.2 |
+| leveled dist (min) | 31.8, 32.0 | 31.3, 31.8 | 31.9, 31.9 | 30.9, 31.0 |
+
+Rows, launches, rounds and remaps are the same at every width. Only `seeds ×10` moves past the noise, about 10%
+slower at 32 than at 256.
+
+The Radeon's OpenCL fails two of `rerail-accel-gpu`'s tests (`a_levels_staged_probes_are_the_hosts_joins_batch_after_batch`:
+a probe's pairs 0 where the host has 155; `a_started_batch_of_joins_is_charged_on_a_thread_with_no_evaluation`) at
+256, and the commit before this change fails them the same way: they are not this change's.

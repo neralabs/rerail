@@ -22,7 +22,7 @@
 //! Every scan is the UKL library's multi-level exclusive scan (`Scan`): 1,024 values a threadgroup, the threadgroups'
 //! sums scanned again in place into their offsets. Every loop is bounded.
 //!
-//! **Launches** (`Pass`): every kernel runs threadgroups of 256 threads (`GROUP`) over its buffers, bound in the
+//! **Launches** (`Pass`): every kernel runs threadgroups of the device's barrier width, 256 unless it needs fewer (`group()`), over its buffers, bound in the
 //! order the kernel declares them, and one parameter block, its `ARGS` row `a`: a `JoinP` (`join_common.h`) of up
 //! to eight words and eight longs, or a caller's own structure (`Pass::run_bytes`).
 
@@ -130,8 +130,11 @@ pub fn say_failure(why: &str) {
     });
 }
 
-/// The threads of a join kernel's group: every launch's (`Pass::run*`) but a SIMD group's (`Pass::run_bytes_simd`).
-pub const GROUP: u64 = 256;
+/// The threads of a join kernel's group: every launch's (`Pass::run*`) but a SIMD group's (`Pass::run_bytes_simd`). The
+/// device's barrier width (`JOIN_TG`, `UKL_MAX_BARRIER_WIDTH`): 256 unless it needs fewer.
+pub fn group() -> u64 {
+    device().map_or(256, |d| u64::from(d.max_barrier_width()))
+}
 
 /// The threads of the process's device's SIMD groups (`UKL_SIMD_WIDTH`, as its kernels are compiled).
 pub fn simd_group() -> usize {
@@ -228,10 +231,10 @@ pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> R
         true => rerail_accel::score::phase("compile", || super::kernels::host_function(&source(), name))?,
         false => rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None)),
     };
-    // Launched at `GROUP` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
+    // Launched at `group()` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
     // as a kernel that does not compile is.
     if let Some(most) = function.max_threads_per_group() {
-        assert!(most >= GROUP, "the kernel {name} ({variant}) allows {most} threads a group, under the {GROUP} it is launched with");
+        assert!(most >= group(), "the kernel {name} ({variant}) allows {most} threads a group, under the {} it is launched with", group());
     }
     let mut args: Vec<_> = function.get_argument_info().to_vec();
     args.sort_by_key(|a| a.compute_function_arg_index);
@@ -529,7 +532,7 @@ impl Held {
     }
 }
 
-/// A launch's grid: `groups` threadgroups of `threads`, or as many of `GROUP` as three words of a buffer say when it
+/// A launch's grid: `groups` threadgroups of `threads`, or as many of `group()` as three words of a buffer say when it
 /// runs (at most `most`).
 enum Grid<'a> {
     Groups(usize, u64),
@@ -618,7 +621,7 @@ impl Pass {
         };
         let group = match grid {
             Grid::Groups(_, threads) => [*threads, 1, 1],
-            Grid::Indirect { .. } => [GROUP, 1, 1],
+            Grid::Indirect { .. } => [group(), 1, 1],
         };
         let bound = buffers.iter().map(|(b, _)| (b.contents() as usize, b.length())).collect();
         if self.stacked.get() {
@@ -668,7 +671,7 @@ impl Pass {
             self.applied.set((span, resident.len()));
             match (grid, tail) {
                 (Grid::Groups(groups, threads), None) => l.run(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1]),
-                (Grid::Indirect { grid, offset, most }, None) => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[GROUP, 1, 1]),
+                (Grid::Indirect { grid, offset, most }, None) => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[group(), 1, 1]),
                 (Grid::Groups(groups, threads), Some(t)) => {
                     let mut bad = None;
                     let r = l.run_tailed(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1], &t.pipe.function, || {
@@ -683,7 +686,7 @@ impl Pass {
                             tl = tl.bytes("a", t.bytes);
                         }
                         tl
-                    }, t.counts, t.offset, &[t.most.max(1) as u64, 1, 1], &[GROUP, 1, 1]);
+                    }, t.counts, t.offset, &[t.most.max(1) as u64, 1, 1], &[group(), 1, 1]);
                     bad.map_or(r, Err)
                 }
                 (Grid::Indirect { .. }, Some(_)) => Err("an indirect launch with a tail".to_string()),
@@ -699,7 +702,7 @@ impl Pass {
     /// `groups` threadgroups of 256 threads over `buffers`, `bytes` its parameter block (the kernel's `ARGS`
     /// structure, laid out as the kernel's).
     pub fn run_bytes(&self, pipe: &Pipe, buffers: &[&Buffer], bytes: &[u8], groups: usize) {
-        self.launch(pipe, buffers, bytes, Grid::Groups(groups, GROUP));
+        self.launch(pipe, buffers, bytes, Grid::Groups(groups, group()));
     }
 
     /// `run_bytes` in threadgroups of one SIMD group (`simd_group` threads), `groups` of them: a kernel
@@ -711,7 +714,7 @@ impl Pass {
 
     /// `run_bytes`, each buffer bound at its offset (a structure inside a block: decision 0478 step 2c).
     pub fn run_bytes_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], groups: usize) {
-        self.launch_at(pipe, buffers, bytes, Grid::Groups(groups, GROUP));
+        self.launch_at(pipe, buffers, bytes, Grid::Groups(groups, group()));
     }
 
     /// `run_bytes_simd`, each buffer bound at its offset.
@@ -735,7 +738,7 @@ impl Pass {
     /// it itself once it has written them (`ukl_tail_launch`, decision 0731), else the two launches in turn.
     #[allow(clippy::too_many_arguments)]
     pub fn run_bytes_tailed_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], tail: &Pipe, tail_buffers: &[(&Buffer, u64)], tail_bytes: &[u8], grid: &Buffer, offset: u64, most: usize) {
-        self.launch_with(pipe, buffers, bytes, Grid::Groups(1, GROUP), Some(Tail { pipe: tail, buffers: tail_buffers, bytes: tail_bytes, counts: grid, offset, most }));
+        self.launch_with(pipe, buffers, bytes, Grid::Groups(1, group()), Some(Tail { pipe: tail, buffers: tail_buffers, bytes: tail_bytes, counts: grid, offset, most }));
     }
 
     /// `run` of `params`, its threadgroups the three words at `offset` of `grid`, at most `most`.
@@ -745,7 +748,7 @@ impl Pass {
 
     /// `groups` threadgroups of 256 threads over `buffers`, `params` and `longs` its `JoinP`.
     pub fn run(&self, pipe: &Pipe, buffers: &[&Buffer], params: &[u32], longs: &[i64], groups: usize) {
-        self.launch(pipe, buffers, &join_p(params, longs), Grid::Groups(groups, GROUP));
+        self.launch(pipe, buffers, &join_p(params, longs), Grid::Groups(groups, group()));
     }
 
     /// Launches of the UKL library's (`rerail_gpu::library`) on this pass's queue, in order with its own: `call`
@@ -1076,8 +1079,9 @@ fn screen_words(rows: usize) -> Option<usize> {
     (rows <= MOST * 16).then(|| (rows / 8).next_power_of_two().clamp(32, MOST))
 }
 
+/// The groups of a kernel of a thread a row over `n` rows.
 pub fn groups(n: usize) -> usize {
-    n.div_ceil(256).max(1)
+    n.div_ceil(group() as usize).max(1)
 }
 
 impl Drop for Keyed {

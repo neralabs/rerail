@@ -21,6 +21,16 @@ typedef uint64_t ukl_mask_t;
 typedef uint32_t ukl_mask_t;
 #endif
 
+// The most threads one threadgroup barrier spans in the kernels shaped by it: the join kernels' threadgroup
+// (`JOIN_TG`), a scan tile's threads (`UKL_SCAN_THREADS`) and a radix tile's (`UKL_RADIX_LSZ`). A tile's values stay
+// what they are (a scan's 1,024, a radix's 1,024 rows over 256 digits): a narrower group's threads each take more of
+// them. The device's host sets it (`Device::max_barrier_width`), and launches those kernels at it: 256 unless the
+// device needs fewer (OpenCL's emulated SIMD group, whose exchange is the threadgroup's barrier: there it is the
+// SIMD group, so each SIMD group's barriers are its own). A power of two from `UKL_SIMD_WIDTH` to 256.
+#ifndef UKL_MAX_BARRIER_WIDTH
+#define UKL_MAX_BARRIER_WIDTH 256u
+#endif
+
 // The SIMD group's state, for a backend that keeps it in memory (OpenCL without subgroups: a threadgroup's scratch,
 // which its shim defines, decision 0440 §3.5): every function that reaches a SIMD-group operation takes
 // `__UKL_PARAMS` after its parameters, and passes `__UKL_ARGS` after its arguments. Empty where the hardware holds the

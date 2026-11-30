@@ -986,7 +986,7 @@ impl ClDevice {
     /// The defines its kernels' preprocessing takes: the SIMD width, the largest threadgroup, and whether the SIMD
     /// groups are the device's sub-groups (`UKL_OPENCL_SUBGROUPS`), AMD's waves (`UKL_OPENCL_AMD` too) (`lanes`).
     pub fn defines(&self) -> Vec<(&'static str, String)> {
-        let mut d = vec![("UKL_SIMD_WIDTH", format!("{}u", self.0.width)), ("UKL_TG_MAX", format!("{}u", self.max_group()))];
+        let mut d = vec![("UKL_SIMD_WIDTH", format!("{}u", self.0.width)), ("UKL_MAX_BARRIER_WIDTH", format!("{}u", self.max_barrier_width())), ("UKL_TG_MAX", format!("{}u", self.max_group()))];
         if matches!(self.0.groups, Groups::Required | Groups::Amd) {
             d.push(("UKL_OPENCL_SUBGROUPS", "1".into()));
         }
@@ -1029,6 +1029,20 @@ impl ClDevice {
     /// Its SIMD groups' lanes (`lanes`).
     pub fn simd_width(&self) -> u32 {
         self.0.width
+    }
+
+    /// The most threads one threadgroup barrier spans in the kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
+    /// with emulated SIMD groups of more than one lane, one SIMD group, so the emulation's exchange (the threadgroup's
+    /// barrier) is the group's own; else 256. `RERAIL_MAX_BARRIER_WIDTH=N` asks for N: a power of two from the SIMD
+    /// width to 256.
+    pub fn max_barrier_width(&self) -> u32 {
+        let width = self.0.width;
+        if let Ok(v) = std::env::var("RERAIL_MAX_BARRIER_WIDTH") {
+            let n: u32 = v.parse().unwrap_or_else(|_| panic!("RERAIL_MAX_BARRIER_WIDTH={v}: a number"));
+            assert!(n.is_power_of_two() && n >= width && n <= 256, "RERAIL_MAX_BARRIER_WIDTH={n}: a power of two from the SIMD width ({width}) to 256");
+            return n;
+        }
+        if self.0.groups == Groups::Emulated && width > 1 { width } else { 256 }
     }
 
     pub fn new_shared_event(&self) -> ClSharedEvent {

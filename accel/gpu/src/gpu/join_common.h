@@ -5,9 +5,13 @@
 #include <ukl/backend.h>
 #include <ukl/simd.h>
 
-// Threads a threadgroup of every join kernel, and its SIMD groups.
-#define JOIN_TG 256u
+// Threads a threadgroup of every join kernel (the device's barrier width, `UKL_MAX_BARRIER_WIDTH`: 256 unless it needs
+// fewer), and its SIMD groups.
+#define JOIN_TG UKL_MAX_BARRIER_WIDTH
 #define JOIN_SGS (JOIN_TG / UKL_SIMD_WIDTH)
+// A tile of rows, whatever the group's threads: `JOIN_PER` a thread (4 at 256 threads).
+#define JOIN_TILE 1024u
+#define JOIN_PER (JOIN_TILE / JOIN_TG)
 
 // A join kernel's parameters (`Pass::run`): up to eight words, then up to eight longs (a keys' bases). Scalars, as
 // the reflection of an `ARGS` structure takes them.
