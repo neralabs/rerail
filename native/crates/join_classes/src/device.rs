@@ -102,6 +102,10 @@ pub struct ClassPart {
 }
 const _: () = assert!(std::mem::size_of::<ClassPart>() == 2384);
 
+/// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
+/// not the device's.
+pub const RX_WORDS: u32 = 768;
+
 /// A function's form on the device (`parts.uglykl`'s `CPF_*`): a text test by its table, a text function, a function
 /// of texts to a number.
 const CPF_TEST: u32 = 1;
@@ -124,6 +128,8 @@ pub enum TextFn {
     TrimSet = 19,
     LTrimSet = 20,
     RTrimSet = 21,
+    /// A regex's capture group of X (`text::table::GroupProgram`, `ClassPart::automata_at`; `rx_group`, `rx_extract`).
+    RxGroup = 14,
     /// A regex's `replace_all` of X by Y (`text::table::Replacer`'s automata, `ClassPart::automata_at`).
     RxReplace = 22,
 }

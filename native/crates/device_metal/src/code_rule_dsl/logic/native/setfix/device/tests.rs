@@ -1900,11 +1900,11 @@ use rerail_blocks::vector::Vector;
         // Each case on the device, then on the CPU. The device first: a
         // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
         // first run is refused.
-        // The regex replacements alone: each its join class's (decision 0724), its automata walked where the automata
-        // block holds them.
-        let replaced: Vec<String> = rules.iter().filter(|r| r.contains("replace")).cloned().collect();
-        assert_eq!(replaced.len(), 5);
-        for (case, rules, on_device) in [("replaced", &replaced[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
+        // The regexes' functions alone, replacements and capture groups: each its join class's (decision 0724), its
+        // automata or program walked where the automata block holds them.
+        let regexes: Vec<String> = rules.iter().filter(|r| r.contains("replace") || r.contains("rx_")).cloned().collect();
+        assert_eq!(regexes.len(), 13);
+        for (case, rules, on_device) in [("regexes", &regexes[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
@@ -1922,7 +1922,7 @@ use rerail_blocks::vector::Vector;
                     if on_device {
                         assert!(r.refused.is_none(), "{case}: {r:?}");
                     }
-                    if case == "replaced" {
+                    if case == "regexes" {
                         assert_eq!(r.classes, rules.len() as u32, "{case}: each rule its class: {r:?}");
                     }
                     if case == "arena" {

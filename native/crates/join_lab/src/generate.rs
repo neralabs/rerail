@@ -185,6 +185,10 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         f.push_str("               ROBUFFER, uint8_t,   autos, \"[the automata]\",\n");
         f.push_str("               RWBUFFER, uint8_t,   vc,    \"[the store's one rolling cache]\",\n");
         f.push_str("               SHARED,   uint32_t,  part,  JOIN_SGS,\n");
+        // A function's capture groups' scratch, a SIMD group's (`cp_func`): only where the chain has a function.
+        if c.iter().any(|p| p == "Func") {
+            f.push_str("               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,\n");
+        }
         f.push_str("               SHARED,   uint32_t,  base,  1,\n");
         f.push_str("               TGID0,    uint32_t,  g,     ,\n");
         f.push_str("               LID0,     uint32_t,  l,     )\n{\n");
@@ -205,7 +209,7 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
                 "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl CPX_ARGS);\n")),
                 "MadeText" => f.push_str(&format!("        live = live && cp_made_text(&parts[{j}], s, tx, (CPB)atoms);\n")),
                 "TextIs" | "TextOp" => f.push_str(&format!("        live = live && cp_text_op(&parts[{j}], s, tx, (CPB)atoms);\n")),
-                "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);\n")),
+                "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);\n")),
                 "Probe" => {
                     phase += 1;
                     f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live, s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));

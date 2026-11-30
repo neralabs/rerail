@@ -1181,11 +1181,111 @@ UKL_INLINE uint32_t cp_rx_replace(CPB g, CpTxt x, CpTxt z, bool write, UKL_GLOBA
     return w + n - pos;
 }
 
+// A capture group's scratch, a SIMD group's (`cp_func`'s `rxs`, in threadgroup memory): two thread lists (dense,
+// sparse, two slots a thread) of the program's states and its closure's stack (`text::table::GroupProgram`), in words.
+#define CP_RX_WORDS 768u
+
+// A capture group's program `g`'s closure from state `sid` at `pos` (the join program's `rx_group_closure`): each
+// state entered once into the list (dense, sparse, slots), its captures' slots as the thread had them, a union's
+// alternates in priority order, a look passed where it holds; bounded by the stack's entries (the header's word 3).
+UKL_INLINE void cp_rx_closure(CPB g, UKL_LOCAL uint32_t* dense, UKL_LOCAL uint32_t* sparse, UKL_LOCAL uint32_t* slots, UKL_PRIVATE uint32_t* count,
+                              UKL_LOCAL uint32_t* stack, uint32_t sid, uint32_t pos, uint32_t n, uint32_t c0, uint32_t c1) {
+    uint32_t st = cp_word(g, 4u), cap = cp_word(g, 3u);
+    uint32_t cur[2] = {c0, c1};
+    stack[0] = sid;
+    stack[1] = 0u;
+    uint32_t sp = 1u;
+    for (uint32_t turn = 0u; turn < 2u * cap + 2u && sp > 0u; turn++) {
+        sp--;
+        uint32_t a = stack[2u * sp], old = stack[2u * sp + 1u];
+        if ((a & 0x80000000u) != 0u) {
+            cur[a & 1u] = old;
+            continue;
+        }
+        uint32_t i = sparse[a];
+        if (i < *count && dense[i] == a) continue;
+        sparse[a] = *count;
+        dense[*count] = a;
+        slots[2u * *count] = cur[0];
+        slots[2u * *count + 1u] = cur[1];
+        *count += 1u;
+        uint32_t at = st + 4u * a, kind = cp_word(g, at), s1 = cp_word(g, at + 1u), s2 = cp_word(g, at + 2u);
+        if (kind == 3u) {
+            for (uint32_t k = s1; k > 0u && sp < cap; k--) {
+                stack[2u * sp] = cp_word(g, s2 + k - 1u);
+                stack[2u * sp + 1u] = 0u;
+                sp++;
+            }
+        } else if (kind == 4u && sp + 2u <= cap) {
+            if (s1 < 2u) {
+                stack[2u * sp] = 0x80000000u | s1;
+                stack[2u * sp + 1u] = cur[s1];
+                sp++;
+                cur[s1] = pos;
+            }
+            stack[2u * sp] = s2;
+            stack[2u * sp + 1u] = 0u;
+            sp++;
+        } else if (kind == 5u && ((s1 == 0u && pos == 0u) || (s1 == 1u && pos == n)) && sp < cap) {
+            stack[2u * sp] = s2;
+            stack[2u * sp + 1u] = 0u;
+            sp++;
+        }
+    }
+}
+
+// Capture group program `g` (`text::table::GroupProgram`, the regex's Thompson NFA) over x by a Pike VM, by one lane
+// in scratch `m` (`CP_RX_WORDS`), as the join program's `rx_group_range`: leftmost-first, its threads in priority
+// order. Whether the group took part, its range in [from, to).
+UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
+    uint32_t S = cp_word(g, 0u), st = cp_word(g, 4u), n = cp_txt_len(x);
+    uint32_t got0 = CP_NONE, got1 = CP_NONE;
+    UKL_LOCAL uint32_t* lists[2] = {m, m + 4u * S};
+    UKL_LOCAL uint32_t* stack = m + 8u * S;
+    uint32_t counts[2] = {0u, 0u};
+    uint32_t c = 0u;
+    cp_rx_closure(g, lists[0], lists[0] + S, lists[0] + 2u * S, &counts[0], stack, cp_word(g, 2u), 0u, n, CP_NONE, CP_NONE);
+    for (uint32_t pos = 0u; pos <= n && counts[c] > 0u; pos++) {
+        UKL_LOCAL uint32_t* cd = lists[c];
+        UKL_LOCAL uint32_t* cs = lists[c] + 2u * S;
+        UKL_LOCAL uint32_t* nd = lists[1u - c];
+        counts[1u - c] = 0u;
+        uint32_t b = pos < n ? (uint32_t)cp_txt_byte(x, pos) : 0u;
+        for (uint32_t i = 0u; i < counts[c]; i++) {
+            uint32_t at = st + 4u * cd[i], kind = cp_word(g, at);
+            if (kind == 6u) {
+                got0 = cs[2u * i];
+                got1 = cs[2u * i + 1u];
+                break;
+            }
+            if (pos == n) continue;
+            uint32_t next = CP_NONE;
+            if (kind == 1u && cp_word(g, at + 1u) <= b && b <= cp_word(g, at + 2u)) {
+                next = cp_word(g, at + 3u);
+            } else if (kind == 2u) {
+                uint32_t rs = cp_word(g, at + 2u);
+                for (uint32_t k = 0u; k < cp_word(g, at + 1u); k++) {
+                    if (cp_word(g, rs + 3u * k) <= b && b <= cp_word(g, rs + 3u * k + 1u)) {
+                        next = cp_word(g, rs + 3u * k + 2u);
+                        break;
+                    }
+                }
+            }
+            if (next != CP_NONE) cp_rx_closure(g, nd, nd + S, nd + 2u * S, &counts[1u - c], stack, next, pos + 1u, n, cs[2u * i], cs[2u * i + 1u]);
+        }
+        c = 1u - c;
+    }
+    *from = got0;
+    *to = got1;
+    return got0 != CP_NONE && got1 != CP_NONE;
+}
+
 // A text function of X (`CPF_TEXT`, the join program's `TEXTFN_*`: `head`, `dir`, `rr_substr`, `slice`, `sql_substr`,
-// the ASCII cases, `pkg_up`, the trims; and 22, a regex's `replace_all` by Y, its automata at `tab` in `autos`), its
-// numbers Z's first and second read, a trim's set Y: its text made into the arena (`cp_text_out`). Kept (`ttest`, the chain of functions' id and 1) in the store's one rolling cache `vc` by its
+// the ASCII cases, `pkg_up`, the trims; 14, a regex's capture group, its range `rfrom..rto` (`cp_rx_group`'s); and 22, a
+// regex's `replace_all` by Y, its automata at `tab` in `autos`), its numbers Z's first and second read, a trim's set Y:
+// its text made into the arena (`cp_text_out`). Kept (`ttest`, the chain of functions' id and 1) in the store's one rolling cache `vc` by its
 // source symbol (Z's fourth word, decision 0478 step 2e): one kept there is copied, one made is kept.
-UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc) {
+UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t rfrom, uint32_t rto) {
     UKL_GLOBAL const uint32_t* d = p->topnd[2];
     uint32_t ksym = 0u;
     bool keeps = p->ttest != 0u;
@@ -1210,7 +1310,10 @@ UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, 
     bool held = true;
     CpTxt x = cp_txt(p, 0u, s, &held CPT_ARGS), y = cp_txt(p, 1u, s, &held CPT_ARGS);
     uint32_t f = p->top, lx = cp_txt_len(x), ly = cp_txt_len(y), from = 0u, to = lx;
-    if (f == 1u) {
+    if (f == 14u) {
+        from = rfrom;
+        to = rto;
+    } else if (f == 1u) {
         // head: to its first '.'.
         for (uint32_t i = 0u; i < lx; i++) if (cp_txt_byte(x, i) == (uint8_t)'.') { to = i; break; }
     } else if (f == 2u) {
@@ -1308,8 +1411,22 @@ UKL_INLINE bool cp_fn_num(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
 // byte at a time by the lane: the binding kept where the verdict is `twant`. A symbol's verdict is read from and kept
 // in the store's one rolling cache `vc` (decision 0478 step 2d), the CPU's too, where the test has an id there
 // (`ttest`): only a symbol an atom is keeps one. Every lane of the group calls it (`live` its row's).
-UKL_INLINE bool cp_func(CPP p, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t lane __UKL_PARAMS) {
-    if (p->tfn == CPF_TEXT) return live && cp_fn_text(p, s CPT_ARGS, autos, vc);
+UKL_INLINE bool cp_func(CPP p, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* rxs __UKL_PARAMS) {
+    if (p->tfn == CPF_TEXT && p->top == 14u) {
+        // A capture group: the SIMD group's scratch its lanes' in turn, each walking its own text's program.
+        UKL_LOCAL uint32_t* m = rxs + (l / UKL_SIMD_WIDTH) * CP_RX_WORDS;
+        bool held = true, took = false;
+        uint32_t from = CP_NONE, to = CP_NONE;
+        uint32_t todo = ukl_sg_ballot(live __UKL_ARGS);
+        while (todo != 0u) {
+            uint32_t first = ukl_ctz32(todo);
+            todo &= todo - 1u;
+            if (lane == first) took = cp_rx_group(autos + p->tab, cp_txt(p, 0u, s, &held CPT_ARGS), m, &from, &to);
+            ukl_sg_barrier();
+        }
+        return live && took && cp_fn_text(p, s CPT_ARGS, autos, vc, from, to);
+    }
+    if (p->tfn == CPF_TEXT) return live && cp_fn_text(p, s CPT_ARGS, autos, vc, 0u, 0u);
     if (p->tfn == CPF_NUM) return live && cp_fn_num(p, s CPT_ARGS);
     if (p->tfn != CPF_TEST) return false;
     // The verdicts kept: each lane looks up its symbol's, a group's at once. An entry holds 64 symbols of the test,

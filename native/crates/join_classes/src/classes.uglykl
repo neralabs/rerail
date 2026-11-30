@@ -7990,6 +7990,7 @@ DEFINE_KERNEL2(classes, class_206,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8006,7 +8007,7 @@ DEFINE_KERNEL2(classes, class_206,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -8039,6 +8040,7 @@ DEFINE_KERNEL2(classes, class_207,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8055,7 +8057,7 @@ DEFINE_KERNEL2(classes, class_207,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[3], s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -8097,6 +8099,7 @@ DEFINE_KERNEL2(classes, class_208,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8113,7 +8116,7 @@ DEFINE_KERNEL2(classes, class_208,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -8159,6 +8162,7 @@ DEFINE_KERNEL2(classes, class_209,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8182,7 +8186,7 @@ DEFINE_KERNEL2(classes, class_209,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[5], s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -8196,7 +8200,7 @@ DEFINE_KERNEL2(classes, class_209,
         live = cp_probe_in(&parts[7], (CPB)b7, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[7], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[8], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[8], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[9], live, s, tx, (CPB)atoms);
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
@@ -8227,6 +8231,7 @@ DEFINE_KERNEL2(classes, class_210,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8241,7 +8246,7 @@ DEFINE_KERNEL2(classes, class_210,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[2], live, s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8272,6 +8277,7 @@ DEFINE_KERNEL2(classes, class_211,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8286,7 +8292,7 @@ DEFINE_KERNEL2(classes, class_211,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8321,6 +8327,7 @@ DEFINE_KERNEL2(classes, class_212,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8335,7 +8342,7 @@ DEFINE_KERNEL2(classes, class_212,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8376,6 +8383,7 @@ DEFINE_KERNEL2(classes, class_213,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8390,7 +8398,7 @@ DEFINE_KERNEL2(classes, class_213,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8434,6 +8442,7 @@ DEFINE_KERNEL2(classes, class_214,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8448,9 +8457,9 @@ DEFINE_KERNEL2(classes, class_214,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -8481,6 +8490,7 @@ DEFINE_KERNEL2(classes, class_215,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8495,9 +8505,9 @@ DEFINE_KERNEL2(classes, class_215,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -8531,6 +8541,7 @@ DEFINE_KERNEL2(classes, class_216,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8545,20 +8556,20 @@ DEFINE_KERNEL2(classes, class_216,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[5], live, s, &pr);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[6], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[6], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[7], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[7], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[8], live, s, tx, (CPB)atoms);
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
@@ -8592,6 +8603,7 @@ DEFINE_KERNEL2(classes, class_217,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8606,11 +8618,11 @@ DEFINE_KERNEL2(classes, class_217,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -8656,6 +8668,7 @@ DEFINE_KERNEL2(classes, class_218,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8670,7 +8683,7 @@ DEFINE_KERNEL2(classes, class_218,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8703,6 +8716,7 @@ DEFINE_KERNEL2(classes, class_219,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8717,7 +8731,7 @@ DEFINE_KERNEL2(classes, class_219,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8760,6 +8774,7 @@ DEFINE_KERNEL2(classes, class_220,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8774,7 +8789,7 @@ DEFINE_KERNEL2(classes, class_220,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[2], s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8807,6 +8822,7 @@ DEFINE_KERNEL2(classes, class_222,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8826,7 +8842,7 @@ DEFINE_KERNEL2(classes, class_222,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[3], s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -8858,6 +8874,7 @@ DEFINE_KERNEL2(classes, class_223,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8877,7 +8894,7 @@ DEFINE_KERNEL2(classes, class_223,
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -8912,6 +8929,7 @@ DEFINE_KERNEL2(classes, class_224,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8931,17 +8949,17 @@ DEFINE_KERNEL2(classes, class_224,
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[5], live, s, &pr);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[6], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[6], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[7], live, s, tx, (CPB)atoms);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
@@ -8975,6 +8993,7 @@ DEFINE_KERNEL2(classes, class_225,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -8994,7 +9013,7 @@ DEFINE_KERNEL2(classes, class_225,
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -9042,6 +9061,7 @@ DEFINE_KERNEL2(classes, class_226,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9066,7 +9086,7 @@ DEFINE_KERNEL2(classes, class_226,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[4], s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[5], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[5], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[6], live, s, tx, (CPB)atoms);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
@@ -9098,6 +9118,7 @@ DEFINE_KERNEL2(classes, class_227,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9128,7 +9149,7 @@ DEFINE_KERNEL2(classes, class_227,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[7], s, tx, (CPB)atoms);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[8], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[8], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[9], live, s, tx, (CPB)atoms);
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
@@ -9163,6 +9184,7 @@ DEFINE_KERNEL2(classes, class_228,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9184,7 +9206,7 @@ DEFINE_KERNEL2(classes, class_228,
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -9286,6 +9308,7 @@ DEFINE_KERNEL2(classes, class_235,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9300,11 +9323,11 @@ DEFINE_KERNEL2(classes, class_235,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -9335,6 +9358,7 @@ DEFINE_KERNEL2(classes, class_236,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9349,9 +9373,9 @@ DEFINE_KERNEL2(classes, class_236,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[4], s, tx, (CPB)atoms);
@@ -9397,6 +9421,7 @@ DEFINE_KERNEL2(classes, class_237,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9411,9 +9436,9 @@ DEFINE_KERNEL2(classes, class_237,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[3], s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -9447,6 +9472,7 @@ DEFINE_KERNEL2(classes, class_238,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9461,7 +9487,7 @@ DEFINE_KERNEL2(classes, class_238,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9499,6 +9525,7 @@ DEFINE_KERNEL2(classes, class_239,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9513,7 +9540,7 @@ DEFINE_KERNEL2(classes, class_239,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9559,6 +9586,7 @@ DEFINE_KERNEL2(classes, class_240,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9573,7 +9601,7 @@ DEFINE_KERNEL2(classes, class_240,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9616,6 +9644,7 @@ DEFINE_KERNEL2(classes, class_241,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9630,7 +9659,7 @@ DEFINE_KERNEL2(classes, class_241,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9826,6 +9855,7 @@ DEFINE_KERNEL2(classes, class_253,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9842,7 +9872,7 @@ DEFINE_KERNEL2(classes, class_253,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[1], s, tx, (CPB)atoms);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -9873,6 +9903,7 @@ DEFINE_KERNEL2(classes, class_254,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9889,7 +9920,7 @@ DEFINE_KERNEL2(classes, class_254,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -9972,6 +10003,7 @@ DEFINE_KERNEL2(classes, class_256,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -9993,7 +10025,7 @@ DEFINE_KERNEL2(classes, class_256,
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -10027,6 +10059,7 @@ DEFINE_KERNEL2(classes, class_257,
                ROBUFFER, uint8_t,   autos, "[the automata]",
                RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
                SHARED,   uint32_t,  base,  1,
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
@@ -10043,7 +10076,7 @@ DEFINE_KERNEL2(classes, class_257,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[1], s, tx, (CPB)atoms);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, lane __UKL_ARGS);
+        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
