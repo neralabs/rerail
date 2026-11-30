@@ -854,8 +854,14 @@ function rerailContentRefusal(file: RerailFile, rule: RerailRule, tests: AddedRu
   const created = file.described.ok ? createdRerailRuleOf(file.described, file.source) : undefined;
   if (created?.ok === false) return created.reason;
   if (rule.description === null) return noDescriptionText(file.path);
+  return testsRefusal(file, tests);
+}
+
+/** Why `rules add` would refuse `file` for its `.test` blocks: one that ran failed, or none ran. */
+function testsRefusal(file: RerailFile, tests: AddedRuleTests): string | undefined {
   const failed = tests.results.filter(result => result.status !== "pass").map(failedTestText);
-  return failed.length === 0 ? undefined : failedTestsText(file.path, failed);
+  if (failed.length > 0) return failedTestsText(file.path, failed);
+  return tests.results.length === 0 && tests.notRun !== undefined ? noTestRanText(file.path, tests.notRun) : undefined;
 }
 
 /** The rule `id` holds where `rules add` would read the edit of it from, read in `database`: yours, else a pack's. */
@@ -942,15 +948,15 @@ function engineTestResults(file: string): NativeRrTestResult[] {
 }
 
 /**
- * Whether `rules test` of a `.rerail` file passes: the run over the repository finished, and every `.test` block that
- * ran passed; those that read fixture files that are not there are not run, as `rules add` adds the rule without
- * them, and the report says so. A file with no `.test` blocks proves nothing, so a script or CI step never reads it as
- * a pass.
+ * Whether `rules test` of a `.rerail` file passes: the run over the repository finished, one `.test` block at least
+ * ran, and every one that ran passed; those that read fixture files that are not there are not run, and the report
+ * says so. A file with no `.test` blocks, or none that ran, proves nothing, so a script or CI step never reads it as a
+ * pass, and `rules add` refuses one none of whose tests ran.
  */
 function rerailTestOk(tests: AddedRuleTests, repository: NonNullable<RuleDraftReport["repository"]>): boolean {
-  if (repository.notCompleted !== undefined || tests.results.some(result => result.status !== "pass")) return false;
-  // Tests that read fixture files that are not there are not run, as `rules add` adds the rule without them.
-  return tests.results.length > 0 || tests.notRun !== undefined;
+  // Tests that read fixture files that are not there are not run, as `rules add` adds the rule without them; but one
+  // test at least must run, as for a file with no tests.
+  return repository.notCompleted === undefined && tests.results.length > 0 && tests.results.every(result => result.status === "pass");
 }
 
 export interface AddedRule {
@@ -1213,14 +1219,15 @@ function readRerailFile(file: string): RerailFile {
  * reads it there, so fixtures beside it are found, else at `stored`, its file as the library stores it. A test the
  * engine cannot run for another reason fails.
  */
-function rrTestsOf(file: RerailFile, stored: RerailRule): { readonly failed: readonly string[]; readonly notRun?: string } {
+function rrTestsOf(file: RerailFile, stored: RerailRule): { readonly failed: readonly string[]; readonly notRun?: string; readonly ran: number } {
   let run: AddedRuleTests;
   try {
     run = addedRuleTests(file, stored);
   } catch (error) {
-    return { failed: [errorMessage(error)] };
+    return { failed: [errorMessage(error)], ran: 0 };
   }
-  return { failed: run.results.filter(result => result.status !== "pass").map(failedTestText), ...(run.notRun === undefined ? {} : { notRun: run.notRun }) };
+  const failed = run.results.filter(result => result.status !== "pass").map(failedTestText);
+  return { failed, ran: run.results.length, ...(run.notRun === undefined ? {} : { notRun: run.notRun }) };
 }
 
 /**
@@ -1308,6 +1315,14 @@ function failedTestsText(path: string, failed: readonly string[]): string {
   return `a .test block of ${path} fails: ${failed.join(" | ")}. rerail rules test ${path} shows each`;
 }
 
+/**
+ * Why `rules add` refuses the `.rerail` file at `path` none of whose `.test` blocks ran, every one reading a fixture
+ * file that is not there (`notRun` says which): it proves nothing, as a file with no tests does not.
+ */
+function noTestRanText(path: string, notRun: string): string {
+  return `none of the .test blocks of ${path} ran, so nothing proves the rule: ${notRun}. Add a .test whose fixtures are written inline (.fixture "<path>" \`\`\`) or are files beside it`;
+}
+
 /** A `.test` block that failed, with its line and what failed. */
 function failedTestText(result: NativeRrTestResult): string {
   return `${result.test} (line ${result.line})${result.failures.length === 0 ? "" : `: ${result.failures.join("; ")}`}`;
@@ -1321,6 +1336,7 @@ function checkRerailAdd(file: RerailFile, rule: RerailRule, notes: string[]): vo
   if (rule.description === null) throw new RuleDraftError(noDescriptionText(file.path));
   const tests = rrTestsOf(file, rule);
   if (tests.failed.length > 0) throw new RuleDraftError(failedTestsText(file.path, tests.failed));
+  if (tests.ran === 0 && tests.notRun !== undefined) throw new RuleDraftError(noTestRanText(file.path, tests.notRun));
   notes.splice(0, notes.length, ...tests.notRun === undefined ? [] : [`Not run: ${tests.notRun}.`]);
 }
 
@@ -1612,7 +1628,7 @@ function testsVerdictLine(tests: readonly NativeRrTestResult[], repository: Rule
 /** The verdict on a `.rerail` file whose `.test` blocks were not run (`notRun`, why), as `rules add` adds it. */
 function notRunVerdictLine(tests: readonly NativeRrTestResult[], notRun: string, repository: RuleDraftReport["repository"]): string {
   const stopped = repository?.notCompleted === undefined ? "" : " The repo was not checked.";
-  if (tests.length === 0) return `● None of its .test blocks ran, so nothing proves the rule: ${notRun}. rules add would add it untested.${stopped}`;
+  if (tests.length === 0) return `● None of its .test blocks ran, so this is no pass: ${notRun}. rules add refuses it until one runs.${stopped}`;
   const failed = tests.filter(result => result.status !== "pass").length;
   const ran = failed === 0 ? `Every .test block that ran passed` : `${failed} of the ${tests.length} .test blocks that ran failed`;
   return `● ${ran}, but not all ran: ${notRun}.${stopped}`;

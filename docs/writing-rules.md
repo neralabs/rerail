@@ -170,8 +170,9 @@ approves it, added to the whole repository, or where it is added already. Its `.
   files are stored with the rule.
 - **Tests.** Its `.test` blocks run where the file is, so fixtures beside it are found. One that fails refuses the
   rule. A test that reads a fixture file that is not there (a pack's `cases/`, which npm does not publish) is not run,
-  and `rules add` says which; the others run and count. `rules test` runs them first, then counts the rule's matches in
-  the repo; a file with no `.test` blocks is never a pass there, and one none of whose tests ran says it is untested.
+  and `rules add` says which; the others run and count. One test at least must run: `rules add` refuses a file none of
+  whose tests ran, and says why. `rules test` runs them first, then counts the rule's matches in the repo; a file with
+  no `.test` blocks, or none that ran, is never a pass there.
   It reads the file as `rules add` will: an edited copy saved without the original's `lib/` takes the original's, and
   the tests it does not run are named (`testsNotRun` in `--json`).
 - **Limits.** Those of a pack's `.rerail` rule ([what it cannot do yet](pack-format.md#rules-written-in-rerail)):
