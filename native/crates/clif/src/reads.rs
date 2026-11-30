@@ -139,7 +139,8 @@ pub const READS: &[Read] = &[
     Read { family: Family::View, name: "view_child_first", params: &[I32], ret: I32, hot: false, body: crate::view_reads::child_first },
     Read { family: Family::View, name: "view_child_next", params: &[I32], ret: I32, hot: false, body: crate::view_reads::child_next },
     Read { family: Family::View, name: "view_number", params: &[I32], ret: I32, hot: false, body: crate::view_reads::number },
-    // An atom's string in a directory of runs of atoms (decision 0478 step 2b): the descriptor is an `AtomsDirRoot`.
+    // An atom's string in a run of atoms (decision 0478 step 2b): the descriptor is the run's root (`AtomsRoot`), its
+    // reference found in a directory of runs (`atoms_run`, decision 0740) and resolved by the caller.
     Read { family: Family::Relation, name: "atoms_len", params: &[I32], ret: I32, hot: true, body: crate::atoms_reads::atoms_len },
     Read { family: Family::Relation, name: "atoms_at", params: &[I32], ret: I64, hot: true, body: crate::atoms_reads::atoms_at },
     // A text test's verdict for a symbol in the one rolling cache (decision 0478 step 2d): the descriptor is the cache.
@@ -180,9 +181,9 @@ pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_place_past_comments", params: &[I32], ret: I32, hot: false, body: place_past_comments },
     // A hashed index's place's mark (decision 0671). Last, so no other read's number moves.
     Read { family: Family::Relation, name: "rel_group_mark", params: &[I32, I32], ret: I32, hot: true, body: crate::relation::rel_group_mark },
-    // A string's atom by its hash in a directory of runs of atoms (decision 0666): the descriptor is an
-    // `AtomsDirRoot`. Last, so no other read's number moves.
-    Read { family: Family::Relation, name: "atoms_find", params: &[I64, I32, I32], ret: I32, hot: false, body: crate::atoms_reads::atoms_find },
+    // A string's atom by its hash in a run of atoms (decision 0666): the descriptor is the run's root, as
+    // `atoms_len`'s; the run's ids (`atoms_run_ids`) last. Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "atoms_find", params: &[I64, I32, I32, I64], ret: I32, hot: false, body: crate::atoms_reads::atoms_find },
     // A node's text read in place (decision 0287 §2): its bytes' range in its document's own source. After the reads
     // above, so no earlier read's number moves.
     Read { family: Family::View, name: "view_text_span", params: &[I32], ret: I64, hot: false, body: crate::view_reads::text_span },
@@ -231,6 +232,12 @@ pub const READS: &[Read] = &[
     // key (the descriptor is the directory). Last, so no other read's number moves.
     Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
     Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
+    // A directory of runs of atoms (decision 0740): the descriptor is an `AtomsDirRoot`; each gives a run's reference
+    // (its root's) or its ids, which the run's reads above take. Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "atoms_run", params: &[I32], ret: I64, hot: true, body: crate::atoms_reads::atoms_run },
+    Read { family: Family::Relation, name: "atoms_runs", params: &[], ret: I32, hot: false, body: crate::atoms_reads::atoms_runs },
+    Read { family: Family::Relation, name: "atoms_run_at", params: &[I32], ret: I64, hot: false, body: crate::atoms_reads::atoms_run_at },
+    Read { family: Family::Relation, name: "atoms_run_ids", params: &[I32], ret: I64, hot: false, body: crate::atoms_reads::atoms_run_ids },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

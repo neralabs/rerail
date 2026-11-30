@@ -26,7 +26,6 @@
 //!   `strata.txt`: what each stratum a captured launch ran made, by its identity across runs (a label's last word):
 //!   the scalar replay runs the run again with the scalar joins and compares its strata's (`setfix::replay`).
 
-use rerail_accel_gpu::gpu::join::Held;
 use rerail_device::device::Buffer;
 use rerail_reads::views::ViewDir;
 use std::collections::HashMap;
@@ -116,9 +115,9 @@ struct Region {
     source: String,
     /// Whether the launch may write it: its bytes after it are kept too.
     written: bool,
-    /// Its first bytes its holder wrote before the launch (`Held::written`; a block's, all): a word past them is a
-    /// previous lease's, never read as an address (every kernel writes its scratch before reading it).
-    held: usize,
+    /// Its bytes all mapped and all its user's (a pooled lease's asked bytes): kept whole, not as its written pages,
+    /// which the system finds by whole pages (a lease that begins inside a page another holds is not found there).
+    whole: bool,
 }
 
 impl Region {
@@ -129,6 +128,9 @@ impl Region {
 
     /// Its written pages' runs, as (offset, bytes).
     fn runs(&self) -> Vec<(usize, usize)> {
+        if self.whole {
+            return vec![(0, self.len)];
+        }
         rerail_blocks::mem::written_runs(self.base, self.len)
     }
 
@@ -149,13 +151,17 @@ pub(in crate::code_rule_dsl) struct Pending {
 
 /// The program's own buffers a launch binds, in `join_run`'s order, and the rest it reaches.
 pub(in crate::code_rule_dsl) struct Reached<'a> {
-    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Held); 10],
+    /// Each with its role and the bytes its pooled lease was asked for (`Held::asked`): past them, its last user's
+    /// (the size script's lease is rounded up to a pool's size).
+    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer, Option<usize>); 10],
     /// The words of its own buffers that hold addresses by their structures: each its buffer's role and offset.
     pub(in crate::code_rule_dsl) typed: Vec<(&'static str, u64)>,
     /// The addresses its jobs reach (`Job::reach`): a word of its parameters (`hold`) that holds one is an address.
     pub(in crate::code_rule_dsl) reached: &'a [u64],
-    pub(in crate::code_rule_dsl) top: Option<&'a Held>,
-    pub(in crate::code_rule_dsl) holds: Vec<&'a Held>,
+    /// Its top, with the bytes its pooled lease was asked for (`Held::asked`).
+    pub(in crate::code_rule_dsl) top: Option<(&'a Buffer, Option<usize>)>,
+    /// Its own buffers, each with the bytes a pooled lease was asked for (`Held::asked`): past them, its last user's.
+    pub(in crate::code_rule_dsl) holds: Vec<(&'a Buffer, Option<usize>)>,
     pub(in crate::code_rule_dsl) text: Option<&'a Buffer>,
     pub(in crate::code_rule_dsl) table: Option<&'a Buffer>,
     /// Blocks and leases its jobs reach by address, each with whether it is written.
@@ -278,25 +284,16 @@ fn write_run(cfg: &Config) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// A relocation's target bit (`relocs.zst`'s third word): the word holds the target's host address (a view's home's
-/// `host`), not the device's.
-const HOST: u64 = 1 << 63;
-
-/// A relocation's relative bit: the word holds the target's address less its own (an atoms directory's span into
-/// a run's block, `rerail_blocks::atoms::DirEntry`), in the reader's address space.
-const RELATIVE: u64 = 1 << 62;
-
-/// An atoms directory's entry's bytes, and its spans' offsets in it with their targets' element sizes: `ends`,
-/// `strings`, `table` (`rerail_blocks::atoms::DirEntry`, each span an `off: i64` then a `len: u64`).
-const DIR_ENTRY: usize = 64;
-const DIR_SPANS: [(usize, usize); 3] = [(16, 8), (32, 1), (48, 8)];
+/// An atoms directory's entry's bytes, and its run's reference's offset in it (`rerail_blocks::atoms::DirEntry`).
+const DIR_ENTRY: usize = std::mem::size_of::<rerail_blocks::atoms::DirEntry>();
+const DIR_RUN: usize = std::mem::offset_of!(rerail_blocks::atoms::DirEntry, run);
 
 /// The block or lease `p` holds (its device address `dev`) as region `r<n>`: a lease's written pages as its own runs,
 /// a block mapped from a file by its path, any other block's used bytes as a block file (counted in `written`).
 fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {
     let name = format!("r{n}");
     if p.kind == 0 {
-        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, held: p.end - p.start });
+        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, whole: false });
     }
     // Its used bytes: its top, or past it where it was laid out by its own writes, not bumped (an atoms block's
     // directory and atoms: its top its header's), to its last written page.
@@ -313,17 +310,27 @@ fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n
             source
         }
     };
-    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, held: len })
+    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, whole: false })
 }
 
-/// A buffer of the program's own as a region (`<name>.zst`), once, its first `held` bytes its holder's.
-fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer, held: usize) {
-    let (base, len) = (b.contents() as usize, b.length() as usize);
+/// A buffer of the program's own as a region (`<name>.zst`), once. A pooled lease's, its `asked` bytes, kept whole
+/// (all mapped; past them its last user's bytes, which no launch of this program reads); another's, its written pages.
+fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer, asked: Option<usize>) {
+    let (base, mut len) = (b.contents() as usize, asked.map_or(b.length() as usize, |n| n.min(b.length() as usize)));
+    // The CPU device's table of bases is the host's (decision 0740), reserved for every descriptor: the words of
+    // those taken so far.
+    if role == "bases" {
+        len = len.min(8 * rerail_blocks::descriptor::top() as usize);
+    }
     if len == 0 || regions.iter().any(|r| r.base == base && r.len == len) {
         return;
     }
     let dev = b.device_address().map_or(base, |a| a as usize);
-    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true, held: held.min(len) });
+    // address (0740): a capture's own note of the buffer's device range, to find a word's region; no device reads it
+    // The table of bases no launch writes (its kernels load from it): no after-image. On the CPU device it is the
+    // host's own table (decision 0740), which other threads' blocks change while the launch runs.
+    let written = role != "bases";
+    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written, whole: asked.is_some() });
 }
 
 /// The region whose device range holds `a`.
@@ -341,20 +348,20 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     rerail_blocks::mapped::make_folder(&dir)?;
     rerail_blocks::mapped::make_folder(&cfg.dir.join("blocks"))?;
     let mut regions: Vec<Region> = Vec::new();
-    for (role, b) in reach.binds {
-        own(&mut regions, role.to_owned(), role, &b.buffer, b.written());
+    for (role, b, asked) in reach.binds {
+        own(&mut regions, role.to_owned(), role, b, asked);
     }
-    if let Some(t) = reach.top {
-        own(&mut regions, "top".into(), "top", &t.buffer, t.written());
+    if let Some((t, asked)) = reach.top {
+        own(&mut regions, "top".into(), "top", t, asked);
     }
-    for (i, h) in reach.holds.iter().enumerate() {
-        own(&mut regions, format!("hold{i}"), "hold", &h.buffer, h.written());
+    for (i, &(h, asked)) in reach.holds.iter().enumerate() {
+        own(&mut regions, format!("hold{i}"), "hold", h, asked);
     }
     if let Some(t) = reach.text {
-        own(&mut regions, "text".into(), "text", t, t.length() as usize);
+        own(&mut regions, "text".into(), "text", t, None);
     }
     if let Some(t) = reach.table {
-        own(&mut regions, "table".into(), "table", t, t.length() as usize);
+        own(&mut regions, "table".into(), "table", t, None);
     }
     // Its words that hold addresses (region, offset): its table of bases's (decision 0737), where every reference its
     // records hold resolves. No other word is read as one: a pair of 32-bit values may look like an address inside a
@@ -370,7 +377,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // The blocks and leases its jobs reach (each buffer with its host and device addresses), and those its words
     // reach: a word holds a device address, the host's only where the device's memory is the host's (the CPU
     // device's), where the ledger finds what holds it.
-    let identity = reach.binds[0].1.buffer.device_address().is_none_or(|a| a as usize == reach.binds[0].1.buffer.contents() as usize);
+    let identity = reach.binds[0].1.device_address().is_none_or(|a| a as usize == reach.binds[0].1.contents() as usize);
     let mut targets: Vec<(usize, usize, bool)> = reach.uses.iter().map(|(b, w)| (b.contents() as usize, b.device_address().map_or(b.contents() as usize, |a| a as usize), *w)).collect();
     if identity {
         targets.extend(refs.iter().map(|&(i, o)| word(&regions[i], o)).chain(reach.reached.iter().map(|&a| a as usize)).filter(|&a| a >= 1 << 32).map(|a| (a, a, false)));
@@ -387,8 +394,8 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // The views' directories its words reach (each self-describing: its own offset in its block, its homes there),
     // and their homes: each tape's, lines' and source's memory, the 16z cache's (which the reads write), each placed
     // where it lies; the binary's codes' directory, named (`codes`), which a replay binds to its own.
-    let mut homes: Vec<(usize, usize, bool)> = Vec::new();
-    // An atoms directory's spans whose targets no region holds, or past it.
+    let mut homes: Vec<(usize, usize)> = Vec::new();
+    // An atoms directory's runs whose blocks no region holds.
     let mut unresolved_atoms = 0u64;
     let mut codes: Vec<(usize, usize)> = Vec::new();
     let mut dirs = std::collections::HashSet::new();
@@ -402,38 +409,42 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         // SAFETY: within the block's used bytes, read unaligned.
         let vd: ViewDir = unsafe { std::ptr::read_unaligned((regions[t].base + off) as *const ViewDir) };
         let n = vd.nhomes as usize;
-        if vd.at as usize != off || n == 0 || vd.codes as usize >= n || vd.homes as usize + 16 * n > regions[t].len {
+        if vd.at as usize != off || n == 0 || vd.codes as usize >= n || vd.homes as usize + 8 * n > regions[t].len {
             continue;
         }
+        // Each home is a reference (decision 0740): its block's descriptor, whose word of the table of bases is the
+        // address a replay binds again (the codes' to its own).
+        let Some(bases) = regions.iter().position(|r| r.role == "bases") else { continue };
         for h in 0..n {
-            let ho = vd.homes as usize + 16 * h;
-            let (host, gpu) = (word(&regions[t], ho), word(&regions[t], ho + 8));
-            if host == 0 {
+            let r = word(&regions[t], vd.homes as usize + 8 * h) as u64;
+            if r == 0 {
                 continue;
             }
-            if h == vd.codes as usize && host == rerail_tape_format::codes_dir::bytes().as_ptr() as usize {
-                codes.push((t, ho));
+            let d = (r >> 32) as usize;
+            if 8 * d + 8 > regions[bases].len {
+                continue;
+            }
+            if h == vd.codes as usize {
+                codes.push((bases, 8 * d));
                 continue;
             }
             // The cache's home (the one before the codes'): the reads write it.
             let cache = h + 1 == vd.codes as usize;
-            if let Some(r) = regions.iter_mut().find(|r| r.base <= host && host < r.base + r.len) {
+            let base = word(&regions[bases], 8 * d);
+            if let Some(r) = regions.iter_mut().find(|r| r.dev <= base && base < r.dev + r.len) {
                 r.written |= cache;
-            } else if let Some(p) = rerail_blocks::ledger::placed_at(host) {
-                let pdev = if gpu != 0 { gpu - (host - p.start) } else { p.start };
-                let r = place(cfg, &p, pdev, cache, regions.len(), &mut written)?;
+            } else if identity && let Some(p) = rerail_blocks::ledger::placed_at(base) {
+                let r = place(cfg, &p, p.start, cache, regions.len(), &mut written)?;
                 regions.push(r);
             }
-            homes.push((t, ho, true));
-            if gpu != 0 {
-                homes.push((t, ho + 8, false));
+            if !homes.contains(&(bases, 8 * d)) && !refs.contains(&(bases, 8 * d)) {
+                homes.push((bases, 8 * d));
             }
         }
     }
     // The atoms directories its words reach (each found by its structure: a root in an atoms block whose entries'
-    // span is in its own block, as many as its count, their runs in order): each entry's spans into its run's block
-    // bound again as relative words; the spans within the directory's block move with it.
-    let mut relative: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // span is in its own block, as many as its count, their runs in order): each entry's run is a reference (decision
+    // 0740), its block's descriptor's word of the table of bases bound again, as a view's home's.
     let mut roots = std::collections::HashSet::new();
     // Each directory found: its region, its root's offset, its runs.
     let mut atoms_dirs: Vec<(usize, usize, u64)> = Vec::new();
@@ -455,27 +466,26 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
             continue;
         }
         atoms_dirs.push((i, ro, n as u64));
+        let Some(bases) = regions.iter().position(|r| r.role == "bases") else { continue };
         for k in 0..n {
-            for (at, size) in DIR_SPANS {
-                let so = eo + k * DIR_ENTRY + at;
-                let (off, len) = (word(&regions[i], so) as i64, word(&regions[i], so + 8));
-                let target = (regions[i].dev as i64 + so as i64).wrapping_add(off) as usize;
-                let t = match at_dev(&regions, target) {
-                    Some(t) => Some(t),
-                    None if identity => match rerail_blocks::ledger::placed_at(target) {
-                        Some(p) => {
-                            let r = place(cfg, &p, p.start, false, regions.len(), &mut written)?;
-                            regions.push(r);
-                            Some(regions.len() - 1)
-                        }
-                        None => None,
-                    },
-                    None => None,
-                };
-                match t.filter(|&t| target - regions[t].dev + len * size <= regions[t].len) {
-                    Some(t) => relative.push((i, so, t, target - regions[t].dev)),
+            let r = word(&regions[i], eo + k * DIR_ENTRY + DIR_RUN) as u64;
+            let d = (r >> 32) as usize;
+            if r == 0 || 8 * d + 8 > regions[bases].len {
+                unresolved_atoms += 1;
+                continue;
+            }
+            let base = word(&regions[bases], 8 * d);
+            if !regions.iter().any(|r| r.dev <= base && base < r.dev + r.len) {
+                match rerail_blocks::ledger::placed_at(base).filter(|_| identity) {
+                    Some(p) => {
+                        let r = place(cfg, &p, p.start, false, regions.len(), &mut written)?;
+                        regions.push(r);
+                    }
                     None => unresolved_atoms += 1,
                 }
+            }
+            if !homes.contains(&(bases, 8 * d)) && !refs.contains(&(bases, 8 * d)) {
+                homes.push((bases, 8 * d));
             }
         }
     }
@@ -488,25 +498,16 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     let mut relocs: Vec<u8> = Vec::new();
     // Address words no region holds: memory no ledger knew (a replay that reads one fails there).
     let mut unresolved = unresolved_atoms;
-    for &(i, o, t, off) in &relative {
-        for v in [i as u64, o as u64, t as u64 | RELATIVE, off as u64] {
-            // copy: not block data (a capture's relocation list, for the lab alone)
-            relocs.extend_from_slice(&v.to_le_bytes());
-        }
-    }
     let mut unresolved_in: Vec<(usize, u64, Vec<(usize, usize)>)> = Vec::new();
-    for &(i, o, host) in refs.iter().map(|&(i, o)| (i, o, false)).chain(homes.iter().copied()).collect::<Vec<_>>().iter() {
+    for &(i, o) in refs.iter().chain(homes.iter()).copied().collect::<Vec<_>>().iter() {
         let a = word(&regions[i], o);
         // A word of the program's a launch never reads (a descriptor's address of a buffer it has none of: 0).
         if a < 1 << 32 {
             continue;
         }
-        // A home's host word points at its host address (its region's `base`), every other word at the device's.
-        let found = if host { regions.iter().position(|t| t.base <= a && a < t.base + t.len) } else { at_dev(&regions, a) };
-        match found {
+        match at_dev(&regions, a) {
             Some(t) => {
-                let (t64, off) = if host { (t as u64 | HOST, (a - regions[t].base) as u64) } else { (t as u64, (a - regions[t].dev) as u64) };
-                for v in [i as u64, o as u64, t64, off] {
+                for v in [i as u64, o as u64, t as u64, (a - regions[t].dev) as u64] {
                     // copy: not block data (a capture's relocation list, for the lab alone)
                     relocs.extend_from_slice(&v.to_le_bytes());
                 }
@@ -524,29 +525,34 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
             }
         }
     }
-    // Words inside a region of its own or a lease (at most 64 MB: not a reservation, whose range a pair of 32-bit
-    // values may fall in) that are not bound again: an address its encoding wrote without naming it (`Job::names`),
-    // which a replay would read or write in the engine's memory. A capture holds none.
+    // Words of a region of its own that point inside a region of its own or a lease (at most 64 MB: not a
+    // reservation, whose range a pair of 32-bit values may fall in) and are not bound again: an address its encoding
+    // wrote without naming it (`Job::names`), which a replay would read or write in the engine's memory. A capture
+    // holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as
+    // its owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads. Not the
+    // table of bases': its address words are its descriptors' (`typed`), the rest a lease's bytes no launch reads
+    // (decision 0740).
     let bound: std::collections::HashSet<(usize, usize)> = refs.iter().copied().collect();
     let mut unbound = 0u64;
-    // Each region's unbound words: their count, and the first few as (offset, the region they point into).
-    let mut unbound_in: Vec<(usize, u64, Vec<(usize, usize)>)> = Vec::new();
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts") {
+    // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
+    let mut unbound_in: Vec<(usize, usize, u64, Vec<usize>)> = Vec::new();
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "lease" && r.role != "text" && r.role != "counts" && r.role != "bases") {
         for (at, n) in r.runs() {
-            for o in (at.next_multiple_of(8)..(at + n).min(r.held) / 8 * 8).step_by(8) {
+            for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);
                 if a < 1 << 32 || bound.contains(&(i, o)) {
                     continue;
                 }
                 if let Some(t) = regions.iter().position(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len) {
                     unbound += 1;
-                    if unbound_in.last().is_none_or(|u| u.0 != i) {
-                        unbound_in.push((i, 0, Vec::new()));
-                    }
-                    let u = unbound_in.last_mut().expect("its entry");
-                    u.1 += 1;
-                    if u.2.len() < 4 {
-                        u.2.push((o, t));
+                    match unbound_in.iter_mut().find(|u| (u.0, u.1) == (i, t)) {
+                        Some(u) => {
+                            u.2 += 1;
+                            if u.3.len() < 4 {
+                                u.3.push(o);
+                            }
+                        }
+                        None => unbound_in.push((i, t, 1, vec![o])),
                     }
                 }
             }
@@ -562,7 +568,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     writeln!(w, "device {device}")?;
     writeln!(w, "args {}", reach.args.map(|a| a.to_string()).join(" "))?;
     writeln!(w, "offsets {}", reach.offsets.iter().map(u64::to_string).collect::<Vec<_>>().join(" "))?;
-    writeln!(w, "binds {}", reach.binds.map(|(r, _)| r).join(" "))?;
+    writeln!(w, "binds {}", reach.binds.map(|(r, _, _)| r).join(" "))?;
     writeln!(w, "unresolved {unresolved}")?;
     writeln!(w, "unbound {unbound}")?;
     let cd = rerail_tape_format::codes_dir::bytes();
@@ -572,13 +578,13 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     for (t, o) in &codes {
         writeln!(w, "codes {} {o} {:016x}", regions[*t].name, digest(cd))?;
     }
+    for (i, t, n, some) in &unbound_in {
+        let some: Vec<String> = some.iter().map(usize::to_string).collect();
+        writeln!(w, "unbound_in {} {} {n} {}", regions[*i].name, regions[*t].name, some.join(" "))?;
+    }
     for (i, n, some) in &unresolved_in {
         let some: Vec<String> = some.iter().map(|(o, a)| format!("{o}:{a:#x}")).collect();
         writeln!(w, "unresolved_in {} {n} {}", regions[*i].name, some.join(" "))?;
-    }
-    for (i, n, some) in &unbound_in {
-        let some: Vec<String> = some.iter().map(|&(o, t)| format!("{o:#x}:{}", regions[t].name)).collect();
-        writeln!(w, "unbound_in {} {n} {}", regions[*i].name, some.join(" "))?;
     }
     for l in labels {
         writeln!(w, "label {} {} {} {:016x} {}", l.shape, l.rule.replace(' ', "_"), l.work, l.stratum, l.records)?;

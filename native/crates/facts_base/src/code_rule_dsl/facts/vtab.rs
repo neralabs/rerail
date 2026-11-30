@@ -143,6 +143,21 @@ impl ZCache {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewInPlace {
+    /// Its directory's reference (decision 0740): the block that holds it, found at its host address, the same for
+    /// every reader. Read on the device, `dir` is the device's address in one of its buffers: the host's is that
+    /// buffer's bytes at the same offset. `None` where no block holds it.
+    pub fn dir_ref(&self) -> Option<u64> {
+        let host = self
+            .buffers
+            .iter()
+            .find_map(|b| {
+                let a = b.device_address()?;
+                (self.dir >= a && self.dir < a + b.length()).then(|| b.contents() as u64 + (self.dir - a))
+            })
+            .unwrap_or(self.dir);
+        rerail_blocks::descriptor::of_address(host as usize)
+    }
+
     /// Its batches' caches' counts (none without one): for tuning, in the statistics mode (`RERAIL_ZCACHE_STATS`).
     pub fn cache_counts(&self) -> Vec<rerail_clif::view::cache::Counts> {
         self.caches.iter().map(ZCache::counts).collect()

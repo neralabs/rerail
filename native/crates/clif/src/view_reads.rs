@@ -16,7 +16,7 @@ use crate::reads::B;
 use cranelift_codegen::ir::{
     InstBuilder, Value,
     condcodes::IntCC,
-    types::{I8, I16, I32, I64},
+    types::{I16, I32, I64},
 };
 
 /// The entry in UKL: `struct ViewDoc`, each field's offset and the size asserted against this definition's.
@@ -58,22 +58,24 @@ pub fn ukl() -> String {
         ("Run", "node_x", offset_of!(ViewDoc, node_x)),
     ];
     let mut s = format!(
-        "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint64_t entry;\n    uint64_t tape;\n    uint64_t lines;\n    uint64_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
-         typedef struct ViewHome {{\n    uint64_t host;\n    UKL_GLOBAL const uint8_t* gpu;\n}} ViewHome;\n\
+        "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint32_t entry;\n    uint32_t tape;\n    uint32_t lines;\n    uint32_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
+         typedef struct ViewHome {{\n    uint64_t r;\n}} ViewHome;\n\
+         typedef struct ViewBase {{\n    CLIF_BLOCK_SPACE uint8_t* p;\n}} ViewBase;\n\
+         typedef UKL_GLOBAL const ViewBase* ViewBases;\n\
          typedef struct ViewDir {{
-    uint64_t at;
+    uint32_t at;
     uint32_t ndocs;
     uint32_t nhomes;
-    uint64_t rows;
-    uint64_t homes;
+    uint32_t rows;
+    uint32_t homes;
     uint32_t cache;
     uint32_t nbatch;
-    uint64_t keys;
+    uint32_t keys;
     uint32_t ends[{}];
     uint32_t counted;
     uint32_t codes;
-    uint64_t pages;
-    uint64_t order;
+    uint32_t pages;
+    uint32_t order;
     uint32_t first;
     uint32_t span;
 }} ViewDir;
@@ -96,27 +98,29 @@ pub fn ukl() -> String {
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, pages) == {}, \"ViewDir.pages\");\n", std::mem::offset_of!(ViewDir, pages));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, order) == {}, \"ViewDir.order\");\n", std::mem::offset_of!(ViewDir, order));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewRow, at) == {}, \"ViewRow.at\");\n", std::mem::offset_of!(ViewRow, at));
-    // A directory's places as a kernel reads them: the block's start, a row, and a row's tape and lines at their
-    // homes' device bases.
+    // A directory's places as a kernel reads them: the block's start, a row, and a row's tape and lines in their
+    // homes, through the launch's table.
     s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_block(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const uint8_t*)d - d->at; }\n";
     s += "UKL_INLINE UKL_GLOBAL const ViewRow* view_rows(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const ViewRow*)(view_block(d) + d->rows); }\n";
     // The first row of view `k` past row `e`'s documents' rows: the next in the directory's order's (`ViewDir::order`),
     // `end` past the last.
     s += "UKL_INLINE uint32_t view_rows_end(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e, uint32_t k, uint32_t end) { uint32_t m = e->at + 1u; return m < d->ndocs ? view_rows(d)[((UKL_GLOBAL const uint32_t*)(view_block(d) + d->order))[m]].rows[k] : end; }\n";
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { return ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].gpu + at; }\n";
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(d, e->homes[0], e->tape); }\n";
+    // A home is a reference (decision 0740): its block's descriptor and its offset from the block's base, resolved
+    // through the launch's table of bases (`T`, a word per descriptor: the block's base as this launch reaches it).
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)(T[r >> 32].p + (uint32_t)r) + at; }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[0], e->tape); }\n";
     // A row's source where it lies, in its own home (its third: `ViewRow::source`), a node's text its span of it
     // (`@rr_node_text_any`, no text made); and its length, its view's.
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_source(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(d, e->homes[2], e->source); }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_source(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[2], e->source); }\n";
     s += &format!(
         "UKL_INLINE uint32_t view_source_len(UKL_GLOBAL const ViewRow* e) {{ return e->view[{}]; }}\n",
         std::mem::offset_of!(crate::view::TapeView, source_len) / 4
     );
     // A document's lines by their home's base and their offset there (`ViewRow::lines`): a view read takes both (`ll`,
     // `la`), as a load's base must be 8-aligned and a tape's line index is 4-aligned in it (decision 0612).
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_lines_base(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(d, e->homes[1], 0); }\n";
-    // The codes' directory (decision 0697), every row's: the binary's, at its home's device base.
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_codes(UKL_GLOBAL const ViewDir* d) { return view_home(d, d->codes, 0); }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_lines_base(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[1], 0); }\n";
+    // The codes' directory (decision 0697), every row's: the binary's, by its fixed descriptor (decision 0740).
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_codes(ViewBases T, UKL_GLOBAL const ViewDir* d) { return view_home(T, d, d->codes, 0); }\n";
     s += "typedef struct ViewDoc {\n";
     for (ty, name, _) in fields.iter() {
         s += &format!("    {ty} {name};\n");
@@ -734,11 +738,16 @@ mod dir_at {
 
 #[cfg(feature = "ir")]
 impl B<'_, '_> {
+    /// The directory's offset in its block at field `at` (decision 0740: an offset within a block is 32 bits).
+    fn dir_offset(&mut self, at: i32) -> Value {
+        let off = self.word_at(I32, self.tape, at);
+        self.f.ins().uextend(I64, off)
+    }
     /// The directory's rows (`self.tape` is the directory, in its block): their address, and how many.
     fn dir_rows(&mut self) -> (Value, Value) {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let rows = self.word_at(I64, self.tape, dir_at::ROWS);
+        let rows = self.dir_offset(dir_at::ROWS);
         let rows = self.f.ins().iadd(block, rows);
         let n = self.word_at(I32, self.tape, dir_at::NDOCS);
         (rows, n)
@@ -751,9 +760,9 @@ impl B<'_, '_> {
     }
     /// The directory's order (`order`): its address.
     fn dir_view_order(&mut self) -> Value {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let order = self.word_at(I64, self.tape, dir_at::ORDER);
+        let order = self.dir_offset(dir_at::ORDER);
         self.f.ins().iadd(block, order)
     }
     /// Row `m`'s place in the directory's order (`ViewRow::at`).
@@ -763,9 +772,9 @@ impl B<'_, '_> {
     }
     /// The documents' keys in row order (`ViewDir::keys`): their address.
     fn dir_keys(&mut self) -> Value {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let keys = self.word_at(I64, self.tape, dir_at::KEYS);
+        let keys = self.dir_offset(dir_at::KEYS);
         self.f.ins().iadd(block, keys)
     }
     /// The row `i`th in the directory's order (`order`).
@@ -839,9 +848,9 @@ impl B<'_, '_> {
     }
     /// The directory's page table: its address.
     fn dir_table(&mut self) -> Value {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let table = self.word_at(I64, self.tape, dir_at::PAGES);
+        let table = self.dir_offset(dir_at::PAGES);
         self.f.ins().iadd(block, table)
     }
     /// Whether id `id`'s page is taken (`IdPages::taken`): its role's pages from the region's first to its count.
@@ -1839,12 +1848,12 @@ mod tests {
                     }
                     std::ptr::copy_nonoverlapping(keys.as_ptr(), base.add(keys_at).cast::<u32>(), n);
                     base.add(dir_at).cast::<ViewDir>().write(ViewDir {
-                        at: dir_at as u64,
+                        at: dir_at as u32,
                         ndocs: n as u32,
-                        rows: rows_at as u64,
+                        rows: rows_at as u32,
                         nbatch,
-                        keys: keys_at as u64,
-                        order: order_at as u64,
+                        keys: keys_at as u32,
+                        order: order_at as u32,
                         span: n as u32,
                         ..ViewDir::default()
                     });

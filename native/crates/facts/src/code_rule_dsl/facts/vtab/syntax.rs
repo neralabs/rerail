@@ -2886,9 +2886,9 @@ pub struct Batch {
     /// first lookup, over that tag's documents alone (Q183; decision 0494: a program's language stays unmade).
     kinds: Vec<(u8, OnceLock<Box<[OnceLock<KindRows>]>>)>,
     /// The `node` view's rows by kind over the batch's own directory (`Batch::kind_table_over`), its offset in the
-    /// block: made the first time a stage probes the view by its kind on the device.
+    /// block (`None`: refused, past 32 bits there): made the first time a stage probes the view by its kind on the device.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    kind_table: OnceLock<u64>,
+    kind_table: OnceLock<Option<u64>>,
     /// For each tape tag of `kinds`, its codes' granule flags by tape code, a byte each, in the batch's block, made where
     /// its program reads `def_unit`, `name` or `op_at` (`tape_rows::unit_flags`): every document's entry of the tag
     /// points at them. Two bytes a code: its kind's granule and `name` flags, and `KIND_OPERATOR` for a code of its
@@ -4488,6 +4488,17 @@ impl Batch {
         self.docs.given_every()
     }
 
+    /// Lets go of the bytes of its 16z caches, its run over (`Docs::let_go_of_caches`): a batch a session holds for its
+    /// next run (decision 0616) keeps no cache's memory between runs. A later read has them again, empty.
+    pub fn let_go_of_caches(&self) {
+        self.docs.let_go_of_caches();
+    }
+
+    /// The cache its documents' 16z blocks are decoded into, where it has one.
+    pub fn zcache(&self) -> Option<&Arc<ZCache>> {
+        self.docs.cache()
+    }
+
     /// How many of the batch's documents are made, of how many it holds (decision 0494): a run makes those it reads.
     pub fn documents_made(&self) -> (usize, usize) {
         (self.docs.made_count(), self.docs.len())
@@ -4597,6 +4608,9 @@ impl Batch {
         if let Some(h) = &renew {
             grown.shared = Arc::clone(&h.shared);
             grown.lines_of = Arc::clone(h.docs.lines_of());
+            // The held batch's cache, which its documents taken here read through: one cache for the run, its bytes
+            // had again (empty) at its first read, as its run let them go (`Batch::let_go_of_caches`).
+            grown.cache = h.docs.cache().cloned();
         }
         let last = grown.last.clone();
         if let Some(last) = &last {
@@ -5532,9 +5546,10 @@ impl Batch {
     /// (`rerail_reads::views::KindTable`): every batch's rows of each kind of its tape tags' dialects (`KindRows`,
     /// decision 0700: made once a batch and a kind, here where not yet), and a table naming where each kind's rows
     /// lie, written into the first batch's block (every batch's: a layered directory's are one block). Its offset in
-    /// the block. A table of where the rows lie, not a copy of them (decision 0353: an index in its relation's block).
+    /// the block, `None` where its offsets there are past 32 bits (decision 0740). A table of where the rows lie, not a
+    /// copy of them (decision 0353: an index in its relation's block).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    pub(super) fn kind_table_over(batches: &[&Batch]) -> u64 {
+    pub(super) fn kind_table_over(batches: &[&Batch]) -> Option<u64> {
         use rerail_clif::view_reads::{KindSeg, KindTable};
         let block = &batches[0].block;
         let stride = i64::from(crate::code_rule_dsl::facts::core::KIND_STRIDE);
@@ -5565,7 +5580,7 @@ impl Batch {
                 kinds.push(kind);
                 vstart.push(v);
             }
-            segs.push(KindSeg { v, doc_base, at: block.offset_of(rows.as_ptr()) as u64 });
+            segs.push(KindSeg { v, doc_base, at: u32::try_from(block.offset_of(rows.as_ptr())).ok()? });
             v += rows.len() as u32;
         }
         vstart.push(v);
@@ -5576,14 +5591,14 @@ impl Batch {
             std::ptr::copy_nonoverlapping(kinds.as_ptr(), pk, kinds.len());
             std::ptr::copy_nonoverlapping(vstart.as_ptr(), pv, vstart.len());
             std::ptr::copy_nonoverlapping(segs.as_ptr(), ps, segs.len());
-            pt.write(KindTable { nkinds: kinds.len() as u32, nsegs: segs.len() as u32, kinds: block.offset_of(pk) as u64, vstart: block.offset_of(pv) as u64, segs: block.offset_of(ps) as u64 });
+            pt.write(KindTable { nkinds: kinds.len() as u32, nsegs: segs.len() as u32, kinds: u32::try_from(block.offset_of(pk)).ok()?, vstart: u32::try_from(block.offset_of(pv)).ok()?, segs: u32::try_from(block.offset_of(ps)).ok()? });
         }
         crate::code_rule_dsl::prof::count("views.kind_table.segments", segs.len());
-        block.offset_of(pt) as u64
+        Some(block.offset_of(pt) as u64)
     }
     /// The batch's own `kind_table_over`, made once.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    pub(super) fn kind_table(&self) -> u64 {
+    pub(super) fn kind_table(&self) -> Option<u64> {
         *self.kind_table.get_or_init(|| Batch::kind_table_over(&[self]))
     }
     /// The `node` view's rows whose `kind` (column 2) is `kind`, ascending (`KindRows`).
@@ -5938,7 +5953,7 @@ impl Source for Viewed {
     }
     fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
         let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
-        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table(), dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })
+        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table()?, dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })
     }
     fn columns(&self) -> Vec<String> {
         Self::columns(self.view).iter().map(|c| (*c).to_owned()).collect()

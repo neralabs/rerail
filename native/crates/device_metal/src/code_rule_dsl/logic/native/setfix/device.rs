@@ -254,9 +254,10 @@ thread_local! {
     /// symbols (`compile`'s `own_syms`): atoms, read as texts where the atoms blocks hold them.
     static OWN_SYMS: std::cell::RefCell<Vector<usize>> = const { std::cell::RefCell::new(rerail_blocks::vector::Vector::new()) };
     /// The arena slots of the rule being compiled that hold a node's text (`rr_node_text_any` made into the arena),
-    /// each with the slot of its node: (text, node).
+    /// each with the slot of its node and whether a join's bind makes it (`mj::ARITH_NODE_TEXT`, `device_call`):
+    /// (text, node, bound).
     // state: not relation data
-    static NODE_TEXT_OF: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NODE_TEXT_OF: std::cell::RefCell<Vec<(usize, usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Whether slot `x` of the rule being compiled holds a symbol of the component's own relation (`OWN_SYMS`).
@@ -500,11 +501,14 @@ fn call_nodes(j: &JoinRule, f: &rowcode::Fused, after: &[Step], nodes: &mut Opti
         {
             *nodes = Some(j.bound(h).clone());
         }
-        // A node's text made by the head's bind: an arena text, which the head's decode makes a symbol.
-        if let Step::Func { name, out, .. } = &after[c.at]
+        // A node's text made by the head's bind: an arena text, whose symbol the head's decode takes from its node's
+        // term (decision 0706 E1, `Plan::arena_node`).
+        if let Step::Func { name, out, args, .. } = &after[c.at]
             && name.as_str() == "rr_node_text_any"
+            && let [Key::Slot(n)] = args[..]
         {
             ARENA.with_borrow_mut(|a| a.push(*out));
+            NODE_TEXT_OF.with_borrow_mut(|t| t.push((*out, n, true)));
         }
     }
 }
@@ -1424,7 +1428,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     bound[*out] = true;
                     if !finds {
                         ARENA.with_borrow_mut(|a| a.push(*out));
-                        NODE_TEXT_OF.with_borrow_mut(|t| t.push((*out, n)));
+                        NODE_TEXT_OF.with_borrow_mut(|t| t.push((*out, n, false)));
                     }
                 }
                 i += 1;
@@ -1679,7 +1683,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 found.push(false);
                 nslots += 1;
             }
-            Term::Slot(s) if finds && is_arena(s) => {
+            Term::Slot(s) if finds && is_arena(s) && !bound_node_text(s, &j.out) => {
                 // Its atom found as it is made, where only the head reads it (`ROW_FIND_TEXT` on the stage that makes
                 // it: no copy); else by a stage of its own after the steps, into a slot of its own.
                 let read_after = j.steps.iter().any(|st| mentions(st, s) && !binds_slot(st, s));
@@ -1755,10 +1759,16 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
     let est = stages.iter().map(|s| j.from.get(s.first + s.span.max(1) - 1).and_then(|&p| j.est.get(p)).copied().filter(|e| e.is_finite() && *e >= 0.0)).collect();
     let arena_node = j.out.iter().zip(&arena).map(|(t, &a)| {
         let Term::Slot(s) = *t else { return None };
-        let node = NODE_TEXT_OF.with_borrow(|of| of.iter().find(|&&(x, _)| x == s).map(|&(_, n)| n)).filter(|_| a)?;
+        let node = NODE_TEXT_OF.with_borrow(|of| of.iter().find(|&&(x, _, _)| x == s).map(|&(_, n, _)| n)).filter(|_| a)?;
         j.out.iter().position(|t| matches!(*t, Term::Slot(x) if x == node))
     }).collect();
     Ok(Plan { stages, head, head_slots, head_from, arena, arena_node, found, nslots, nsteps: j.steps.len(), key, est, nodes, cells: j.cells.clone() })
+}
+
+/// Whether slot `s` holds a node's text a join's bind makes (`device_call`) whose node the head holds (`out`): its
+/// symbol is the node's term's atom (`Plan::arena_node`, decision 0706 E1), never found.
+fn bound_node_text(s: usize, out: &[Term]) -> bool {
+    NODE_TEXT_OF.with_borrow(|of| of.iter().any(|&(x, n, bound)| x == s && bound && out.iter().any(|t| matches!(*t, Term::Slot(y) if y == n))))
 }
 
 /// Whether `step` binds slot `x`.

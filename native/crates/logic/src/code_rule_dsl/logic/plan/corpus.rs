@@ -10727,6 +10727,8 @@ fn run_observed_within(
                     }
                     // The corpus batch, for the session's next run to renew (decision 0616).
                     if let (Some(b), Some(batch)) = (session_binds, corpus_batch.as_ref()) {
+                        // Its run over: its 16z caches are this run's working memory, not held to the next.
+                        batch.let_go_of_caches();
                         held.put_batch(b, Arc::clone(batch));
                     }
                 }

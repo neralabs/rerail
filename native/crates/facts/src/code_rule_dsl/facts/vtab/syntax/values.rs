@@ -401,8 +401,9 @@ pub(super) struct Dir {
     homes: [std::sync::OnceLock<Option<(usize, crate::code_rule_dsl::facts::rows::Part)>>; super::device_chunk::VIEW_CODES],
     batches: Vec<Arc<super::Batch>>,
     /// The `node` view's rows by kind over the directory (`Batch::kind_table_over`: the chunk's batch's lists, then
-    /// each value's), its offset in the chunk's block: made the first time a stage probes the layered view by kind.
-    kinds: std::sync::OnceLock<u64>,
+    /// each value's), its offset in the chunk's block (`None`: refused, past 32 bits there): made the first time a stage
+    /// probes the layered view by kind.
+    kinds: std::sync::OnceLock<Option<u64>>,
 }
 
 impl Values {
@@ -958,7 +959,7 @@ impl Layered {
                 match held.as_ref() {
                     Some((n, over)) if *n == rows => Arc::clone(over),
                     _ => {
-                        let over = Arc::new(p.over(v.dir, rows - p.spans_len())?);
+                        let over = Arc::new(p.over(v.dir_ref()?, rows - p.spans_len())?);
                         *held = Some((rows, Arc::clone(&over)));
                         over
                     }
@@ -1711,10 +1712,10 @@ impl Source for Layered {
         self.base.kind_table()?;
         let batch = self.base.python_batch()?;
         let dir = self.values.dir(&batch)?;
-        let at = *dir.kinds.get_or_init(|| {
+        let at = (*dir.kinds.get_or_init(|| {
             let all: Vec<&super::Batch> = std::iter::once(&*batch).chain(dir.batches.iter().map(|b| &**b)).collect();
             super::Batch::kind_table_over(&all)
-        });
+        }))?;
         Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at, dirs: [dir.views.host.dir, dir.views.dir.unwrap_or(0)], dir_at: dir.views.at as u64 })
     }
     // A chunk's rows alone are its base's, which the device reads whole (`MadeRows` makes them).

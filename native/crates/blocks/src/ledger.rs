@@ -100,6 +100,8 @@ pub struct Ledger {
     base: usize,
     /// Its entry's place among the live ledgers at its base (`BLOCKS`' key): the order they were made in.
     seq: u64,
+    /// Its descriptor (decision 0740): the number anything names its block by, given back when its memory goes.
+    desc: u32,
     /// Its pages may go to the OS: an anonymous block's (a slab's are the device buffer's, a file's are written back).
     pages: bool,
     ext: Arc<Extent>,
@@ -187,9 +189,20 @@ impl Ledger {
         // After any at the same address (a later `seq`): memory an outer ledger holds (a pooled lease) made a block's
         // (`Block::over`) or `Tracked`, the inner ledger is the one its address finds (`of_address`).
         let seq = SEQ.fetch_add(1, Relaxed);
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, pages, ext, idle: std::sync::atomic::AtomicBool::new(false) });
+        let desc = crate::descriptor::take(base as usize);
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false) });
         blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
         l
+    }
+
+    /// Its descriptor (decision 0740).
+    pub fn descriptor(&self) -> u32 {
+        self.desc
+    }
+
+    /// Its block's base: where its descriptor's references count from.
+    pub fn base(&self) -> usize {
+        self.base
     }
 
     /// Its block keeps only its first `len` bytes now (a freeze gave the rest of its reservation back).
@@ -609,15 +622,22 @@ impl Ledger {
     /// outlives this holder, a pool's buffer between leases).
     fn let_go_as(&self, release: Box<dyn FnOnce() + Send>, forget: bool) {
         let key = (self.base, self.seq);
+        let desc = self.desc;
         let release: Box<dyn FnOnce() + Send> = Box::new(move || {
             // No longer found by its address before another mapping can take it; an outer ledger of the same memory
-            // (a lease's) stays. Found by its key, in a tree: a sorted vector's insert and remove moved every later
-            // entry, a pooled lease's ledger each (`Ledger::new`'s memmove, 0.2 s of the head's on-CPU 66.8 s on
-            // m3's `all`).
+            // (a lease's) stays. Found among the entries at its base (the list is in base order), not by a scan of
+            // every live block: on `all` the scan was 16% of the device joins' host side. By its key, in a tree: a
+            // sorted vector's insert and remove moved every later entry, a pooled lease's ledger each (`Ledger::new`'s
+            // memmove, 0.2 s of the head's on-CPU 66.8 s on m3's `all`).
             if forget {
                 blocks_mut().remove(&key);
             }
-            release()
+            release();
+            // Its descriptor last: no queued work reads it now, and no address finds the ledger. A ledger kept found
+            // (a pool's buffer between leases, `forget` false) keeps its descriptor with it.
+            if forget {
+                crate::descriptor::give(desc);
+            }
         });
         let now = {
             let mut s = self.lock();

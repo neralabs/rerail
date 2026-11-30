@@ -71,6 +71,8 @@ pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf 
         {
             let buffer = slab.device_buffer();
             let device = buffer.device_address().map(|address| (address, buffer.clone()));
+            // A row names this home by its descriptor; reads.rs takes its device base only to measure a cache's offset.
+            // address (0740): the slab's device base, never written into a row
             return HomeOf { id: host, host: host as u64, at: at as u64, device };
         }
     }

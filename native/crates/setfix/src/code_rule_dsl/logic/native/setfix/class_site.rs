@@ -417,24 +417,27 @@ pub(super) enum Mode {
 }
 
 /// A test's mode, over the run's (0: the run's; 1 off, 2 on, 3 check): a test's, or the relational lab's switch
-/// between the walk and the classes (`set_mode`). A test runs in a process of its own.
+/// between the walk and the classes (`set_mode`). Its thread's, as the device's shapes are (`take_shapes`): a crate's
+/// tests run side by side in one process, and one's mode was another's (a check of a shape it does not class).
 #[cfg(any(test, feature = "test-hooks"))]
-pub(super) static TEST_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Sets the mode over the run's (`TEST_MODE`): the relational lab's walk (1) or classes (2), the run's again (0).
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn set_mode(m: u8) {
-    TEST_MODE.store(m, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    static TEST_MODE: Cell<u8> = const { Cell::new(0) };
+    /// Each class a check held to the walk since the last take (`take_checked`): its parts' names.
+    static CHECKED: core::cell::RefCell<Vec<String>> = const { core::cell::RefCell::new(Vec::new()) };
 }
 
-/// Each class a check held to the walk since the last take (`take_checked`): its parts' names.
+/// Sets this thread's mode over the run's (`TEST_MODE`): the relational lab's walk (1) or classes (2), the run's
+/// again (0).
 #[cfg(any(test, feature = "test-hooks"))]
-static CHECKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn set_mode(m: u8) {
+    TEST_MODE.with(|t| t.set(m));
+}
 
-/// The classes checks held to the walk since the last take, each its parts' names by commas (a test's).
+/// The classes checks held to the walk on this thread since the last take, each its parts' names by commas (a
+/// test's).
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn take_checked() -> Vec<String> {
-    core::mem::take(&mut *CHECKED.lock().unwrap())
+    CHECKED.with(|c| core::mem::take(&mut *c.borrow_mut()))
 }
 
 thread_local! {
@@ -447,7 +450,7 @@ pub(super) fn mode() -> Mode {
         return Mode::Off;
     }
     #[cfg(any(test, feature = "test-hooks"))]
-    match TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+    match TEST_MODE.with(Cell::get) {
         1 => return Mode::Off,
         2 => return Mode::On,
         3 => return Mode::Check,
@@ -1570,7 +1573,7 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
     }
     crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class checked: {}{}", plan.names().join(","), if paired.is_some() { " (pairs)" } else { "" }), 1);
     #[cfg(any(test, feature = "test-hooks"))]
-    CHECKED.lock().unwrap().push(plan.names().join(","));
+    CHECKED.with(|c| c.borrow_mut().push(plan.names().join(",")));
     Some(Ok(wn))
 }
 

@@ -13,7 +13,8 @@
 //! group).
 //!
 //! The device reads it in place too (`device_view`): the view through the views' reads, the spans' rows in their
-//! block, one relation to a stage (`PlacedDir`, the kernels' `vread` of a kind with `VIEW_PLACED`).
+//! block, one relation to a stage (`PlacedDir`, the kernels' `vread` of a kind with `VIEW_PLACED`). Its `PlacedDir`
+//! names both by reference (decision 0740), so the host, the CPU device and Metal read the same bytes.
 
 use super::super::Source;
 use rerail_blocks::vector::Vector;
@@ -42,17 +43,17 @@ fn is_span(id: i64) -> bool {
     granules::is_extra(id as u32)
 }
 
-/// The kernels' `PlacedDir`: the view's directory, the spans' relation where it lies (its block's address and its
-/// descriptor's offset), and the view's rows, which the spans' follow.
+/// The kernels' `PlacedDir`: the view's directory, the spans' relation where it lies (its block, and its
+/// descriptor's offset there), and the view's rows, which the spans' follow. The directory and the block are
+/// references (decision 0740): no address, the same bytes for every reader.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PlacedDir {
     dir: u64,
     tail: u64,
-    at: u64,
+    at: u32,
     rows: u32,
-    pad: u32,
 }
 
 /// The kernels' `VIEW_PLACED`: a kind's bit for a placed relation, whose directory is a `PlacedDir`: past every view's
@@ -62,7 +63,7 @@ pub const VIEW_PLACED: u32 = 256;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const _: () = assert!(rerail_clif::view_reads::VIEWS.len() < VIEW_PLACED as usize);
 
-/// A placed relation on the device: its `PlacedDir` (a buffer of its own: addresses, no rows), the buffer its reads
+/// A placed relation on the device: its `PlacedDir` (a buffer of its own: references, no rows), the buffer its reads
 /// reach past the view's (the spans' block), the spans' relation held while it is read, and its relation of no
 /// columns, which its indexes go in (decision 0478 step 3).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -74,11 +75,12 @@ struct OnDevice {
     home: crate::code_rule_dsl::facts::rows::Part,
 }
 
-/// A placed relation as the host reads it: its `PlacedDir` at host addresses (the view's directory's, the spans'
-/// block's), the spans' relation held while it is read, and its relation of no columns, as `OnDevice`'s.
+/// A placed relation as the host reads it: its `PlacedDir` (the same bytes as `OnDevice`'s) in memory of its own,
+/// with a ledger, so a launch's table names it (decision 0740); the spans' relation held while it is read, and its
+/// relation of no columns, as `OnDevice`'s.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 struct OnHost {
-    dir: Box<PlacedDir>,
+    dir: rerail_blocks::ledger::Tracked<Box<PlacedDir>>,
     _spans: crate::code_rule_dsl::facts::rows::InBlock,
     home: crate::code_rule_dsl::facts::rows::Part,
 }
@@ -96,8 +98,10 @@ impl Over {
     /// `v`, the view read through the other directory, made this placed relation's read.
     pub(super) fn apply(&self, v: &mut crate::code_rule_dsl::facts::vtab::ViewInPlace) -> Option<()> {
         match self {
-            Over::Host(on) => v.dir = std::ptr::from_ref::<PlacedDir>(&on.dir) as u64,
+            // address (0740): a host address, read by the join programs on the host, never by a device
+            Over::Host(on) => v.dir = std::ptr::from_ref::<PlacedDir>(&**on.dir) as u64,
             Over::Device(on) => {
+                // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
                 v.dir = on.dir.device_address()?;
                 v.buffers.push((*on.dir).clone());
                 v.buffers.push(on.tail.clone());
@@ -130,8 +134,8 @@ impl Places {
         self.spans.len()
     }
 
-    /// Its spans past `rows` rows of a view read through the directory at `view_dir` (`values::Layered`'s, of the
-    /// chunk's documents and its values'), where the join programs here read it.
+    /// Its spans past `rows` rows of a view read through the directory `view_dir` names (a reference:
+    /// `values::Layered`'s, of the chunk's documents and its values'), where the join programs here read it.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) fn over(&self, view_dir: u64, rows: usize) -> Option<Over> {
         if super::device_chunk::ViewsInPlace::read_on_host() {
@@ -181,16 +185,25 @@ impl Places {
         Some(rows)
     }
 
-    /// The view's directory and the spans' rows where they lie, in a `PlacedDir` (`view_dir`: the view's, read in
-    /// place). `None` where the spans' rows are in no block, or the device's buffers have no addresses.
+    /// The `PlacedDir` of the view's directory `view_dir` names (a reference) and the spans' rows where they lie, of
+    /// `rows` view rows: the same bytes for every reader. `None` where the spans' rows are in no block, or past 32 bits
+    /// in it (decision 0740: an offset within a block is 32 bits).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn placed(&self, view_dir: u64, rows: usize) -> Option<(PlacedDir, crate::code_rule_dsl::facts::rows::InBlock)> {
+        let spans = self.spans.in_block()?;
+        let tail = rerail_blocks::descriptor::of_address(spans.facts.block.base_ptr() as usize)?;
+        let at = u32::try_from(spans.at).ok()?;
+        Some((PlacedDir { dir: view_dir, tail, at, rows: rows as u32 }, spans))
+    }
+
+    /// `placed` in a buffer of the device's, which a stage binds, with the spans' block's buffer its reads reach.
+    /// `None` where the spans' rows are in no block, or the device has none.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn on_device(&self, view_dir: u64, rows: usize) -> Option<OnDevice> {
         let device = crate::code_rule_dsl::tape::placed::device()?;
-        let spans = self.spans.in_block()?;
+        let (placed, spans) = self.placed(view_dir, rows)?;
         let tail = spans.facts.block.device_buffer(device).ok()?;
-        let base = tail.device_address()?;
         let dir = rerail_device::device::alloc_uninitialized_array_sync::<u8>(device, std::mem::size_of::<PlacedDir>());
-        let placed = PlacedDir { dir: view_dir, tail: base, at: spans.at as u64, rows: rows as u32, pad: 0 };
         // SAFETY: the buffer's bytes, shared with the host, `PlacedDir`'s size, read by no stage yet.
         unsafe { dir.contents().cast::<PlacedDir>().write_unaligned(placed) };
         let at = dir.contents().cast::<u8>();
@@ -199,13 +212,13 @@ impl Places {
         Some(OnDevice { dir, tail, _spans: spans, home })
     }
 
-    /// `on_device`'s `PlacedDir` at the host's addresses (`view_dir`: the view's directory's host address), for the
-    /// host's join programs: the spans' block where it lies here, no device buffer.
+    /// `placed` for the host's join programs, in memory of its own with a ledger (a launch's table names it).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn on_host(&self, view_dir: u64, rows: usize) -> Option<OnHost> {
-        let spans = self.spans.in_block()?;
-        let tail = spans.facts.block.base_ptr() as u64;
-        let dir = Box::new(PlacedDir { dir: view_dir, tail, at: spans.at as u64, rows: rows as u32, pad: 0 });
+        let (placed, spans) = self.placed(view_dir, rows)?;
+        let dir = Box::new(placed);
+        let at = std::ptr::from_ref::<PlacedDir>(&dir).cast_mut().cast::<u8>();
+        let dir = rerail_blocks::ledger::Tracked::new(dir, at, std::mem::size_of::<PlacedDir>());
         let home = home(rows + self.spans.len())?;
         Some(OnHost { dir, _spans: spans, home })
     }
@@ -229,15 +242,18 @@ impl Source for Places {
         let v = &mut d.in_place;
         // Where the join programs run on the host, the view's directory is at its host address (`device_view` of
         // the syntax source), and so is this one.
+        let view_dir = v.dir_ref()?;
         if super::device_chunk::ViewsInPlace::read_on_host() {
-            let on = self.host.get_or_init(|| self.on_host(v.dir, self.first())).as_ref()?;
-            v.dir = std::ptr::from_ref::<PlacedDir>(&on.dir) as u64;
+            let on = self.host.get_or_init(|| self.on_host(view_dir, self.first())).as_ref()?;
+            // address (0740): a host address, read by the join programs on the host, never by a device
+            v.dir = std::ptr::from_ref::<PlacedDir>(&**on.dir) as u64;
             v.kind |= VIEW_PLACED;
             d.rows = self.len();
             d.home = on.home.clone();
             return Some(d);
         }
-        let on = self.device.get_or_init(|| self.on_device(v.dir, self.first())).as_ref()?;
+        let on = self.device.get_or_init(|| self.on_device(view_dir, self.first())).as_ref()?;
+        // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
         v.dir = on.dir.device_address()?;
         v.kind |= VIEW_PLACED;
         v.buffers.push((*on.dir).clone());

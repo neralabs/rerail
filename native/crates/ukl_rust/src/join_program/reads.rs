@@ -2,7 +2,8 @@
 //! read of its document's tape, numbering, lines and source where they lie, never a relation made of it (decision
 //! 0353), through the views' one Rust reader, the host executor's (`rerail_reads::view_reads::Doc`). Here a
 //! document is found from its directory's row (`doc`), and a row of a view from it once (`At`); and the atoms
-//! directory's reads (`atoms_len`, `atoms_str`, `atoms_find`), the CLIF's written directly. A test holds each to its
+//! directory's and runs' reads (`atoms_run`, `atoms_len_in`, `atoms_at_in`, `atoms_find` and the rest), the CLIF's
+//! written directly. A test holds each to its
 //! CLIF over real batches' directories (`tests_lang`: `the_join_programs_view_reads_are_the_jits`).
 //!
 //! # Safety
@@ -20,12 +21,17 @@ pub unsafe fn block(d: *const ViewDir) -> *const u8 {
     d.cast::<u8>().wrapping_sub((*d).at as usize)
 }
 
-/// Home `h`'s bytes at `at`, by its host address: this executor is the host's, whatever device the directory is also
-/// made for (`ViewHome::gpu` is that device's).
+/// Home `h`'s bytes at `at`: its reference (decision 0740) resolved through the running program's table of bases
+/// (`b`, `BASES`: word `d` the base of descriptor `d`'s block as this launch reaches it), as the UKL's `view_home`;
+/// null for a home never written (0).
 #[inline]
-pub unsafe fn home(d: *const ViewDir, h: u32, at: u64) -> *const u8 {
+pub unsafe fn home(b: *const *mut u8, d: *const ViewDir, h: u32, at: u64) -> *const u8 {
     let homes = block(d).add((*d).homes as usize).cast::<ViewHome>();
-    ((*homes.add(h as usize)).host as *const u8).wrapping_add(at as usize)
+    let r = (*homes.add(h as usize)).r;
+    if r == 0 {
+        return core::ptr::null();
+    }
+    (*b.add((r >> 32) as usize)).cast_const().wrapping_add(r as u32 as usize).wrapping_add(at as usize)
 }
 
 /// Directory `d`'s row `m`.
@@ -42,24 +48,25 @@ unsafe fn bytes_at<'a>(p: *const u8, len: usize) -> &'a [u8] {
     if p.is_null() { &[] } else { core::slice::from_raw_parts(p, len) }
 }
 
-/// Directory `d`'s document `m` as the views' reads take it: its entry, its tape at its home's host address (a 16z
+/// Directory `d`'s document `m` as the views' reads take it: its entry, its tape in its home (a 16z
 /// tape with the cache its batch's reads share, the directory's home of it), its line index and its source where they
 /// lie, and its language's codes in the directory's codes' home (decision 0697).
 #[inline]
 pub unsafe fn doc<'a>(d: *const ViewDir, m: u32) -> Doc<'a> {
+    let b = super::BASES.with(|b| b.get());
     let row = row(d, m);
     let e = &*block(d).add(row.entry as usize).cast::<ViewDoc>();
-    let tape = bytes_at(home(d, row.homes[0], row.tape), row.bytes as usize);
-    let lines = home(d, row.homes[1], row.lines);
+    let tape = bytes_at(home(b, d, row.homes[0], u64::from(row.tape)), row.bytes as usize);
+    let lines = home(b, d, row.homes[1], u64::from(row.lines));
     // Its line index (decision 0612), its length from its head, and its word's room after it.
     let len = rerail_reads::lines::len_of(bytes_at(lines, rerail_reads::lines::HEAD)).unwrap_or(0);
     let lines = bytes_at(lines, len + 8);
-    let source = bytes_at(home(d, row.homes[2], row.source), e.source_len as usize);
+    let source = bytes_at(home(b, d, row.homes[2], u64::from(row.source)), e.source_len as usize);
     let cache = match (*d).cache {
         0 => core::ptr::null(),
-        k => home(d, k - 1, 0),
+        k => home(b, d, k - 1, 0),
     };
-    let codes = home(d, (*d).codes, 0);
+    let codes = home(b, d, (*d).codes, 0);
     let tag = e.tag as u8;
     Doc::new(e, Tape::new(tape, &row.view, cache), lines, source, (code_atoms(codes, tag, 0), code_atoms(codes, tag, 1)))
 }
@@ -205,21 +212,21 @@ pub fn col(d: &Doc<'_>, units: &mut rerail_reads::units::UnitWalk, k: u32, r: u3
     }) as u64
 }
 
-/// An atoms directory's layout (`rerail_blocks::atoms::AtomsDirRoot`, `DirEntry`; a test holds it to it): its
-/// runs' count and entries, and each entry's first id, end, the id its strings start at, their ends and bytes, and
-/// its table from hash to id (decision 0666).
+/// An atoms directory's layout (`rerail_blocks::atoms::AtomsDirRoot`, `DirEntry`; a test holds it to it): its runs'
+/// count and entries, and each entry's first id, end and run (its root's reference, decision 0740); and a run's root
+/// (`AtomsRoot`): its first id, its table's mask, and its spans to its strings' ends, its table and its strings.
 pub(crate) mod atoms_at {
     pub const DIR_N: usize = 0;
     pub const DIR_ENTRIES: usize = 8;
     pub const E_FIRST: usize = 0;
     pub const E_END: usize = 4;
-    pub const E_FROM: usize = 8;
-    pub const E_ENDS: usize = 16;
-    pub const E_STRINGS: usize = 32;
-    pub const E_TABLE: usize = 48;
-    pub const E_SIZE: usize = 64;
-    /// A span's length, after its offset.
-    pub const SPAN_LEN: usize = 8;
+    pub const E_RUN: usize = 8;
+    pub const E_SIZE: usize = 16;
+    pub const R_FIRST: usize = 0;
+    pub const R_MASK: usize = 48;
+    pub const R_ENDS: usize = 64;
+    pub const R_TABLE: usize = 96;
+    pub const R_STRINGS: usize = 112;
 }
 
 /// The address a span at `p + o` names (its own place plus its offset).
@@ -238,100 +245,128 @@ unsafe fn r64(p: *const u8, o: usize) -> u64 {
     p.add(o).cast::<u64>().read_unaligned()
 }
 
-/// Directory `dir`'s runs: their count and their entries.
+/// Directory `dir`'s entry `k`.
 #[inline(always)]
-unsafe fn atoms_runs(dir: *const u8) -> (u32, *const u8) {
-    use atoms_at::*;
-    (r64(dir, DIR_N) as u32, follow(dir, DIR_ENTRIES))
+unsafe fn entry(dir: *const u8, k: u32) -> *const u8 {
+    follow(dir, atoms_at::DIR_ENTRIES).wrapping_add(k as usize * atoms_at::E_SIZE)
 }
 
-/// The entry of directory `dir`'s run holding atom `id`, if one does: the last whose first id is at most `id`, if
-/// `id` is below its end.
+/// How many runs directory `dir` lists: the CLIF's `atoms_runs`.
+#[inline(always)]
+pub unsafe fn atoms_runs(dir: *const u8) -> u32 {
+    r64(dir, atoms_at::DIR_N) as u32
+}
+
+/// Run `k`'s reference: the CLIF's `atoms_run_at`.
+#[inline(always)]
+pub unsafe fn atoms_run_at(dir: *const u8, k: u32) -> u64 {
+    r64(entry(dir, k), atoms_at::E_RUN)
+}
+
+/// Run `k`'s ids, `first | end << 32`: the CLIF's `atoms_run_ids`.
+#[inline(always)]
+pub unsafe fn atoms_run_ids(dir: *const u8, k: u32) -> u64 {
+    r64(entry(dir, k), atoms_at::E_FIRST)
+}
+
+/// The reference of directory `dir`'s run that holds atom `id` (its root's), 0 where none does: the last whose first
+/// id is at most `id`, if `id` is below its end. The CLIF's `atoms_run`.
 #[inline]
-unsafe fn atoms_entry(dir: *const u8, id: u32) -> Option<*const u8> {
+pub unsafe fn atoms_run(dir: *const u8, id: u32) -> u64 {
     use atoms_at::*;
-    let (n, entries) = atoms_runs(dir);
-    let entry = |t: u32| entries.wrapping_add(t as usize * E_SIZE);
+    let n = atoms_runs(dir);
     let (mut lo, mut hi) = (0u32, n);
     while lo < hi {
         let m = lo + (hi - lo) / 2;
-        if r32(entry(m), E_FIRST) <= id { lo = m + 1 } else { hi = m }
+        if r32(entry(dir, m), E_FIRST) <= id { lo = m + 1 } else { hi = m }
     }
-    let e = entry(lo.max(1) - 1);
-    (lo != 0 && id < r32(e, E_END)).then_some(e)
+    let e = entry(dir, lo.max(1) - 1);
+    if lo != 0 && id < r32(e, E_END) { r64(e, E_RUN) } else { 0 }
 }
 
-/// The offsets in its run's strings where atom `id` of entry `e` begins and ends.
+/// Reference `r` resolved through table `b` (word `d` descriptor `d`'s base, as this launch reaches it).
+#[inline(always)]
+pub unsafe fn resolve(b: *const *mut u8, r: u64) -> *const u8 {
+    (*b.add((r >> 32) as usize)).cast_const().wrapping_add(r as u32 as usize)
+}
+
+/// The offsets in its strings where atom `id` of the run whose root is `run` begins and ends.
 #[inline]
-unsafe fn atoms_bounds(e: *const u8, id: u32) -> (u64, u64) {
+unsafe fn atoms_bounds(run: *const u8, id: u32) -> (u64, u64) {
     use atoms_at::*;
-    let i = id.wrapping_sub(r32(e, E_FROM)) as usize;
-    let ends = follow(e, E_ENDS).cast::<u64>();
+    let i = id.wrapping_sub(r64(run, R_FIRST) as u32) as usize;
+    let ends = follow(run, R_ENDS).cast::<u64>();
     (if i == 0 { 0 } else { ends.add(i - 1).read_unaligned() }, ends.add(i).read_unaligned())
 }
 
-/// The length of atom `id`'s string in directory `dir`, `u32::MAX` for an id no run holds (0 for id 0): the CLIF's
-/// `atoms_len` (`rerail_blocks::atoms::str_in`'s).
+/// The length of atom `id`'s string in the run whose root is `run` (`id` one of its ids): the CLIF's `atoms_len`.
 #[inline]
-pub unsafe fn atoms_len(dir: *const u8, id: u32) -> u32 {
+pub unsafe fn atoms_len_in(run: *const u8, id: u32) -> u32 {
+    let (start, end) = atoms_bounds(run, id);
+    end.wrapping_sub(start) as u32
+}
+
+/// The address of atom `id`'s string's first byte in the run whose root is `run`: the CLIF's `atoms_at`.
+#[inline]
+pub unsafe fn atoms_at_in(run: *const u8, id: u32) -> *const u8 {
+    follow(run, atoms_at::R_STRINGS).wrapping_add(atoms_bounds(run, id).0 as usize)
+}
+
+/// The length of atom `id`'s string in directory `dir`, its runs resolved through table `b`; `u32::MAX` for an id no
+/// run holds (0 for id 0): `rerail_blocks::atoms::str_in`'s, as the kernels' `atom_str` reads it.
+#[inline]
+pub unsafe fn atoms_len(b: *const *mut u8, dir: *const u8, id: u32) -> u32 {
     if id == 0 {
         return 0;
     }
-    match atoms_entry(dir, id) {
-        Some(e) => {
-            let (start, end) = atoms_bounds(e, id);
-            end.wrapping_sub(start) as u32
-        }
-        None => u32::MAX,
+    match atoms_run(dir, id) {
+        0 => u32::MAX,
+        r => atoms_len_in(resolve(b, r), id),
     }
 }
 
-/// The address of atom `id`'s string's first byte in directory `dir` (the directory's own for an id no run holds, or
-/// for id 0's empty string): the CLIF's `atoms_at`.
+/// The address of atom `id`'s string's first byte in directory `dir`, through table `b` (the directory's own for an
+/// id no run holds, or for id 0's empty string).
 #[inline]
-pub unsafe fn atoms_str(dir: *const u8, id: u32) -> *const u8 {
+pub unsafe fn atoms_str(b: *const *mut u8, dir: *const u8, id: u32) -> *const u8 {
     if id == 0 {
         return dir;
     }
-    match atoms_entry(dir, id) {
-        Some(e) => follow(e, atoms_at::E_STRINGS).wrapping_add(atoms_bounds(e, id).0 as usize),
-        None => dir,
+    match atoms_run(dir, id) {
+        0 => dir,
+        r => atoms_at_in(resolve(b, r), id),
     }
 }
 
-/// The `want`th atom (from 0, the runs in order) whose slot in its run's table, probed from hash `h` to the first
-/// empty slot, has `h`'s high half, whose id is one of the run's own (`first..end`), and whose string is `len` bytes;
-/// `u32::MAX` past the last: the CLIF's `atoms_find` (decision 0666). The caller compares each one's bytes with its
-/// string's and asks for the next on a difference: a string is one atom, so it stops at the first equal.
-pub unsafe fn atoms_find(dir: *const u8, h: u64, len: u32, want: u32) -> u32 {
+/// The `want`th atom (from 0) whose slot in the table of the run whose root is `run`, probed from hash `h` to the
+/// first empty slot, has `h`'s high half, whose id is one of `ids` (`first | end << 32`), and whose string is `len`
+/// bytes; `u32::MAX` past the last: the CLIF's `atoms_find` (decision 0666). The caller compares each one's bytes
+/// with its string's and asks for the next on a difference, then the next run: a string is one atom, so it stops at
+/// the first equal.
+pub unsafe fn atoms_find(run: *const u8, h: u64, len: u32, want: u32, ids: u64) -> u32 {
     use atoms_at::*;
-    let (n, entries) = atoms_runs(dir);
     let tag = h & 0xFFFF_FFFF_0000_0000;
+    let (first, end) = (ids as u32, (ids >> 32) as u32);
+    let table = follow(run, R_TABLE).cast::<u64>();
+    let mask = r64(run, R_MASK);
     let mut seen = 0u32;
-    for r in 0..n {
-        let e = entries.wrapping_add(r as usize * E_SIZE);
-        let table = follow(e, E_TABLE).cast::<u64>();
-        let slots = r64(e, E_TABLE + SPAN_LEN);
-        let mask = slots.wrapping_sub(1);
-        let (first, end) = (r32(e, E_FIRST), r32(e, E_END));
-        let mut i = h & mask;
-        for _ in 0..slots {
-            let v = table.add(i as usize).read_unaligned();
-            if v == 0 {
-                break;
-            }
-            let id = (v as u32).wrapping_sub(1);
-            if v & 0xFFFF_FFFF_0000_0000 == tag && id >= first && id < end {
-                let (s0, s1) = atoms_bounds(e, id);
-                if s1.wrapping_sub(s0) as u32 == len {
-                    if seen == want {
-                        return id;
-                    }
-                    seen += 1;
-                }
-            }
-            i = (i + 1) & mask;
+    let mut i = h & mask;
+    for _ in 0..=mask {
+        let v = table.add(i as usize).read_unaligned();
+        if v == 0 {
+            break;
         }
+        let id = (v as u32).wrapping_sub(1);
+        if v & 0xFFFF_FFFF_0000_0000 == tag && id >= first && id < end {
+            let (s0, s1) = atoms_bounds(run, id);
+            if s1.wrapping_sub(s0) as u32 == len {
+                if seen == want {
+                    return id;
+                }
+                seen += 1;
+            }
+        }
+        i = (i + 1) & mask;
     }
     u32::MAX
 }

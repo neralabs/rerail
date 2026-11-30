@@ -3,7 +3,6 @@
 //! probe's step counts must be the same, and the check mode (each class held to the walk at each call) must pass.
 use super::spec::hex;
 use super::*;
-use std::sync::atomic::Ordering;
 
 fn connection() -> Connection {
     let path = crate::code_rule_dsl::fixtures::temp();
@@ -70,7 +69,7 @@ fn spec() -> String {
 /// Each relation's rows, then each probe's step counts, after the component runs to its fixpoint in `mode` (1 walked,
 /// 2 by class, 3 both, held to each other), under `budget` where given.
 fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>) {
-    class_site::TEST_MODE.store(mode, Ordering::Relaxed);
+    class_site::set_mode(mode);
     let db = connection();
     setup(&db);
     open(&db, &spec()).unwrap();
@@ -100,7 +99,7 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
             db.prepare(&format!("SELECT DISTINCT {cols} FROM {t} ORDER BY 1, 2")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
         })
         .collect();
-    class_site::TEST_MODE.store(0, Ordering::Relaxed);
+    class_site::set_mode(0);
     // Each rule's rows as SQL makes them from the closure's: every row of `path` was a delta once.
     let oracle = |sql: &str| -> Vec<(i64, i64)> { db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap() };
     let want = [

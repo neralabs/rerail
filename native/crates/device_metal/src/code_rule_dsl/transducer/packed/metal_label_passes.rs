@@ -2302,14 +2302,14 @@ impl Runner<'_> {
         Ok(self.stacks.as_ref().expect("stacks").buffer().clone())
     }
 
-    /// The batch's chunk block, as kernels read documents (their `chunk` row; a stand-in for none).
+    /// The batch's table of bases, as kernels read documents (their `chunk` row, decision 0740; a stand-in for none).
     fn block(&self) -> &Buffer {
-        self.tapes.table.block.as_ref().map_or(self.flags.buffer(), |block| block.device_buffer())
+        self.tapes.table.chunk().unwrap_or(self.flags.buffer())
     }
 
-    /// A launch of `kernel` in the run's command, as `label`, with the block at its `chunk` row where it has one
-    /// (`LabelKernel`). What the batch's reads reach from the block by the views' offsets is made resident: its other
-    /// slabs (read; decision 0353 step 4, 0471) and the 16z documents' cache.
+    /// A launch of `kernel` in the run's command, as `label`, with the table of bases at its `chunk` row where it has
+    /// one (`LabelKernel`). What the batch's reads reach through it is made resident: every slab its documents lie in
+    /// (read; decision 0740, 0471) and the 16z documents' cache.
     fn launch(&mut self, kernel: &LabelKernel, label: &str) -> lane::Launch<'_> {
         let block = self.block().clone();
         crate::code_rule_dsl::prof::count("gpu.encoders", 1);
@@ -2319,10 +2319,10 @@ impl Runner<'_> {
         if let Some(slot) = kernel.chunk {
             launch = launch.slot(slot, &block, 0);
         }
-        for slab in &self.tapes.table.slabs {
+        for slab in self.tapes.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = &self.tapes.table.cache {
+        if let Some(cache) = self.tapes.table.cache() {
             launch = launch.uses(cache);
         }
         launch
@@ -2341,7 +2341,7 @@ impl Runner<'_> {
         crate::code_rule_dsl::prof::count("gpu.commits", 1);
         // A 16z block that found no room in the batch's cache read its dead entry: the batch goes back to the wave,
         // to be split, before any of its results is read.
-        if let Some(cache) = &self.tapes.table.cache
+        if let Some(cache) = self.tapes.table.cache()
             && rerail_metal::slabs::zcache_failed(cache) > 0
         {
             return Err(capacity());
@@ -3342,14 +3342,14 @@ impl Runner<'_> {
     }
 
     /// The interpreter's buffers for a prepared batch, in `run_batch`'s order: over resident
-    /// tapes, the document table at `files` and the chunk block at `nodes`, which the kernel reads
+    /// tapes, the document table at `files` and the table of bases at `nodes` (decision 0740), which the kernel reads
     /// (`RERAIL_RESIDENT`; `children`, `source` and `lineStarts` bind it too, unread).
     fn bound(&self, prepared: &Prepared) -> Vec<Buffer> {
         let lease = &self.workspace.as_ref().expect("a workspace").lease;
         let tapes = &self.tapes;
         let block = self.block();
         let program_buffers = &prepared.program;
-        // The block at `nodes`, where the kernel reads it; the other three are unread there.
+        // The table of bases at `nodes`, where the kernel reads it; the other three are unread there.
         let (files, nodes, children, source, lines) = (tapes.docs.buffer(), block, block, block, block);
         [
             prepared.tasks.buffer(),

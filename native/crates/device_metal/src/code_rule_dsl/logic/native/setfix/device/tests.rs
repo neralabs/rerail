@@ -186,9 +186,10 @@ use rerail_blocks::vector::Vector;
         let (name, t) = two.unwrap_or_else(|| panic!("no shape run twice making {} rows: {:?}", ab + cd, shapes.iter().map(|(n, t)| (n, t.runs, last(t))).collect::<Vec<_>>()));
         assert_eq!(t.instances.len(), 2, "two joins, one shape: {name}");
         assert!(t.form.contains("kind: derived, arity: 2"), "its inputs are derived relations: {}", t.form);
-        // The negated join is another shape: its negated atom, whose key names at most one row, a lookup in its join's
-        // stage (a column of kind 5, `LOOKED`: one-row lookups inside device join stages), else an anti-join's stage.
-        let negated = shapes.iter().filter(|(n, t)| *n != name && t.runs == 1 && (t.form.contains("mode: anti") || t.form.contains("[5, "))).count();
+        // Its negation an anti stage, or a negated lookup in the join's stage (`sn` one row a key): a column of whether
+        // its lookup found a row (`mj::LOOKED`, kind 5).
+        let looked = |form: &str| form.lines().any(|l| l.trim_start().starts_with("cols:") && l.contains("[5, "));
+        let negated = shapes.iter().filter(|(n, t)| *n != name && t.runs == 1 && (t.form.contains("mode: anti") || looked(&t.form))).count();
         assert_eq!(negated, 1, "the negated join is another shape: {:?}", shapes.iter().map(|(n, t)| (n, t.runs, &t.form)).collect::<Vec<_>>());
     }
 
@@ -1137,19 +1138,19 @@ use rerail_blocks::vector::Vector;
             let wave = std::fs::read_to_string(w.dir.join("wave.txt")).unwrap_or_default();
             let regions: Vec<&str> = wave.lines().filter(|l| l.starts_with("unresolved_in ") || l.starts_with("region ")).collect();
             assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}\n{}", w.dir.display(), regions.join("\n"));
-            let unbound: Vec<&str> = wave.lines().filter(|l| l.starts_with("unbound_in ")).collect();
-            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}\n{}", w.dir.display(), unbound.join("\n"));
+            let unbound_in: Vec<&str> = wave.lines().filter(|l| l.starts_with("unbound_in ") || l.starts_with("region ")).collect();
+            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}\n{}", w.dir.display(), unbound_in.join("\n"));
             let mut l = w.load().unwrap();
             assert!(l.relocations > 0, "its addresses bound again");
             let ran = l.run();
             assert!(ran.dispatches > 0 && ran.groups > 0, "it ran: {ran:?}");
-            // Every region it may write as the launch left it. One it never wrote has no written page in either image
-            // (a host lease on the CPU device), so nothing of it is compared; the launch's regions together are.
+            // Each region it may write, as the launch left it; one it never touched (a lease no row reached: no page
+            // of it written) has nothing to compare, but the wave's outputs do.
             let diffs = l.compare(!w.exact_on(rerail_join_lab::Engine::Program)).unwrap();
             for d in &diffs {
                 assert!(d.differ == 0, "{}: the replay leaves what the launch left: {d:?}", w.dir.display());
             }
-            assert!(diffs.iter().map(|d| d.compared).sum::<usize>() > 0, "{}: the launch's writes compared: {diffs:?}", w.dir.display());
+            assert!(diffs.iter().any(|d| d.compared > 0), "{}: its outputs compared: {diffs:?}", w.dir.display());
             // Its runs' stratum, and what that stratum made: q's 300 seed rows and the 300 its step adds.
             let strata = crate::code_rule_dsl::logic::native::setfix::replay::records(&std::fs::read_to_string(dir.join("strata.txt")).expect("the strata's records"));
             for label in &w.labels {
@@ -3530,6 +3531,7 @@ use rerail_blocks::vector::Vector;
         let d = view.dir as *const ViewDir;
         // A node's cell is its document's base and its tape position (decision 0724 §9): its document by its page,
         // its position past the base, as the join program's text read (`node_txt`) finds them.
+        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
         let read = |id: i64| -> Option<String> {
             // SAFETY: the directory is the batch's, at the host's addresses, held by `view`.
             unsafe {
@@ -3599,6 +3601,7 @@ use rerail_blocks::vector::Vector;
         let d = view.dir as *const ViewDir;
         // A node's cell (the chunk's or the value's, in the growth's ids, decision 0724 §9): its document by its page,
         // its position past the base.
+        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
         let read = |id: i64| -> Option<String> {
             // SAFETY: the layered directory, at the host's addresses, held by `view`.
             unsafe {

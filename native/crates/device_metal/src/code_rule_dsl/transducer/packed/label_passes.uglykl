@@ -1018,11 +1018,13 @@ UKL_INLINE uint32_t phase_row(UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const u
 #define PHASE_HEADS 256u
 UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,UKL_GLOBAL const uint8_t* chunk,DocView d,uint32_t rs,uint32_t lw,uint32_t valid,uint32_t lane,uint32_t first,UKL_LOCAL uint32_t* up,UKL_LOCAL uint32_t* heads){
   if(lane==0u)ukl_atomic_store_local(&heads[PHASE_HEADS],0u);
+  // The document's first byte, resolved through the batch's table once (decision 0740), not at each node's slot.
+  UKL_GLOBAL const uint8_t* t=tape_doc(chunk,d);
   ukl_tg_barrier();
   for(uint32_t b=0u;b<32u;b++){
     uint32_t n=lw*32u+b,e=TAPE_NONE;
     if(((valid>>b)&1u)!=0u&&n>0u){
-      uint32_t v=(uint32_t)clif_tape_slot(TAPE_READ(chunk,d),n-1u);
+      uint32_t v=(uint32_t)clif_tape_slot(t,(CLIF_VIEW_SPACE const uint32_t*)&d,n-1u);
       e=(v&1u)==0u?n-1u:((v&2u)!=0u?n-(v>>2u):(PHASE_LINK|(n-(v>>2u))));
       // A link out of the block: a head, for whichever thread takes it (past the list's room, this thread's own).
       if((e&PHASE_LINK)!=0u&&rs+(e&~PHASE_LINK)/32u<first){
