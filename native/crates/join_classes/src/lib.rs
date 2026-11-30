@@ -10,11 +10,13 @@
 //! replaces holds them ("Drop-in Join Classes", 2026-11-29). `site::ProgramSite` is the join program's.
 //!
 //! Parts read where the data lies (a relation's sealed columns a chunk at a time, `Rows::read_range`), and what a part
-//! is set up with (its columns, slots, constants) is its `Setup`, made once a run.
+//! is set up with (its columns, slots, constants) is its `Setup`, read from its stage's record where it lies and held
+//! in place (`few::Few`: nothing on the heap); what it writes while it runs is its `Room`, on its run's stack.
 
 pub mod chunk;
 pub mod class;
 pub mod classes;
+pub mod few;
 pub mod item;
 pub mod parts;
 pub mod rowprog;

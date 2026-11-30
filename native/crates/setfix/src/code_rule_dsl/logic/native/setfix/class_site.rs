@@ -24,7 +24,8 @@ use super::cands::{self, Rows};
 use super::*;
 use rerail_join_classes::chunk::{CHUNK, Chunk};
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{EmitSetup, FilterSetup, MapSetup, ProbeSetup, STEPS_MOST, ScanSetup, Val};
+use rerail_join_classes::few::Few;
+use rerail_join_classes::parts::{EmitSetup, FilterSetup, KEYS, Keys, MapSetup, Pairs, ProbeSetup, SCAN_COLS, STEPS_MOST, ScanSetup, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as From};
 use rerail_join_classes::site::Site;
 use std::cell::{Cell, RefCell};
@@ -115,8 +116,8 @@ struct Groups {
 /// column of the relation (`END`).
 const END: usize = usize::MAX;
 
-fn probe_keys(keys: &[(usize, Key)], range: Option<Ranged>, bound: &[(usize, i64)]) -> Vec<(Val, usize)> {
-    let mut out: Vec<(Val, usize)> = keys.iter().map(|&(c, key)| (val(key, bound), c)).collect();
+fn probe_keys(keys: &[(usize, Key)], range: Option<Ranged>, bound: &[(usize, i64)]) -> Few<(Val, usize), KEYS> {
+    let mut out: Few<(Val, usize), KEYS> = keys.iter().map(|&(c, key)| (val(key, bound), c)).collect();
     for end in range.iter().flat_map(|r| [r.lo, r.hi]).flatten() {
         if let (Key::Slot(_), _) = end {
             out.push((val(end.0, bound), END));
@@ -217,7 +218,7 @@ impl Site for SetfixSite {
 
     /// Each key's candidates as the walk's probe gives them, the dead ones skipped and each key column checked (a
     /// probe's candidates may lead with some of its key, or hold rows in no order yet).
-    fn find(_r: Held<'_>, o: &Order<'_>, cols: &[usize], kv: &[i64], at: &[u16], first: bool, pairs: &mut Vec<(u16, u32)>) {
+    fn find<F: FnMut(&mut Pairs)>(_r: Held<'_>, o: &Order<'_>, cols: &[usize], kv: &Keys, at: &[u16], first: bool, pairs: &mut Pairs, full: &mut F) {
         let cols = &cols[..o.keys.len()];
         if let Some(g) = &o.pairs {
             // A pair's right rows, checked as the walk checks them (dead, the step's keys; its tests are the part's).
@@ -226,12 +227,15 @@ impl Site for SetfixSite {
             let rows = Rows::In(o.j.bound(r));
             let nk = o.keys.len();
             for (j, &p) in at.iter().enumerate() {
-                let k = kv[nk * CHUNK + j] as usize;
+                let k = kv.get(nk, j) as usize;
                 for &id in &g.rids[g.at[k] as usize..g.at[k + 1] as usize] {
-                    if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == kv[i * CHUNK + j]) {
+                    if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == kv.get(i, j)) {
                         continue;
                     }
                     pairs.push((p, id));
+                    if pairs.is_full() {
+                        full(pairs);
+                    }
                     if first {
                         break;
                     }
@@ -246,13 +250,13 @@ impl Site for SetfixSite {
         let mut ends = [0i64; SLOTS];
         for (j, &p) in at.iter().enumerate() {
             for (i, k) in key[..nk].iter_mut().enumerate() {
-                *k = kv[i * CHUNK + j];
+                *k = kv.get(i, j);
             }
             let within: Within = o.range.and_then(|r| {
                 let mut e = nk;
                 for end in [r.lo, r.hi].into_iter().flatten() {
                     if let (Key::Slot(s), _) = end {
-                        ends[s] = kv[e * CHUNK + j];
+                        ends[s] = kv.get(e, j);
                         e += 1;
                     }
                 }
@@ -264,13 +268,16 @@ impl Site for SetfixSite {
                     return false;
                 }
                 pairs.push((p, tagged(rows, id)));
+                if pairs.is_full() {
+                    full(pairs);
+                }
                 first
             });
         }
     }
 
     /// Its live rows' head rows, as `emit_head` makes them; none past an error (the walk stops at one).
-    fn emit<const S: usize>(s: &&Sink<'_>, _slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize) {
+    fn emit<const S: usize>(s: &&Sink<'_>, _slots: &[usize], c: &Chunk<S>, at: &[u16], n: usize) {
         let s: &Sink<'_> = s;
         let mut o = s.out.borrow_mut();
         let o = &mut *o;
@@ -395,6 +402,12 @@ impl Plan {
 
 /// The class of `j`'s steps, walked with a cut at the tail (`cut`: a walk that does not collect, `tail`) or not:
 /// each step a part, its chain one a class is built of. `Err`: why it has none.
+/// `j`'s chain of parts as the class catalogue names them (`plan`, walked without a cut), or why it has none: what a
+/// device run of `j` must name its own (`class::shape_name`).
+pub fn class_names(j: &JoinRule) -> std::result::Result<Vec<&'static str>, String> {
+    plan_of(j, false).map(|p| p.names())
+}
+
 pub(super) fn plan(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
     let p = plan_of(j, cut);
     #[cfg(test)]
@@ -416,7 +429,12 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
     let mut kinds = Vec::with_capacity(n);
     for (i, st) in j.steps.iter().enumerate() {
         let kind = match st {
-            Step::Atom { src, neg, binds, .. } => {
+            Step::Atom { src, neg, binds, keys, tests, .. } => {
+                // A part's setup holds its step's record in place, as far as a stage record's fields go: binds (one
+                // more a level's pairs'), tests, keys (and its range's ends and pairs' group), the columns read.
+                if binds.len() > 15 || tests.len() > 8 || keys.len() + 3 > KEYS || binds.len() + 2 * tests.len() > SCAN_COLS {
+                    return Err(format!("a step of {} binds, {} tests and {} keys, past a part's", binds.len(), tests.len(), keys.len()));
+                }
                 match src {
                     Src::Delta(_) | Src::Full(_) | Src::In(..) => {}
                     Src::FullMulti(..) if i > 0 => {}
@@ -489,8 +507,8 @@ fn val(k: Key, preset: &[(usize, i64)]) -> Val {
 
 /// A part's row program over a relation's columns `cols` (each a column of the program, after `skip` of its keys'):
 /// its binds and its tests of column pairs.
-fn prog(binds: &[(usize, usize)], tests: &[(usize, usize)], skip: usize) -> (Vec<usize>, RowProg) {
-    let mut cols: Vec<usize> = Vec::new();
+fn prog(binds: &[(usize, usize)], tests: &[(usize, usize)], skip: usize) -> (Few<usize, SCAN_COLS>, RowProg<'static>) {
+    let mut cols: Few<usize, SCAN_COLS> = Few::new();
     let mut at = |c: usize| match cols.iter().position(|&x| x == c) {
         Some(p) => skip + p,
         None => {
@@ -505,9 +523,11 @@ fn prog(binds: &[(usize, usize)], tests: &[(usize, usize)], skip: usize) -> (Vec
 
 /// A comparison's filter: `a op b`, each a slot's value or a constant (`Filter`'s row program: one operation, its bit
 /// the row's verdict).
-fn compare(a: Key, b: Key, op: u32, preset: &[(usize, i64)]) -> FilterSetup {
+fn compare(a: Key, b: Key, op: u32, preset: &[(usize, i64)]) -> FilterSetup<'static> {
+    /// Each comparison's one operation (`op` its operator: 0 equal, 1 not, 2 below, 3 at most), its columns 0 and 1.
+    const CMP: [[[u32; 4]; 1]; 4] = [[[0, 0, 1, 64 << 8]], [[0, 0, 1, 1 | 64 << 8]], [[0, 0, 1, 2 | 64 << 8]], [[0, 0, 1, 3 | 64 << 8]]];
     let read = |k: Key| Read { src: match val(k, preset) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false };
-    FilterSetup::new(RowProg { cols: vec![read(a), read(b)], ops: vec![[0, 0, 1, op | 64 << 8]], last: Some(0), ..RowProg::default() })
+    FilterSetup::new(RowProg { cols: Few::of(&[read(a), read(b)]), ops: &CMP[op as usize], last: Some(0), ..RowProg::default() })
 }
 
 /// What a class run of a join returned: its head rows, and whether it ran (`None`: the walk goes on).
@@ -575,8 +595,8 @@ fn patch(parts: &mut [Part<'_, SetfixSite>], j: &JoinRule, bound: &[(usize, i64)
                     x.0 = y.0;
                 }
             }
-            (Part::Filter(f), Step::Eq { a, b } | Step::Ne { a, b } | Step::Lt { a, b, .. }) => f.prog.cols = vec![read(*a), read(*b)],
-            (Part::Map(m), Step::Let { a, b }) => m.binds = vec![(read(*b), *a)],
+            (Part::Filter(f), Step::Eq { a, b } | Step::Ne { a, b } | Step::Lt { a, b, .. }) => f.prog.cols = Few::of(&[read(*a), read(*b)]),
+            (Part::Map(m), Step::Let { a, b }) => m.binds = Few::of(&[(read(*b), *a)]),
             _ => {}
         }
     }
@@ -621,7 +641,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             _ => None,
         })
         .collect();
-    let mut parts: Vec<Part<'_, SetfixSite>> = j
+    let mut parts: Few<Part<'_, SetfixSite>, STEPS_MOST> = j
         .steps
         .iter()
         .zip(&plan.kinds)
@@ -633,7 +653,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                     binds.push((PAIR, j.nslots));
                 }
                 let (cols, p) = prog(&binds, tests, 0);
-                Part::Scan(ScanSetup::new(Held::of(rows0), cols, p))
+                Part::Scan(ScanSetup::new(Held::of(rows0), &cols, p))
             }
             (Step::Atom { src, keys, binds, tests, .. }, _) => {
                 let o = orders[i].as_ref().expect("an atom's order");
@@ -644,7 +664,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                 }
                 let exists = matches!(k, Kind::Semi | Kind::Anti);
                 let (cols, p) = prog(if exists { &[] } else { binds }, tests, keys.len());
-                let s = ProbeSetup::new(Held::of(rows), o, keys, cols, p);
+                let s = ProbeSetup::new(Held::of(rows), o, &keys, &cols, p);
                 match k {
                     Kind::Probe => Part::Probe(s),
                     Kind::Semi => Part::Semi(s),
@@ -655,11 +675,11 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             (Step::Ne { a, b }, _) => Part::Filter(compare(*a, *b, 1, &bound)),
             (Step::Lt { a, b, or_eq }, _) => Part::Filter(compare(*a, *b, if *or_eq { 3 } else { 2 }, &bound)),
             // `a = b`: the slot set to the value, every row (the walk's `Let`).
-            (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: vec![(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)] }),
+            (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: Few::of(&[(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)]) }),
             _ => unreachable!("a planned step"),
         })
         .collect();
-    let emit = EmitSetup::<'_, SetfixSite> { slots: Vec::new(), out: &sink };
+    let emit = EmitSetup::<'_, SetfixSite> { slots: Few::new(), out: &sink };
     // Profiled: each part's CPU into the join's (`JoinRule::step_ns`), as the walk's clock charges its steps.
     let clock = Timed(StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)).map(RefCell::new));
     let of = RowsOf::of(j, src0);

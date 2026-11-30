@@ -100,7 +100,7 @@ impl Loaded {
                     stratum,
                     class,
                     rows: unsafe { rows(j.o, s.cap_out as usize, n, &c.slots, j.a) },
-                    slots: c.slots,
+                    slots: c.slots.to_vec(),
                     totals: c.io.iter().filter(|io| io.0 != io.1).map(|&(_, o)| (o, unsafe { *j.totals.add(o) })).collect(),
                     counters: (0..width).map(|w| unsafe { *j.counters.add(w) }).collect(),
                 });

@@ -3,7 +3,8 @@
 //! a class written for each chain of parts they need: `join_classes/src/classes.rs`, which nothing else writes.
 
 use crate::catalogue::{Entry, Stage};
-use rerail_join_classes::class::{Desc, Form, SLOTS};
+use rerail_join_classes::class::{Form, SLOTS};
+use rerail_ukl_rust::join_program::Stage as Record;
 
 /// A record's mode by its name in the catalogue (`setfix::device::mode_name`'s).
 fn mode(name: &str) -> Option<u32> {
@@ -24,8 +25,9 @@ fn mode(name: &str) -> Option<u32> {
 
 const NONE: u32 = u32::MAX;
 
-/// A catalogue stage's record, as far as the catalogue keeps it (no relation, no constant's value, no last bit).
-fn desc(s: &Stage) -> Result<Desc<'static>, String> {
+/// A catalogue stage's record, as far as the catalogue keeps it (no relation, no constant's value, no last bit): its
+/// form, whether it reads a view, and its record.
+fn record(s: &Stage) -> Result<(Form, bool, Record), String> {
     let form = match s.kind.as_str() {
         "pass" => Form::Pass,
         "map" => Form::Map,
@@ -39,49 +41,12 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
         return Err(format!("a {} stage", s.kind));
     }
     let m = mode(&s.mode).ok_or_else(|| format!("a stage of mode {}", s.mode))?;
-    let mut d = Desc {
-        form,
-        mode: m,
-        rel: None,
-        index: 0,
-        viewed: input == "view",
-        view: None,
-        witness: Vec::new(),
-        auto: None,
-        cache_id: None,
-        nkeys: 0,
-        // The catalogue keeps no range: a class's parts test one where the record has it (`RowProg::range`).
-        rng: 0,
-        rng_col: 0,
-        key_kind: [0; 8],
-        key_slot: [0; 8],
-        key_rcol: [0; 8],
-        key_const: [0; 8],
-        nbinds: 0,
-        bind_kind: [0; 16],
-        bind_slot: [0; 16],
-        bind_idx: [0; 16],
-        ntests: 0,
-        test_a: [0; 8],
-        test_b: [0; 8],
-        nops: 0,
-        ops: [[0; 4]; 64],
-        ncols: 0,
-        col_kind: [0; 16],
-        col_idx: [0; 16],
-        col_doc: [0; 16],
-        nparams: 0,
-        par_kind: [0; 16],
-        par_slot: [0; 16],
-        par_doc: [0; 16],
-        par_const: [0; 16],
-        arith: [[0; 4]; 8],
-        outputs: [0; 16],
-        npassed: 0,
-        passed: [NONE; 16],
-        last: NONE,
-        agg: [0; 2],
-    };
+    // SAFETY: a record is plain integers and null pointers: all zeros is one, of no keys, binds, tests or operations.
+    let mut d: Record = unsafe { core::mem::zeroed() };
+    d.mode = m;
+    // The catalogue keeps no range: a class's parts test one where the record has it (`RowProg::range`).
+    d.passed = [NONE; 16];
+    d.last = NONE;
     let too = |what: &str| format!("a stage of more {what} than its record holds");
     for (i, k) in s.numbers("keys").as_chunks::<3>().0.iter().enumerate() {
         *d.key_kind.get_mut(i).ok_or_else(|| too("keys"))? = k[0];
@@ -130,7 +95,7 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
     if let [a, b] = s.numbers("agg")[..] {
         d.agg = [a, b];
     }
-    Ok(d)
+    Ok((form, input == "view", d))
 }
 
 /// A shape's parts, by name; why it has none.
@@ -138,7 +103,15 @@ pub fn parts_of(e: &Entry) -> Result<Vec<&'static str>, String> {
     if e.slots as usize > SLOTS {
         return Err(format!("{} slots, past a class's {SLOTS}", e.slots));
     }
-    let mut d = e.stages.iter().map(desc).collect::<Result<Vec<_>, String>>()?;
+    let recs = e.stages.iter().map(record).collect::<Result<Vec<_>, String>>()?;
+    let mut d: Vec<_> = recs
+        .iter()
+        .map(|(form, viewed, r)| {
+            let mut d = rerail_join_classes::desc!(r, None, 0, *form);
+            d.viewed = *viewed;
+            d
+        })
+        .collect();
     // A first join keyed by constants alone is read by the program's reader, as a view's is.
     if let Some(f) = d.first_mut().filter(|f| f.form == Form::Stage && rerail_join_classes::class::first_by_consts(f.mode, f.nkeys, &f.key_kind)) {
         f.viewed = true;

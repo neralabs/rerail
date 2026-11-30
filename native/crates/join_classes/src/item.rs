@@ -12,8 +12,9 @@
 //! - grow (`grow`): the class runs straight into its last table's room, the rows past it counted, and the round's gate
 //!   holds its count to that room, as it holds a stage's.
 
-use crate::class::{Desc, Form};
-use crate::parts::Out;
+use crate::class::{Desc, Form, SLOTS, WITNESS_MOST};
+use crate::few::Few;
+use crate::parts::{Out, STEPS_MOST};
 use crate::view::BoundStage;
 use rerail_blocks::relation::Relation;
 use rerail_ukl_rust::join_program::{ClassP, Stage, TextArena};
@@ -42,8 +43,10 @@ unsafe fn run(p: *const u8, out: impl FnOnce(&[usize]) -> Out, x: Option<TextAre
     let c = unsafe { records(p) }.expect("a class job's records");
     let out = out(&c.slots);
     let descs = c.descs();
+    let descs = &descs[..];
     // A fit was checked when the job was encoded (`class::fits`): parts that do not fit now are a fault.
-    let parts = crate::class::parts_in(&descs, c.atoms, c.cache, &c.slots, x).unwrap_or_else(|e| panic!("a class job's parts: {e}"));
+    let mut parts = Few::new();
+    crate::class::parts_in(descs, c.atoms, c.cache, &c.slots, x, &mut parts).unwrap_or_else(|e| panic!("a class job's parts: {e}"));
     let made = crate::class::run_into(&parts, &c.slots, out).unwrap_or_else(|e| panic!("a class job: {e}"));
     if let Some((totals, counters)) = words {
         let last = c.io.last().map_or(0, |io| io.1);
@@ -135,22 +138,24 @@ pub const NO_CACHE: u64 = u64::MAX;
 pub struct Rec<'a> {
     pub flags: u64,
     pub index: usize,
+    /// Its stage's record, where the job's parameters hold it.
     pub stage: &'a Stage,
     pub r: *const u8,
     pub rf: *const u8,
     pub cache_id: Option<u32>,
     pub auto: Option<(*const u8, [u32; 4])>,
-    pub witness: Vec<(&'a Stage, *const u8, *const u8)>,
+    pub witness: Few<(&'a Stage, *const u8, *const u8), WITNESS_MOST>,
 }
 
-/// A class job's records: what its text parts read, its rows' slots, its stages' tables and counters, its stages.
+/// A class job's records: what its text parts read, its rows' slots, its stages' tables and counters, its stages,
+/// each record where the job's parameters hold it (nothing on the heap).
 pub struct Captured<'a> {
     pub atoms: *const u8,
     pub cache: *const u8,
-    pub slots: Vec<usize>,
-    pub io: Vec<(usize, usize)>,
-    pub counter: Vec<Option<usize>>,
-    pub stages: Vec<Rec<'a>>,
+    pub slots: Few<usize, SLOTS>,
+    pub io: Few<(usize, usize), STEPS_MOST>,
+    pub counter: Few<Option<usize>, STEPS_MOST>,
+    pub stages: Few<Rec<'a>, STEPS_MOST>,
 }
 
 /// The records after a class job's `ClassP` at `p` (its parameters): none where they are not a class job's.
@@ -170,11 +175,11 @@ pub unsafe fn records<'a>(p: *const u8) -> Option<Captured<'a>> {
     }
     let (atoms, cache) = (next(&mut at) as *const u8, next(&mut at) as *const u8);
     let n = next(&mut at) as usize;
-    let slots: Vec<usize> = (0..n).map(|_| next(&mut at) as usize).collect();
+    let slots: Few<usize, SLOTS> = (0..n).map(|_| next(&mut at) as usize).collect();
     let ns = next(&mut at) as usize;
-    let io: Vec<(usize, usize)> = (0..ns).map(|_| (next(&mut at) as usize, next(&mut at) as usize)).collect();
-    let counter: Vec<Option<usize>> = (0..ns).map(|_| Some(next(&mut at)).filter(|&c| c != NO_COUNTER).map(|c| c as usize)).collect();
-    let mut stages = Vec::with_capacity(ns);
+    let io: Few<(usize, usize), STEPS_MOST> = (0..ns).map(|_| (next(&mut at) as usize, next(&mut at) as usize)).collect();
+    let counter: Few<Option<usize>, STEPS_MOST> = (0..ns).map(|_| Some(next(&mut at)).filter(|&c| c != NO_COUNTER).map(|c| c as usize)).collect();
+    let mut stages = Few::new();
     // SAFETY: as above: a record after its words.
     let stage = |at: &mut *const u64| unsafe {
         let s = &*at.cast::<Stage>();
@@ -187,7 +192,7 @@ pub unsafe fn records<'a>(p: *const u8) -> Option<Captured<'a>> {
         let (auto, a01, a23) = (next(&mut at) as *const u8, halves(next(&mut at)), halves(next(&mut at)));
         let nw = next(&mut at) as usize;
         let s = stage(&mut at);
-        let mut witness = Vec::with_capacity(nw);
+        let mut witness = Few::new();
         for _ in 0..nw {
             let (wr, wf) = (next(&mut at) as *const u8, next(&mut at) as *const u8);
             witness.push((stage(&mut at), wr, wf));
@@ -220,8 +225,9 @@ pub fn stage_words(flags: u64, index: u64, r: u64, rf: u64, cache: Option<u32>, 
 }
 
 impl<'a> Captured<'a> {
-    /// Its stages' descriptions, as the engine's run makes them (`setfix::device::Run::descs`).
-    pub fn descs(&self) -> Vec<Desc<'a>> {
+    /// Its stages' descriptions, as the engine's run makes them (`setfix::device::Run::descs`): each its record where
+    /// it lies.
+    pub fn descs(&self) -> Few<Desc<'a>, STEPS_MOST> {
         self.stages
             .iter()
             .map(|r| {
@@ -275,9 +281,9 @@ mod tests {
         // SAFETY: records laid out as `records` reads them.
         let c = unsafe { records(aligned.as_ptr().cast::<u8>()) }.expect("its magic");
         assert_eq!((c.atoms as usize, c.cache as usize), (0x7000, 0x8000));
-        assert_eq!(c.slots, [3, 5]);
-        assert_eq!(c.io, [(0, 1), (1, 2)]);
-        assert_eq!(c.counter, [None, Some(7)]);
+        assert_eq!(c.slots[..], [3, 5]);
+        assert_eq!(c.io[..], [(0, 1), (1, 2)]);
+        assert_eq!(c.counter[..], [None, Some(7)]);
         assert_eq!(c.stages.len(), 2);
         let (a, b) = (&c.stages[0], &c.stages[1]);
         assert_eq!((a.flags, a.index, a.r as usize, a.rf as usize, a.cache_id, a.auto.is_none(), a.witness.len()), (VIEW | PASS, 0, 0x1000, 0, None, true, 0));

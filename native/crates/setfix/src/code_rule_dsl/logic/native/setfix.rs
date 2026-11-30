@@ -120,6 +120,7 @@ mod class_site;
 /// The relational lab's switch between the walk and the classes (`class_site::set_mode`).
 #[cfg(any(test, feature = "test-hooks"))]
 pub use class_site::set_mode as set_class_mode;
+pub use class_site::class_names;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};

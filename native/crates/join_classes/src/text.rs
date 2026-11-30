@@ -1,6 +1,6 @@
 //! The text parts: a text a row makes, read where its atom's bytes lie, and the tests of it.
 
-use crate::chunk::{CHUNK, Chunk};
+use crate::chunk::Chunk;
 use crate::parts::{Step, Val};
 
 /// Atom `v`'s bytes in the atoms' directory `atoms`: none for a value no run of them holds.
@@ -116,10 +116,13 @@ pub struct SubTextSetup {
 
 impl<const S: usize> Step<S> for SubText {
     type Setup<'a> = SubTextSetup;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &SubTextSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &SubTextSetup, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
         for &r in &at[..n] {
             let r = r as usize;
             let Some(x) = atom(s.atoms, c.cols[s.from][r]) else {
@@ -183,10 +186,13 @@ impl TextIsSetup {
 
 impl<const S: usize> Step<S> for TextIs {
     type Setup<'a> = TextIsSetup;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextIsSetup, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
         for &r in &at[..n] {
             let r = r as usize;
             let y = match s.y_text {
@@ -284,10 +290,15 @@ mod tests {
 #[derive(Default)]
 pub struct Book {
     texts: Vec<(*const u8, usize)>,
-    held: Vec<Box<[u8]>>,
+    /// Its made texts' bytes, in pages that never move (`HELD_PAGE` each, or one text's): a page a page's worth of
+    /// texts, not a heap block a text.
+    held: Vec<Vec<u8>>,
     by_text: std::collections::HashMap<&'static [u8], i64>,
     arena: Option<rerail_ukl_rust::join_program::TextArena>,
 }
+
+/// A book's page of made texts' bytes (`Book::held`).
+const HELD_PAGE: usize = 64 << 10;
 
 /// The book a class's text parts share (`class::parts` makes one a run).
 pub type Texts = std::rc::Rc<core::cell::RefCell<Book>>;
@@ -332,10 +343,14 @@ impl Book {
         if let Some(&v) = self.by_text.get(b) {
             return v;
         }
-        let h: Box<[u8]> = b.into();
-        // SAFETY: a held text's bytes are boxed: they stay where they are while the book holds them.
-        let s: &'static [u8] = unsafe { core::slice::from_raw_parts(h.as_ptr(), h.len()) };
-        self.held.push(h);
+        if self.held.last().is_none_or(|p| p.capacity() - p.len() < b.len()) {
+            self.held.push(Vec::with_capacity(HELD_PAGE.max(b.len())));
+        }
+        let page = self.held.last_mut().expect("a page");
+        let at = page.len();
+        page.extend_from_slice(b);
+        // SAFETY: a page is never grown past its room: its bytes stay where they are while the book holds them.
+        let s: &'static [u8] = unsafe { core::slice::from_raw_parts(page.as_ptr().add(at), b.len()) };
         self.put(s)
     }
 
@@ -353,6 +368,14 @@ impl Book {
         // SAFETY: as this function's; a held text's are the book's own.
         Some(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })
     }
+}
+
+/// A text part's room (`Step::Room`, on its run's stack): its operands' bytes as a row's are made, kept from row to
+/// row and chunk to chunk, so a run's buffers grow once.
+#[derive(Default)]
+pub struct TextRoom {
+    x: Vec<u8>,
+    y: Vec<u8>,
 }
 
 /// A made text's operand (`txt_of`'s kinds): a symbol (0), a cat of two, dotted (1) or not (2), a made text (3), or a
@@ -393,12 +416,11 @@ pub struct MadeTextSetup {
     /// Kept in the store's rolling cache (`ROW_KEPT`): the cache, its functions' id and the source symbol (key 7).
     pub kept: Option<(*const u8, u32, Val)>,
     pub unheld: core::cell::Cell<u64>,
-    buf: core::cell::RefCell<Vec<u8>>,
 }
 
 impl MadeTextSetup {
     pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
-        MadeTextSetup { atoms, book, x, make, to, kept: None, unheld: Default::default(), buf: Default::default() }
+        MadeTextSetup { atoms, book, x, make, to, kept: None, unheld: Default::default() }
     }
 
     /// Its texts kept as `kept` says (`MadeTextSetup::kept`'s).
@@ -466,12 +488,16 @@ fn digits(n: i64, width: Option<i64>, out: &mut Vec<u8>) {
 
 impl<const S: usize> Step<S> for MadeText {
     type Setup<'a> = MadeTextSetup;
+    type Room = TextRoom;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let mut buf = s.buf.borrow_mut();
-        let mut yz = Vec::new();
+    fn room() -> TextRoom {
+        TextRoom::default()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &MadeTextSetup, room: &mut TextRoom, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
+        let TextRoom { x: buf, y: yz } = room;
         for &r in &at[..n] {
             let r = r as usize;
             // A text kept by (functions, symbol): copied, not made (`row_text`'s `text_find`).
@@ -482,7 +508,7 @@ impl<const S: usize> Step<S> for MadeText {
                 continue;
             }
             buf.clear();
-            let held_x = s.put(s.x, c, r, &mut buf);
+            let held_x = s.put(s.x, c, r, buf);
             let mut held = held_x;
             match s.make {
                 Make::Copy => {}
@@ -490,34 +516,34 @@ impl<const S: usize> Step<S> for MadeText {
                     if dot && !buf.is_empty() {
                         buf.push(b'.');
                     }
-                    held &= s.put(y, c, r, &mut buf);
+                    held &= s.put(y, c, r, buf);
                 }
                 Make::Digits { n, width } => {
                     buf.clear();
-                    digits(val(n, c, r), width.map(|w| val(w, c, r)), &mut buf);
+                    digits(val(n, c, r), width.map(|w| val(w, c, r)), buf);
                 }
                 Make::Replace { g, y } => {
                     yz.clear();
-                    held &= s.put(y, c, r, &mut yz);
+                    held &= s.put(y, c, r, yz);
                     // SAFETY: the stage's replacer is live while its run is (`Desc::auto`).
-                    let made = unsafe { rerail_ukl_rust::join_program::rx_replace(g, &buf, &yz) };
+                    let made = unsafe { rerail_ukl_rust::join_program::rx_replace(g, buf, yz) };
                     buf.clear();
                     buf.extend_from_slice(&made);
                 }
                 Make::LitReplace { y, z } => {
                     yz.clear();
-                    held &= s.put(y, c, r, &mut yz);
+                    held &= s.put(y, c, r, yz);
                     let ly = yz.len();
-                    held &= s.put(z, c, r, &mut yz);
-                    let made = rerail_ukl_rust::join_program::lit_replace(&buf, &yz[..ly], &yz[ly..]);
+                    held &= s.put(z, c, r, yz);
+                    let made = rerail_ukl_rust::join_program::lit_replace(buf, &yz[..ly], &yz[ly..]);
                     buf.clear();
                     buf.extend_from_slice(&made);
                 }
                 Make::Between { y, z } => {
                     yz.clear();
-                    held &= s.put(y, c, r, &mut yz);
+                    held &= s.put(y, c, r, yz);
                     let ly = yz.len();
-                    held &= s.put(z, c, r, &mut yz);
+                    held &= s.put(z, c, r, yz);
                     let (py, pz) = yz.split_at(ly);
                     // No row: an unheld Y or Z is then not flagged (the program's), an unheld X is (below).
                     if held_x && (buf.len() < py.len() + pz.len() || !buf.starts_with(py) || !buf.ends_with(pz)) {
@@ -534,7 +560,7 @@ impl<const S: usize> Step<S> for MadeText {
             } else if let Some((vc, fns, sym)) = ksym {
                 // Made: kept for the next reader (`row_text`'s `text_open`), at most 4096 bytes.
                 // SAFETY: as the read's.
-                unsafe { rerail_ukl_rust::join_program::keep_text(vc, fns, sym as u32, &buf) };
+                unsafe { rerail_ukl_rust::join_program::keep_text(vc, fns, sym as u32, buf) };
             }
             c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
         }
@@ -558,16 +584,21 @@ pub struct TextCmpSetup {
 
 impl<const S: usize> Step<S> for TextCmp {
     type Setup<'a> = TextCmpSetup;
+    type Room = TextRoom;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let (mut x, mut y) = (Vec::new(), Vec::new());
+    fn room() -> TextRoom {
+        TextRoom::default()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextCmpSetup, room: &mut TextRoom, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
+        let TextRoom { x, y } = room;
         for &r in &at[..n] {
             let r = r as usize;
             x.clear();
             y.clear();
-            let held = opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, &mut y);
+            let held = opnd_bytes(s.atoms, &s.book, s.x, c, r, x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, y);
             if !held {
                 s.unheld.set(s.unheld.get() + 1);
             }
@@ -604,11 +635,16 @@ pub struct TextTestSetup {
 
 impl<const S: usize> Step<S> for TextTest {
     type Setup<'a> = TextTestSetup;
+    type Room = TextRoom;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let mut x = Vec::new();
+    fn room() -> TextRoom {
+        TextRoom::default()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextTestSetup, room: &mut TextRoom, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
+        let x = &mut room.x;
         for &r in &at[..n] {
             let r = r as usize;
             x.clear();
@@ -620,7 +656,7 @@ impl<const S: usize> Step<S> for TextTest {
                     let ((vc, test), id) = (s.kept.expect("kept"), val(v, c, r) as u32);
                     // SAFETY: the store's rolling cache, live while the class runs.
                     match unsafe { rerail_ukl_rust::join_program::kept_verdict(vc, test, id) } {
-                        0 if !opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) => {
+                        0 if !opnd_bytes(s.atoms, &s.book, s.x, c, r, x) => {
                             s.unheld.set(s.unheld.get() + 1);
                             Some(false)
                         }
@@ -633,7 +669,7 @@ impl<const S: usize> Step<S> for TextTest {
                         got => Some(got == 2),
                     }
                 }
-                o if !opnd_bytes(s.atoms, &s.book, o, c, r, &mut x) => {
+                o if !opnd_bytes(s.atoms, &s.book, o, c, r, x) => {
                     s.unheld.set(s.unheld.get() + 1);
                     s.verdict.then_some(false)
                 }
@@ -666,16 +702,21 @@ pub struct TextOpSetup {
 
 impl<const S: usize> Step<S> for TextOp {
     type Setup<'a> = TextOpSetup;
+    type Room = TextRoom;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let (mut x, mut y) = (Vec::new(), Vec::new());
+    fn room() -> TextRoom {
+        TextRoom::default()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextOpSetup, room: &mut TextRoom, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
+        let TextRoom { x, y } = room;
         for &r in &at[..n] {
             let r = r as usize;
             x.clear();
             y.clear();
-            let mut flagged = !(opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, &mut y));
+            let mut flagged = !(opnd_bytes(s.atoms, &s.book, s.x, c, r, x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, y));
             let one = |p: &[u8]| match s.op {
                 0 => p == &y[..],
                 1 => y.starts_with(p),

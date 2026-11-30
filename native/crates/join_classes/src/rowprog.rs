@@ -43,29 +43,31 @@ pub enum Bind {
     Arith(usize),
 }
 
+use crate::few::Few;
+
 /// The most matches a pass takes.
 pub const BATCH: usize = crate::chunk::CHUNK;
 
 /// A stage's row program, set up from its record: what of a match its program reads. Empty (`is_empty`), its matches
 /// are its rows out and its binds its relation's columns.
 #[derive(Clone, Debug, Default)]
-pub struct RowProg {
+pub struct RowProg<'a> {
     /// Column pairs of the row that must be equal (`test_a`, `test_b`).
-    pub tests: Vec<(usize, usize)>,
+    pub tests: Few<(usize, usize), 8>,
     /// The range a row's column must lie in (`Stage::rng`), tested with the column pairs.
     pub range: Option<Range>,
     /// The record's columns (`col_kind`, `col_idx`, `col_doc`) and parameters (`par_*`).
-    pub cols: Vec<Read>,
-    pub pars: Vec<Read>,
-    /// Its operations (`ops`): bit x of a match's value is operation x's.
-    pub ops: Vec<[u32; 4]>,
-    /// Its arithmetic (`arith`: op, x, y, which of them are parameters).
-    pub arith: Vec<[u32; 4]>,
+    pub cols: Few<Read, 16>,
+    pub pars: Few<Read, 16>,
+    /// Its operations (`ops`): bit x of a match's value is operation x's. Its record's, where it lies.
+    pub ops: &'a [[u32; 4]],
+    /// Its arithmetic (`arith`: op, x, y, which of them are parameters), its record's where it lies.
+    pub arith: &'a [[u32; 4]],
     /// The bit a row out needs (`outputs[last]`), and each passed count's (`outputs[passed[q]]`, none: every defined).
     pub last: Option<u32>,
-    pub passed: Vec<Option<u32>>,
+    pub passed: Few<Option<u32>, 16>,
     /// Its binds, each into its slot.
-    pub binds: Vec<(Bind, usize)>,
+    pub binds: Few<(Bind, usize), 16>,
 }
 
 /// What a pass reads of its matches: match `j`'s binding's slot `k`, and its row's table column `c`.
@@ -83,7 +85,7 @@ fn lane_of(v: i64, w: u32) -> i64 {
     }
 }
 
-impl RowProg {
+impl RowProg<'_> {
     /// Whether it has nothing but binds of its relation's columns.
     pub fn is_plain(&self) -> bool {
         self.tests.is_empty() && self.range.is_none() && self.ops.is_empty() && self.last.is_none() && self.passed.is_empty() && self.binds.iter().all(|b| matches!(b.0, Bind::Read(Read { src: Src::Col(_), doc: false })))

@@ -1871,6 +1871,9 @@ struct Run<'p> {
     /// Its class job beside its stages (`RERAIL_JOIN_CLASSES=check`): a run of its own, its words and tables its own,
     /// held to this one's (`check_twins`) once their program is done.
     twin: Option<Box<Run<'p>>>,
+    /// Its chain of parts as `class_fits` found it (`fits`), or why it has none: its shape's name (`class::shape_name`),
+    /// which its rule's setfix class must name the same (`shapes_agree`). None until `class_fits` runs.
+    fit: Option<Result<Vec<&'static str>, String>>,
 }
 
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
@@ -2303,7 +2306,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, grows: false, round: false, twin: None })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, grows: false, round: false, twin: None, fit: None })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2496,13 +2499,16 @@ impl<'p> Run<'p> {
     /// Its stages as its class's parts read them (`rerail_join_classes::class::Desc`): each record as the program reads
     /// it (`narrowed`, its view's constants as keys), its relation where its rows lie whole in their block (`placed`'s
     /// first: no view, axis, chain, dead rows or range), and its index's number there.
-    fn descs(&self) -> Vec<rerail_join_classes::class::Desc<'_>> {
+    ///
+    /// Each description reads its record where `bare` holds it (`bare`'s: its stages' records as the program reads them).
+    fn descs<'s>(&'s self, bare: &'s [mj::Stage]) -> Vec<rerail_join_classes::class::Desc<'s>> {
         self.plan
             .stages
             .iter()
             .enumerate()
             .map(|(k, s)| {
-                let d = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                // SAFETY: the program's record and the device's are one layout (asserted below).
+                let d: &rerail_ukl_rust::join_program::Stage = unsafe { &*(&bare[k] as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() };
                 let whole = match (&s.kind, &self.rels[k]) {
                     // `placed` last: asked of an axis walked on the tape, it solves it (its rows in a block), which no stage reads.
                     (Kind::Atom { rel, .. }, Some((dev, ix))) if dev.view.is_none() && !dev.is_axis() && !dev.is_live() && dev.dead == 0 && dev.from == 0 && placed(rel).is_some() => {
@@ -2528,7 +2534,7 @@ impl<'p> Run<'p> {
                     r: *r as *const u8,
                     rf: *rf as *const u8,
                 });
-                let mut desc = rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form, view);
+                let mut desc = rerail_join_classes::desc!(d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form, view);
                 // Its stage's automaton where the automata block holds it (the stage's own bytes).
                 desc.auto = self.autos[k].as_ref().and_then(|(b, n)| b.address().ok().map(|a| (a as *const u8, *n)));
                 // Its id in the store's rolling cache: a verdict's test, a row text's functions (`ROW_KEPT`).
@@ -2546,6 +2552,11 @@ impl<'p> Run<'p> {
             .collect()
     }
 
+    /// Its stages' records as the program reads them (`narrowed`, its view's constants as keys): what `descs` reads.
+    fn bare(&self) -> Vec<mj::Stage> {
+        self.plan.stages.iter().enumerate().map(|(k, s)| with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k])).collect()
+    }
+
     /// Its class job's stage records (`mj::ClassRecord`, read by `rerail_join_classes::item::records`): each stage's
     /// record bound as its part reads it (its view's, else bound to its relation), its flags from its description
     /// (`descs`), its cache id and automaton.
@@ -2553,7 +2564,8 @@ impl<'p> Run<'p> {
         use rerail_join_classes::class::Form;
         use rerail_join_classes::item::{AUTO, MAP, PASS, VIEW, WHOLE};
         let mut recs = Vec::with_capacity(self.plan.stages.len());
-        for (k, (s, d)) in self.plan.stages.iter().zip(self.descs()).enumerate() {
+        let bares = self.bare();
+        for (k, (s, d)) in self.plan.stages.iter().zip(self.descs(&bares)).enumerate() {
             let flags = (u64::from(d.view.is_some()) * VIEW)
                 | (u64::from(d.rel.is_some()) * WHOLE)
                 | match d.form {
@@ -2647,6 +2659,7 @@ impl<'p> Run<'p> {
             Kind::Own { delta: true, .. } => rounds && k == 0,
             _ => false,
         }) {
+            self.fit = Some(Err("a stage no part reads".into()));
             return Ok(false);
         }
         // A stage that makes texts writes them into its batch's arena (`TEXTFN`), as its class job's scatter or grow
@@ -2667,7 +2680,10 @@ impl<'p> Run<'p> {
             }
         }
         self.bind_records()?;
-        match rerail_join_classes::class::fits(&self.descs(), &self.uniq_cols) {
+        let bare = self.bare();
+        let fit = rerail_join_classes::class::fits(&self.descs(&bare), &self.uniq_cols);
+        self.fit = Some(fit.clone());
+        match fit {
             Err(why) => {
                 unfit(rep, why);
                 Ok(false)
@@ -3260,10 +3276,11 @@ pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usiz
                     r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
                 }
                 // A run its shape's class fits: one class job in its first stage's level (`Run::by_class`).
-                for r in &mut runs {
+                for (r, (_, j, _)) in runs.iter_mut().zip(rules.iter()) {
                     if r.by_class(batch, &mut rep, names, &mut Own::default(), false)? {
                         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "runs by their shapes' class jobs", 1);
                     }
+                    shapes_agree(r, j);
                 }
                 all.push(runs);
             }
@@ -3555,10 +3572,11 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
         r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
     }
     // A run its shape's class fits: one class job in its first stage's level (`Run::by_class`).
-    for r in &mut runs {
+    for (r, (_, j, _)) in runs.iter_mut().zip(rules.iter()) {
         if r.by_class(batch, rep, names, &mut Own::default(), false)? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "runs by their shapes' class jobs", 1);
         }
+        shapes_agree(r, j);
     }
     // On a refusal the runs go, with the stages encoded: the passes that reach their buffers hold them until their
     // work completes (decision 0491 step 2).
@@ -3581,6 +3599,33 @@ fn finish_timed(batch: &mut mj::Batch, rep: &mut Report) -> Result<usize, String
 /// program is its Rust and a class's is the host's own; `RERAIL_JOIN_CLASSES=off` runs every run's stages.
 fn classes_on() -> bool {
     rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) && !crate::code_rule_dsl::logic::profile::var("RERAIL_JOIN_CLASSES").is_ok_and(|v| v == "off")
+}
+
+/// Whether run `r`'s shape, as its class's parts name it (`Run::fit`), is the one its rule `j`'s setfix class names
+/// (`class_names`): the "Drop-in Join Classes" design's shape-mapping test, counted where profiled (`RERAIL_PROF`) and
+/// kept for the tests. A run whose class was not looked for (classes off) is not counted.
+fn shapes_agree(r: &Run<'_>, j: &JoinRule) {
+    let Some(fit) = &r.fit else { return };
+    let (dev, sf) = (rerail_join_classes::class::shape_name(fit), rerail_join_classes::class::shape_name(&super::class_names(j)));
+    let what = match (&dev, &sf) {
+        (a, b) if a == b => format!("device.class shape the same: {}", a.as_deref().unwrap_or("none")),
+        _ => format!("device.class shape differs: device {} setfix {}", dev.as_deref().unwrap_or("none"), sf.as_deref().unwrap_or("none")),
+    };
+    crate::code_rule_dsl::prof::count_named_args(format_args!("{what}"), 1);
+    #[cfg(any(test, feature = "test-hooks"))]
+    SHAPES.with(|s| s.borrow_mut().push((dev, sf)));
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    /// Each run's shape as its device class and its setfix class name it (`shapes_agree`), as the tests read them.
+    static SHAPES: core::cell::RefCell<Vec<(Option<String>, Option<String>)>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// The runs' shapes `shapes_agree` held since the last take: each (the device's, setfix's).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn take_shapes() -> Vec<(Option<String>, Option<String>)> {
+    SHAPES.with(|s| core::mem::take(&mut *s.borrow_mut()))
 }
 
 /// Whether a run is run by its stages and a twin of it by its class job beside them, the two held to each other
@@ -4503,6 +4548,7 @@ fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: 
         if r.by_class(batch, rep, names, own, true)? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "round rules by their shapes' class jobs", 1);
         }
+        shapes_agree(&r, j);
         runs.push(Some(r));
     }
     // The round's rules level-major, their stages at each depth launched together (decision 0601).

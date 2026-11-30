@@ -1,6 +1,7 @@
 //! The parts: a source of chunks, steps over them, and the end that writes a class's rows.
 
 use crate::chunk::{CHUNK, Chunk, WORDS};
+use crate::few::Few;
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Rows, Src};
 use crate::site::{ProgramSite, Site};
 use core::marker::PhantomData;
@@ -8,17 +9,24 @@ use core::marker::PhantomData;
 /// What makes a class's chunks: its first step.
 pub trait Source<const S: usize> {
     type Setup<'a>;
+    /// What it writes while its run runs (`Join::run_timed` makes it on the run's stack, before the first chunk): its
+    /// setup only reads.
+    type Room;
+    fn room() -> Self::Room;
     /// Each chunk it makes, given to `next`.
-    fn each<N: FnMut(&mut Chunk<S>)>(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut N);
+    fn each<N: FnMut(&mut Chunk<S>)>(s: &Self::Setup<'_>, room: &mut Self::Room, c: &mut Chunk<S>, next: &mut N);
 }
 
 /// A step over a chunk: what it makes from the chunk's live rows given to `next` (the chunk itself, for a test).
 pub trait Step<const S: usize> {
     type Setup<'a>;
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut N);
+    /// What it writes while its run runs (`Source::Room`'s).
+    type Room;
+    fn room() -> Self::Room;
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &Self::Setup<'_>, room: &mut Self::Room, c: &mut Chunk<S>, next: &mut N);
     /// Its source done: what it holds back given to `next` (a probe's chunk of matches not yet full).
     #[inline(always)]
-    fn end<N: FnMut(&mut Chunk<S>)>(_s: &Self::Setup<'_>, _next: &mut N) {}
+    fn end<N: FnMut(&mut Chunk<S>)>(_s: &Self::Setup<'_>, _room: &mut Self::Room, _next: &mut N) {}
 }
 
 /// A relation's rows, its dead rows not live, through its row program (`prog`, its columns `cols` of the relation):
@@ -27,31 +35,65 @@ pub trait Step<const S: usize> {
 pub struct Scan<D = ProgramSite>(PhantomData<D>);
 pub struct ScanSetup<'a, D: Site = ProgramSite> {
     pub rel: D::Rel<'a>,
-    pub cols: Vec<usize>,
-    pub prog: RowProg,
+    pub cols: Few<usize, SCAN_COLS>,
+    pub prog: RowProg<'a>,
     /// Its plain binds, each `(relation column, slot)`, read straight into their slots (`RowProg::is_plain`).
-    plain: Option<Vec<(usize, usize)>>,
-    /// A chunk of its columns, a column of `CHUNK` each, where its program is not plain.
-    scratch: core::cell::RefCell<Vec<i64>>,
+    plain: Option<Few<(usize, usize), 16>>,
     /// Its rows (the first), and each passed count (`RowProg::filter`).
-    pub passed: core::cell::RefCell<Vec<u64>>,
+    pub passed: core::cell::RefCell<Few<u64, PASSED>>,
+}
+
+/// A part's counters at most: its matches, then each passed count (`RowProg::passed`'s 16).
+pub const PASSED: usize = 17;
+
+/// A part's counters, all 0: its matches, then each of `prog`'s passed counts.
+fn counters(prog: &RowProg) -> core::cell::RefCell<Few<u64, PASSED>> {
+    core::cell::RefCell::new((0..=prog.passed.len()).map(|_| 0).collect())
 }
 
 impl<'a, D: Site> ScanSetup<'a, D> {
-    pub fn new(rel: D::Rel<'a>, cols: Vec<usize>, prog: RowProg) -> Self {
+    pub fn new(rel: D::Rel<'a>, cols: &[usize], prog: RowProg<'a>) -> Self {
         let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (cols[c], slot),
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
-        let scratch = if plain.is_some() { Vec::new() } else { vec![0; cols.len() * CHUNK] };
-        let passed = vec![0; 1 + prog.passed.len()];
-        ScanSetup { rel, cols, prog, plain, scratch: core::cell::RefCell::new(scratch), passed: core::cell::RefCell::new(passed) }
+        let passed = counters(&prog);
+        ScanSetup { rel, cols: Few::of(cols), prog, plain, passed }
     }
 
     /// A scan of `rel`'s columns `binds`, each `(column, slot)`, and nothing else.
     pub fn binding(rel: D::Rel<'a>, binds: &[(usize, usize)]) -> Self {
         let prog = RowProg { binds: binds.iter().enumerate().map(|(i, &(_, slot))| (Bind::Read(Read { src: Src::Col(i), doc: false }), slot)).collect(), ..RowProg::default() };
-        ScanSetup::new(rel, binds.iter().map(|b| b.0).collect(), prog)
+        ScanSetup::new(rel, &binds.iter().map(|b| b.0).collect::<Few<usize, SCAN_COLS>>(), prog)
+    }
+}
+
+/// The columns a scan's program reads at most (its room's).
+pub const SCAN_COLS: usize = 24;
+
+/// A scan's room (`Source::Room`, on its run's stack): a chunk of its columns, a column of `CHUNK` each, where its
+/// program is not plain; each written before read.
+pub struct ScanRoom {
+    cols: core::mem::MaybeUninit<[i64; SCAN_COLS * CHUNK]>,
+}
+
+impl ScanRoom {
+    #[inline(always)]
+    pub fn new() -> Self {
+        ScanRoom { cols: core::mem::MaybeUninit::uninit() }
+    }
+
+    /// Its columns: plain integers, a column's `[0, len)` written (`read_range`) before the program reads it.
+    #[inline(always)]
+    fn cols(&mut self) -> &mut [i64; SCAN_COLS * CHUNK] {
+        // SAFETY: as above: no value is read before it is written.
+        unsafe { &mut *self.cols.as_mut_ptr() }
+    }
+}
+
+impl Default for ScanRoom {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -73,10 +115,15 @@ impl Rows for Scanned<'_> {
 
 impl<const S: usize, D: Site> Source<S> for Scan<D> {
     type Setup<'a> = ScanSetup<'a, D>;
+    type Room = ScanRoom;
     #[inline(always)]
-    fn each<N: FnMut(&mut Chunk<S>)>(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
+    fn room() -> ScanRoom {
+        ScanRoom::new()
+    }
+    #[inline(always)]
+    fn each<N: FnMut(&mut Chunk<S>)>(s: &ScanSetup<'_, D>, room: &mut ScanRoom, c: &mut Chunk<S>, next: &mut N) {
         let n = D::len(s.rel);
-        let mut scratch = s.scratch.borrow_mut();
+        let scratch = room.cols();
         let mut at = 0usize;
         while at < n {
             let len = (n - at).min(CHUNK);
@@ -99,7 +146,7 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
                 c.live[k] &= !D::dead(s.rel, first + k);
             }
             if s.plain.is_none() {
-                let r = Scanned { cols: &scratch };
+                let r = Scanned { cols: &scratch[..] };
                 let mut keep = [0u64; BATCH / 64];
                 s.prog.tested(&r, len, &mut keep);
                 for (k, l) in keep.iter_mut().zip(&c.live) {
@@ -144,8 +191,11 @@ pub struct CmpSetup {
 
 impl<const S: usize> Step<S> for Cmp {
     type Setup<'a> = CmpSetup;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &CmpSetup, c: &mut Chunk<S>, next: &mut N) {
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &CmpSetup, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
         let words = c.n.div_ceil(64);
         let a = &c.cols[s.a];
         // A word of verdicts at a time, ANDed into the live mask; the loop over a word's 64 rows has no branch.
@@ -174,16 +224,16 @@ impl<const S: usize> Step<S> for Cmp {
 /// A filter's row program over a chunk's live rows (the program's `FILTER` stage: its one candidate each binding,
 /// its columns the binding's slots): its operations' last bit, its arithmetic made, its binds into their slots.
 pub struct Filter;
-pub struct FilterSetup {
-    pub prog: RowProg,
+pub struct FilterSetup<'a> {
+    pub prog: RowProg<'a>,
     /// Its rows in (the first), and each passed count (`RowProg::filter`).
-    pub passed: core::cell::RefCell<Vec<u64>>,
+    pub passed: core::cell::RefCell<Few<u64, PASSED>>,
 }
 
-impl FilterSetup {
-    pub fn new(prog: RowProg) -> Self {
-        let passed = vec![0; 1 + prog.passed.len()];
-        FilterSetup { prog, passed: core::cell::RefCell::new(passed) }
+impl<'a> FilterSetup<'a> {
+    pub fn new(prog: RowProg<'a>) -> Self {
+        let passed = counters(&prog);
+        FilterSetup { prog, passed }
     }
 }
 
@@ -205,11 +255,14 @@ impl<const S: usize> Rows for Live<'_, S> {
 }
 
 impl<const S: usize> Step<S> for Filter {
-    type Setup<'a> = FilterSetup;
+    type Setup<'a> = FilterSetup<'a>;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &FilterSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &FilterSetup<'_>, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
+        let at = c.live();
+        let n = at.len();
         let mut keep = [0u64; BATCH / 64];
         crate::rowprog::set_first(&mut keep, n);
         let mut binds = [(0usize, 0i64); 16];
@@ -245,13 +298,16 @@ impl<const S: usize> Step<S> for Filter {
 /// (`doc`: its top half), over every row.
 pub struct Map;
 pub struct MapSetup {
-    pub binds: Vec<(crate::rowprog::Read, usize)>,
+    pub binds: Few<(crate::rowprog::Read, usize), 16>,
 }
 
 impl<const S: usize> Step<S> for Map {
     type Setup<'a> = MapSetup;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &MapSetup, c: &mut Chunk<S>, next: &mut N) {
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &MapSetup, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
         let n = c.n;
         for &(x, slot) in &s.binds {
             match x.src {
@@ -285,8 +341,11 @@ pub struct Pass;
 
 impl<const S: usize> Step<S> for Pass {
     type Setup<'a> = ();
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(_s: &(), c: &mut Chunk<S>, next: &mut N) {
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(_s: &(), _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
         next(c);
     }
 }
@@ -295,12 +354,15 @@ impl<const S: usize> Step<S> for Pass {
 /// column-major, a column's room `cap` rows after another's), as many as its room holds, the rows past it counted and
 /// not written (a grown table's: the gate then runs it again at its count); or counted alone (`Out::counting`: a
 /// count's, the table placed from it). It holds no rows of its own.
+/// The slots a class's rows have at most (`Out`'s, `EmitSetup`'s).
+pub const OUT_SLOTS: usize = 16;
+
 pub struct Out {
     width: usize,
     /// The consumer's table: column `c`'s row `r` at `dst + at[c] * cap + r`; null, none.
     dst: *mut i64,
     cap: usize,
-    at: Vec<usize>,
+    at: Few<usize, OUT_SLOTS>,
     /// The rows it writes there at most (`cap`, or fewer: `with_room`).
     room: usize,
     /// Its rows: the first `min(n, room)` written.
@@ -310,7 +372,7 @@ pub struct Out {
 impl Out {
     /// A class's rows of `width` slots, counted.
     pub fn counting(width: usize) -> Out {
-        Out { width, dst: core::ptr::null_mut(), cap: 0, at: Vec::new(), room: 0, n: core::cell::Cell::new(0) }
+        Out { width, dst: core::ptr::null_mut(), cap: 0, at: Few::new(), room: 0, n: core::cell::Cell::new(0) }
     }
 
     /// A class's rows written into its consumer's table at `dst`, its column `c` the table's column `at[c]` (a stage's
@@ -319,7 +381,7 @@ impl Out {
     /// # Safety
     /// `dst` holds `(max(at) + 1) * cap` values, its columns `at` written by nothing else while the `Out` lives.
     pub unsafe fn into_cols(at: &[usize], dst: *mut i64, cap: usize) -> Out {
-        Out { width: at.len(), dst, cap, at: at.to_vec(), room: cap, n: core::cell::Cell::new(0) }
+        Out { width: at.len(), dst, cap, at: Few::of(at), room: cap, n: core::cell::Cell::new(0) }
     }
 
     /// The same, writing `room` rows at most (`room <= cap`): a table's rows from a row past its first (`dst` that
@@ -380,21 +442,24 @@ impl Out {
 /// A class's rows: its live rows' slots `slots`, in order, each slot's written to its column of `out`.
 pub struct Emit<D = ProgramSite>(PhantomData<D>);
 pub struct EmitSetup<'o, D: Site = ProgramSite> {
-    pub slots: Vec<usize>,
+    pub slots: Few<usize, OUT_SLOTS>,
     /// Where its rows go, as its site holds it (the program's: an `Out`).
     pub out: D::Sink<'o>,
 }
 
 impl<const S: usize, D: Site> Step<S> for Emit<D> {
     type Setup<'a> = EmitSetup<'a, D>;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_, D>, _: &mut Self::Room, c: &mut Chunk<S>, _next: &mut N) {
+        let at = c.live();
+        let n = at.len();
         if n == 0 {
             return;
         }
-        D::emit(&s.out, &s.slots, c, &mut at, n);
+        D::emit(&s.out, &s.slots, c, &at, n);
     }
 }
 
@@ -402,7 +467,7 @@ impl<const S: usize, D: Site> Step<S> for Emit<D> {
 /// A column at a time, into its room where it lies: a chunk all live, its column written as it is; else its live rows
 /// gathered. Written before read (never zeroed): each room's `[0, n)`.
 #[inline(always)]
-pub(crate) fn emit_into<const S: usize>(out: &Out, slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize) {
+pub(crate) fn emit_into<const S: usize>(out: &Out, slots: &[usize], c: &Chunk<S>, at: &[u16], n: usize) {
     let all = n == c.n;
     out.put(n, |k, room| {
         let col = &c.cols[slots[k]];
@@ -432,8 +497,11 @@ pub struct TextLenSetup {
 
 impl<const S: usize> Step<S> for TextLen {
     type Setup<'a> = TextLenSetup;
+    type Room = ();
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut N) {
+    fn room() {}
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextLenSetup, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
         let mut unheld = 0;
         for r in 0..c.n {
             let v = c.cols[s.from][r];
@@ -508,43 +576,84 @@ impl<D: Site> Cols for RelCols<'_, '_, D> {
     }
 }
 
-/// A view part's chunk of matches, their columns read once by its reader, `w` a match.
-#[derive(Clone, Copy)]
-pub(crate) struct TableCols<'m> {
-    pub t: &'m [i64],
-    pub w: usize,
-}
-
-impl Cols for TableCols<'_> {
-    #[inline(always)]
-    fn col(&self, p: u32, c: usize) -> i64 {
-        self.t[p as usize * self.w + c]
-    }
-}
-
 /// A probe of a relation by one of its orders (`D::Order`, a hashed index for the program): each key's value (`keys`,
 /// matched to the relation's column `rcols`), and what its row program reads of a match (`prog`, its columns the
 /// keys' first, then `cols`), each read in the relation where it lies.
 pub struct ProbeSetup<'a, const S: usize, D: Site = ProgramSite> {
     pub rel: D::Rel<'a>,
     pub order: D::Order<'a>,
-    pub keys: Vec<(Val, usize)>,
+    pub keys: Few<(Val, usize), KEYS>,
     /// Its row program: its tests, operations and binds of a match.
-    pub prog: RowProg,
+    pub prog: RowProg<'a>,
     /// The slots a match carries from its row: those bound before it (every slot, unless `carrying` says).
-    pub carry: Vec<usize>,
+    pub carry: Few<usize, S>,
     /// The relation's columns its program reads: its keys', then `cols`.
-    all: Vec<usize>,
+    all: Few<usize, { KEYS + SCAN_COLS }>,
     /// Its row program's plain binds, each `(program column, slot)`, where it has nothing else (`RowProg::is_plain`).
-    plain: Option<Vec<(usize, usize)>>,
-    /// Its matches not yet given on (a join's), and how many.
-    out: core::cell::RefCell<Box<Chunk<S>>>,
-    /// A chunk's matches: each its row's place in the chunk and the match's row.
-    pairs: core::cell::RefCell<Vec<(u16, u32)>>,
-    /// A chunk's live rows' keys' values, key by key (`CHUNK` a key).
-    kv: core::cell::RefCell<Vec<i64>>,
+    plain: Option<Few<(usize, usize), 16>>,
     /// Its matches (the first), and each passed count (`RowProg::filter`): the program's stage counters.
-    pub passed: core::cell::RefCell<Vec<u64>>,
+    pub passed: core::cell::RefCell<Few<u64, PASSED>>,
+}
+
+/// The matches a part holds at once (`Pairs`): a chunk's, so its rows out fill a chunk at a time.
+pub const PAIRS: usize = CHUNK;
+
+/// A part's matches held at once, each its row's place in its chunk and the match's row (or its place in a view
+/// part's table): what a site's `find` gives it, `PAIRS` at a time (`Site::find`'s `full`), however many a key has.
+pub type Pairs = Few<(u16, u32), PAIRS>;
+
+/// A chunk's probe keys' values, key by key, each one's a value a live row (`Site::find`'s): a key's column read where
+/// the chunk holds it when every row is live, else gathered (or a constant's filled) into the probe's room.
+pub struct Keys<'k> {
+    cols: Few<&'k [i64], KEYS>,
+}
+
+impl Keys<'_> {
+    /// Key `i`'s value of the `j`th live row.
+    #[inline(always)]
+    pub fn get(&self, i: usize, j: usize) -> i64 {
+        self.cols[i][j]
+    }
+
+    /// Key `i`'s values, a live row each.
+    #[inline(always)]
+    pub fn col(&self, i: usize) -> &[i64] {
+        self.cols[i]
+    }
+}
+
+/// The keys a probe has at most (its room's `kv`): a stage record's 8, or a walk's step's keys, its range's ends and
+/// its pairs' group.
+pub const KEYS: usize = 10;
+
+/// A probe's room (`Step::Room`, on its run's stack): its matches not yet given on (a join's), a chunk's matches (each
+/// its row's place in the chunk and the match's row), and a chunk's live rows' keys' values (key by key, `CHUNK` a
+/// key). Each written before read.
+pub struct ProbeRoom<const S: usize> {
+    out: Chunk<S>,
+    pairs: Pairs,
+    kv: [i64; KEYS * CHUNK],
+}
+
+impl<const S: usize> ProbeRoom<S> {
+    #[inline(always)]
+    pub fn new() -> Self {
+        let mut r = core::mem::MaybeUninit::<ProbeRoom<S>>::uninit();
+        // SAFETY: `out` and `pairs` written here; `kv` plain integers, each key's `[0, n)` written before `find` reads
+        // them.
+        unsafe {
+            let p = r.as_mut_ptr();
+            core::ptr::addr_of_mut!((*p).out).write(Chunk::empty());
+            core::ptr::addr_of_mut!((*p).pairs).write(Pairs::new());
+            r.assume_init()
+        }
+    }
+}
+
+impl<const S: usize> Default for ProbeRoom<S> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A batch of a probe's matches, as its row program reads them.
@@ -568,30 +677,28 @@ impl<M: Cols, const S: usize> Rows for Matches<'_, M, S> {
 impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// A probe of `rel` by its order `order`: its `keys`, the relation's columns after them its program reads `cols`,
     /// and its row program `prog` over them.
-    pub fn new(rel: D::Rel<'a>, order: D::Order<'a>, keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg) -> Self {
-        let all: Vec<usize> = keys.iter().map(|k| k.1).chain(cols.iter().copied()).collect();
-        let mut out = Chunk::<S>::boxed();
-        out.n = 0;
-        let kv = vec![0; keys.len() * CHUNK];
+    pub fn new(rel: D::Rel<'a>, order: D::Order<'a>, keys: &[(Val, usize)], cols: &[usize], prog: RowProg<'a>) -> Self {
+        assert!(keys.len() <= KEYS, "a probe of {} keys, past its room's {KEYS}", keys.len());
+        let all = keys.iter().map(|k| k.1).chain(cols.iter().copied()).collect();
         let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (c, slot),
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
-        let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { rel, order, keys, prog, carry: (0..S).collect(), all, plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), passed: core::cell::RefCell::new(passed) }
+        let passed = counters(&prog);
+        ProbeSetup { rel, order, keys: Few::of(keys), prog, carry: (0..S).collect(), all, plain, passed }
     }
 
     /// A probe of `rel` by its order `order`, its matches' columns `binds` each `(column, slot)`, and nothing else.
-    pub fn binding(rel: D::Rel<'a>, order: D::Order<'a>, keys: Vec<(Val, usize)>, binds: &[(usize, usize)]) -> Self {
+    pub fn binding(rel: D::Rel<'a>, order: D::Order<'a>, keys: &[(Val, usize)], binds: &[(usize, usize)]) -> Self {
         let nk = keys.len();
         let prog = RowProg { binds: binds.iter().enumerate().map(|(i, &(_, slot))| (Bind::Read(Read { src: Src::Col(nk + i), doc: false }), slot)).collect(), ..RowProg::default() };
-        ProbeSetup::new(rel, order, keys, binds.iter().map(|b| b.0).collect(), prog)
+        ProbeSetup::new(rel, order, keys, &binds.iter().map(|b| b.0).collect::<Few<usize, SCAN_COLS>>(), prog)
     }
 
     /// It, its matches carrying only `slots` of their rows (those bound before it: the rest are bound after, or
     /// never read).
-    pub fn carrying(mut self, slots: Vec<usize>) -> Self {
-        self.carry = slots;
+    pub fn carrying(mut self, slots: &[usize]) -> Self {
+        self.carry = Few::of(slots);
         self
     }
 
@@ -602,21 +709,21 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     }
 
     /// The matches of `c`'s live rows, each its row's place and the match's row, in the rows' order and each one's
-    /// in the order's, into `pairs`; only each row's first where `first`. A chunk all live, each key's column is
-    /// copied whole; else gathered at its live rows' places.
+    /// in the order's, into `pairs`, given to `full` each time it is full (`Site::find`); only each row's first where
+    /// `first`. A chunk all live, each key's column is copied whole; else gathered at its live rows' places.
     #[inline(always)]
-    fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+    fn find<F: FnMut(&mut Pairs)>(&self, c: &Chunk<S>, first: bool, kv: &mut [i64; KEYS * CHUNK], pairs: &mut Pairs, full: &mut F) {
+        let at = c.live();
+        let n = at.len();
         if n == 0 {
             return;
         }
-        let mut kv = self.kv.borrow_mut();
         let dense = n == c.n;
         for (i, &(v, _)) in self.keys.iter().enumerate() {
             let vals = &mut kv[i * CHUNK..i * CHUNK + n];
             match v {
-                Val::Slot(k) if dense => vals.copy_from_slice(&c.cols[k][..n]),
+                // Read where the chunk holds it (below).
+                Val::Slot(_) if dense => {}
                 Val::Slot(k) => {
                     let col = &c.cols[k];
                     for (x, &r) in vals.iter_mut().zip(&at[..n]) {
@@ -626,11 +733,18 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
                 Val::Const(x) => vals.fill(x),
             }
         }
-        D::find(self.rel, self.order, &self.all[..self.keys.len()], &kv, &at[..n], first, pairs);
+        let kv: &[i64; KEYS * CHUNK] = kv;
+        let keys = Keys {
+            cols: self.keys.iter().enumerate().map(|(i, &(v, _))| match v {
+                Val::Slot(k) if dense => &c.cols[k][..n],
+                _ => &kv[i * CHUNK..i * CHUNK + n],
+            }).collect(),
+        };
+        D::find(self.rel, self.order, &self.all[..self.keys.len()], &keys, &at[..n], first, pairs, full);
     }
 
     /// Of `pairs`, those its row program keeps (`kept`).
-    fn kept(&self, c: &Chunk<S>, pairs: &mut Vec<(u16, u32)>, exists: bool) {
+    fn kept(&self, c: &Chunk<S>, pairs: &mut Pairs, exists: bool) {
         kept(&self.prog, c, pairs, self.cols(), exists, &mut self.passed.borrow_mut())
     }
 
@@ -642,18 +756,25 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
 
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
     /// those with none.
-    fn exists(&self, c: &mut Chunk<S>, no: bool) {
+    fn exists(&self, room: &mut ProbeRoom<S>, c: &mut Chunk<S>, no: bool) {
         let mut found = [0u64; WORDS];
-        let mut pairs = self.pairs.borrow_mut();
+        let ProbeRoom { pairs, kv, .. } = room;
         pairs.clear();
         let tested = !self.prog.tests.is_empty() || self.prog.range.is_some();
-        // Untested, each row's first match is all it needs.
-        self.find(c, !tested, &mut pairs);
-        if tested {
-            self.kept(c, &mut pairs, true);
-        }
-        for &(r, _) in pairs.iter() {
-            found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+        {
+            let c: &Chunk<S> = c;
+            let mut mark = |pairs: &mut Pairs| {
+                if tested {
+                    self.kept(c, pairs, true);
+                }
+                for &(r, _) in pairs.iter() {
+                    found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+                }
+                pairs.clear();
+            };
+            // Untested, each row's first match is all it needs.
+            self.find(c, !tested, kv, pairs, &mut mark);
+            mark(pairs);
         }
         for (l, f) in c.live.iter_mut().zip(found) {
             *l &= if no { !f } else { f };
@@ -664,7 +785,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
 /// Of `pairs` (each a chunk row's place in `c` and its match, its columns `m`'s), those `prog` keeps (its tests
 /// passed; a join's, its operations' last bit and its arithmetic made too), in order: `pairs` cut to them, its passed
 /// counts added to `passed`. `exists`: a semi- or anti-join's, its tests only.
-pub(crate) fn kept<M: Cols, const S: usize>(prog: &RowProg, c: &Chunk<S>, pairs: &mut Vec<(u16, u32)>, m: M, exists: bool, passed: &mut [u64]) {
+pub(crate) fn kept<M: Cols, const S: usize>(prog: &RowProg, c: &Chunk<S>, pairs: &mut Pairs, m: M, exists: bool, passed: &mut [u64]) {
     let mut put = 0;
     let mut at = 0;
     while at < pairs.len() {
@@ -752,25 +873,32 @@ pub struct Probe<D = ProgramSite>(PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Probe<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
+    type Room = ProbeRoom<S>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+    fn room() -> ProbeRoom<S> {
+        ProbeRoom::new()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, room: &mut ProbeRoom<S>, c: &mut Chunk<S>, next: &mut N) {
         // The chunk's matches first, each its row's place and the match's row (`pairs`), those its program keeps,
         // then the rows out a column at a time, a chunk of them full at a time.
-        let mut pairs = s.pairs.borrow_mut();
+        let ProbeRoom { out, pairs, kv } = room;
         pairs.clear();
-        s.find(c, false, &mut pairs);
-        if s.plain.is_none() {
-            s.kept(c, &mut pairs, false);
-        } else {
-            s.passed.borrow_mut()[0] += pairs.len() as u64;
-        }
-        let mut held = s.out.borrow_mut();
-        give(&s.carry, s.plain.as_deref(), &s.prog, s.cols(), c, &pairs, &mut held, next);
+        let mut take = |pairs: &mut Pairs| {
+            if s.plain.is_none() {
+                s.kept(c, pairs, false);
+            } else {
+                s.passed.borrow_mut()[0] += pairs.len() as u64;
+            }
+            give(&s.carry, s.plain.as_deref(), &s.prog, s.cols(), c, pairs, out, next);
+            pairs.clear();
+        };
+        s.find(c, false, kv, pairs, &mut take);
+        take(pairs);
     }
 
-    fn end<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, next: &mut N) {
-        let mut held = s.out.borrow_mut();
-        let o: &mut Chunk<S> = &mut held;
+    fn end<N: FnMut(&mut Chunk<S>)>(_s: &ProbeSetup<'_, S, D>, room: &mut ProbeRoom<S>, next: &mut N) {
+        let o = &mut room.out;
         if o.n > 0 {
             let n = o.n;
             o.set_all_live(n);
@@ -785,9 +913,14 @@ pub struct Anti<D = ProgramSite>(PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Anti<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
+    type Room = ProbeRoom<S>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
-        s.exists(c, true);
+    fn room() -> ProbeRoom<S> {
+        ProbeRoom::new()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, room: &mut ProbeRoom<S>, c: &mut Chunk<S>, next: &mut N) {
+        s.exists(room, c, true);
         next(c);
     }
 }
@@ -810,35 +943,58 @@ pub struct AggSetup<'a, const S: usize, D: Site = ProgramSite> {
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
     type Setup<'a> = AggSetup<'a, S, D>;
+    type Room = ProbeRoom<S>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+    fn room() -> ProbeRoom<S> {
+        ProbeRoom::new()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &AggSetup<'_, S, D>, room: &mut ProbeRoom<S>, c: &mut Chunk<S>, next: &mut N) {
         let p = &s.probe;
-        let mut pairs = p.pairs.borrow_mut();
+        let ProbeRoom { pairs, kv, .. } = room;
         pairs.clear();
-        p.find(c, false, &mut pairs);
-        if !p.prog.tests.is_empty() || p.prog.range.is_some() {
-            p.kept(c, &mut pairs, true);
-        }
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        // Each live row's matches, in its order: the pairs are in the rows' order.
-        let mut q = 0;
+        let at = c.live();
+        let n = at.len();
+        // Each live row's fold at its place: its count, sum, least and most; whether it has a value, whether its sum
+        // passed 64 bits (a bit a place). Written for its live rows before any match is folded in.
+        let mut acc = [core::mem::MaybeUninit::<[i64; 4]>::uninit(); CHUNK];
+        let (mut any, mut over) = ([0u64; WORDS], [0u64; WORDS]);
         for &r in &at[..n] {
-            let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
-            while q < pairs.len() && pairs[q].0 == r {
-                cnt += 1;
-                if let Some(col) = s.col {
-                    let x = p.at(pairs[q].1, col);
-                    let (y, o) = sum.overflowing_add(x);
-                    over |= o;
-                    sum = y;
-                    mn = if any { mn.min(x) } else { x };
-                    mx = if any { mx.max(x) } else { x };
-                    any = true;
+            acc[r as usize].write([0; 4]);
+        }
+        let tested = !p.prog.tests.is_empty() || p.prog.range.is_some();
+        {
+            let c: &Chunk<S> = c;
+            let mut fold = |pairs: &mut Pairs| {
+                if tested {
+                    p.kept(c, pairs, true);
                 }
-                q += 1;
-            }
+                for &(r, row) in pairs.iter() {
+                    let r = r as usize & (CHUNK - 1);
+                    // SAFETY: a match's row is live: its fold written above.
+                    let a = unsafe { acc[r].assume_init_mut() };
+                    a[0] += 1;
+                    if let Some(col) = s.col {
+                        let x = p.at(row, col);
+                        let (y, o) = a[1].overflowing_add(x);
+                        over[r / 64] |= u64::from(o) << (r % 64);
+                        a[1] = y;
+                        let had = any[r / 64] >> (r % 64) & 1 != 0;
+                        a[2] = if had { a[2].min(x) } else { x };
+                        a[3] = if had { a[3].max(x) } else { x };
+                        any[r / 64] |= 1 << (r % 64);
+                    }
+                }
+                pairs.clear();
+            };
+            p.find(c, false, kv, pairs, &mut fold);
+            fold(pairs);
+        }
+        for &r in &at[..n] {
             let r = r as usize;
+            // SAFETY: a live row's fold, written above.
+            let [cnt, sum, mn, mx] = unsafe { acc[r].assume_init() };
+            let (any, over) = (any[r / 64] >> (r % 64) & 1 != 0, over[r / 64] >> (r % 64) & 1 != 0);
             let v = match s.kind {
                 1 if over => {
                     s.over.set(true);
@@ -871,9 +1027,14 @@ pub struct Semi<D = ProgramSite>(PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Semi<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
+    type Room = ProbeRoom<S>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
-        s.exists(c, false);
+    fn room() -> ProbeRoom<S> {
+        ProbeRoom::new()
+    }
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, room: &mut ProbeRoom<S>, c: &mut Chunk<S>, next: &mut N) {
+        s.exists(room, c, false);
         next(c);
     }
 }
@@ -912,7 +1073,11 @@ macro_rules! join {
                 $src: Source<S>,
                 $($step: Step<S>,)*
             {
-                let mut c = Chunk::<S>::boxed();
+                // The run's rooms, on its stack: its chunk, then each part's (`Step::Room`), each a pair of its setup and
+                // its room.
+                let mut c = Chunk::<S>::empty();
+                let mut $src = ($src, <$src as Source<S>>::room());
+                $(let mut $step = ($step, <$step as Step<S>>::room());)*
                 let counts = &counts[..];
                 let was = clock.to(0);
                 join!(@chain $src, c, counts, clock; $($step),*);
@@ -922,14 +1087,14 @@ macro_rules! join {
         }
     };
     (@chain $src:ident, $c:ident, $n:ident, $k:ident; $($step:ident),*) => {
-        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n, $k; $($step),*));
+        <$src as Source<S>>::each($src.0, &mut $src.1, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n, $k; $($step),*));
     };
     (@ends $n:ident, $k:ident; ) => {};
     (@ends $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
         {
             let next = &$n[1..];
             let was = $k.to(STEPS_MOST - next.len());
-            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
+            <$first as Step<S>>::end($first.0, &mut $first.1, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
             $k.to(was);
             join!(@ends next, $k; $($rest),*);
         }
@@ -943,7 +1108,7 @@ macro_rules! join {
             let next = &$n[1..];
             // The part's place: its step's in the chain (the source's 0, the first step's 1).
             let was = $k.to(STEPS_MOST - next.len());
-            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
+            <$first as Step<S>>::run($first.0, &mut $first.1, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
             $k.to(was);
         }
     };
@@ -1026,7 +1191,7 @@ mod tests {
         let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
         let eq = CmpSetup { op: Op::Eq, a: 1, b: Err(3) };
         let lt = CmpSetup { op: Op::Lt, a: 2, b: Ok(1) };
-        let emit = EmitSetup { slots: vec![0, 2], out: &out };
+        let emit = EmitSetup { slots: Few::of(&[0, 2]), out: &out };
         Join::<(Scan, Cmp, Cmp, Emit)>::run::<3>(&scan, &eq, &lt, &emit);
         drop(emit);
         let out = rows(&out);
@@ -1046,7 +1211,7 @@ mod tests {
         let (cap, mut t) = (20, vec![-1i64; 2 * 20 + 1]);
         // SAFETY: `t` holds 2 columns of `cap` rows and outlives `out`; nothing else writes it.
         let out = unsafe { Out::into_cols(&[0, 1], t.as_mut_ptr(), cap) };
-        let emit = EmitSetup { slots: vec![1, 2], out: &out };
+        let emit = EmitSetup { slots: Few::of(&[1, 2]), out: &out };
         Join::<(Scan, Emit)>::run::<3>(&scan, &emit);
         drop(emit);
         assert_eq!((out.len(), out.held()), (n as usize, cap));
@@ -1056,9 +1221,9 @@ mod tests {
         assert_eq!(t[..cap].to_vec(), (0..20).map(|i| i % 7).collect::<Vec<i64>>());
         assert_eq!(t[2 * cap], -1, "nothing written past its room");
         // Counted: a class of no slots too.
-        for slots in [vec![0, 1], vec![]] {
+        for slots in [&[0, 1][..], &[]] {
             let counted = Out::counting(slots.len());
-            let emit = EmitSetup { slots, out: &counted };
+            let emit = EmitSetup { slots: Few::of(slots), out: &counted };
             Join::<(Scan, Emit)>::run::<3>(&scan, &emit);
             drop(emit);
             assert_eq!((counted.len(), counted.held()), (n as usize, 0));
@@ -1094,9 +1259,9 @@ mod tests {
         let c = indexed(&cb, &[[7, 0], [100, 0], [205, 1]]);
         let (_t, out) = table(2, 1 << 16);
         let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
-        let probe = ProbeSetup::<4>::binding(b, 0, vec![(Val::Slot(1), 0)], &[(1, 3)]);
-        let anti = ProbeSetup::<4>::binding(c, 0, vec![(Val::Slot(3), 0)], &[]);
-        let emit = EmitSetup { slots: vec![0, 3], out: &out };
+        let probe = ProbeSetup::<4>::binding(b, 0, &[(Val::Slot(1), 0)], &[(1, 3)]);
+        let anti = ProbeSetup::<4>::binding(c, 0, &[(Val::Slot(3), 0)], &[]);
+        let emit = EmitSetup { slots: Few::of(&[0, 3]), out: &out };
         Join::<(Scan, Probe, Anti, Emit)>::run::<4>(&scan, &probe, &anti, &emit);
         drop(emit);
         let out = rows(&out);
@@ -1130,9 +1295,9 @@ mod tests {
         let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
         // Slot 2 (`i % 5`) not 0.
         let filter = FilterSetup::new(RowProg {
-            cols: vec![rd(Src::Slot(2))],
-            pars: vec![rd(Src::Const(0))],
-            ops: vec![[0, 0, 0x8000_0000, (64 << 8) | 1]],
+            cols: Few::of(&[rd(Src::Slot(2))]),
+            pars: Few::of(&[rd(Src::Const(0))]),
+            ops: &[[0, 0, 0x8000_0000, (64 << 8) | 1]],
             last: Some(0),
             ..RowProg::default()
         });
@@ -1140,21 +1305,21 @@ mod tests {
         let probe = ProbeSetup::<4>::new(
             b,
             0,
-            vec![(Val::Slot(1), 0)],
-            vec![1],
+            &[(Val::Slot(1), 0)],
+            &[1],
             RowProg {
-                cols: vec![rd(Src::Col(1)), rd(Src::Slot(0))],
-                pars: vec![rd(Src::Const(150))],
-                ops: vec![[0, 0, 0x8000_0000, (64 << 8) | 2]],
-                arith: vec![[0, 0, 1, 0]],
-                binds: vec![(Bind::Arith(0), 3)],
+                cols: Few::of(&[rd(Src::Col(1)), rd(Src::Slot(0))]),
+                pars: Few::of(&[rd(Src::Const(150))]),
+                ops: &[[0, 0, 0x8000_0000, (64 << 8) | 2]],
+                arith: &[[0, 0, 1, 0]],
+                binds: Few::of(&[(Bind::Arith(0), 3)]),
                 last: Some(0),
-                passed: vec![None, Some(0)],
+                passed: Few::of(&[None, Some(0)]),
                 ..RowProg::default()
             },
         );
-        let semi = ProbeSetup::<4>::binding(c, 0, vec![(Val::Slot(3), 0)], &[]);
-        let emit = EmitSetup { slots: vec![0, 3], out: &out };
+        let semi = ProbeSetup::<4>::binding(c, 0, &[(Val::Slot(3), 0)], &[]);
+        let emit = EmitSetup { slots: Few::of(&[0, 3]), out: &out };
         Join::<(Scan, Filter, Probe, Semi, Emit)>::run::<4>(&scan, &filter, &probe, &semi, &emit);
         drop(emit);
         let out = rows(&out);
@@ -1164,7 +1329,7 @@ mod tests {
         let want: Vec<i64> = kept.iter().map(|&(i, v)| (i, v + i)).filter(|(_, x)| hits.contains(x)).flat_map(|(i, x)| [i, x]).collect();
         assert!(!want.is_empty());
         assert!(out == want, "{} rows, want {}", out.len() / 2, want.len() / 2);
-        assert_eq!(*probe.passed.borrow(), vec![matched.len() as u64, matched.len() as u64, kept.len() as u64]);
+        assert_eq!(probe.passed.borrow()[..], [matched.len() as u64, matched.len() as u64, kept.len() as u64]);
         // A filter's matches: every row it took.
         assert_eq!(filter.passed.borrow()[0], n as u64);
     }
