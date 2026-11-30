@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // The guard every tool call of the release-prep model step passes first (docs/release.md, "Release pull request"): a
 // PreToolUse hook the workflow's settings run from the job's trusted copy, before Claude Code's own permission rules.
 // The rules alone are not the boundary: Claude Code runs a built-in set of read-only Bash commands (`echo`, `cat`,
@@ -13,13 +12,9 @@
 //   - the tools that only start or talk to subagents, find deferred tools or keep a task list (INERT);
 // and refuses every other tool, WebFetch and WebSearch among them, whatever name a tool that runs commands or reaches
 // the network comes under. The roots come from the step's environment: RELEASE_PREP_WORKSPACE,
-// RELEASE_PREP_OUT, RELEASE_PREP_STABLE_TREE and RELEASE_PREP_TRUSTED. A refusal exits 2, which blocks the call; the
-// workflow runs the guard as `node … || exit 2`, so a guard that cannot start blocks it too.
-//
-//   node scripts/release/prep/tool-guard.mjs < <hook input JSON>
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+// RELEASE_PREP_OUT, RELEASE_PREP_STABLE_TREE and RELEASE_PREP_TRUSTED. The hook itself is tool-guard-hook.mjs, which
+// runs the check whatever path it is started by; this module holds the rules.
+import { basename, isAbsolute, resolve } from "node:path";
 
 /** Whether `path` is `root` or under it. An empty root holds nothing. */
 export const within = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
@@ -120,30 +115,3 @@ export function toolRefusal({ tool, input, roots, real }) {
   if (INERT.has(tool)) return null;
   return Object.hasOwn(CHECKS, tool) ? CHECKS[tool](tool, input, roots, place) : `${tool} is not a tool the release-prep run uses`;
 }
-
-/* v8 ignore start: the hook's CLI over toolRefusal, run by Claude Code in the release-prep model step. */
-/** `path` made absolute and resolved through its symbolic links, as far as it exists. */
-function realPath(path) {
-  const absolute = resolve(path);
-  if (existsSync(absolute)) return realpathSync(absolute);
-  const parent = dirname(absolute);
-  return parent === absolute ? absolute : join(realPath(parent), basename(absolute));
-}
-
-const root = (name) => (process.env[name] ? realPath(process.env[name]) : "");
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try {
-    const { tool_name: tool, tool_input: input } = JSON.parse(readFileSync(0, "utf8"));
-    const roots = { workspace: root("RELEASE_PREP_WORKSPACE"), out: root("RELEASE_PREP_OUT"), stable: root("RELEASE_PREP_STABLE_TREE"), trusted: root("RELEASE_PREP_TRUSTED") };
-    const refusal = toolRefusal({ tool, input: input ?? {}, roots, real: realPath });
-    if (refusal !== null) {
-      process.stderr.write(`release-prep guard: ${tool} refused: ${refusal}\n`);
-      process.exit(2);
-    }
-  } catch (error) {
-    process.stderr.write(`release-prep guard: refused, the call could not be checked: ${error.message}\n`);
-    process.exit(2);
-  }
-}
-/* v8 ignore stop */

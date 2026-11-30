@@ -25,7 +25,7 @@ name: Release prep
 #
 # The model has no shell and no network (docs/release.md, "Release pull request"). The plan step, before it, writes
 # what it would fetch to the run's folder (scripts/release/prep/context.mjs). The model runs three scripts only, from a
-# trusted copy of this commit, and every one of its tool calls passes scripts/release/prep/tool-guard.mjs first: Claude
+# trusted copy of this commit, and every one of its tool calls passes scripts/release/prep/tool-guard-hook.mjs first: Claude
 # Code runs read-only commands such as `echo` without asking in any mode, so its permission rules alone would let the
 # Bedrock key out into the public status comment.
 #
@@ -163,8 +163,9 @@ jobs:
       # The repository variable RELEASE_PREP_MODEL holds the Bedrock model id or inference profile.
       # Permissions: dontAsk denies what no allow rule covers. The allow rules name the run's files to write and the
       # three scripts; Read, Glob and Grep need none in the working directories (the work tree and the run's folder),
-      # and the block settings refuse them outside. The guard hook (tool-guard.mjs) runs first on every call and fails
-      # closed. Settings sources stay the default: the skill and its agents load through the project source, and the
+      # and the block settings refuse them outside. The guard hook (tool-guard-hook.mjs) runs first on every call and
+      # fails closed: a refusal or a guard that cannot start exits 2, and a guard that fails or times out (onFailure,
+      # Claude Code 2.1.295 and later; base-action installs 2.1.332) blocks the call too. Settings sources stay the default: the skill and its agents load through the project source, and the
       # repository has no .claude/settings.json or .mcp.json (test/scripts/release-workflows.test.mjs).
       - name: Check and edit the Release pull request's notes
         if: steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'full'
@@ -197,7 +198,7 @@ jobs:
                 "PreToolUse": [
                   {
                     "matcher": "*",
-                    "hooks": [{ "type": "command", "command": "node ${{ runner.temp }}/trusted/scripts/release/prep/tool-guard.mjs || exit 2" }]
+                    "hooks": [{ "type": "command", "command": "node ${{ runner.temp }}/trusted/scripts/release/prep/tool-guard-hook.mjs || exit 2", "timeout": 10, "onFailure": "block" }]
                   }
                 ]
               }

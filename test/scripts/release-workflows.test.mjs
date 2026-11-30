@@ -426,7 +426,9 @@ describe("release-prep.yml", () => {
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
     });
-    expect(settings.hooks).toEqual({ PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `node ${TRUSTED}/scripts/release/prep/tool-guard.mjs || exit 2` }] }] });
+    // A guard that times out or fails blocks the call: on PreToolUse a timed-out hook otherwise lets it through.
+    const guard = { type: "command", command: `node ${TRUSTED}/scripts/release/prep/tool-guard-hook.mjs || exit 2`, timeout: 10, onFailure: "block" };
+    expect(settings.hooks).toEqual({ PreToolUse: [{ matcher: "*", hooks: [guard] }] });
   });
 
   it("leaves the project no settings or MCP servers that would load beside the workflow's", () => {

@@ -2,7 +2,13 @@
 // step precomputes for it, the notes check it runs on its edits, the path rule apply.mjs keeps, and the guard every
 // tool call of the session passes first.
 
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { exportInputs } from "../../scripts/release/prep/export.mjs";
 import { capped, commitList, firstParentCommits, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
@@ -216,5 +222,29 @@ describe("exportInputs", () => {
     expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "abc" })).toThrow(/not a full commit sha/u);
     expect(() => exportInputs({ RELEASE_PREP_KIND: "full" })).toThrow(/not a full commit sha/u);
     expect(() => exportInputs({ RELEASE_PREP_KIND: "foreign", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
+  });
+});
+
+describe("tool-guard-hook.mjs", () => {
+  const prep = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "release", "prep");
+  /** Runs the hook from `script` on the hook input `input`, with the roots in a scratch folder; returns its exit code. */
+  function hook(script, input, folder) {
+    const env = { ...process.env, RELEASE_PREP_WORKSPACE: join(folder, "ws"), RELEASE_PREP_OUT: join(folder, "out"), RELEASE_PREP_TRUSTED: join(folder, "trusted") };
+    return spawnSync(process.execPath, [script], { input: JSON.stringify(input), env, encoding: "utf8" }).status;
+  }
+
+  it("decides when it is started through a symbolic link: a refused call exits 2, an allowed one 0", () => {
+    const folder = mkdtempSync(join(tmpdir(), "release-prep-guard-"));
+    try {
+      for (const name of ["ws", "out", "trusted"]) mkdirSync(join(folder, name));
+      symlinkSync(prep, join(folder, "linked"));
+      const script = join(folder, "linked", "tool-guard-hook.mjs");
+      expect(hook(script, { tool_name: "Bash", tool_input: { command: "echo $AWS_BEARER_TOKEN_BEDROCK" } }, folder)).toBe(2);
+      expect(hook(script, { tool_name: "Read", tool_input: { file_path: "/proc/self/environ" } }, folder)).toBe(2);
+      expect(hook(script, { tool_name: "Write", tool_input: { file_path: join(folder, "out", "status.md") } }, folder)).toBe(0);
+      expect(hook(script, "not the hook's input", folder)).toBe(2);
+    } finally {
+      removeFolderSync(folder);
+    }
   });
 });
