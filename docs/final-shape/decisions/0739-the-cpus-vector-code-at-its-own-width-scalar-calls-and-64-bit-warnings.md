@@ -30,7 +30,7 @@ operations (ballot, reductions, shuffles) run across the chunk's lanes. The shuf
   (`rolled`). At 8 lanes the delta Rust is 1.8 MB, against 2.1 MB at 32 lanes.
 
 AVX-512's 16 lanes is a width the generator takes, but the Rust it writes is NEON's (aarch64): an x86 back end is
-not part of this record. Decision 0744 adds it: AVX2 at 8 lanes and AVX-512 at 16.
+not part of this record. Decision 0747 adds it: AVX2 at 8 lanes and AVX-512 at 16.
 
 ## 2. A scalar version of each function, called once a lane
 

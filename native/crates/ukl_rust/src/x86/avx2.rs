@@ -1,5 +1,5 @@
 //! AVX2's operations: a register of 8 lanes of 32 bits (`__m256i`), each operation NEON's of the same name at 8
-//! lanes (decision 0744). Unsigned orders are the signed ones of the lanes with their top bits flipped; a shift by
+//! lanes (decision 0747). Unsigned orders are the signed ones of the lanes with their top bits flipped; a shift by
 //! each lane's signed count (NEON's `vshlq`) is the left shift and the right shift by its negation, a count past 31
 //! giving 0 as NEON's does.
 #![allow(clippy::missing_safety_doc)]

@@ -1,5 +1,5 @@
 //! AVX-512's operations: a register of 16 lanes of 32 bits (`__m512i`), each operation NEON's of the same name at 16
-//! lanes (decision 0744). A comparison's mask (`__mmask16`) is widened to its lanes (`_mm512_movm_epi32`), as NEON's
+//! lanes (decision 0747). A comparison's mask (`__mmask16`) is widened to its lanes (`_mm512_movm_epi32`), as NEON's
 //! comparisons give lanes of all ones or zeros. A shift by a constant is the shift by each lane's count, that count
 //! in every lane: the immediate forms take an unsigned count, NEON's a signed one, and LLVM folds the splat.
 #![allow(clippy::missing_safety_doc)]

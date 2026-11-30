@@ -1,7 +1,7 @@
 //! `ukl-delta-rust SOURCES OUT [TARGET]`: rerail-ukl-rust's `delta` (`rerail_ukl_vec::delta_files`) written to `OUT`
 //! from the delta programs' texts in `SOURCES` (`NN_module.uglykl`, as rerail-delta-device's test writes them with
 //! `UKL_RS_SOURCES=SOURCES`, a directory a target), a file no program has removed. `TARGET` is `neon` (the default),
-//! `avx2` or `avx512` (`delta`, `delta_avx2`, `delta_avx512`: decision 0744). Below rerail-ukl-rust: writing its files
+//! `avx2` or `avx512` (`delta`, `delta_avx2`, `delta_avx512`: decision 0747). Below rerail-ukl-rust: writing its files
 //! builds nothing that runs them.
 
 fn main() {

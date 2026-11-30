@@ -1,4 +1,4 @@
-//! x86-64's operations of the generator's vector Rust (rerail-ukl-vec's `rs.rs`, decision 0744): its vocabulary, named
+//! x86-64's operations of the generator's vector Rust (rerail-ukl-vec's `rs.rs`, decision 0747): its vocabulary, named
 //! as NEON's operations, each with the same lanes' meaning at the target's width. `avx2` holds a register of 8 lanes
 //! of 32 bits (a ymm), `avx512` one of 16 (a zmm). The generator's text names the register `Reg`, a signed lanes' view
 //! of it `RegI` (the same bits) and a pair `Reg2`.

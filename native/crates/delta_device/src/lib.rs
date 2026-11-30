@@ -69,7 +69,7 @@ const _: () = assert!(MAX_SLOTS == 30, "the prelude's grid kernel reads the mete
 /// (`<ukl/delta/op.h>`'s `DELTA_TG`): on a GPU, 64; on the CPU, one SIMD group of the processor's natural width, the
 /// groups its kernels' Rust runs (`rerail_ukl_vec::rs::kernel_group`), every launch's (its count and `again` kernels'
 /// too: their threads but the first return at once). That is `rerail_ukl_rust::cpu_group`: 8 lanes on aarch64 (two
-/// NEON registers) and on x86-64 with AVX2 (one ymm), 16 with AVX-512 (one zmm, decision 0744).
+/// NEON registers) and on x86-64 with AVX2 (one ymm), 16 with AVX-512 (one zmm, decision 0747).
 const GROUP: u32 = 64;
 
 /// The CPU's group on this processor (`rerail_ukl_rust::cpu_group`).

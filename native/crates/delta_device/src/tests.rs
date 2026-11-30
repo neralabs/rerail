@@ -475,7 +475,7 @@ fn l9_as_it_runs_on_the_device_or_mixed() {
 }
 
 /// The CPU device's programs (each module's source as `program_text` makes it for a target's group) as Rust of one
-/// SIMD group a group (`rerail_ukl_vec::delta_files`), for each target (decision 0744): `rerail-ukl-rust`'s `delta`
+/// SIMD group a group (`rerail_ukl_vec::delta_files`), for each target (decision 0747): `rerail-ukl-rust`'s `delta`
 /// (NEON, 8 lanes), `delta_avx2` (8) and `delta_avx512` (16), checked in, each program's kernels found by its text's
 /// digest (`rerail_ukl_rust::digest`). `UKL_RS_WRITE=1` writes them again (and removes a kernel's file no program
 /// has); `UKL_RS_SOURCES=DIR` writes each target's programs' texts to `DIR/{its module}`, from which `ukl-delta-rust`

@@ -9,7 +9,7 @@ pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
-/// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16, with their operations (`x86`, decision 0744).
+/// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16, with their operations (`x86`, decision 0747).
 #[cfg(target_arch = "aarch64")]
 pub mod delta;
 #[cfg(target_arch = "x86_64")]
@@ -85,7 +85,7 @@ pub fn is_join_program(text: &str, defines: &[(&str, &str)]) -> bool {
     (defines.iter().any(|(n, _)| *n == "JOIN_PROGRAM") || text.contains("#define JOIN_PROGRAM ")) && text.contains(", join_phase,")
 }
 
-/// The CPU device's group on this processor: the width of the delta programs' Rust it runs (decision 0744). 16 lanes
+/// The CPU device's group on this processor: the width of the delta programs' Rust it runs (decision 0747). 16 lanes
 /// on x86-64 with AVX-512 (`delta_avx512`), else 8: aarch64's NEON (`delta`) and x86-64's AVX2 (`delta_avx2`). A
 /// processor with none of them has no delta Rust, and the device refuses its programs (`kernels`).
 pub fn cpu_group() -> u32 {
@@ -144,7 +144,7 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     } else if is_cpu_delta_program(text) {
         return Err(format!(
             "a delta program whose Rust (rerail_ukl_rust::delta, delta_avx2 or delta_avx512, of this processor's \
-             features: decision 0744) was not written from this source (digest {d:#018x}): \
+             features: decision 0747) was not written from this source (digest {d:#018x}): \
              write it again (UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust). Its UKL's build \
              is not run in the Rust's place."
         ));

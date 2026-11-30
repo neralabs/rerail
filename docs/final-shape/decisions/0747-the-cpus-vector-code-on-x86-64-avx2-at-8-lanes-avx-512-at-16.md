@@ -1,4 +1,7 @@
-# 0744: The CPU's vector code on x86-64: AVX2 at 8 lanes, AVX-512 at 16
+# 0747: The CPU's vector code on x86-64: AVX2 at 8 lanes, AVX-512 at 16
+
+Numbered 0744 until 2026-11-30: final-rerail-shape's 0744 to 0746 took those numbers first. Commits 8f4fe11a34 and
+463628f596 cite it as 0744.
 
 Status: built (2026-11-29), in rerail-ukl-vec's Rust generator (`rs.rs`), rerail-ukl-rust (`x86`, `delta_avx2`,
 `delta_avx512`) and the CPU device's group (rerail-delta-device).

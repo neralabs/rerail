@@ -242,7 +242,7 @@ pub fn delta_group(text: &str) -> Option<u32> {
 /// all): each kernel's module, what they share (`rs::share`), and `mod.rs`, the programs by digest (`delta_digest`).
 /// With them, the compiler's warnings: each 64-bit operation of each lane the kernels' Rust makes (`rs::wide_ops`),
 /// `site: function: operation`, once. For target `t`: NEON (`rerail_ukl_rust::delta`), AVX2 or AVX-512 (`delta_avx2`,
-/// `delta_avx512`, decision 0744), each file's text as the target compiles it (`rs::for_target`).
+/// `delta_avx512`, decision 0747), each file's text as the target compiles it (`rs::for_target`).
 pub fn delta_files(programs: &[(String, String)], t: rs::Target) -> Result<(Files, Vec<String>), Error> {
     let widths: std::collections::BTreeSet<Option<u32>> = programs.iter().map(|(_, text)| delta_group(text)).collect();
     let w = match widths.into_iter().collect::<Vec<_>>()[..] {

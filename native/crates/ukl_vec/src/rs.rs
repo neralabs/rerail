@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 type R<T> = Result<T, Error>;
 
 /// The processor the Rust is written for: its registers' lanes of 32 bits, the module its operations come from and
-/// the features its functions are compiled with (decision 0744). The operations are named as NEON's, which is the
+/// the features its functions are compiled with (decision 0747). The operations are named as NEON's, which is the
 /// generator's vocabulary of them: on x86 each is the module's (`rerail_ukl_rust::x86`), of the same lanes' meaning
 /// at the target's width, and the register's type takes the module's name (`Reg`) in the text written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -699,7 +699,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
     Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins, wide))
 }
 
-/// A module's text as target `t` compiles it (decision 0744): NEON's as written; another target's with its registers'
+/// A module's text as target `t` compiles it (decision 0747): NEON's as written; another target's with its registers'
 /// types the module's names (`uint32x4_t` its `Reg`, `int32x4_t` `RegI`, `uint32x4x2_t` `Reg2`), and each function
 /// at the module's top level not always inlined compiled with the target's features (`#[target_feature]`, which
 /// rustc refuses with `#[inline(always)]`: those take their callers').
