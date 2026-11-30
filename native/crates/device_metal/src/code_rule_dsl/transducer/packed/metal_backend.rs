@@ -273,7 +273,7 @@ impl PreparedAnchorScan {
         let _evaluation = evaluation_scope();
         let dispatch_started = std::time::Instant::now();
         let count = self.table.nodes as u32;
-        let block = self.table.block.as_ref().ok_or(Error::BackendFailure)?;
+        let chunk = self.table.chunk().ok_or(Error::BackendFailure)?;
         // One launch is the complete anchor-selection phase, after the hit count is zeroed.
         let mut command = rerail_metal::lane::Command::new("anchor_selection");
         command.fill(&self.hit_count, 0, 1, 0);
@@ -284,8 +284,9 @@ impl PreparedAnchorScan {
             .buffer("hits", &self.hits)
             .buffer("hitCount", &self.hit_count)
             .value("args", &AnchorArgs { count, documents: self.table.views.len() as u32 })
-            .buffer("chunk", block.device_buffer());
-        for slab in &self.table.slabs {
+            .buffer("chunk", chunk);
+        // Every slab its documents lie in, read through the table of bases (decision 0740), and the 16z cache.
+        for slab in self.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
         if let Some(cache) = &self.table.cache {

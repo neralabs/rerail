@@ -159,6 +159,12 @@ impl Slab {
         &self.buffer
     }
 
+    /// The reference of its byte `offset` (decision 0740): the block that holds it, its descriptor and the offset
+    /// from its base. `None` past 4 GiB of it.
+    pub fn place(&self, offset: usize) -> Option<u64> {
+        rerail_blocks::descriptor::of_address(self.host() as usize + offset)
+    }
+
     /// Its bytes as the host writes them.
     pub fn host(&self) -> *mut u8 {
         self.block.base_ptr()
@@ -221,6 +227,15 @@ impl Resident {
         unsafe { std::slice::from_raw_parts(slab.host().add(offset), length) }
     }
 
+    /// Its source's bytes, read at its view's reference (decision 0740) through the host's table.
+    pub fn source_bytes(&self) -> &[u8] {
+        let (d, off) = rerail_blocks::descriptor::split(self.view.source_place());
+        let at = rerail_blocks::descriptor::host_base(d) as usize + off as usize;
+        // SAFETY: the reference names the source's room, which the document holds (`slab`, `source`), written before
+        // the document was published and never again.
+        unsafe { std::slice::from_raw_parts(at as *const u8, self.view.source_len as usize) }
+    }
+
 
 
 }
@@ -273,11 +288,15 @@ pub fn source_slabs(sources: &[Arc<ResidentSource>]) -> Option<(Vec<Arc<Slab>>, 
 /// batch's numbering, and the one block they are in (decision 0289 §4), `None` for no documents.
 pub struct DocTable {
     pub views: Vec<DocView>,
-    /// The block the batch binds: its first document's slab. Each view's offset counts from it.
+    /// Its first document's slab.
     pub block: Option<Arc<Slab>>,
-    /// The batch's other slabs, which its kernels make resident (`use_resource`): their documents are reached from
-    /// the block by the slabs' GPU addresses (decision 0353 step 4, 0471).
+    /// The batch's other slabs. Its kernels make every slab resident (`use_resource`), the block's too, and read
+    /// each document through `bases`.
     pub slabs: Vec<Arc<Slab>>,
+    /// The batch's table of bases (decision 0740), which its kernels bind where they read documents (their `chunk`):
+    /// word `d` is the device's base of descriptor `d`'s block, written for the blocks its views name (a document's
+    /// tape and its source, each a reference). The rest is a lease's bytes no read reaches, never zeroed.
+    pub bases: Option<rerail_device::device::Buffer>,
     pub nodes: usize,
     /// The documents, held for the batch's life.
     pub documents: Vec<Arc<Resident>>,
@@ -352,6 +371,17 @@ fn zcache_counts(cache: &rerail_device::device::Buffer) -> rerail_clif::view::ca
 pub const MAX_SLABS: usize = 4;
 
 impl DocTable {
+    /// Every slab its documents lie in, the first one's (`block`) first: what its kernels make resident, each read
+    /// through `bases`.
+    pub fn reads(&self) -> impl Iterator<Item = &Arc<Slab>> {
+        self.block.iter().chain(&self.slabs)
+    }
+
+    /// The table its kernels bind where they read documents (their `chunk`, decision 0740). `None` for no documents.
+    pub fn chunk(&self) -> Option<&rerail_device::device::Buffer> {
+        self.bases.as_ref()
+    }
+
     /// The format every view is in, or `None` for an empty or mixed batch: the label kernels are specialized to it
     /// (the reads' format test made a constant, t41).
     pub fn format(&self) -> Option<u32> {
@@ -359,11 +389,11 @@ impl DocTable {
         self.views.iter().all(|view| view.format == first).then_some(first)
     }
 
-    /// The table of `documents`, in order, read where they lie: in the first one's slab (the block), or in another
-    /// slab of the batch, reached by the slabs' GPU addresses (decision 0353 step 4, 0471). Nothing is copied. Before,
-    /// a batch over several slabs was copied into one (`gather`); with the residency full of tapes' homes that copy
-    /// found no room, and each wave was halved until its files shared a slab (0476's small label runs). `None` for a
-    /// batch past the u32 numbering.
+    /// The table of `documents`, in order, read where they lie, in as many slabs as they are in (0471): each view names
+    /// its tape and source by reference, and the batch's table of bases (`bases`) gives each block's base on the
+    /// device. Nothing is copied. Before, a batch over several slabs was copied into one (`gather`); with the
+    /// residency full of tapes' homes that copy found no room, and each wave was halved until its files shared a slab
+    /// (0476's small label runs). `None` for a batch past the u32 numbering, or on a device that gives no addresses.
     pub fn new(documents: Vec<Arc<Resident>>) -> Option<Self> {
         let block = documents.first().map(|document| Arc::clone(&document.slab));
         let mut slabs: Vec<Arc<Slab>> = Vec::new();
@@ -372,26 +402,16 @@ impl DocTable {
                 slabs.push(Arc::clone(slab));
             }
         }
-        // A kernel's reads take a document at the block's address plus its offset (`tape_doc`): its `at` in the
-        // block's own slab, else the slabs' device addresses apart (`None` for a device that gives no addresses).
-        let address = block.as_ref().map_or(Some(0), |b| b.device_buffer().device_address());
-        let block_id = block.as_ref().map(|block| block.id);
         let mut views = Vec::with_capacity(documents.len());
         let mut nodes = 0usize;
         let (mut source, mut lines) = (0usize, 0usize);
         for document in &documents {
-            let mut view = DocView {
+            let view = DocView {
                 node_base: u32::try_from(nodes).ok()?,
                 source_base: u32::try_from(source).ok()?,
                 line_base: u32::try_from(lines).ok()?,
                 ..document.view
             };
-            let first = if Some(document.slab.id) == block_id {
-                i64::from(document.view.at)
-            } else {
-                (document.slab.device_buffer().device_address()? as i64).wrapping_sub(address? as i64).wrapping_add(i64::from(document.view.at))
-            };
-            view.set_offset(first);
             views.push(view);
             nodes += document.view.nodes as usize;
             source += document.view.source_len as usize;
@@ -399,9 +419,42 @@ impl DocTable {
         }
         u32::try_from(nodes).ok()?;
         u32::try_from(source).ok()?;
-        let cache = zcache_for(&mut views, |v| Some(address?.wrapping_add(v.offset() as u64)))?;
-        Some(Self { views, block, slabs, nodes, documents, cache })
+        let bases = bases_of(&documents)?;
+        // A document's first byte on the device: its block's word, and its offset there.
+        let at = |v: &DocView| bases.as_ref().map(|(_, words)| words.iter().find(|w| w.0 == v.at_high).map_or(0, |w| w.1).wrapping_add(u64::from(v.at)));
+        let cache = zcache_for(&mut views, at)?;
+        let bases = bases.map(|(b, _)| b);
+        Some(Self { views, block, slabs, nodes, documents, cache, bases })
     }
+}
+
+/// The table of bases of `documents`' blocks (decision 0740): word `d` for each descriptor their views name, the
+/// device's base of its block (its slab's device address, plus where the block lies in the slab: a tape's home may
+/// be a block of its own inside it), and those words. `Some(None)` for no documents; `None` where the device gives
+/// no addresses.
+pub fn bases_of(documents: &[Arc<Resident>]) -> Option<Option<(rerail_device::device::Buffer, Vec<(u32, u64)>)>> {
+    if documents.is_empty() {
+        return Some(None);
+    }
+    let mut words: Vec<(u32, u64)> = Vec::new();
+    for document in documents {
+        let places = [(document.view.at_high, &document.slab), (document.view.source_high, document.source.as_ref().unwrap_or(&document.slab))];
+        for (d, slab) in places {
+            if words.iter().any(|w| w.0 == d) {
+                continue;
+            }
+            let host = rerail_blocks::descriptor::host_base(d);
+            let within = host.checked_sub(slab.host() as u64).filter(|&o| o < slab.byte_length() as u64)?;
+            words.push((d, slab.device_buffer().device_address()?.wrapping_add(within)));
+        }
+    }
+    let top = words.iter().map(|w| w.0).max().unwrap_or(0) as usize;
+    let table = rerail_device::device::alloc_uninitialized_array_sync::<u64>(device().ok()?, top + 1);
+    for &(d, base) in &words {
+        // SAFETY: word `d` of the table's `top + 1`, shared with the host; no kernel reads it yet.
+        unsafe { table.contents().cast::<u64>().add(d as usize).write(base) };
+    }
+    Some(Some((table, words)))
 }
 
 struct SlabEntry {

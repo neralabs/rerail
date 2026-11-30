@@ -740,14 +740,14 @@ UKL_INLINE void p1_inc_find(Ux u, IfFiles x, IfNames nm, PP_GLOBAL const PpInst*
     } else {
         uint32_t k = node_kind(t, j), s = node_start(t, j), e = node_end(t, j);
         bool angle = k == K_HEADER;
-        bool quoted = k == PK_LITERAL && e - s >= 2u && u.data[pf_src(u.files[f]) + s] == ((uint8_t)('"'));
+        bool quoted = k == PK_LITERAL && e - s >= 2u && pf_src(u.data, u.files[f])[s] == ((uint8_t)('"'));
         if (!angle && !quoted) return;
         Span sp;
-        sp.p = u.data + pf_src(u.files[f]) + s + 1u; sp.len = e - s - 2u; sp.kind = k;
+        sp.p = pf_src(u.data, u.files[f]) + s + 1u; sp.len = e - s - 2u; sp.kind = k;
         KeyAcc ka = ka_new(0u);
         uint32_t n = p1_bytes(sp, 0u, &ka, nm.bytes, 0u);
         uint64_t base;
-        file = p1_find(x, name_key(pf_words(u.data, u.files[f]), u.files[f].source + s + 1u, e - s - 2u), angle, next, f, unit, &found, &base);
+        file = p1_find(x, name_key((UKL_GLOBAL const uint64_t*)pf_src(u.data, u.files[f]), s + 1u, e - s - 2u), angle, next, f, unit, &found, &base);
         if (!found) {
             uint32_t b = p1_request(x, nm, base, f, n, angle, next);
             if (b != PP_NONE) p1_bytes(sp, 2u, &ka, nm.bytes + b, 0u);

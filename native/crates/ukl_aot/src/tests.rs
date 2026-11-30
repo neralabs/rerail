@@ -373,7 +373,9 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
         let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
-        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        // The batch's table of bases (decision 0740): word 1 the document's bytes on the device, as `Batch` numbers it.
+        let bases = buffer_of(&[0u64, cb.device_address().expect("a buffer with an address")]).unwrap();
+        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &bases).uses_read(&cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let want = read::<u32>(&lb, got.len());
         assert!(want.iter().any(|&w| w != 0), "{}: no test held", d.name);

@@ -3,8 +3,8 @@
 //!
 //! A unit is its files: each a source's bytes and its preprocessor tape (`rerail_c_pp::tape`,
 //! format 16, decision 0468 §1), documents of the slab residency. The evaluator reads them where
-//! they are: the first document's slab bound, the others made resident and reached from it by
-//! the slabs' addresses (0353 step 4, 0471), their views listed (`Unit::of`). Nothing is copied. Writing a tape into its room is its loader's (the store's load, 0353 step 4a;
+//! they are: each view names its tape and source by reference, the unit's table of bases bound
+//! and every slab they lie in made resident (decisions 0740, 0471), their views listed (`Unit::of`). Nothing is copied. Writing a tape into its room is its loader's (the store's load, 0353 step 4a;
 //! a test's stand-in for it): `placement` says where the parts go and makes the view. The host
 //! then encodes the passes and waits; every size a pass needs is made on the device, and no
 //! pass's result comes back to the host to decide the next.
@@ -26,10 +26,13 @@ pub use crate::slabs::DocView;
 
 /// A unit's files on the device: its documents, where the residency placed them, and their views.
 pub struct Unit {
-    /// The documents, held for the unit's life. The first one's slab is the one the kernels bind.
+    /// The documents, held for the unit's life.
     pub documents: Vec<Arc<Resident>>,
-    /// The unit's other slabs, which its passes make resident (`Enc::over`).
+    /// Every slab its documents (tapes and sources) lie in, which its passes make resident (`Enc::over`).
     pub slabs: Vec<Arc<crate::slabs::Slab>>,
+    /// Its table of bases (decision 0740, `slabs::bases_of`), which the kernels bind (`data`): each view names its
+    /// tape and source by reference, resolved through it. `None` for no documents.
+    pub bases: Option<Buffer>,
     /// Their views, in the unit's file order (`PpFile` in the UKL): placed in each run's arena
     /// (`Front::files`).
     pub views: Vec<DocView>,
@@ -85,8 +88,7 @@ pub fn placement<'a>(
             t
         });
         let count = |n: usize| u32::try_from(n).map_err(|_| crate::pp_arena::capacity(concat!(file!(), ":", line!())));
-        let view = DocView {
-            at: count(offset)?,
+        let mut view = DocView {
             nodes: count(p.n)?,
             format: 16,
             widths: placed.widths,
@@ -99,11 +101,14 @@ pub fn placement<'a>(
             lines: placed.lines,
             line_count: placed.line_count,
             codes: crate::slabs::codes_offset(offset, table_at.at),
-            source: count(source_at - offset)?,
             source_len: count(source_len)?,
             code_count: count(codes)?,
             ..DocView::default()
         };
+        // Its tape and its source by reference (decision 0740): the slab's block, and each one's offset there.
+        let place = |at: usize| slab.place(at).ok_or_else(|| crate::pp_arena::capacity(concat!(file!(), ":", line!())));
+        view.set_place(place(offset)?);
+        view.set_source_place(place(source_at)?);
         let document = Resident {
             digest,
             slab: Arc::clone(slab),
@@ -121,43 +126,22 @@ pub fn placement<'a>(
 }
 
 impl Unit {
-    /// The unit of `documents` (in its file order), read where they lie: each view's offset counts
-    /// from the first document's slab, by the slabs' addresses (0471). A device with no buffer
-    /// addresses reads a unit in one slab only.
+    /// The unit of `documents` (in its file order), read where they lie: each view names its tape and source by
+    /// reference (decision 0740), resolved through the unit's table of bases, in as many slabs as they are in (0471).
+    /// Refused (`BackendCapacity`) on a device that gives no buffer addresses.
     pub fn of(documents: Vec<Arc<Resident>>) -> Result<Unit, Error> {
-        let block = documents.first().map(|d| Arc::clone(&d.slab));
-        Unit::from_slab(documents, block)
-    }
-
-    /// The unit's documents read from `base`'s first slab, the one a batch's command binds (a batch's unit,
-    /// `pp_expand::expand_batch`): refused (`BackendCapacity`) where a device with no buffer addresses has them in
-    /// another.
-    pub fn rebased(&self, base: &Unit) -> Result<Unit, Error> {
-        Unit::from_slab(self.documents.clone(), base.documents.first().map(|d| Arc::clone(&d.slab)))
-    }
-
-    /// `of`, each view's offset counting from `block`.
-    fn from_slab(documents: Vec<Arc<Resident>>, block: Option<Arc<crate::slabs::Slab>>) -> Result<Unit, Error> {
-        let base = block.as_ref().map(|b| b.device_buffer().device_address());
         let mut slabs: Vec<Arc<crate::slabs::Slab>> = Vec::new();
-        let mut views = Vec::with_capacity(documents.len());
-        for d in &documents {
-            let mut view = d.view;
-            if block.as_ref().is_some_and(|b| b.id != d.slab.id) {
-                let (Some(Some(base)), Some(at)) = (base, d.slab.device_buffer().device_address()) else {
-                    return Err(crate::pp_arena::capacity(concat!(file!(), ":", line!())));
-                };
-                view.set_offset((at as i64).wrapping_sub(base as i64).wrapping_add(i64::from(d.view.at)));
-                if !slabs.iter().any(|s| s.id == d.slab.id) {
-                    slabs.push(Arc::clone(&d.slab));
-                }
+        for slab in documents.iter().flat_map(|d| std::iter::once(&d.slab).chain(&d.source)) {
+            if !slabs.iter().any(|s| s.id == slab.id) {
+                slabs.push(Arc::clone(slab));
             }
-            views.push(view);
         }
+        let bases = crate::slabs::bases_of(&documents).ok_or_else(|| crate::pp_arena::capacity(concat!(file!(), ":", line!())))?.map(|(b, _)| b);
+        let views: Vec<DocView> = documents.iter().map(|d| d.view).collect();
         let file_nodes: Vec<u32> = views.iter().map(|v| v.nodes).collect();
         let node_bound = file_nodes.iter().map(|&n| n as usize).sum::<usize>().max(1);
         let dir_bound = file_nodes.iter().map(|&n| n as usize / 2).sum::<usize>().max(1);
-        Ok(Unit { views, documents, slabs, node_bound, dir_bound, file_nodes })
+        Ok(Unit { views, documents, slabs, bases, node_bound, dir_bound, file_nodes })
     }
 
     /// The batch of `units`: their files in order, each read where it lies (as `of`). `None` where
@@ -175,9 +159,9 @@ impl Unit {
         self.views.is_empty()
     }
 
-    /// The first document's slab, as the kernels bind it (`None`: no documents).
+    /// Its table of bases, as the kernels bind it (their `data`; `None`: no documents).
     pub fn data(&self) -> Option<&Buffer> {
-        self.documents.first().map(|d| d.slab.device_buffer())
+        self.bases.as_ref()
     }
 }
 

@@ -1,6 +1,6 @@
 # 0740: A block is named by its descriptor, the same on every launch and every executor
 
-Status: being built (2026-11-29). Steps 1 to 4 built. Asked by the user: "It should be impossible for a pointer to get
+Status: being built (2026-11-29). Steps 1 to 4 built; step 5's documents and preprocessor built, its 16z cache not yet. Asked by the user: "It should be impossible for a pointer to get
 into a device", then "most GPUs can only use a small number of blocks (31 or so), but we need a way to address them
 that is stable across launches and GPUs, so blocks will need to map to descriptors. Go ahead and build it". Answers
 0260 §4's open question (the block table's form on a device). Follows 0737 (references, not addresses, in a program's
@@ -65,6 +65,21 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
    jobs use, and the runs' blocks only made resident in the open pass had none. A run's string is read by value
    (`atom_str` returns its bytes and length), not through a pointer to the caller's length.
    The join capture names a run's block by its descriptor, as a view's home; its relative and host relocations went.
+10. **A document's view names its tape and its source by reference** (`DocView::place`, `source_place`: `at`/`at_high`
+   and `source`/`source_high`, each a descriptor and the offset from its block's base), where they lie
+   (`Slab::place`, the innermost ledger: a tape's home may be a block of its own inside a slab). A batch's kernels
+   bind its table of bases as `chunk` (`DocTable::chunk`, `slabs::bases_of`: a word for each descriptor its views
+   name, the block's device base) and make every slab it reads resident (`DocTable::reads`); `tape_doc` and
+   `tape_source` resolve through it. The offsets of a batch's other slabs from its first ("addresses apart",
+   `DocView::offset`, `source_offset`) went. A batch on a device without addresses is refused whatever its slabs, as
+   a table of bases needs them. The label kernels resolve a document once where a loop reads it at every node
+   (`phase_parents`), so the parents keep their instructions a node (`the_label_passes_parents_take_no_more_instructions`).
+   The checked-in Rust of the label passes (`rerail-ukl-rust`'s 8 lanes, `rerail-ukl-aot`'s 32) is regenerated;
+   `ukl_aot::label::Batch` numbers its documents as descriptors, from 1, its table their bytes.
+11. **The preprocessor's kernels take the table too** (`pp_eval::Unit::data`: `slabs::bases_of` over its units'
+   documents, sources included); `pf_doc` and `pf_src` resolve a file's tape and source through it, where
+   `data[pf_src(f) + s]` read a source at its offset from the bound slab. A batch's units (`Unit::batch`) share one
+   table; nothing is rebased (`Unit::from_slab`, `rebased` went).
 
 ## Steps
 
@@ -74,7 +89,7 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
 | 2 | The join program's references are (descriptor, offset); its table by descriptor | built |
 | 3 | A view directory's homes are references; the reads take the table; the axis solve's record holds one | built |
 | 4 | Placed directories and the atoms directory hold references | built |
-| 5 | Documents name their homes by descriptor, not addresses apart; the preprocessor's kernels take a table | |
+| 5 | Documents name their homes by descriptor, not addresses apart; the preprocessor's kernels take a table | documents and the preprocessor built; the 16z cache (`side[0..1]`, an address apart from the tape) open |
 | 6 | Offsets within blocks narrowed to 32 bits | |
 | 7 | A pre-commit check refuses an address written where a device reads it | |
 
@@ -94,3 +109,8 @@ after): this branch lacks the merge of its stage walks into one (2cae46efc8), wh
 
 `all` on the M3 Max, the CPU device (`wvh`), findings 15,028 before and after step 3: 631 G at step 2 (load about 26), 642 G
 after (load about 13).
+
+After step 5's documents and preprocessor (M3 Max, Metal): device-metal's tests 163 of 164 (the same one failing),
+the residency's slab tests and the tape conformance tests pass, `rerail-ukl-aot`'s 15, and the preprocessor's 50 on
+the CPU device inside their 1 s each (the first run after the kernels' change pays the CPU device's build of them,
+about 5.7 s a process, once).
