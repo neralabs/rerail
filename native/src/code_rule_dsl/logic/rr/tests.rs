@@ -2376,10 +2376,11 @@ fn guests_run_with<T>(name: &str, files: &[(&str, &str)], rule: &str, read: impl
     rows
 }
 
-/// A string annotation is parsed where it stands: its names have the file's lines and columns, through the escapes
-/// and the parts of a concatenation (the normalized text's map); a string inside a parsed one is parsed in the next
-/// round, for a rule that reaches it through the annotation (`ann`): an annotation is not shown to rules that do not
-/// name it, so `ident`'s `kind(s, "string")` does not see it. Bytes give no guest.
+/// A string annotation is parsed where it stands: a plain one's names have the file's lines and columns; every name of
+/// one with escapes or of a concatenation stands at the whole string, as Ruff places them (decision 0726); a string
+/// inside a parsed one is parsed in the next round, for a rule that reaches it through the annotation (`ann`): an
+/// annotation is not shown to rules that do not name it, so `ident`'s `kind(s, "string")` does not see it. Bytes give
+/// no guest.
 #[test]
 fn string_annotations_are_guests_at_their_host_lines() {
     let py = "x: \"List[int]\" = []\n\ndef f(y: 'Dict[str, Foo]') -> \"Bar\": ...\nz: \"A\\x42\" = 1\nw: (\"Li\" \"st\") = 2\nq: \"Opt['Baz']\" = 3\nb: b\"Nope\" = 4\n";
@@ -2402,11 +2403,12 @@ roots(k) :- kind(s, "string"), parsed(s, "annotation", r), kind(r, k).
     assert!(names.contains(&shown_row(&["int", "1", "9"])), "{names:?}");
     assert!(names.contains(&shown_row(&["Foo", "3", "20"])), "{names:?}");
     assert!(names.contains(&shown_row(&["Bar", "3", "31"])), "{names:?}");
-    // "A\x42" is AB: its normalized text, mapped (decision 0058 §3), so AB starts at the A.
-    assert!(names.contains(&shown_row(&["AB", "4", "4"])), "{names:?}");
-    // ("Li" "st"): each part is a string of its own, and the concatenation is List, from its first part's text.
+    // "A\x42" is AB: its normalized text, which is no copy of the string, so AB stands at the string (decision 0726).
+    assert!(names.contains(&shown_row(&["AB", "4", "3"])), "{names:?}");
+    // ("Li" "st"): each part is a string of its own, and the concatenation is List, from its first part's text, standing
+    // at the concatenation.
     assert!(names.contains(&shown_row(&["Li", "5", "5"])), "{names:?}");
-    assert_eq!(whole, [["List", "5", "5"]]);
+    assert_eq!(whole, [["List", "5", "4"]]);
     assert_eq!(roots, [["identifier"], ["subscript"]]);
     // 'Baz' inside "Opt['Baz']": round 2, through the annotation; `ident` does not see inside it.
     assert_eq!(nested, [["Baz", "6", "9"]]);

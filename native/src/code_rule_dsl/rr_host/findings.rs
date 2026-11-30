@@ -1,16 +1,18 @@
 //! A run's findings as `runRr` hands them: each of `run_policies`' diagnostics, with its span (`spans`), its
 //! parameters as texts and its fix (`fixes`). A node of a guest document (a Vue `<script>`'s, a Blade view's PHP) is
-//! placed in its file through the guest the run recorded (`guests::Recording`, decision 0725).
+//! placed in its file through the guest the run recorded (`guests::Recording`, decision 0725). A finding whose `at`
+//! the file's tree does not name (a `match` group's span) spans its line's text from the column the run gave its `at`
+//! in the findings' `violation` index (decision 0726).
 
 use super::fixes::{self, Edits};
-use super::spans::{FileSpans, shared};
+use super::spans::{self, FileSpans, Placed, shared};
 use crate::code_rule_dsl::language::{CodeRuleLanguage, label, label_named, label_of_path};
 use crate::code_rule_dsl::lines::Span;
 use crate::code_rule_dsl::logic::plan::corpus::guests::Recording;
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs};
 use crate::code_rule_dsl::logic::rr;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The findings of the run whose report is `report` and whose outputs are under `out`, over the corpus at `root`; the
@@ -19,7 +21,66 @@ pub fn of(root: &Path, out: &Path, report: &Value, made: &Recording) -> Result<V
     let dirs = output_dirs(out);
     let (nodes, guests) = at_nodes(&dirs)?;
     let mut located = Located { root, nodes, guests, made, edits: Edits::read(&dirs, made)?, languages: languages(report), files: HashMap::new() };
-    Ok(report["diagnostics"].as_array().into_iter().flatten().map(|diagnostic| located.finding(diagnostic)).collect())
+    let diagnostics: Vec<&Value> = report["diagnostics"].as_array().into_iter().flatten().collect();
+    let mut placed: Vec<Option<Placed>> = diagnostics.iter().map(|diagnostic| located.span(diagnostic)).collect();
+    at_columns(&diagnostics, &mut placed, &columns(&dirs)?);
+    Ok(diagnostics.into_iter().zip(placed).map(|(diagnostic, placed)| located.finding(diagnostic, placed.map(|(span, _)| span))).collect())
+}
+
+/// A finding as the `violation` index names it: its policy, clause, code, path and line.
+type FindingKey = (String, String, String, String, i64);
+
+/// The columns the run gave the findings' `at`s, by the findings' key: `violation`'s `col`, the `at`'s 0-based byte
+/// column in its line (`rr::lower`).
+type Columns = HashMap<FindingKey, BTreeSet<i64>>;
+
+/// The `violation` index of the outputs in `dirs`.
+fn columns(dirs: &[PathBuf]) -> Result<Columns, String> {
+    let mut out = Columns::new();
+    for dir in dirs {
+        let outputs = Outputs::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for row in outputs.rows("violation") {
+            let text = |c: usize| row.get(c).text().unwrap_or_default().to_owned();
+            let (Some(line), Some(col)) = (row.get(4).int(), row.get(5).int()) else { continue };
+            out.entry((text(0), text(1), text(2), text(3), line)).or_default().insert(col);
+        }
+    }
+    Ok(out)
+}
+
+/// Finding `d`'s key in the `violation` index.
+fn key_of(d: &Value) -> FindingKey {
+    let text = |key: &str| d[key].as_str().unwrap_or_default().to_owned();
+    (text("policy"), text("clause"), text("code"), text("path"), d["line"].as_i64().unwrap_or(0))
+}
+
+/// Starts each finding whose span is its line's text (its `at` no node the file's tree names: a `match` group's span)
+/// at the column the run gave its `at`. Of a key's columns, those no finding of the key placed at its node starts at
+/// go to its findings placed at their line, both in order (a group's spans are numbered along the text); where they
+/// do not pair one to one, the line's text stays.
+fn at_columns(diagnostics: &[&Value], placed: &mut [Option<Placed>], columns: &Columns) {
+    // By key: the findings placed at their line, and the columns of those placed at their node.
+    let mut by_key: HashMap<FindingKey, (Vec<usize>, BTreeSet<i64>)> = HashMap::new();
+    for (k, (d, found)) in diagnostics.iter().zip(placed.iter()).enumerate() {
+        let Some((span, exact)) = found else { continue };
+        let (lines, nodes) = by_key.entry(key_of(d)).or_default();
+        if *exact {
+            nodes.insert(span.start_column as i64);
+        } else {
+            lines.push(k);
+        }
+    }
+    for (key, (mut lines, nodes)) in by_key {
+        let left: Vec<i64> = columns.get(&key).into_iter().flatten().filter(|col| !nodes.contains(col)).copied().collect();
+        if lines.is_empty() || left.len() != lines.len() {
+            continue;
+        }
+        lines.sort_by_key(|&k| diagnostics[k]["at"].as_i64());
+        for (k, col) in lines.into_iter().zip(left) {
+            let moved = placed[k].and_then(|(span, _)| spans::at_column(span, usize::try_from(col).ok()?));
+            placed[k] = moved.map(|span| (span, false)).or(placed[k]);
+        }
+    }
 }
 
 /// A file as its policy's run parses it: its path and dialect.
@@ -41,11 +102,11 @@ struct Located<'r> {
 }
 
 impl Located<'_> {
-    fn finding(&mut self, d: &Value) -> Value {
+    fn finding(&mut self, d: &Value, span: Option<Span>) -> Value {
         json!({
             "policy": d["policy"], "clause": d["clause"], "code": d["code"], "message": d["message"], "path": d["path"],
-            "line": d["line"], "span": self.span(d), "tag": d["tag"], "parameters": parameters(&d["parameters"]),
-            "fix": self.fix(d),
+            "line": d["line"], "span": span.map_or(Value::Null, |span| json!(span)), "tag": d["tag"],
+            "parameters": parameters(&d["parameters"]), "fix": self.fix(d),
         })
     }
 
@@ -60,19 +121,19 @@ impl Located<'_> {
         Some(key)
     }
 
-    /// The finding's span; `null` for a finding in no file (a tool call's), or in a file that no longer reads.
-    fn span(&mut self, d: &Value) -> Value {
+    /// The finding's span, and whether it is its `at`'s own; none for a finding in no file (a tool call's), or in a file
+    /// that no longer reads.
+    fn span(&mut self, d: &Value) -> Option<Placed> {
         let line = d["line"].as_i64().unwrap_or(0);
-        let span = match self.guest_node(d) {
-            Some((key, at)) => self.files.get(&key).and_then(Option::as_ref).and_then(|file| file.span(Some(at), line)),
+        match self.guest_node(d) {
+            Some((key, at)) => self.files.get(&key).and_then(Option::as_ref).and_then(|file| file.placed(Some(at), line)),
             None => self.file_span(d, line),
-        };
-        span.map_or(Value::Null, |span| json!(span))
+        }
     }
 
     /// The span of finding `d` at a node of its file's own tree, or at line `line`: the suppressions stage's, where
     /// it read the file (`spans::shared`), so the file is not parsed again.
-    fn file_span(&mut self, d: &Value, line: i64) -> Option<Span> {
+    fn file_span(&mut self, d: &Value, line: i64) -> Option<Placed> {
         let path = d["path"].as_str().filter(|path| !path.is_empty())?;
         let language = d["policy"].as_str().and_then(|policy| self.languages.get(policy)).cloned().flatten();
         let node = d["at"].as_i64().filter(|&at| self.nodes.contains(&(path.to_owned(), at)));
@@ -80,7 +141,7 @@ impl Located<'_> {
             return span;
         }
         let key = self.file_key(d)?;
-        self.files.get(&key).and_then(Option::as_ref).and_then(|file| file.span(node, line))
+        self.files.get(&key).and_then(Option::as_ref).and_then(|file| file.placed(node, line))
     }
 
     /// Finding `d`'s file and its `at`, where that is a node of a guest document of the file the run recorded, made

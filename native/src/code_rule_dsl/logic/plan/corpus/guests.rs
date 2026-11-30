@@ -14,8 +14,9 @@
 //! A guest's text:
 //! - a string node, for any grammar: its contents. A plain one (no escapes, no `r` prefix) is a copied stretch of the
 //!   host, so its nodes have the file's lines and columns; an escaped one, or a concatenation of strings, is its
-//!   decoded value, and every node stands at the string. A bytes literal or an f-string gives no guest, as Ruff
-//!   parses neither as a type;
+//!   decoded value, its stretches mapped to the host (an escape's output standing at the escape). In an `annotation`,
+//!   every node of such a one stands at the whole string, as Ruff places a type string that is no plain copy of its
+//!   text (decision 0726). A bytes literal or an f-string gives no guest, as Ruff parses neither as a type;
 //! - a Markdown `inline` or `pipe_table_cell` node: its text without its `block_continuation`s, as tree-sitter-md
 //!   gives its inline grammar (decision 0238); each piece is a copied stretch, so its nodes have the file's places;
 //! - any other node: its text, copied;
@@ -373,6 +374,7 @@ impl Guests {
         }
         let Some((label, wrap)) = grammar(grammar_name) else { return Ok(None) };
         let Some((text, place)) = self.guest_text(host, at, text)? else { return Ok(None) };
+        let place = annotation_place(grammar_name, place);
         let (text, place) = if wrap { wrapped(text, place) } else { (text, place) };
         let Some(((facts, root, digest), tape)) = parse(&host.path, label, wrap, text, cache)? else { return Ok(None) };
         // Shown to rules that do not name it: code in the run's language. An annotation (a type expression, Python's
@@ -594,6 +596,16 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         RECORDED.with(|recorded| *recorded.borrow_mut() = self.outer.take());
+    }
+}
+
+/// Where a guest in `grammar` stands: an `annotation` whose text is no plain copy of its string (escaped, or a
+/// concatenation) stands at the whole string, every node of it, as Ruff places such a type string's nodes; any other
+/// as its text was placed.
+fn annotation_place(grammar: &str, place: Placement) -> Placement {
+    match place {
+        Placement::Mapped { within, .. } if grammar == "annotation" => Placement::At(within),
+        place => place,
     }
 }
 

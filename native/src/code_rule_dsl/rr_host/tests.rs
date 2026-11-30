@@ -232,16 +232,33 @@ fn a_finding_in_a_blade_views_php_spans_its_node_in_the_template() {
 }
 
 /// Decision 0725: a Python string annotation is a guest parsed in a wrapper `( … )` one byte before the string's text;
-/// a finding at a node inside it spans the node's bytes inside the quotes.
+/// a finding at a node inside it spans the node's bytes inside the quotes. Decision 0726: in an annotation that is no
+/// plain copy of its string (here an escaped one), every node stands at the whole string, as Ruff places it.
 #[test]
 fn a_finding_in_a_string_annotation_spans_its_node_inside_the_string() {
-    let text = "def f(x: \"shout(1)\"):\n    pass\n";
+    let text = "def f(x: \"shout(1)\"):\n    pass\ndef g(y: \"shout(\\\"a\\\")\"):\n    pass\n";
     let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(p) :- kind(s, \"string\"), parsed(s, \"annotation\", p), kind(p, \"call\"), field(p, \"function\", f), text(f, \"shout\").\n";
     let root = folder("rr-host-annotation-guest", &[("a.py", text)]);
     let rules = folder("rr-host-annotation-guest-rules", &[("calls.rerail", calls)]);
     let result = run_over(&root, &[rules.join("calls.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
-    assert_eq!(spans_and_fixes(&result, text), vec![(1, span_of(text, "shout(1)"), text.to_owned())], "{result:#}");
+    let expected = vec![(1, span_of(text, "shout(1)"), text.to_owned()), (3, span_of(text, "\"shout(\\\"a\\\")\""), text.to_owned())];
+    assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
+}
+
+/// Decision 0726: a finding at a `match` group's span (no node of the file's tree) spans its line's text from the column
+/// the run gave its `at`, not from the line's start: here the `except` keyword of a bare except, at the line's start and
+/// indented.
+#[test]
+fn a_finding_at_a_match_groups_span_starts_at_its_column() {
+    let text = "try:\n    pass\nexcept:\n    pass\ndef f():\n    try:\n        pass\n    except :\n        pass\n";
+    let bare = ".policy \"rr-host-bare-except\" revision 1\n.language python\n.mode log\n.violation Bare(at: loc) \"a bare except\"\nBare(kw) :- kind(x, \"except_clause\"), !field(x, \"value\", _), match(\"(?s)(?<kw>except)\\\\b.*\", x).\n";
+    let root = folder("rr-host-match-span", &[("a.py", text)]);
+    let rules = folder("rr-host-match-span-rules", &[("bare.rerail", bare)]);
+    let result = run_over(&root, &[rules.join("bare.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![(3, span_of(text, "except:"), text.to_owned()), (8, span_of(text, "except :"), text.to_owned())];
+    assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
 }
 
 #[test]
@@ -275,7 +292,7 @@ fn a_shared_span_is_the_one_a_second_read_of_the_file_gives() {
         let shared = spans::Shared::enter();
         FileSpans::read_with_tree(&root, path, label).unwrap().share(path, label, &places);
         for &(node, line) in &places {
-            assert_eq!(spans::shared(path, label, node, line), Some(again.span(node, line)), "{path}: {node:?} at line {line}");
+            assert_eq!(spans::shared(path, label, node, line), Some(again.placed(node, line)), "{path}: {node:?} at line {line}");
         }
         drop(shared);
         assert_eq!(spans::shared(path, label, None, 2), None);
