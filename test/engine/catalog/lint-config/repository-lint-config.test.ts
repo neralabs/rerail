@@ -12,7 +12,7 @@ import type { RuleCatalog } from "../../../../src/engine/catalog/repository-mode
 import { readRepositoryLintConfig } from "../../../../src/engine/catalog/lint-config/repository-lint-config.js";
 import { renderRecommendedPacks } from "../../../../src/harness/index.js";
 import { readRuffSelection } from "../../../../src/engine/catalog/lint-config/ruff-config.js";
-import { packRulePolicies } from "../../../support/pack-rerail-rule.js";
+import { packRulePolicies } from "../../../support/engine/pack-rerail-rule.js";
 import { symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 

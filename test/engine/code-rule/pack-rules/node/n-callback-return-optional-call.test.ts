@@ -9,7 +9,7 @@
  * eslint-plugin-n 18.4.1 reports on the same source.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "n-callback-return";
 

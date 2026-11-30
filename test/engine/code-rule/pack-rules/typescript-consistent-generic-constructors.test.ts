@@ -6,7 +6,7 @@
  * `isolatedDeclarations` parser option is set; Rerail has no such fact yet, so the steer says when not to follow it.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 async function findings(source: string): Promise<{ line: number; message: string }[]> {
   const reported = await packRuleFindings("typescript", "typescript-eslint-consistent-generic-constructors", [{ path: "src/state.ts", source }]);

@@ -9,7 +9,7 @@
  * does not; every other case's expected positions are what Bandit 1.9.4 reports on it (line, then its column plus one).
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "bandit-b201-flask-debug-true";
 

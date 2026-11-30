@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { RuleConfig } from "../../../../src/engine/catalog/repository-model.js";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "typescript-eslint-no-unused-expressions";
 const CODE = "@typescript-eslint/no-unused-expressions";

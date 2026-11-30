@@ -13,7 +13,7 @@
  * each rule's description and, where the pinned corpus has one, in packs/python/divergences.json.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 /** The sorted 1-based lines python pack rule `ruleId` reports in `source`, one entry per finding. */
 async function reportedLines(ruleId: string, source: string): Promise<number[]> {

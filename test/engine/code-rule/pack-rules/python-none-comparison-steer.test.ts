@@ -1,6 +1,6 @@
 /** E711 guidance must preserve the condition's polarity, including reversed and parenthesized operands. */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/engine/pack-rerail-rule.js";
 
 async function messages(expression: string): Promise<string[]> {
   const findings = await packRuleFindings("python", "ruff-e711-none-comparison", [{ path: "src/presence.py", source: `result = ${expression}\n` }]);

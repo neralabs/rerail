@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { CodeRuleDslValue } from "../../../src/engine/code-rule/code-rule.js";
-import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../support/engine/pack-rerail-rule.js";
 
 /** How many findings the pack's rule `id`, configured with `config`, reports on `source` read as `path`. */
 async function findings(id: string, config: Record<string, CodeRuleDslValue>, source: string, path = "src/main.js"): Promise<number> {

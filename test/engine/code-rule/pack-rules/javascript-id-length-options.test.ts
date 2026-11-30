@@ -9,7 +9,7 @@
  * file and a TypeScript one.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/engine/pack-rerail-rule.js";
 
 /** The messages the rule reports in `source` as `path` with `config` as its options' values, sorted. */
 async function reported(config: Record<string, unknown>, path: string, source: string): Promise<string[]> {

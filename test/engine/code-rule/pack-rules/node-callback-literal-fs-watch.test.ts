@@ -13,7 +13,7 @@
  * reports `watch`; packs/node/divergences.json records the upstream fixture this drops.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 /**
  * The 1-based lines node pack rule `ruleId` reports in `source`, each with its message. The file sits in a CommonJS

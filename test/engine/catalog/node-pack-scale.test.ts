@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runRerailPolicies } from "../../../src/engine/rr/rr-runner.js";
-import { packRulePolicies } from "../../support/pack-rerail-rule.js";
+import { packRulePolicies } from "../../support/engine/pack-rerail-rule.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const RULES = ["n-prefer-promises-fs", "n-prefer-promises-dns"];

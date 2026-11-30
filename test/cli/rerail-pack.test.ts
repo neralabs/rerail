@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { fixturesPath, repositoryPath } from "../support/oracles.js";
-import { packRuleCaseResults } from "../support/pack-rerail-rule.js";
+import { packRuleCaseResults } from "../support/engine/pack-rerail-rule.js";
 
 /** A rule's cases each start the runner's child, a few at a time: a rule with a hundred cases takes minutes on a loaded machine. */
 const TIMEOUT = 600_000;

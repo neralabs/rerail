@@ -6,7 +6,7 @@
  * `internal_module` with a `namespace` keyword is a namespace to the port.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 async function reportedLines(source: string): Promise<number[]> {
   const findings = await packRuleFindings("typescript", "typescript-eslint-no-namespace", [{ path: "src/augment.ts", source }]);

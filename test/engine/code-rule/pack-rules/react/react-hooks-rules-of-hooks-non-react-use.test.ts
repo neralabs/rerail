@@ -10,7 +10,7 @@
  * `use` / `X.use`, and every `useX` name, stay hooks as upstream has them.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "react-hooks-rules-of-hooks";
 

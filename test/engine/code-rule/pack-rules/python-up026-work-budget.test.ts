@@ -7,7 +7,7 @@
  * Diagnostic locations and alias behavior match Ruff 0.16.9 (UP026).
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 async function check(source: string): Promise<(string | number)[][]> {
   const findings = await packRuleFindings("python", "ruff-up026-deprecated-mock-import", [{ path: "example.py", source }]);

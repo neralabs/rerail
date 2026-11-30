@@ -16,7 +16,7 @@ import { describeRerailRules, type RerailDescription } from "../../../src/engine
 import { inRuleScope } from "../../../src/engine/rr/rr-rule-scope.js";
 import { requirePackFixture } from "../../../scripts/s3/pack-fixtures.mjs";
 import { repositoryPath } from "../../support/oracles.js";
-import { PACK_RULE_TIMEOUT, packRuleFindings, packRulePolicies, startOf } from "../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, packRulePolicies, startOf } from "../../support/engine/pack-rerail-rule.js";
 
 const LIZARD = repositoryPath("packs", "complexity", "upstream", "lizard");
 // Pack test data, not in git (the corpus authored, in S3; the TSV derived): a checkout without it fails here, saying to

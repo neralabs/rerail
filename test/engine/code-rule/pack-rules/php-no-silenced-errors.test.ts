@@ -12,7 +12,7 @@
  * Each case below is one source; the test asserts exactly which lines the rule reports.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, runPackRule, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, runPackRule, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "phpcs-generic-php-no-silenced-errors";
 const FILE = "src/silenced.php";

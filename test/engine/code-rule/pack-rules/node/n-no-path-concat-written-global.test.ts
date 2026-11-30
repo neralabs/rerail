@@ -5,7 +5,7 @@
  * traced, and a write to a local variable of the same name leaves the global traced.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/engine/pack-rerail-rule.js";
 
 /** The 1-based lines the rule reports in `source`, a `.js` file of a CommonJS package, where Node defines `__dirname`. */
 async function reportedLines(source: string): Promise<number[]> {

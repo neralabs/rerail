@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runRerailPolicies } from "../../../../src/engine/rr/rr-runner.js";
-import { PACK_RULE_TIMEOUT, packRulePolicies } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRulePolicies } from "../../../support/engine/pack-rerail-rule.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 // The Node pack's ports of eslint-plugin-n rules that read CommonJS's wrapper bindings (require, module, exports,

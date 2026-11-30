@@ -7,9 +7,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { describeRerailPolicies, runRerailPolicies, type RrDescription, type RrFinding, type RrToolCall } from "../../src/engine/rr/rr-runner.js";
-import { repositoryPath } from "./oracles.js";
-import { removeFolderSync } from "./platform/remove-folder.js";
+import { describeRerailRules, runRerailPolicies, type RrDescription, type RrFinding, type RrToolCall } from "../../../src/engine/index.js";
+import { repositoryPath } from "../oracles.js";
+import { removeFolderSync } from "../platform/remove-folder.js";
 
 const packSchema = z.looseObject({
   rules: z.array(z.looseObject({ id: z.string(), document: z.string(), parts: z.array(z.string()).optional() })),
@@ -54,7 +54,8 @@ const descriptions = new Map<string, Promise<RrDescription>>();
 function described(path: string): Promise<RrDescription> {
   const known = descriptions.get(path);
   if (known !== undefined) return known;
-  const reading = describeRerailPolicies([path]).then(([row]): RrDescription => row ?? { path, ok: false, error: "the engine described nothing" });
+  const [row] = describeRerailRules([path]);
+  const reading = Promise.resolve<RrDescription>(row ?? { path, ok: false, error: "the engine described nothing" });
   descriptions.set(path, reading);
   return reading;
 }

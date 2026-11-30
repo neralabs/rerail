@@ -9,7 +9,7 @@
  * a non-identifier one never compares equal, so both `rel` branches must hold `noreferrer`.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "react-jsx-no-target-blank";
 

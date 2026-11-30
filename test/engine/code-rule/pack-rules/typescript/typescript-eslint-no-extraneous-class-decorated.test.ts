@@ -12,7 +12,7 @@
  * Every expected position below is what typescript-eslint 8.70.1 reports on this source with the same option value.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "typescript-eslint-no-extraneous-class";
 

@@ -10,7 +10,7 @@
  * Each case below is one loop; the test asserts exactly which lines the rule reports.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "phpcs-squiz-php-disallow-size-functions-in-loops";
 

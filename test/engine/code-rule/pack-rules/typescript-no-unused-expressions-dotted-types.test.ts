@@ -9,7 +9,7 @@
  * Each case is one statement on line 1; the test asserts exactly which lines the shipped rule reports.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "typescript-eslint-no-unused-expressions";
 

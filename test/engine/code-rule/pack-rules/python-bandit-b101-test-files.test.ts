@@ -8,7 +8,7 @@
  * Each case is one path holding the same assert on line 2; the test asserts whether the shipped rule reports it.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "bandit-b101-assert-used";
 

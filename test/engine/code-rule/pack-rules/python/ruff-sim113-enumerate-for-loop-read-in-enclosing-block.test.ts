@@ -9,7 +9,7 @@
  * --select SIM113`).
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/engine/pack-rerail-rule.js";
 
 /** The sorted 1-based lines SIM113 reports in `source`. */
 async function reportedLines(source: string): Promise<number[]> {

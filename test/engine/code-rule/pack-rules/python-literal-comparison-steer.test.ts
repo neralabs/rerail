@@ -1,6 +1,6 @@
 /** F632 must suggest value comparison without reversing `is not`, including inside string annotations. */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/engine/pack-rerail-rule.js";
 
 async function messages(source: string): Promise<string[]> {
   const findings = await packRuleFindings("python", "ruff-f632-is-literal", [{ path: "src/status.py", source: `${source}\n` }]);

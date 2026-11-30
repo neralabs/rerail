@@ -8,7 +8,7 @@
  * still reported, where ESLint reports them.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../support/engine/pack-rerail-rule.js";
 
 const RULE_ID = "eslint-no-unsafe-optional-chaining";
 

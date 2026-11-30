@@ -1,6 +1,6 @@
 /** Safety conditions in native findings are part of the agent-facing guidance contract. */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/engine/pack-rerail-rule.js";
 
 async function findings(id: string, source: string): Promise<string[]> {
   return (await packRuleFindings("python", id, [{ path: "src/example.py", source }])).map(finding => finding.message);

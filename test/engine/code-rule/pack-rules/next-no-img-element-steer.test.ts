@@ -9,7 +9,7 @@
  * suppresses it.
  */
 import { describe, expect, it } from "vitest";
-import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 /** The 1-based lines the rule reports in `source`, each with its message. */
 async function findings(source: string): Promise<{ line: number; message: string }[]> {
