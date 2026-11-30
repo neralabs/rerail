@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { packAddSpec, runPacksCommand } from "../../../src/cli/packs-cli.js";
-import { addAttachment, listRepositories, openRerailDatabase, recordCheckout, setUpRepository } from "../../../src/engine/index.js";
+import { addAttachment, listRepositories, openRerailDatabase, recordCheckout, setUpRepository, shellWord } from "../../../src/engine/index.js";
 import { setRepositoryStarted } from "../../../src/runtime/index.js";
 import { installedPackagesOf, type PackStore } from "../../../src/setup/index.js";
 import { attachedPacks } from "../../support/attached-packs.js";
@@ -26,6 +26,9 @@ function temporaryHome(): string {
   homes.push(home);
   return home;
 }
+
+/** `text` matched as it is by a regular expression. */
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 /** What `rerail packs <args>` prints on `store`. */
 async function packsOutput(args: readonly string[], store: PackStore): Promise<string> {
@@ -179,7 +182,7 @@ describe("rerail packs add in a checkout", () => {
     const project = join(checkout, "web-client");
     const folder = thirdPartyPack(project, "rerail-pack-web-client", "web-client");
     const pack = join(project, ".rerail");
-    execFileSync("mv", [folder, pack]);
+    renameSync(folder, pack);
     const store = linkingPackStore(home, {});
 
     const text = await addIn(checkout, ["./web-client/.rerail"], store);
@@ -215,6 +218,51 @@ describe("rerail packs add in a checkout", () => {
     expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
     expect(text).toContain(`Not added to ${basename(checkout)}: it is set up, so a coding agent can't add a pack to the whole repository (Claude Code runs this command, CLAUDECODE is set). `
       + "Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add valid@0.1.0 in their own terminal.");
+  });
+
+  it("sets up a recorded repository that is not set up from a coding agent's session, as the API allows it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(checkout, ["valid@0.1.0"], linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") }));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["valid"], setUp: true });
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: valid. ${basename(checkout)} is set up with it now.`);
+  });
+
+  it("adds a pack installed from a tarball, named by its path", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const tarball = join(checkout, "rerail-pack-conventions-1.0.0.tgz");
+    writeFileSync(tarball, "");
+    // npm unpacks the tarball and records it as `file:<tarball>`, which is how Rerail knows the pack came from it.
+    const store = linkingPackStore(home, {});
+    store.install = async specs => {
+      store.installs.push([...specs]);
+      for (const spec of specs) installPackDirectory(folder, "rerail-pack-conventions", home, `file:${spec}`);
+    };
+
+    const text = await addIn(checkout, ["./rerail-pack-conventions-1.0.0.tgz"], store);
+
+    expect(store.installs).toEqual([[tarball]]);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: conventions`);
+  });
+
+  it("adds a pack to the repository when run in a linked worktree of a checkout Rerail knows", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    execFileSync("git", ["-C", checkout, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "first"]);
+    const worktree = join(realpathSync(temporaryHome()), "worktree");
+    execFileSync("git", ["-C", checkout, "worktree", "add", "-q", worktree]);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+
+    const text = await addIn(worktree, [folder], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain("for the whole repository: conventions");
   });
 });
 
@@ -253,7 +301,7 @@ describe("a third party's pack", () => {
 
     const text = await packsOutput(["add", folder], linkingPackStore(home, {}));
 
-    expect(text).toMatch(new RegExp(`^ {2}local@1\\.0\\.0 {2}.*rules start on {2}\\(from the folder ${folder.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\)$`, "mu"));
+    expect(text).toMatch(new RegExp(`^ {2}local@1\\.0\\.0 {2}.*rules start on {2}\\(from the folder ${literal(folder)}\\)$`, "mu"));
     expect(text).toContain(`@neralabs/rerail-pack-local@1.0.0 was installed from the folder ${folder}, not from npm, and Rerail has not reviewed it.`);
   });
 
@@ -311,7 +359,7 @@ describe("rerail packs recommend", () => {
     const text = await packsOutput(["recommend", "--repo", root], directoryPackStore(repositoryPath("packs"), ["python"], temporaryHome()));
 
     expect(text).toMatch(new RegExp([
-      `No rule pack matches what ${root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} is built with\\.`,
+      `No rule pack matches what ${literal(root)} is built with\\.`,
       "  Found           \\.py 3 · \\.md 1",
       "                  from Git’s list of files, which leaves out what Git ignores",
       "  Closest         Python excludes the 3 files it looks for: tests/ \\(2\\),",
@@ -334,6 +382,8 @@ function pythonRepository(): string {
 
 describe("rerail packs recommend's last lines", () => {
   const pythonVersion = repositoryPackVersions("python")[0]!.version;
+  /** `argument` as `recommend` writes it for a person to type: in PowerShell on Windows, else in a POSIX shell. */
+  const typed = (argument: string): string => shellWord(process.platform === "win32" ? "powershell" : "posix", argument);
 
   it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: 60_000 }, async () => {
     const root = pythonRepository();
@@ -344,7 +394,7 @@ describe("rerail packs recommend's last lines", () => {
       vi.spyOn(process, "cwd").mockReturnValue(root);
       return await packsOutput(args, store);
     };
-    const command = `rerail packs add python@${pythonVersion}`;
+    const command = literal(`rerail packs add ${typed(`python@${pythonVersion}`)}`);
 
     // A folder Rerail does not know: `packs add` only installs there, and `rerail start` sets the repository up.
     expect(await run(["recommend"])).toMatch(new RegExp(`\\nInstall with: ${command}\\nThen, to turn on python, run rerail start in this repository: its set-up offers them\\n$`, "u"));
@@ -382,7 +432,7 @@ describe("rerail packs recommend's last lines", () => {
 
     expect(text).toMatch(/^ {2}@acme\/rerail-pack-acmego@1\.0\.0 \(1 rule\): .*\(installed\)$/mu);
     // python is added but not installed: the command installs it, and adds acmego from its folder.
-    expect(text).toMatch(new RegExp(`\\nTo turn on acmego, python, run in this repository: rerail packs add ${folder.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} python@${pythonVersion}\\n$`, "u"));
+    expect(text).toMatch(new RegExp(`\\nTo turn on acmego, python, run in this repository: ${literal(`rerail packs add ${typed(folder)} ${typed(`python@${pythonVersion}`)}`)}\\n$`, "u"));
     expect(text).not.toContain("rerail packs add @acme");
   });
 });
