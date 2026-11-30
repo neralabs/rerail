@@ -123,6 +123,8 @@ Each counterexample was run through Bandit 1.9.4.
   - Bandit does not check that the receiver is a Flask app: once flask is imported, `server.run(debug=True)` is
     reported.
   - The finding is on the line of `True`. The JSON reports the call's line.
+  - The JSON's other clause is kept (a product decision): on an app bound to `flask.Flask(...)`, a debug equal to
+    True passed by keyword, third position or `**{"debug": …}` is reported at the call (`app.run(debug=1)`).
 - **D5. B317.** The JSON matched only expression statements. `p = xml.sax.make_parser()` is B317 in Bandit.
 - **D6. Imports, all B4xx rules.**
   - The match is a prefix match (`import telnetlib2`, `import xmlrpclib`).

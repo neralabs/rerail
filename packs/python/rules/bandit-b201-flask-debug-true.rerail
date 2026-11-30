@@ -9,12 +9,79 @@
 //   app.run(debug=True)                  B201, on the line of True
 //   app.run(debug=False)                 not reported
 //   server.run(debug=True)               B201 as well, once flask is imported
-// The JSON asked for a receiver bound to flask.Flask(...); Bandit does not (see NOTES-py-bandit.md).
+// Beyond Bandit, as the JSON rule: on an app bound to flask.Flask(...), a debug equal to True however it is passed,
+// by keyword, third position (run's host, port, debug, load_dotenv) or `**{"debug": …}`. B201 at the call.
+//   app.run(debug=1)  /  app.run("0.0.0.0", 5000, True)  /  app.run(**{"debug": True})     B201
+//   app = create_app(); app.run(debug=1)                                                   not reported
 
-#include "python/security.rerail"   // imported_like, qual_call, kwarg, literal, report_at
+#include "python/security.rerail"   // imported_like, qual_call, pos_arg, kwarg, literal, report_at
 
 .violation B201(at: node) code "B201"
     "Remove debug=True from this run call; the debugger lets anyone who reaches it run arbitrary code."
     suppress nosec "B201"
-B201(at) :- imported_like(c, "flask"), qual_call(c, q), suffix(".run", q), kwarg(c, "debug", v),
+B201(at) :- bandit_debug(c, at).
+B201(c) :- flask_app_run(c), debug_arg(c, v), debug_true(v), !bandit_debug(c, _).
+// bandit_debug(c, at): Bandit's test reports call c at `at`.
+.decl bandit_debug(c: node, at: node)
+bandit_debug(c, at) :- imported_like(c, "flask"), qual_call(c, q), suffix(".run", q), kwarg(c, "debug", v),
     literal(v, "str", "True"), report_at(c, v, at).
+// flask_app_run(c): `app.run(…)` where a binding of app stores a call of flask.Flask.
+.decl flask_app_run(c: node)
+flask_app_run(c) :- kind(c, "call"), field(c, "function", f), kind(f, "attribute"), field(f, "attribute", a),
+    text(a, "run"), field(f, "object", o), ref_site(o, s), binding_value(s, x), kind(x, "call"),
+    field(x, "function", g), sym_of(g, "flask.Flask").
+// debug_arg(c, v): call c passes v for run's debug: by keyword, at position 2 with no `*xs` before it, or in a
+// `**{…}` dict display.
+.decl debug_arg(c: node, v: node)
+debug_arg(c, v) :- flask_app_run(c), kwarg(c, "debug", v).
+debug_arg(c, v) :- flask_app_run(c), pos_arg(c, 2, v), count : { pos_arg(c, j, s), j < 2, kind(s, "list_splat") } = 0.
+debug_arg(c, v) :- flask_app_run(c), field(c, "arguments", l), child(l, s, _), kind(s, "dictionary_splat"),
+    child(s, d, _), kind(d, "dictionary"), child(d, p, _), kind(p, "pair"), field(p, "key", k), str(k, "debug"),
+    field(p, "value", v0), unparen(v0, v).
+// debug_true(v): v equals True: the literal True, or 1.
+.decl debug_true(v: node)
+debug_true(v) :- kind(v, "true").
+debug_true(v) :- literal(v, "int", "1").
+
+.test bandit_reports_any_run_with_debug_true_once_flask_is_imported exactly
+    .fixture "app/main.py" ```
+        from flask import Flask
+        from myapp import create_app
+        app = create_app()
+        app.run(debug=True)
+        create_app().run(debug=True)
+        app.run(debug="True")
+        app.run(debug=False)
+        app.run(debug=DEBUG)
+        ```
+    .expect B201 at "app/main.py":4:1
+    .expect B201 at "app/main.py":5:1
+    .expect B201 at "app/main.py":6:1
+.end
+
+.test a_truthy_debug_on_a_flask_app_is_reported exactly
+    .fixture "app/main.py" ```
+        from flask import Flask
+        app = Flask(__name__)
+        app.run(debug=1)
+        app.run("0.0.0.0", 5000, True)
+        app.run(**{"debug": True})
+        app.run(debug=True)
+        app.run(debug=0)
+        app.run("0.0.0.0", 5000, False)
+        ```
+    .expect B201 at "app/main.py":3:1
+    .expect B201 at "app/main.py":4:1
+    .expect B201 at "app/main.py":5:1
+    .expect B201 at "app/main.py":6:1
+.end
+
+.test a_truthy_debug_on_another_app_is_not_reported exactly
+    .fixture "app/main.py" ```
+        from flask import Flask
+        app = create_app()
+        app.run(debug=1)
+        app.run("0.0.0.0", 5000, True)
+        app.run(**{"debug": True})
+        ```
+.end
