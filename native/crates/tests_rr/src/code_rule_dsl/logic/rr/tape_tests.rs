@@ -255,6 +255,28 @@ fn the_join_kernel_walks_its_candidates_in_one_body() {
     assert!(report["nodes"].as_u64().is_some_and(|n| n > 10_000), "{report:#}");
 }
 
+/// `packs/ukl/ukl-sweep-one-walk.rerail` holds the batch runtime's sweep to one walk: it reads the kernel's `sweep`
+/// build (the expansion with `RERAIL_SWEEP`, which the kernel embeds as a program at its `UKL_BUILD` line), where
+/// `label_sweep` is. Its own cases (two walks; one), then the runtime itself, with nothing to report.
+#[test]
+fn the_label_sweep_walks_once_in_its_build() {
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/ukl/ukl-sweep-one-walk.rerail");
+    let work = crate::code_rule_dsl::fixtures::temp().with_extension("ukl-sweep-one-walk");
+    let tests = super::testing::tests(&rule).unwrap();
+    assert_eq!(tests.len(), 2, "its cases");
+    for (k, t) in tests.iter().enumerate() {
+        let failures = super::testing::run(&rule, t, &work.join(format!("w{k}"))).unwrap().failures;
+        assert!(failures.is_empty(), "{}: {failures:#?}", t.name);
+    }
+    let kernel = crate::source_tree::native().join("src/code_rule_dsl/transducer/packed");
+    assert!(kernel.join("batch_runtime.uglykl").is_file());
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &kernel, &work.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&work);
+    let found = report["diagnostics"].as_array().unwrap();
+    assert!(found.is_empty(), "batch_runtime.uglykl: {report:#}");
+    assert_eq!(report["files"].as_u64(), Some(1), "{report:#}");
+}
+
 /// UglyKL is a language of its own (`languages/uglykl.json`), its expansion read with C's parser: a `c` rule reads
 /// `.c` files alone, an `uglykl` rule `.uglykl` files alone (their expansions, the context `expanded`, decision 0597),
 /// though the two files hold the same function. The kernel's own function stands at its line, the library header's

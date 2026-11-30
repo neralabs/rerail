@@ -94,6 +94,8 @@ rerail-tape-format = { path = "../tape_format" }
 rerail-facts = { path = "../facts", default-features = false }
 rerail-lang = { path = "../lang", default-features = false }
 rerail-prof = { path = "../prof" }
+# A kernel's build as its source declares it (`declared::source_for`: the label sweep's).
+rerail-ukl = { path = "../ukl" }
 # The join program's Rust on the host, and the texts it was written from (`program_pipe`: another is fatal); its
 # stage counts (`stage_prof`, a measurement aid): the stratum a device run's items are counted by; and the digest of
 # the label source `label_parents`' Rust was written from (`rust_tests`).

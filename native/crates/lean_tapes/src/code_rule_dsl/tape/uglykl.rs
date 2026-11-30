@@ -9,6 +9,11 @@
 //! header's text. A rule over the expansion reports at the kernel's lines. A kernel includes the library headers it
 //! uses (`<ukl/...>`); nothing else is read, so a header the library does not carry is missing and the kernel embeds
 //! no program.
+//!
+//! A kernel's builds (`UKL_BUILD(name, "DEFINES")`, `rerail_ukl::declared`) are programs too: one expansion with each
+//! build's defines, standing at its `UKL_BUILD` line (that line's `code` node), beside the expansion without any, which
+//! stands at the kernel's root. A rule reads a build's kernels from the program at its line: the build is the line's
+//! name.
 
 use crate::code_rule_dsl::embed::host::HostNode;
 use crate::code_rule_dsl::embed::segments::SegmentMap;
@@ -75,23 +80,59 @@ pub struct Preprocessed;
 /// The kernel's path as the preprocessor reads it: its own includes (`"..."`) are none of the library's.
 const MAIN: &str = "/<kernel>/kernel.uglykl";
 
+/// The kernel's name as its builds are declared (`declared::declarations_of`).
+const NAME: &str = "kernel.uglykl";
+
 impl Embedder for Preprocessed {
     fn build(&self, _root: HostNode<'_>, source: &str, budget: &dyn Fn() -> bool) -> Option<Program> {
-        let (x, paths) = rerail_ukl::Preprocess::vector().file(MAIN, source).expanded(MAIN).ok()?;
-        let main = paths.iter().position(|p| p == MAIN)? as u32;
-        let text = String::from_utf8(x.text.clone()).ok()?;
-        let mut segments = segments(&x, main, source);
-        segments.index();
-        let dialect = GrammarDialect::UglyklExpanded;
-        let grammar = Grammar::embedded(dialect).ok()?;
-        let read = rerail_c_lean::tape_of_tokens_into(text.as_bytes(), &x.toks, rerail_c_lean::Dialect::C, &mut super::formats::lean_named(&grammar, &Source::from(text.as_str()), budget, rerail_c_lean::names));
-        let parse = match read {
-            Ok(Ok(tape)) => Parse::Tape(tape),
-            // A unit the lean parser refuses is tree-sitter's, as any C file's is.
-            _ => Parse::read_program(dialect, &text, &segments, budget)?,
-        };
-        Some(Program { dialect, parse, text, segments, host_errors: Vec::new(), at: None })
+        expansion(source, &[], None, budget)
     }
+
+    /// The expansion without a build's defines, then each build's the kernel declares (one written in it: a build is
+    /// declared by `UKL_BUILD`, so a kernel without the word declares none and is not preprocessed again).
+    fn build_all(&self, root: HostNode<'_>, source: &str, budget: &dyn Fn() -> bool) -> Vec<Program> {
+        let mut out: Vec<Program> = self.build(root, source, budget).into_iter().collect();
+        if !source.contains("UKL_BUILD") {
+            return out;
+        }
+        let Ok(declared) = rerail_ukl::declared::declarations_of(NAME, source) else { return out };
+        let here = format!("{}{NAME}", rerail_ukl::declared::SOURCES);
+        for b in declared.builds.iter().filter(|b| b.file == here) {
+            let Some(line) = line_bytes(source, b.line) else { continue };
+            out.extend(expansion(source, &b.defines, Some(line), budget));
+        }
+        out
+    }
+}
+
+/// The bytes of line `line` (from 1) of `source`, without its end.
+fn line_bytes(source: &str, line: u32) -> Option<std::ops::Range<usize>> {
+    let start = if line <= 1 { 0 } else { source.match_indices('\n').nth(line as usize - 2)?.0 + 1 };
+    let end = source[start..].find('\n').map_or(source.len(), |k| start + k);
+    (start < end).then_some(start..end)
+}
+
+/// The kernel's expansion with `defines` (a build's; none: the kernel's own), standing at `at` (a build's line; `None`:
+/// the kernel's root).
+fn expansion(source: &str, defines: &[(String, Option<String>)], at: Option<std::ops::Range<usize>>, budget: &dyn Fn() -> bool) -> Option<Program> {
+    let mut p = rerail_ukl::Preprocess::vector().file(MAIN, source);
+    for (n, v) in defines {
+        p = p.define(n, v.as_deref());
+    }
+    let (x, paths) = p.expanded(MAIN).ok()?;
+    let main = paths.iter().position(|p| p == MAIN)? as u32;
+    let text = String::from_utf8(x.text.clone()).ok()?;
+    let mut segments = segments(&x, main, source);
+    segments.index();
+    let dialect = GrammarDialect::UglyklExpanded;
+    let grammar = Grammar::embedded(dialect).ok()?;
+    let read = rerail_c_lean::tape_of_tokens_into(text.as_bytes(), &x.toks, rerail_c_lean::Dialect::C, &mut super::formats::lean_named(&grammar, &Source::from(text.as_str()), budget, rerail_c_lean::names));
+    let parse = match read {
+        Ok(Ok(tape)) => Parse::Tape(tape),
+        // A unit the lean parser refuses is tree-sitter's, as any C file's is.
+        _ => Parse::read_program(dialect, &text, &segments, budget)?,
+    };
+    Some(Program { dialect, parse, text, segments, host_errors: Vec::new(), at })
 }
 
 /// Where each stretch of the expansion `x` stands in the kernel `source` (file `main`).
@@ -165,18 +206,33 @@ mod tests {
         kernels.sort();
         assert!(kernels.len() > 20, "the tree's kernels: {}", kernels.len());
         let mut refused = Vec::new();
+        let mut builds = 0;
         for k in &kernels {
             let source = std::fs::read_to_string(k).unwrap();
-            let Ok((x, _)) = rerail_ukl::Preprocess::vector().file(super::MAIN, source.as_str()).expanded(super::MAIN) else { continue };
-            if let Err(r) = rerail_c_lean::tape_of_tokens(&x.text, &x.toks, rerail_c_lean::Dialect::C) {
-                let at = match r {
-                    rerail_c_lean::Refusal::Parse(p) | rerail_c_lean::Refusal::Lex(p) => p as usize,
-                    rerail_c_lean::Refusal::TooLarge => 0,
-                };
-                let text = String::from_utf8_lossy(&x.text[at.saturating_sub(160)..(at + 80).min(x.text.len())]).into_owned();
-                refused.push(format!("{}: {r:?}\n  ...{}", k.display(), text.replace('\n', "\n  ")));
+            // The kernel's expansion, and each of its builds' (`UKL_BUILD`): every program it embeds.
+            let mut defines: Vec<Vec<(String, Option<String>)>> = vec![Vec::new()];
+            if source.contains("UKL_BUILD") {
+                let declared = rerail_ukl::declared::declarations_of(super::NAME, &source).unwrap_or_else(|e| panic!("{}: {e}", k.display()));
+                builds += declared.builds.len();
+                defines.extend(declared.builds.into_iter().map(|b| b.defines));
+            }
+            for d in &defines {
+                let mut p = rerail_ukl::Preprocess::vector().file(super::MAIN, source.as_str());
+                for (n, v) in d {
+                    p = p.define(n, v.as_deref());
+                }
+                let Ok((x, _)) = p.expanded(super::MAIN) else { continue };
+                if let Err(r) = rerail_c_lean::tape_of_tokens(&x.text, &x.toks, rerail_c_lean::Dialect::C) {
+                    let at = match r {
+                        rerail_c_lean::Refusal::Parse(p) | rerail_c_lean::Refusal::Lex(p) => p as usize,
+                        rerail_c_lean::Refusal::TooLarge => 0,
+                    };
+                    let text = String::from_utf8_lossy(&x.text[at.saturating_sub(160)..(at + 80).min(x.text.len())]).into_owned();
+                    refused.push(format!("{} {d:?}: {r:?}\n  ...{}", k.display(), text.replace('\n', "\n  ")));
+                }
             }
         }
+        assert!(builds > 0, "no kernel in the tree declares a build: the runtime's sweep does (`UKL_BUILD(sweep, ...)`)");
         assert!(refused.is_empty(), "{} of {} kernels the lean parser refuses:\n{}", refused.len(), kernels.len(), refused.join("\n"));
     }
 }

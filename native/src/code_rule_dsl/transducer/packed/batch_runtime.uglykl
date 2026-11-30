@@ -3,8 +3,10 @@
 // (`<ukl/tape_view.h>`), after the loader's choice of reads and format read (`metal_program_backend::VIEW_PIECES`). The JIT splices its own text at the markers (`/*FETCH*/`, `/*JIT_SUPPORT*/`,
 // `/*JIT_CONTEXT*/`, `/*JIT_OUTPUT_CONTEXT*/`, the opcode switch and the output call), whose bodies it pastes into
 // its step functions: they are written in `run_task_in`'s names. The label passes' sweep is its last kernel
-// (`label_sweep`, with `RERAIL_SWEEP`).
+// (`label_sweep`, in build `sweep`).
 #include <ukl/tape_view.h>
+// The sweep's build: the interpreter with `label_sweep`, its labels read as they are marked (`RERAIL_SWEEP`).
+UKL_BUILD(sweep, "RERAIL_SWEEP")
 #define NONE 0xffffffffu
 #define FORMAT_VERSION 4u
 typedef struct BatchHeader { uint32_t formatVersion,taskCount,fileCount,programCount,nodeCount,childCount,supertypeCount,lineStartCount,stringCount,structuralWordCount,valueInstructionCount,captureInstructionCount,outputInstructionCount,workspaceByteCount,evaluationCount,queryBucketByteStart,schedulerByteCount,queryMemberByteStart,queuedStateByteStart,greedyEntryByteStart,markScratch,markCounts; } BatchHeader;

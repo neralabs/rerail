@@ -740,8 +740,10 @@ pub(in crate::code_rule_dsl) fn compile_sweep_cached(format: u32) -> Result<lane
         return Ok(pipeline.clone());
     }
     // The label passes' sweep, over resident tapes as their interpreter, of the batch's format: the runtime's last
-    // kernel, with the labels its tasks mark read as they are marked (`RERAIL_SWEEP`).
-    let source = format!("#define RERAIL_SWEEP 1\n{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
+    // kernel, in the build its source declares it (`UKL_BUILD(sweep, ...)`), whose defines it is compiled with. A
+    // source that does not declare it is the engine's fault, fatal as a kernel that does not compile.
+    let base = format!("{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
+    let source = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap_or_else(|e| panic!("the label sweep's build: {e}"));
     lane::device()?;
     let kernel = lane::kernel_fixed(&source, "label_sweep", Some(format));
     cached.insert(format, kernel.clone());
@@ -1203,4 +1205,20 @@ fn collect_results(mut batch: PackedBatch, totals: WorkspaceTotals, workspace: &
         output_storage,
     )?;
     Ok(PackedExecution::new(batch, page))
+}
+
+#[cfg(test)]
+mod build_tests {
+    /// The runtime's builds as its source declares them (`UKL_BUILD`): `run_batch` without a build's defines, and
+    /// `label_sweep` only in build `sweep`, which the loader compiles with `RERAIL_SWEEP` (`compile_sweep_cached`).
+    #[test]
+    fn the_runtime_declares_its_sweep_in_build_sweep() {
+        let base = format!("{}{}", super::resident_prefix(16), super::kernel_source(super::INTERPRETER_FETCH, None, "", ""));
+        let d = rerail_ukl::declared::declarations_of("batch_runtime.uglykl", &base).unwrap();
+        let named: Vec<(&str, Option<&str>)> = d.kernels.iter().map(|k| (k.name.as_str(), k.build.as_deref())).collect();
+        assert_eq!(named, [("run_batch", None), ("label_sweep", Some("sweep"))]);
+        assert_eq!(d.builds.iter().map(|b| (b.name.as_str(), b.prefix())).collect::<Vec<_>>(), [("sweep", "#define RERAIL_SWEEP 1\n".to_owned())]);
+        let sweep = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap();
+        assert_eq!(sweep, format!("#define RERAIL_SWEEP 1\n{base}"));
+    }
 }
