@@ -1,0 +1,620 @@
+# A scoring spec: lenses hold criteria, a criterion holds pass, fail or not-applicable predicates.
+version: 0.1.0
+status: draft
+target_reader: >-
+  A Rerail maintainer with ten minutes, who must decide from the pull request's page whether the
+  change is worth their review now, what it asks them to decide, and whether its proof holds. And
+  the coding agent that builds the pull request, which checks its own work against each line here
+  before it asks for that time.
+
+goal: >-
+  A pull request a maintainer can decide on from its own page: one purpose that was agreed where
+  CONTRIBUTING.md asks for it, proof anyone can rerun, a description that leads with the decision,
+  a head that is current with main, text a reader outside the author's session understands, and an
+  author who answers review in the same pull request. The rubric states what CONTRIBUTING.md and
+  REVIEW.md already require and adds what the maintainers' reviews of agent-built pull requests
+  asked for most often. It replaces neither file: where they say more, they stand.
+
+identity:
+  id: rerail-pull-request
+  title: Rerail pull request rubric
+  status: draft
+  summary: >-
+    A checklist rubric for one pull request on Rerail: 11 criteria in 7 lenses, 53 pass, fail or
+    not-applicable predicates. Each predicate is either mechanical (a command, CI or GitHub's own
+    state decides it) or judged (a reader decides it from the page, the diff and the linked issue).
+    Scored per criterion as passes over applicable predicates.
+  created: '2026-11-30'
+  last_changed: '2026-11-30'
+
+subject:
+  noun: pull request
+  noun_plural: pull requests
+  kinds:
+    - bug_fix
+    - feature
+    - refactor
+    - documentation
+    - tests
+    - pack
+    - dependency
+
+thresholds:
+  item_accept: 1.0
+  task_success: null
+
+reporting:
+  primary_metric: composite
+  declared_outputs:
+    - name: composite
+      interpretation: >-
+        Mean over the applicable criteria of each criterion's passes over applicable predicates. A
+        pull request is ready for a maintainer at 1.0: every applicable predicate passes. Below
+        that, the failed predicates are the work left.
+      direction: higher_is_better
+    - name: failed_predicates
+      interpretation: >-
+        The ids of the predicates that failed, each with the line of the page, diff or run that
+        shows it. This is the report an author acts on.
+      direction: diagnostic
+    - name: mechanical_pass_rate
+      interpretation: >-
+        Passes over applicable predicates among the mechanical ones alone. It needs no judge, so an
+        author can read it before asking anyone.
+      direction: diagnostic
+
+judge:
+  system_prompt: >-
+    You are checking one pull request on the Rerail repository against a checklist. You have the
+    pull request's title and description, its commits and their messages, its diff, the state of
+    its checks, the issue it links, and the list of other open pull requests with the files each
+    changes. Answer every predicate with pass, fail or n/a, and quote the line that decides it.
+
+
+    Verify, do not trust. A description that says a test fails without the change is not evidence
+    that one does: find the test in the diff. A sentence that says "every" or "never" passes only
+    when the proof covers every case it names. Where a predicate is mechanical, read the check's
+    result or the repository's state, not what the description says about it.
+
+
+    Use n/a only where the predicate allows it and the pull request's kind makes it not apply: say
+    why in one clause. When the page does not give you what you need to decide, the answer is
+    fail, since a maintainer would have to ask.
+
+changelog:
+  - version: 0.1.0
+    date: '2026-11-30'
+    compatibility: MODEL
+    summary: >-
+      First draft, for the maintainers' review: seven lenses drawn from CONTRIBUTING.md, REVIEW.md
+      and the maintainers' reviews of agent-built pull requests in November 2026.
+
+lenses:
+  - id: purpose
+    title: One purpose, agreed before the code
+    summary: >-
+      A maintainer reviews one thing at a time. The pull request does one thing that somebody asked
+      for, and it is the smallest whole unit that does it. Work nobody agreed to may be closed
+      however good it is (CONTRIBUTING.md, "Start with an issue").
+    criteria:
+      - id: agreed
+        title: The work was asked for
+        predicates:
+          - id: agreed.1
+            text: >-
+              The description's first lines link the issue the pull request resolves (`Fixes #n`),
+              or the change is one CONTRIBUTING.md lets go straight to a pull request.
+            judge_instruction: >-
+              Pass when a closing link to an issue of this repository is present, or the change is
+              a typo or documentation fix, a bug fix with a test that fails without it, or a rule's
+              false positive or negative with the triggering code as a test. Fail otherwise.
+            tier: judged
+          - id: agreed.2
+            text: >-
+              A change to how Rerail behaves, to a format, to the API or to what a pack publishes
+              was agreed with a maintainer in its issue before the code was written.
+            judge_instruction: >-
+              Pass when the linked issue shows a maintainer agreeing to the approach before the
+              branch's first commit. n/a for the changes that need no issue. Fail when the
+              agreement is missing, or comes after the code.
+            tier: judged
+            na_allowed: true
+          - id: agreed.3
+            text: >-
+              The issue is assigned to the author, so nobody else builds the same thing.
+            judge_instruction: >-
+              Pass when the linked issue's assignees include the pull request's author. n/a when
+              no issue is needed. Read the issue's state, not the description.
+            tier: mechanical
+            na_allowed: true
+      - id: one_purpose
+        title: One purpose, one whole unit
+        predicates:
+          - id: one_purpose.1
+            text: >-
+              The purpose can be said in one sentence with no "and", and every change in the diff
+              serves it.
+            judge_instruction: >-
+              Write the purpose from the title. Fail when the diff holds a change that sentence does
+              not cover, or when the title needs two clauses for two outcomes.
+            tier: judged
+          - id: one_purpose.2
+            text: >-
+              A bug fix carries only what stops the bug. What else the author found is another
+              pull request.
+            judge_instruction: >-
+              For a bug fix, fail when the diff also moves, renames, cleans up or adds behaviour the
+              issue does not ask for. n/a for other kinds.
+            tier: judged
+            na_allowed: true
+            applies_to:
+              - bug_fix
+          - id: one_purpose.3
+            text: >-
+              Refactoring and behaviour changes are in separate pull requests.
+            judge_instruction: >-
+              Fail when one diff both restructures code and changes what a person or a caller gets.
+              A move a fix cannot be made without passes when the description says so.
+            tier: judged
+          - id: one_purpose.4
+            text: >-
+              It is a whole unit: a reviewer can review it, test it, merge it and revert it alone.
+              It was not cut from a larger change only to be smaller.
+            judge_instruction: >-
+              Fail when the description says another pull request must land for this one to be
+              useful or testable, or when the diff adds an interface that only a later pull request
+              uses. Size alone never fails this.
+            tier: judged
+          - id: one_purpose.5
+            text: >-
+              It does not stand on another open pull request, or it says which one and why it
+              cannot wait for it to merge.
+            judge_instruction: >-
+              Pass when its base is main and its commits hold no other open pull request's commits,
+              or when "How it fits" names the pull request it stands on and the reason.
+            tier: judged
+
+  - id: proof
+    title: Proof a reviewer can rerun
+    summary: >-
+      The maintainers praised evidence and corrected everything around it: tests that prove less
+      than they say, an operating system never run, the worst case not measured, and sentences
+      stronger than the runs behind them. Each line here is one of those corrections.
+    criteria:
+      - id: tests
+        title: Tests that can fail
+        predicates:
+          - id: tests.1
+            text: >-
+              A test fails without the change and passes with it, and the description names it.
+            judge_instruction: >-
+              Find the named test in the diff and read what it asserts. Fail when no test is named,
+              or the named test would pass on main. n/a for documentation only.
+            tier: judged
+            na_allowed: true
+            applies_to:
+              - bug_fix
+              - feature
+              - pack
+          - id: tests.2
+            text: >-
+              Each new case checks the behaviour through the code that runs in the product, and
+              fails when the line it guards is removed.
+            judge_instruction: >-
+              Fail for a case that asserts on a message's text where the behaviour could be run, on
+              a stand-in never shown to behave like the real thing, or on a value that cannot differ.
+              Reward the check, not the count of cases.
+            tier: judged
+            na_allowed: true
+            anti_gaming: true
+          - id: tests.3
+            text: >-
+              A change to what the engine parses, resolves or reports has a Rust test in `native/`
+              that fails without it.
+            judge_instruction: >-
+              n/a when the diff touches nothing under `native/`. Otherwise find the Rust test.
+            tier: judged
+            na_allowed: true
+          - id: tests.4
+            text: >-
+              Each changed test file ran 30 times in a row with no failure on every operating
+              system CI runs it on, beside the test files that share its CI shard.
+            judge_instruction: >-
+              Pass when "How you tested it" gives, per changed test file and per operating system,
+              the count of runs and of failures, and each is 30 of 30. n/a when no test file changed.
+            tier: judged
+            na_allowed: true
+      - id: runs
+        title: Runs with their counts
+        predicates:
+          - id: runs.1
+            text: >-
+              `npm run check` and `npm test` pass at the head, with `npm run build` run first.
+            judge_instruction: >-
+              Read the result of the required check `CI result` at the head commit. Pass only when it
+              succeeded at that commit.
+            tier: mechanical
+          - id: runs.2
+            text: >-
+              The change ran on Linux and on Windows. It ran on macOS too, or the description says
+              it did not.
+            judge_instruction: >-
+              Pass when "How you tested it" names each operating system with what ran there, and
+              says in words when macOS was not run. Fail when an operating system the change can
+              behave differently on is neither run nor named.
+            tier: judged
+          - id: runs.3
+            text: >-
+              A claim about speed, memory or load rests on a measurement with its method: what ran,
+              on what kind of machine, how many times, with main and the change measured in the
+              same job.
+            judge_instruction: >-
+              n/a when the pull request makes no such claim. Fail when a figure has no method, when
+              the two sides ran on different machines or at different times, or when one run stands
+              for a rate.
+            tier: judged
+            na_allowed: true
+          - id: runs.4
+            text: >-
+              The worst realistic case was measured or named: the largest repository, list or file
+              the change will meet in use.
+            judge_instruction: >-
+              n/a when the change's cost does not grow with any input. Otherwise pass when the
+              description says which input is the worst a person would have and what the change
+              does there, by a run or by stated reasoning.
+            tier: judged
+            na_allowed: true
+          - id: runs.5
+            text: >-
+              The description lists what was not run and what is not known.
+            judge_instruction: >-
+              Pass when a part named for it exists and is specific. A pull request that claims
+              nothing was left out passes only when the proof above covers every claim.
+            tier: judged
+      - id: claims
+        title: Sentences no stronger than the runs
+        predicates:
+          - id: claims.1
+            text: >-
+              No sentence in the description, the release note or a code comment claims more than a
+              run shows.
+            judge_instruction: >-
+              Read each "always", "never", "every", "no longer" and "cannot". Fail when a case the
+              proof does not cover would make the sentence false.
+            tier: judged
+            anti_gaming: true
+          - id: claims.2
+            text: >-
+              Every figure names the run it came from and the size it was measured at.
+            judge_instruction: >-
+              Fail when a number appears with no run, or is quoted for one size and was measured at
+              another. n/a when the description holds no figure.
+            tier: judged
+            na_allowed: true
+
+  - id: description
+    title: A description a maintainer can decide from
+    summary: >-
+      A maintainer closed a set of pull requests because none said how it fits with the others or
+      whether it is worth landing: "that sorting belongs to the author, before review". The
+      description answers those two questions first, inside the repository's own template.
+    criteria:
+      - id: opening
+        title: What a reader meets first
+        predicates:
+          - id: opening.1
+            text: >-
+              It keeps the repository's template: the issue line, "What and why", "How you tested
+              it" and the checklist.
+            judge_instruction: >-
+              Pass when the four parts are present under their own names. Added parts do not fail it.
+            tier: mechanical
+          - id: opening.2
+            text: >-
+              It opens with the one decision it asks of the reviewer and the author's
+              recommendation.
+            judge_instruction: >-
+              Pass when the first screen holds one question a maintainer can answer yes or no, and
+              what the author recommends. Fail for a summary with no decision.
+            tier: judged
+          - id: opening.3
+            text: >-
+              A table gives, for each change: what the code was meant to do and where that is
+              written, what was found and by which run, and what the pull request does now.
+            judge_instruction: >-
+              Pass when the table sits in the first screen, has a row per change, and each cell is
+              true and clear read alone. A reader who stops after it must know what changes.
+            tier: judged
+          - id: opening.4
+            text: >-
+              "How it fits" says whether it stands alone, what it needs, what needs it, and which
+              open work it overlaps.
+            judge_instruction: >-
+              Pass when all four are answered, "nothing" included where true. Fail when a reviewer
+              would have to work out its place among other pull requests.
+            tier: judged
+          - id: opening.5
+            text: >-
+              "Why it is worth landing" says who meets the problem, how often, with evidence, and
+              what not landing costs.
+            judge_instruction: >-
+              Fail when the worth is stated for the code ("cleaner", "more robust") and not for a
+              person who uses Rerail or works on it.
+            tier: judged
+      - id: body
+        title: What a reader can check
+        predicates:
+          - id: body.1
+            text: >-
+              It shows where the change lands: the files or modules, and what each does in the
+              change.
+            judge_instruction: >-
+              Pass for a short map a reviewer can follow into the diff. Fail when the diff's files
+              are more than the map names.
+            tier: judged
+          - id: body.2
+            text: >-
+              Each decision that matters is shown with the options considered, what each costs,
+              the evidence, and what would change the choice.
+            judge_instruction: >-
+              n/a when the change makes no choice between ways. Fail when an option a reviewer would
+              ask about is missing, or the chosen way is only asserted.
+            tier: judged
+            na_allowed: true
+          - id: body.3
+            text: >-
+              The rule-file format, the API and installed packs keep working, or it says what
+              changes and how people upgrade.
+            judge_instruction: >-
+              Pass when the description states compatibility in words, and the diff bears it out.
+            tier: judged
+          - id: body.4
+            text: >-
+              Each question left for a maintainer is one only a maintainer can answer. What the
+              code and the release history settle, the author decided and wrote down here.
+            judge_instruction: >-
+              Fail when the description asks a question its own diff, the tags or the documents
+              answer. Fail when a product ruling is taken silently.
+            tier: judged
+          - id: body.5
+            text: >-
+              The part in view reads in five minutes: about 1,000 words. Longer evidence is folded.
+            judge_instruction: >-
+              Count the words outside folded sections. Pass at 1,200 or fewer.
+            tier: mechanical
+
+  - id: currency
+    title: Current with main and with other open work
+    summary: >-
+      In the maintainers' reviews of agent-built pull requests, each one that ended in "changes
+      requested" had met a head that had fallen behind main. A pull request is read against the
+      main of the day it is read.
+    criteria:
+      - id: with_main
+        title: Nothing stale
+        predicates:
+          - id: with_main.1
+            text: >-
+              Its head merges with today's main with no merge conflict.
+            judge_instruction: >-
+              Read GitHub's merge state for the pull request. Pass when it reports no merge conflict.
+            tier: mechanical
+          - id: with_main.2
+            text: >-
+              Where main changed a file this change also changes, both sides were read, and the
+              description says what each does there and that both hold.
+            judge_instruction: >-
+              List the files changed on both sides since the branch last took main. n/a when there
+              are none. Fail when one is not named in the description.
+            tier: judged
+            na_allowed: true
+          - id: with_main.3
+            text: >-
+              It names every open pull request that changes a file it changes, and says how the two
+              merge.
+            judge_instruction: >-
+              Compare the diff's files with the files of every open pull request. Fail for one the
+              description leaves out. n/a when none shares a file.
+            tier: mechanical
+            na_allowed: true
+          - id: with_main.4
+            text: >-
+              No sentence describes main as it was. What the description, the comments and the
+              release note say of main is true at the head.
+            judge_instruction: >-
+              Check each statement about main's behaviour, a line number or another pull request's
+              state against the head. Fail for one that a later merge made false.
+            tier: judged
+          - id: with_main.5
+            text: >-
+              It uses no design an accepted decision record rules out, and cites the records it
+              read where it touches their subject.
+            judge_instruction: >-
+              n/a when no decision record covers the area. Fail when the change repeats an approach
+              a record or a maintainer's earlier ruling declined.
+            tier: judged
+            na_allowed: true
+
+  - id: outside_reader
+    title: Text for a reader outside the author's session
+    summary: >-
+      Everything here is public the moment it is pushed, and a squash-merged message cannot be
+      changed afterwards. A maintainer reads it with none of the context an agent's session held.
+    criteria:
+      - id: plain_text
+        title: Public, plain and current
+        predicates:
+          - id: plain_text.1
+            text: >-
+              The title says what a person gets, as `Area: outcome`, with no ticket id.
+            judge_instruction: >-
+              Pass when the title names an area of Rerail and an outcome a person could observe.
+              Fail for a title that names the mechanism only.
+            tier: judged
+          - id: plain_text.2
+            text: >-
+              The description, commit messages, comments, fixtures and any attached trace hold
+              only approved Rerail context (CONTRIBUTING.md, "Keeping private context out").
+            judge_instruction: >-
+              Search them for private project names, customer names, internal ticket ids and URLs,
+              personal paths and usernames. One hit fails it. `npm run check:internal-refs` covers
+              tracked files only: read the rest.
+            tier: judged
+            bounded_failures: 0
+          - id: plain_text.3
+            text: >-
+              No word needs the author's working session to be understood: no task or agent names,
+              no round or candidate numbers, no machine names.
+            judge_instruction: >-
+              Read as someone who saw nothing but this page. Fail for a term defined nowhere in the
+              repository or the page.
+            tier: judged
+          - id: plain_text.4
+            text: >-
+              Every commit message, merge commits included, is a plain sentence about the change.
+            judge_instruction: >-
+              Read every commit the pull request adds. Fail for a machine name, a personal path, a
+              working nickname for the branch, or a message that says nothing ("fix", "wip").
+            tier: judged
+          - id: plain_text.5
+            text: >-
+              The release note says what changed for the person upgrading, in at most 60 words,
+              with no hash, ticket or pull request number.
+            judge_instruction: >-
+              n/a when the change needs no changeset or changelog entry. Otherwise read CI's
+              release-note check at the head.
+            tier: mechanical
+            na_allowed: true
+          - id: plain_text.6
+            text: >-
+              Documents that described the old behaviour are updated in this pull request.
+            judge_instruction: >-
+              Search `README.md` and `docs/` for the behaviour the change replaces. Fail when a page
+              still describes it.
+            tier: judged
+          - id: plain_text.7
+            text: >-
+              Words Rerail defines in CONTEXT.md are used as defined there.
+            judge_instruction: >-
+              Fail when the page uses Rule, Violation, Audit, Rule Mode or another defined term for
+              something else, or invents a second name for one.
+            tier: judged
+
+  - id: review
+    title: Conduct while it is under review
+    summary: >-
+      A pull request is a conversation the author keeps short. The maintainers asked for drafts
+      opened early, follow-ups closed where they were raised, and a branch that holds still while
+      someone reads it.
+    criteria:
+      - id: conduct
+        title: One conversation, in one place
+        predicates:
+          - id: conduct.1
+            text: >-
+              It opened as a draft and was marked ready only once CI passed at its head.
+            judge_instruction: >-
+              Read the pull request's events. Pass when the ready mark comes after a passing run of
+              the required check at the same head.
+            tier: mechanical
+          - id: conduct.2
+            text: >-
+              Every finding of the automated reviewer is closed in this pull request before a
+              maintainer is asked to read it, nits included.
+            judge_instruction: >-
+              Pass when the reviewer's newest review at the head lists no blocker, follow-up or nit,
+              or each one is answered by a commit the author's reply names.
+            tier: judged
+          - id: conduct.3
+            text: >-
+              A follow-up a reviewer names is resolved in this pull request while it is open, not
+              in a second one.
+            judge_instruction: >-
+              Fail when a point a reviewer raised here is answered by "in a later pull request"
+              without that reviewer's agreement.
+            tier: judged
+            na_allowed: true
+          - id: conduct.4
+            text: >-
+              A maintainer's review is answered before the author starts other work: in words, and
+              with commits that each name the point they answer.
+            judge_instruction: >-
+              n/a before the first review by a person. Pass when every point has a reply that says
+              what was done and in which commit, or why not.
+            tier: judged
+            na_allowed: true
+          - id: conduct.5
+            text: >-
+              The branch is never force-pushed, and takes no commit between a review and the
+              author's answer to it other than that answer.
+            judge_instruction: >-
+              Read the pull request's events for a forced push. One fails it.
+            tier: mechanical
+            bounded_failures: 0
+          - id: conduct.6
+            text: >-
+              Once a maintainer pushes to the branch or says they will finish it, the author
+              pushes nothing more to it.
+            judge_instruction: >-
+              n/a when no maintainer has pushed or said so. Fail for an author's commit after it.
+            tier: mechanical
+            na_allowed: true
+          - id: conduct.7
+            text: >-
+              A pull request or an issue the team closed is not reopened or sent again without a
+              maintainer's word.
+            judge_instruction: >-
+              Search closed pull requests and issues for the same change. Fail when this one
+              repeats a closed one and links no maintainer's agreement.
+            tier: judged
+          - id: conduct.8
+            text: >-
+              The author has at most five pull requests open that wait on a maintainer.
+            judge_instruction: >-
+              Count the author's open pull requests that are ready for review and that the automated
+              reviewer cannot approve alone. Pass at five or fewer, this one included.
+            tier: mechanical
+
+  - id: floor
+    title: The repository's own floor
+    summary: >-
+      CONTRIBUTING.md and REVIEW.md are the floor, and this rubric does not restate them line by
+      line. These four predicates check that the floor was met.
+    criteria:
+      - id: repository_floor
+        title: CONTRIBUTING.md and REVIEW.md
+        predicates:
+          - id: repository_floor.1
+            text: >-
+              Every box of the template's checklist is ticked, and each tick is true.
+            judge_instruction: >-
+              Check each ticked box against the diff: the licence check, the tests, the documents,
+              the changeset or changelog entry, the npm page. An untrue tick fails it.
+            tier: judged
+            bounded_failures: 0
+          - id: repository_floor.2
+            text: >-
+              Nothing under "What blocks a merge here" in REVIEW.md applies to the diff.
+            judge_instruction: >-
+              Read the diff against each blocker: third-party material without provenance, pack data
+              tracked or missing, hand edits to generated files, language branching outside an
+              Engine Adapter, misplaced rule documents, engine behaviour without a Rust test,
+              unrecorded grammar changes, unevaluated rules shipped.
+            tier: judged
+            bounded_failures: 0
+          - id: repository_floor.3
+            text: >-
+              The required check `CI result` passed at the head commit.
+            judge_instruction: >-
+              Read the check's conclusion at the head. A red job that is not the change's own is
+              still a fail until it passes: say which job and why it is not the change's.
+            tier: mechanical
+          - id: repository_floor.4
+            text: >-
+              A change on a high-risk path of REVIEW.md says so in the description, and asks for a
+              person's review.
+            judge_instruction: >-
+              Compare the diff's paths with REVIEW.md's `highRiskPaths`. n/a when none matches.
+              Fail when one matches and the description does not name it.
+            tier: mechanical
+            na_allowed: true

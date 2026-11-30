@@ -501,6 +501,11 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
 Whoever merges the Release pull request checks the same of the release as a whole
 ([docs/release.md](docs/release.md#before-merging)).
 
+If a coding agent builds your pull request, check it against the
+[pull request rubric](docs/pull-request-rubric/README.md) before you ask for review: it adds what the maintainers'
+reviews of agent-built pull requests asked for most often. It is a draft under the maintainers' review, and where it
+and this guide differ, this guide stands.
+
 ### Keeping private context out
 
 The repository, its pull requests and its CI logs are public. A contribution carries only context approved for Rerail:

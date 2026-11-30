@@ -1,0 +1,123 @@
+# What the review page shows beside the rubric: how the lenses map to a pull request's life, to the
+# parts of its description and to their sources, and the questions the maintainers are asked to
+# settle. The rubric itself (pull-request.scoring-spec.yaml) holds every requirement; nothing here
+# adds one.
+
+stages:
+  - id: issue
+    title: Issue
+    note: The work is asked for and assigned.
+    lenses: [purpose]
+  - id: build
+    title: Branch and proof
+    note: One purpose, with tests and runs.
+    lenses: [purpose, proof]
+  - id: describe
+    title: Description
+    note: The page a maintainer decides from.
+    lenses: [description, outside_reader]
+  - id: draft
+    title: Draft
+    note: Opened early; CI runs; main is taken.
+    lenses: [currency, floor]
+  - id: reviewer
+    title: Automated review
+    note: Every finding closed, nits included.
+    lenses: [review]
+  - id: maintainer
+    title: Maintainer
+    note: Answered in this pull request.
+    lenses: [review, currency]
+  - id: merge
+    title: Squash merge
+    note: One unit of merge and of revert.
+    lenses: [floor]
+
+anatomy:
+  - part: The decision asked, and the recommendation
+    predicates: [opening.2]
+    where: first lines
+  - part: "Intent, and the gap: a row per change"
+    predicates: [opening.3]
+    where: first screen
+  - part: "Fixes #n"
+    predicates: [agreed.1, opening.1]
+    where: template
+  - part: What and why
+    predicates: [opening.1, one_purpose.1]
+    where: template
+  - part: How it fits
+    predicates: [opening.4, with_main.2, with_main.3, one_purpose.5]
+    where: added
+  - part: Why it is worth landing
+    predicates: [opening.5]
+    where: added
+  - part: Where it lands
+    predicates: [body.1]
+    where: added
+  - part: Decisions, with their options
+    predicates: [body.2, body.4, with_main.5]
+    where: added
+  - part: Compatibility and upgrade
+    predicates: [body.3]
+    where: template checklist
+  - part: How you tested it
+    predicates: [tests.1, tests.4, runs.2, runs.3, runs.4, runs.5]
+    where: template
+  - part: Checklist
+    predicates: [repository_floor.1]
+    where: template
+
+sources:
+  purpose:
+    - CONTRIBUTING.md, "Start with an issue", "Large changes"
+    - "A maintainer's review: a whole feature is the unit, and size is a signal, never a limit"
+    - "A maintainer's review: a bug fix carries only what stops the bug"
+  proof:
+    - CONTRIBUTING.md, "Before you open a pull request"
+    - REVIEW.md, "Engine behaviour without a Rust test"
+    - "The maintainers' reviews of eleven pull requests: tests that prove less than they say, macOS not run, the worst case not measured, sentences stronger than the evidence"
+  description:
+    - .github/pull_request_template.md
+    - "A maintainer's closing note: how it fits with the others and whether it is worth landing belong to the author, before review"
+    - "A maintainer on the intent table: at a glance it gives the pull request's delta"
+  currency:
+    - "The maintainers' reviews: every 'changes requested' met a head behind main"
+    - "A maintainer's review: a design a decision record had ruled out"
+  outside_reader:
+    - CONTRIBUTING.md, "Keeping private context out"
+    - REVIEW.md, "What rerail is" (terms as CONTEXT.md defines them)
+    - "The maintainers' feedback: write for a reader outside the author's session"
+  review:
+    - CONTRIBUTING.md, "Contribution flow", "AI tools and automated accounts"
+    - "A maintainer's request: resolve follow-ups in the pull request that drew them, while it is a draft"
+    - "A maintainer's request: open early as a draft, so the team can look and contribute"
+  floor:
+    - CONTRIBUTING.md, "Before you open a pull request"
+    - REVIEW.md, "What blocks a merge here", "High-risk areas"
+
+open_questions:
+  - id: Q1
+    about: thresholds.item_accept
+    question: Is "ready for a maintainer" every applicable predicate passing (1.0), or a lower bar with a named set that must pass?
+    proposed: 1.0. A predicate that cannot pass is said in the description (runs.5), so a maintainer never finds the gap first.
+  - id: Q2
+    about: tests.4
+    question: Is 30 runs in a row per changed test file, per operating system, the right count for an agent-built pull request?
+    proposed: Keep 30 for agents, who can afford it. It has caught every flaky case we shipped before a maintainer did.
+  - id: Q3
+    about: conduct.8
+    question: How many pull requests may one author have waiting on a maintainer at once?
+    proposed: Five. The number is yours to set; the rubric needs one.
+  - id: Q4
+    about: runs.2
+    question: Must an agent run macOS itself, or is saying it did not enough?
+    proposed: Saying so is enough today. Agents here have no macOS machine, and a maintainer runs it.
+  - id: Q5
+    about: placement
+    question: Where does the rubric live, and what does CONTRIBUTING.md say of it?
+    proposed: The spec and its rendered page under docs/, with one paragraph in CONTRIBUTING.md, "Before you open a pull request", that sends coding agents to it.
+  - id: Q6
+    about: scoring
+    question: Should the automated reviewer score each pull request against it and post the failed predicates?
+    proposed: Yes, as a comment and not as a blocker at first. The mechanical predicates need no judge and can run in CI.
