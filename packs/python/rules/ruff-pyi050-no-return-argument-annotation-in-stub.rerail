@@ -19,9 +19,13 @@ PYI050(t) :- kind(f, "function_definition"), applies(f), sig_param(f, _, _, _, _
     within(t, f), (typing_sym(t, "NoReturn") ; noreturn_str(t)).
 // noreturn_str(t): t is a parameter's string annotation that parses to NoReturn. The parse is asked for the t that
 // str_param binds, the string annotations only: in PYI050's own body, `within(t, f)` would ask for every node of
-// every def.
+// every def. A value that starts with a space or a tab (`"\tNoReturn"`) is no type to Ruff, which parses it as a
+// bare expression (F722).
 .decl noreturn_str(t: node)
-noreturn_str(t) :- str_param(t), parsed(t, "annotation", r), type_bare(r, n), typing_sym(n, "NoReturn").
+noreturn_str(t) :- str_param(t), !lead_space(t), parsed(t, "annotation", r), type_bare(r, n), typing_sym(n, "NoReturn").
+.decl lead_space(t: node)
+lead_space(t) :- str_param(t), (kind(t, "string"), str(t, x) ; kind(t, "concatenated_string"), child(t, p, 0), str(p, x)),
+    match("[ \\t][\\s\\S]*", x).
 .decl str_param(t: node)
 str_param(t) :- kind(f, "function_definition"), sig_param(f, _, _, _, _, a, _), !unset(a), type_bare(a, t), within(t, f),
     str_node(t).

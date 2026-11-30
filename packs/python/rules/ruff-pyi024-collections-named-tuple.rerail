@@ -18,8 +18,9 @@
 PYI024(e) :- ast_name(e, x), expr_ctx(e, "load"), ruff_qual(e, "collections.namedtuple"), !deleted(e, x).
 PYI024(e) :- kind(e, "attribute"), ruff_qual(e, "collections.namedtuple"), !root_deleted(e).
 PYI024(e) :- case_value_name(e, q), (q = "collections.namedtuple" ; prefix("collections.namedtuple.", q)).
-// tree-sitter reads `[*collections.namedtuple]` as the attribute `namedtuple` of the splat `*collections`.
-PYI024(e) :- attr_of(e, s, "namedtuple"), kind(s, "list_splat"), child(s, r, 0), ruff_qual(r, "collections").
+// tree-sitter reads `[*collections.namedtuple]` as the attribute `namedtuple` of the splat `*collections`; Ruff's
+// attribute starts after the `*`, at `collections`.
+PYI024(r) :- attr_of(_, s, "namedtuple"), kind(s, "list_splat"), child(s, r, 0), ruff_qual(r, "collections").
 // deleted(e, x): an unconditional `del x` comes between the import and the read e, which then reads nothing.
 .decl deleted(e: node, x: symbol)
 deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e,

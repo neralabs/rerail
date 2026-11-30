@@ -5,13 +5,16 @@
 .scope include "**/*.pyi"
 
 // Ruff PYI044 (flake8-pyi), stubs only: `from __future__ import annotations`, alone or with other features,
-// aliased or not. Stubs already read annotations lazily.
+// aliased or not. Stubs already read annotations lazily. Ruff compares the module's name alone, its dots aside, so
+// a relative `from ..__future__ import annotations` is reported too (not `.__future__.sub`).
 //   from __future__ import annotations         ← PYI044
 #include "python/typing.rerail"
 
 .violation PYI044(at: node) code "PYI044" "Delete `annotations` from this `__future__` import (and the whole line if nothing else is imported); stubs already treat annotations as forward references."
     suppress ruff "PYI044"
 PYI044(i) :- kind(i, "future_import_statement"), in_stub(i), field(i, "name", a), import_name(a, "annotations").
+PYI044(i) :- kind(i, "import_from_statement"), in_stub(i), field(i, "module_name", r), kind(r, "relative_import"),
+    child(r, m, _), kind(m, "dotted_name"), text(m, "__future__"), field(i, "name", a), import_name(a, "annotations").
 .decl import_name(a: node, x: symbol)  // the imported name of alias a: `x` or `x as y`
 import_name(a, x) :- kind(a, "dotted_name"), text(a, x).
 import_name(a, x) :- kind(a, "aliased_import"), field(a, "name", n), text(n, x).

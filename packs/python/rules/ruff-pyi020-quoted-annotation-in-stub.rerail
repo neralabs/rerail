@@ -25,10 +25,12 @@ PYI020(s) :- quoted(s), in_stub(s), parses(s).
 PYI020(q) :- quoted(s), in_stub(s), parses(s), parsed_within(s, q), quoted(q), parses(q).
 // quoted(s): a string type definition, adjacent pieces counted once at the whole (Ruff's StringLiteral). A string
 // of a parsed annotation has no plain_str row; it is a string literal (not an f-string or bytes: `"a"`, `r'a'`,
-// `u"""a"""`) by its prefix.
+// `u"""a"""`) by its prefix, its first piece's for adjacent pieces (`"list['int' '']"` holds one).
 .decl quoted(s: node)
 quoted(s) :- string_annotation(s), !inside_concat(s), (plain_str(s, _) ; kind(s, "string"), node_text(s, t),
     match("[uUrR]?[\"'][\\s\\S]*", t)).
+quoted(s) :- string_annotation(s), kind(s, "concatenated_string"), !inside_concat(s), child(s, p, 0), node_text(p, t),
+    match("[uUrR]?[\"'][\\s\\S]*", t).
 .decl inside_concat(s: node)
 inside_concat(s) :- child(c, s, _), kind(c, "concatenated_string").
 .decl parsed_within(s: node, q: node)

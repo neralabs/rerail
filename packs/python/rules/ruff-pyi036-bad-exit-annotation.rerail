@@ -70,8 +70,11 @@ pipe_sides(t, l, r) :- kind(t, "union_type"), child(t, l, 0), child(t, r, 1), !r
 .decl regrouped(r: node)  // r, the right child of a union_type, is itself an unparenthesised `|`
 regrouped(r) :- kind(r, "type"), child(r, m, 0), (kind(m, "union_type") ; kind(m, "binary_operator"), op(m, "|")).
 regrouped(r) :- kind(r, "union_type").
+// slot_type(x, i): x is the type slot i wants. `type[BaseException, ]` is no `type[BaseException]`: the trailing
+// comma makes Ruff's slice a tuple.
 .decl slot_type(x: node, i: number)
-slot_type(x, 1) :- (builtin_sub(x, "type") ; typing_subscript(x, "Type")), tsub(x, _, 0, b), pyi_sym(b, "builtins.BaseException").
+slot_type(x, 1) :- (builtin_sub(x, "type") ; typing_subscript(x, "Type")), tsub(x, _, 0, b), pyi_sym(b, "builtins.BaseException"),
+    text(x, s), !match("[\\s\\S]*,\\s*\\]", s).
 slot_type(x, 2) :- pyi_sym(x, "builtins.BaseException").
 slot_type(x, 3) :- pyi_sym(x, "types.TracebackType").
 
