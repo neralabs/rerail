@@ -6963,6 +6963,7 @@ name = "rerail-python-aot"
 version = "0.1.0"
 dependencies = [
  "rerail-python-aot",
+ "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
 ]
@@ -7693,6 +7694,9 @@ version = "0.1.0"
 [[package]]
 name = "rerail-simd8"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+]
 
 [[package]]
 name = "rerail-simdjson"

@@ -122,6 +122,57 @@ impl Nodes {
         self.start.reserve(n);
         self.stop.reserve(n);
     }
+    /// Node `i`'s code and start written in the room `reserve` made, past the nodes kept: a walk from the middle
+    /// (decision 0726) writes its chunks' nodes in any order, each at its own index; its close writes the rest
+    /// (`write_close_at`), and `assume_len` keeps them once every one is written.
+    ///
+    /// # Safety
+    /// `i` is below the room's end.
+    #[inline(always)]
+    pub unsafe fn write_open_at(&mut self, i: usize, code: u32, start: u32) {
+        // SAFETY: the caller's: within the capacity.
+        unsafe {
+            self.code.as_mut_ptr().add(i).write(code);
+            self.start.as_mut_ptr().add(i).write(start);
+        }
+    }
+    /// Node `i` whole (a leaf's), as `write_open_at` writes an open node's code and start.
+    ///
+    /// # Safety
+    /// As `write_open_at`'s.
+    #[inline(always)]
+    pub unsafe fn write_at(&mut self, i: usize, code: u32, end: u32, start: u32, stop: u32) {
+        // SAFETY: the caller's.
+        unsafe {
+            self.write_open_at(i, code, start);
+            self.write_close_at(i, end, stop);
+        }
+    }
+    /// Node `i`'s subtree end and span end, at its close (`write_open_at`'s room).
+    ///
+    /// # Safety
+    /// As `write_open_at`'s.
+    #[inline(always)]
+    pub unsafe fn write_close_at(&mut self, i: usize, end: u32, stop: u32) {
+        // SAFETY: the caller's: within the capacity.
+        unsafe {
+            self.end.as_mut_ptr().add(i).write(end);
+            self.stop.as_mut_ptr().add(i).write(stop);
+        }
+    }
+    /// The first `n` nodes kept, written in place (`write_open_at`, `write_at`, `write_close_at`).
+    ///
+    /// # Safety
+    /// Every field of every node below `n` is written, within the room.
+    pub unsafe fn assume_len(&mut self, n: usize) {
+        // SAFETY: the caller's.
+        unsafe {
+            self.code.set_len(n);
+            self.end.set_len(n);
+            self.start.set_len(n);
+            self.stop.set_len(n);
+        }
+    }
     /// No nodes, the room kept.
     pub fn clear(&mut self) {
         self.code.clear();

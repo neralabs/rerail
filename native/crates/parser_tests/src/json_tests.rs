@@ -1211,6 +1211,12 @@ fn jsonc_refusals_by_reason() {
     }
 }
 
+/// Tier 2's serial walk: its text before its chunked form (decision 0726), which walks the same loop from any place.
+fn serial_walk(tier2: &str) -> String {
+    assert!(tier2.contains("pub unsafe fn run_range<D: Out>("), "tier 2 has its chunked form");
+    tier2.split("\n// Parsing from the middle").next().expect("the tier").to_owned()
+}
+
 /// JSON's parser as Rust in simdjson's structure (`rerail_json_aot`): tier 1 and tier 2 as the Bitlex compiler writes
 /// them from the grammar, tier 1 from the lexer's statements (`bitlex_lex_rust`, stage 1) and tier 2 from the tree
 /// rules in one loop (`bitlex_rust::tier2_loop`), never from tier 2's native IR (decision 0551).
@@ -1249,7 +1255,7 @@ fn json_rust_is_current() {
         }
         assert!(std::fs::read_to_string(&path).is_ok_and(|have| have == rust), "json_aot's {file} is not the compiler's: RERAIL_BLESS=1");
     }
-    let tier2 = json_rust().1;
+    let tier2 = serial_walk(&json_rust().1);
     // An empty object or array one leaf, at its call (decision 0553): at every call of each, a value's arm.
     for (opener, kind) in [("0x7b", "object"), ("0x5b", "array")] {
         // A call's arm: the depth's test, or first the root's closer's.
@@ -1350,7 +1356,7 @@ fn json_utf8_is_simdjsons_lookup() {
     assert_eq!(l.xor, Some((0xe0, 0xf0)));
     assert_eq!(l.open, [Some(0xc0), Some(0xe0), Some(0xf0)]);
     let (tier1, _) = json_rust();
-    for part in ["static BYTE_1_HIGH", "static BYTE_1_LOW", "static BYTE_2_HIGH", "let must23 =", "if unsafe { S::to_bitmask(v) } == 0 {", "prev_incomplete = unsafe { S::gt_bits(v, max_value) };", "0xff, 0xef, 0xdf, 0xbf];"] {
+    for part in ["static BYTE_1_HIGH", "static BYTE_1_LOW", "static BYTE_2_HIGH", "let must23 =", "if s::to_bitmask(v) == 0 {", "prev_incomplete = s::gt_bits(v, max_value);", "0xff, 0xef, 0xdf, 0xbf];"] {
         assert!(tier1.contains(part), "tier 1 has no `{part}`");
     }
     for class in ["cont", "lead3", "lead4", "e0", "ed", "f0", "f4", "below_a0", "from_a0", "below_90", "from_90", "not_cont", "lead", "c0c1", "f5ff", "third", "fourth"] {
@@ -1363,7 +1369,7 @@ fn json_utf8_is_simdjsons_lookup() {
 /// place, a string with no escape written as its node and its content at once.
 #[test]
 fn json_tier2_is_walks_shape() {
-    let (_, tier2) = json_rust();
+    let tier2 = serial_walk(&json_rust().1);
     // Each container's list one labeled loop, its separator back to the element inside it.
     let loops: Vec<&str> = tier2.lines().filter(|l| l.starts_with("'l") && l.ends_with(": loop {")).collect();
     assert_eq!(loops.len(), 2, "an object's and an array's loop: {loops:?}");
@@ -1389,13 +1395,13 @@ fn json_tier2_is_walks_shape() {
     // A value as `walk` decides it (decision 0602): at each of its three places (the root, a pair's value, an element)
     // a `match` on the byte with the containers' arms, and the rest one method's (`walk`'s `primitive`), its `_`. The
     // method is written once: the string's, the atoms' and the number's arms there alone.
-    assert_eq!(tier2.matches("fn value_primitive<S").count(), 1, "the primitive written once");
-    let calls: Vec<&str> = tier2.split("match peek(src, starts, i) {\n").skip(1).filter(|m| m.contains("value_primitive::<S>(")).collect();
+    assert_eq!(tier2.matches("fn value_primitive<D: Out>(").count(), 1, "the primitive written once");
+    let calls: Vec<&str> = tier2.split("match peek(src, starts, i) {\n").skip(1).filter(|m| m.contains("value_primitive(")).collect();
     let places: Vec<&str> = tier2.split("let s = starts[i] as usize;\nmatch src[s] {\n0x7b => {").skip(1).collect();
     assert_eq!(places.len() + calls.len(), 3, "a value's decision at three places");
-    assert_eq!(tier2.matches("_ => {\ne = unsafe { value_primitive::<S>(src, starts, d, &mut i, [").count(), 3, "each place's `_` the primitive");
-    let primitive = tier2.split("fn value_primitive<S").nth(1).expect("the primitive").split("\nOk(e)\n}").next().expect("its body");
-    for arm in ["0x22 => {\ne = unsafe { string::<S>(", "0x74 if src[s..s + 4] == *b\"true\"", "0x66 if src[s..s + 5] == *b\"false\"", "0x6e if src[s..s + 4] == *b\"null\"", "let end = number_end(src, s)?;\ne = token(d, &mut i, "] {
+    assert_eq!(tier2.matches("_ => {\ne = unsafe { value_primitive(src, starts, d, &mut i, [").count(), 3, "each place's `_` the primitive");
+    let primitive = tier2.split("fn value_primitive<D: Out>(").nth(1).expect("the primitive").split("\nOk(e)\n}").next().expect("its body");
+    for arm in ["0x22 => {\ne = unsafe { string(", "0x74 if src[s..s + 4] == *b\"true\"", "0x66 if src[s..s + 5] == *b\"false\"", "0x6e if src[s..s + 4] == *b\"null\"", "let end = number_end(src, s)?;\ne = token(d, &mut i, "] {
         assert!(primitive.contains(arm), "`{arm}` the primitive's:\n{primitive}");
         assert_eq!(tier2.matches(arm).count(), 1, "`{arm}` written once");
     }
@@ -1423,9 +1429,9 @@ fn json_tier2_is_walks_shape() {
         assert!(!tier2.contains(op), "tier 2 still has `{op}`");
     }
     // A string read 32 bytes at a time on the backend chosen once (`run_best`), as `backslash_quote`.
-    assert!(tier2.contains("x += 32;") && tier2.contains("S::marks32(") && tier2.contains("fn run_best("), "32 bytes a step, one dispatch");
+    assert!(tier2.contains("x += 32;") && tier2.contains("s::marks32(") && tier2.contains("fn run_best("), "32 bytes a step, one dispatch");
     // A string with no escape: the node and its content at once.
-    let string = tier2.split("fn string<S").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
+    let string = tier2.split("fn string<D: Out>(").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
     assert!(string.contains("leaf_in(d, "), "a plain string at once:\n{string}");
 }
 
@@ -1434,6 +1440,7 @@ fn json_tier2_is_walks_shape() {
 #[test]
 fn json_escape_checks_are_tier2s() {
     let (tier1, tier2) = json_rust();
+    let tier2 = serial_walk(&tier2);
     // Its code's names, not its comments (whose prose may say "alone") nor other words (`Clone`): a name has `m` where
     // a run of its `_`-separated parts is `m`'s.
     let names: Vec<&str> = tier1.lines().map(|l| l.split("//").next().unwrap_or("")).flat_map(|l| l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| !w.is_empty()).collect();
@@ -1445,7 +1452,7 @@ fn json_escape_checks_are_tier2s() {
     for m in ["unicode", "r_m_hex", "r_m_dee", "high_2", "low_2", "r_m_low", "lone"] {
         assert!(!names.iter().any(|n| has(n, m)), "tier 1 still has `{m}`");
     }
-    let string = tier2.split("fn string<S").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
+    let string = tier2.split("fn string<D: Out>(").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
     let at = string.split("let y = p + 1;\n").nth(1).expect("the checks at an escape");
     // The escape's second byte decided once, as `escaped_string`'s `c`: the `u`'s checks, the other words, else refused.
     assert!(at.starts_with("// Its second byte decided once: the words', the checks at the gate's.\nmatch src[y] {\n0x75 => {\n"), "at a `\\u` alone:\n{at}");
@@ -1471,7 +1478,7 @@ fn json_escape_checks_are_tier2s() {
 #[test]
 fn json_tier1_masks_are_block_locals() {
     let (tier1, _) = json_rust();
-    let stage1 = tier1.split("unsafe fn stage1<").nth(1).expect("stage 1").split("\nrerail_simd8::dispatch!").next().expect("its body");
+    let stage1 = tier1.split("unsafe fn stage1(").nth(1).expect("stage 1").split("\nrerail_simd8::kernel!").next().expect("its body");
     assert!(!stage1.contains("RING") && !stage1.contains("r_m_"), "no ring:\n{stage1}");
     assert!(stage1.contains("    for t in 0..nw {\n"), "the file's blocks alone");
     assert!(!stage1.contains("NONE"), "no block past the file");

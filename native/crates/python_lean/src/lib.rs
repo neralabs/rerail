@@ -610,6 +610,25 @@ pub fn tokens_text(src: &[u8]) -> Result<String, Refusal> {
     Ok(lexed.text(src))
 }
 
+/// The layout `src` lexes to (for the tests, decision 0732): before each grammar token, its start and the INDENT
+/// and DEDENT tokens between it and the grammar token before; then, at the file's end, the DEDENTs before EOF.
+pub fn layout(src: &[u8]) -> Result<Vec<(u32, u32, u32)>, Refusal> {
+    let lexed = lex::lex(src)?;
+    let (mut out, mut opened, mut closed) = (Vec::new(), 0, 0);
+    for t in &lexed.toks {
+        match t.kind {
+            lex::T::Indent => opened += 1,
+            lex::T::Dedent => closed += 1,
+            lex::T::Newline => {}
+            _ => {
+                out.push((t.start, opened, closed));
+                (opened, closed) = (0, 0);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A tape as text, as the engine's `python_tape_plain` writes tree-sitter's: a node a line,
 /// indented by depth, its kind, field, flags, supertypes and span.
 pub fn tape_text(tape: &Tape) -> String {

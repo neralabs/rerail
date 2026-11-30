@@ -533,22 +533,46 @@ fn tier1_differs(c: &Compiled, text: &str) -> Option<String> {
     // but no lookahead of its reads (it reads the records).
     let Some(tokens) = rerail_compiler::stream::tokens(&c.program, text.as_bytes(), &run) else { return Some("the interpreter's string with no closer".into()) };
     // The marks tier 2 asks of the bytes or the tokens (`UNRECORDED`, decision 0623) are in no record of tier 1's.
-    let asked = rerail_python_aot::UNRECORDED << 16;
+    let unrecorded = rerail_python_aot::UNRECORDED << 16;
     let (starts, lasts, codes): (Vec<u32>, Vec<u32>, Vec<u32>) = tokens.iter().fold((Vec::new(), Vec::new(), Vec::new()), |mut v, &(s, l, c, piece)| {
         v.0.push(s);
         v.1.push(l);
-        v.2.push(if piece { c & 0xff } else { c & !asked });
+        v.2.push(if piece { c & 0xff } else { c & !unrecorded });
         v
     });
     // Tier 1 as Rust keeps the comments apart from the tokens (as the lean lexer); the interpreter's records hold both,
     // by where they start.
-    let mut recs: Vec<_> = lx.recs.iter().chain(&lx.extras).copied().collect();
-    recs.sort_by_key(|r| r.start);
+    // A derived mark (`tier1::DERIVED`, decision 0703) is in no record: its bit is what tier 2 asks of the record's
+    // carrier and the word of the grammar token before (an extra's, its carrier's, `carried`).
+    use rerail_python_aot::{DERIVED, carried, derived};
+    let mut recs: Vec<(rerail_python_aot::Rec, bool, u32)> = lx.recs.iter().enumerate().map(|(j, r)| (*r, false, j.checked_sub(1).map_or(0, |p| lx.recs[p].code >> 8 & 0xff))).chain(lx.extras.iter().map(|r| (*r, true, lx.recs.partition_point(|g| g.start < r.start).checked_sub(1).map_or(0, |p| lx.recs[p].code >> 8 & 0xff)))).collect();
+    recs.sort_by_key(|r| r.0.start);
+    let asked = |(r, extra, before): &(rerail_python_aot::Rec, bool, u32)| -> u32 {
+        let marks = r.code >> 16;
+        let d = (0..32).filter(|&b| DERIVED >> b & 1 == 1).fold(0u32, |m, b| m | u32::from(if *extra { carried(*before, 1 << b) & !(1 << b) & marks != 0 } else { derived(b, marks, *before) }) << b);
+        r.code | d << 16
+    };
+    let extra: Vec<bool> = recs.iter().map(|x| x.1).collect();
+    let mut recs: Vec<rerail_python_aot::Rec> = recs.iter().map(|x| rerail_python_aot::Rec { code: asked(x), ..x.0 }).collect();
+    // A spanned mark (`tier1::SPANNED`, decision 0703) is in no record either: its bit at a grammar token is what tier 2
+    // asks of the bytes before it, back to the grammar token before or the extra before.
+    use rerail_python_aot::{SPANNED, spanned};
+    let (mut ps, mut pe, mut x_end, mut before) = (0usize, 0usize, 0usize, 0u32);
+    for (r, &x) in recs.iter_mut().zip(&extra) {
+        if x {
+            x_end = r.last as usize + 1;
+            continue;
+        }
+        let s = r.start as usize;
+        let d = (0..32).filter(|&b| SPANNED >> b & 1 == 1).fold(0u32, |m, b| m | u32::from(spanned(text.as_bytes(), ps, pe, x_end, s, before, b, &|q| rerail_python_aot::code_at(&lx.recs, &lx.extras, q))) << b);
+        r.code |= d << 16;
+        (ps, pe, before) = (s, r.last as usize + 1, r.code >> 8 & 0xff);
+    }
     let n = starts.len().max(recs.len());
     for k in 0..n {
         let theirs = (starts.get(k), lasts.get(k), codes.get(k));
         let rec = recs.get(k);
-        let code = rec.map(|r| r.code & !asked);
+        let code = rec.map(|r| r.code & !unrecorded);
         let ours = (rec.map(|r| &r.start), rec.map(|r| &r.last), code.as_ref());
         if theirs != ours {
             let at = |s: Option<&u32>| s.map_or(String::new(), |&s| text[s as usize..].chars().take(16).collect::<String>().replace('\n', "⏎"));

@@ -42,7 +42,7 @@ fn prefixed(text: &str, names: &HashSet<&str>, pre: &str) -> String {
 pub(super) fn interleave(text: &str) -> Option<String> {
     let l: Vec<&str> = text.split('\n').collect();
     let find = |from: usize, p: &dyn Fn(&str) -> bool| (from..l.len()).find(|&i| p(l[i]));
-    let h = find(0, &|x| x.starts_with("unsafe fn stage1<") && x.ends_with("(src: &[u8]) -> Stage1 {"))?;
+    let h = find(0, &|x| x == "unsafe fn stage1(src: &[u8]) -> Stage1 {")?;
     let lp = find(h, &|x| x.starts_with("    for t in 0..nw + ") && x.ends_with(" {"))?;
     let lag: usize = l[lp].trim_start_matches("    for t in 0..nw + ").trim_end_matches(" {").parse().ok()?;
     let le = find(lp + 1, &|x| x == "    }")?;
@@ -574,14 +574,14 @@ pub(super) fn generic_lex(text: &str) -> String {
     let at = "\npub fn lex(src: &[u8]) -> Lexed {";
     let Some(lx) = text.find(at) else { return text.to_owned() };
     let Some(len) = text[lx..].find("\n}\n") else { return text.to_owned() };
-    if !text[lx..lx + len].contains("::<S>(src, n, ") {
+    if !text[lx..lx + len].contains("(src, n, ") {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len() + 256);
     out.push_str(&text[..lx]);
-    out.push_str("\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\nunsafe fn lex_on<S: rerail_simd8::Simd8x64>(src: &[u8]) -> Lexed {");
+    out.push_str("\nunsafe fn lex_on(src: &[u8]) -> Lexed {");
     out.push_str(&text[lx + at.len()..lx + len + 3]);
-    out.push_str("\nrerail_simd8::dispatch! {\n    /// `src`'s records.\n    pub fn lex(src: &[u8]) -> Lexed = lex_on, on lex_on_best;\n}\n");
+    out.push_str("\nrerail_simd8::kernel! {\n    /// `src`'s records.\n    pub fn lex(src: &[u8]) -> Lexed = lex_on, on lex_on_best;\n}\n");
     out.push_str(&text[lx + len + 3..]);
     out
 }
@@ -640,8 +640,8 @@ pub(super) fn code_pass_in_loop(text: &str) -> String {
                 return text.to_owned();
             }
         }
-        // `code` a word before: the ring's.
-        let b = b.replace("prev(&code_l, i, ", "rprev(&code_r, i, ").replace("code_l[i]", "code_w").replace("lv[i]", "lv_w");
+        // `code` a word before: the ring's; `code` at a byte, of the spans read.
+        let b = b.replace("bit(&code_l, q)", "code_of(&code_spans, q)").replace("prev(&code_l, i, ", "rprev(&code_r, i, ").replace("code_l[i]", "code_w").replace("lv[i]", "lv_w");
         // Nothing else of the file's: no vector read at a word but a ring's.
         if b.contains("code_l") || b.match_indices("[i").any(|(k, _)| b[..k].ends_with(is_id) && !b[k..].starts_with("[i & 3]")) || b.match_indices(", i, ").any(|(k, _)| b[..k].rsplit(['(', '&']).next().is_some_and(|x| !x.is_empty() && x != "code_r" && !rings.iter().any(|v| v == x)) && !b[..k].ends_with("nw")) {
             return text.to_owned();
@@ -692,50 +692,37 @@ pub(super) fn code_pass_in_loop(text: &str) -> String {
     }
     let out: String = lines.concat();
     let out = out.replacen(lp, &format!("{pass}{lp}        code_pass!(b);\n"), 1);
-    // The file's word bits (`lv`), where only the test build reads them: its alone.
-    let lv = "    // Each word's bits inside the file.\n    let lv: Vec<u64> = (0..nw).map(|q| if 64 * q + 64 <= n { !0 } else { (1u64 << (n % 64)) - 1 }).collect();\n";
-    if out.matches(lv).count() == 1 && !product_reads(&out[out.find(lv).expect("one") + lv.len()..], &["lv[", "&lv)", "&lv,"]) {
-        return out.replacen(lv, &lv.replacen("\n    let lv", "\n    #[cfg(feature = \"test-hooks\")]\n    let lv", 1), 1);
-    }
     out
 }
 
-/// Whether a line of `text` up to its function's end reads one of `pats` outside a block or a statement the test build
-/// alone has (`#[cfg(feature = "test-hooks")]` before it).
-fn product_reads(text: &str, pats: &[&str]) -> bool {
-    let mut test_until: Option<String> = None;
-    let mut cfg = false;
-    for l in text.lines() {
-        if l == "}" {
-            return false;
+/// The regions' masks as the walk makes them (`lw_…`, `Gen::walk_writes`), the test build's alone: only its checks read
+/// them (that the loop's regions are the walk's), so the product neither makes nor writes them.
+fn lw_for_tests(out: String) -> String {
+    let cfg = "#[cfg(feature = \"test-hooks\")]";
+    let mut o = String::with_capacity(out.len());
+    let mut prev = "";
+    for l in out.split_inclusive('\n') {
+        let t = l.trim_start();
+        if (t.starts_with("set(&mut lw_") || t.starts_with("let mut lw_")) && prev.trim() != cfg {
+            let _ = write!(o, "{}{cfg}\n", &l[..l.len() - t.len()]);
         }
-        if let Some(end) = &test_until {
-            if l == end {
-                test_until = None;
-            }
-            continue;
-        }
-        if cfg {
-            cfg = false;
-            let ind = &l[..l.len() - l.trim_start().len()];
-            if l.trim_end().ends_with('{') {
-                test_until = Some(format!("{ind}}}"));
-                // A `let … = {` closes at its `};`.
-                if l.trim_start().starts_with("let ") {
-                    test_until = Some(format!("{ind}}};"));
-                }
-            }
-            continue;
-        }
-        if l.trim() == "#[cfg(feature = \"test-hooks\")]" {
-            cfg = true;
-            continue;
-        }
-        if pats.iter().any(|p| code_of(l).contains(p)) {
-            return true;
-        }
+        o.push_str(l);
+        prev = l;
     }
-    false
+    o
+}
+
+/// The file's word bits (`lv`, made over every word) a test build's alone, where the product reads none of them
+/// (`middle::product_after`: the test build's items and statements taken out): a lexer that runs from the middle
+/// makes no pass over the file before its token pass (`middle::whole_file_passes`).
+pub(super) fn lv_for_tests(out: String) -> String {
+    let out = lw_for_tests(out);
+    let lv = "    // Each word's bits inside the file.\n    let lv: Vec<u64> = (0..nw).map(|q| if 64 * q + 64 <= n { !0 } else { (1u64 << (n % 64)) - 1 }).collect();\n";
+    let read = super::middle::product_after(&out, "let lv: Vec<u64> = (0..nw).map(|q| if 64 * q + 64 <= n { !0 } else { (1u64 << (n % 64)) - 1 }).collect();");
+    if out.matches(lv).count() == 1 && read.is_some_and(|r| !["lv[", "&lv)", "&lv,", "&lv;"].iter().any(|p| r.contains(p))) {
+        return out.replacen(lv, &lv.replacen("\n    let lv", "\n    #[cfg(feature = \"test-hooks\")]\n    let lv", 1), 1);
+    }
+    out
 }
 
 /// Stage 1 run only in a test build, where the product reads nothing of it (decision 0721 step 31): every field of

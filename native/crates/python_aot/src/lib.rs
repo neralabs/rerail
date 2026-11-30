@@ -15,7 +15,9 @@ mod tier1;
 #[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables)]
 mod tier2;
 
-pub use tier1::{Lexed, PADDING, UNRECORDED, lex};
+pub use tier1::{DERIVED, Entry, IN_FLIGHT, Lexed, PADDING, Rec, SPANNED, Summary, UNRECORDED, apply, carried, code_at, compose, derived, entries, entries_waits, lex, lex_chunked, serial_entries, spanned, summaries};
+/// The lexer of strata (decisions 0698, 0732), written by the compiler as tier 1's records in layers of masks.
+pub use tier1::strata;
 /// The supertypes a key's class bits name (bit `rerail_tape_format::CLASS_SHIFT + j` is `SUPERS[j]`), ascending.
 pub use tier2::SUPERS;
 

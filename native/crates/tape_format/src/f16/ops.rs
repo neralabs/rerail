@@ -516,6 +516,42 @@ impl Writer {
         self.state.flags |= w::FINAL_AS_WRITTEN;
     }
 
+    /// Every block of a tape of `n` nodes made (`reserve_run` first), for cursors from the middle
+    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `end_middle`, then `finish`.
+    pub fn make_blocks(&mut self, n: usize) -> Result<(), String> {
+        let desc = self.desc();
+        // SAFETY: the parts' room is `reserve_run`'s; the state is the writer's own.
+        match unsafe { ops::w_make_blocks(desc, n as u32) } {
+            0 => Ok(()),
+            c => Err(format!("the blocks from the middle: failure {c}")),
+        }
+    }
+
+    /// The tape's `n` nodes written by cursors from the middle, the last one starting at `prev_start`: the state's.
+    pub fn end_middle(&mut self, n: usize, prev_start: u64) {
+        let desc = self.desc();
+        // SAFETY: the state is the writer's own.
+        unsafe { ops::w_end_middle(desc, n as u32, prev_start) };
+    }
+
+    /// The record of the nodes emptied, with room for `n`: cursors from the middle write it each node at its own
+    /// index (`writer16::Cursor::resume`, `cursor_parts`), and `nodes_written` keeps it.
+    pub fn record_room(&mut self, n: usize) {
+        self.nodes.clear();
+        self.nodes.reserve(n);
+    }
+
+    /// The record's `n` nodes kept, as the cursors from the middle wrote them (`record_room`): the tape's auxiliary
+    /// index is laid from it, as from a serial walk's.
+    ///
+    /// # Safety
+    /// Every node below `n` was opened and closed (or written whole) through the record `cursor_parts` gave, within
+    /// `record_room`'s room.
+    pub unsafe fn nodes_written(&mut self, n: usize) {
+        // SAFETY: the caller's.
+        unsafe { self.nodes.assume_len(n) };
+    }
+
     /// The state's address: what code that calls the ops itself passes them (`reserve_run` first).
     pub fn state_address(&mut self) -> *mut u8 {
         std::ptr::from_mut::<State>(&mut self.state).cast::<u8>()

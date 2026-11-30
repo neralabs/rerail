@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""The generated strata's machine code, function by function (decision 0732, item 109).
+
+Branch-free code is traded against its live state: a branch that is rare and predictable costs less than the
+registers a select of both sides keeps live, and the spills past them. So this measures both sides of each
+function the strata compile to, in a built `rerail-python-aot` library (an rlib, or any object or binary):
+
+  instructions, conditional branches, selects (csel/cset and kin on AArch64, cmov/setcc on x86-64), calls,
+  the frame's size, and the stack's stores and loads (the spills).
+
+    scripts/dev/strata-code [LIB] [--filter TEXT] [--all]
+
+LIB defaults to the newest `librerail_python_aot-*.rlib` of the checkout's target. Only the functions whose name
+holds `strata::` (or TEXT) are shown, the largest first; `--all` shows every one. Runs on macOS (its objdump is
+LLVM's) and on Linux (GNU objdump), for AArch64 and x86-64 code.
+"""
+
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+AARCH64_COND = re.compile(r"^(b\.[a-z]+|cbn?z|tbn?z)$")
+AARCH64_SELECT = re.compile(r"^(csel|csinc|csinv|csneg|cset|csetm|cinc|cinv|cneg|fcsel)$")
+AARCH64_CALL = re.compile(r"^(bl|blr)$")
+X86_COND = re.compile(r"^j(?!mp)[a-z]+$")
+X86_SELECT = re.compile(r"^(cmov[a-z]+|set[a-z]+)$")
+X86_CALL = re.compile(r"^call[a-z]*$")
+
+
+def objects(lib, tmp):
+    """The object files in `lib`: an archive's members, else `lib` itself."""
+    with open(lib, "rb") as f:
+        if f.read(8) != b"!<arch>\n":
+            return [lib]
+    subprocess.run(["ar", "x", os.path.abspath(lib)], cwd=tmp, check=True)
+    return sorted(os.path.join(tmp, m) for m in os.listdir(tmp) if m.endswith(".o"))
+
+
+def functions(obj):
+    """Each function's name and instructions (mnemonic, operands) in `obj`."""
+    out = subprocess.run(["objdump", "-d", "-C", "--no-show-raw-insn", obj], capture_output=True, text=True).stdout
+    name, body, funcs = None, [], []
+    for line in out.splitlines():
+        head = re.match(r"^[0-9a-f]+ <(.+)>:$", line)
+        if head:
+            if name:
+                funcs.append((name, body))
+            name, body = head.group(1), []
+            continue
+        ins = re.match(r"^\s*[0-9a-f]+:\s+(\S+)\s*(.*)$", line)
+        if name and ins:
+            body.append((ins.group(1), ins.group(2)))
+    if name:
+        funcs.append((name, body))
+    return funcs
+
+
+def measure(body):
+    """A function's counts: instructions, conditional branches, selects, calls, frame bytes, spills."""
+    x86 = any(m.startswith(("mov", "lea", "push")) and "%" in a for m, a in body[:8])
+    cond, sel, call = (X86_COND, X86_SELECT, X86_CALL) if x86 else (AARCH64_COND, AARCH64_SELECT, AARCH64_CALL)
+    frame, spills = 0, 0
+    for m, a in body:
+        if x86:
+            f = re.match(r"^\$0x([0-9a-f]+),%rsp$", a)
+            if m == "sub" and f:
+                frame = max(frame, int(f.group(1), 16))
+            if "(%rsp)" in a or "(%rbp)" in a:
+                spills += 1
+        else:
+            f = re.match(r"^sp, sp, #(0x[0-9a-f]+|\d+)", a)
+            if m == "sub" and f:
+                frame = max(frame, int(f.group(1), 0))
+            # The stack's stores and loads past the frame's own (the saved registers' pairs at its entry and exit).
+            if m in ("str", "ldr", "stur", "ldur", "stp", "ldp", "strb", "ldrb", "strh", "ldrh") and re.search(r"\[sp|\[x29", a) and not re.search(r"\]!|\], #", a):
+                spills += 1
+    return (len(body), sum(bool(cond.match(m)) for m, _ in body), sum(bool(sel.match(m)) for m, _ in body), sum(bool(call.match(m)) for m, _ in body), frame, spills)
+
+
+def main():
+    args = sys.argv[1:]
+    filt = "strata::"
+    if "--filter" in args:
+        i = args.index("--filter")
+        filt = args[i + 1]
+        del args[i : i + 2]
+    every = "--all" in args
+    args = [a for a in args if a != "--all"]
+    if args:
+        lib = args[0]
+    else:
+        root = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+        libs = glob.glob(os.path.join(root, "target", "*", "deps", "librerail_python_aot-*.rlib"))
+        if not libs:
+            sys.exit("no rerail-python-aot library built: build it, or name one")
+        lib = max(libs, key=os.path.getmtime)
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = {}
+        for obj in objects(lib, tmp):
+            for name, body in functions(obj):
+                if (every or filt in name) and body:
+                    rows[name] = measure(body)
+    print(f"{lib}: {len(rows)} functions")
+    print(f"{'instrs':>7} {'branches':>8} {'selects':>7} {'calls':>5} {'frame':>6} {'spills':>6}  function")
+    total = [0] * 6
+    for name, r in sorted(rows.items(), key=lambda kv: -kv[1][0]):
+        total = [t + v for t, v in zip(total, r)]
+        print(f"{r[0]:>7} {r[1]:>8} {r[2]:>7} {r[3]:>5} {r[4]:>6} {r[5]:>6}  {name[:140]}")
+    print(f"{total[0]:>7} {total[1]:>8} {total[2]:>7} {total[3]:>5} {'':>6} {total[5]:>6}  (all)")
+
+
+if __name__ == "__main__":
+    main()
