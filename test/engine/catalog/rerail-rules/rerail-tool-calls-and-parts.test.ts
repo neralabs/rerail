@@ -142,7 +142,8 @@ describe("a pack's .rerail rule that reads tool calls", { timeout: CHILD_TIMEOUT
     const rule = { id: PUBLISH, mode: "steer" as const, documents: [{ path: join(TOOL_CALLS, "rules", `${PUBLISH}.rerail`) }], files: [], config: null };
     const outcome = await rerailToolCallFindings([rule], bash("caught", PUSH), { scratch: notAFolder });
     expect(outcome.findings).toEqual([]);
-    expect(outcome.failures).toEqual([expect.stringMatching(/^The \.rerail run at a tool call failed: ENOTDIR/u)]);
+    // The platform names why: ENOTDIR on POSIX, ENOENT on Windows; either way the failed mkdtemp.
+    expect(outcome.failures).toEqual([expect.stringMatching(/^The \.rerail run at a tool call failed: E[A-Z]+: .*, mkdtemp /u)]);
   });
 
   it("steers at a session's call that uploads pack data, as a JSON tool-call rule does, and at no other", async () => {
