@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# The environment of a Cursor cloud agent working in the Rerail checkout itself, for .github/workflows/cursor-cloud.yml
-# (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"). .cursor/environment.json runs it:
+# The `start` step of .cursor/environment.json for the Cursor cloud agent test, .github/workflows/cursor-cloud.yml
+# (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"), run at every boot of an agent working in this checkout:
 #
-#   scripts/dev/cursor-cloud/ci-vm.sh install   # in the Build: Node 24 and the npm dependencies
-#   scripts/dev/cursor-cloud/ci-vm.sh start     # at every boot: build this commit, set it up, start the daemon
+#   scripts/dev/cursor-cloud/ci-vm.sh start
 #
-# `start` builds Rerail from the checkout the agent starts on, packs it as a release would (core and this machine's
-# engine package; the engine is the last release's, from `npm run engine:pull`), and sets it up through install.sh's
-# local registry, so the agent runs exactly that commit. It also adds a hook that logs every payload Cursor sends
-# (log-hook.sh) and a rule the test's prompt breaks on purpose. How long each step took goes to times.txt, each mode's
-# whole output to <mode>.log. Cursor lets the agent run while `start` still runs, so `start` ends by writing `ready`,
-# or `failed` with the step that failed, and the test's prompt waits for one of them.
+# It builds Rerail from the checkout the agent starts on, packs it as a release would (core and this machine's engine
+# package; the engine is the last release's, from `npm run engine:pull`), and sets it up through install.sh's local
+# registry, so the agent runs exactly that commit; it also adds a rule the test's prompt breaks on purpose. The hooks
+# come from the Build (ci-build.sh), since a cloud agent reads .cursor/hooks.json only as its VM boots: they run
+# ci-hook.sh, which does nothing until this ends by writing `ready` (or `failed`, with the step that failed). Cursor
+# lets the agent run meanwhile, so the test's prompt waits for one of them. How long each step took goes to
+# times.txt, the whole output to start.log.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -69,15 +69,6 @@ lfs_model() {
   echo "model: from the $version release (no Git LFS)" >>"$TIMES"
 }
 
-# npm ci again only where the lockfile differs from the one the Build installed.
-dependencies() {
-  local lock
-  lock="$(sha256sum package-lock.json | cut -d' ' -f1)"
-  if [ -d node_modules ] && [ "$(cat "$STATE/installed-lock" 2>/dev/null)" = "$lock" ]; then return 0; fi
-  npm ci --no-audit --no-fund
-  echo "$lock" >"$STATE/installed-lock"
-}
-
 pack() {
   local bundle="$STATE/bundle"
   rm -rf "$bundle"
@@ -86,17 +77,8 @@ pack() {
   ls -l "$bundle" >>"$TIMES"
 }
 
-# The logger first, so Rerail's own entries join it in .cursor/hooks.json (kept out of Git by rerail start).
-logger_and_rule() {
-  node -e '
-    const fs = require("node:fs");
-    const events = ["sessionStart", "sessionEnd", "beforeSubmitPrompt", "afterAgentResponse", "afterAgentThought",
-      "preToolUse", "postToolUse", "postToolUseFailure", "beforeShellExecution", "afterShellExecution",
-      "beforeReadFile", "afterFileEdit", "subagentStart", "subagentStop", "preCompact", "stop"];
-    const command = { command: "sh scripts/dev/cursor-cloud/log-hook.sh" };
-    fs.mkdirSync(".cursor", { recursive: true });
-    fs.writeFileSync(".cursor/hooks.json", JSON.stringify({ version: 1, hooks: Object.fromEntries(events.map(e => [e, [command]])) }, null, 2) + "\n");
-  '
+# The rule the test's edits break, a worktree rule (.rerail/rules is out of Git).
+rule() {
   mkdir -p .rerail/rules
   cat >.rerail/rules/cloud-ci-marker.json <<'EOF'
 {"format":"rerail.policy/v1","id":"cloud-ci-marker","revision":1,"mode":"steer","description":"No CLOUD_CI_MARKER in TypeScript.","scope":{"include":["**/*.ts"],"exclude":[]},"clauses":[{"id":"match","forbid":{"regex":{"source":"file.content","pattern":"CLOUD_CI_MARKER"}},"violation":{"code":"MATCH","anchor":"witness.span","message":"No CLOUD_CI_MARKER in TypeScript."}}]}
@@ -108,33 +90,21 @@ EOF
   grep -qxF 'artifacts/' "$exclude" 2>/dev/null || printf 'artifacts/\n' >>"$exclude"
 }
 
-mode="${1:-}"
-case "$mode" in
-  install | start) exec > >(tee -a "$STATE/$mode.log") 2>&1 ;;
-  *)
-    echo "usage: $0 install|start" >&2
-    exit 64
-    ;;
-esac
-
-if [ "$mode" = install ]; then
-  : >"$TIMES"
-  echo "--- install $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
-  step "node 24" node24
-  node24_on_path
-  step "npm ci" dependencies
-  exit 0
+if [ "${1:-}" != start ]; then
+  echo "usage: $0 start" >&2
+  exit 64
 fi
+exec > >(tee -a "$STATE/start.log") 2>&1
 
 rm -f "$STATE/ready" "$STATE/failed"
 echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
 step "node 24" node24
 node24_on_path
 step "model" lfs_model
-step "npm ci" dependencies
+step "npm ci" npm ci --no-audit --no-fund
 step "build:js" npm run build:js
 step "engine:pull" npm run engine:pull
 step "pack" pack
-step "logger and rule" logger_and_rule
+step "rule" rule
 step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
 date -u +%FT%TZ >"$STATE/ready"

@@ -1,5 +1,6 @@
 #!/bin/sh
-# A Cursor hook for .github/workflows/cursor-cloud.yml's agents (ci-vm.sh adds it on every event): appends each payload
+# A Cursor hook for .github/workflows/cursor-cloud.yml's agents (`ci-hook.sh log`, on every event the Build's
+# .cursor/hooks.json lists, once ci-vm.sh's set-up is ready): appends each payload
 # Cursor sends, with the time it came, to /tmp/cursor-hook-payloads.jsonl, then copies that log, the VM's build
 # times and Rerail's state into the agent's artifacts folder, where the workflow downloads them. It allows everything
 # and never fails the hook.
