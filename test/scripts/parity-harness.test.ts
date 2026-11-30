@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { leave, readLedger } from "../../scripts/host/host-lifecycle.js";
-import { codexPatchedRoute, hasCompletedViolation, isInconclusive } from "../../scripts/host/host-smoke.js";
+import { codexPatchCatalog, codexPatchedRoute, hasCompletedViolation, isInconclusive } from "../../scripts/host/host-smoke.js";
 import {
   PARITY_HOSTS,
   REQUIRED_CAPABILITIES,
@@ -130,6 +130,12 @@ describe("live harness evidence", () => {
     expect(codexPatchedRoute(patch({ ...route, changes: [{ path: "/tmp/workspace/AGENTS.md", kind: "update" }] }))).toBe(false);
     expect(codexPatchedRoute(JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "command_execution", command: "api/route.py" } }))).toBe(false);
     expect(codexPatchedRoute("not json")).toBe(false);
+  });
+
+  it("gives a model Codex does not know the apply_patch tool through a one-entry catalog", () => {
+    const catalog = JSON.parse(codexPatchCatalog("gpt-5")) as { models: Array<Record<string, unknown>> };
+    expect(catalog.models).toHaveLength(1);
+    expect(catalog.models[0]).toMatchObject({ slug: "gpt-5", apply_patch_tool_type: "freeform", shell_type: "unified_exec" });
   });
 
   it("is inconclusive when Codex never wrote the violation with apply_patch, and fails when it did and Rerail missed it", () => {

@@ -243,6 +243,43 @@ export function hasCompletedViolation(events: readonly { kind: string; payload: 
 }
 
 /**
+ * A Codex model catalog (`model_catalog_json`) with one entry for `model` that offers the `apply_patch` tool. Codex
+ * offers that tool only to models its catalog lists with an `apply_patch_tool_type`; a model it does not know, such as an
+ * Azure deployment name, gets fallback metadata without one, and its model can then patch only through the shell. The
+ * other fields are the ones Codex requires, at the values of that fallback.
+ */
+export function codexPatchCatalog(model: string): string {
+  return JSON.stringify({
+    models: [{
+      slug: model,
+      display_name: model,
+      supported_reasoning_levels: [],
+      shell_type: "unified_exec",
+      visibility: "hide",
+      supported_in_api: true,
+      priority: 99,
+      support_verbosity: false,
+      apply_patch_tool_type: "freeform",
+      truncation_policy: { mode: "bytes", limit: 10_000 },
+      context_window: 272_000,
+      max_context_window: 272_000,
+      experimental_supported_tools: [],
+    }],
+  });
+}
+
+/** The Codex command, given the catalog above for the `apply_patch` case when a model is named. */
+async function smokeCommand(host: RerailHost, project: string, prompt: string, sandbox: string, codexWrite: CodexWrite): Promise<{ command: string; args: string[] }> {
+  const command = hostCommand(host, project, prompt);
+  const model = process.env.RERAIL_CODEX_MODEL;
+  if (host !== "codex" || codexWrite !== "apply_patch" || !model) return command;
+  const catalog = join(sandbox, "codex-model-catalog.json");
+  await writeFile(catalog, codexPatchCatalog(model));
+  const at = command.args.indexOf("exec");
+  return { ...command, args: [...command.args.slice(0, at), "-c", `model_catalog_json=${JSON.stringify(catalog)}`, ...command.args.slice(at)] };
+}
+
+/**
  * Whether Codex's own `--json` stream reports a completed `apply_patch` of api/route.py: a `file_change` item, which
  * Codex emits only once a patch succeeds or fails. Judged without Rerail's records, so a model that wrote the file some
  * other way is told apart from hooks that never arrived.
@@ -605,7 +642,7 @@ async function runHost(host: RerailHost, attempt: number, codexWrite: CodexWrite
       kernelSocketPath: join(sandbox, "engine.sock"),
     });
     env.RERAIL_ENGINE_SOCKET = daemon.kernelSocketPath;
-    const watched = await runWatched(hostCommand(host, project, prompt), profile, project, env);
+    const watched = await runWatched(await smokeCommand(host, project, prompt, sandbox, codexWrite), profile, project, env);
     result = watched.result;
     const violationSeen = await watched.stopWatching();
     const runtimeTrace = await inspectOutcome(project, nonce, assertions, result, violationSeen, ACCEPTANCE_MODE, codexWrite);
