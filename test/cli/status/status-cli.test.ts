@@ -10,6 +10,7 @@ import { PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "
 import { registerHarnesses } from "../../../src/setup/index.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { setUpTestRepository } from "../../support/repository-rules.js";
 import { startTestRepository } from "../../support/started-repository.js";
 
 // By its file URL: the run starts outside the package, where a bare `tsx` does not resolve.
@@ -69,7 +70,7 @@ describe("rerail status", () => {
     ["removed", path => { rmSync(path); }, null],
   ];
 
-  it.for(STATES)("in a started clone whose id file is %s, says Rerail is on there as recorded and names the file, why and the id it was recorded with, never that it is stopped; a removed file reads as before", { timeout: 60_000 }, ([, damage, refusal], context) => {
+  it.for(STATES)("in a started clone not set up whose id file is %s, says Rerail is on there as recorded, not set up, and names the file, why and the id it was recorded with, never that it is stopped; a removed file reads as before", { timeout: 60_000 }, ([, damage, refusal], context) => {
     const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));
     const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-id-clone-")));
     let identityPath = join(clone, ".git", "rerail-repository-id");
@@ -88,7 +89,7 @@ describe("rerail status", () => {
       expect(run.stdout.split("\n").slice(0, refusal === null ? 1 : 2), run.stderr).toEqual(refusal === null
         ? [`Rerail is stopped in ${name}. Start it with rerail start.`]
         : [
-          `Rerail is on in ${name}, as recorded for this checkout.`,
+          `Rerail is on in ${name}, which is not set up yet, as recorded for this checkout.`,
           `Rerail cannot read this clone's id: ${refusal.replace("<file>", identityPath)}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here. This checkout was recorded with the id ${cloneId}.`,
         ]);
     } finally {
@@ -97,7 +98,25 @@ describe("rerail status", () => {
     }
   });
 
-  it("in a clone with no row at its path whose id file is emptied, its repository found by its remote, names the file and why and no recorded id", { timeout: 60_000 }, () => {
+  it("in a set-up clone whose id file is emptied, says Rerail is on there as recorded, and nothing of set-up", { timeout: 60_000 }, () => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));
+    const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-id-clone-")));
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: clone });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      setUpTestRepository(clone, {}, join(own, RERAIL_DATABASE_FILE));
+      writeFileSync(repositoryIdentityLocation(clone).identityPath, "");
+
+      const run = status(clone, { RERAIL_HOME: own, HOME: own });
+
+      expect(run.stdout.split("\n")[0], run.stderr).toBe(`Rerail is on in ${basename(clone)}, as recorded for this checkout.`);
+    } finally {
+      for (const directory of [own, clone]) removeFolderSync(directory);
+    }
+  });
+
+  it("in a clone with no row at its path whose id file is emptied, its repository found by its remote and not set up, names the file and why and no recorded id", { timeout: 60_000 }, () => {
     const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-id-clones-")));
     try {
@@ -118,7 +137,7 @@ describe("rerail status", () => {
       const run = status(second, { RERAIL_HOME: own, HOME: own });
 
       expect(run.stdout.split("\n").slice(0, 2), run.stderr).toEqual([
-        "Rerail is on in second.",
+        "Rerail is on in second, which is not set up yet.",
         `Rerail cannot read this clone's id: malformed Rerail repository identity at ${identityPath}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.`,
       ]);
     } finally {

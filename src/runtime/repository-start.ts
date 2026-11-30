@@ -84,16 +84,18 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
 
 /**
  * What `rerail status` says of the checkout at `location`, named `name` and read in start state `state`, where its clone
- * id file is one Rerail refuses, in the refusal's own words: whether Rerail runs there, as recorded where a row at its
- * path decided, and what the file costs until it holds the clone's id again, the one recorded there. Undefined where
- * the file holds an id or is not there.
+ * id file is one Rerail refuses, in the refusal's own words: whether Rerail runs there and whether its repository is
+ * set up, as recorded where a row at its path decided, and what the file costs until it holds the clone's id again,
+ * the one recorded there. No `rerail start` hint, since it fails on that file. Undefined where the file holds an id
+ * or is not there.
  */
 export function idRefusedStatus(location: RepositoryIdentityLocation, name: string, state: RepositoryStartState): string | undefined {
   const read = readCloneIdAt(location.identityPath);
   if (read.kind !== "refused") return undefined;
   const recorded = recordedCloneIdAt(location);
-  const on = recorded === undefined ? `Rerail is on in ${name}.` : `Rerail is on in ${name}, as recorded for this checkout.`;
-  return `${state === "stopped" ? `Rerail is stopped in ${name}.` : on}\n${idRefusedNotice(read.reason, recorded)}\n`;
+  const on = `Rerail is on in ${name}${state === "not-set-up" ? ", which is not set up yet" : ""}`;
+  const first = state === "stopped" ? `Rerail is stopped in ${name}.` : `${on}${recorded === undefined ? "" : ", as recorded for this checkout"}.`;
+  return `${first}\n${idRefusedNotice(read.reason, recorded)}\n`;
 }
 
 /** The clone id the checkout at `location` was recorded with, as its lookup gives it ({@link CheckoutContext.recordedCloneId}); read-only. */
