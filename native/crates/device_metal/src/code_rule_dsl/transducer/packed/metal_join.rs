@@ -506,13 +506,16 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// (the M1s, `UKL_METAL_G13`), where an indirect dispatch with calls did not hang (0641, the mini at 106 groups): there
 /// its large bodies are calls (`UKL_LARGE`, decision 0672), as the interpreter's are. Inlined, `main` numbered its loop
 /// exits past 255 (24, the highest 382), which the G13's back end tests by their low byte, and the kernel was refused.
+/// Its rare reads (`UKL_COLD`: the views' cold reads, decision 0310, and `UKL_RARE`) are inlined there too: called, its
+/// back end read a view's column 0 at another row (`views_read_on_the_device_are_the_hosts_rows`, the M1 Max,
+/// 2026-11-30, the hub's 42fe91e06c; the M3 reads right). Inlining its large bodies (`UKL_ONCE`) changed nothing.
 ///
 /// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
 /// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
 /// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
     let host = rerail_accel::gpu::shared::is_on_host();
-    let inline = if !host && rerail_device::device::is_metal() { "#ifndef UKL_METAL_G13\n#define UKL_COLD static inline\n#define UKL_ONCE static inline\n#endif\n" } else { "" };
+    let inline = if !host && rerail_device::device::is_metal() { "#define UKL_COLD static inline\n#ifndef UKL_METAL_G13\n#define UKL_ONCE static inline\n#endif\n" } else { "" };
     pipeline(&format!("joinprog{format}"), "join_run", || {
         let text = format!("{inline}#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format));
         if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {
