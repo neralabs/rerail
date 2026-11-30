@@ -2,6 +2,8 @@
 // place) and, later, the execution. After `pp_eval.uglykl` (the tape reader, the names, the
 // directives) and `pp_search.uglykl` (the searches); the scans and sorts are `ukl/stages.h`'s (decision 0653).
 
+#include <ukl/pp.h>
+
 // --- Setup: the definitions --------------------------------------------------------------------
 //
 // One definition a directive row (zeros where it is no `#define`), read from its node in place:
@@ -45,7 +47,7 @@ UKL_INLINE uint32_t node_field(Tape t, uint32_t i) { return (node_key(t, i) >> 1
 // Whether the bytes between two tokens are white space or a comment to the lexer (`SPACE`):
 // anything but line splices is.
 UKL_INLINE bool gap_is_space(UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t end, uint32_t start) {
-    PP_GLOBAL const uint8_t* b = data + pf_src(f);
+    PP_GLOBAL const uint8_t* b = pf_src(data, f);
     for (uint32_t i = end; i < start;) {
         if (b[i] != ((uint8_t)('\\'))) return true;
         uint32_t e = splice_end(b, i, start);
@@ -57,11 +59,11 @@ UKL_INLINE bool gap_is_space(UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t 
 
 // A punctuator leaf spelled `c` (one byte).
 UKL_INLINE bool punct_is(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t i, uint8_t c) {
-    return node_kind(t, i) == K_PUNCT && node_end(t, i) - node_start(t, i) == 1u && data[pf_src(f) + node_start(t, i)] == c;
+    return node_kind(t, i) == K_PUNCT && node_end(t, i) - node_start(t, i) == 1u && pf_src(data, f)[node_start(t, i)] == c;
 }
 UKL_INLINE bool is_dots(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t i) {
     uint32_t s = node_start(t, i);
-    return node_kind(t, i) == K_PUNCT && node_end(t, i) - s == 3u && data[pf_src(f) + s] == ((uint8_t)('.'));
+    return node_kind(t, i) == K_PUNCT && node_end(t, i) - s == 3u && pf_src(data, f)[s] == ((uint8_t)('.'));
 }
 
 // S1: each row's definition, and the leaves of its parameters and its body (to be scanned).
@@ -176,8 +178,8 @@ UKL_INLINE void pd_items(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_
     uint32_t item = param_of(d, pkeys, keys[d.body + k]);
     uint32_t kind = node_kind(t, i);
     if (kind == K_HASHHASH && k > 0u && k + 1u < d.n_body) item |= I_PASTE;
-    if (kind == K_HASH || (kind == K_DIGRAPH && node_end(t, i) - node_start(t, i) == 2u && data[pf_src(files[f]) + node_start(t, i)] == ((uint8_t)('%'))
-                           && data[pf_src(files[f]) + node_start(t, i) + 1u] == ((uint8_t)(':')))) item |= I_HASH;
+    if (kind == K_HASH || (kind == K_DIGRAPH && node_end(t, i) - node_start(t, i) == 2u && pf_src(data, files[f])[node_start(t, i)] == ((uint8_t)('%'))
+                           && pf_src(data, files[f])[node_start(t, i) + 1u] == ((uint8_t)(':')))) item |= I_HASH;
     if (k > 0u && gap_is_space(data, files[f], node_end(t, i - 1u), node_start(t, i))) item |= I_SPACE;
     items[s] = item;
 }
@@ -899,7 +901,7 @@ UKL_INLINE Span ref_span(Ux u, uint32_t g) {
     }
     At a = node_at(u.files, u.data, u.bases, u.n_files, g);
     uint32_t st = node_start(a.t, a.i);
-    r.p = u.data + pf_src(a.f) + st; r.len = node_end(a.t, a.i) - st; r.kind = node_kind(a.t, a.i);
+    r.p = pf_src(u.data, a.f) + st; r.len = node_end(a.t, a.i) - st; r.kind = node_kind(a.t, a.i);
     return r;
 }
 

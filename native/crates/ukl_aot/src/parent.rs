@@ -51,10 +51,11 @@ pub fn json_doc(lang: &Lang, name: &str, src: &[u8]) -> Doc {
         }
         bytes.extend_from_slice(&c);
     }
-    // Its source after them, apart from the tape as the residency places it (decision 0353 step 7): the view's source
-    // offset from the document's first byte, and room past it for a window's read (`ukl_ld_window`, 8 bytes).
+    // Its source after them, apart from the tape as the residency places it (decision 0353 step 7): its offset in the
+    // document's bytes (a batch names those bytes by reference, `label::Batch`), and room past it for a window's read
+    // (`ukl_ld_window`, 8 bytes).
     bytes.resize(bytes.len().next_multiple_of(16), 0);
-    view.set_source_offset(i64::try_from(bytes.len()).expect("a small document"));
+    view.source = u32::try_from(bytes.len()).expect("a small document");
     bytes.extend_from_slice(src);
     bytes.resize(bytes.len().next_multiple_of(16) + 16, 0);
     Doc { name: name.to_owned(), bytes, view }
@@ -270,7 +271,7 @@ pub fn documents(lang: &Lang) -> Vec<Doc> {
         ("numbers".into(), format!("[{}]", (0..5000).map(|k| k.to_string()).collect::<Vec<_>>().join(","))),
         ("records".into(), records(700)),
         ("deep".into(), format!("{}1{}", "[0,".repeat(300), "]".repeat(300))),
-        ("deep objects".into(), format!("{}{}", "{\"a\":[1,2,{\"b\":".repeat(120), format!("3{}", "}]}".repeat(120)))),
+        ("deep objects".into(), format!("{}3{}", "{\"a\":[1,2,{\"b\":".repeat(120), "}]}".repeat(120))),
     ];
     for seed in 1..4 {
         let mut g = Gen::new(seed);

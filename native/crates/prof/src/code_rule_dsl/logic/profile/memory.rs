@@ -148,7 +148,7 @@ fn holders() -> [usize; 24] {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let (live, idle) = (0, 0);
     let sqlite = unsafe { rusqlite::ffi::sqlite3_memory_used() }.max(0) as usize;
-    let (host, host_free) = rerail_accel::blocks::host_held();
+    let (host, host_free, _) = rerail_accel::blocks::host_held();
     let host_free_resident = rerail_accel::blocks::host_free_resident();
     let (stacks, long) = (rerail_blocks::scratch::resident(), rerail_blocks::long::resident());
     // The host blocks' bytes in memory, measured: their used bytes count room reserved and never written.
@@ -240,13 +240,22 @@ pub(super) fn sample() {
                     rerail_prof::heap::alloc_by(ptr, len, rerail_prof::heap::BLOCKS);
                 }
             });
-            // Q203 (c): what holds the device's budget when the run ends for its device memory, by the span that leased
-            // it, and the span that asked.
-            rerail_accel::gpu::shared::set_out_of_memory_hook(|why| {
-                eprintln!("rerail: out of device memory in {}: {why}", rerail_prof::heap::name(rerail_prof::heap::span()));
+            // Q203 (c): what holds the device's budget when a lease passes it (decision 0728: a warning, not a
+            // refusal), by the span that leased it.
+            rerail_accel::gpu::shared::set_refusal_hook(|why| {
+                static TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                // The first 20 passes by the span that asked, the holdings for the first 6 (the count is the profile's).
+                let told = TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if told >= 20 {
+                    return;
+                }
+                eprintln!("rerail: past the Metal budget in {}: {why}", rerail_prof::heap::name(rerail_prof::heap::span()));
+                if told >= 6 {
+                    return;
+                }
                 let held: Vec<(u32, u64)> = rerail_prof::heap::snapshot().into_iter().filter(|(id, _)| id & rerail_prof::heap::DEVICE != 0).collect();
                 let all: u64 = held.iter().map(|h| h.1).sum();
-                let mut out = format!("rerail: out of device memory, device leases by span ({} MB sampled): {why}", all >> 20);
+                let mut out = format!("rerail: past the Metal budget, device leases by span ({} MB sampled): {why}", all >> 20);
                 for (id, bytes) in held.iter().take(12) {
                     out.push_str(&format!("\n  {:>6.1} MB  {}", *bytes as f64 / 1048576.0, rerail_prof::heap::name(*id)));
                 }
@@ -268,10 +277,15 @@ pub(super) fn sample() {
             let start = std::time::Instant::now();
             let mut last_max = footprint().1;
             let mut ticks = 0u64;
+            // The holders last read, and the footprint and time they were read at. Reading them checks every block's
+            // pages (`mincore`), which on every rising tick took a core (8,072 of a 30 s sample's, the data layer,
+            // 2026-11-28): they are read again for a kept row, or a peak 8 MB or 250 ms past the last read.
+            let (mut held, mut held_at, mut held_fp) = ([0usize; 24], f64::NEG_INFINITY, 0u64);
             // Its pause is at least 19 times its last sample's work: a sample reads each live block's resident pages
             // (`mincore`, `ledger::resident_split`), which holds the process's map while workers fault and map pages.
             // Every 5 ms over the gigabytes of blocks a large run holds, the sampler was always at it, and the run took
-            // twice its time (idc_0729 on 1,700 files, a stage handing on its rows: 120 s, 79 s sampling each second).
+            // twice its time (idc_0729 on 1,700 files, a stage handing on its rows: 120 s, 79 s sampling each second). The
+            // holders' read (below) is the costliest part, and is itself made rarely.
             let every = std::time::Duration::from_millis(every_ms);
             let mut woke: Option<std::time::Instant> = None;
             loop {
@@ -307,7 +321,10 @@ pub(super) fn sample() {
                     e.1 = e.1.max(now);
                 }
                 last_max = max;
-                let sample = Sample { at, unix, footprint: now, max, live, resident, open, threads, holders: holders() };
+                if keep || (top && (now.abs_diff(held_fp) >= 8 << 20 || at - held_at >= 0.25)) {
+                    (held, held_at, held_fp) = (holders(), at, now);
+                }
+                let sample = Sample { at, unix, footprint: now, max, live, resident, open, threads, holders: held };
                 if top {
                     s.top = sample.clone();
                     // The heap by span at the peak, again each 16 MB it rises (a scan of the sampler's table).

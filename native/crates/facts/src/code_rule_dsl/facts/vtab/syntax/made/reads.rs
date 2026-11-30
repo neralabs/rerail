@@ -26,7 +26,7 @@ pub struct RowReads {
     pub lines_device: bool,
     pub source_device: bool,
     /// The slabs its tape, its lines and its source lie in, which a pass that reads them makes resident.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub slabs: Vec<rerail_device::device::Buffer>,
 }
 
@@ -40,6 +40,9 @@ pub(super) struct Layer {
     /// (no copy) where the device's reads are set up, home `2n + 1`'s device address.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     codes: OnceLock<Option<rerail_device::device::Buffer>>,
+    /// The homes no block holds (a tape's, lines' or source's own vector, a cache of the host's words), each given a
+    /// ledger, and so a descriptor (decision 0740), for the layer's life: the directory names every home by one.
+    held: std::sync::Mutex<Vec<rerail_blocks::ledger::Tracked<()>>>,
 }
 
 impl Layer {
@@ -49,22 +52,64 @@ impl Layer {
             cache: OnceLock::new(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             codes: OnceLock::new(),
+            held: std::sync::Mutex::new(Vec::new()),
         }
     }
-}
 
-/// The cache's counts in the profile when the batch goes (the statistics mode's too, where it is on).
-impl Drop for Layer {
-    fn drop(&mut self) {
-        if let Some(Some(cache)) = self.cache.get() {
+    /// The home `len` bytes at host address `host` are, as a directory names it (decision 0740): the reference of the
+    /// block holding them, or of a ledger of their own the layer holds where no block does.
+    fn home(&self, host: u64, len: usize) -> Result<u64, &'static str> {
+        if let Some(r) = rerail_blocks::descriptor::of_address(host as usize) {
+            return Ok(r);
+        }
+        let own = rerail_blocks::ledger::Tracked::new((), host as *mut u8, len);
+        let r = rerail_blocks::descriptor::refer(own.ledger().descriptor(), 0).ok_or("views.refused.home")?;
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).push(own);
+        Ok(r)
+    }
+
+    /// Its cache's counts to the profile (the statistics mode's too, where it is on), while it holds its bytes.
+    fn report(&self) {
+        if let Some(Some(cache)) = self.cache.get()
+            && cache.cache.is_held()
+        {
             for (name, n) in cache.counts().named() {
                 crate::code_rule_dsl::prof::count(name, n as usize);
             }
         }
     }
+
+    /// The ledger it gave the home at host address `host` (`home`), where it gave one: the home's bytes are going.
+    fn let_go_of_home(&self, host: usize) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).retain(|own| own.ledger().base() != host);
+    }
+}
+
+/// The cache's counts in the profile when the batch goes, where its bytes did not go before (`Docs::let_go_of_caches`).
+impl Drop for Layer {
+    fn drop(&mut self) {
+        self.report();
+    }
 }
 
 impl Docs {
+    /// Lets go of the bytes of its 16z caches (`ZCache::let_go`): the batch's and its documents' own (one projected
+    /// alone), each cache's counts to the profile first and the ledger the reads layer gave its home. For a batch a
+    /// session holds for its next run (decision 0616), its run over, so no read of it runs: the caches are a run's
+    /// working memory, and a batch held between runs keeps none (a device lease goes back to the pool once no queued
+    /// work reaches it). A read in a later run has a cache's bytes again, empty.
+    pub(in crate::code_rule_dsl::facts::vtab::syntax) fn let_go_of_caches(&self) {
+        self.layer.report();
+        let mut caches: Vec<&Arc<rerail_tape_format::f16::ZCache>> = self.context.cache.iter().collect();
+        caches.extend(self.made_projections().filter_map(|p| p.cache()));
+        for cache in caches {
+            if cache.is_held() {
+                self.layer.let_go_of_home(cache.at() as usize);
+                cache.let_go();
+            }
+        }
+    }
+
     /// Document `i`'s row of the reads layer, written on the first ask (its document made): `Err` with why where its
     /// views are not read through the directory (counted once, by why).
     pub fn reads(&self, i: usize) -> Result<&RowReads, &'static str> {
@@ -94,22 +139,19 @@ impl Docs {
             .get_or_init(|| {
                 let cache = self.cache()?;
                 // The device's buffer where the batch's cache is in the device's memory (the pool's lease).
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                let buffer = cache.owner().downcast_ref::<rerail_accel::gpu::shared::Pooled>().map(|lease| lease.device_buffer().clone());
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                let buffer = cache.with_holder(|h| h.downcast_ref::<rerail_accel::gpu::shared::Pooled>().map(|lease| lease.device_buffer().clone()));
+                #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 let buffer = None;
                 let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };
-                // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1).
+                // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1), by its block's descriptor.
                 let n = super::HOMES * self.len();
-                let host = cache.cache.at() as u64;
-                // With no process device the join programs run on the host, which reads every home where it lies: its
-                // device address its host address (`ViewsInPlace::read_on_host`).
-                let gpu = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(if crate::code_rule_dsl::tape::placed::device().is_none() { host } else { 0 });
+                let r = self.layer.home(cache.cache.at() as u64, cache.cache.bytes()).ok()?;
                 let dir = self.dir().cast_mut();
                 // SAFETY: the directory's home `3n` and its `cache` field, in the batch's block: the reads layer's,
                 // which no reader reads before a 16z row (written after this) names it.
                 unsafe {
-                    ViewDir::homes_mut(dir).add(n).write(ViewHome { host, gpu });
+                    ViewDir::homes_mut(dir).add(n).write(ViewHome { r });
                     (&raw mut (*dir).cache).write(n as u32 + 1);
                 }
                 Some(cache)
@@ -118,8 +160,8 @@ impl Docs {
             .filter(|c| c.entry >= entry)
     }
 
-    /// The codes' directory's device buffer (`Layer::codes`), its home's device address written: none without a
-    /// device. A device that refuses the binary's memory is an error, never a copy (decision 0353). Made where the
+    /// The codes' directory's device buffer (`Layer::codes`), which a launch that reads the batch binds (its home is
+    /// the directory's by its fixed descriptor, `made::directory`): none without a device. A device that refuses the binary's memory is an error, never a copy (decision 0353). Made where the
     /// device's reads of the batch are set up (`device_chunk::build_views`), before any of its rows is read there.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn codes_device(&self) -> Option<&rerail_device::device::Buffer> {
@@ -132,11 +174,7 @@ impl Docs {
                 let buffer = rerail_device::shared::get()?
                     .wrap_static(rerail_tape_format::codes_dir::bytes())
                     .unwrap_or_else(|e| panic!("the device's wrap of the codes' directory: {e}"));
-                let gpu = buffer.device_address()?;
-                let dir = self.dir().cast_mut();
-                // SAFETY: the directory's codes' home, in the batch's block: written here once, before any row the
-                // device reads names it (this row's, written after).
-                unsafe { (*ViewDir::homes_mut(dir).add((*dir).codes as usize)).gpu = gpu };
+                buffer.device_address()?;
                 Some(buffer)
             })
             .as_ref()
@@ -154,9 +192,11 @@ impl Docs {
         // after this). The entry lies in the block from the projection's making; where no tape is read, no other view
         // has a row of it, and the reads layer has no entry (`read`: None).
         let dir = self.dir().cast_mut();
+        // Its offset in the block, 32 bits (decision 0740): a block's offsets fit them, as a reference's do.
+        let entry = u32::try_from(b.offset_of(p.entry().0.as_ptr())).map_err(|_| "views.refused.offset_past_4g")?;
         // SAFETY: row `i`'s entry field, in the batch's block: the reads layer's, written only here (once, in the row's
         // `OnceLock`); the entry is the projection's, in the same block.
-        unsafe { (&raw mut (*ViewDir::block_rows(dir).add(i)).entry).write(b.offset_of(p.entry().0.as_ptr()) as u64) };
+        unsafe { (&raw mut (*ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize)).entry).write(entry) };
         let nodes = p.len() > 0;
         // The `Loc` rows are the reads' where the positions are a file's own tree's or a placement in the block.
         let locs = p.extra.is_some() && (p.locs() == 0 || ViewEntry::locs(p).is_some());
@@ -177,7 +217,7 @@ impl Docs {
             tape_device: false,
             lines_device: false,
             source_device: false,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             slabs: Vec::new(),
         };
         if !nodes && !(locs && p.locs() > 0) {
@@ -204,11 +244,25 @@ impl Docs {
         // where it was loaded there (0353 step 7, row 13), else a home of its own no device reads.
         let source = &p.facts.source;
         let source_home = placed::home_of(source.home().room(), source.as_bytes());
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(0, |d| d.0);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        // With no process device the join programs run on the host, which reads every home where it lies: its device
+        // address its host address (`ViewsInPlace::read_on_host`).
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let host_reads = crate::code_rule_dsl::tape::placed::device().is_none();
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(if host_reads { h.host } else { 0 }, |d| d.0);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let device_of = |_: &placed::HomeOf| 0u64;
         let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));
+        // Each home by its block's descriptor (decision 0740), what every executor resolves through its own table.
+        let refs = [
+            self.layer.home(tape_home.host, tape_home.at as usize + bytes.len())?,
+            self.layer.home(lines_home.host, lines_home.at as usize + line_bytes.len())?,
+            self.layer.home(source_home.host, source_home.at as usize + source.as_bytes().len())?,
+        ];
+        // Each one's offset in its home, 32 bits (decision 0740).
+        let offsets = [tape_home.at, lines_home.at, source_home.at].map(u32::try_from);
+        let [Ok(t), Ok(l), Ok(o)] = offsets else { return Err("views.refused.offset_past_4g") };
+        let offsets = [t, l, o];
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
         // (shared), and the device's offset of the cache from the tape (the kernels read the view where it lies).
         if view.format == rerail_clif::view::F16Z_FORMAT {
@@ -226,24 +280,27 @@ impl Docs {
         if dialect.is_none() && nodes {
             return Err("views.refused.no_dialect");
         }
+        // Its node cells' base (decision 0724 §9): the makers' reads give a node's cell as it and its tape position
+        // (`TapeView::cells`, plus one; 0 where its role's region had no room).
+        view.cells = self.base(i).map_or(0, |b| b + 1);
         let entry = ViewEntry::new(b, p, dialect, self.names());
         let dir = self.dir().cast_mut();
         // SAFETY: row `i` and its homes `3i` to `3i + 2`, in the batch's block: the reads layer's fields, which only
         // this write writes (once, in the row's `OnceLock`), and the search layer's readers do not read.
         unsafe {
             let homes = ViewDir::homes_mut(dir).add(super::HOMES * i);
-            homes.write(ViewHome { host: tape_home.host, gpu: tape_gpu });
-            homes.add(1).write(ViewHome { host: lines_home.host, gpu: lines_gpu });
-            homes.add(2).write(ViewHome { host: source_home.host, gpu: source_gpu });
+            for (j, r) in refs.into_iter().enumerate() {
+                homes.add(j).write(ViewHome { r });
+            }
             let at = ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize);
-            (&raw mut (*at).entry).write(b.offset_of(entry.desc()) as u64);
-            (&raw mut (*at).tape).write(tape_home.at);
-            (&raw mut (*at).lines).write(lines_home.at);
-            (&raw mut (*at).source).write(source_home.at);
+            debug_assert_eq!((*at).entry as usize, b.offset_of(entry.desc()), "a projection's entry is the one written above");
+            (&raw mut (*at).tape).write(offsets[0]);
+            (&raw mut (*at).lines).write(offsets[1]);
+            (&raw mut (*at).source).write(offsets[2]);
             (&raw mut (*at).view).write(view);
             (&raw mut (*at).bytes).write(u32::try_from(bytes.len()).map_err(|_| "views.refused.tape_past_4g")?);
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let slabs: Vec<rerail_device::device::Buffer> = [&tape_home, &lines_home, &source_home].into_iter().filter_map(|h| h.device.as_ref().map(|d| d.1.clone())).collect();
         Ok(RowReads {
             entry: Some(entry),
@@ -252,7 +309,7 @@ impl Docs {
             tape_device: tape_gpu != 0,
             lines_device: lines_gpu != 0,
             source_device: source_gpu != 0,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             slabs,
         })
     }
@@ -267,21 +324,25 @@ impl Docs {
         }
         let dir = self.dir();
         // SAFETY: row `i`'s reads layer, written (its `OnceLock` is set): its entry in the batch's block, its tape and
-        // lines at their homes' host addresses, which its document's facts hold, the 16z cache in its block, which
-        // the layer holds; all live as long as `self`.
+        // lines in their homes, resolved through the host's table of descriptors (decision 0740), which its document's
+        // facts hold, the 16z cache in its block, which the layer holds; all live as long as `self`.
         unsafe {
             let row: &ViewRow = &*ViewDir::block_rows(dir.cast_mut()).add(ViewDir::row_at(dir, i as u32) as usize);
             let homes = ViewDir::homes_mut(dir.cast_mut());
             let base = self.context.block.ptr::<u8>(0).cast_const();
             let entry = &*base.add(row.entry as usize).cast::<ViewDoc>();
-            let tape = std::slice::from_raw_parts(((*homes.add(row.homes[0] as usize)).host + row.tape) as *const u8, row.bytes as usize);
-            let lines = ((*homes.add(row.homes[1] as usize)).host + row.lines) as *const u8;
+            let host = |h: u32, at: u64| {
+                let (d, off) = rerail_blocks::descriptor::split((*homes.add(h as usize)).r);
+                (rerail_blocks::descriptor::host_base(d) + u64::from(off) + at) as *const u8
+            };
+            let tape = std::slice::from_raw_parts(host(row.homes[0], u64::from(row.tape)), row.bytes as usize);
+            let lines = host(row.homes[1], u64::from(row.lines));
             // Its line index (decision 0612), its length from its head, and its word's room after it.
             let head = std::slice::from_raw_parts(lines, rerail_tape_format::newlines::HEAD);
             let lines = std::slice::from_raw_parts(lines, rerail_tape_format::newlines::len_of(head)? + 8);
             let cache = match (*dir).cache {
                 0 => std::ptr::null(),
-                k => (*homes.add(k as usize - 1)).host as *const u8,
+                k => host(k - 1, 0),
             };
             Some(Doc::new(entry, Tape::new(tape, &row.view, cache), lines, self[i].facts.source.as_bytes(), codes(entry)))
         }

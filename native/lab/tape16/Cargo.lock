@@ -3113,9 +3113,9 @@ dependencies = [
 
 [[package]]
 name = "regex-syntax"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "region"
@@ -3130,18 +3130,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-blocks"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rayon",
+ "rerail-context",
+ "rerail-device",
+ "rerail-vector",
+ "rustc-hash",
+ "serde",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rerail-clif"
 version = "0.1.0"
+dependencies = [
+ "rerail-reads",
+]
 
 [[package]]
 name = "rerail-context"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "parking_lot",
  "rayon",
  "rayon-core",
  "rustc-hash",
 ]
+
+[[package]]
+name = "rerail-device"
+version = "0.1.0"
+dependencies = [
+ "block",
+ "libc",
+ "metal",
+ "objc",
+ "rayon",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-reads"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "rerail-registry"
+version = "0.1.0"
 
 [[package]]
 name = "rerail-rr-syntax"
@@ -3181,7 +3222,9 @@ dependencies = [
  "regex",
  "regex-automata",
  "regex-syntax",
+ "rerail-blocks",
  "rerail-context",
+ "rerail-section",
  "rerail-simd8",
  "rerail-tape-format",
  "ruff_python_ast",
@@ -3206,6 +3249,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-section"
+version = "0.1.0"
+dependencies = [
+ "rerail-section-derive",
+ "rerail-vector",
+]
+
+[[package]]
+name = "rerail-section-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "rerail-simd"
+version = "0.1.0"
+
+[[package]]
 name = "rerail-simd8"
 version = "0.1.0"
 
@@ -3216,7 +3280,10 @@ dependencies = [
  "lz4-sys",
  "memchr",
  "rerail-clif",
+ "rerail-reads",
  "rerail-simd8",
+ "rerail-vector",
+ "rustc-hash",
  "sha2 0.11.1",
 ]
 
@@ -3235,6 +3302,23 @@ dependencies = [
  "tree-sitter-generate",
  "zstd",
  "zstd-sys",
+]
+
+[[package]]
+name = "rerail-ukl-rust"
+version = "0.1.0"
+dependencies = [
+ "rerail-reads",
+ "rerail-simd",
+]
+
+[[package]]
+name = "rerail-vector"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "rerail-registry",
+ "serde",
 ]
 
 [[package]]
@@ -4300,9 +4384,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd"
-version = "0.14.3"
+version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db3ae9bf90af6e40197bef767eeefc46ad6397420fe873830bd85e5fbbfb3c70"
+checksum = "ad5020ab8f27bfc0024ad0a07aed6bf022a16208f479686fbed4fdd0c85eb0b3"
 dependencies = [
  "zstd-safe",
 ]

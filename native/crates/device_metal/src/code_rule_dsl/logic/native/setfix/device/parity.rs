@@ -151,9 +151,9 @@ fn case(family: &'static str, head: &'static str, rule: String, must: bool) -> C
 type Rows = Vec<(String, String)>;
 
 /// The stratum run once: its rows (by name for a symbol column), its counts per step, and the device's report.
-/// Per rule, its steps' (in, out) counts (`step_counts`), and by step whether the CPU's probe read a range there
-/// (`step_ranged`).
-type Counts = (Vec<Vec<(i64, i64)>>, Vec<Vec<bool>>);
+/// Per rule, its steps' (in, out) counts (`step_counts`), by step whether the CPU's probe read a range there
+/// (`step_ranged`), and which it walks inside an earlier atom's row program (`unwalked_steps`).
+type Counts = (Vec<Vec<(i64, i64)>>, Vec<Vec<bool>>, Vec<Vec<bool>>);
 
 fn run(fx: &Fixture, c: &Case, id: usize, device: bool) -> Result<(Rows, Counts, Option<super::Report>), String> {
     let db = &fx.db;
@@ -175,7 +175,7 @@ fn run(fx: &Fixture, c: &Case, id: usize, device: bool) -> Result<(Rows, Counts,
     let counts = super::super::step_counts(db, &name)
         .map(|c| c.into_iter().zip(tails.iter().copied().chain(std::iter::repeat(usize::MAX))).map(|(mut c, t)| { c.truncate(t); c }).collect::<Vec<_>>())
         .unwrap_or_default();
-    let counts = (counts, super::super::step_ranged(db, &name).unwrap_or_default());
+    let counts = (counts, super::super::step_ranged(db, &name).unwrap_or_default(), super::super::unwalked_steps(db, &name).unwrap_or_default());
     super::super::close(db, &name).map_err(|e| format!("close: {e}"))?;
     ran?;
     let col = |k: usize| if c.head.as_bytes()[k] == b's' { format!("sym_text(c{k})") } else { format!("CAST(c{k} AS TEXT)") };
@@ -267,7 +267,7 @@ fn check_on(fx: &Fixture, cases: &[Case], first: usize) -> (Vec<String>, BTreeMa
             let only_d: Vec<_> = drows.iter().filter(|r| !crows.contains(r)).take(3).collect();
             let only_c: Vec<_> = crows.iter().filter(|r| !drows.contains(r)).take(3).collect();
             failures.push(format!("{}: rows differ: device {} rows, CPU {}; device alone {only_d:?}, CPU alone {only_c:?}; report {report:?}", what(), drows.len(), crows.len()));
-        } else if let (Err(e), true) = (super::tests::counts_agree(&ccounts.0, &dcounts.0, &ccounts.1), c.joins.is_empty()) {
+        } else if let (Err(e), true) = (super::tests::counts_agree(&ccounts.0, &dcounts.0, &ccounts.1, &ccounts.2), c.joins.is_empty()) {
             // A recursive stratum's counts are its strategy's (the CPU walks a closure without counting rounds): its
             // rows are compared alone.
             failures.push(format!("{}: counts per step differ: {e} (the CPU's against the device's); report {report:?}", what()));
@@ -352,6 +352,8 @@ fn arithmetic(r: &Rels) -> Vec<Case> {
                 v.push(case("arith", "ii", format!("pos {a} v0 v1\nfunc {op} v2 i:{k} v0\nhead v2 v1"), true));
             }
         }
+        // After a semi-join (a stage of no program): the calls and the filter after them one stage of their own.
+        v.push(case("arith", "ii", format!("pos {a} v0 v1\npos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:2\nlt v0 v2\nhead v0 v3"), true));
         // Chains of them, and a value bound twice.
         v.push(case("arith", "ii", format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_mul v3 v2 v2\nfunc mod v4 v3 i:7\nhead v0 v4"), true));
         v.push(case("arith", "ii", format!("pos {a} v0 v1\nfunc rr_sub v2 v0 v1\nfunc rr_div v3 v0 v2\nfunc rr_max v4 v3 i:-3\nhead v4 v1"), true));
@@ -869,6 +871,8 @@ fn parity_row_texts_past_the_arena() {
     assert!(report.arena_reruns == 0 && report.reruns == 0 && report.remaps >= 1, "the arena grown in place: {report:?}");
     assert!(crows.len() > 10_000, "{} rows", crows.len());
     assert_eq!(drows, crows, "the device's rows are the CPU's");
-    assert_eq!(dcounts, ccounts);
+    // Its counts and the CPU's ranged reads; not the steps each run walks inside a row program (`unwalked_steps`),
+    // which are each run's own (a device run's, its stages').
+    assert_eq!((&dcounts.0, &dcounts.1), (&ccounts.0, &ccounts.1));
 }
 

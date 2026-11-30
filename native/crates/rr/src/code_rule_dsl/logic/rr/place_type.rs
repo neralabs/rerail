@@ -78,6 +78,12 @@ const ENGINE_ONLY: &[(&str, &str)] = &[
     ("end_point", "node_to_end_position(n, p)"),
 ];
 
+/// The type core.rerail writes for column `i` of its relation `rel` (`core_decls`: the engine's reads' `place` read as a
+/// node's), where core declares `rel`.
+pub(crate) fn core_column_type(rel: &str, i: usize) -> Option<&'static str> {
+    core_decls().get(rel).and_then(|c| c.get(i)).map(String::as_str)
+}
+
 const CORE: &str = include_str!("../../../../../../../docs/rule-syntax/lib/core.rerail");
 
 /// core.rerail's declarations, their column types as written (the engine's reads' `place` read as a node's), read
@@ -131,10 +137,10 @@ impl<F: Reads> Seen<'_, F> {
     /// which is no other type, in a body.
     fn args(&mut self, cols: Option<&Vec<String>>, args: &[At], head: bool) {
         for (i, a) in args.iter().enumerate() {
-            if let (Some(v), Some(t)) = (self.var(a), cols.and_then(|c| c.get(i))) {
-                if !(head && t == "place") {
-                    self.add(&v, t);
-                }
+            if let (Some(v), Some(t)) = (self.var(a), cols.and_then(|c| c.get(i)))
+                && !(head && t == "place")
+            {
+                self.add(&v, t);
             }
         }
     }

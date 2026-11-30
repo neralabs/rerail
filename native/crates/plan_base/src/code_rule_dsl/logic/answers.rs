@@ -221,7 +221,9 @@ impl RulePass for GateRules<'_> {
                 .enumerate()
                 .filter(|(_, t)| match t {
                     TermRef::Wild => false,
-                    TermRef::Var(s) if agg => at_bound.contains(s),
+                    // A variable only the literals after it bind is no key: the ask is written from those before it
+                    // (`kwpat_key`'s document, `!k_rr_kd($rr_kd, $n)` before the fresh nodes that bind `$rr_kd`).
+                    TermRef::Var(s) => at_bound.contains(s),
                     _ => true,
                 })
                 .map(|(k, _)| k)
@@ -260,7 +262,14 @@ impl RulePass for GateRules<'_> {
                     Vec::new()
                 };
                 let mut rb = out.rule().head(ask.as_str(), &key);
+                // An earlier negation that names a variable those literals do not bind is left out of the ask: it asks
+                // more keys, never fewer (`!kwpat_key_rr_kd($rr_kd, $n)` in `pat_tail`'s ask by `$n`, `$rr_kd`
+                // bound only after both).
+                let names_unbound = |j: usize| matches!(lits[j].view(), Lit::Atom(x) if x.neg() && x.args().any(|t| matches!(t, TermRef::Var(s) if !at_bound.contains(&s))));
                 for o in outs.iter().chain(&late) {
+                    if matches!(o, Out::Copy(j) | Out::Gated(j) if names_unbound(*j)) {
+                        continue;
+                    }
                     rb = write(v, r, &lits, rb, o);
                 }
                 rb.finish()?;
@@ -428,7 +437,22 @@ fn split_of(p: &Placed) -> Option<Loading> {
         return None;
     }
     let rules: Vec<RuleRef<'_>> = p.rules().collect();
-    let cone = cone(p, f.answers().iter().map(|&(q, _)| v.rel_name(q)));
+    let mut cone = cone(p, f.answers().iter().map(|&(q, _)| v.rel_name(q)));
+    // A request that is the program's facts alone (a constant world request: `dir_entry("sub", n, 0)` lowers to the
+    // fact `rr_dir_req("sub")`) is the cone's too, and so is each answer of it the rest reads: no rule of the cone
+    // asks it, so the cone hands its answers on as an output, its stratum answered in the cone's fixpoint as a derived
+    // request's are (left out, the rest read them unanswered and unbound: "no statistics for dir_entry.c0").
+    let derived: BTreeSet<&str> = rules.iter().map(|r| v.rel_name(r.head().rel())).collect();
+    let fact_answers: BTreeSet<String> = f
+        .answers()
+        .iter()
+        .map(|&(q, a)| (v.rel_name(q), v.rel_name(a)))
+        .filter(|(q, _)| !derived.contains(q) && f.has_facts(q))
+        .flat_map(|(q, a)| {
+            cone.insert(q.to_owned());
+            rules.iter().any(|r| r.reads().any(|x| v.rel_name(x.rel()) == a)).then(|| a.to_owned())
+        })
+        .collect();
     let outputs: Vec<String> = f.outputs().map(str::to_owned).collect();
     let reads: BTreeSet<String> = rules
         .iter()
@@ -439,6 +463,7 @@ fn split_of(p: &Placed) -> Option<Loading> {
         .map(str::to_owned)
         // An output made in the cone is handed on too, and written by the rest as its other outputs are.
         .chain(outputs.iter().filter(|o| cone.contains(*o)).cloned())
+        .chain(fact_answers)
         .collect();
     let inputs: Vec<String> = f.inputs().map(str::to_owned).collect();
     let mut load_outputs: Vec<String> = outputs.iter().filter(|o| cone.contains(*o) || reads.contains(*o)).cloned().collect();

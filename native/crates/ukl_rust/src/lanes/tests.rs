@@ -226,7 +226,7 @@ fn a_rows_chunk_is_col_ats() {
 #[test]
 fn the_scalar_reads_layouts_are_the_blocks() {
     use crate::join_program::reads::atoms_at as a;
-    use rerail_blocks::atoms::{AtomsDirRoot, DirEntry};
+    use rerail_blocks::atoms::{AtomsDirRoot, AtomsRoot, DirEntry};
     use rerail_blocks::relation::Index;
     use rerail_blocks::rows::Rows;
     use std::mem::{offset_of, size_of};
@@ -238,14 +238,15 @@ fn the_scalar_reads_layouts_are_the_blocks() {
     );
     assert_eq!(KEY_SEED, rerail_blocks::SEED);
     assert_eq!((a::DIR_N, a::DIR_ENTRIES), (offset_of!(AtomsDirRoot, n), offset_of!(AtomsDirRoot, entries)));
+    assert_eq!((a::E_FIRST, a::E_END, a::E_RUN, a::E_SIZE), (offset_of!(DirEntry, first), offset_of!(DirEntry, end), offset_of!(DirEntry, run), size_of::<DirEntry>()));
     assert_eq!(
-        (a::E_FIRST, a::E_END, a::E_FROM, a::E_ENDS, a::E_STRINGS, a::E_TABLE, a::E_SIZE),
-        (offset_of!(DirEntry, first), offset_of!(DirEntry, end), offset_of!(DirEntry, from), offset_of!(DirEntry, ends), offset_of!(DirEntry, strings), offset_of!(DirEntry, table), size_of::<DirEntry>())
+        (a::R_FIRST, a::R_MASK, a::R_ENDS, a::R_TABLE, a::R_STRINGS),
+        (offset_of!(AtomsRoot, first), offset_of!(AtomsRoot, mask), offset_of!(AtomsRoot, ends), offset_of!(AtomsRoot, table), offset_of!(AtomsRoot, strings))
     );
 }
 
 /// The scalar reads the join program makes outside its lanes (`one`, `rows_len`, `rows_put`, `rel_group_mark`, and
-/// the atoms' `join_program::reads::atoms_len`, `atoms_str`, `atoms_find`) answer as the compiled reads: every row of a relation with
+/// the atoms' `join_program::reads::atoms_run`, `atoms_len_in`, `atoms_at_in`, `atoms_find` and the directory's) answer as the compiled reads: every row of a relation with
 /// an index and a delta over it, every place of its index's rows and marks, keys in a bloom filter and not; a write
 /// of every row and column and some past them into two relations alike, one by each, leaving the same rows and the
 /// same overflow count; every id of an atoms directory of two runs with a gap, id 0 and ids past them.
@@ -266,7 +267,9 @@ fn the_scalar_reads_are_the_compiled_reads() {
     let (len, put, rows_get) = (jit!("rows_len": fn() -> u32), jit!("rows_put": fn(u32, u32, u64) -> u32), jit!("rows_get": fn(u32, u32) -> u64));
     let (mix, hash, may) = (jit!("rel_key_mix": fn(u64, u64) -> u64), jit!("bloom_hash": fn(u64) -> u64), jit!("bloom_may": fn(u64) -> u32));
     let (atoms_at, atoms_len) = (jit!("atoms_at": fn(u32) -> u64), jit!("atoms_len": fn(u32) -> u32));
-    let atoms_find = jit!("atoms_find": fn(u64, u32, u32) -> u32);
+    let atoms_find = jit!("atoms_find": fn(u64, u32, u32, u64) -> u32);
+    let (atoms_run, atoms_run_at, atoms_run_ids) = (jit!("atoms_run": fn(u32) -> u64), jit!("atoms_run_at": fn(u32) -> u64), jit!("atoms_run_ids": fn(u32) -> u64));
+    let atoms_runs = jit!("atoms_runs": fn() -> u32);
 
     let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
     let lock = Mutex::new(());
@@ -358,23 +361,54 @@ fn the_scalar_reads_are_the_compiled_reads() {
         b.append(w, k_hash(w)).unwrap();
     }
     let runs = [a.run_from(1), b.run_from(12)];
-    let dir = AtomsDir::host(&runs);
+    let dir = AtomsDir::new(&runs);
     let root = dir.root();
-    for id in 0..=22u32 {
-        // SAFETY: a host directory over blocks that live here.
-        unsafe {
-            assert_eq!(crate::join_program::reads::atoms_len(root, id), atoms_len(root, id), "atoms_len {id}");
-            assert_eq!(crate::join_program::reads::atoms_str(root, id) as u64, atoms_at(root, id), "atoms_at {id}");
+    use crate::join_program::reads as jr;
+    // The host's table of bases (decision 0740): where a run's reference resolves here.
+    let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
+    // SAFETY: a host directory over blocks that live here, its references resolved through the host's table.
+    unsafe {
+        assert_eq!(jr::atoms_runs(root), atoms_runs(root), "atoms_runs");
+        for k in 0..jr::atoms_runs(root) {
+            assert_eq!(jr::atoms_run_at(root, k), atoms_run_at(root, k), "atoms_run_at {k}");
+            assert_eq!(jr::atoms_run_ids(root, k), atoms_run_ids(root, k), "atoms_run_ids {k}");
         }
     }
+    for id in 0..=22u32 {
+        // SAFETY: as above.
+        unsafe {
+            let r = jr::atoms_run(root, id);
+            assert_eq!(r, atoms_run(root, id), "atoms_run {id}");
+            if r != 0 {
+                let run = jr::resolve(hb, r);
+                assert_eq!(jr::atoms_len_in(run, id), atoms_len(run, id), "atoms_len {id}");
+                assert_eq!(jr::atoms_at_in(run, id) as u64, atoms_at(run, id), "atoms_at {id}");
+                assert_eq!(jr::atoms_len(hb, root, id), atoms_len(run, id), "atoms_len through the directory {id}");
+            } else {
+                assert_eq!(jr::atoms_len(hb, root, id), if id == 0 { 0 } else { u32::MAX }, "an id no run holds {id}");
+            }
+        }
+    }
+    // Every run's `k`th candidate of a hash and length, by the mirror and the CLIF.
+    let find = |h: u64, len: u32, k: u32| -> Vec<(u32, u32)> {
+        // SAFETY: as above.
+        unsafe {
+            (0..jr::atoms_runs(root))
+                .map(|r| {
+                    let (run, ids) = (jr::resolve(hb, jr::atoms_run_at(root, r)), jr::atoms_run_ids(root, r));
+                    (jr::atoms_find(run, h, len, k, ids), atoms_find(run, h, len, k, ids))
+                })
+                .collect()
+        }
+    };
     // Each word's atom by its hash and length (decision 0666), the `k`th of a hash's slots of its length, and words of
     // none: the CLIF's answers.
     for w in words.iter().map(String::as_str).chain(["absent", "w3", "w3zzz", ""]) {
         let (h, len) = (k_hash(w), w.len() as u32);
         for k in 0..3 {
-            // SAFETY: the host directory, as above.
-            let got = unsafe { crate::join_program::reads::atoms_find(root, h, len, k) };
-            assert_eq!(got, atoms_find(root, h, len, k), "atoms_find {w:?} {k}");
+            for (got, want) in find(h, len, k) {
+                assert_eq!(got, want, "atoms_find {w:?} {k}");
+            }
         }
         tried += 1;
     }
@@ -383,8 +417,9 @@ fn the_scalar_reads_are_the_compiled_reads() {
     let finds = words.iter().map(|w| (k_hash(w), w.len() as u32)).chain([(0x1234_5678_9abc_def0, 3), (k_hash(&words[3]), 99)]);
     for (h, len) in finds {
         for k in 0..3 {
-            // SAFETY: as above.
-            assert_eq!(unsafe { crate::join_program::reads::atoms_find(root, h, len, k) }, atoms_find(root, h, len, k), "atoms_find {h:#x} {len} {k}");
+            for (got, want) in find(h, len, k) {
+                assert_eq!(got, want, "atoms_find {h:#x} {len} {k}");
+            }
         }
     }
     assert!(tried > 3_000);

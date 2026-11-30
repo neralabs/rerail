@@ -245,6 +245,12 @@ impl ProgramPass for MergeIdentical {
                 b.fields().set_about_rows(name, rows);
             }
         }
+        // The Rust forms (`.form`, settings until `forms::Forms` makes them): a merged relation is its class, in a
+        // form's relation and its reads as in the rules.
+        let mut settings = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(&*input);
+        if super::forms::rename_all(&mut settings, |r| rename.get(r).cloned()) {
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Settings(&settings));
+        }
         // The request record (decision 0331) after the merge: a renamed reader is read by its
         // class's name, and a request's copy merged into it leaves the record with its rules.
         {
@@ -640,7 +646,12 @@ fn fx<T: std::hash::Hash>(t: &T) -> u64 {
 /// copy of its own to join (`rr_wide_<attr>_<req>`, the tree's `simplify::congruence`); a request is read by name by
 /// its answer.
 fn fixed(v: &Version, f: Fields<'_>, rel: &str) -> bool {
-    let own = f.is_input(rel) || f.native(rel).is_some() || f.lattice(rel) || f.demanded(rel) || f.gate(rel) || !f.qualifiers_of(rel).is_empty();
+    // Hiding's `rr_below_<column>_<value>` (`hide::host_columns`) says where its rows' values lie, proven from its rules:
+    // congruent copies have the same rules, so the same rows, and it keeps none its own. Each policy proves it apart
+    // (what its rules reach), so copies of one library relation differ in it, and with it every library relation
+    // stayed each policy's (decision 0091's canonical copies, none).
+    let qualified = f.qualifiers_of(rel).iter().any(|q| !q.starts_with("rr_below_"));
+    let own = f.is_input(rel) || f.native(rel).is_some() || f.lattice(rel) || f.demanded(rel) || f.gate(rel) || qualified;
     own || (request(rel) && !copied(v, rel))
 }
 

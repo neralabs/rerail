@@ -92,8 +92,8 @@ UKL_INLINE uint32_t join_row(View L, View R, JoinArgs a, uint32_t id, UKL_GLOBAL
 
 UKL_REFLECT_STRUCT(JoinArgs, lbase, ltop, rbase, rtop, out, n, idx, lkey, lout, rkey, rout)
 
-DEFINE_KERNEL2(blocks, join_count, ARGS, JoinArgs, a, , RWBUFFER, uint8_t, b1, "[block]", RWBUFFER, uint8_t, b2, "[block]",
-               RWBUFFER, uint32_t, counts, "[n]", GID0, uint32_t, id, )
+UKL_DEFINE_KERNEL(blocks, join_count, ARGS, JoinArgs, a, , RWBUFFER, uint8_t, b1, "[block]", RWBUFFER, uint8_t, b2, "[block]",
+                  RWBUFFER, uint32_t, counts, "[n]", GID0, uint32_t, id, )
 {
     if (id >= a.n) return;
     View L = view_of(b1, b2, a.lbase, a.ltop);
@@ -101,8 +101,8 @@ DEFINE_KERNEL2(blocks, join_count, ARGS, JoinArgs, a, , RWBUFFER, uint8_t, b1, "
     counts[id] = join_row(L, R, a, id, (UKL_GLOBAL const Relation*)0, 0u, false);
 }
 
-DEFINE_KERNEL2(blocks, join_write, ARGS, JoinArgs, a, , RWBUFFER, uint8_t, b1, "[block]", RWBUFFER, uint8_t, b2, "[block]",
-               RWBUFFER, uint32_t, counts, "[n]", RWBUFFER, uint8_t, b3, "[block]", GID0, uint32_t, id, )
+UKL_DEFINE_KERNEL(blocks, join_write, ARGS, JoinArgs, a, , RWBUFFER, uint8_t, b1, "[block]", RWBUFFER, uint8_t, b2, "[block]",
+                  RWBUFFER, uint32_t, counts, "[n]", RWBUFFER, uint8_t, b3, "[block]", GID0, uint32_t, id, )
 {
     if (id >= a.n) return;
     uint32_t c = counts[id];
@@ -194,8 +194,8 @@ mod tests {
         const KERNEL: &str = r#"
 typedef struct ProbeP { uint64_t rel; uint32_t n; uint32_t pad; } ProbeP;
 UKL_REFLECT_STRUCT(ProbeP, rel, n, pad)
-DEFINE_KERNEL2(blocks_tests, reads_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ProbeP, p, , RWBUFFER, uint64_t, out, "[n * 4]",
-               GID0, uint32_t, id, )
+UKL_DEFINE_KERNEL(blocks_tests, reads_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ProbeP, p, , RWBUFFER, uint64_t, out, "[n * 4]",
+                  GID0, uint32_t, id, )
 {
     if (id >= p.n) return;
     uint64_t rel = p.rel;

@@ -254,7 +254,7 @@
 .decl document_line(d: doc, l: line)                  // each line of document d (src_line's)
 .decl document_source(d: doc, l: line)                // d's whole source, a line of its own (source's)
 .decl document_line_by_number(d: doc, k: number, l: line)  // line l of document d, numbered k (src_line's)
-.decl line_number(l: line, k: number)                    // l's 1-based number; 0 for a document's whole source
+.decl line_number(l: line, k: number)                    // l's 1-based number; a document's whole source's is 1
 .decl line_text(l: line, s: symbol)                      // l's text, without its terminator
 .decl line_document(l: line, d: doc)
 .decl token_text(t: token, s: symbol)
@@ -303,13 +303,13 @@
 // The graph is across files, so it is keyed by each definition's symbol, never its node (decision 0677): a file's
 // rules place a symbol on its own definition by reference_def.
 // reference_def(f, s): definition f (a function_definition or class_definition node) has symbol s.
-.decl reference_def(n: node, s: symbol)
+.decl reference_def(n: node, s: symbol) extensible  // derived only by python/references-defs.rerail (`rr::DERIVED_BY`)
 // reference_edge(f, g, "self"): definition f's body refers to definition g, here as `self.g`, f and g their
 // symbols; via is how: name, bare, unqualified, self, super, field, param_type, late or sibling.
-.decl reference_edge(src: symbol, dst: symbol, via: symbol) cross_file staged
+.decl reference_edge(src: symbol, dst: symbol, via: symbol) cross_file staged extensible  // as reference_def, by the graph's file
 // reference_open(f): definition f refers to something no static name denotes, or f's file does not parse: what f
 // reaches is not all known.
-.decl reference_open(s: symbol) cross_file staged
+.decl reference_open(s: symbol) cross_file staged extensible  // as reference_edge
 // All three are rules, not inputs (decision 0483): a program that reads them includes python/references.rerail, which
 // derives the graph, or python/references_w.rerail, W's Rust graph (`RERAIL_REFERENCES`); both include
 // python/references-defs.rerail, which derives reference_def. Those files alone may add to them (`rr::DERIVED_BY`,
@@ -759,12 +759,16 @@
 // Surrogates delimit runs. This projection does not replace full decoded string values.
 .decl str_part_word(lit: node, i: number, w: symbol, at: node, spec: number)
 .decl str_part_start(lit: node, i: number, l: number, c: number)
-.input file, tsconfig, tsconfig_for, tsconfig_path, package, package_export, package_for, package_field
+// npm_ignored(path): npm leaves the file at path out of its package (package.json `files`, else .npmignore, else
+// .gitignore; README, LICENSE, CHANGELOG, package.json and `main` always in; tsx/node-package.rerail). PROPOSED
+// native input (the node pack's NOTES, C2): no reader yet, so no rows, and every file counts as published.
+.decl npm_ignored(path: symbol)
+.input file, tsconfig, tsconfig_for, tsconfig_path, package, package_export, package_for, package_field, npm_ignored
 // How a file's results read the project's settings (decision 0665), and so how they key its memo entry (0705): the
 // package and tsconfig over a file by its path, naming their folder in column 1; each folder's rows by the folder; a
 // package's exports and the run's environment whole.
 .keyed package_for by_path 1, tsconfig_for by_path 1, package by_key, package_field by_key, tsconfig by_key,
-    tsconfig_path by_key, package_export, env
+    tsconfig_path by_key, package_export, env, npm_ignored by_path
 .input string_annotation, option, option_item
 .input signed_list, git_rev, str_part, str_part_word, str_part_start, literal_json
 .input dump_sha256, body_sha256, signature_sha256

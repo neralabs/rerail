@@ -50,7 +50,7 @@ pub trait LearnedJoin: std::fmt::Debug + Send + Sync + 'static {
     fn costs(&self) -> (f64, f64);
 }
 
-/// A cost model's comparison (`Models::compare_cost`), and the model.
+/// A comparison of a trained cost model with the prices (`Models::compare_cost`), and the model.
 pub type Compared = (Comparison, Arc<dyn LearnedCost>);
 
 /// What trains the models and reads a saved cost model: rerail-accel-gpu's, on its device.

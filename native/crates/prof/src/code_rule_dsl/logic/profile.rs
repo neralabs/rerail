@@ -126,6 +126,12 @@ pub struct SpanTotal {
     /// How far the process's footprint high-water mark rose while it was open, in all and less the spans inside it.
     pub rise: u64,
     pub own_rise: u64,
+    /// The cycles and instructions its thread retired while it was open (macOS's `thread_selfcounts`; elsewhere
+    /// none), in all and less the spans inside it.
+    pub cycles: u64,
+    pub own_cycles: u64,
+    pub instructions: u64,
+    pub own_instructions: u64,
 }
 
 #[derive(Default, Clone)]
@@ -154,6 +160,9 @@ pub struct State {
     /// (`setfix::SHAPES`: calls and candidates walked by call site, calls by candidates' kind, calls by candidates
     /// walked), where the engine counted them.
     pub native_shapes: BTreeMap<(String, String), Vec<Vec<u64>>>,
+    /// By join shape (`rerail_join_shapes::Shape::name`): its form, the strata and heads it ran for, and per stage the
+    /// rows into it and out of it, summed over its runs (the join program's, `setfix::device::counted`).
+    pub join_shapes: BTreeMap<String, ShapeTotal>,
     pub notes: BTreeMap<String, String>,
     pub join_rows: BTreeMap<String, (usize, usize)>,
     /// Run-level decisions by (topic, text): how many times made, or stated by a reused version that made them
@@ -215,6 +224,10 @@ impl State {
             s.freed += t.freed;
             s.rise += t.rise;
             s.own_rise += t.own_rise;
+            s.cycles += t.cycles;
+            s.own_cycles += t.own_cycles;
+            s.instructions += t.instructions;
+            s.own_instructions += t.own_instructions;
         }
         for (k, t) in o.sql {
             let s = self.sql.entry(k).or_default();
@@ -236,6 +249,9 @@ impl State {
         }
         for (k, t) in o.native_shapes {
             add_shapes(self.native_shapes.entry(k).or_default(), &t);
+        }
+        for (k, t) in o.join_shapes {
+            self.join_shapes.entry(k).or_default().add(t);
         }
         for (k, t) in o.notes {
             self.notes.entry(k).or_insert(t);
@@ -738,6 +754,9 @@ pub struct Open {
     /// The tick counter and this thread's account (`ACCOUNTED`) when it opened: it closes accounting for its time.
     ticks: u64,
     accounted: (u64, f64),
+    /// This thread's instructions and cycles when it opened, and those the spans inside it retired.
+    counts: [u64; 2],
+    children_counts: [u64; 2],
 }
 
 /// A thread's open spans and the SQL statement it runs, where a dump on another thread can read them (`watch`).
@@ -1607,7 +1626,7 @@ fn open(path: String) -> Span {
         if work != 0 {
             rerail_context::work::set_part(rerail_context::work::SPAN, u64::from(work));
         }
-        s.opens.push(Open { work, path, start, children: 0.0, alloc, peak: memory::peak_sampled(), children_alloc: 0, children_rise: 0, heap, ticks: ticks(), accounted: accounted() });
+        s.opens.push(Open { work, path, start, children: 0.0, alloc, peak: memory::peak_sampled(), children_alloc: 0, children_rise: 0, heap, ticks: ticks(), accounted: accounted(), counts: thread_counts(), children_counts: [0; 2] });
     });
     Span(true)
 }
@@ -1644,7 +1663,11 @@ impl Drop for Span {
             }
             let alloc = allocated.saturating_sub(open.alloc.0);
             let rise = peak.saturating_sub(open.peak);
+            let c = thread_counts();
+            let ran = [c[0].wrapping_sub(open.counts[0]), c[1].wrapping_sub(open.counts[1])];
             if let Some(parent) = s.opens.last_mut() {
+                parent.children_counts[0] += ran[0];
+                parent.children_counts[1] += ran[1];
                 parent.children += total;
                 parent.children_alloc += alloc;
                 parent.children_rise += rise;
@@ -1659,6 +1682,10 @@ impl Drop for Span {
             t.freed += freed.saturating_sub(open.alloc.1);
             t.rise += rise;
             t.own_rise += rise.saturating_sub(open.children_rise);
+            t.instructions += ran[0];
+            t.own_instructions += ran[0].saturating_sub(open.children_counts[0]);
+            t.cycles += ran[1];
+            t.own_cycles += ran[1].saturating_sub(open.children_counts[1]);
         });
     }
 }
@@ -1694,6 +1721,29 @@ pub fn peaks() -> String {
         if !rerail_prof::heap::snapshot_frames().is_empty() || std::env::var_os("RERAIL_HEAP_FRAMES").is_some() { let _ = std::fs::write(dir.join("heap-frames.tsv"), memory::heap_frames_tsv()); }
     }
     r
+}
+
+/// This thread's instructions and cycles retired so far (macOS's `thread_selfcounts`); elsewhere none.
+fn thread_counts() -> [u64; 2] {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn thread_selfcounts(kind: i32, buf: *mut u64, nbytes: usize) -> i32;
+        }
+        let mut b = [0u64; 2];
+        // SAFETY: kind 1 fills two u64s, this thread's instructions and cycles.
+        unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
+        b
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        [0, 0]
+    }
+}
+
+/// This thread's open span's path, `-` outside any (a measurement aid's tag, `stage_prof`).
+pub fn current_path() -> String {
+    current()
 }
 
 /// This thread's open span's path, `-` outside any.
@@ -2199,6 +2249,55 @@ pub fn plan_work(steps: &[(u64, u64)]) -> u64 {
     steps.iter().map(|(a, _)| a).sum::<u64>() + steps.last().map_or(0, |s| s.1)
 }
 
+/// A join shape's totals over a run (`State::join_shapes`).
+#[derive(Clone, Default)]
+pub struct ShapeTotal {
+    /// Its form as `shapes.yaml` writes it (`rerail_join_shapes::Shape::yaml`).
+    pub form: String,
+    /// The joins it ran for, by (span path, head): the waves each ran.
+    pub instances: BTreeMap<(String, String), u64>,
+    /// Per stage, the rows into it and out of it.
+    pub stages: Vec<[u64; 2]>,
+    pub runs: u64,
+}
+
+impl ShapeTotal {
+    fn add(&mut self, o: ShapeTotal) {
+        if self.form.is_empty() {
+            self.form = o.form;
+        }
+        for (k, n) in o.instances {
+            *self.instances.entry(k).or_default() += n;
+        }
+        add_rows(&mut self.stages, &o.stages);
+        self.runs += o.runs;
+    }
+}
+
+fn add_rows(to: &mut Vec<[u64; 2]>, add: &[[u64; 2]]) {
+    if to.len() < add.len() {
+        to.resize(add.len(), [0; 2]);
+    }
+    for (t, a) in to.iter_mut().zip(add) {
+        t[0] += a[0];
+        t[1] += a[1];
+    }
+}
+
+/// Adds a run of join shape `name` for `head` to the current span: its form (made only the first time the run sees
+/// the shape) and its stages' rows in and out.
+pub fn join_shape(name: String, form: impl FnOnce() -> String, head: &str, stages: &[[u64; 2]]) {
+    let path = current();
+    let mut state = state();
+    let t = state.join_shapes.entry(name).or_default();
+    if t.form.is_empty() {
+        t.form = form();
+    }
+    *t.instances.entry((path, head.to_owned())).or_default() += 1;
+    add_rows(&mut t.stages, stages);
+    t.runs += 1;
+}
+
 /// Adds `add`'s per-step counts to `to`'s.
 fn add_shapes(to: &mut Vec<Vec<u64>>, add: &[Vec<u64>]) {
     if to.len() < add.len() {
@@ -2409,6 +2508,14 @@ pub fn decisions() -> BTreeMap<(String, String), u64> {
 }
 
 /// The decisions made so far, taken: the next call returns those made after this one (a measurement's steps).
+/// The join shapes counted so far, every thread's (`merged`), taken: as `shapes.yaml` writes them.
+pub fn take_join_shapes() -> BTreeMap<String, ShapeTotal> {
+    if !on() {
+        return BTreeMap::new();
+    }
+    std::mem::take(&mut merged().join_shapes)
+}
+
 pub fn take_decisions() -> BTreeMap<(String, String), u64> {
     if !on() {
         return BTreeMap::new();
@@ -3358,6 +3465,32 @@ pub struct Report {
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
     pub programs: u32,
+    /// Of those, the programs that placed its text heads once the host named their texts (`device::place_named`):
+    /// one for a stratum run alone, one for a whole wave (its first stratum's report).
+    pub named: u32,
+    /// Its runs by their shapes' classes (the join lab's design, §4), not the program's stages (`setfix::device`).
+    pub classed: u32,
+    /// Of the runs, those whose class ran beside their program and made its rows (`RERAIL_JOIN_CLASSES=check`).
+    pub class_checked: u32,
+    /// A program of rounds' rules run by their shapes' classes inside the program (`setfix::device::class_item`): its
+    /// round templates' class items.
+    pub class_items: u32,
+    /// The distinct rows class runs made (read back to the store, not placed: `place` would be a launch of its own).
+    pub class_rows: u64,
+    /// The view parts of the class runs (`rerail_join_classes::view`): stages that read a view in place by a class.
+    pub class_views: u32,
+    /// The node-text parts of the class runs (`rerail_join_classes::view::NodeText`): heads' texts a class made.
+    pub class_node_texts: u32,
+    /// The made-text parts of the class runs (`rerail_join_classes::text::MadeText`): cats, copies, digits, texts
+    /// between two, each into the run's book.
+    pub class_made_texts: u32,
+    /// The text-order parts of the class runs (`rerail_join_classes::text::TextCmp`): `str_cmp`s and `instr`s.
+    pub class_text_cmps: u32,
+    /// The text-test parts of the class runs (`rerail_join_classes::text::TextTest`, `TextOp`): automata's verdicts and
+    /// texts compared.
+    pub class_text_tests: u32,
+    /// The first run whose stages no built class fits, and why (`class::fits`'s error).
+    pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
     pub gpu_seconds: f64,
@@ -3374,6 +3507,8 @@ pub struct Report {
     pub placed: u64,
     /// Relations read where they lie, in their block (decision 0325).
     pub in_place: u32,
+    /// Of those, the `node` view probed by its kind, its batches' lists read (`Batch::by_kind`), no index of it built.
+    pub kind_walks: u32,
     pub sorts: u32,
     pub sort_hits: u32,
     /// Rows the heads made (before the store's set), and bindings the stages made.

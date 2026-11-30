@@ -22,6 +22,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/dot.h", include_str!("../lib/ukl/dot.h")),
     ("ukl/memory.h", include_str!("../lib/ukl/memory.h")),
     ("ukl/simd.h", include_str!("../lib/ukl/simd.h")),
+    // What every join kernel shares (accel's joins, the engine's join program): `JoinP`, the threadgroup's prefix sum.
+    ("ukl/join_common.h", include_str!("../lib/ukl/join_common.h")),
     ("ukl/group.h", include_str!("../lib/ukl/group.h")),
     ("ukl/matrix.h", include_str!("../lib/ukl/matrix.h")),
     // A body over a type (decision 0440 §3.5): its header includes it once per type, with its parameters defined.
@@ -39,6 +41,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/radix.h", include_str!("../lib/ukl/radix.h")),
     ("ukl/hash.h", include_str!("../lib/ukl/hash.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
+    ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),
     ("ukl/chain.h", include_str!("../lib/ukl/chain.h")),
     ("ukl/clif.h", include_str!("../lib/ukl/clif.h")),
@@ -59,8 +63,16 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/reads/ids.h", include_str!("../lib/ukl/reads/ids.h")),
     ("ukl/reads/lines.h", include_str!("../lib/ukl/reads/lines.h")),
     ("ukl/reads/codes.h", include_str!("../lib/ukl/reads/codes.h")),
+    ("ukl/reads/view_doc.h", include_str!("../lib/ukl/reads/view_doc.h")),
     ("ukl/reads/view.h", include_str!("../lib/ukl/reads/view.h")),
     ("ukl/body/view_reads.h", include_str!("../lib/ukl/body/view_reads.h")),
+    // The device's tape view the label and pattern kernels read: its helpers, after the reads, and the view.
+    ("ukl/body/device_tape.h", include_str!("../lib/ukl/body/device_tape.h")),
+    ("ukl/reads/doc_view.h", include_str!("../lib/ukl/reads/doc_view.h")),
+    ("ukl/tape_view.h", include_str!("../lib/ukl/tape_view.h")),
     // The tape's writer's ops for the kernels, written by hand (decisions 0434 §6, 0524).
     ("ukl/writer.h", include_str!("../lib/ukl/writer.h")),
+    // What the C preprocessor's passes share (rerail-metal's evaluator), held from `pp_arena::prelude_ukl`: the
+    // tape's view and reads, the stages, the arena's slots.
+    ("ukl/pp.h", include_str!("../lib/ukl/pp.h")),
 ];

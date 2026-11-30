@@ -393,9 +393,11 @@ impl<S: AsRef<str>> ProgramPass for PartOf<'_, S> {
         // The answers (decision 0065 §2a) a part can use: a produced relation is a stratum of the run, answered by its
         // request, so a part that neither derives the request nor reads or derives the relation drops it. The run's
         // constants, a part of the file-local version, kept a callable's `pt_vopen_l_8` (decision 0725), whose request
-        // only the cross part makes, and asked it.
+        // only the cross part makes, and asked it. One the part outputs it answers too, its stratum the part's: the
+        // cone of a request that is facts alone (`rr_dir_req("sub")`), which has no rule, hands its answers on.
         let v = cx.v();
-        let used: BTreeSet<&str> = v.rules().flat_map(|r| std::iter::once(r.head().rel()).chain(r.reads().map(|a| a.rel()))).map(|r| v.rel_name(r)).collect();
+        let mut used: BTreeSet<&str> = v.rules().flat_map(|r| std::iter::once(r.head().rel()).chain(r.reads().map(|a| a.rel()))).map(|r| v.rel_name(r)).collect();
+        used.extend(self.outputs.iter().map(AsRef::as_ref));
         let derives = |rel: &str| v.rel(rel).is_some_and(|r| v.heads(r).next().is_some());
         let answers = super::fields::ProgramFields::answers(&**v);
         let kept: BTreeMap<String, Vec<String>> = answers

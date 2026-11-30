@@ -382,9 +382,11 @@ pub const POSITIONS: &[&str] = &["visit_index", "node_order", "line", "col", "en
 /// (`violation_at`, `fl…_violation_at`).
 fn position_reads(cross: &crate::code_rule_dsl::logic::program_image::Version, outputs: &std::collections::BTreeSet<&str>) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let readers = node_crossings::readers_of(cross);
+    let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
     let placing = |h: &str| {
         let h = h.strip_suffix("_at").filter(|r| cross.rel(r).is_some()).unwrap_or(h);
-        outputs.contains(h) || lowering_source(cross, h).is_some_and(|s| outputs.contains(s.as_str()))
+        outputs.contains(h) || lowering_source_in(cross, h, &readers).is_some_and(|s| outputs.contains(s.as_str()))
     };
     for r in cross.rules() {
         let head = cross.rel_name(r.head().rel());
@@ -458,12 +460,13 @@ pub fn assemble(
     let in_cross = |rel: &str| !is_local(rel) || projected.contains(rel);
     // Each part's inputs and outputs; its rules and other fields are a view of the program's version (below), an
     // overlay over it (decision 0244).
-    let local_outputs: Vec<String> = f.outputs().filter(|o| is_local(o)).map(str::to_owned).chain(exports.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    // An output the cross part derives its own of (`projected`: a constant's) is its to write, once.
+    let local_outputs: Vec<String> = f.outputs().filter(|o| is_local(o) && !projected.contains(*o)).map(str::to_owned).chain(exports.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let local_inputs: Vec<String> = f.inputs().map(str::to_owned).collect();
     // An output the cross part reads too (an export: a pack's `rr_found_through` over a file-local finding) is handed
     // on by it, read where its input is bound: the file-local part keeps its exports in the engine for the cross part,
     // not decoded, so an exported output is the cross part's to write.
-    let cross_outputs: Vec<String> = f.outputs().filter(|o| !is_local(o) || exports.iter().any(|x| x == o)).map(str::to_owned).collect();
+    let cross_outputs: Vec<String> = f.outputs().filter(|o| !is_local(o) || exports.iter().any(|x| x == o) || projected.contains(*o)).map(str::to_owned).collect();
     let cross_inputs: Vec<String> = base_read.into_iter().chain(exports.iter().cloned()).collect();
     let versions = {
         use crate::code_rule_dsl::logic::program_image::PartFields;
@@ -564,13 +567,28 @@ fn crossing_shown_with(source: Option<&str>, rel: &str, why: &str) -> String {
     format!("  {rel}{of}: {why}")
 }
 
-/// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
-/// did not make; `None` for a relation of the source.
-fn lowering_source(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str) -> Option<String> {
-    lowering_source_in(v, rel, &|r: &str| v.rules().filter(|x| x.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == r)).map(|x| v.rel_name(x.head().rel()).to_owned()).collect())
+/// Whether `rel` is one a context's pass made (decision 0597, `.pass <name> of <host> roots …`): an instance of one of
+/// its relations (`rr_pass_<name>_…`), its fresh or kept roots (`rr_fresh_roots_<name>`, `rr_kept_roots_<name>`), or
+/// the host's read of a frontier relation (`rr_read_<name>_…`, rule 8), under any prefix. Each is the pass's, over its
+/// guests' documents or its host's file, whatever reads it: no reader's placement is its (decision 0729 rule 3).
+fn of_a_pass(passes: &[String], rel: &str) -> bool {
+    passes.iter().any(|p| {
+        rel.contains(&format!("rr_pass_{p}_"))
+            || rel.contains(&format!("rr_read_{p}_"))
+            || rel.ends_with(&format!("rr_fresh_roots_{p}"))
+            || rel.ends_with(&format!("rr_kept_roots_{p}"))
+    })
 }
 
-/// `lowering_source`, each relation's readers' heads given by `readers` (an index made once, for many relations).
+/// The names of the passes program `v` was made into (its `.pass` settings, as `passes_made::made` reads them).
+fn pass_names(v: &crate::code_rule_dsl::logic::program_image::Version) -> Vec<String> {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields as _;
+    v.setting_values("pass").iter().filter_map(|t| t.split_whitespace().next().map(str::to_owned)).collect()
+}
+
+/// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
+/// did not make; `None` for a relation of the source. Each relation's readers' heads are given by `readers`, an index
+/// made once for many relations (`node_crossings::readers_of`): scanned per relation, the rules were read once for each.
 fn lowering_source_in(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, readers: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
     // `rr_…` under a program's prefix (`p3_rr_…`), and the passes' helpers by their hashed prefixes (`helper_name`):
     // a factor `fz…_`, its key `fzk…_`, a pushed join's `fl…_`, an export's `xd_`.

@@ -206,3 +206,28 @@ repository's were, and the check has no exemption.
   (a guest's node, reached through a link) is that document's to a reader asking its document (`docof(m, a)`), as
   the link itself is (`doc_key::far_columns`). `ann_at(x, a) :- ann_node(m, x), docof(m, a)` was tied to the host's
   key and made no row (`a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule`).
+- The data layer over 50 files (2026-11-29), with the engine implementing the programs that keep the rules, not the
+  rules bent to it:
+  - Stages in layers. "A stage is one program" (step 3) holds per stage: a staged relation whose cone holds a
+    per-file relation reading another staged one (`la_over` over `la_hit`, the lists over their payloads) is made by
+    a later stage, cut from the program the earlier one left (`corpus::prepare`'s loop over `phases::stage`), each
+    file's rule reading the earlier stage's export. The bindings drop in reverse (0442). A run runs each stage once
+    (`phases::facts_in`): a later stage reads the earlier one as an upstream phase, and the program reads both.
+  - A stage holds a native's inputs (`dfs_first_memo`'s edges, targets and roots: its reads) as a rule's reads, in
+    the stage and in what the program still reads. `doc_key` keeps a native's own rule reading them by name, each
+    the projection of its keyed form (`named_outside`).
+  - In its stage, a `cross_file staged` relation's rules run per document unless they read a cross-file relation,
+    as `rr::document_rules` and its lint place them (RR324's rewrite): the stage drops the declaration for its own
+    exports, and the split places a reader of a cross-file relation in the cross part by itself.
+  - `stageable` refuses a column that may hold a position (`position_columns`: a position relation's column,
+    carried through positive atoms, aggregates over it and equalities into heads), not every relation with a number
+    column: a count of names is staged (`ndefs`), a line is not (`plp_found`, now per file, its list reading the
+    count `plp_found_n`).
+  - A finding of the run (`@place` of a path, binding no document) reading the scope's drop negated writes the
+    finding itself (`doc_key`'s run-level rule), its head the finding's own relation; RR324 does not refuse the
+    lowering's scope drop in a lowered program printed and read again. `.violation … cross_file` declares a finding
+    the run's (rule 3), in the grammar, the lean parser, the statement parser, the lowering and the load check, which
+    reads a printed program's findings by their places (`rr_place_…`).
+  - The rule files kept to it: `pos_any` and `pos_allow_broken` (`cross_file staged`, by name), `ca_valid`
+    (`cross_file staged`), `MA033`, `EAGER_ALLOWLIST` and `FACT_EXTRACTION_FAILED` (`cross_file`), `plp_found` per
+    file. RR301's lint reads a relation of core's name the program states itself as its own, as the engine does.

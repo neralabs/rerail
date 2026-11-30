@@ -18,6 +18,8 @@ pub mod kernels;
 pub mod library;
 /// A batch of tapes' auxiliary indexes built on the device (decision 0656 step 2).
 pub mod aux_index;
+/// UglyCL programs run on the device (decision 0731 §2).
+pub mod uglycl;
 pub mod vec;
 #[cfg(test)]
 mod device_tests;
@@ -25,6 +27,8 @@ mod device_tests;
 mod library_tests;
 #[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod uglycl_tests;
 
 /// A device's preprocessing of UKL (`rerail_ukl`), which the device layer, below the preprocessor, does not do.
 pub trait Preprocessing {

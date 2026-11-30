@@ -444,8 +444,12 @@ item_entry(e, k, fn) :- it_last(k, fn), pe_last(e, k, fn).
 .decl cpl_word(k: symbol, dup: symbol, w: symbol)
 cpl_word("cached", "", "cached"). cpl_word("memoized", "memoized ", "memoized").
 
-cpl_msg(cat("duplicate ", p, "decorator entry: ", fn)) :- item_of(_, k, fn), cpl_word(k, p, _),
-    count : { item_of(_, k, fn) } > 1.
+cpl_msg(cat("duplicate ", p, "decorator entry: ", fn)) :- item_count(_, k, fn, _), cpl_word(k, p, _),
+    n = sum j : { item_count(_, k, fn, j) }, n > 1.
+// item_count(d, k, fn, n): file d's n items of kind k for fn, counted in the file; summed over files above, so no item
+// node crosses into the cross part (decision 0727).
+.decl item_count(d: number, k: symbol, fn: symbol, n: number)
+item_count(d, k, fn, n) :- item_of(x, k, fn), docof(x, d), n = count : { item_of(y, k, fn), docof(y, d) }.
 cpl_msg(cat("duplicate ", p, "policy entry: ", fn)) :- pe(_, k, fn), cpl_word(k, p, _), count : { pe(_, k, fn) } > 1.
 cpl_msg(cat("unsigned ", w, " pure-lazy function: ", fn)) :- item_of(_, k, fn), cpl_word(k, _, w), !pe(_, k, fn).
 cpl_msg(cat("stale ", w, " pure-lazy policy entry: ", fn)) :- pe(_, k, fn), cpl_word(k, _, w), !item_of(_, k, fn).
@@ -500,11 +504,15 @@ mpl_approved("exception_policy", "exception policy", "successful_results_only_v1
 .decl cpl_const(x: symbol, v: node)  // a top-level `X = v` of the policy module
 cpl_const(x, v) :- doc(d, "l2055_lazy_result/cached_pure_lazy_policy.py", _), modnode(d, m), child(m, st, _),
     asgstmt(a, st), assign_target(a, t), cpl_name(t, x), assign_value(a, v).
+// The constants' names alone, made by a stage: what the cross part's tests of a constant read, as no node of the
+// module's crosses (decision 0677; 0729 rule 4, a staged relation of names its route).
+.decl cpl_defined(x: symbol) staged
+cpl_defined(x) :- cpl_const(x, _).
 .decl cpl_listed(i: number, x: symbol) staged
 cpl_listed(i, x) :- cpl_const("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", t), child(t, el, i), plain_str(el, x).
-cpl_msg("cached pure-lazy runtime symbol metadata changed") :- cpl_const("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", _),
+cpl_msg("cached pure-lazy runtime symbol metadata changed") :- cpl_defined("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES"),
     count : { cpl_listed(_, _) } != count : { cpl_runtime_symbol(_, _) }.
-cpl_msg("cached pure-lazy runtime symbol metadata changed") :- cpl_const("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", _),
+cpl_msg("cached pure-lazy runtime symbol metadata changed") :- cpl_defined("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES"),
     ( cpl_listed(_, x), !cpl_runtime_symbol(_, x) ; cpl_runtime_symbol(_, x), !cpl_listed(_, x) ).
 .decl cpl_runtime_file(source: symbol, path: symbol)
 cpl_runtime_file("purity", "l2055_lazy_result/purity.py").
@@ -524,7 +532,7 @@ cpl_runtime_last(src, x, s) :- cpl_runtime_def(src, x, s), count : { cpl_runtime
 // names as a sorted Python tuple.
 // Cross-file: the runtime's symbols checked once a constant exists in any file (decision 0652).
 .decl cpl_missing(x: symbol) cross_file staged
-cpl_missing(x) :- cpl_const("CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", _), cpl_runtime_symbol(src, x),
+cpl_missing(x) :- cpl_defined("CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH"), cpl_runtime_symbol(src, x),
     !cpl_runtime_last(src, x, _).
 .decl cpl_crash(m: symbol) staged
 cpl_crash(cat("Missing cached pure-lazy runtime symbols: (", l, t, ")")) :- cpl_missing(_),
@@ -540,7 +548,7 @@ cpl_msg(cat("cached pure-lazy runtime source hash changed: actual=", h, " policy
 // {"allowlist":[sorted canonical texts],"linter":ALLOWLIST_NAME,"version":ALLOWLIST_VERSION}, each text the
 // entry's json.dumps(sort_keys=True, separators=(",", ":")), plus the runtime contract.
 .decl cpl_clean() cross_file
-cpl_clean() :- cpl_const("ALLOWLIST_SIGNATURE", _), count : { cpl_msg(_) } = 0, !cpl_crash(_).
+cpl_clean() :- cpl_defined("ALLOWLIST_SIGNATURE"), count : { cpl_msg(_) } = 0, !cpl_crash(_).
 .decl cpl_sig(s: symbol) staged
 cpl_sig(s) :- cpl_const("ALLOWLIST_SIGNATURE", n), plain_str(n, s).
 cpl_sig("UNSIGNED") :- cpl_const("ALLOWLIST_SIGNATURE", n), !plain_str(n, _).

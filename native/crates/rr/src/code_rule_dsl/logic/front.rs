@@ -27,7 +27,7 @@ pub use name::{List, Lists, Name};
 pub mod cycles;
 pub mod graph;
 pub use rerail_rr_syntax::code_rule_dsl::logic::front::ast;
-pub use ast::{AXIS, AggOp, Algo, ArchivedAlgo, ArchivedLayoutFact, ArchivedSize as ArchivedLayoutSize, Branded, Class, DESCENDANTS, EVERY_KIND, FEW, Fan, GLOBAL, LIBRARY, LatticeDecl, LayoutFact, NEAREST, Native, OPTION_GLOB, QUALIFIERS, RESERVED, SCOPE_NOT, Shape, ShapeWait, Size as LayoutSize, SpanIn, Value, Values as LayoutValues, add_layout, axis, carried_record, globals, is_axis, is_transduced, layout_facts, readers_of_heads, record_copy};
+pub use ast::{AXIS, AggOp, Algo, ArchivedAlgo, ArchivedLayoutFact, ArchivedSize as ArchivedLayoutSize, Branded, Class, DESCENDANTS, EVERY_KIND, FEW, Fan, GLOBAL, LIBRARY, LatticeDecl, LayoutFact, NEAREST, Native, OPTION_GLOB, QUALIFIERS, RESERVED, SCOPE_NOT, Shape, ShapeWait, Size as LayoutSize, SpanIn, Value, Values as LayoutValues, add_layout, axis, carried_record, globals, is_axis, is_transduced, layout_facts, near_child, transduced_columns, NEAREST_CHILD, NEAR_CHILD_TYPES, readers_of_heads, record_copy};
 
 use ast::PUNCT;
 
@@ -122,35 +122,8 @@ impl fmt::Display for Error {
     }
 }
 
-// A test of a transform written for preorder ids (T's goldens) parses programs with their node comparisons as written,
-// on its own thread.
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! {pub static KEEP_NODE_COMPARISONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
-
 /// The relation of each node's preorder key (`syntax`'s `node_order(n, k)`).
-const NODE_ORDER: &str = "node_order";
-
-/// Whether node comparisons are made by `node_order` (`order_nodes`, and its version form): under node ids per
-/// definition, unless a test keeps them as written, or a measurement compares the ids themselves.
-pub fn orders_nodes() -> bool {
-    if !crate::code_rule_dsl::facts::vtab::syntax::definition_ids() {
-        return false;
-    }
-    #[cfg(any(test, feature = "test-hooks"))]
-    if KEEP_NODE_COMPARISONS.get() {
-        return false;
-    }
-    // A measurement, never a mode to run in: comparisons of the node ids themselves, which an edit leaves alone outside
-    // the granules it touches but which are not in preorder. What a stable order key could save at most.
-    if crate::code_rule_dsl::logic::profile::var_os("RERAIL_ORDER_RAW").is_some() {
-        crate::code_rule_dsl::logic::profile::decision("node comparisons (RERAIL_ORDER_RAW)", || "node ids compared as they are, not by node_order: a measurement only".into());
-        return false;
-    }
-    true
-}
-
-/// The relation of each node's preorder key, as `order_nodes` reads it.
-pub const NODE_ORDER_REL: &str = NODE_ORDER;
+pub const NODE_ORDER_REL: &str = "node_order";
 
 /// `finish`'s checks, of the program its rewrites made, read on its version: no computed term in a body atom, bounded
 /// lattices, every input declared, bounded value cycles, the caches' form.

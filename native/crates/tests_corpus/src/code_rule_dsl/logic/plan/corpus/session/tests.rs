@@ -154,7 +154,8 @@ fn a_session_keeps_its_cross_part_across_a_file_local_edit() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("a.py"), "def helper(x):\n    assert x\n    return x\n\ndef other(y):\n    while y:\n        assert y\n    return helper(y)\n").unwrap();
     std::fs::write(src.join("b.py"), "from a import helper, other\n\ndef main():\n    assert True\n    helper(1)\n    other(2)\n").unwrap();
-    // `at` is the cross-file part; `flagged`, file-local, is the rule edited.
+    // `at` is the cross-file part, of symbols and numbers alone (0727: no node crosses; each file's nodes read in its
+    // own `called_at` and `defined_name`); `flagged`, file-local, is the rule edited.
     let program = |kind: &str| format!(
         "#include \"core.rerail\"\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"call\"), field(c, \"function\", f), text(f, x).\n.decl defined(d: node, x: symbol)\ndefined(d, x) :- kind(d, \"function_definition\"), field(d, \"name\", n), text(n, x).\n.decl call_col(d: doc, x: symbol, k: number)\ncall_col(d, x, k) :- called(c, x), node_start_column(c, k), docof(c, d).\n.decl def_name(d: doc, x: symbol)\ndef_name(d, x) :- defined(n, x), docof(n, d).\n.decl at(x: symbol, k: number) cross_file\nat(x, k) :- call_col(_, x, k), def_name(_, x).\n.decl flagged(n: node)\nflagged(n) :- kind(n, \"assert_statement\"), !kind(n, \"{kind}\").\n.decl flag_line(l: number)\nflag_line(l) :- flagged(n), node_line_number(n, l).\n.output at, flag_line\n"
     );

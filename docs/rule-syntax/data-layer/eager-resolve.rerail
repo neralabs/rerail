@@ -552,7 +552,7 @@ ER(@place("scripts/allowlists/lint_eager_resolve_external_io_boundaries.txt", n)
 
 // EAGER-ALLOWLIST: the lists themselves. Entries that match no site, a ceiling line without its two fields, and
 // either signature not verifying.
-.violation EAGER_ALLOWLIST(at: match, m: symbol) code "EAGER-ALLOWLIST" "{m}"
+.violation EAGER_ALLOWLIST(at: match, m: symbol) cross_file code "EAGER-ALLOWLIST" "{m}"
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1), cat("spurious allowlist entry: ", e)) :-
     er_grand(e, p, c, s), !er_reported_payload(p, c, s).
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1), cat(g, ":", to_string(n), ": ", m)) :-

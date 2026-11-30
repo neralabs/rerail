@@ -9,7 +9,9 @@
 //!
 //! **Origins** are run-length segments, not a row a token: a segment starts where the text stops
 //! following its file byte for byte (or its expansion changes), and says where its first byte came
-//! from: a file position, or an expansion (`Origin::exp`).
+//! from: a file position, or an expansion (`Origin::exp`). An expansion's call (`Expanded::calls`) and a file's
+//! `#include` (`Expanded::included`) say where in its file each was written, so every stretch of the text stands
+//! for bytes of the main file: its own, a macro call's or an include directive's.
 
 use crate::macros::{BOL, DIGRAPH, SPACE, Tk};
 use crate::sink::{At, Sink, TextSink};
@@ -30,6 +32,16 @@ pub struct Origin {
     pub exp: u32,
 }
 
+/// A macro call (`Expanded::calls`): the file it was written in, its bytes there (from its name to past its last
+/// token), and the expansion it was called from (0: none, a file's text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub file: u32,
+    pub start: u32,
+    pub end: u32,
+    pub parent: u32,
+}
+
 /// A translation unit for the frontends.
 #[derive(Default)]
 pub struct Expanded {
@@ -37,6 +49,10 @@ pub struct Expanded {
     /// The parser's tokens over `text`, ending in `Eof`.
     pub toks: Vec<Tok>,
     pub origins: Vec<Origin>,
+    /// Each expansion's call, by expansion id less one.
+    pub calls: Vec<Call>,
+    /// Each file's `#include`, by file id: the includer and its `#`'s position (`None`: the main file).
+    pub included: Vec<Option<(u32, u32)>>,
 }
 
 impl Expanded {
@@ -112,6 +128,22 @@ fn plain(t: T) -> &'static [u8] {
 }
 
 impl Sink for TokenSink {
+    fn enter(&mut self, file: u32, _path: &str, from: Option<(u32, u32)>, _depth: u32) {
+        let i = file as usize;
+        if self.out.included.len() <= i {
+            self.out.included.resize(i + 1, None);
+        }
+        self.out.included[i] = from;
+    }
+
+    fn expansion(&mut self, e: crate::sink::Expansion<'_>) {
+        let i = e.id as usize - 1;
+        if self.out.calls.len() <= i {
+            self.out.calls.resize(i + 1, Call { file: 0, start: 0, end: 0, parent: 0 });
+        }
+        self.out.calls[i] = Call { file: e.called.0, start: e.called.1, end: e.ends, parent: e.parent };
+    }
+
     fn token(&mut self, t: &Tk, text: &[u8], _at: Option<At>, off: u32) {
         let text: &[u8] = if t.flags & DIGRAPH != 0 && t.kind == P::Punct { plain(t.punct) } else { text };
         let first = text.first().copied().unwrap_or(0);

@@ -13,7 +13,8 @@
 //!   still compiles for the exact GPU. `apple7-g13`, the M1s (the G13), is `apple7` with its large bodies called
 //!   (`UKL_METAL_G13`, decision 0672: its back end tests a loop exit's number by its low byte); its text is one
 //!   GPU's, so no other tier runs its code, nor it another's (`METAL_APART`).
-//! - **CUDA**, `sm_<N>`: the compiler's architecture (`__CUDA_ARCH__`, which the kernels' features test).
+//! - **CUDA**, `sm_<N>`: the compiler's architecture (`__CUDA_ARCH__`, which the kernels' features test), and each
+//!   kernel's device-side enqueue (`UKL_HAS_DEVICE_ENQUEUE`, decision 0731); `compute_<N>`, its PTX, without it.
 //! - **HIP**, the `gfx` target (`gfx1035`, `gfx11-generic`): its wave (64 on gfx9's, the CDNA parts; 32 on RDNA's)
 //!   and, on the exact RDNA2 targets (`gfx103*`), its dot-product instructions (`UKL_HIP_AMD_DOT`).
 //!
@@ -75,7 +76,9 @@ impl Target {
         // `sm_<N>`: SASS for the architecture; `compute_<N>`: its PTX, which the driver compiles for any GPU from N on.
         // Both prepare the text `__CUDA_ARCH__` N's.
         if let Some(sm) = name.strip_prefix("sm_").or_else(|| name.strip_prefix("compute_")).and_then(|n| n.parse::<u32>().ok()).filter(|&sm| sm >= 50) {
-            return t(Backend::Cuda { sm }, Vec::new());
+            // SASS is relocatable, linked as it loads: each kernel has its device-side enqueue (decision 0731).
+            let defines = if name.starts_with("sm_") { vec![("UKL_HAS_DEVICE_ENQUEUE".to_string(), "1".to_string())] } else { Vec::new() };
+            return t(Backend::Cuda { sm }, defines);
         }
         if name.strip_prefix("gfx").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) {
             let wave = if name.starts_with("gfx9") { 64 } else { 32 };

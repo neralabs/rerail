@@ -12,13 +12,25 @@
 //!   worker that ended during it (one that found nothing to claim). Otherwise the jobs wait for the caller. With one
 //!   thread (`RERAIL_THREADS=1`), or on a loaded machine, every job runs on the caller, in the order it waits for
 //!   them.
-//! - **The floor** is measured: the stream's workers' start latency (from being started to their first claim), at
-//!   least `RERAIL_STREAM_FLOOR` seconds (100 µs).
+//! - **The floor** is measured: four times the stream's workers' start latency (from being started to their first
+//!   claim), at least `RERAIL_STREAM_FLOOR` seconds (100 µs). The latency is a decaying minimum of the starts: a
+//!   worker started while every thread of the pool was busy waits for one, and that wait is the queue's, not a
+//!   start's. Averaged in, it raised the floor to tens of milliseconds (p90 24 ms, the rules over `all`), every job
+//!   under it ran on the caller, and with no worker started no start measured it down again, while the pool's threads
+//!   stood idle.
 //! - **Waiting.** [`Stream::wait`] runs the awaited job itself if no worker has claimed it, else helps the pool
 //!   ([`crate::exec::help_once`]) until the job ends.
 //! - **Waking.** A waiter with nothing to run sleeps until one of the stream's jobs ends ([`Stream::pause`]), at most
 //!   a bounded nap: woken by the job's end, not by polling (a nap of up to 1 ms after each ended job was 0.5 s of an
 //!   edit's run on the critical path).
+//! - **The oldest run first.** The streams open on an executor are ranked by when they opened: the oldest first. A
+//!   program's runs overlap (the chunks a corpus run evaluates at once, each its own planner run and stream), and
+//!   the oldest is the one the others wait behind: the chunks are filed in order, from the front of a bounded
+//!   flight. A stream that holds a start back because others' jobs fill the pool's threads asks for one
+//!   ([`Streams`]); a worker of a younger stream, between two jobs, gives its thread instead of claiming the next:
+//!   it ends, and wakes the older stream's waiter, which starts a worker. Ranked only by the jobs in each stream,
+//!   a younger run's jobs took the threads first as often as the oldest's: on the rules over `all`, 7,044 starts
+//!   were held for others' jobs, 7.5 strata of other runs running at each.
 //! - **No nesting.** A job never runs inside another on one thread: a job that waits (on a device batch) and helps
 //!   the pool may take a stream worker, which then claims nothing, since the outer job may hold what the inner
 //!   needs (a lock).
@@ -48,6 +60,11 @@ thread_local! {
     static IN_JOB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether this thread runs a host stream's job now: work it starts runs on a thread a stream counts already.
+pub(crate) fn in_job() -> bool {
+    IN_JOB.get() > 0
+}
+
 struct Queued<'s> {
     id: u64,
     estimate: f64,
@@ -64,19 +81,84 @@ struct State<'s> {
     queue: Mutex<Vec<Queued<'s>>>,
     /// Workers serving the stream now.
     serving: AtomicUsize,
-    /// The measured start latency of a worker, in nanoseconds (a moving average).
+    /// The measured start latency of a worker, in nanoseconds (a decaying minimum: the module's note).
     latency: AtomicU64,
     board: Arc<Scoreboard>,
     next: AtomicU64,
     /// Jobs run by the caller and by workers, and the workers started (for tests and the trace).
     by_caller: AtomicUsize,
+    /// Workers that claimed nothing, started on a thread inside a stream job; starts held back by the cores, and by
+    /// the floor (for the trace).
+    nested: AtomicUsize,
+    held_cores: AtomicUsize,
+    /// Of `held_cores`, by cause ([`StreamCounts`]); at the load's holds, the slowdowns' sum in millionths; at the
+    /// others' holds, the jobs running by their form, summed over the holds.
+    held_load: AtomicUsize,
+    held_others: AtomicUsize,
+    held_full: AtomicUsize,
+    slowdown_ppm: AtomicU64,
+    held_by: Mutex<Vec<(&'static str, usize)>>,
+    held_floor: AtomicUsize,
+    /// Of `held_floor`, the starts the prior floor alone would have let start: held by the measured start latency.
+    held_latency: AtomicUsize,
+    /// Its workers' threads given to an older stream that waited for one.
+    gave: AtomicUsize,
+    /// At the starts the floor held: the floor's and the queued estimate's sums, in nanoseconds (for the trace).
+    floor_ns: AtomicU64,
+    queued_ns: AtomicU64,
     by_workers: AtomicUsize,
     workers: AtomicUsize,
     peak: AtomicUsize,
     running: AtomicUsize,
-    /// Jobs ended so far, and the waiters' wake-up when one does (`Stream::pause`).
+    /// Its place among the executor's streams, its waiters' wake-up, and the executor's streams.
+    want: Arc<Want>,
+    streams: Arc<Streams>,
+    /// The caller's thread and the stream jobs it was inside when it opened the stream: on that frame the caller may
+    /// claim the stream's jobs whatever the depth (`Stream::help`), as `Stream::wait` claims the one it waits for.
+    caller: (std::thread::ThreadId, u32),
+}
+
+/// A stream's place among the executor's streams: its rank (when it opened), whether it waits for a thread, and its
+/// waiters' wake-up (`Stream::pause`), which a younger stream's worker rings when it gives its thread.
+struct Want {
+    order: u64,
+    /// It held a start back for others' jobs on the pool's threads, since its last start of workers.
+    wanted: std::sync::atomic::AtomicBool,
+    /// A younger stream's worker gave it a thread: its waiter starts workers when it wakes.
+    given: std::sync::atomic::AtomicBool,
+    /// Jobs ended so far, and the waiters' wake-up when one does or a thread is given.
     ended: Mutex<u64>,
     wake: Condvar,
+}
+
+/// The host streams open on an executor, oldest first (the module's note).
+#[derive(Default)]
+pub(crate) struct Streams {
+    next: AtomicU64,
+    open: Mutex<Vec<Arc<Want>>>,
+}
+
+impl Streams {
+    fn open(&self) -> Arc<Want> {
+        let want = Arc::new(Want { order: self.next.fetch_add(1, Ordering::Relaxed), wanted: Default::default(), given: Default::default(), ended: Mutex::new(0), wake: Condvar::new() });
+        self.open.lock().unwrap_or_else(|p| p.into_inner()).push(Arc::clone(&want));
+        want
+    }
+
+    fn close(&self, want: &Arc<Want>) {
+        self.open.lock().unwrap_or_else(|p| p.into_inner()).retain(|w| !Arc::ptr_eq(w, want));
+    }
+
+    /// Whether a stream older than `me` waits for a thread: it is given this one (its waiter woken to start a
+    /// worker), once for each start it held back.
+    fn give(&self, me: &Want) -> bool {
+        let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(w) = open.iter().take_while(|w| w.order < me.order).find(|w| w.wanted.swap(false, Ordering::AcqRel)) else { return false };
+        w.given.store(true, Ordering::Release);
+        let _ended = w.ended.lock().unwrap_or_else(|p| p.into_inner());
+        w.wake.notify_all();
+        true
+    }
 }
 
 impl<'s> State<'s> {
@@ -105,15 +187,15 @@ impl<'s> State<'s> {
         self.board.finish(j.ticket, true);
         drop(in_run);
         if caller { &self.by_caller } else { &self.by_workers }.fetch_add(1, Ordering::Relaxed);
-        *self.ended.lock().unwrap_or_else(|p| p.into_inner()) += 1;
-        self.wake.notify_all();
+        *self.want.ended.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        self.want.wake.notify_all();
     }
 
-    /// The floor: a worker's measured start latency, four times over, and at least the prior.
-    fn floor(&self) -> f64 {
+    /// The floor: a worker's measured start latency, four times over, and at least the prior; and the prior.
+    fn floor(&self) -> (f64, f64) {
         // The run's setting (decision 0442).
         let prior = rerail_context::setting(|| std::env::var("RERAIL_STREAM_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(100e-6_f64));
-        (4.0 * self.latency.load(Ordering::Relaxed) as f64 * 1e-9).max(prior)
+        ((4.0 * self.latency.load(Ordering::Relaxed) as f64 * 1e-9).max(prior), prior)
     }
 }
 
@@ -130,12 +212,35 @@ pub struct Handle<R> {
 }
 
 /// What a stream did: jobs run by the caller and by its workers, the workers started, and the most that ran at once.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StreamCounts {
     pub by_caller: usize,
     pub by_workers: usize,
     pub workers: usize,
     pub peak: usize,
+    pub nested: usize,
+    pub held_cores: usize,
+    /// `held_cores` by cause, each start counted once, in this order: held by the machine's load (it would have
+    /// started at the pool's threads, with the same others' jobs), by others' jobs on the cores (it would have
+    /// started with none), and by the stream's own workers filling the pool's threads less the caller's.
+    pub held_load: usize,
+    pub held_others: usize,
+    pub held_full: usize,
+    /// The slowdown's mean at the load's holds.
+    pub slowdown_mean: f64,
+    /// At the others' holds: the jobs running on the cores by their form, summed over the holds (the stream's own
+    /// left out), most first.
+    pub held_by: Vec<(&'static str, usize)>,
+    pub held_floor: usize,
+    /// Of `held_floor`, the starts the prior floor alone would have let start: a floor raised by slow worker starts.
+    pub held_latency: usize,
+    /// Its workers' threads given to an older stream that waited for one (the module's note).
+    pub gave: usize,
+    /// The floor's mean at the starts it held, the queued estimate's mean there, and the worker start latency now,
+    /// in seconds.
+    pub floor_mean: f64,
+    pub queued_mean: f64,
+    pub latency: f64,
 }
 
 impl<'s> Stream<'s, '_> {
@@ -169,17 +274,51 @@ impl<'s> Stream<'s, '_> {
     /// found nothing to claim) is not started again, or the call would spin starting workers that end at once.
     fn start_workers(&self) {
         let st = &self.state;
+        st.want.wanted.store(false, Ordering::Release);
         let (queued, jobs) = {
             let q = st.queue.lock().unwrap_or_else(|p| p.into_inner());
             (q.iter().map(|j| j.estimate).sum::<f64>(), q.len())
         };
-        // The caller is one thread; others' jobs on the cores take theirs.
-        let others = st.board.with_units(Lane::Cpu, |u| u.running).saturating_sub(st.running.load(Ordering::Acquire));
-        let cores = (threads() as f64 / cores_slowdown()).floor() as usize;
+        // The caller is one thread; others' jobs on the cores take theirs. A job started inside a stream's job runs on
+        // that job's thread (`Unit::nested`): counted with the stream's, it held the workers to half the cores while
+        // the pool's threads stood idle (6,223 starts held for the cores over the rules on `all`, 18 workers at most).
+        let own = st.running.load(Ordering::Acquire);
+        let others = st.board.with_units(Lane::Cpu, |u| u.running.saturating_sub(u.nested)).saturating_sub(own);
+        let (pool, slowdown) = (threads(), cores_slowdown());
+        let cores = (pool as f64 / slowdown).floor() as usize;
         let free = cores.saturating_sub(1 + others);
-        let floor = st.floor();
+        let (floor, prior) = st.floor();
         for serving in (st.serving.load(Ordering::Acquire)..).take(jobs) {
-            if serving >= free || queued / (serving + 1) as f64 <= floor {
+            if serving >= free {
+                st.held_cores.fetch_add(1, Ordering::Relaxed);
+                if serving < pool.saturating_sub(1 + others) {
+                    st.held_load.fetch_add(1, Ordering::Relaxed);
+                    st.slowdown_ppm.fetch_add((slowdown * 1e6) as u64, Ordering::Relaxed);
+                } else if serving + 1 < pool {
+                    st.held_others.fetch_add(1, Ordering::Relaxed);
+                    st.want.wanted.store(true, Ordering::Release);
+                    let forms = st.board.with_units(Lane::Cpu, |u| u.forms.clone());
+                    let mut by = st.held_by.lock().unwrap_or_else(|p| p.into_inner());
+                    for (form, n) in forms {
+                        let n = if form == st.name { n.saturating_sub(own) } else { n };
+                        match by.iter_mut().find(|f| f.0 == form) {
+                            Some(f) => f.1 += n,
+                            None if n > 0 => by.push((form, n)),
+                            None => {}
+                        }
+                    }
+                } else {
+                    st.held_full.fetch_add(1, Ordering::Relaxed);
+                }
+                return;
+            }
+            if queued / (serving + 1) as f64 <= floor {
+                st.held_floor.fetch_add(1, Ordering::Relaxed);
+                if queued / (serving + 1) as f64 > prior {
+                    st.held_latency.fetch_add(1, Ordering::Relaxed);
+                }
+                st.floor_ns.fetch_add((floor * 1e9) as u64, Ordering::Relaxed);
+                st.queued_ns.fetch_add((queued * 1e9) as u64, Ordering::Relaxed);
                 return;
             }
             st.serving.fetch_add(1, Ordering::AcqRel);
@@ -189,13 +328,23 @@ impl<'s> Stream<'s, '_> {
             self.scope.spawn(move |_| {
                 let ns = started.elapsed().as_nanos() as u64;
                 let old = state.latency.load(Ordering::Relaxed);
-                state.latency.store(if old == 0 { ns } else { (old * 7 + ns) / 8 }, Ordering::Relaxed);
+                // A decaying minimum: a start that waited for a busy pool's thread measures the queue, not the cost
+                // of a start, and raises it a sixteenth at most.
+                state.latency.store(if old == 0 { ns } else { ns.min(old + old / 16) }, Ordering::Relaxed);
                 // A worker started on a thread inside a stream job (a job's wait helped the pool and took it)
                 // claims nothing: the job it would run nests under one that may hold what it needs.
                 if IN_JOB.get() == 0 {
-                    while let Some(j) = state.claim(None, false) {
+                    // Between two jobs, an older stream waiting for a thread takes this one (the module's note).
+                    loop {
+                        if state.streams.give(&state.want) {
+                            state.gave.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                        let Some(j) = state.claim(None, false) else { break };
                         state.run(j, false);
                     }
+                } else {
+                    state.nested.fetch_add(1, Ordering::Relaxed);
                 }
                 state.serving.fetch_sub(1, Ordering::AcqRel);
             });
@@ -228,15 +377,21 @@ impl<'s> Stream<'s, '_> {
 
     /// How many of the stream's jobs have ended: read before a waiter looks for work, and given to [`Stream::pause`].
     pub fn ended(&self) -> u64 {
-        *self.state.ended.lock().unwrap_or_else(|p| p.into_inner())
+        *self.state.want.ended.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Sleeps until a job ends after `seen` was read ([`Stream::ended`]), or `nap` seconds pass: a job that ended
-    /// since is not slept through. Bounded, so work woken by something else (the pool's other jobs) is still found.
+    /// Sleeps until a job ends after `seen` was read ([`Stream::ended`]), a younger stream gives this one a thread,
+    /// or `nap` seconds pass: a job that ended since is not slept through. Bounded, so work woken by something else
+    /// (the pool's other jobs) is still found. Given a thread, it starts the workers it held back.
     pub fn pause(&self, seen: u64, nap: f64) {
-        let st = &self.state;
-        let ended = st.ended.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = st.wake.wait_timeout_while(ended, std::time::Duration::from_secs_f64(nap), |n| *n == seen);
+        let want = &self.state.want;
+        {
+            let ended = want.ended.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = want.wake.wait_timeout_while(ended, std::time::Duration::from_secs_f64(nap), |n| *n == seen && !want.given.load(Ordering::Acquire));
+        }
+        if want.given.swap(false, Ordering::AcqRel) {
+            self.start_workers();
+        }
     }
 
     /// Whether `h`'s job ended (its result is waiting for [`Stream::wait`]).
@@ -246,12 +401,23 @@ impl<'s> Stream<'s, '_> {
 
     /// Runs one of the stream's queued jobs here, largest first, else one of the pool's: whether it ran one. For a
     /// caller that waits on more than one job and has other work between (`plan::issue`).
+    ///
+    /// The caller claims on its own frame even when it runs inside another stream's job (a file's evaluation inside a
+    /// job of the corpus's stream): its stream's jobs wait for it when no worker starts (below the floor, the cores
+    /// taken), and a caller that would not claim them waited for ever (decision 0730's items, on a loaded host). A
+    /// thread inside one of this stream's own jobs, or helping inside another's wait, still claims none.
     pub fn help(&self) -> bool {
-        if IN_JOB.get() == 0 && let Some(j) = self.state.claim(None, false) {
+        if self.on_callers_frame() && let Some(j) = self.state.claim(None, false) {
             self.state.run(j, true);
             return true;
         }
         on_pool() && help_once()
+    }
+
+    /// Whether this thread is the stream's caller, on the frame that opened it (inside no job begun since).
+    fn on_callers_frame(&self) -> bool {
+        let (thread, depth) = self.state.caller;
+        IN_JOB.get() == depth && std::thread::current().id() == thread
     }
 
     /// Whether `h`'s job is still queued: no one has claimed it.
@@ -259,9 +425,14 @@ impl<'s> Stream<'s, '_> {
         self.state.queue.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|j| j.id == h.id)
     }
 
+    /// The workers serving the stream now.
+    pub fn serving(&self) -> usize {
+        self.state.serving.load(Ordering::Acquire)
+    }
+
     pub fn counts(&self) -> StreamCounts {
         let st = &self.state;
-        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed) }
+        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed), nested: st.nested.load(Ordering::Relaxed), held_cores: st.held_cores.load(Ordering::Relaxed), held_load: st.held_load.load(Ordering::Relaxed), held_others: st.held_others.load(Ordering::Relaxed), held_full: st.held_full.load(Ordering::Relaxed), slowdown_mean: st.slowdown_ppm.load(Ordering::Relaxed) as f64 * 1e-6 / st.held_load.load(Ordering::Relaxed).max(1) as f64, held_by: { let mut by = st.held_by.lock().unwrap_or_else(|p| p.into_inner()).clone(); by.sort_by_key(|f| std::cmp::Reverse(f.1)); by }, held_floor: st.held_floor.load(Ordering::Relaxed), held_latency: st.held_latency.load(Ordering::Relaxed), gave: st.gave.load(Ordering::Relaxed), floor_mean: st.floor_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, queued_mean: st.queued_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, latency: st.latency.load(Ordering::Relaxed) as f64 * 1e-9 }
     }
 }
 
@@ -270,6 +441,7 @@ impl Executor {
     /// queued when `f` returns (its caller waited for none of them: an error left early) are dropped unrun.
     pub fn stream<'s, R>(&self, name: &'static str, f: impl FnOnce(&Stream<'s, '_>) -> R) -> R {
         rerail_context::cores_scope(|scope: &rayon::Scope<'s>| {
+            let streams = Arc::clone(&self.streams);
             let state = Arc::new(State {
                 name,
                 queue: Mutex::new(Vec::new()),
@@ -278,12 +450,25 @@ impl Executor {
                 board: self.board(),
                 next: AtomicU64::new(0),
                 by_caller: AtomicUsize::new(0),
+                nested: AtomicUsize::new(0),
+                held_cores: AtomicUsize::new(0),
+                held_load: AtomicUsize::new(0),
+                held_others: AtomicUsize::new(0),
+                held_full: AtomicUsize::new(0),
+                slowdown_ppm: AtomicU64::new(0),
+                held_by: Mutex::new(Vec::new()),
+                held_floor: AtomicUsize::new(0),
+                held_latency: AtomicUsize::new(0),
+                gave: AtomicUsize::new(0),
+                floor_ns: AtomicU64::new(0),
+                queued_ns: AtomicU64::new(0),
                 by_workers: AtomicUsize::new(0),
                 workers: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
                 running: AtomicUsize::new(0),
-                ended: Mutex::new(0),
-                wake: Condvar::new(),
+                caller: (std::thread::current().id(), IN_JOB.get()),
+                want: streams.open(),
+                streams,
             });
             let stream = Stream { scope, state: Arc::clone(&state) };
             let r = f(&stream);
@@ -291,6 +476,7 @@ impl Executor {
             for j in std::mem::take(&mut *state.queue.lock().unwrap_or_else(|p| p.into_inner())) {
                 state.board.unqueue(j.ticket);
             }
+            state.streams.close(&state.want);
             r
         })
     }
@@ -346,6 +532,26 @@ mod tests {
     }
 
     #[test]
+    fn a_younger_streams_worker_gives_its_thread_to_an_older_one_that_waits() {
+        let streams = Streams::default();
+        let (old, young) = (streams.open(), streams.open());
+        // Nothing waits: the worker goes on claiming its own stream's jobs.
+        assert!(!streams.give(&young));
+        // The older stream held a start back for others' jobs: given a thread once, its waiter woken to start one.
+        old.wanted.store(true, Ordering::Release);
+        assert!(!streams.give(&old), "a stream gives no thread to itself or a younger one");
+        assert!(streams.give(&young));
+        assert!(old.given.load(Ordering::Acquire));
+        assert!(!streams.give(&young), "once for each start held back");
+        // A younger stream waiting takes nothing from an older one's worker.
+        young.wanted.store(true, Ordering::Release);
+        assert!(!streams.give(&old));
+        streams.close(&old);
+        streams.close(&young);
+        assert!(streams.open.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_worker_inside_a_job_claims_nothing() {
         let exec = Executor::with(vec![Arc::new(crate::exec::CpuBackend::default())]);
         exec.stream("nested", |s| {
@@ -361,6 +567,27 @@ mod tests {
         });
         IN_JOB.set(0);
         assert_eq!(counts.0, 7);
+    }
+
+    /// A stream opened inside another stream's job, its job below the floor (no worker starts): the caller's help
+    /// runs it. It once claimed nothing there, and a caller that waited by helping (`plan::issue`'s board, for
+    /// decision 0730's items) waited for ever.
+    #[test]
+    fn a_caller_inside_a_job_helps_its_own_streams_jobs() {
+        let exec = Executor::with(vec![Arc::new(crate::exec::CpuBackend::default())]);
+        IN_JOB.set(1);
+        let (ran, counts) = exec.stream("inner", |s| {
+            let h = s.submit(1e-7, || 5);
+            let mut tries = 0;
+            while !s.done(&h) && tries < 1000 {
+                s.help();
+                tries += 1;
+            }
+            (s.done(&h).then(|| s.wait(h).unwrap()), s.counts())
+        });
+        IN_JOB.set(0);
+        assert_eq!(ran, Some(5), "the caller's help ran its stream's job: {counts:?}");
+        assert_eq!((counts.by_caller, counts.by_workers), (1, 0), "{counts:?}");
     }
 
     #[test]

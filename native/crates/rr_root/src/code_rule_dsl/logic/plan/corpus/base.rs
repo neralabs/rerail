@@ -43,11 +43,9 @@ pub const COMBINING: &[&str] = &[
     "RERAIL_SCOPE_GUARDS",
     // The combine's tail kept or run whole (`=whole`), or checked against the whole (`=check`, decision 0393).
     "RERAIL_COMBINE_TAIL",
-    // The `.rerail` lowering: source attributes answered eagerly (`on_request::SourcesOnRequest`), node ids compared raw
-    // (`lowering_tail::OrderNodes`).
+    // The `.rerail` lowering: source attributes answered eagerly (`on_request::SourcesOnRequest`).
     "RERAIL_NODE_SOURCES",
-    "RERAIL_ORDER_RAW",
-    // Node ids by definition or in preorder (`syntax::definition_ids`, read by `order_nodes`).
+    // Node ids as tape positions or in preorder (`syntax::node_ids`).
     "RERAIL_NODE_IDS",
     // Identical relations merged (`combining::same_relations`, in combining and again in preparing).
     "RERAIL_SAME",
@@ -155,6 +153,8 @@ pub struct Report {
     pub values_admitted: usize,
     /// The rounds the cone ran from the last run's final round (decision 0145); 0 when it ran the gated fixpoint.
     pub cone_rounds: usize,
+    /// The per-file relations the program read from its stage's entries instead of deriving them (decision 0734).
+    pub stage_shared: usize,
     /// The requests a language's answer answered this run (`language::Answerer`), each with its key's first column (a
     /// path), in the order asked.
     pub language_asked: Vec<(String, String)>,
@@ -192,6 +192,9 @@ pub struct Report {
     /// The run's own record (decision 0441: what it met of its limits, the trees it decoded), where it was the
     /// outermost run.
     pub run: Option<crate::code_rule_dsl::logic::run::Record>,
+    /// The outputs as the run wrote them, one image whole, where the outermost run names a frame (`reuse::Naming`):
+    /// moved to it (`reuse::record`), not read back from the file (0.27 s of a cold run's end); none otherwise.
+    pub outputs_image: Option<Vec<u8>>,
 }
 
 /// The parts of a run's combined program that `changes` reads, and nothing else: whether it reads `declared_ret`,
@@ -411,9 +414,11 @@ pub fn changes_of(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&
     Ok(Some(changed))
 }
 
-/// The `core.rerail` relations a rule may read that the engine does not make yet (O76): each is empty. None now:
+/// The `core.rerail` relations a rule may read that the engine does not make yet (O76): each is empty.
 /// `string_annotation` is made (`facts::vtab::syntax::annotation`, Ruff's table) and `parsed` is a guest (0055).
-pub const NOT_MADE: [(&str, &str); 0] = [];
+/// `npm_ignored`, npm's publish view, is a project setting by path (decision 0665) the node pack reads; its reader of
+/// package.json's `files`, .npmignore and .gitignore is the pack's proposal C2 (docs/rule-syntax/packs/node/NOTES-node.md).
+pub const NOT_MADE: [(&str, &str); 1] = [("npm_ignored", "npm's publish view (the node pack's C2): every file counts as published")];
 
 /// The run's program texts, each read once (`rr::read_seed`, in `run_with_options`): their include graphs' digests,
 /// and their library files and names, resolved when the whole-run cutoff first asks (`reuse::rule_files`). Held by
@@ -2150,7 +2155,7 @@ pub fn scoped(mut found: CorpusFiles, prog: &(impl ProgramFields + ?Sized), opti
 
 /// A digest as lowercase hex.
 pub fn hex(digest: &[u8]) -> String {
-    rerail_prof::code_rule_dsl::prof::lower_hex(&digest[..])
+    rerail_prof::code_rule_dsl::prof::lower_hex(digest)
 }
 
 /// A reader's refusal of one of a run's programs, named by the program's `.policy` (a run reads texts, not files).

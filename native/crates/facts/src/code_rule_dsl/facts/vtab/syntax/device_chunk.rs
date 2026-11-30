@@ -30,6 +30,23 @@ pub const VIEW_ORDER: u32 = 12;
 pub const VIEW_OP: u32 = 13;
 /// `doc` (`tape_rows::DocRow`): a file's row of its key and its path's and module's atoms, read in its entry.
 pub const VIEW_DOC: u32 = 14;
+/// A token's places (`View::Loc` of a token's `Place`, decision 0724 §3): its first line, last line, start column and
+/// document, over its document's tokens alone.
+pub const VIEW_TOK_LINE: u32 = 15;
+pub const VIEW_TOK_END: u32 = 16;
+pub const VIEW_TOK_COL: u32 = 17;
+pub const VIEW_TOK_DOCOF: u32 = 18;
+/// `visit_index` (`tape_rows::VisitIndex`): each node's id and its place in the visit order, read in its entry's
+/// `visits` (derived once where its program reads it).
+pub const VIEW_VISIT: u32 = 19;
+/// `text` (`View::Text`, decision 0656 step 4): each node's and position's id with text and its text's atom, read in its
+/// entry's `texts` (interned once where its program reads it).
+pub const VIEW_TEXT: u32 = 20;
+/// `def_unit` (`View::Unit`): each node's id and its definition unit's, climbed by its language's granule flags in its
+/// entry's `unit_flags` (its batch's one table a language).
+pub const VIEW_UNIT: u32 = 21;
+/// How many view codes there are (`VIEW_NODE` to `VIEW_UNIT`): what is kept by a view's code is this long.
+pub const VIEW_CODES: usize = VIEW_UNIT as usize + 1;
 
 /// The views' reads' views (`rerail_clif::view_reads::VIEWS`): a directory's document has its first row in each.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -52,7 +69,14 @@ pub fn read_kind(view: u32) -> u32 {
         VIEW_DEPTH => 11,
         VIEW_ORDER => 12,
         VIEW_OP => 13,
-        VIEW_DOC => 14,
+        VIEW_TOK_LINE => 14,
+        VIEW_TOK_END => 15,
+        VIEW_TOK_COL => 16,
+        VIEW_TOK_DOCOF => 17,
+        VIEW_DOC => 18,
+        VIEW_VISIT => 19,
+        VIEW_TEXT => 20,
+        VIEW_UNIT => 21,
         _ => panic!("view {view} has no read"),
     }
 }
@@ -68,11 +92,17 @@ pub fn device_view(view: View) -> Option<u32> {
         View::Loc(Place::EndLine) => VIEW_LOC_END,
         View::Loc(Place::Col) => VIEW_LOC_COL,
         View::Loc(Place::Docof) => VIEW_LOC_DOCOF,
+        View::Loc(Place::TokenLine) => VIEW_TOK_LINE,
+        View::Loc(Place::TokenEndLine) => VIEW_TOK_END,
+        View::Loc(Place::TokenCol) => VIEW_TOK_COL,
+        View::Loc(Place::TokenDocof) => VIEW_TOK_DOCOF,
         View::Line => VIEW_LINE,
         View::Tape => VIEW_TAPE,
         View::Depth => VIEW_DEPTH,
         View::Order => VIEW_ORDER,
         View::Op => VIEW_OP,
+        View::Text => VIEW_TEXT,
+        View::Unit => VIEW_UNIT,
         _ => return None,
     })
 }
@@ -158,38 +188,43 @@ pub struct HostDir {
 
 /// A batch's cache for `blocks` 16z blocks of entries up to `entry` bytes (`super::batch_cache`): in the device's
 /// memory where there is a device, so its host reads and its device's share it (decision 0353 step 4b), else the
-/// host's (`ZCache::host`, in the run's room). The device's is a lease of its pool, which its ledger holds while work
-/// that reads it runs (decision 0491 step 2).
+/// host's (in the run's room). The device's is a lease of its pool, which its ledger holds while work that reads it
+/// runs (decision 0491 step 2). Its bytes are its run's: a batch held for a session's next run lets them go
+/// (`Batch::let_go_of_caches`), and they are leased again at the next read that needs them.
 pub(super) fn batch_cache(blocks: usize, entry: usize) -> rerail_tape_format::f16::ZCache {
     let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
     crate::code_rule_dsl::prof::count("zcache.batches", 1);
     crate::code_rule_dsl::prof::count("zcache.blocks", blocks);
     crate::code_rule_dsl::prof::count("zcache.entries", spec.entries as usize);
     crate::code_rule_dsl::prof::count("zcache.entry_kb", spec.entry_bytes() >> 10);
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Some(device) = crate::code_rule_dsl::tape::placed::device() {
-        let _ = device;
-        if let Ok(lease) = rerail_accel::gpu::shared::lease(spec.bytes()) {
+    rerail_tape_format::f16::ZCache::made(blocks, entry, Box::new(|spec| {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if crate::code_rule_dsl::tape::placed::device().is_some()
+            && let Ok(lease) = rerail_accel::gpu::shared::lease(spec.bytes())
+        {
             let at = lease.host();
             // SAFETY: the lease's bytes (at least `spec.bytes()`), shared with the host, read by no one yet.
             spec.init(unsafe { std::slice::from_raw_parts_mut(at, spec.bytes()) }).expect("a cache's buffer of its size");
-            // SAFETY: the cache just made in the lease, which the cache holds.
-            return unsafe { rerail_tape_format::f16::ZCache::over(at, &spec, Box::new(lease)) };
+            return Some((Box::new(lease) as Box<dyn std::any::Any + Send + Sync>, at));
         }
-    }
-    rerail_tape_format::f16::ZCache::host(blocks, entry)
+        Some(rerail_tape_format::f16::ZCache::host_words(spec))
+    }))
+    .expect("a cache's bytes: the host's where the device has none")
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewsInPlace {
+    /// Its `node` view's rows in all (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in).
+    pub fn nodes(&self, block: &rerail_blocks::Block) -> usize {
+        // SAFETY: the directory lies in `block` at `at` (`build_views`, `views_over`), its counts written.
+        unsafe { (*block.ptr::<rerail_clif::view_reads::ViewDir>(self.at)).ends[0] as usize }
+    }
+
     /// Its `node` view as a stage reads it in place, `keep` keeping its directory's rows, and the view's rows in all
     /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in), as the join programs here read
     /// it (`read_of`): `None` where the device reads none of it (`dir`).
     pub fn node_view(&self, block: &rerail_blocks::Block, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<(crate::code_rule_dsl::facts::vtab::ViewInPlace, usize)> {
-        let v = self.read_of(VIEW_NODE, keep)?;
-        // SAFETY: the directory lies in `block` at `at` (`build_views`, `views_over`), its counts written.
-        let nodes = unsafe { (*block.ptr::<rerail_clif::view_reads::ViewDir>(self.at)).ends[0] } as usize;
-        Some((v, nodes))
+        Some((self.read_of(VIEW_NODE, keep)?, self.nodes(block)))
     }
 }
 
@@ -275,13 +310,15 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
         buffers.extend(slabs);
         fixed.extend(codes);
     }
-    // The host's: the same directory at its host address, its homes read by theirs (`ViewHome::host`), and each 16z
+    // The host's: the same directory at its host address, its homes by their descriptors through the host's table (decision 0740), and each 16z
     // view's cache found from the directory's (`ViewDir::cache`), not the device's offset in the row.
+    // address (0740): the host's own directory, read by the join programs on the host, never by a device
     let host = HostDir { dir: batch.block.base_ptr() as u64 + at as u64, lines, locs };
     let lines = lines && dev_lines && dir_on_device.is_some();
     let locs = locs && dev_locs && dir_on_device.is_some();
     let sources = sources && dir_on_device.is_some();
-    Some(ViewsInPlace { at, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
+    // address (0740): the directory's device address, made a reference by the encoder before any launch (`Binds::refer_words`)
+    Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
 }
 
 /// The one format of `so_far` and `next`, or 0 for several (decision 0576).
@@ -340,7 +377,8 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
         unsafe {
             let (srows, shomes, sn, sh) = (ViewDir::block_rows(d), ViewDir::homes_mut(d), (*d).ndocs as usize, (*d).nhomes);
             for i in 0..sn {
-                // copy: derived (the layered directory's row: the batch's row, its first rows and homes renumbered)
+                // copy: derived (the layered directory's row: the batch's row, its first rows and homes' indexes renumbered; a
+                // home is a descriptor's reference, the same in every directory)
                 let mut row: ViewRow = srows.add(ViewDir::row_at(d, i as u32) as usize).read();
                 row.rows = std::array::from_fn(|v| past[v] + row.rows[v]);
                 row.homes = row.homes.map(|x| x + h);
@@ -377,8 +415,14 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     // So is its codes' home (the binary's directory, decision 0697): the chunk's batch's homes are the first.
     // SAFETY: as above.
     let codes = unsafe { (*batch.docs.dir()).codes };
+    // Its offsets in the block, 32 bits (decision 0740): past them the layered directory is refused, as a capacity.
+    let offsets = [at, b.offset_of(rows), b.offset_of(homes), b.offset_of(keys), batch.docs.ids().table_at(), b.offset_of(order)].map(u32::try_from);
+    let [Ok(at), Ok(rows), Ok(homes), Ok(keys), Ok(pages), Ok(order)] = offsets else {
+        crate::code_rule_dsl::prof::count("views.refused.offset_past_4g", 1);
+        return None;
+    };
     // SAFETY: the directory, just allocated in the chunk's block, made whole.
-    unsafe { dir.write(ViewDir { at: at as u64, ndocs: n as u32, nhomes: nhomes as u32, rows: b.offset_of(rows) as u64, homes: b.offset_of(homes) as u64, cache, nbatch, keys: b.offset_of(keys) as u64, ends: past, counted: 1, codes, pages: batch.docs.ids().table_at() as u64, order: b.offset_of(order) as u64, first, span }) };
+    unsafe { dir.write(ViewDir { at, ndocs: n as u32, nhomes: nhomes as u32, rows, homes, cache, nbatch, keys, ends: past, counted: 1, codes, pages, order, first, span }) };
     // The device's where it reads every batch's: the block's buffer made after the last allocation, so it covers
     // them, and each batch's slabs (a batch's first buffer is its block's, covered by this one).
     let device = crate::code_rule_dsl::tape::placed::device();
@@ -400,7 +444,8 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
             }
         }
     }
-    // The host's: the same directory at its host address, each batch's rows' homes read by theirs (`ViewHome::host`).
+    // The host's: the same directory at its host address, each batch's rows' homes by their descriptors, through the host's table (decision 0740).
+    // address (0740): the host's own directory, read by the join programs on the host, never by a device
     let host = HostDir { dir: b.base_ptr() as u64 + at as u64, lines: own.iter().all(|o| o.host.lines), locs: own.iter().all(|o| o.host.locs) };
     let lines = dir_on_device.is_some() && own.iter().all(|o| o.lines);
     let locs = dir_on_device.is_some() && own.iter().all(|o| o.locs);
@@ -408,5 +453,6 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     let caches = own.iter().flat_map(|o| o.caches.iter().cloned()).collect();
     // The batches' one format, else 0, which the stages read whatever the format (decision 0576).
     let format = own.iter().map(|o| o.format).reduce(|a, b| same_format(Some(a), b)).unwrap_or(0);
-    Some(ViewsInPlace { at, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches, format })
+    // address (0740): the directory's device address, made a reference by the encoder before any launch (`Binds::refer_words`)
+    Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches, format })
 }

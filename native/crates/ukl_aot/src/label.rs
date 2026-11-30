@@ -1,7 +1,8 @@
 //! The label passes' parents (`label_passes.uglykl`'s `label_parents`, decision 0475): the batch's every node's parent,
 //! once, which the label phases read. The engine runs it on the device; here, rerail-ukl-vec's Rust of it over a batch
-//! of format 16 documents, read as the engine's batch reads them: each where it lies, its view at its offset from the
-//! batch's chunk, its nodes numbered from its `node_base`.
+//! of format 16 documents, read as the engine's batch reads them: each where it lies, its view naming its tape and its
+//! source by reference (decision 0740), resolved through the batch's table of bases (the kernels' `chunk`), its nodes
+//! numbered from its `node_base`.
 
 use crate::parent::Doc;
 use rerail_clif::view::TapeView;
@@ -33,27 +34,35 @@ pub struct Shape {
 /// The kernel's threads a group (`PHASE_WORDS`): a thread a word of 32 nodes.
 pub const GROUP: u32 = 64;
 
-/// A batch of documents, each read where it lies: the chunk is the first one's bytes, and each document's view holds
-/// its offset from there (the difference of their addresses, as the engine's views reach a document in another slab
-/// of the batch, decision 0471) and its first node's number.
+/// A batch of documents, each read where it lies, as the engine's batch reads them (decision 0740): its table of
+/// bases is the kernels' `chunk`, and each document's view names its tape and its source by reference, the document
+/// numbered here as a block is by its descriptor (from 1: 0 is none), its word its first byte. And each one's first
+/// node's number.
 pub struct Batch<'a> {
     chunk: *const u8,
+    /// The table of bases: word `k + 1` is document `k`'s first byte.
+    _bases: Vec<u64>,
     pub views: Vec<TapeView>,
     _docs: std::marker::PhantomData<&'a Doc>,
 }
 
 impl<'a> Batch<'a> {
     pub fn new(docs: &[&'a Doc]) -> Batch<'a> {
-        let chunk = docs.first().map_or(std::ptr::null(), |d| d.bytes.as_ptr());
+        let bases: Vec<u64> = std::iter::once(0).chain(docs.iter().map(|d| d.bytes.as_ptr() as u64)).collect();
         let mut base = 0u32;
-        let views = docs.iter().map(|d| {
+        let views = docs.iter().enumerate().map(|(k, d)| {
             let mut v = d.view;
-            v.set_offset((d.bytes.as_ptr() as isize).wrapping_sub(chunk as isize) as i64);
+            // The document's tape at its first byte, and its source at its offset there (`Doc::view`'s), both in
+            // document `k`'s bytes.
+            let d32 = u64::from(k as u32 + 1) << 32;
+            v.set_place(d32);
+            v.set_source_place(d32 | u64::from(d.view.source));
             v.node_base = base;
             base += d.nodes().div_ceil(32) * 32;
             v
         }).collect();
-        Batch { chunk, views, _docs: std::marker::PhantomData }
+        // address (0740): the table of bases itself, which a launch is given to resolve references, in no record
+        Batch { chunk: bases.as_ptr().cast(), _bases: bases, views, _docs: std::marker::PhantomData }
     }
 
     /// File `f`'s first word in the region's numbering (`FORMULA_REGION`).
@@ -88,14 +97,12 @@ pub unsafe fn run_parents(k: crate::Kernel, b: &Batch) -> Vec<Vec<u32>> {
 }
 
 /// The label passes' source as the engine assembles it for the device (`metal_program_backend::VIEW_PIECES`), the
-/// format left to its specialization constant (`UKL_CONSTANT_0`, a define on the CPU): the view's struct, the
-/// format's read, the tape's reads, the device's tape helpers, and the passes.
+/// format left to its specialization constant (`UKL_CONSTANT_0`, a define on the CPU): the format's read, then the
+/// passes, which include the tape's view (`<ukl/tape_view.h>`: the view's struct, the reads, the device's tape helpers).
 pub fn source() -> String {
     format!(
-        "{}UKL_CONSTANT_U32(tape_format)\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n#include <ukl/reads/tape.h>\n{}{}",
-        rerail_clif::view::ukl(),
+        "#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{}",
         std::mem::offset_of!(TapeView, format),
-        include_str!("../../../src/code_rule_dsl/transducer/packed/device_tape.h"),
         include_str!("../../device_metal/src/code_rule_dsl/transducer/packed/label_passes.uglykl"),
     )
 }

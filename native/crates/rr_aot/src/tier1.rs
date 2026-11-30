@@ -472,13 +472,13 @@ static TOKEN: [(u8, u8, u8); 1024] = {
     t
 };
 /// The words the grammar reads, a word's code its place plus one, as the lean lexer's `WORD_LIST`.
-const WORD_LIST: [&[u8]; 71] = [
+const WORD_LIST: [&[u8]; 72] = [
     b"#include", b"(", b")", b",", b".", b";", b":", b"=", b"<", b">", b"!", b"|",
     b"@", b"*", b"[", b"]", b"-", b"+", b"/", b"%", b"~", b"^", b"&", b"{",
     b"}", b":-", b"=>", b"!=", b"<=", b">=", b"<:", b"->", b"test", b"fixtures", b"exactly", b"uses",
     b"end", b"decl", b"violation", b"policy", b"edit", b"functor", b"type", b"input", b"output", b"lattice", b"pragma", b"true",
     b"false", b"null", b"_", b"must", b"may", b"count", b"min", b"max", b"sum", b"product", b"mean", b"join",
-    b"by", b"at", b"sep", b"code", b"in", b"tag", b"fix", b"safe", b"suppress", b"over", b"options",
+    b"by", b"at", b"sep", b"code", b"in", b"tag", b"fix", b"safe", b"suppress", b"over", b"options", b"cross_file",
 ];
 
 /// Up to 8 bytes as one word of memory: little-endian, zeros past them.
@@ -491,8 +491,8 @@ const fn word_key(s: &[u8]) -> u64 {
     v
 }
 
-/// A word's slot in `WORDS`: its first 8 bytes and its length, hashed by a multiplier under which the 71 words take
-/// 71 slots, as the lean lexer's `word_slot`.
+/// A word's slot in `WORDS`: its first 8 bytes and its length, hashed by a multiplier under which the 72 words take
+/// 72 slots, as the lean lexer's `word_slot`.
 const fn word_slot(k: u64, len: usize) -> usize {
     ((k ^ len as u64).wrapping_mul(0x7a9f0944767a16e5) >> 56) as usize
 }

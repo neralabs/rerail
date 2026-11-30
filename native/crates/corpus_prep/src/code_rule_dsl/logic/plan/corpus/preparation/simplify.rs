@@ -415,10 +415,27 @@ impl Rewrite for Dyn<'_> {
 
 // ---- what keeps a relation ----
 
-/// Outputs, inputs, lattices, natives and what they read, relations with facts, demand, gates, and
-/// an attribute's request.
-fn kept(f: &Fields<'_>, rel: &str) -> bool {
-    f.is_output(rel) || f.is_input(rel) || f.lattice(rel) || f.native(rel).is_some() || f.natives_read().contains(rel) || f.has_facts(rel) || f.demanded(rel) || f.gate(rel) || request(rel) || f.qualified(rel, crate::code_rule_dsl::logic::plan::fields::BY_NAME) || super::callable::routed(f.v, rel)
+/// What keeps a relation (`Keeps::kept`), with the parts of the program it reads gathered once a pass: the relations
+/// the natives read and the callables' routers. Read for each relation, each was a walk (the routers from the
+/// program's settings, decoded): on the data layer's keyed program 1,476 of "columns no reader reads"' 1,542 busy
+/// samples were in it.
+struct Keeps<'v> {
+    natives_read: BTreeSet<&'v str>,
+    routers: Vec<String>,
+    /// The relations declared callable (`callable::named`'s), read once as the routers are.
+    callables: BTreeSet<String>,
+}
+
+impl<'v> Keeps<'v> {
+    fn of(f: &Fields<'v>) -> Keeps<'v> {
+        Keeps { natives_read: f.natives_read(), routers: super::callable::routers(f.v), callables: super::callable::names(f.v) }
+    }
+
+    /// Outputs, inputs, lattices, natives and what they read, relations with facts, demand, gates, and
+    /// an attribute's request.
+    fn kept(&self, f: &Fields<'_>, rel: &str) -> bool {
+        f.is_output(rel) || f.is_input(rel) || f.lattice(rel) || f.native(rel).is_some() || self.natives_read.contains(rel) || f.has_facts(rel) || f.demanded(rel) || f.gate(rel) || request(rel) || f.qualified(rel, crate::code_rule_dsl::logic::plan::fields::BY_NAME) || super::callable::routed_by(&self.routers, rel) || self.callables.contains(rel)
+    }
 }
 
 /// An attribute's request (decision 0174) is read by name (`syntax::VALUE_REQ`), so neither
@@ -869,6 +886,7 @@ impl ProgramPass for JoinComplements {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let (v, d) = fields(cx)?;
         let f = Fields::over(v, &d);
+        let keeps = Keeps::of(&f);
         let mut by_rel: BTreeMap<&str, Vec<Option<&str>>> = BTreeMap::new();
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
@@ -900,7 +918,7 @@ impl ProgramPass for JoinComplements {
         let mut declared: HashSet<String> = f.decls().iter().map(|d| v.text(d.name()).to_owned()).collect();
         let mut joined: Vec<(&str, String, Vec<&str>)> = Vec::new();
         for (rel, parts) in by_rel {
-            if parts.len() < 2 || kept(&f, rel) {
+            if parts.len() < 2 || keeps.kept(&f, rel) {
                 continue;
             }
             let Some(parts) = parts.into_iter().collect::<Option<Vec<&str>>>() else { continue };
@@ -1030,6 +1048,7 @@ impl ProgramPass for InlineNodeTests {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let (v, d) = fields(cx)?;
         let f = Fields::over(v, &d);
+        let keeps = Keeps::of(&f);
         // Each candidate's body and its node variable.
         // Each candidate's bodies, over the variable `$h`.
         let mut bodies: BTreeMap<&str, Vec<(RuleRef<'_>, Slot)>> = BTreeMap::new();
@@ -1048,7 +1067,7 @@ impl ProgramPass for InlineNodeTests {
                 _ => None,
             };
             match one {
-                Some(h) if !kept(&f, rel) && !f.qualified(rel, "no_inline") => bodies.entry(rel).or_default().push((r, h)),
+                Some(h) if !keeps.kept(&f, rel) && !f.qualified(rel, "no_inline") => bodies.entry(rel).or_default().push((r, h)),
                 _ => {
                     refused.insert(rel);
                 }
@@ -1191,6 +1210,7 @@ impl ProgramPass for InlineFilters {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let (v, d) = fields(cx)?;
         let f = Fields::over(v, &d);
+        let keeps = Keeps::of(&f);
         let rel_of = |a: AtomRef<'_>| v.rel_name(a.rel());
         let functional = |a: AtomRef<'_>, bound: &BTreeSet<Slot>| -> bool {
             let on = |c: usize| match a.args().nth(c) {
@@ -1307,7 +1327,7 @@ impl ProgramPass for InlineFilters {
             .filter(|(rel, rules)| {
                 // A request the engine reads (a guest's `embed`, the demand a `parsed` read makes) stays a relation.
                 // `.decl r(…) no_inline` (Soufflé's qualifier) keeps a relation's rows: a small one a join starts from.
-                !kept(&f, rel)
+                !keeps.kept(&f, rel)
                     && !f.qualified(rel, "no_inline")
                     && !crate::code_rule_dsl::logic::plan::corpus::guests::REQUESTS.contains(rel)
                     && !core.contains(**rel)
@@ -2544,6 +2564,7 @@ impl ProgramPass for ClimbsAsAxes {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let (v, d) = fields(cx)?;
         let f = Fields::over(v, &d);
+        let keeps = Keeps::of(&f);
         let Ok(sccs) = cx.get::<crate::code_rule_dsl::logic::program_image::analyses::Components>() else { return Ok(()) };
         let mut by_head: HashMap<&str, Vec<RuleRef<'_>>> = HashMap::new();
         for r in v.rules() {
@@ -2555,7 +2576,7 @@ impl ProgramPass for ClimbsAsAxes {
         let mut done: Vec<(BTreeSet<String>, Vec<(String, RuleRef<'_>, Option<bool>)>)> = Vec::new();
         for scc in sccs.iter() {
             let members: BTreeSet<String> = scc.iter().map(str::to_owned).collect();
-            if !members.iter().all(|r| unary_node(r) && !kept(&f, r)) {
+            if !members.iter().all(|r| unary_node(r) && !keeps.kept(&f, r)) {
                 continue;
             }
             let mut rules: Vec<RuleRef<'_>> = members.iter().flat_map(|m| by_head.get(m.as_str()).cloned().unwrap_or_default()).collect();
@@ -2794,6 +2815,7 @@ impl ProgramPass for DropUnread {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let (v, d) = fields(cx)?;
         let f = Fields::over(v, &d);
+        let keeps = Keeps::of(&f);
         let mut reads: HashMap<&str, BTreeSet<&str>> = HashMap::new();
         for r in v.rules() {
             reads.entry(v.rel_name(r.head().rel())).or_default().extend(r.body().filter_map(|l| l.atom()).map(|a| v.rel_name(a.rel())));
@@ -2802,7 +2824,7 @@ impl ProgramPass for DropUnread {
             reads.entry(v.rel_name(n.rel)).or_default().extend(n.reads.iter().map(|&x| v.rel_name(x)));
         }
         let mut live: BTreeSet<&str> = BTreeSet::new();
-        let mut todo: Vec<&str> = reads.keys().copied().filter(|r| kept(&f, r)).collect();
+        let mut todo: Vec<&str> = reads.keys().copied().filter(|r| keeps.kept(&f, r)).collect();
         while let Some(r) = todo.pop() {
             if live.insert(r) {
                 todo.extend(reads.get(r).into_iter().flatten().copied());
@@ -2950,6 +2972,7 @@ impl ProgramPass for ProjectAll {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let (v, d) = fields(cx)?;
         let f = Fields::over(v, &d);
+        let keeps = Keeps::of(&f);
         let mut by_head: BTreeMap<&str, Vec<RuleRef<'_>>> = BTreeMap::new();
         for r in v.rules() {
             by_head.entry(v.rel_name(r.head().rel())).or_default().push(r);
@@ -2957,7 +2980,7 @@ impl ProgramPass for ProjectAll {
         let mut keep_of: HashMap<String, Vector<usize>> = HashMap::new();
         let docs = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(&**v);
         for (&rel, rules) in &by_head {
-            if kept(&f, rel) || f.nullary(rel) || f.answer(rel) {
+            if keeps.kept(&f, rel) || f.nullary(rel) || f.answer(rel) {
                 continue;
             }
             // A filter of one relation keeps its columns: where every row passes, the run reads it as that relation

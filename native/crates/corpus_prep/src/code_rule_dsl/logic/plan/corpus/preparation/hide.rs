@@ -160,6 +160,9 @@ enum Edit {
     Rel(String),
     /// A comparison's kind name, qualified in a guest's grammar: (as written, qualified).
     Str(String, String),
+    /// An atom's relation and one of its string arguments, named in a guest's grammar: a `nearest_in_field`'s
+    /// copy and its field (`rr_near_child_rr_in_<grammar>_<set>(n, a, c, "<grammar>:<field>")`).
+    RelStr(String, usize, String),
 }
 
 impl ProgramPass for Hide {
@@ -351,6 +354,37 @@ impl ProgramPass for Hide {
                         changed = true;
                         continue;
                     }
+                    // `nearest(n, a, S, c)` and `nearest_in_field(n, a, S, f)` over a guest's node: their set named in
+                    // the guest's grammar too (`rr_near_child_rr_in_<grammar>_<set>`). Unnamed, the set held the run
+                    // language's kinds and found no guest node: a Vue slot's parameters (`{ a, b }`) were declared by
+                    // none (`decl_site`'s "param", tsx/names.rerail).
+                    if let Some(a) = l.atom()
+                        && let Some(set) = front::near_child(&a.rel)
+                        && !set.starts_with("rr_in_")
+                        && all_kindsets.contains_key(set)
+                        && let Some(g) = a.args.iter().take(3).find_map(|t| t.var().and_then(grammar_of))
+                    {
+                        let copy = format!("rr_in_{}_{set}", dialect_label(&g).replace(|ch: char| !ch.is_ascii_alphanumeric(), "_"));
+                        let name = format!("{}{copy}", front::NEAREST_CHILD);
+                        if made.insert(name.clone()) {
+                            let label = dialect_label(&g);
+                            let kinds = all_kindsets.get(set).cloned().unwrap_or_default();
+                            kindsets.push((copy, kinds.into_iter().map(|k| if qualified(&k).is_some() { k } else { format!("{label}:{k}") }).collect()));
+                            if let Some(d) = prog.columns_of(a.rel.as_str()) {
+                                decls.push((name.clone(), d));
+                            }
+                            axes.push(name.clone());
+                        }
+                        // Its field in the guest's grammar, as the copy's kinds are: the run language's field atom
+                        // is no guest node's (`field_atom` of the node's own grammar).
+                        let edit = match a.args.get(3) {
+                            Some(S::Str(f)) if qualified(f).is_none() => Edit::RelStr(name, 3, format!("{}:{f}", dialect_label(&g))),
+                            _ => Edit::Rel(name),
+                        };
+                        edits.push((i, k, edit));
+                        changed = true;
+                        continue;
+                    }
                     let Some(a) = l.atom() else { continue };
                     let Some(cols) = carried.get(a.rel.as_str()) else { continue };
                     // A column scoped already is copied too where it knows no grammar, or another: a util whose node
@@ -397,6 +431,10 @@ impl ProgramPass for Hide {
                 match (&mut rules[i].body[k].1, edit) {
                     (L::Nearest { set, .. }, Edit::Kindset(name)) => *set = name,
                     (L::Atom(a) | L::Agg(a), Edit::Rel(name)) => a.rel = name,
+                    (L::Atom(a) | L::Agg(a), Edit::RelStr(name, c, to)) => {
+                        a.rel = name;
+                        a.args[c] = S::Str(to);
+                    }
                     // The string side of the comparison the edit was recorded for: the one that named `from`.
                     (L::Cmp { l, r, .. }, Edit::Str(from, to)) => {
                         for t in [l, r] {
@@ -460,8 +498,12 @@ impl ProgramPass for Hide {
         // them (C408), placed at nodes no file holds (R9), where alone they found none.
         let shown = shown_columns(&rules, &v.output_names());
         let mut gone: BTreeSet<usize> = BTreeSet::new();
+        let mut facts_of: Vec<Facts> = vec![Facts::new(); rules.len()];
+        // The relations whose rules get no bound: their rows may be any document's.
+        let mut unbounded: BTreeSet<String> = BTreeSet::new();
         for (i, rule) in rules.iter().enumerate() {
             if VIEWS.contains(&rule.head.as_str()) || asking.contains(&rule.head) {
+                unbounded.insert(rule.head.clone());
                 continue;
             }
             let facts: Facts = if reaches[i] { as_read(rule, analyse(rule, &base_locations, &carried, &seeds[i]), &grammars) } else { Facts::new() };
@@ -469,7 +511,14 @@ impl ProgramPass for Hide {
                 gone.insert(i);
                 continue;
             }
-            finals[i] = bounded(v, rule, &facts, &base_locations, bound);
+            facts_of[i] = facts;
+        }
+        let host = host_columns(&rules, &facts_of, &gone, &unbounded, &base_locations);
+        for (i, rule) in rules.iter().enumerate() {
+            if VIEWS.contains(&rule.head.as_str()) || asking.contains(&rule.head) || gone.contains(&i) {
+                continue;
+            }
+            finals[i] = bounded(v, rule, &facts_of[i], &base_locations, &host, bound);
         }
         drop(bounding);
         // An aggregate's atom is its own scope: one over a base atom reads it through a bounded helper,
@@ -576,15 +625,22 @@ impl ProgramPass for Hide {
                 .collect();
             let bounds: Vec<(AtomId, i64)> = h.bounds.iter().map(|(x, n)| (b.atom(x), *n)).collect();
             let mut out = b.rule().head(h.name.as_str(), &head).atom_with(h.rel.as_str(), &args, atom.neg(), false);
-            for (x, n) in bounds {
-                out = out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n));
+            for (i, (x, n)) in bounds.into_iter().enumerate() {
+                out = shown_below(out, x, n, i);
             }
             out.finish()?;
         }
+        // Each shown column stated (`host_columns`): its values lie below the bound of a node, so the planner leaves
+        // out a copied bound its reader already holds (`keeps::inline`'s `bound_by_reader`). A document's key is below it
+        // too.
+        let below = rerail_blocks::located::Located::new(bound, 0).0;
+        let mut words: Vec<(String, String)> = host.iter().flat_map(|(r, cols)| cols.iter().map(move |c| (r.clone(), format!("rr_below_{c}_{below}")))).collect();
+        words.sort();
+        b.fields().add_qualifiers(&words);
         if let Some(asked) = asked {
             b.fields().set_asked(&asked);
         }
-        self.kept = plan_rows(&reached, &made, &specialized, &asking, &carried);
+        self.kept = plan_rows(&reached, &made, &specialized, &asking, &carried, &host);
         Ok(())
     }
 
@@ -699,7 +755,15 @@ impl ProgramPass for Hide {
             if facts.values().any(|f| f.grammar.as_ref().is_some_and(|g| !g.is_empty())) {
                 return Ok(false);
             }
-            finals.push(bounded(v, w, &facts, &base_locations, self.bound));
+            // An added rule fills each shown column of its head (`host_columns`) with a shown variable, or the
+            // readers that took the column as their bound would see another document: hidden whole.
+            if let Some(cols) = plan.host.get(&w.head) {
+                let shown = shown_vars(w, &facts, &base_locations, &plan.host);
+                if !cols.iter().all(|&c| matches!(w.head_args.get(c), Some(S::Var(x)) if shown.contains(x))) {
+                    return Ok(false);
+                }
+            }
+            finals.push(bounded(v, w, &facts, &base_locations, &plan.host, self.bound));
         }
         // Each removed rule made one rule of the last output (none was copied: no head of the edit is).
         let mut gone = Vec::new();
@@ -731,13 +795,15 @@ struct Plan {
     origs: BTreeSet<String>,
     asking: BTreeSet<String>,
     carried: HashMap<String, Vec<Fact>>,
+    /// The derived relations' columns that hold shown documents' locations only (`host_columns`).
+    host: HashMap<String, BTreeSet<usize>>,
 }
 
 impl Plan {
     fn of(rows: &[Row]) -> Option<Plan> {
         let text = |x: &Value| if let Value::Str(s) = x { Some(s.to_string()) } else { None };
         let int = |x: &Value| if let Value::Int(n) = x { Some(*n) } else { None };
-        let mut p = Plan { reached: BTreeSet::new(), copies: BTreeSet::new(), origs: BTreeSet::new(), asking: BTreeSet::new(), carried: HashMap::default() };
+        let mut p = Plan { reached: BTreeSet::new(), copies: BTreeSet::new(), origs: BTreeSet::new(), asking: BTreeSet::new(), carried: HashMap::default(), host: HashMap::default() };
         let mut ran = false;
         for r in rows {
             match (text(r.first()?)?.as_str(), &r[1..]) {
@@ -749,6 +815,7 @@ impl Plan {
                     p.origs.insert(text(o)?);
                 }
                 ("asking", [x]) => drop(p.asking.insert(text(x)?)),
+                ("host", [x, c]) => drop(p.host.entry(text(x)?).or_default().insert(usize::try_from(int(c)?).ok()?)),
                 ("carried", [x, n, c, scoped, definite, g @ ..]) => {
                     let cols = p.carried.entry(text(x)?).or_insert_with(|| vec![Fact::default(); int(n).and_then(|n| usize::try_from(n).ok()).unwrap_or(0)]);
                     let f = cols.get_mut(usize::try_from(int(c)?).ok()?)?;
@@ -762,7 +829,7 @@ impl Plan {
 }
 
 /// `Hide::plan`'s rows of a run (`Plan`).
-fn plan_rows(reached: &BTreeSet<String>, made: &BTreeSet<String>, specialized: &BTreeMap<String, (String, BTreeMap<usize, String>)>, asking: &BTreeSet<String>, carried: &HashMap<String, Vec<Fact>>) -> Vec<Row> {
+fn plan_rows(reached: &BTreeSet<String>, made: &BTreeSet<String>, specialized: &BTreeMap<String, (String, BTreeMap<usize, String>)>, asking: &BTreeSet<String>, carried: &HashMap<String, Vec<Fact>>, host: &HashMap<String, BTreeSet<usize>>) -> Vec<Row> {
     let s = |x: &str| Value::Str(x.to_owned().into());
     let n = |k: i64| Value::Int(k);
     let mut rows = vec![vec![s("ran")]];
@@ -770,6 +837,9 @@ fn plan_rows(reached: &BTreeSet<String>, made: &BTreeSet<String>, specialized: &
     rows.extend(made.iter().map(|r| vec![s("made"), s(r)]));
     rows.extend(specialized.iter().map(|(x, (o, _))| vec![s("copy"), s(x), s(o)]));
     rows.extend(asking.iter().map(|r| vec![s("asking"), s(r)]));
+    let mut hosts: Vec<(&String, &BTreeSet<usize>)> = host.iter().collect();
+    hosts.sort_by_key(|(r, _)| *r);
+    rows.extend(hosts.into_iter().flat_map(|(r, cols)| cols.iter().map(move |&c| vec![s("host"), s(r), n(c as i64)])));
     let mut held: Vec<(&String, &Vec<Fact>)> = carried.iter().filter(|(_, cols)| cols.iter().any(|f| *f != Fact::default())).collect();
     held.sort_by_key(|(r, _)| *r);
     for (rel, cols) in held {
@@ -794,6 +864,8 @@ pub(super) fn located<'b>(rel: &str, base: &'b HashMap<String, rerail_blocks::ve
         // A tree axis's node and its ancestor (`rr_has_<set>(n, a)`, `rr_inside_<set>(n, a)`): `has(r, c, "field")`
         // over a guest's root r makes c the guest's node.
         r if front::is_axis(r) => (PAIR, None),
+        // A `nearest` with the child, `rr_near_child_<set>(n, a, c)`: all three nodes.
+        r if front::near_child(r).is_some() => (&[0, 1, 2], None),
         r => (base.get(r).map_or(&[], |v| v.as_slice()), front::document_column(r)),
     }
 }
@@ -829,23 +901,39 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
         rw.cur = l.node();
         out = out.lit_with(v, src, l, &mut rw);
     }
-    for (x, n) in bounds {
-        out = out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n));
+    for (i, (x, n)) in bounds.into_iter().enumerate() {
+        out = shown_below(out, x, n, i);
     }
     out.finish()?;
     Ok(())
 }
 
+/// Bound `x < n` on a location variable (`bounded`), the `i`th of its rule. Where `n` is a node column's (`n << 32`),
+/// the bound is on its document (`$d = @doc(x), $d < key`): a node's cell (below `1 << 32`, decision 0724 §9) and a
+/// span's keyed id are not ordered by their documents' keys as one value.
+fn shown_below<'b, 'p>(out: crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p>, x: AtomId, n: i64, i: usize) -> crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p> {
+    if rerail_blocks::located::is_located(n) {
+        let d = format!("rr_shown_doc{i}");
+        out.cmp(T::Var(&d), CmpOp::Eq, T::Call("doc", vec![T::VarAtom(x)])).cmp(T::Var(&d), CmpOp::Lt, T::Int(rerail_blocks::located::Located::key_wide(n)))
+    } else {
+        out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n))
+    }
+}
+
 /// Hiding's last stage for one rule: its kind and field names qualified, its wildcards named, and its bounds
 /// (`bound`), by its facts (`analyse`; none where it is not reached).
-fn bounded(v: &Version, rule: &W, facts: &Facts, base_locations: &HashMap<String, Vector<usize>>, bound: u32) -> Final {
+fn bounded(v: &Version, rule: &W, facts: &Facts, base_locations: &HashMap<String, Vector<usize>>, host: &HashMap<String, BTreeSet<usize>>, bound: u32) -> Final {
     let bound_of = |doc_column: bool| if doc_column { i64::from(bound) } else { rerail_blocks::located::Located::new(bound, 0).0 };
     let src = v.rule(rule.src).expect("a rule of the input");
     let name = |s: Slot| v.text(src.var(s)).to_owned();
     let mut out = Final::default();
     let fin = &mut out;
     let mut fresh = 0;
-    let mut bounded: BTreeMap<String, bool> = BTreeMap::new();
+    // The unscoped location variables, each with its atom's others: a base atom's location columns are one
+    // document's, so a bound on one of them bounds the document, and with it every variable that shares an atom
+    // with it (a node's id is its document's key above its index). One bound a group of them: `node(d, n, …)` with
+    // both `d` and `n` bounded passed every row through two tests of one fact.
+    let mut groups: Vec<Vec<(String, bool)>> = Vec::new();
     for (_, l) in &rule.body {
         let L::Atom(a) = l else { continue };
         let Some(cols) = base_locations.get(a.rel.as_str()) else { continue };
@@ -865,22 +953,76 @@ fn bounded(v: &Version, rule: &W, facts: &Facts, base_locations: &HashMap<String
             }
             continue;
         }
-        for &c in cols {
-            match a.args.get(c) {
-                Some(S::Var(x)) => {
-                    bounded.entry(name(*x)).or_insert(Some(c) == doc_col);
-                }
-                Some(S::Wild) => {
-                    let x = format!("rr_shown{fresh}");
-                    fresh += 1;
-                    fin.args.insert((a.node, c), x.clone());
-                    bounded.insert(x, Some(c) == doc_col);
-                }
-                _ => {}
+        let vars: Vec<(String, bool)> = cols.iter().filter_map(|&c| match a.args.get(c) {
+            Some(S::Var(x)) => Some((name(*x), Some(c) == doc_col)),
+            _ => None,
+        }).collect();
+        if !vars.is_empty() {
+            groups.push(vars);
+            continue;
+        }
+        // No variable in its location columns: its first wildcard named, for the bound.
+        if let Some(&c) = cols.iter().find(|&&c| matches!(a.args.get(c), Some(S::Wild))) {
+            let x = format!("rr_shown{fresh}");
+            fresh += 1;
+            fin.args.insert((a.node, c), x.clone());
+            groups.push(vec![(x, Some(c) == doc_col)]);
+        }
+    }
+    // A `nearest`'s node and its ancestor are in one document: a link that joins their groups, bounded by none of
+    // its own (the groups before `real` are atoms').
+    let real = groups.len();
+    for (_, l) in &rule.body {
+        if let L::Nearest { n, a, .. } = l {
+            groups.push(vec![(name(*n), false), (name(*a), false)]);
+        }
+    }
+    // The groups joined where they share a variable; each joined group bounded by its first atom's first variable.
+    let mut of: BTreeMap<String, usize> = BTreeMap::new();
+    let mut parent: Vec<usize> = (0..groups.len()).collect();
+    fn root(parent: &mut [usize], mut g: usize) -> usize {
+        while parent[g] != g {
+            parent[g] = parent[parent[g]];
+            g = parent[g];
+        }
+        g
+    }
+    for (g, vars) in groups.iter().enumerate() {
+        for (x, _) in vars {
+            if let Some(&h) = of.get(x) {
+                let (a, b) = (root(&mut parent, g), root(&mut parent, h));
+                parent[a.max(b)] = a.min(b);
+            } else {
+                of.insert(x.clone(), g);
             }
         }
     }
-    fin.bounds = bounded.into_iter().map(|(x, doc)| (x, bound_of(doc))).collect();
+    // A group with a variable read from a shown column of a derived relation (`host_columns`) is in a shown
+    // document already: no bound. (`rr_nearest_lscope(d, v), kind(v, k)`: `v` is a scope of `d`'s file.)
+    let shown: BTreeSet<String> = rule
+        .body
+        .iter()
+        .filter_map(|(_, l)| l.positive())
+        .filter(|a| !base_locations.contains_key(a.rel.as_str()))
+        .filter_map(|a| host.get(a.rel.as_str()).map(|cols| (a, cols)))
+        .flat_map(|(a, cols)| cols.iter().filter_map(|&c| a.args.get(c).and_then(S::var)).map(&name).collect::<Vec<_>>())
+        .collect();
+    let mut covered: BTreeSet<usize> = BTreeSet::new();
+    for (g, vars) in groups.iter().enumerate() {
+        if vars.iter().any(|(x, _)| shown.contains(x)) {
+            covered.insert(root(&mut parent, g));
+        }
+    }
+    let mut bounds: BTreeMap<String, bool> = BTreeMap::new();
+    let mut done: BTreeSet<usize> = BTreeSet::new();
+    for (g, vars) in groups[..real].iter().enumerate() {
+        let r = root(&mut parent, g);
+        if !covered.contains(&r) && done.insert(r) {
+            let (x, doc) = vars[0].clone();
+            bounds.insert(x, doc);
+        }
+    }
+    fin.bounds = bounds.into_iter().map(|(x, doc)| (x, bound_of(doc))).collect();
     out
 }
 
@@ -993,10 +1135,21 @@ impl<'a> Writing<'a> {
         let mut sets = HashMap::default();
         let mut cmps: HashMap<u32, Vec<(String, AtomId)>> = HashMap::default();
         let was: HashMap<u32, L> = W::of(v, src).body.into_iter().collect();
+        let mut changed_strs: Vec<((u32, usize), AtomId)> = Vec::new();
         for (node, l) in &rule.body {
             match l {
                 L::Atom(a) | L::Agg(a) => {
                     atoms.insert(a.node, a);
+                    // A string argument the rounds named in a guest's grammar (`Edit::RelStr`).
+                    if let Some(L::Atom(a0) | L::Agg(a0)) = was.get(node) {
+                        for (c, (now, then)) in a.args.iter().zip(&a0.args).enumerate() {
+                            if let (S::Str(now), S::Str(then)) = (now, then)
+                                && now != then
+                            {
+                                changed_strs.push(((a.node, c), b.atom(now)));
+                            }
+                        }
+                    }
                 }
                 L::Nearest { set, .. } => {
                     sets.insert(*node, set.as_str());
@@ -1018,7 +1171,10 @@ impl<'a> Writing<'a> {
                 L::Other => {}
             }
         }
-        let strs = fin.strs.iter().map(|(k, s)| (*k, b.atom(s))).collect();
+        let mut strs: HashMap<(u32, usize), AtomId> = fin.strs.iter().map(|(k, s)| (*k, b.atom(s))).collect();
+        for (k, s) in changed_strs {
+            strs.entry(k).or_insert(s);
+        }
         let args = fin.args.iter().map(|(k, s)| (*k, b.atom(s))).collect();
         let aggs = fin.aggs.iter().map(|(k, (name, outer))| (*k, (name.clone(), outer.iter().map(|x| x.as_ref().map_or(T::Wild, |x| T::VarAtom(b.atom(x)))).collect()))).collect();
         Writing { v, rule, cur: 0, atoms, sets, cmps, strs, args, aggs }
@@ -1096,6 +1252,71 @@ fn reaching(rules: &[W], seeds: &[Facts]) -> Vec<bool> {
 }
 
 /// Whether `rule`'s head, by its analysis (`facts`), holds an annotation's node at a column an output shows.
+/// The variables of `rule` that hold a shown document's locations once it is bounded (`bounded`): those in an
+/// unscoped positive base atom's location columns (bounded, or in a group a shown variable covers), and those read
+/// from a shown column of a derived relation (`host`).
+fn shown_vars(rule: &W, facts: &Facts, base: &HashMap<String, Vector<usize>>, host: &HashMap<String, BTreeSet<usize>>) -> BTreeSet<Slot> {
+    let mut out = BTreeSet::new();
+    for (_, l) in &rule.body {
+        let Some(a) = l.positive() else { continue };
+        let var = |c: usize| a.args.get(c).and_then(S::var);
+        if let Some(cols) = base.get(a.rel.as_str()) {
+            if !cols.iter().any(|&c| var(c).is_some_and(|x| facts.get(&x).is_some_and(|f| f.scoped))) {
+                out.extend(cols.iter().filter_map(|&c| var(c)));
+            }
+        } else if let Some(cols) = host.get(a.rel.as_str()) {
+            out.extend(cols.iter().filter_map(|&c| var(c)));
+        }
+    }
+    // A `nearest`'s node and its ancestor are in one document.
+    let links: Vec<(Slot, Slot)> = rule.body.iter().filter_map(|(_, l)| if let L::Nearest { n, a, .. } = l { Some((*n, *a)) } else { None }).collect();
+    while links.iter().any(|&(n, a)| out.contains(&n) != out.contains(&a)) {
+        for &(n, a) in &links {
+            if out.contains(&n) || out.contains(&a) {
+                out.extend([n, a]);
+            }
+        }
+    }
+    out
+}
+
+/// The derived relations' columns that hold only shown documents' locations: those every rule of the relation fills
+/// with a variable `shown_vars` proves. Hiding bounds every unscoped location of a base atom, so a derived row's
+/// location there is a shown document's, and a reader's variable read from that column needs no bound of its own
+/// (decision 0058's bound, implied). The greatest fixpoint, every column first: a recursive rule's row is shown where
+/// the rows it reads are, by induction on its derivation. A relation with a rule hiding does not bound (a view, what
+/// the guest demand asks for: `unbounded`) or with no rule here (an input) has none; the rules that go (`gone`) are
+/// not written, so they fill nothing.
+fn host_columns(rules: &[W], facts: &[Facts], gone: &BTreeSet<usize>, unbounded: &BTreeSet<String>, base: &HashMap<String, Vector<usize>>) -> HashMap<String, BTreeSet<usize>> {
+    let live = || rules.iter().enumerate().filter(|(i, _)| !gone.contains(i));
+    let mut host: HashMap<String, BTreeSet<usize>> = HashMap::default();
+    for (_, r) in live() {
+        if !unbounded.contains(&r.head) && !base.contains_key(&r.head) {
+            host.entry(r.head.clone()).or_insert_with(|| (0..r.head_args.len()).collect());
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (i, r) in live() {
+            let Some(cols) = host.get(&r.head).filter(|c| !c.is_empty()) else { continue };
+            let shown = shown_vars(r, &facts[i], base, &host);
+            let lost: Vec<usize> = cols.iter().copied().filter(|&c| !matches!(r.head_args.get(c), Some(S::Var(x)) if shown.contains(x))).collect();
+            if !lost.is_empty() {
+                let cols = host.get_mut(&r.head).expect("its columns");
+                for c in &lost {
+                    cols.remove(c);
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    host.retain(|_, cols| !cols.is_empty());
+    host
+}
+
 fn shows_an_annotation(rule: &W, facts: &Facts, shown: &HashMap<String, BTreeSet<usize>>) -> bool {
     let Some(cols) = shown.get(rule.head.as_str()) else { return false };
     // Scoped is unbounded (`bounded`): a node that may be an annotation's is shown as one that is.

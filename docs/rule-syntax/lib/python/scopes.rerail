@@ -17,7 +17,7 @@
 //   5. Unconditional rebinding: live_def, live_asg (which of several bindings of x survive to the end of the body).
 //   6. Qualified names: qn, then sym_of (python/names follows re-exports through the phase py_names).
 //   7. Interface (after "==== interface"): what rule files use: scope_node, binding, ref_site, sym_of, annotation,
-//      catches, class_def/class_base/subclass/mro_method, the site_* binding filters.
+//      catches, class_def/class_base (by symbol: class_named/class_extends)/subclass, the site_* binding filters.
 //   From layers 1-6, rules may also use: bound_in(s, x) (scope s binds x), walk(n, x, s) and look(n, x, s) (the
 //   scopes lookup visits from n, and the one it lands on), miss(n, x) and builtin_ref(n, x) (nothing in the file
 //   binds x), and builtin(x), typing_mod(m), py_keyword(x) (the tables at the end); python/calls also uses
@@ -71,6 +71,7 @@ modname(m, q) :- modnode(d, m), doc(d, _, q).
 .decl nameref(n: node, x: symbol)
 nameref(n, x) :- kind(n, "identifier"), text(n, x), !field(_, "attribute", n), !field(_, "name", n),
     !kwpat_key(n), !pat_tail(n).
+.form nameref tape.text args identifier / attribute name reads kwpat_key pat_tail
 // kwpat_key(n): the attribute name `x` in the class pattern `case Point(x=px)`, which is not a name read.
 .decl kwpat_key(n: node)
 kwpat_key(n) :- kind(k, "keyword_pattern"), child(k, n, 0).
@@ -247,17 +248,27 @@ cls_read(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x).
 // `scope` against `comp_scope` (no kind in both); a string annotation's tree has no scope of its own. Declared, as
 // rules apart by kind sets are not inferred (decision 0361); the run checks it.
 .layout wstart key(n)
-wstart(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k), !def_outside(n, _).
-wstart(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
-wstart(n, s) :- def_outside(n, f), nearest(f, s, lscope).
-wstart(n, s) :- in_first_iter(n, c), nearest(c, s, lscope).
-wstart(n, s) :- nameref(n, _), host_node(n, h), ann_start(h, s).   // a name of a string annotation's tree
+wstart(n, s) :- wstart_tape(n, s).
+// A name of a string annotation's tree starts where its host's string does. Apart from the tape's starts: which
+// strings are annotations is read through names (`up006_annotated_metadata` resolves `Annotated`), so this rule is in
+// the recursion through the guests' request, where a Rust form may not be (it is made whole, once).
+wstart(n, s) :- nameref(n, _), host_node(n, h), ann_start(h, s).
+// wstart_tape(n, s): the starts the tape gives, made by its Rust form (`python.wstart`): one pass down each tape,
+// each node's nearest scope carried from its parent's, the exceptions read from their relations. The rules are its
+// definition, and the form's tests' oracle; the form's kinds are scope's, then comp_scope's.
+.decl wstart_tape(n: node, s: node)
+.form wstart_tape python.wstart reads nameref def_outside in_first_iter args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression
+.layout wstart_tape key(n)
+wstart_tape(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k), !def_outside(n, _).
+wstart_tape(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
+wstart_tape(n, s) :- def_outside(n, f), nearest(f, s, lscope).
+wstart_tape(n, s) :- in_first_iter(n, c), nearest(c, s, lscope).
 // def_outside(n, f): read n sits in function or lambda f's parameters (an annotation, a default) or its return
 // annotation, which run where the definition does: the lookup starts in the scope around f. One level: a lambda
 // default inside another definition's parameters starts at that definition.
 .decl def_outside(n: node, f: node)
-def_outside(n, f) :- nameref(n, _), !bind_only(n), nearest(n, f, lscope), (kind(f, "function_definition") ; kind(f, "lambda")),
-    (field(f, "parameters", p) ; field(f, "return_type", p)), within(n, p).
+def_outside(n, f) :- nameref(n, _), !bind_only(n), (nearest_in_field(n, f, lscope, "parameters") ; nearest_in_field(n, f, lscope, "return_type")),
+    (kind(f, "function_definition") ; kind(f, "lambda")).
 .decl in_first_iter(n: node, c: node)
 in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), comp_scope(k), kind(c, k), first_for(c, fc),
     field(fc, "right", e), (n = e ; within(n, e)).
@@ -354,6 +365,7 @@ live_asg(s, x, r) :- asg(s, x, r, a), asgstmt(a, st), !shadowed(st).
 // attr_of(n, o, a): n is the attribute expression `o.a`.
 .decl attr_of(n: node, o: node, a: symbol)
 attr_of(n, o, a) :- kind(n, "attribute"), field(n, "object", o), field(n, "attribute", at), text(at, a).
+.form attr_of tape.field_and_text args attribute / object attribute
 // Qualified names: an imported name and attributes of one (`os.path.join`), whether or not the workspace defines it.
 // qn(n, q): after `import os`, the `os` in `os.path.join` has qn "os", `os.path` has "os.path", and the whole
 // expression "os.path.join". Recursive along the attribute chain. Purely syntactic: no re-export following here.
@@ -375,12 +387,14 @@ scope_node(n, s) :- nearest(n, s, scope).
 // def_name(f, s): function or class definition f is named s.
 .decl def_name(f: node, s: symbol)
 def_name(f, s) :- kind(f, k), (k = "function_definition" ; k = "class_definition"), field(f, "name", n), text(n, s).
+.form def_name tape.field_text args function_definition class_definition / name
 // qualname(f, q): dotted path of a definition from its module: `class C: def m` in pkg.mod gives "pkg.mod.C.m".
 // First rule: defined directly in the module. Second: inside another def/class, append to that one's qualname
 // (recursive). Unlike Python's __qualname__, functions nested in functions get no "<locals>" segment.
 .decl qualname(f: node, q: symbol)
 qualname(f, @dot(m, x)) :- def_name(f, x), nearest(f, s, scope), modname(s, m).
 qualname(f, @dot(p, x)) :- def_name(f, x), nearest(f, s, scope), !kind(s, "module"), qualname(s, p).
+.form qualname tape.dotted reads def_name modname args module function_definition class_definition lambda
 // scope_name(n, s): the enclosing function's name, prefixed by its class when it has one ("C.m"), for messages.
 // Note `nearest(..., {"class_definition"})` finds any enclosing class, not only the immediate parent scope.
 .decl scope_name(n: node, s: symbol)  // "Class.method", as linters report it
@@ -599,18 +613,19 @@ class_def(c, q) :- kind(c, "class_definition"), qualname(c, q).
 .decl class_base(c: node, q: symbol)
 class_base(c, q) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, e, _),
     !kind(e, "keyword_argument"), sym_of(e, q).
+// class_named(q), class_extends(q, b): class_def and class_base by symbol, each stated in the class's own file. A rule
+// that joins classes of several files reads these, and holds no node (decision 0727).
+.decl class_named(q: symbol)
+class_named(q) :- class_def(_, q).
+.decl class_extends(q: symbol, b: symbol)
+class_extends(q, b) :- class_def(c, q), class_base(c, b).
 // subclass(q, b): q inherits from b, directly or transitively (recursive transitive closure).
 .decl subclass(q: symbol, b: symbol) staged
-subclass(q, b) :- class_def(c, q), class_base(c, b).
+subclass(q, b) :- class_extends(q, b).
 subclass(q, b) :- subclass(q, m), subclass(m, b).
 // method(cq, x, f): class cq defines method x as f, directly in its body.
 .decl method(cq: symbol, x: symbol, f: node)
 method(cq, x, f) :- class_def(c, cq), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x).
-// mro_method(cq, x, f): what `cq().x` may resolve to: its own method, else one from any ancestor. This is an
-// approximation of Python's MRO: with no own method it takes every ancestor's x (may), not the first in C3 order.
-.decl mro_method(cq: symbol, x: symbol, f: node)
-mro_method(cq, x, f) :- method(cq, x, f).
-mro_method(cq, x, f) :- class_def(_, cq), !method(cq, x, _), subclass(cq, b), method(b, x, f).
 // assigned_attr(f, obj, attr, rhs): in function f, `obj.attr = rhs` where obj is a plain name (typically
 // `self.x = ...` in `__init__`). obj is the name's text, not resolved.
 .decl assigned_attr(f: node, obj: symbol, attr: symbol, rhs: node)

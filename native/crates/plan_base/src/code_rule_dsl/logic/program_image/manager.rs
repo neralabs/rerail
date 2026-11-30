@@ -517,6 +517,11 @@ impl Store {
             return Ok(());
         }
         let old: Vec<(TypeId, Entry)> = from.of.lock().iter().map(|(t, e)| (*t, e.clone())).collect();
+        crate::code_rule_dsl::logic::profile::decision("analyses carried across an edit", || {
+            let mut names: Vec<&str> = old.iter().map(|(_, e)| e.name).collect();
+            names.sort_unstable();
+            format!("{}: {} held ({}), the edit touching {:?}", cx.pass, old.len(), names.join(", "), delta.touched)
+        });
         let mut carried = Vec::new();
         for (t, e) in old {
             if self.of.lock().contains_key(&t) {
@@ -528,6 +533,8 @@ impl Store {
             }
         }
         if cfg!(debug_assertions) {
+            // A debug build's check, apart from the work: its whole computes are no cost of a product build's carry.
+            let _check = crate::code_rule_dsl::logic::profile::span(|| "carried analyses checked against fresh ones (a debug build's check)".into());
             let scratch = Store::default();
             let fresh = Cx { v: cx.v, store: &scratch, pass: cx.pass, decided: cx.decided, asked: None };
             for (_, e) in &carried {
@@ -1123,9 +1130,9 @@ type LeftAgain = (Arc<Version>, Form, usize, Arc<Version>);
 enum Prior {
     None,
     /// Its input is the step's.
-    Same(Kept),
+    Same(Box<Kept>),
     /// The step's input is an edit of its input (`Delta::of` reads it; not a new base).
-    Edit(Kept, Delta),
+    Edit(Box<Kept>, Box<Delta>),
 }
 
 /// Passes run in order over a version (0281 §5). Each step's error stops the pipeline, named by its pass; `finish`
@@ -1500,7 +1507,7 @@ impl<'s> Pipeline<'s> {
         // Over the very version it left as it was: an edit of nothing, which each pass runs again over as over any
         // (a local one over no rules), and an across one, its last run stated and not seen, runs whole.
         if Arc::ptr_eq(&k.input, &self.v) {
-            return Ok(if left { Prior::Edit(k, Delta::default()) } else { Prior::Same(k) });
+            return Ok(if left { Prior::Edit(Box::new(k), Box::default()) } else { Prior::Same(Box::new(k)) });
         }
         // An input not made as an edit of the last one (a step after one that ran whole): a rebuilt delta, of the
         // whole program, is never read, so it is not made.
@@ -1514,7 +1521,7 @@ impl<'s> Pipeline<'s> {
         let cx = Cx { v: &self.v, store: self.v.analyses(), pass, decided: &self.decided, asked: None };
         self.v.analyses().carry(k.input.analyses(), &cx, &d)?;
         self.v.analyses().set_lineage(&k.input, &d);
-        Ok(Prior::Edit(k, d))
+        Ok(Prior::Edit(Box::new(k), Box::new(d)))
     }
 
     /// Records a step that made `out` by an edit of `from` (the input, or the last output a rerun wrote onto): its

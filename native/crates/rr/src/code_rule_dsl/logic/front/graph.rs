@@ -67,7 +67,7 @@ pub fn components(v: &Version, about: &About) -> (Vec<RelId>, Edges, Vec<(RelId,
 }
 
 /// `components`, and where `keys`, each relation with rules' key of the edges they add (`edge_key`).
-fn components_keyed(v: &Version, about: &About, mut keys: Option<&mut BTreeMap<String, u64>>) -> (Vec<RelId>, Edges, Vec<(RelId, RelId)>) {
+fn components_keyed(v: &Version, about: &About, keys: Option<&mut BTreeMap<String, u64>>) -> (Vec<RelId>, Edges, Vec<(RelId, RelId)>) {
     let n = v.rel_end() as usize;
     let derived = derived_of(v, about);
     let mut edges = Vec::new();
@@ -97,7 +97,7 @@ fn components_keyed(v: &Version, about: &About, mut keys: Option<&mut BTreeMap<S
             *h = true;
         }
     }
-    if let Some(keys) = keys.as_deref_mut() {
+    if let Some(keys) = keys {
         for (i, e) in per_head.into_iter().enumerate().filter(|(i, _)| has_rules[*i]) {
             keys.insert(v.rel_name(RelId(i as u32)).to_owned(), edge_key(v, e));
         }

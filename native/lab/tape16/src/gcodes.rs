@@ -94,6 +94,8 @@ pub fn ids_tag(tag: u8) -> u8 {
         31 => 6,
         // html-element (a fragment), and the tests' HTML (`GrammarDialect::TestHtml`): HTML's grammar.
         32 | 250 => 20,
+        // An UglyKL kernel's expansion: C's grammar, its tapes tagged as its own (`languages/uglykl.json`).
+        35 => 28,
         t => t,
     }
 }

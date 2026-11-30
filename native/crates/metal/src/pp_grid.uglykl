@@ -12,6 +12,8 @@
 // The kernels bind the arena (`arena`: every store at its offset, `lay` the offsets by slot, `S_*`), and the slab the
 // units' documents are in (`data`).
 
+#include <ukl/pp.h>
+
 // A store, as the passes read and write it: `PP_GLOBAL`, coherent on a GPU, since a phase reads what other tiles
 // wrote in the phases before. A store the host writes and the device only reads (`IN`: the files' views) is a plain
 // device pointer.
@@ -1317,13 +1319,13 @@ UKL_ONCE uint32_t pp_advance(RWBUFFER(uint8_t) arena, ROBUFFER(uint8_t) data, RO
 // those and the ones queued before it, so its time is bounded and its ring's room too. The host runs `PP_LAUNCHES` launches a command, `pp_rebase` between, and another command
 // while a unit's program has items left. No group waits for another. Ordering: a tile's writes, a device barrier and
 // fence, then its count (`PR_DONE`); the finisher's fence, then its pushes; the taker's fence after its take.
-DEFINE_KERNEL2(pp, pp_run,
-               RWBUFFER, uint8_t,  arena, "[arena]",
-               ROBUFFER, uint8_t,  data,  "[data]",
-               RWBUFFER, uint32_t, queue, "[queue]",
-               SHARED,   PpTg,     tg,    1,
-               LID0,     uint32_t, lid,   ,
-               LSZ0,     uint32_t, lsz,   )
+UKL_DEFINE_KERNEL(pp, pp_run,
+                  RWBUFFER, uint8_t,  arena, "[arena]",
+                  ROBUFFER, uint8_t,  data,  "[data]",
+                  RWBUFFER, uint32_t, queue, "[queue]",
+                  SHARED,   PpTg,     tg,    1,
+                  LID0,     uint32_t, lid,   ,
+                  LSZ0,     uint32_t, lsz,   )
 {
     UklWorkQueue q = pp_queue(queue);
     // Bounded: each turn runs a tile or ends the group.
@@ -1366,11 +1368,11 @@ DEFINE_KERNEL2(pp, pp_run,
 
 // The pause between `pp_run`'s launches (one group): the ring's slots taken emptied and its base moved to its head
 // (`ukl/workqueue.h`), and the next launch's budget.
-DEFINE_KERNEL2(pp, pp_rebase,
-               RWBUFFER, uint32_t, queue, "[queue]",
-               TGID0,    uint32_t, group, ,
-               LID0,     uint32_t, lid,   ,
-               LSZ0,     uint32_t, lsz,   )
+UKL_DEFINE_KERNEL(pp, pp_rebase,
+                  RWBUFFER, uint32_t, queue, "[queue]",
+                  TGID0,    uint32_t, group, ,
+                  LID0,     uint32_t, lid,   ,
+                  LSZ0,     uint32_t, lsz,   )
 {
     if (group != 0u) return;
     UklWorkQueue q = pp_queue(queue);

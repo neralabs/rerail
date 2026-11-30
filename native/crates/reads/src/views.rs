@@ -13,7 +13,7 @@ pub struct ViewDoc {
     pub key: u32,
     /// Its dialect's tape tag.
     pub tag: u32,
-    /// How ids are numbered: 0 by definition (the granule table), 1 local ids (`RERAIL_NODE_IDS=preorder`), `IDS_TAPE`
+    /// How ids are numbered: 1 local ids (`RERAIL_NODE_IDS=preorder`), `IDS_TAPE`
     /// tape positions (`RERAIL_NODE_IDS=tape`: a node's or token's id is its tape node, a span's in the top slots).
     pub preorder: u32,
     /// The projection's numbered nodes.
@@ -49,10 +49,21 @@ pub struct ViewDoc {
     pub named: Run,
     pub visits: Run,
     pub digests: Run,
+    /// `text`'s rows' atoms as `view_text` reads them (u32s, by row), interned once where its program reads `text`
+    /// (`tape_rows::texts`); empty before. A row's node or position is read, not held (`text_nodes`).
+    pub texts: Run,
+    /// By tape code (`tape_number`), the code's flags (`granules::kind_flags`: `UNIT_DEF`, `UNIT_WRAPPER`, …, `name`'s
+    /// `KIND_NAME`, `KIND_VARIABLE`; `KIND_OPERATOR` of its field), two bytes each: its language's one table in its batch's block (`tape_rows::unit_flags`), which `view_unit` climbs
+    /// by. Empty where its program reads no `def_unit`.
+    pub unit_flags: Run,
     /// By the tape's code (`tape_number`), the atom of its kind's name (u32s): the `op` view's `s` of an anonymous
     /// child of that code (`view_op`), the host's and the kernels' one table. Interned once where a batch reads `op`;
     /// empty where it does not.
     pub names: Run,
+    /// By local id, the atom of each numbered node's value as W reads it (`value`'s, decision 0174), `NO_ROW` for a
+    /// node with none (u32s): read once off the tape where a batch derives `rr_value_req` (`tape_rows::values`), the
+    /// host's `value_any` and the kernels' `view_value` both reading it. Empty where it is not made: `VALUE_UNHELD`.
+    pub values: Run,
     /// `PLACED_SEGMENTS`' segments (`SEGMENT_WORDS` u32s each, in program order): an embedder's program's map.
     pub segments: Run,
     /// Which place a numbered node's is, read in its tape's auxiliary index (decision 0656 step 4): `PLACE_NAMED`
@@ -67,15 +78,18 @@ pub struct ViewDoc {
     /// children are its numbered tape children, walked as any parent's (`child_first`, `child_next`); 0 where a
     /// numbered node's parent is left out, its `child` parent the root.
     pub parented: u32,
-    /// SPIKE (shared strata work, A): by local id, the numbered node's tape node and its id's low bits (`[u32; 2]`s),
-    /// derived once at the entry's making in its block; empty: read by the numbering (`num_select`, `num_low_of`).
-    pub node_table: Run,
-    /// SPIKE (local fixes, 1): the numbered nodes' local ids by their place among every granule's own nodes, in
-    /// granule order (`Numbering::own_place_of`, `own_numbers`), derived once with `node_table`: an id's local is the
-    /// numbering's slot entry and then one load, not a search of the granule's children. Empty where `node_table` is.
-    pub node_by_id: Run,
+    /// `text`'s rows (`Projected::text_local`), written with `texts`: its nodes with text (`Item::Text`, the first
+    /// rows), then its tokens with text (`text_tokens`: every token or none), then its source where it has a row
+    /// (`text_source` 1), then its lines.
+    pub text_nodes: u32,
+    pub text_tokens: u32,
+    pub text_source: u32,
+    /// A packed map (`crate::packed`, about 1.25 bytes an entry), derived once at the entry's making in its block:
+    /// by number, a numbered node's tape node (`node_x`), its id under tape ids. An escaped entry, or an empty map, is
+    /// read from the numbering.
+    pub node_x: Run,
 }
-const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 7 + 16 + 16 + 16);
+const _: () = assert!(std::mem::size_of::<ViewDoc>() == 296);
 
 /// A language's place in the codes' directory (decision 0697, `rerail_tape_format::codes_dir`, in the binary): by
 /// tape tag, the offsets from the directory's first byte of its codes' kind atoms and field atoms (u32s, by the tape's
@@ -130,8 +144,8 @@ pub const PLACED_TABLE: u32 = 4;
 /// A document of a batch, as an executor finds its views' rows (decision 0353 step 4d, and step 3 on the CPU). The
 /// search layer, made with the batch from its documents' keys and counts alone (none made): its key and its first row
 /// in each view (`ROWS`). The reads layer, written when the batch's views are read in place: its entry's offset in
-/// the batch's block, its tape's, its lines' and its source's places (a home of the directory's, `ViewHome`, and an
-/// offset in it), and its tape's view (the reads' own). A node's text is its span of the source, read there
+/// the batch's block, its tape's, its lines' and its source's places (a home of the directory's, `ViewHome`: a
+/// block's descriptor and offset, decision 0740; and an offset in it), and its tape's view (the reads' own). A node's text is its span of the source, read there
 /// (`@rr_node_text_any`). Nothing in it is an address: the host and the device read the same row.
 ///
 /// The view's 16z cache offset (`TapeView::side`, the cache's address less the tape's) is the device's, as the
@@ -140,13 +154,13 @@ pub const PLACED_TABLE: u32 = 4;
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ViewRow {
-    pub entry: u64,
+    pub entry: u32,
     /// Offsets in their homes (`homes`: the tape's, the lines', then the source's).
-    pub tape: u64,
-    pub lines: u64,
+    pub tape: u32,
+    pub lines: u32,
     /// The document's own source text (a guest's its own program, not its host's): its first byte in home
     /// `homes[2]`, where a node's text is read in place (`view_text_span`, decision 0287 §2).
-    pub source: u64,
+    pub source: u32,
     pub homes: [u32; 3],
     pub key: u32,
     pub rows: [u32; ROWS],
@@ -157,12 +171,11 @@ pub struct ViewRow {
     /// of the growth none of the directory's documents has.
     pub at: u32,
 }
-const _: () = assert!(std::mem::size_of::<ViewRow>() == (8 + 8 + 8 + 8 + 12 + 4 + 4 * ROWS + std::mem::size_of::<crate::view::TapeView>() + 4 + 4).next_multiple_of(8));
+const _: () = assert!(std::mem::size_of::<ViewRow>() == 4 * 4 + 12 + 4 + 4 * ROWS + std::mem::size_of::<crate::view::TapeView>() + 4 + 4);
 
 /// A row's first rows: one per view of `VIEWS`, then the views no kernel reads, the host's alone: `child`'s sibling
-/// view (`SIBLING`), the token order's four (`TOK`), `spread` (`SPREAD`), `end_point` (`END`) and `text` (`TEXT`: its
-/// nodes with text, then its positions with text), and the other relations of the tape's answers (`TAPE`, the
-/// engine's `tape_rows`). Every view's rows are found in the directory, whoever reads them.
+/// view (`SIBLING`), the token order's four (`TOK`), `spread` (`SPREAD`) and `end_point` (`END`), and the other
+/// relations of the tape's answers (`TAPE`, the engine's `tape_rows`). Every view's rows are found in the directory, whoever reads them.
 pub const ROWS: usize = TAPE + TAPE_RELATIONS;
 /// `op`'s rows (each numbered node's anonymous children, `Item::Op`): `view_op`'s, in `VIEWS`.
 pub const OP: usize = 12;
@@ -172,24 +185,23 @@ pub const SIBLING: usize = VIEWS.len();
 pub const TOK: usize = SIBLING + 1;
 pub const SPREAD: usize = TOK + 4;
 pub const END: usize = SPREAD + 1;
-/// `text`'s rows (decision 0656 step 4: a view, no row made).
-pub const TEXT: usize = END + 1;
 /// The first of the tape's other relations' (`tape_rows`): `structural_before`, `structural_after`,
-/// `rr_token_named`, `visit_index` and `tree_digest`, in that order (`doc` is a view's: `DOC_VIEW`).
-pub const TAPE: usize = TEXT + 1;
+/// `rr_token_named` and `tree_digest`, in that order (`doc` and `visit_index` are views': `DOC_VIEW`, `VISIT_VIEW`).
+pub const TAPE: usize = END + 1;
 /// How many relations `TAPE` starts.
-pub const TAPE_RELATIONS: usize = 5;
+pub const TAPE_RELATIONS: usize = 4;
 
-/// Where a home of a directory's tapes and lines lies for each executor: a slab's (or a tape's vector's) host
-/// address, and its device address (`gpu`; 0 where the device has none: no device, or the home is a vector of the
-/// host's). A row's tape is at its home's base plus its offset, the executor's base.
+/// A home of a directory's tapes, lines and source, as every executor names it (decision 0740): a reference, the
+/// descriptor of the block (a slab, the batch's cache, a tape's vector, the binary's codes) holding it in the high 32
+/// bits and its offset from that block's base in the low 32 (`rerail_blocks::descriptor::refer`); 0 for none. Each
+/// executor resolves it through its own table of bases (the host's, a launch's): no address is stored. A row's tape is
+/// at its home plus its offset.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ViewHome {
-    pub host: u64,
-    pub gpu: u64,
+    pub r: u64,
 }
-const _: () = assert!(std::mem::size_of::<ViewHome>() == 16);
+const _: () = assert!(std::mem::size_of::<ViewHome>() == 8);
 
 /// A batch's documents as its views' reads find them, in the batch's block and self-relative: its own offset in the
 /// block (`at`: the block's start is the directory's address less it, whoever reads it), its documents' rows and its
@@ -209,30 +221,30 @@ const _: () = assert!(std::mem::size_of::<ViewHome>() == 16);
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct ViewDir {
-    pub at: u64,
+    pub at: u32,
     pub ndocs: u32,
     pub nhomes: u32,
-    pub rows: u64,
-    pub homes: u64,
+    pub rows: u32,
+    pub homes: u32,
     pub cache: u32,
     pub nbatch: u32,
-    pub keys: u64,
+    pub keys: u32,
     pub ends: [u32; ROWS],
     pub counted: u32,
-    /// The codes' directory's home (decision 0697): the binary's, at its host address and the device's.
+    /// The codes' directory's home (decision 0697): the binary's, by its fixed descriptor (decision 0740).
     pub codes: u32,
     /// Its growth's page table (`IdPages`, an offset in the block; plan "Chunk node numbers", step 1): each page of
     /// the ids of the batches of its growth (a chunk's rounds and the tape values admitted to it, decision 0431 §6,
     /// §8), its document's number in the growth and the local id it starts at. Every directory of the growth names
     /// the same table: an id handed out in one round is the same id in the next.
-    pub pages: u64,
+    pub pages: u32,
     /// Its order (an offset in the block of `ndocs` rows): the order of its views' rows.
-    pub order: u64,
+    pub order: u32,
     /// The number of its first row in its growth, and how many rows from it (`span`).
     pub first: u32,
     pub span: u32,
 }
-const _: () = assert!(std::mem::size_of::<ViewDir>() == (48 + 4 * ROWS + 8 + 8 + 8 + 8).next_multiple_of(8));
+const _: () = assert!(std::mem::size_of::<ViewDir>() == 32 + 4 * ROWS + 24);
 
 /// A growth's ids (plan "Chunk node numbers"): 32 bits, cut into pages of `PAGE` ids. A document takes whole pages
 /// when it is first made in the growth, in its role's region, and its later spans (its comments, its matches) further
@@ -301,6 +313,19 @@ impl IdPages {
         // SAFETY: the caller's.
         unsafe { Self::page_at(this, id >> PAGE_BITS).read() }
     }
+    /// Whether id `id` is in a page taken (`take_pages`): its role's pages from the region's first to its count taken.
+    /// A value that is no id handed out reads no page.
+    ///
+    /// # Safety
+    /// As `page_at`, its header's counts written through atomics alone.
+    pub unsafe fn taken(this: *const Self, id: u32) -> bool {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let p = id >> PAGE_BITS;
+        let role = if p < ROLE_PAGES[1] { 0 } else if p < ROLE_PAGES[2] { 1 } else { 2 };
+        // SAFETY: the caller's.
+        let top = unsafe { AtomicU32::from_ptr(std::ptr::addr_of!((*this).tops[role]).cast_mut()) }.load(Ordering::Acquire);
+        p - ROLE_PAGES[role] < top
+    }
     /// Takes the pages that hold `ids` ids of the document of number `number`, local ids `local..local + ids`, in
     /// role `role`'s region, after the pages taken before (making order): its first id, or `None` where the region
     /// has no room for them. Many threads may take pages at once.
@@ -322,6 +347,35 @@ impl IdPages {
         Some(first << PAGE_BITS)
     }
 }
+
+/// The `node` view's rows by kind over a views' directory (decision 0706 step 0: `node` probed by its kind reads its
+/// batches' lists, no index of the view), in the directory's block beside it, self-relative: the directory's kinds,
+/// ascending (`kinds`, i64s), each kind's candidates `vstart[k]..vstart[k + 1]` (u32s, `nkinds + 1`), and the
+/// segments they lie in (`segs`, ascending by `v`): each a kind's rows of one batch (`KindRows`, decision 0700: the
+/// batch's `node` rows, u32s), where its first candidate is (`v`), that batch's first document of the directory
+/// (`doc_base`), and its first row (`at`, an offset in the block). A candidate `q`'s row: its segment's entry `q - v`,
+/// past `rows[doc_base].rows[0]` (the batch's first `node` row there). Offsets are in the block, which both executors
+/// read at their own base.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KindTable {
+    pub nkinds: u32,
+    pub nsegs: u32,
+    pub kinds: u32,
+    pub vstart: u32,
+    pub segs: u32,
+}
+const _: () = assert!(std::mem::size_of::<KindTable>() == 20);
+
+/// A segment of a `KindTable`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KindSeg {
+    pub v: u32,
+    pub doc_base: u32,
+    pub at: u32,
+}
+const _: () = assert!(std::mem::size_of::<KindSeg>() == 12);
 
 /// No document (`ViewDir::doc_of_key`).
 pub const NO_DOC: u32 = u32::MAX;
@@ -528,6 +582,31 @@ impl ViewDir {
             if row < Self::span_of(this) { row } else { NO_DOC }
         }
     }
+    /// The row of node cell `cell`'s document (decision 0724 §9, the CLIF's `dir_doc_of_cell`): below `1 << 32`, its
+    /// document's base and its tape position, its page's row where its page is taken (`IdPages::taken`); else its
+    /// document's key above its position, the key's row (`doc_of_key`, `memo` tried first). `NO_DOC` for none.
+    ///
+    /// # Safety
+    /// As `doc_of_key` and `table_of`.
+    pub unsafe fn doc_of_cell(this: *const Self, cell: i64, memo: u32) -> u32 {
+        // SAFETY: the caller's; a page read only once taken.
+        unsafe {
+            if (0..1 << 32).contains(&cell) {
+                if IdPages::taken(Self::table_of(this), cell as u32) { Self::doc_of_id(this, cell as u32) } else { NO_DOC }
+            } else {
+                Self::doc_of_key(this, (cell as u64 >> 32) as u32, memo)
+            }
+        }
+    }
+    /// Node cell `cell`'s tape position in its document (the CLIF's `dir_pos_of_cell`): a based cell's from its page
+    /// (`local_of_id`), a keyed one's its low bits.
+    ///
+    /// # Safety
+    /// As `local_of_id` for a based cell, its document's row found (`doc_of_cell`).
+    pub unsafe fn pos_of_cell(this: *const Self, cell: i64) -> u32 {
+        // SAFETY: the caller's.
+        if (0..1 << 32).contains(&cell) { unsafe { Self::local_of_id(this, cell as u32) } } else { cell as u32 }
+    }
     /// The local id of id `id` in its document: its page's first, and its place in the page.
     ///
     /// # Safety
@@ -555,10 +634,41 @@ pub fn lower_bound(keys: &[u32], key: u32) -> u32 {
 
 /// A view's number in a kernel's reads (`ViewDir`'s rows' and `vread`'s): `node`, `child`, `field`, `core_node`,
 /// `line`, then core.rerail's places (`Loc`): `line`, `end_line`, `col`, `docof`; then `tape`, `ast_depth` and
-/// `node_order`; then `op`, then `doc` (a row per file: its key, its path's and module's atoms).
-pub const VIEWS: [&str; 14] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_doc"];
-/// `doc`'s slot (`VIEWS`' last): its first rows, one a file.
-pub const DOC_VIEW: usize = VIEWS.len() - 1;
+/// `node_order`; then `op`, then a token's four `Loc` views, then `doc` (a row per file: its key, its path's and
+/// module's atoms), then `visit_index` (a row a node: its id, its place in the visit order, `ViewDoc::visits`), then
+/// `text` (its nodes with text, then its positions with text: its id, its text's atom, `ViewDoc::texts`), then
+/// `def_unit` (a row a node: its id, its unit's, `ViewDoc::unit_flags`).
+/// A token's `Loc` views (`view_tok_*`, decision 0724 §3) are the positions the tape stores, its nodes then its tokens
+/// (a named leaf's token is its node), no line, span or end point; the others' (`view_loc_*`) every position, a
+/// `place`'s reads taking any.
+pub const VIEWS: [&str; 21] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_tok_line", "view_tok_end", "view_tok_col", "view_tok_docof", "view_doc", "view_visit", "view_text", "view_unit"];
+/// `doc`'s slot: its first rows, one a file.
+pub const DOC_VIEW: usize = 17;
+const _: () = assert!(matches!(VIEWS[DOC_VIEW].as_bytes(), b"view_doc"));
+/// `visit_index`'s slot: its first rows, one a node.
+pub const VISIT_VIEW: usize = 18;
+const _: () = assert!(matches!(VIEWS[VISIT_VIEW].as_bytes(), b"view_visit"));
+/// `text`'s slot (decision 0656 step 4: a view, no row made): its nodes with text, then its positions with text.
+pub const TEXT: usize = 19;
+const _: () = assert!(matches!(VIEWS[TEXT].as_bytes(), b"view_text"));
+/// `def_unit`'s slot (`VIEWS`' last): its first rows, one a node.
+pub const UNIT_VIEW: usize = VIEWS.len() - 1;
+/// `ViewDoc::unit_flags`' bits (`granules::DEF`, `granules::WRAPPER`).
+pub const UNIT_DEF: u8 = 1;
+pub const UNIT_WRAPPER: u8 = 2;
+/// `ViewDoc::unit_flags`' bits of `name` (`granules::NAME`, `granules::VARIABLE`, `core_rr::name_flags`): a kind whose
+/// name is its text of name characters, less its spaces; a kind whose name is its text whole (rr's `variable`).
+pub const KIND_NAME: u8 = 64;
+pub const KIND_VARIABLE: u8 = 128;
+/// `ViewDoc::unit_flags`' bit of a code in its language's `operator` or `operators` field (`tree::node_operators`):
+/// `op_at`'s operators.
+pub const KIND_OPERATOR: u16 = 256;
+/// `view_kind_flags`' answer where the entry holds no flags of the node's code: its stratum is the host's.
+pub const KIND_UNHELD: u32 = 0x10000;
+/// `view_op_at`'s answer where the entry holds no flags or names of a child's code: its stratum is the host's.
+pub const OP_UNHELD: u32 = u32::MAX - 1;
+/// `view_value`'s answer where the entry holds no values (`ViewDoc::values` empty): its stratum is the host's.
+pub const VALUE_UNHELD: u32 = u32::MAX - 1;
 
 /// A field's byte offset in the entry.
 pub mod at {
@@ -580,6 +690,13 @@ pub mod at {
     pub const WITHIN_HI: i32 = offset_of!(ViewDoc, within_hi) as i32;
     pub const PLACED: i32 = offset_of!(ViewDoc, placed) as i32;
     pub const NAMES: i32 = offset_of!(ViewDoc, names) as i32;
+    pub const VALUES: i32 = offset_of!(ViewDoc, values) as i32;
+    pub const VISITS: i32 = offset_of!(ViewDoc, visits) as i32;
+    pub const TEXTS: i32 = offset_of!(ViewDoc, texts) as i32;
+    pub const UNIT_FLAGS: i32 = offset_of!(ViewDoc, unit_flags) as i32;
+    pub const TEXT_NODES: i32 = offset_of!(ViewDoc, text_nodes) as i32;
+    pub const TEXT_TOKENS: i32 = offset_of!(ViewDoc, text_tokens) as i32;
+    pub const TEXT_SOURCE: i32 = offset_of!(ViewDoc, text_source) as i32;
     pub const SEGMENTS: i32 = offset_of!(ViewDoc, segments) as i32;
     pub const PLACE: i32 = offset_of!(ViewDoc, place) as i32;
     pub const DOC_PATH: i32 = offset_of!(ViewDoc, doc_path) as i32;
@@ -605,6 +722,12 @@ pub const ORDER_COLUMNS: u32 = 2;
 pub const OP_COLUMNS: u32 = 2;
 /// `doc`'s: the document's key, its path's atom, its module's.
 pub const DOC_COLUMNS: u32 = 3;
+/// `visit_index`'s: the node's id, its place in the visit order.
+pub const VISIT_COLUMNS: u32 = 2;
+/// `text`'s: the row's id, its text's atom.
+pub const TEXT_COLUMNS: u32 = 2;
+/// `def_unit`'s: the node's id, its unit's id (-1 for the root).
+pub const UNIT_COLUMNS: u32 = 2;
 
 /// No row: a parent probe's end (`view_child_first`, `view_child_next`, `view_number`).
 pub const NO_ROW: u32 = u32::MAX;

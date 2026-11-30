@@ -617,7 +617,7 @@ impl<'a> Pp<'a> {
                 v
             };
             let before = self.reqs.len();
-            self.enter(d, t, end, args, parent, ppos, needs);
+            self.enter(Expansion { def: d, name: t, end }, args, parent, ppos, needs);
             if self.reqs.len() > before {
                 let r = &mut self.reqs[before];
                 (r.dep_at, r.dep_n) = (self.deps.len() as u32, dv.len() as u32);
@@ -810,16 +810,19 @@ impl<'a> Pp<'a> {
         self.scratch_tok(P::Str, T::Eof, &q, like.flags & (BOL | SPACE), like.exp)
     }
 
-    /// Macro `d`'s expansion of the call `name` with `args`, entered as the next source.
-    fn enter(&mut self, d: u32, name: Tk, end: Tk, args: Vec<Vec<Tk>>, parent: u32, ppos: u32, needs_args: bool) {
+    /// Macro `call.def`'s expansion of the call `call.name` with `args`, entered as the next source.
+    fn enter(&mut self, call: Expansion, args: Vec<Vec<Tk>>, parent: u32, ppos: u32, needs_args: bool) {
+        let Expansion { def: d, name, end } = call;
         self.exps.push(Expansion { def: d, name, end });
         let id = self.exps.len() as u32;
         {
             let def = &self.defs[d as usize];
             let (call_file, call_at) = self.root_at(&name);
+            // Past the call's last token where it was read from the call's file, else at the call.
+            let ends = if end.exp == 0 && end.buf != 0 && end.buf - 1 == call_file { self.files[call_file as usize].orig(end.end) } else { call_at };
             let (df, da) = (def.file, self.files.get(def.file as usize).map_or(def.at, |f| f.orig(def.at)));
             let nm = self.syms.text(def.name);
-            self.sink.expansion(crate::sink::Expansion { id, name: nm, defined: (df, da), called: (call_file, call_at), parent: name.exp });
+            self.sink.expansion(crate::sink::Expansion { id, name: nm, defined: (df, da), called: (call_file, call_at), ends: ends.max(call_at), parent: name.exp });
         }
         let body = self.defs[d as usize].body.clone();
         let mut pre: Vec<Option<Vec<Tk>>> = vec![None; args.len()];

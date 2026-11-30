@@ -33,7 +33,7 @@ const NONE: u8 = u8::MAX;
 /// apart, are all at a multiple of `align`. None past the last.
 fn class_of(bytes: usize, align: usize) -> Option<usize> {
     let align = align.max(8);
-    CLASSES.iter().position(|&c| c as usize >= bytes.max(8) && c as usize % align == 0)
+    CLASSES.iter().position(|&c| c as usize >= bytes.max(8) && (c as usize).is_multiple_of(align))
 }
 
 #[derive(Clone, Copy)]
@@ -111,8 +111,7 @@ impl Long {
         let size = CLASSES[class] as usize;
         let slots = (RUN / size) as u32;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let Some(&r) = s.partial[class].last() else { break };
+        while let Some(&r) = s.partial[class].last() {
             let run = &mut s.runs[r as usize];
             if run.free != 0 {
                 let slot = run.free - 1;
@@ -165,9 +164,9 @@ impl Long {
         let slot = ((at - self.run_at(r)) / size) as u32;
         if run.live == 1 {
             // Its last slot: the run goes back whole; past `RESIDENT` such runs its pages go to the OS, while no GPU work
-            // binds the block.
+            // binds the block and frees give pages (`ledger::hold_give_backs`).
             let resident = s.resident.len() < RESIDENT;
-            let given = !resident && self.block.ledger().quiet();
+            let given = !resident && self.block.ledger().quiet() && crate::ledger::may_give_pages();
             if given {
                 // SAFETY: the run's own pages: no region of it is live.
                 unsafe { crate::mem::give_back(self.base.add(self.run_at(r)), RUN) };

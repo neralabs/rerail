@@ -53,8 +53,9 @@ pub struct FileLocal {
     /// taken where its own rows are each one document's). A demand that drops a read of one keeps its tie (0652).
     pub row_documents: BTreeMap<String, Vector<usize>>,
     /// The file-local relations whose rows read no document's (made of a staged relation's rows, the run's settings,
-    /// constants), but the outputs: each chunk derives the same rows, and the cross part derives its own of each it
-    /// reads (`views`).
+    /// constants), but the outputs other than a constant's: each chunk derives the same rows, and the cross part derives
+    /// its own of each it reads (`views`). An output of constants alone the cross part derives and writes, once: written
+    /// by the chunks, a run that loads no file wrote none of its rows.
     pub run_values: BTreeSet<String>,
     pub no_document: bool,
     /// The breaks of decision 0729's rules the split found (RR323: a per-file relation reading the run's relation of no
@@ -84,6 +85,17 @@ impl PartialEq for FileLocal {
 }
 
 impl FileLocal {
+    /// What the split says of `rel`, every field of it (a cause by whether it has one, as `eq` compares them): two
+    /// splits that say the same of a relation place it alike (`maintain`'s cutoff).
+    #[allow(clippy::type_complexity)]
+    fn place_of<'a>(&'a self, rel: &str) -> ([bool; 5], [Option<&'a Vector<usize>>; 4], Option<&'a String>) {
+        (
+            [self.local.contains(rel), self.constants.contains(rel), self.filters.contains(rel), self.run_values.contains(rel), self.causes.contains_key(rel)],
+            [self.locations.get(rel), self.same_doc.get(rel), self.nullable.get(rel), self.row_documents.get(rel)],
+            self.breaks.get(rel),
+        )
+    }
+
     /// A derived relation's columns that place its row's document (decision 0665): its locations.
     pub fn placing(&self, rel: &str) -> Vector<usize> {
         self.locations.get(rel).cloned().unwrap_or_default()
@@ -142,6 +154,12 @@ impl FileLocal {
         // stage does not take, reading another the stage makes (`runs` reads `loads`, which reads `workspace_module`),
         // would have that file's rule read rows the stage holds only once every file's are made. It is refused, and is
         // the union of each file's rows (`split`).
+        //
+        // A relation the lowering made of a staged relation's rule (an aggregate's or a match's context, `rr_h_…`) is
+        // that rule's: each relation's source, once (`lowering_source_in`, over the readers indexed once).
+        let readers = super::node_crossings::readers_of(p.v);
+        let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
+        let source: Vec<Option<u32>> = (0..p.rels.n as u32).map(|x| super::lowering_source_in(p.v, p.name(x), &readers).and_then(|s| p.v.rel(&s)).map(|s| s.0)).collect();
         let local_cone = |r: u32, taken: &BTreeSet<u32>| -> Option<(u32, u32)> {
             let mut seen: BTreeSet<u32> = BTreeSet::new();
             let mut todo = vec![r];
@@ -153,10 +171,23 @@ impl FileLocal {
                 // another is that one's reader in the stage's cross part, as a staged relation is cross-file there.
                 let local = x != r && !p.f.qualified(p.name(x), super::CROSS_FILE);
                 for &k in &p.rels.rules[x as usize] {
+                    // Its own rule reading another staged relation and a document's rows (`runner(d, "node") :-
+                    // needs(d), doc(d, f, _), !mapped(f)`): the cross part reads no document's rows (decision 0727), so
+                    // the rule is the next stage's, run in each file over the first's rows, as a file's rule is.
+                    if x == r {
+                        let rows = |z: u32| z != r && !taken.contains(&z) && !constants.contains(p.name(z)) && if p.rels.is_derived(z) { !p.f.qualified(p.name(z), super::CROSS_FILE) } else { !p.rels.base_locs[z as usize].is_empty() };
+                        let staged_read = p.rules[k].reads().map(|a| a.rel().0).find(|&y| y != r && taken.contains(&y) && !constants.contains(p.name(y)));
+                        if let Some(y) = staged_read.filter(|_| p.rules[k].reads().any(|a| rows(a.rel().0))) {
+                            return Some((x, y));
+                        }
+                    }
                     for a in p.rules[k].reads() {
                         let y = a.rel().0;
-                        if y != r && taken.contains(&y) {
-                            if local {
+                        // A constant the run folds before the program (`py_version`, decision 0094 §6) is a fact before
+                        // any stage runs: a file's rule reading it reads no row the stage makes late.
+                        if y != r && taken.contains(&y) && !constants.contains(p.name(y)) {
+                            // A helper of a staged relation's rule is as staged as it, made in its stage's cross part.
+                            if local && !source[x as usize].is_some_and(|s| taken.contains(&s)) {
                                 return Some((x, y));
                             }
                         } else if p.rels.is_derived(y) && !taken.contains(&y) {
@@ -318,6 +349,7 @@ impl Analysis for FileLocal {
         // An edit of half the rules or more (a part, a new base) reaches past half the relations: split whole, with no
         // digest of every rule first.
         if delta.rebuilt || 2 * (delta.removed.len() + delta.added.len()) >= cx.v().size() {
+            crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || format!("{} rules removed and {} added of {} (rebuilt: {})", delta.removed.len(), delta.added.len(), cx.v().size(), delta.rebuilt));
             return None;
         }
         let d = cx.get::<FieldsData>().ok()?;
@@ -330,35 +362,78 @@ impl Analysis for FileLocal {
         }
         .unwrap_or_else(|| p.keys());
         if keys.global != self.keys.global {
+            crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || "what every relation's place reads besides rules changed (the inputs, facts, outputs or `.about` rows)".to_owned());
             return None;
         }
         let mut changed: Vec<&str> = keys.heads.iter().filter(|(rel, k)| self.keys.heads.get(*rel) != Some(*k)).map(|(rel, _)| rel.as_str()).collect();
         changed.extend(self.keys.heads.keys().filter(|rel| !keys.heads.contains_key(*rel)).map(String::as_str));
         if changed.is_empty() {
+            crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || "no relation's rules or declaration changed: each keeps its place".to_owned());
             return Some(p.finish(self.clone(), keys));
         }
-        let mut cone: BTreeSet<u32> = BTreeSet::new();
-        let mut work: Vector<u32> = changed.iter().filter_map(|r| p.v.rel(r)).map(|r| r.0).collect();
-        cone.extend(work.iter().copied().filter(|&r| p.rels.is_derived(r)));
-        // A relation's place follows its declaration and what it reads (decision 0729): its readers are in the cone.
-        while let Some(r) = work.pop() {
-            for &k in p.rels.reading(r) {
-                let h = p.rels.head[k];
-                if cone.insert(h) {
-                    work.push(h);
-                }
+        // The relations split again, in waves (an early cutoff): first those whose rules or declaration changed (a
+        // base relation's, its readers), then, after each wave, every relation whose place the wave changed, and its
+        // readers. A relation left out has its rules, its declaration and its reads' places as they were, so its place
+        // in each fixpoint is too (decision 0729: a place follows the declaration and what the relation reads). Each
+        // relation goes in with its whole component (a fixpoint starts from the top for all of one). The transitive
+        // cone of the changed relations' readers was past half the relations on every round of the push
+        // (`points_to`'s: 456 of 669, 132 changed), and the split was made whole, where few places changed.
+        let comp = p.components();
+        let mut members: std::collections::HashMap<u32, Vector<u32>> = std::collections::HashMap::new();
+        for r in 0..p.rels.n as u32 {
+            if p.rels.is_derived(r) {
+                members.entry(comp[r as usize]).or_default().push(r);
             }
         }
-        if cone.len() * 2 > p.rels.derived_count {
-            return None;
+        let readers_of = |r: u32| -> Vector<u32> { p.rels.reading(r).iter().map(|&k| p.rels.head[k]).collect() };
+        let mut scope: BTreeSet<u32> = BTreeSet::new();
+        let mut seed: Vector<u32> = Vector::new();
+        for r in changed.iter().filter_map(|r| p.v.rel(r)).map(|r| r.0) {
+            if p.rels.is_derived(r) {
+                seed.push(r);
+            } else {
+                seed.extend(readers_of(r));
+            }
         }
-        let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations again", cone.len(), p.rels.derived_count));
-        let split = p.split(Some(&cone), Some(self));
-        if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
-            let whole = p.split(None, None);
-            assert_eq!((&split.constants, &split.locations, &split.filters, &split.local), (&whole.constants, &whole.locations, &whole.filters, &whole.local), "a split of its cone differs from a whole split");
+        let mut waves = 0usize;
+        loop {
+            // Into the scope: each with its component.
+            while let Some(r) = seed.pop() {
+                if !p.rels.is_derived(r) {
+                    continue;
+                }
+                for &m in members.get(&comp[r as usize]).map_or(&[][..], |m| m.as_slice()) {
+                    scope.insert(m);
+                }
+            }
+            if scope.len() * 2 > p.rels.derived_count {
+                crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || format!("the relations whose places the edit changes, with their readers, {} of {} relations after {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
+                return None;
+            }
+            waves += 1;
+            let split = {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations again", scope.len(), p.rels.derived_count));
+                p.split(Some(&scope), Some(self))
+            };
+            // The relations whose place this wave changed: those out of the scope go in, with the readers of each.
+            for r in (0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)) {
+                let rel = p.name(r);
+                if split.place_of(rel) != self.place_of(rel) {
+                    if !scope.contains(&r) {
+                        seed.push(r);
+                    }
+                    seed.extend(readers_of(r).into_iter().filter(|h| !scope.contains(h)));
+                }
+            }
+            if seed.is_empty() {
+                crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || format!("{} of {} relations split again, in {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
+                if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+                    let whole = p.split(None, None);
+                    assert_eq!((&split.constants, &split.locations, &split.filters, &split.local), (&whole.constants, &whole.locations, &whole.filters, &whole.local), "a split of its cone differs from a whole split");
+                }
+                return split.breaks.is_empty().then_some(split);
+            }
         }
-        split.breaks.is_empty().then_some(split)
     }
 }
 
@@ -422,27 +497,104 @@ impl<'v> Program<'v> {
         Program { v, f, rules, rels, holds: Default::default() }
     }
 
-    /// The relations declared `staged` a stage may take (decision 0709 §1, 0729 rule 4): each of no nullable column,
-    /// node column or covered view, neither an output, native, a lattice, a test, nor read back located, whose rules and
-    /// the rules below them read no position, and that no request is derived from. Each one declared and not taken,
-    /// with why.
-    fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
-        let rels = &self.rels;
-        let n = rels.n;
-        // Whether a relation's rules, or those below them, read a position: to their fixed point.
-        let mut positional: Vec<bool> = (0..n).map(|r| super::POSITIONS.contains(&self.name(r as u32))).collect();
+    /// Each relation's columns that may hold a position (`POSITIONS`' values, decision 0649), to their fixed point: a
+    /// head column written from a variable read at such a column, bound equal to one, or made of one (an arithmetic or a
+    /// call over it), or a min, max, sum or product of one. A count is no position, nor a constant, a document, or a row
+    /// chosen by one (`x = max w : { …, visit_index(f2, w) }` picks the last def; its name moves only with its file).
+    fn position_columns(&self) -> Vec<Vec<bool>> {
+        fn vars_of(t: TermRef<'_>, out: &mut Vec<Slot>) {
+            match t {
+                TermRef::Var(s) => out.push(s),
+                TermRef::Call(_, xs) => xs.for_each(|x| vars_of(x, out)),
+                _ => {}
+            }
+        }
+        let n = self.rels.n;
+        let mut cols: Vec<Vec<bool>> = (0..n)
+            .map(|r| {
+                let rel = self.name(r as u32);
+                let seed = super::POSITIONS.contains(&rel);
+                self.f.columns(rel).map_or_else(Vec::new, |c| c.iter().map(|(_, t)| seed && *t != "node").collect())
+            })
+            .collect();
+        let at = |cols: &[Vec<bool>], r: u32, c: usize| cols[r as usize].get(c).copied().unwrap_or(false);
         loop {
             let mut changed = false;
-            for r in 0..n {
-                if !positional[r] && rels.is_derived(r as u32) && rels.rules[r].iter().any(|&k| self.rules[k].reads().any(|a| positional[a.rel().0 as usize])) {
-                    positional[r] = true;
-                    changed = true;
+            for r in &self.rules {
+                let mut held: BTreeSet<Slot> = BTreeSet::new();
+                loop {
+                    let before = held.len();
+                    for l in r.body() {
+                        match l.view() {
+                            L::Atom(a) if !a.neg() => {
+                                for (c, t) in a.args().enumerate() {
+                                    if at(&cols, a.rel().0, c) {
+                                        let mut vs = Vec::new();
+                                        vars_of(t, &mut vs);
+                                        held.extend(vs);
+                                    }
+                                }
+                            }
+                            L::Agg { var, op, over, atom } => {
+                                for (c, t) in atom.args().enumerate() {
+                                    if at(&cols, atom.rel().0, c) {
+                                        let mut vs = Vec::new();
+                                        vars_of(t, &mut vs);
+                                        held.extend(vs);
+                                    }
+                                }
+                                let of_value = !matches!(op, crate::code_rule_dsl::logic::program_image::AggRef::Count);
+                                if of_value && over.is_some_and(|o| held.contains(&o)) {
+                                    held.insert(var);
+                                }
+                            }
+                            L::Cmp { l: x, op: CmpOp::Eq, r: y } => {
+                                let mut vs = Vec::new();
+                                vars_of(x, &mut vs);
+                                vars_of(y, &mut vs);
+                                if vs.iter().any(|s| held.contains(s)) {
+                                    held.extend(vs);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if held.len() == before {
+                        break;
+                    }
+                }
+                if held.is_empty() {
+                    continue;
+                }
+                let h = r.head().rel().0 as usize;
+                for (c, t) in r.head().args().enumerate() {
+                    let mut vs = Vec::new();
+                    vars_of(t, &mut vs);
+                    if vs.iter().any(|s| held.contains(s)) {
+                        if cols[h].len() <= c {
+                            cols[h].resize(c + 1, false);
+                        }
+                        if !cols[h][c] {
+                            cols[h][c] = true;
+                            changed = true;
+                        }
+                    }
                 }
             }
             if !changed {
-                break;
+                return cols;
             }
         }
+    }
+
+    /// The relations declared `staged` a stage may take (decision 0709 §1, 0729 rule 4): each of no nullable column,
+    /// node column or covered view, neither an output, native, a lattice, a test, nor read back located, no column of
+    /// which but a name may hold a position (`position_columns`), and that no request is derived from. Each one declared
+    /// and not taken, with why.
+    fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
+        let rels = &self.rels;
+        let n = rels.n;
+        let positions = self.position_columns();
         let moved = |rel: &str| self.f.qualified(rel, super::CROSS_FILE) || self.f.qualified(rel, super::READ_LOCATED);
         // A request's cone and what a load answers (decision 0065 §2a) are the program's fixpoint's own: the documents a
         // load brings are read there, after any stage ran. A relation a request is derived from, or one derived from an
@@ -527,12 +679,12 @@ impl<'v> Program<'v> {
             let declared = self.f.qualified(rel, super::STAGED) && self.f.qualified(rel, super::CROSS_FILE);
             let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || (moved(rel) && !declared) {
                 Some("an output, a test, a function, native or lattice, or declared cross-file")
-            } else if positional[i] && self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| !matches!(*t, "sym" | "symbol" | "node_path"))) {
+            } else if self.f.columns(rel).is_some_and(|c| c.iter().zip(&positions[i]).any(|((_, t), &p)| p && !matches!(*t, "sym" | "symbol" | "node_path"))) {
                 // A name found through positions (`qn`: a name's binding by where it is, in its own file) changes only
                 // with its file, as any per-file fact. A value that may be one (a number) would move with every edit
                 // above it. A node path is a name too: its node's steps by field, kind and ordinal (decision 0722),
                 // not a place in the text; the writer spells its line when it writes.
-                Some("it reads positions, and a column may hold one")
+                Some("a column may hold a position")
             } else if crate::code_rule_dsl::logic::rr::lower::made_on_request(rel) {
                 Some("the on-request rewrite's (decision 0174)")
             } else if requested[i] {
@@ -1004,7 +1156,7 @@ impl<'v> Program<'v> {
             })
         };
         // Placement is declared (decision 0729): a relation declared `cross_file` is the cross part's, derived once over
-        // every file, and so is what the lowering made of one (`rr_…` under it, `lowering_source`). One the cross part
+        // every file, and so is what the lowering made of one (`rr_…` under it, `lowering_source_in`). One the cross part
         // reads back from its located form (`READ_LOCATED`, decision 0665) is a union of the chunks' rows. Nothing else
         // is placed by what its rules join: a per-file rule that joins two documents is a break of rule 3, which the
         // document rules' lints refuse at load (RR320–RR322).
@@ -1014,8 +1166,13 @@ impl<'v> Program<'v> {
         let declared = |rel: &str| self.f.qualified(rel, super::CROSS_FILE) || self.f.qualified(rel, super::READ_LOCATED) || request(rel);
         // A relation the lowering of a `cross_file` relation made is the cross part's, unless it is keyed by its document
         // (`_rr_dk`, decision 0729 rule 2): each row one document's, as the per-file relation it is made from. Taken as
-        // the cross part's, `seen`'s keyed `rr_cx_from_name_rr_dk` held its import nodes there (decision 0677).
-        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && super::lowering_source(self.v, rel).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
+        // the cross part's, `seen`'s keyed `rr_cx_from_name_rr_dk` held its import nodes there (decision 0677). Nor is a
+        // context pass's relation (its guests' documents, its host's file), not made of the reader it is found through:
+        // a staged relation reading a context's export leaves them per file.
+        let passes = super::pass_names(self.v);
+        let readers = super::node_crossings::readers_of(self.v);
+        let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
+        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && !super::of_a_pass(&passes, rel) && super::lowering_source_in(self.v, rel, &readers).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
         // A derived relation of values with stated facts besides its rules (`py_want("builtins")`): those rows are no
         // document's, so it is no union of one file's rows each (decision 0680).
         let stated = |r: usize| locs[r].is_empty() && self.fact(self.name(r as u32)) && !self.name(r as u32).starts_with(crate::code_rule_dsl::logic::plan::body::READER_DEMAND);
@@ -1027,7 +1184,9 @@ impl<'v> Program<'v> {
         // where it is read.
         let run_read = |k: usize| {
             forms.get(k).lits.iter().find_map(|l| match l {
-                Lit::Read { rel: x, .. } if !rels.is_derived(*x) && !placeless[*x as usize] && rels.base_locs[*x as usize].is_empty() && !self.run_constant(self.name(*x)) && !crate::code_rule_dsl::logic::plan::phased::is_phased(self.name(*x)) && !self.evaluated(self.name(*x)) => Some(*x),
+                // A relation declared `cross_file` whose rules this run left none (an artifact missing) is still the cross
+                // part's, empty, never the run's base relation.
+                Lit::Read { rel: x, .. } if !rels.is_derived(*x) && !placeless[*x as usize] && rels.base_locs[*x as usize].is_empty() && !self.run_constant(self.name(*x)) && !crate::code_rule_dsl::logic::plan::phased::is_phased(self.name(*x)) && !self.evaluated(self.name(*x)) && !self.f.qualified(self.name(*x), super::CROSS_FILE) => Some(*x),
                 _ => None,
             })
         };
@@ -1054,7 +1213,7 @@ impl<'v> Program<'v> {
                     rels.rules[r].iter().any(|&k| {
                         forms.get(k).lits.iter().any(|l| match l {
                             Lit::Read { rel: x, .. } => off(*x),
-                            Lit::Ast | Lit::Nearest(..) => true,
+                            Lit::Ast(_) | Lit::Nearest(..) => true,
                             _ => false,
                         })
                     })
@@ -1071,7 +1230,7 @@ impl<'v> Program<'v> {
             let off = |x: u32| !placeless[x as usize] && if rels.is_derived(x) { !run_only[x as usize] } else { !rels.base_locs[x as usize].is_empty() };
             forms.get(k).lits.iter().any(|l| match l {
                 Lit::Read { rel: x, .. } => off(*x),
-                Lit::Ast | Lit::Nearest(..) => true,
+                Lit::Ast(_) | Lit::Nearest(..) => true,
                 _ => false,
             })
         };
@@ -1107,35 +1266,23 @@ impl<'v> Program<'v> {
             })
             .collect();
         let reads_doc: Vec<bool> = run_only.iter().map(|x| !x).collect();
-        // The run placement: an output whose rules read no document is the run's, one set of rows, made once in the
-        // cross part. Per file, each part would hold its own copy and a run of no files none (`select(x) :- values(x),
-        // !order(x, _)`, its facts shared with another relation's as a class, was empty). Nothing is declared for it.
-        // A text relation's rows are each file's whose text holds the string (`value_type(v, t)`, of no location column):
-        // a reader of one reads its documents. The run's relations of no location (a load's answers, a configuration's
-        // rows) are no document's.
-        let mut of_run: Vec<bool> = run_only.clone();
-        loop {
-            let leaving: Vec<usize> = (0..n)
-                .filter(|&r| of_run[r])
-                .filter(|&r| {
-                    let off = |x: u32| if rels.is_derived(x) { !of_run[x as usize] } else { rels.text[x as usize].is_some() };
-                    native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y)))
-                        || rels.rules[r].iter().any(|&k| forms.get(k).lits.iter().any(|l| matches!(l, Lit::Read { rel: x, .. } if off(*x))))
-                })
-                .collect();
-            if leaving.is_empty() {
-                break;
+        // An output or export whose rows read no document is the run's, one set of rows: per file, each part would hold
+        // its own and none a file's. It is declared `cross_file` (rule 3); one that is not is refused, never moved. An
+        // output of constants alone is derived in both parts, as every constant is, and the cross part writes it
+        // (`run_values`).
+        for r in derived() {
+            let (i, rel) = (r as usize, self.name(r));
+            if checked(r) && rels.output[i] && !reads_doc[i] && !rels.rules[i].is_empty() {
+                breaks.entry(rel.to_owned()).or_insert_with(|| format!("RR323: `{rel}`, a per-file output, reads no document: its rows are the run's, which lie in the cross part alone: declare `{rel}` `cross_file` (decision 0729 rule 3)"));
             }
-            leaving.into_iter().for_each(|r| of_run[r] = false);
         }
-        let run_output = |r: usize| rels.is_derived(r as u32) && rels.output[r] && of_run[r] && !rels.rules[r].is_empty();
         let mut local_now: Vec<bool> = (0..n)
             .map(|r| {
                 let rel = self.name(r as u32);
                 rels.is_derived(r as u32)
                     && match was(r) {
                         Some(p) => p.local.contains(rel),
-                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r) && !run_output(r),
+                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r),
                     }
             })
             .collect();
@@ -1150,7 +1297,6 @@ impl<'v> Program<'v> {
                     None if request(rel) => Some((rel.to_owned(), "a request, asked in the cross part's fixpoint (decision 0065 §2a)".to_owned())),
                     None if lowered(rel) => Some((rel.to_owned(), "made by the lowering of a relation declared `cross_file`".to_owned())),
                     None if stated(r as usize) => Some((rel.to_owned(), "its stated facts name no document".to_owned())),
-                    None if run_output(r as usize) => Some((rel.to_owned(), "an output that reads no document: the run's, made once".to_owned())),
                     None => None,
                 }
             })
@@ -1191,7 +1337,8 @@ impl<'v> Program<'v> {
             round = next;
         }
         let local: BTreeSet<String> = derived().filter(|&r| local_now[r as usize]).map(|r| self.name(r).to_owned()).collect();
-        let run_values: BTreeSet<String> = derived().filter(|&r| local_now[r as usize] && !reads_doc[r as usize] && !rels.output[r as usize] && real[r as usize].is_empty()).map(|r| self.name(r).to_owned()).collect();
+        // An output among them is a constant's alone (an output of the run's values otherwise breaks rule 3, above).
+        let run_values: BTreeSet<String> = derived().filter(|&r| local_now[r as usize] && !reads_doc[r as usize] && (!rels.output[r as usize] || constant[r as usize]) && real[r as usize].is_empty()).map(|r| self.name(r).to_owned()).collect();
         let none: Vec<bool> = vec![false; n];
         let keyed: Vec<Option<u32>> = vec![None; n];
         let placeless_or_input: Vec<bool> = (0..n).map(|r| placeless[r] || (!rels.is_derived(r as u32) && rels.base_locs[r].is_empty())).collect();
@@ -1388,7 +1535,9 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
     let base = |rel: &str| inputs.contains(rel) && !(super::run_stated(rel) || super::setting_input(rel) || crate::code_rule_dsl::logic::plan::phased::is_phased(rel));
     let reads_nodes = |rel: &str| v.rel(rel).is_some_and(|id| v.heads(id).any(|r| r.reads().any(|a| holds_node(v.rel_name(a.rel())) || base(v.rel_name(a.rel())))));
     let view = |rel: &str| is_local(rel) && (views.contains(rel) || at_values(rel)) && !reads_nodes(rel);
-    let mut work: Vec<String> = cross_reads.iter().filter(|r| view(r)).cloned().collect();
+    // An output that is a view (a constant's, `FileLocal::run_values`) is the cross part's own, and it writes it
+    // (`assemble`): one set of rows for the run, whether or not the run loads a file.
+    let mut work: Vec<String> = cross_reads.iter().filter(|r| view(r)).cloned().chain(f.outputs().filter(|o| view(o)).map(str::to_owned)).collect();
     while let Some(x) = work.pop() {
         if !projected.insert(x.clone()) {
             continue;
@@ -1675,7 +1824,9 @@ enum Lit {
     /// `bcgp_line("a.py", l, sp)`), each numbered among the rule's (`Form::paths`).
     /// `unset`: the arguments that are the empty value -1 (`unset(x)`).
     Read { neg: bool, plain: bool, rel: u32, args: Vec<Option<u32>>, consts: Vec<Option<u32>>, unset: Vec<bool>, binder: bool, tapes: Vector<u32> },
-    Ast,
+    /// An AST match (`ast(d, x, {...}, C: c)`): its document's, node's and captures' classes, one document's (the
+    /// matcher reads document `d`'s tape alone).
+    Ast(Vec<u32>),
     Nearest(u32, u32),
     Cmp,
     /// `@doc(a) = @doc(b)`, or `d = @doc(n)`: the two classes are of one document (decision 0652), as `docof` says.
@@ -1716,6 +1867,9 @@ struct Form {
     /// The classes the body tests set (`!unset(x)`, `x != -1`): a nullable location column's variable among them is a
     /// node of its row's document, so it places as a location column does (decision 0708).
     set: Vec<u32>,
+    /// `v = min o : { … }` or `max`, by class: (v's, o's). `v` is one of `o`'s values, so of `o`'s document (under tape
+    /// ids no `OrderNodes` helper reads it back with its row).
+    picked: Vec<(u32, u32)>,
 }
 
 /// The functions a document's name is built through (decision 0665): a named group of a whole-text pattern (`match`'s
@@ -1757,7 +1911,8 @@ impl Form {
                     named[x.0 as usize] = true;
                     named[y.0 as usize] = true;
                 }
-                _ => {}
+                // The match's document, node and captures, bound by the matcher's read of the document's tape.
+                L::Ast { document, node, captures, .. } => [document, node].into_iter().chain(captures.map(|(_, c)| c)).for_each(|s| named[s.0 as usize] = true),
             }
         }
         let mut root: Vector<u32> = (0..n as u32).collect();
@@ -1811,7 +1966,7 @@ impl Form {
                         tapes: stand,
                     }
                 }
-                L::Ast { .. } => Lit::Ast,
+                L::Ast { document, node, matcher, captures } => Lit::Ast(ast_places(v, rule, document, node, matcher, captures).map(|x| class[x.0 as usize]).collect()),
                 L::Nearest { n, a, .. } => Lit::Nearest(class[n.0 as usize], class[a.0 as usize]),
                 L::Cmp { l, op: CmpOp::Eq, r } => match (doc_side(v, l), doc_side(v, r)) {
                     (Some((a, x)), Some((b, y))) if x || y => Lit::Same(class[a.0 as usize], class[b.0 as usize]),
@@ -1840,7 +1995,14 @@ impl Form {
                 _ => None,
             })
             .collect();
-        Form { named, class, lits, splices, ids, binders, paths, built, set }
+        let picked = rule
+            .body()
+            .filter_map(|l| match l.view() {
+                L::Agg { var: x, op: crate::code_rule_dsl::logic::program_image::AggRef::Min | crate::code_rule_dsl::logic::program_image::AggRef::Max, over: Some(o), .. } => Some((class[x.0 as usize], class[o.0 as usize])),
+                _ => None,
+            })
+            .collect();
+        Form { named, class, lits, splices, ids, binders, paths, built, set, picked }
     }
 
     /// The slot a head argument is, when the body names it.
@@ -1887,6 +2049,12 @@ impl Form {
             if let Lit::Nearest(n, a) = l {
                 out.set(*n);
                 out.set(*a);
+                continue;
+            }
+            // `ast(d, x, {...}, C: c)`: the matched node and its captures are tree nodes of `d`'s tape, locations as
+            // `nearest`'s are.
+            if let Lit::Ast(classes) = l {
+                classes.iter().for_each(|&c| out.set(c));
                 continue;
             }
             if let Lit::Read { neg: false, rel, args, .. } = l {
@@ -2131,7 +2299,13 @@ impl Form {
                     }
                     firsts.push(first);
                 }
-                Lit::Ast => return false,
+                Lit::Ast(classes) => {
+                    let Some(&first) = classes.first() else { return false };
+                    for &c in &classes[1..] {
+                        join(&mut root, first, c);
+                    }
+                    firsts.push(first);
+                }
                 Lit::Nearest(n, a) => {
                     join(&mut root, *n, *a);
                     firsts.push(*n);
@@ -2139,6 +2313,9 @@ impl Form {
                 Lit::Cmp => {}
                 Lit::Same(a, b) => join(&mut root, *a, *b),
             }
+        }
+        for &(x, o) in &self.picked {
+            join(&mut root, x, o);
         }
         let mut roots: Vector<u32> = firsts.iter().map(|&f| find(&mut root, f)).collect();
         roots.sort_unstable();
@@ -2165,6 +2342,35 @@ fn dead(v: &Version, rule: RuleRef<'_>) -> bool {
         L::Cmp { l: TermRef::Str(a), op: CmpOp::Eq, r: TermRef::Str(b) } => v.text(a) != v.text(b),
         L::Cmp { l: TermRef::Str(a), op: CmpOp::Ne, r: TermRef::Str(b) } => v.text(a) == v.text(b),
         _ => false,
+    })
+}
+
+/// An AST match's places: its document, its node and each capture that is a node, all of document `d`'s tape (the
+/// matcher reads that tape alone). A capture is a node when the matcher names it as a metavariable (`$C`, `$$$C`), or
+/// when the rule reads it in a location column (`text(n, s)`: a capture a policy's utility binds, `matches: "u"`). A
+/// name only a regex group binds (`(?P<C>…)`) is that group's text, a symbol, and so no place: as in W, a metavariable
+/// of the name shadows the group.
+fn ast_places<'v>(v: &Version, rule: RuleRef<'_>, document: Slot, node: Slot, matcher: crate::code_rule_dsl::logic::program_image::AtomId, captures: impl Iterator<Item = (crate::code_rule_dsl::logic::program_image::AtomId, Slot)> + 'v) -> impl Iterator<Item = Slot> + 'v {
+    let json = v.text(matcher);
+    let read_as_location = |s: Slot| {
+        rule.body().any(|l| match l.view() {
+            L::Atom(a) if !a.neg() => v.columns_of(v.rel_name(a.rel())).is_some_and(|cols| {
+                a.args().zip(cols).any(|(t, (_, ty))| t.var() == Some(s) && matches!(ty.as_str(), "node" | "line" | "match" | "token" | "place"))
+            }),
+            _ => false,
+        })
+    };
+    let nodes: Vec<Slot> = captures.filter(|&(name, c)| metavariable(json, v.text(name)) || read_as_location(c)).map(|(_, c)| c).collect();
+    [document, node].into_iter().chain(nodes)
+}
+
+/// Whether `json` (an AST matcher) writes `name` as a metavariable: `$name` or `$$$name`, not followed by a name's
+/// character.
+fn metavariable(json: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    json.match_indices('$').any(|(i, _)| {
+        let rest = json[i + 1..].trim_start_matches('$');
+        rest.strip_prefix(name).is_some_and(|after| !after.starts_with(word)) && !json[..i].ends_with('$')
     })
 }
 

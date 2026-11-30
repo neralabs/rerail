@@ -18,12 +18,12 @@ UKL_INLINE void ukl_compact_one(UKL_GLOBAL const uint32_t* values, UKL_GLOBAL co
         out[at] = values[i];
 }
 
-DEFINE_KERNEL2(ukl, ukl_compact_u32,
-               ARGS,     UklCompactArgs, args,    ,
-               ROBUFFER, uint32_t,       values,  "[n]",
-               ROBUFFER, uint32_t,       offsets, "[n + 1]",
-               RWBUFFER, uint32_t,       out,     "[offsets[n]]",
-               GID0,     uint32_t,       i,       )
+UKL_DEFINE_KERNEL(ukl, ukl_compact_u32,
+                  ARGS,     UklCompactArgs, args,    ,
+                  ROBUFFER, uint32_t,       values,  "[n]",
+                  ROBUFFER, uint32_t,       offsets, "[n + 1]",
+                  RWBUFFER, uint32_t,       out,     "[offsets[n]]",
+                  GID0,     uint32_t,       i,       )
 {
     if (i < args.n)
         ukl_compact_one(values, offsets, out, i);

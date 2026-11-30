@@ -1,7 +1,7 @@
 //! A block: one mapping, reserved large and sparse, bump-allocated from the front, frozen once.
 //!
 //! The header is at offset 0. Its state and length are written last at freeze. A block read back from a file is
-//! valid only when its magic and kind match, its state is frozen, and its length is the file's. No checksum:
+//! valid only when its magic, kind and format match, its state is frozen, and its length is the file's. No checksum:
 //! corruption is the storage's and ECC's to handle.
 
 use crate::structure;
@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::*, fence};
 /// Apple Silicon's page: chunks of a page or more are page-aligned, so a part never written is never resident.
 pub const PAGE: usize = 16384;
 pub const MAGIC: u64 = u64::from_le_bytes(*b"RRBLOCK1");
+/// The layout a block's bytes are in. A block of another is not read (it is made again): 2, the key hash in 32-bit
+/// multiplies (`crate::mix`), so an index or map a block of 1 holds is placed by a hash no reader computes.
+pub const FORMAT: u32 = 2;
 pub const OPEN: u32 = 1;
 pub const FROZEN: u32 = 2;
 
@@ -101,8 +104,9 @@ unsafe fn handed_again(p: *mut u8, len: usize) {
     let _ = (p, len);
 }
 
-/// What a block has used, and holds free (its free list's bytes): shared with a ledger that counts live blocks
-/// (`meter`), which reads it while the block lives.
+/// What a block has used, and holds free (its free list's bytes), and the bytes of its pages given back to the OS
+/// (`mem::give_back`, not taken again since): shared with a ledger that counts live blocks (`meter`), which reads it
+/// while the block lives. A free list's bytes are address space; the given ones are not resident.
 #[derive(Default)]
 pub struct Extent {
     pub top: AtomicUsize,
@@ -114,6 +118,8 @@ pub struct Extent {
     pub base: AtomicUsize,
     /// Its block's kind (`kind`), set as its header is: what a profile groups blocks' memory by.
     pub kind: std::sync::atomic::AtomicU32,
+    /// The file it is mapped from (`Block::map_file`): what a join capture names in place of copying its bytes.
+    pub path: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl Extent {
@@ -121,6 +127,21 @@ impl Extent {
     pub fn resident(&self) -> usize {
         crate::mem::resident(self.base.load(Relaxed), self.top.load(Relaxed))
     }
+}
+
+/// A copy of a block's bytes made a frozen block's (a join capture's `blocks/<digest>.blk`): its header's length the
+/// copy's, its state `FROZEN`, so `Block::map_file` maps it. Bytes too short for a header, or not a block's, are left.
+pub fn freeze_copy(bytes: &mut [u8]) {
+    if bytes.len() < size_of::<Header>() || bytes[..8] != MAGIC.to_le_bytes() {
+        return;
+    }
+    let n = bytes.len() as u64;
+    let len = std::mem::offset_of!(Header, length);
+    // copy: derived (the copy's header field, written once here)
+    bytes[len..len + 8].copy_from_slice(&n.to_ne_bytes());
+    let state = std::mem::offset_of!(Header, state);
+    // copy: derived (the copy's header field, written once here)
+    bytes[state..state + 4].copy_from_slice(&FROZEN.to_ne_bytes());
 }
 
 pub struct Block {
@@ -552,7 +573,7 @@ impl Block {
         let h = unsafe { &mut *(self.base as *mut Header) };
         h.magic = MAGIC;
         h.kind = kind;
-        h.format = 1;
+        h.format = FORMAT;
         h.state = OPEN;
         h.reserved = self.reserved as u64;
         self.ext.kind.store(kind, Relaxed);
@@ -810,9 +831,13 @@ impl Block {
             std::io::Read::read_exact(&mut f, unsafe { std::slice::from_raw_parts_mut(p, len) })?;
             Block::make(p, reserved, len, None, writable, None)
         };
+        let _ = b.ext.path.set(path.to_path_buf());
         let h = b.header();
         if h.magic != MAGIC || h.kind != kind {
             return Err(invalid(format!("not a block of kind {kind}")));
+        }
+        if h.format != FORMAT {
+            return Err(invalid(format!("a block of format {}, not {FORMAT}", h.format)));
         }
         if h.state != OPEN && h.state != FROZEN {
             return Err(invalid(format!("state {}", h.state)));
@@ -1058,6 +1083,9 @@ pub fn frozen_at(bytes: &[u8], kind: u32) -> Result<At, String> {
     if h.magic != MAGIC || h.kind != kind {
         return Err(format!("not a block of kind {kind}"));
     }
+    if h.format != FORMAT {
+        return Err(format!("a block of format {}, not {FORMAT}", h.format));
+    }
     if h.state != FROZEN {
         return Err(format!("not frozen (state {})", h.state));
     }
@@ -1078,7 +1106,7 @@ pub fn frame(kind: u32, root_len: usize) -> (Vec<u8>, Vec<u8>) {
     let h = Header {
         magic: MAGIC,
         kind,
-        format: 1,
+        format: FORMAT,
         state: FROZEN,
         delta: 0,
         length: length as u64,
@@ -1096,6 +1124,31 @@ pub fn frame(kind: u32, root_len: usize) -> (Vec<u8>, Vec<u8>) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A join capture's view of blocks (`ledger::placed_at`, `freeze_copy`): an anonymous block found by an address
+    /// inside it, its used bytes copied and frozen, mapped back from the copy's file, which the mapping names.
+    #[test]
+    fn a_captured_blocks_copy_maps_and_names_its_file() {
+        let b = Block::anon(kind::SCRATCH, 1 << 20);
+        let at = b.alloc(4096, 8);
+        let base = b.bytes(0, b.used()).as_ptr() as usize;
+        let p = crate::ledger::placed_at(base + at + 100).expect("the block is found by an address inside it");
+        assert_eq!((p.start, p.kind, p.top, p.anon, p.path.is_none()), (base, kind::SCRATCH, b.used(), true, true));
+        let mut copy = b.bytes(0, b.used()).to_vec();
+        freeze_copy(&mut copy);
+        let dir = std::env::temp_dir().join(format!("rerail-block-capture-{}", std::process::id()));
+        crate::mapped::make_folder(&dir).unwrap();
+        let path = dir.join("copy.blk");
+        std::fs::write(&path, &copy).unwrap();
+        let m = Block::map_file(&path, kind::SCRATCH, false).expect("the copy maps as a block");
+        assert_eq!(m.header().state, FROZEN);
+        assert_eq!(m.header().length as usize, copy.len());
+        let mbase = m.bytes(0, 8).as_ptr() as usize;
+        let q = crate::ledger::placed_at(mbase + 16).expect("the mapped copy is found");
+        assert_eq!((q.start, q.anon, q.path.as_deref()), (mbase, false, Some(path.as_path())));
+        drop(m);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The descriptors this process has open.
     fn open_descriptors() -> usize {

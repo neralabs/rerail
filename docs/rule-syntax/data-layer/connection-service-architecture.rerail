@@ -214,7 +214,8 @@ CONN300(f, x) :- csa_owner(d, _, cx, f, x), !suffix("Service", cx), count : { cs
 CONN301(f, x) :- csa_owner(_, _, cx, f, x), !suffix("Service", cx), csa_owners(x, n), n > 1.
 .decl csa_owner_key(d: doc, cx: symbol, x: symbol)  // distinct (file, class) owners of x
 csa_owner_key(d, cx, x) :- csa_owner(d, _, cx, _, x).
-// Cross-file: x's owners counted over every file of the surface (decision 0652).
+// x's owners counted over every file of the surface: a relation of names, staged before the program (decisions 0709,
+// 0729 rule 4), which CONN301 reads in each owner's own file (decision 0727 §3).
 .decl csa_owners(x: symbol, n: number) cross_file staged
 csa_owners(x, n) :- csa_owner_key(_, _, x), n = count : { csa_owner_key(_, _, x) }.
 

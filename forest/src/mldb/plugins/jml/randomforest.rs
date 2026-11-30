@@ -29,7 +29,7 @@ use crate::device::{alloc_uninitialized_array_sync, transfer_to_device_immutable
 use crate::dataset_feature_space::DatasetFeatureSpace;
 use crate::memory_region::FrozenMemoryRegionT;
 use crate::compute_kernel_grid::{GridComputeKernelSpecialization, GridLaunchPlan};
-use crate::randomforest_kernels_grid::kernel;
+use crate::randomforest_kernels_metal::kernel;
 use crate::bucket::{BucketList, WritableBucketList};
 use crate::memory_region::{MappedSerializer, MemorySerializer};
 use crate::randomforest_recursive::{extract_tree, side_of, split_and_recurse_partitioned, test_all};
@@ -241,7 +241,7 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
 
         let mut queue = ComputeQueue::new(&shared.queue);
         if num_examples.is_none() {
-        run(&queue, "decodeRows", &[
+        run(&queue, "decompressRowsKernel", &[
             ("rowData", B(&row_data)),
             ("rowDataLength", Int(rows.row_data.length() as i64)),
             ("weightBits", Int(rows.weight_encoder.weight_bits as i64)),
@@ -314,6 +314,43 @@ fn run(queue: &ComputeQueue, name: &str, args: &[(&str, ComputeKernelArgument)],
     let k = kernel(name)?;
     let mut ctx = queue.new_bind_context(k.function);
     k.enqueue(args, grid, &mut ctx)
+}
+
+/// The levels of a tree's training: `randomforest_train.scm`, read and checked against the kernels' declared rows
+/// (once).
+pub(crate) fn train_levels() -> Result<&'static rerail_uglycl::Checked, String> {
+    use crate::randomforest_kernels_metal::declared;
+    static PROGRAM: std::sync::OnceLock<Result<rerail_uglycl::Checked, String>> = std::sync::OnceLock::new();
+    PROGRAM
+        .get_or_init(|| {
+            let p = rerail_uglycl::parse(include_str!("randomforest_train.scm"))?;
+            rerail_uglycl::check(p, declared::KERNELS, declared::STRUCTS).map_err(|e| e.join("\n"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// The interpreted lowering's launches for one tree: each kernel's buffer rows bound to the buffers the program's
+/// arguments name (`buffers`, by the program's parameter), and each site planned once per shape of tree
+/// (`launch_site`).
+struct Levels<'t, 'o, 'a, 'b> {
+    part: &'t FeatureSamplingTrainerPartition<'o, 'a>,
+    buffers: Vec<Option<ComputeKernelArgument<'b>>>,
+    params: &'static [String],
+}
+
+impl rerail_uglycl::Launcher for Levels<'_, '_, '_, '_> {
+    /// The levels are decided by the host (`begin` refuses a program with words, gates or queues): every launch is
+    /// direct, its buffers the program's parameters.
+    fn launch(&mut self, l: &rerail_uglycl::Launch) -> Result<(), String> {
+        let mut named = Vec::with_capacity(l.buffers.len());
+        for &(row, a) in l.buffers {
+            let rerail_uglycl::Arg::Param(p) = a else { return Err(format!("#:{row}: {a:?} is not a parameter")) };
+            let b = self.buffers[p].ok_or_else(|| format!("#:{row}: no buffer for {}", self.params[p]))?;
+            named.push((row, b));
+        }
+        self.part.launch_site(l.kernel.name, &named, l.scalars)
+    }
 }
 
 /// What one tree's training is set up with.
@@ -612,6 +649,29 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         k.launch_plan_in_order(plan, args, &mut ctx)
     }
 
+    /// Enqueues kernel `name` (a declared name: by address) with these host scalars as its knowns, from its plan (made
+    /// the first time this kernel is launched with these scalars).
+    fn launch_site(&self, name: &'static str, args: &[(&str, ComputeKernelArgument)], scalars: &[(&str, i64)]) -> Result<(), String> {
+        let mut v = [0u64; 4];
+        for (v, (_, s)) in v.iter_mut().zip(scalars) {
+            *v = *s as u64;
+        }
+        let key = (name.as_ptr() as usize, [u32::MAX; 3], v);
+        let mut plans = self.plans.borrow_mut();
+        let at = match plans.iter().position(|(k, _, _)| *k == key) {
+            Some(at) => at,
+            None => {
+                let k = kernel(name)?;
+                let plan = k.plan_with(args, &[], scalars)?;
+                plans.push((key, k, plan));
+                plans.len() - 1
+            }
+        };
+        let (_, k, plan) = &plans[at];
+        let mut ctx = self.depth_queue.new_bind_context(k.function);
+        k.launch_plan_in_order(plan, args, &mut ctx)
+    }
+
     /// Sets up one tree: its training info, active features and bucket numbering, the root's wAll and buckets, and
     /// the root's buckets accumulated (`testFeature`), all enqueued.
     pub fn init(&mut self, feature_sampling: i32, feature_vector_sampling: i32, debug_name: &str, active_features_in: &[i32]) -> Result<PartitionControlData, String> {
@@ -667,7 +727,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         q.enqueue_fill_array(&self.device_w_all_pool, &host_w_all.unwrap_or_default(), 0, Some(1));
         q.enqueue_fill_array(&self.device_partition_bucket_pool, &W::default(), 0, Some(num_active_buckets as usize));
         q.enqueue_fill_array(&self.device_tree_depth_info, &data.tree_depth_info0, 0, Some(1));
-        self.launch("testFeature", &[
+        self.launch("testFeatureKernel", &[
             ("decodedRows", B(data.decoded_rows(o))),
             ("numRows", Int(o.num_rows as i64)),
             ("bucketData", B(&o.bucket_data)),
@@ -679,7 +739,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         ], &[num_active_features, o.num_rows])?;
         if host_w_all.is_none() {
             // The bag the device drew: its root's weights summed there, and kept for the host's root leaf.
-            self.launch("rootWeights", &[
+            self.launch("rootWeightsKernel", &[
                 ("bucketNumbers", B(&self.device_bucket_numbers)),
                 ("activeFeatureList", B(&self.device_active_feature_list)),
                 ("partitionBuckets", B(&self.device_partition_bucket_pool)),
@@ -693,7 +753,8 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
     }
 
     /// Enqueues every device level of the tree's training (no waiting between them), then the copies of the results
-    /// out of the pools; commits, and gives the event and the results' memory. The device splits `device_levels`
+    /// out of the pools; commits, and gives the event and the results' memory. The levels are the UglyCL program
+    /// `train_levels` (`randomforest_train.uglycl`), run by its interpreter: the device splits `device_levels`
     /// levels, then searches the next level's splits (unused: upstream's schedule; they are written past the
     /// finished partitions and not read).
     pub fn schedule_training(&mut self, _debug_name: &str, data: &PartitionControlData) -> Result<ScheduledTree, String> {
@@ -713,96 +774,38 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
             }
         };
         let q = &self.depth_queue;
-        let levels = o.device_levels + 1;
-        for depth in 0..levels {
-            self.launch("getPartitionSplits", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("bucketNumbers", B(&self.device_bucket_numbers)),
-                ("activeFeatureList", B(&self.device_active_feature_list)),
-                ("featureIsOrdinal", B(&o.device_feature_is_ordinal)),
-                ("buckets", B(&self.device_partition_bucket_pool)),
-                ("wAll", B(&self.device_w_all_pool)),
-                ("featurePartitionSplitsOut", B(&self.device_feature_partition_splits_pool)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-            ], &[naf])?;
-            self.launch("bestPartitionSplit", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-                ("activeFeatureList", B(&self.device_active_feature_list)),
-                ("featurePartitionSplits", B(&self.device_feature_partition_splits_pool)),
-                ("allPartitionSplitsOut", B(&splits_pool)),
-                ("partitionIndexes", B(&self.device_partition_index_pool)),
-            ], &[])?;
-            if depth == levels - 1 {
-                continue; // no need to update things, we have finished
-            }
-            // Now we assign new partition numbers to the active partitions after the split.
-            self.launch("assignPartitionNumbers", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-                ("allPartitionSplits", B(&splits_pool)),
-                ("partitionIndexesOut", B(&self.device_partition_index_pool)),
-                ("partitionInfoOut", B(&self.device_partition_info_pool)),
-                ("smallSideIndexesOut", B(&self.small_side_indexes)),
-                ("smallSideIndexToPartitionOut", B(&self.small_side_index_to_partition_numbers)),
-            ], &[])?;
-            // First we clear everything on the small side, ready to accumulate the new buckets there.
-            self.launch("clearBuckets", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-                ("bucketsOut", B(&self.device_partition_bucket_pool)),
-                ("wAllOut", B(&self.device_w_all_pool)),
-                ("numNonZeroDirectionIndices", B(&self.num_non_zero_direction_indices)),
-                ("smallSideIndexes", B(&self.small_side_indexes)),
-            ], &[nab])?;
-            // Then we calculate our new partition numbers (for each row).
-            self.launch("updatePartitionNumbers", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-                ("partitions", B(&self.device_partitions)),
-                ("directions", B(&self.directions)),
-                ("nonZeroDirectionIndices", B(&self.non_zero_direction_indices)),
-                ("numNonZeroDirectionIndices", B(&self.num_non_zero_direction_indices)),
-                ("smallSideIndexes", B(&self.small_side_indexes)),
-                ("allPartitionSplits", B(&splits_pool)),
-                ("partitionInfo", B(&self.device_partition_info_pool)),
-                ("bucketData", B(&o.bucket_data)),
-                ("bucketDataOffsets", B(&o.device_bucket_data_offsets)),
-                ("bucketNumbers", B(&self.device_bucket_numbers)),
-                ("bucketEntryBits", B(&o.device_bucket_entry_bits)),
-                ("featureIsOrdinal", B(&o.device_feature_is_ordinal)),
-                ("decodedRows", B(data.decoded_rows(o))),
-            ], &[nr])?;
-            // Now the small side buckets are clear, we can accumulate their weights.
-            self.launch("updateBuckets", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-                ("partitions", B(&self.device_partitions)),
-                ("directions", B(&self.directions)),
-                ("nonZeroDirectionIndices", B(&self.non_zero_direction_indices)),
-                ("numNonZeroDirectionIndices", B(&self.num_non_zero_direction_indices)),
-                ("buckets", B(&self.device_partition_bucket_pool)),
-                ("wAll", B(&self.device_w_all_pool)),
-                ("smallSideIndexes", B(&self.small_side_indexes)),
-                ("smallSideIndexToPartition", B(&self.small_side_index_to_partition_numbers)),
-                ("decodedRows", B(data.decoded_rows(o))),
-                ("bucketData", B(&o.bucket_data)),
-                ("bucketDataOffsets", B(&o.device_bucket_data_offsets)),
-                ("bucketNumbers", B(&self.device_bucket_numbers)),
-                ("bucketEntryBits", B(&o.device_bucket_entry_bits)),
-                ("activeFeatureList", B(&self.device_active_feature_list)),
-                ("featureIsOrdinal", B(&o.device_feature_is_ordinal)),
-            ], &[nr, naf + 1 /* +1 is wAll */])?;
-            // And then subtract the small sides from the big sides.
-            self.launch("fixupBuckets", &[
-                ("treeTrainingInfo", B(&self.device_tree_training_info)),
-                ("treeDepthInfo", B(&self.device_tree_depth_info)),
-                ("buckets", B(&self.device_partition_bucket_pool)),
-                ("wAll", B(&self.device_w_all_pool)),
-                ("partitionInfo", B(&self.device_partition_info_pool)),
-                ("smallSideIndexes", B(&self.small_side_indexes)),
-            ], &[nab])?;
+        let program = train_levels()?;
+        let buffers = [
+            ("tree-training-info", B(&self.device_tree_training_info)),
+            ("tree-depth-info", B(&self.device_tree_depth_info)),
+            ("bucket-numbers", B(&self.device_bucket_numbers)),
+            ("active-feature-list", B(&self.device_active_feature_list)),
+            ("feature-is-ordinal", B(&o.device_feature_is_ordinal)),
+            ("bucket-data", B(&o.bucket_data)),
+            ("bucket-data-offsets", B(&o.device_bucket_data_offsets)),
+            ("bucket-entry-bits", B(&o.device_bucket_entry_bits)),
+            ("decoded-rows", B(data.decoded_rows(o))),
+            ("buckets", B(&self.device_partition_bucket_pool)),
+            ("w-all", B(&self.device_w_all_pool)),
+            ("feature-partition-splits", B(&self.device_feature_partition_splits_pool)),
+            ("all-partition-splits", B(&splits_pool)),
+            ("partition-indexes", B(&self.device_partition_index_pool)),
+            ("partition-info", B(&self.device_partition_info_pool)),
+            ("small-side-indexes", B(&self.small_side_indexes)),
+            ("small-side-index-to-partition", B(&self.small_side_index_to_partition_numbers)),
+            ("partitions", B(&self.device_partitions)),
+            ("directions", B(&self.directions)),
+            ("non-zero-direction-indices", B(&self.non_zero_direction_indices)),
+            ("num-non-zero-direction-indices", B(&self.num_non_zero_direction_indices)),
+        ];
+        let scalars = [("levels", o.device_levels as i64 + 1), ("num-rows", nr as i64), ("num-active-features", naf as i64), ("num-active-buckets", nab as i64)];
+        let params = &program.program.params[..];
+        let mut bound = vec![None; params.len()];
+        for (name, b) in buffers {
+            *bound.get_mut(program.param(name).ok_or_else(|| format!("train-levels has no parameter {name}"))?).unwrap() = Some(b);
         }
+        let mut launcher = Levels { part: self, buffers: bound, params };
+        rerail_uglycl::run(program, &scalars, &mut launcher)?;
         q.enqueue_copy_between_device_regions(&self.device_tree_depth_info, &result_tree_depth_info, 0, 0, std::mem::size_of::<TreeDepthInfo>() as u64);
         let continuation = continuation_to.map(|(a, b, c)| {
             for (src, dst) in [(&self.device_partitions, &a), (&self.device_w_all_pool, &b), (&self.device_partition_index_pool, &c)] {

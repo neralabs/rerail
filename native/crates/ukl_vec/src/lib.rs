@@ -76,12 +76,9 @@ impl Source {
     }
 }
 
-/// The preprocessing of this path: the `Vec` backend's, its SIMD groups 32 lanes.
+/// The preprocessing of this path (`rerail_ukl::Preprocess::vector`): the `Vec` backend's, its SIMD groups 32 lanes.
 pub fn preprocess() -> rerail_ukl::Preprocess {
-    rerail_ukl::Preprocess::new(rerail_ukl::Backend::Vec).define("UKL_SIMD_WIDTH", Some("32u"))
-        // A scan's tile is 16 values a thread, as the CPU backend's (decision 0527 §3): a group's operation is many
-        // of the vector tape's nodes, a thread's fold of a value a few.
-        .define("UKL_SCAN_VT", Some("16u"))
+    rerail_ukl::Preprocess::vector()
 }
 
 /// The kernel `text` at `path` preprocessed for this path (`preprocess`), with `dirs` searched for its own includes.

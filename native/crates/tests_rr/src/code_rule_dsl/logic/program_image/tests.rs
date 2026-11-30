@@ -78,10 +78,10 @@ fn pack_files() -> Vec<std::path::PathBuf> {
     files
 }
 
-/// Every seventh pack program, as the text's test samples them, parsed on a few threads: one after another they took
-/// most of a minute (two on Windows), and three tests read them. Each thread runs on the test's object (decision 0442),
-/// which holds the graphs `keep_files` kept: on a pool's thread, whose own is the tests' one, each parse derived its graph
-/// in a run of its own, nested in the pool, and none of them ended.
+/// Every seventh pack program, as the text's test samples them, parsed one after another, each on the cores: three tests
+/// read them. Each parse runs on the test's object (decision 0442), which holds the graphs `keep_files` kept: on a pool's
+/// thread, whose own is the tests' one, each parse derived its graph in a run of its own, nested in the pool, and none
+/// of them ended.
 fn pack_programs() -> Vec<(std::path::PathBuf, Arc<Version>)> {
     let files: Vec<_> = pack_files().into_iter().step_by(7).collect();
     crate::code_rule_dsl::logic::plan::corpus::phase0::keep_files(&files);
@@ -807,6 +807,8 @@ fn every_field() -> Arc<Version> {
         ("py_x", Native::Python { kind: "calls".into(), input: "src".into(), targets: Some("tg".into()) }),
         ("py_y", Native::Python { kind: "defs".into(), input: "src".into(), targets: None }),
         ("cand_x", Native::PythonCandidates { input: "src".into(), targets: "tg".into(), context: "ctx".into(), member: "mem".into() }),
+        ("form_x", Native::Form { form: "tape.same_span".into(), keyed: vec![(0, "tg".into()), (1, "src".into())], reads: vec!["m".into(), "e".into()], args: vec!["b".into(), "a".into()], within: Some("src".into()) }),
+        ("form_y", Native::Form { form: "tape.same_span".into(), keyed: vec![], reads: vec![], args: vec![], within: None }),
     ]
     .into_iter()
     .map(|(r, n)| (r.to_owned(), n))
@@ -842,6 +844,13 @@ fn native_tree(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, s: &su
         S::Reach { seed, edge } => Native::Reach { seed: r(*seed), edge: r(*edge) },
         S::ReachThrough { reach, map } => Native::ReachThrough { reach: r(*reach), map: r(*map) },
         S::Rank { query, counted, group, op } => Native::Rank { query: r(*query), counted: r(*counted), group: *group as usize, op: t(*op) },
+        S::Form { form, demand, keyed, reads, args, within } => Native::Form {
+            form: t(*form),
+            keyed: keyed.iter().zip(demand.iter()).map(|(&k, &d)| (k as usize, r(d))).collect(),
+            reads: reads.iter().map(|&d| r(d)).collect(),
+            args: args.iter().map(|&a| t(a)).collect(),
+            within: within.map(r),
+        },
     }
 }
 
@@ -2099,7 +2108,7 @@ mod layouts {
         let r = v.heads(v.rel("h1").unwrap()).find(|r| r.body().count() > 1).unwrap();
         let n = r.head().args().next().unwrap().var().unwrap();
         let at = |rel: &str, neg: bool| r.body().find(|l| matches!(l.view(), Lit::Atom(a) if a.rel() == v.rel(rel).unwrap() && a.neg() == neg)).unwrap();
-        assert!(l.at_most_one(at("field", false), &BTreeSet::from([n])) == false, "field from its parent: a few");
+        assert!(!l.at_most_one(at("field", false), &BTreeSet::from([n])), "field from its parent: a few");
         let Lit::Atom(f) = at("field", false).view() else { unreachable!() };
         let o = f.args().nth(2).unwrap().var().unwrap();
         assert!(l.at_most_one(at("field", false), &BTreeSet::from([o])), "field by its child");

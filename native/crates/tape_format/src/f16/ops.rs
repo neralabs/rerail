@@ -81,6 +81,13 @@ pub struct Document<'a> {
     pub sha256: Option<[u8; 32]>,
 }
 
+impl<'a> Document<'a> {
+    /// A document of no known hash.
+    pub fn new(lang: &'a Lang, source: &'a [u8], tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
+        Document { lang, source, tag, z, blocks, nodes, sha256: None }
+    }
+}
+
 /// Format 16 or 16z written in one pass as a parser goes (decision 0434 §2), by the writer's ops in CLIF (§6)
 /// through their Rust: `f16::Writer`. Its API and its bytes are the hand-written reference writer's
 /// (`reference::Writer`, whose doc says what each op writes where), which the tests check it against (R13, R16).
@@ -879,13 +886,13 @@ typedef struct ReplayArgs {
 } ReplayArgs;
 UKL_REFLECT_STRUCT(ReplayArgs, n, pad)
 
-DEFINE_KERNEL2(writer, replay,
-               ARGS,     ReplayArgs, args, ,
-               RWBUFFER, uint8_t,    r,    "[bytes]",
-               ROBUFFER, uint64_t,   c,    "[calls]",
-               ROBUFFER, uint64_t,   jobs, "[3 * n]",
-               RWBUFFER, uint32_t,   out,  "[n]",
-               GID0,     uint32_t,   id,   )
+UKL_DEFINE_KERNEL(writer, replay,
+                  ARGS,     ReplayArgs, args, ,
+                  RWBUFFER, uint8_t,    r,    "[bytes]",
+                  ROBUFFER, uint64_t,   c,    "[calls]",
+                  ROBUFFER, uint64_t,   jobs, "[3 * n]",
+                  RWBUFFER, uint32_t,   out,  "[n]",
+                  GID0,     uint32_t,   id,   )
 {
     if (id >= args.n)
         return;

@@ -474,6 +474,12 @@ impl LayoutFact {
         }
     }
 
+    /// The fact with each column `by` places on: a relation's own facts on a form of it with `by` columns first (a
+    /// per-file relation keyed by its document, `doc_key`).
+    pub fn shifted(&self, by: usize) -> Result<LayoutFact, String> {
+        LayoutFact::of_placed(&self.show(&|c| format!("${}", c + by)))
+    }
+
     /// The relations the fact names besides its own (`by walk(r)`), which `combine` renames.
     pub fn rename(&mut self, to: &dyn Fn(&str) -> String) {
         if let LayoutFact::By(Algo::Walk(r)) = self {
@@ -642,6 +648,13 @@ pub enum Native {
     Python { kind: String, input: String, targets: Option<String> },
     /// Conservative call candidates over demanded documents; exact semantic operators remain separate.
     PythonCandidates { input: String, targets: String, context: String, member: String },
+    /// `.form r FORM reads s… args w…`: `r`'s rows made by the Rust form `FORM` (registered by name,
+    /// `facts::vtab::syntax::forms`) over the chunk's tapes and the relations `reads`. With `keyed`, only for the
+    /// values each demand relation asks of its column (the guards the magic transformation gives its rules), else
+    /// every row. `args` are its words (kinds, fields). `within`: the relation of nodes its rows lie within (a pass's
+    /// instance's nodes, `contexts::NODES`): it is made after it, keyed by it where it can be, and keeps the rows whose
+    /// first node is one of its.
+    Form { form: String, keyed: Vec<(usize, String)>, reads: Vec<String>, args: Vec<String>, within: Option<String> },
 }
 
 impl Native {
@@ -672,6 +685,11 @@ impl Native {
                 *query = rename(query);
                 *counted = rename(counted);
             }
+            Native::Form { keyed, reads, within, .. } => {
+                for r in reads.iter_mut().chain(keyed.iter_mut().map(|(_, d)| d)).chain(within.iter_mut()) {
+                    *r = rename(r);
+                }
+            }
         }
     }
     /// The relations it reads.
@@ -685,6 +703,7 @@ impl Native {
             Native::Reach { seed, edge } => vec![seed.as_str(), edge.as_str()],
             Native::ReachThrough { reach, map } => vec![reach.as_str(), map.as_str()],
             Native::Rank { query, counted, .. } => vec![query.as_str(), counted.as_str()],
+            Native::Form { keyed, reads, within, .. } => reads.iter().map(String::as_str).chain(keyed.iter().map(|(_, d)| d.as_str())).chain(within.as_deref()).collect(),
         }
     }
 }
@@ -704,6 +723,27 @@ pub const DESCENDANTS: &str = "rr_has_";
 /// The prefix of a `nearest(n, a, set)` literal's relation: `rr_nearest_<set>(n, a)` (`plan::lower`).
 pub const NEAREST: &str = "rr_nearest_";
 
+/// The prefix of the relation of `nearest(n, a, set, c)` and `nearest_in_field(n, a, set, f)`:
+/// `rr_near_child_<set>(n, a, c, f)`, `a` `n`'s nearest strict ancestor in the set, `c` the child of `a` that holds
+/// `n` strictly below it and `f` the field `c` hangs from `a` by (the tape's one sweep, `nearest_child_all`).
+/// `nearest(n, a, S), field(a, F, p), within(n, p)` is `nearest_in_field(n, a, S, F)`: one row of `n`, read by `n`,
+/// no node under `p` listed. A node that is `a`'s child itself has no row.
+pub const NEAREST_CHILD: &str = "rr_near_child_";
+
+/// The set of a `nearest` relation with the child (`NEAREST_CHILD`), or `None`.
+pub fn near_child(rel: &str) -> Option<&str> {
+    rel.strip_prefix(NEAREST_CHILD)
+}
+
+/// The columns of a relation the transducer makes from a kind set: `(n, a)`, or a `nearest` with the child's
+/// `(n, a, c, f)`; all nodes but `f`, a field (`near_child_types`).
+pub fn transduced_columns(rel: &str) -> &'static [&'static str] {
+    if near_child(rel).is_some() { &["n", "a", "c", "f"] } else { &["n", "a"] }
+}
+
+/// A `nearest` with the child's declared column types: three nodes and the child's field.
+pub const NEAR_CHILD_TYPES: [&str; 4] = ["node", "node", "node", "sym"];
+
 /// The layout of a relation the transducer makes from a kind set (an axis's, or `nearest`'s), `(n, a)` rows, wherever
 /// it is declared (decision 0361 step 5): what the planner sizes it by with the program. `nearest` holds one
 /// ancestor a node; `inside` the few of a set above it; `has` every ancestor of a node of the set, about a tree's
@@ -711,7 +751,7 @@ pub const NEAREST: &str = "rr_nearest_";
 /// for another relation.
 pub fn made_from_a_kind_set(rel: &str) -> Option<Vec<LayoutFact>> {
     let ancestors = LayoutFact::Values { col: 1, values: Values::OneIn(4) };
-    if rel.starts_with(NEAREST) {
+    if rel.starts_with(NEAREST) || near_child(rel).is_some() {
         Some(vec![LayoutFact::Key(rerail_blocks::vector![0]), LayoutFact::Local, ancestors])
     } else if rel.starts_with(AXIS) {
         Some(vec![LayoutFact::Fanout { from: rerail_blocks::vector![0], to: rerail_blocks::vector![1], fan: Fan::About(2) }, LayoutFact::Local, ancestors])
@@ -727,9 +767,10 @@ pub fn is_axis(rel: &str) -> bool {
     rel.starts_with(AXIS) || rel.starts_with(DESCENDANTS)
 }
 
-/// Whether the transducer makes `rel`: a tree axis's relation or a `nearest` one, `(n, a)` rows.
+/// Whether the transducer makes `rel`: a tree axis's relation or a `nearest` one, `(n, a)` rows (`(n, a, c, f)` for a
+/// `nearest` with the child, `transduced_columns`).
 pub fn is_transduced(rel: &str) -> bool {
-    is_axis(rel) || rel.starts_with(NEAREST)
+    is_axis(rel) || rel.starts_with(NEAREST) || near_child(rel).is_some()
 }
 
 /// A tree axis relation's set, and whether it is `has`'s (`DESCENDANTS`: the set tested on its first column, the

@@ -1,8 +1,8 @@
-// A resident tape read in place, in UKL (decision 0440 step C: every backend's kernels include it) (PIAT §20.5; decisions 0032, 0289 §4, 0293): a batch binds its chunk block and a
+// A resident tape read in place, in UKL (decision 0440 step C: every backend's kernels include it) (PIAT §20.5; decisions 0032, 0289 §4, 0293): a batch binds its table of bases (its `chunk`, decision 0740) and a
 // table of its documents (`DocView`, the one view of `rerail_clif::view`, its MSL made by
-// `residency::slabs::msl` with every field's offset asserted); each document's tape, codes, source and line
-// starts are read in the block at `at` plus the part's offset, so a copy into another block changes `at`
-// alone. The tape is read where it lies, format 16's arrays (a 16z tape is laid out as format 16 where it is
+// `residency::slabs::msl` with every field's offset asserted); each document's tape, codes and line starts are read
+// from its first byte, a reference (`at`, `at_high`), and its source at its own reference (`source`, `source_high`),
+// each resolved through the table: a view holds no address. The tape is read where it lies, format 16's arrays (a 16z tape is laid out as format 16 where it is
 // placed): nothing per node is derived beside it. A parent is a search back over the siblings' slots, a child or
 // sibling a hop over a subtree. Node indices here are document-local; a batch's numbering is
 // `doc.node_base + local`. NONE is u32's max.
@@ -10,16 +10,20 @@
 // Widths are the slots', gaps' and lengths' at bits 0, 4, 8, the checkpoints' at 12, the side lists' values' at 16, 20, 24, 28; columns: codes,
 // slots, gaps, lengths, checkpoints; side, parts: each side list and its part starts.
 // `tape::resident::DeviceCode`: flags are named, extra<<1, missing<<2, error<<3.
-// Written in UKL's portable subset: the reads, `<ukl/reads/tape.h>` or `tape_z.h`, are included before it; a
-// SIMD group's helpers take the lane, as UKL's do.
+// Written in UKL's portable subset: the reads, `<ukl/reads/tape.h>` or `tape_z.h`, are included before it (by
+// `<ukl/tape_view.h>`, which includes it; a test with reads of its own, after them); a SIMD group's helpers take the
+// lane, as UKL's do.
+#pragma once
 
 #include <ukl/simd.h>
 typedef struct DeviceCode{uint16_t kind,field;uint8_t flags,classCount;uint16_t reserved;uint16_t classes[8];} DeviceCode;
 UKL_STATIC_ASSERT(sizeof(DeviceCode)==24u,"the code layout");
 #define TAPE_NONE 0xffffffffu
-// A document's first byte from the batch's bound block: its parts are offsets from it. `at` and `at_high` are an
-// i64, the slabs' GPU addresses apart where the document is in another slab of the batch (0353 step 4, 0471).
-UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc(UKL_GLOBAL const uint8_t* chunk,DocView d){return chunk+(int64_t)(((uint64_t)d.at_high<<32)|(uint64_t)d.at);}
+// The batch's table of bases (decision 0740): word `d` is descriptor `d`'s block's base as its kernels reach it.
+typedef struct DocBase{UKL_GLOBAL const uint8_t* p;} DocBase;
+// A document's first byte: its block's base (`at_high`, its descriptor) and its offset there (`at`). Its parts are
+// offsets from it.
+UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc(UKL_GLOBAL const uint8_t* chunk,DocView d){return ((UKL_GLOBAL const DocBase*)chunk)[d.at_high].p+d.at;}
 // The document of a batch's global node `node`, of `count` views in node order: its number, and its view.
 UKL_INLINE uint32_t doc_index(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){uint32_t first=0u,last=count;while(last-first>1u){uint32_t middle=(first+last)/2u;if(docs[middle].node_base<=node)first=middle;else last=middle;}return first;}
 UKL_INLINE DocView doc_of(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){return docs[doc_index(docs,count,node)];}
@@ -53,7 +57,8 @@ UKL_SHARED uint32_t tape_next_named(UKL_GLOBAL const uint8_t* s,DocView d,uint32
 UKL_SHARED uint32_t tape_first_child(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t i){return clif_tape_first_child(TAPE_READ(s,d),i);}
 UKL_SHARED uint32_t tape_child_count(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t i){return clif_tape_child_count(TAPE_READ(s,d),i);}
 UKL_SHARED uint32_t tape_child(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t i,uint32_t k){return clif_tape_child(TAPE_READ(s,d),i,k);}
-UKL_SHARED UKL_GLOBAL const uint8_t* tape_source(UKL_GLOBAL const uint8_t* s,DocView d){return tape_doc(s,d)+(int64_t)(((uint64_t)d.source_high<<32)|(uint64_t)d.source);}
+// The source's first byte: its own block's base and its offset there, as the tape's.
+UKL_SHARED UKL_GLOBAL const uint8_t* tape_source(UKL_GLOBAL const uint8_t* s,DocView d){return ((UKL_GLOBAL const DocBase*)s)[d.source_high].p+d.source;}
 UKL_SHARED uint8_t tape_byte(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t at){return tape_source(s,d)[at];}
 // Lines (decision 0336 §6): the tape's newline index. A byte's line (from 0), and a line's first byte,
 // document-local.

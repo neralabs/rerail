@@ -12,20 +12,20 @@ use sha2::{Digest as _, Sha256};
 use rerail_gpu::device::{ComputeFunctionLibrary, ComputeQueue};
 use rerail_gpu::kernels::{buffer_of, launch, read};
 
-const TAPE: &str = concat!("#include <ukl/reads/tape_z.h>\n", include_str!("../../../../../../src/code_rule_dsl/transducer/packed/device_tape.h"));
+const TAPE: &str = "#include <ukl/reads/tape_z.h>\n#include <ukl/body/device_tape.h>\n";
 const FIELDS: usize = 12;
 
 const KERNEL: &str = r#"
 UKL_INLINE uint32_t tape_global(DocView d,uint32_t i){return i==TAPE_NONE?TAPE_NONE:d.node_base+i;}
 typedef struct Conformance { uint32_t count; uint32_t pad; } Conformance;
 UKL_REFLECT_STRUCT(Conformance, count, pad)
-DEFINE_KERNEL2(tape_tests, tape_conformance,
-               ROBUFFER, DocView,  docs,    "[documents]",
-               ROBUFFER, uint32_t, nodeDoc, "[count]",
-               RWBUFFER, uint32_t, out,     "[count * 12]",
-               ROBUFFER, uint8_t,  chunk,   "[slab]",
-               ARGS,     Conformance, args, ,
-               GID0,     uint32_t, g,       )
+UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
+                  ROBUFFER, DocView,  docs,    "[documents]",
+                  ROBUFFER, uint32_t, nodeDoc, "[count]",
+                  RWBUFFER, uint32_t, out,     "[count * 12]",
+                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  ARGS,     Conformance, args, ,
+                  GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
  UKL_GLOBAL const uint8_t* s=chunk;
@@ -106,14 +106,21 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
     let node_doc = buffer_of(&node_doc).unwrap();
     let out = buffer_of(&vec![0u32; table.nodes * FIELDS]).unwrap();
     let mut q = ComputeQueue::new(&shared.queue);
-    launch(&q, program.function("tape_conformance").unwrap())
+    let mut run = launch(&q, program.function("tape_conformance").unwrap())
         .buffer("docs", &docs)
         .buffer("nodeDoc", &node_doc)
         .buffer("out", &out)
-        // The batch's one block (decision 0289 §4), read where it lies.
-        .buffer("chunk", table.block.as_ref().unwrap().device_buffer())
-        .value("args", &Conformance { count: table.nodes as u32, pad: 0 })
-        .run(&[table.nodes.div_ceil(64) as u64], &[64])
+        // The batch's table of its blocks' bases (decision 0740): each view's references resolve through it, to the
+        // slabs read where they lie, made resident.
+        .buffer("chunk", table.chunk().unwrap())
+        .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
+    for slab in table.reads() {
+        run = run.uses_read(slab.device_buffer());
+    }
+    if let Some(cache) = table.cache() {
+        run = run.uses(cache);
+    }
+    run.run(&[table.nodes.div_ceil(64) as u64], &[64])
         .unwrap_or_else(|e| panic!("{e}"));
     q.flush().await_().unwrap();
     let read: Vec<u32> = read(&out, table.nodes * FIELDS);
@@ -162,8 +169,8 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
 /// `DEEP_WORDS` words (a define), so the driver gives it a stack of that size.
 const DIAG: &str = r#"
 #include <ukl/backend.h>
-DEFINE_KERNEL2(diag, touch, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, ) { o[g] = g; }
-DEFINE_KERNEL2(diag, deep, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(diag, touch, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, ) { o[g] = g; }
+UKL_DEFINE_KERNEL(diag, deep, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, )
 {
     uint32_t s[DEEP_WORDS];
     for (uint32_t i = 0u; i < DEEP_WORDS; i++) s[(i * 7u + g) % DEEP_WORDS] = i ^ g;
@@ -376,8 +383,8 @@ fn the_label_kernels_compile_for_every_format() {
     }
     for format in [0, 15, 16] {
         let compiled = super::label_passes::compile_label_kernels(format).unwrap_or_else(|_| panic!("the label kernels for format {format}"));
-        // 9: each walk's stack tiers are one kernel (work queue Q181), with decision 0365's `label_leaves` and
-        // 0475's `label_phase` and `label_parents`.
-        assert_eq!(compiled, (9, 1), "format {format}: the label kernels, then the pattern kernel");
+        // 8: each walk's stack tiers are one kernel (work queue Q181), with decision 0365's `label_leaves` and
+        // 0475's `label_phase` and `label_parents`; a level's programs need no sink (0540 step 7).
+        assert_eq!(compiled, (8, 1), "format {format}: the label kernels, then the pattern kernel");
     }
 }

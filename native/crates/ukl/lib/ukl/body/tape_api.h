@@ -20,6 +20,10 @@ UKL_INLINE uint32_t CLIF_F(end)(CLIF_T_ARGS, uint32_t i)
     return ukl_min(ukl_max(CLIF_F(end_stated)(t, v, i), start), clif_view(v, CLIF_T_SOURCE_LEN));
 }
 
+// The view's node cells' base and one where the batch's cells are based, else 0 (`TapeView::cells`, decision 0724 §9):
+// the document's view, whatever its format.
+UKL_INLINE uint32_t CLIF_F(cells)(CLIF_T_ARGS) { return clif_view(v, CLIF_T_CELLS); }
+
 // One past the node's subtree.
 UKL_INLINE uint32_t CLIF_F(end_of)(CLIF_T_ARGS, uint32_t i) { return clif_t_hop(t, v, i, CLIF_F(size)(t, v, i)); }
 

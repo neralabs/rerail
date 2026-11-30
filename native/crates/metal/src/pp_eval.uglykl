@@ -1,8 +1,8 @@
 // The preprocessor's evaluator over tapes (decision 0436): plain MSL passes over a unit's files,
 // each a source's bytes and its preprocessor tape (format 16, decision 0468 §1), both where the
-// slab residency placed them: `data` is the first document's slab, the others reached from it by
-// the slabs' addresses (0353 step 4, 0471), and `files` their views (`DocView`, the residency's
-// layout). The tape is read through the reads
+// slab residency placed them: `data` is the unit's table of bases (decision 0740), through which
+// each view's references (its tape's, its source's) are resolved, and `files` their views (`DocView`,
+// the residency's layout). The tape is read through the reads
 // written once in CLIF (decision 0310; `<ukl/reads/tape.h>`, their kernels' copy, 0524), each node where it lies: nothing is
 // decoded into another array. Every size a pass needs is made on the device (counts, a prefix
 // sum, and the next dispatch's arguments).
@@ -10,12 +10,17 @@
 // Preprocessed before Metal compiles it (`rerail_ukl::metal_source`): the view's definition and
 // the reads come first (`pp_eval::source`), the view read where the batch holds it.
 
-// A file of the unit: its document's view. Its parts are offsets from its first byte, `at` and
-// `at_high` (an i64) from `data`.
+#include <ukl/pp.h>
+
+// A file of the unit: its document's view. Its parts are offsets from its first byte, a reference
+// (`at`, its block's descriptor `at_high`).
 typedef DocView PpFile;
 
-// A file's first byte from `data`: `at` and `at_high`, an i64.
-UKL_INLINE int64_t pf_at(PpFile f) { return (int64_t)(((uint64_t)f.at_high << 32) | (uint64_t)f.at); }
+// The table of bases: word `d` is descriptor `d`'s block's base.
+typedef struct PpBase { UKL_GLOBAL const uint8_t* p; } PpBase;
+
+// A file's first byte, its reference resolved through `data`.
+UKL_INLINE UKL_GLOBAL const uint8_t* pf_doc(UKL_GLOBAL const uint8_t* data, PpFile f) { return ((UKL_GLOBAL const PpBase*)data)[f.at_high].p + f.at; }
 
 // The tape's kinds the passes read (`rerail_c_pp::tape`).
 #define K_IDENTIFIER (28u)
@@ -33,17 +38,16 @@ typedef struct Tape {
 UKL_INLINE Tape tape_at(UKL_GLOBAL const uint8_t* data, UKL_GLOBAL const PpFile* files, uint32_t f) {
     Tape t;
     t.v = files + f;
-    t.d = data + pf_at(*t.v);
+    t.d = pf_doc(data, *t.v);
     // The language's table: `codes` from the document's first byte, modulo 2^32 (`slabs::codes_offset`).
     t.codes = t.d + (int32_t)t.v->codes;
     return t;
 }
 
-// A file's source: its first byte's offset from `data`.
-UKL_INLINE int64_t pf_src(PpFile f) { return pf_at(f) + (int64_t)f.source; }
+// A file's source's first byte: its own reference (`source`, `source_high`) resolved through `data`,
+// 16-byte aligned in its slab (where a name's words are read from, `name_key`).
+UKL_INLINE UKL_GLOBAL const uint8_t* pf_src(UKL_GLOBAL const uint8_t* data, PpFile f) { return ((UKL_GLOBAL const PpBase*)data)[f.source_high].p + f.source; }
 
-// A file's document's first byte, 16-byte aligned in its slab: where its names' words are read from.
-UKL_INLINE UKL_GLOBAL const uint64_t* pf_words(UKL_GLOBAL const uint8_t* data, PpFile f) { return (UKL_GLOBAL const uint64_t*)(data + pf_at(f)); }
 
 // The tape's reads are calls (`UKL_ONCE`), compiled once: inlined at each of their ~600 sites
 // (12 KB of code for a start, 46 KB for an end, the stated starts' decode), they made the setup
@@ -167,10 +171,10 @@ UKL_INLINE void pp_names(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_
     if (node_kind(t, i) == K_IDENTIFIER) {
         uint32_t s = node_start(t, i);
         // From the document's first byte, 16-byte aligned in its slab.
-        key = name_key(pf_words(data, files[f]), files[f].source + s, node_end(t, i) - s);
+        key = name_key((UKL_GLOBAL const uint64_t*)pf_src(data, files[f]), s, node_end(t, i) - s);
     } else if (node_kind(t, i) == K_PUNCT) {
         uint32_t s = node_start(t, i);
-        if (node_end(t, i) - s == 1u) key = KEY_PUNCT | (uint64_t)(data[pf_src(files[f]) + s]);
+        if (node_end(t, i) - s == 1u) key = KEY_PUNCT | (uint64_t)(pf_src(data, files[f])[s]);
     }
     keys[g] = key;
 }
@@ -371,7 +375,7 @@ UKL_INLINE bool pp_leaf_is(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uin
     uint32_t s = node_start(t, j);
     if (node_end(t, j) - s != n) return false;
     for (uint32_t k = 0u; k < n; k++)
-        if (data[pf_src(f) + s + k] != w[k]) return false;
+        if (pf_src(data, f)[s + k] != w[k]) return false;
     return true;
 }
 
@@ -390,8 +394,8 @@ UKL_INLINE uint32_t pp_pragma_act(Tape t, UKL_GLOBAL const uint8_t* data, PpFile
     const uint8_t lp[1] = {'('};
     if (node_kind(t, w + 1u) != PK_PUNCT || !pp_leaf_is(t, data, f, w + 1u, lp, 1u) || node_kind(t, w + 2u) != PK_LITERAL) return A_NONE;
     uint32_t s = node_start(t, w + 2u), e = node_end(t, w + 2u);
-    if (e - s < 2u || data[pf_src(f) + s] != ((uint8_t)('"'))) return A_NONE;
-    *key = name_key(pf_words(data, f), f.source + s + 1u, e - s - 2u);
+    if (e - s < 2u || pf_src(data, f)[s] != ((uint8_t)('"'))) return A_NONE;
+    *key = name_key((UKL_GLOBAL const uint64_t*)pf_src(data, f), s + 1u, e - s - 2u);
     return act;
 }
 

@@ -265,12 +265,70 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     found.unwrap();
 }
 
+/// A negated atom over a nullable location's document (`!skip(sd), sd = @doc(d)`, `d` a default that may be unset) is
+/// per-file: the check reads the negation's variables by the row's anchor (decision 0649's `nullable_row`), and the
+/// rule is located. Read as a location of its own, `d` made the rule cross-file (the data layer's `p23_lao_txn` of
+/// 2026-11-27, `sig_param`'s default).
+#[test]
+fn a_negation_over_a_nullable_locations_document_is_per_file() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl child(p: node, c: node, i: number)
+.decl docof(n: node, d: number)
+.input node, child, docof
+.decl param(f: node, d: place)
+param(f, d) :- node(_, f, "param", _, _), child(f, d, 0).
+param(f, d) :- node(_, f, "param", _, _), !child(f, _, 0), unset(d).
+.decl skip(d: number)
+skip(d) :- node(d, _, "skipped", _, _).
+.decl bad(f: node)
+bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
+.output bad
+"#;
+    let v = read(text);
+    let split = split_of(&v);
+    assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
+    let (_, found) = located(v);
+    found.unwrap();
+}
+
+/// An AST pattern places its row in its document (`ast(d, f, pattern, NAME: n)`: `f` and each capture are nodes of
+/// `d`'s tree), as the tape's reads it is lowered to do. Staging decides on the program before that lowering: where the
+/// split counted a pattern cross-file, every relation above one was too, no per-file rule read a relation of names
+/// over them, and nothing was staged (internal_dead_code's `finding`, reading which definitions are dead by id). Here
+/// `called` is every file's names, declared `cross_file staged` (decision 0729: placement is declared, staging infers
+/// nothing), and `unused` is per-file.
+#[test]
+fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
+    let text = r##"
+.decl text(n: node, s: symbol)
+.input text
+.decl fn_def(f: node, name: symbol)
+fn_def(f, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
+.decl call_of(c: node, name: symbol)
+call_of(c, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol) cross_file staged
+called(x) :- call_of(_, x).
+.decl unused(f: node)
+unused(f) :- fn_def(f, x), !called(x).
+.output unused
+"##;
+    let staging = FileLocal::staging(&branded(read(text)), &Default::default(), &Default::default()).unwrap();
+    let split = &staging.split;
+    for rel in ["fn_def", "call_of"] {
+        assert!(!split.causes.contains_key(rel), "{rel} is its file's: {:?}", split.causes.get(rel));
+    }
+    assert_eq!(staging.staged, ["called".to_owned()].into_iter().collect(), "refused: {:?}, causes: {:?}", staging.refused, split.causes);
+    assert!(split.local.contains("unused"), "{:?}", split.causes.get("unused"));
+}
+
 /// A cross-file relation of names a per-file rule reads is staged before the program (decision 0709): `exported(m, x)`,
 /// each module's defined names, is made from every file's rows, and `uses` reads it at its own import's module and
 /// name. Staged, it is placeless to the split and `uses` is per-file. One holding a node (`exported_at`) or a value
-/// that may be a position (`exported_line`, a line) is not staged; one of names found through a position (`first`, the
-/// names defined on a module's first line, as Python's `qn` binds a name by where it is) is. One reading its own reader
-/// (`reexported`, through `uses`) is refused, a cycle, and stays cross-file.
+/// that may be a position (`exported_line`, a line: a column a position relation's column flows into) is not staged;
+/// one of names found through a position (`first`, the names defined on a module's first line, as Python's `qn` binds a
+/// name by where it is) is, and so is one of a number that holds no position (`ndefs`, a module's count of names).
+/// One reading its own reader (`reexported`, through `uses`) is refused, a cycle, and stays cross-file.
 #[test]
 fn a_relation_of_names_read_per_file_is_staged() {
     let text = r##"
@@ -309,6 +367,11 @@ reexported(m, x) :- ruses(n, m), node(d, n, _, _, _), doc(d, _, m2), text(n, x),
 .decl ruses(n: node, m: symbol)
 ruses(n, m) :- imports(n, m, x), reexported(m, x).
 .output ruses
+.decl ndefs(m: symbol, k: number)
+ndefs(m, k) :- exported(m, _), k = count : { exported(m, _) }.
+.decl many(n: node)
+many(n) :- imports(n, m, _), ndefs(m, k), k > 1.
+.output many
 .decl fstr(c: node, v: symbol)
 fstr(c, v) :- node(_, c, "#k20", _, _), text(c, v).
 .decl mixed(v: symbol)
@@ -317,9 +380,11 @@ mixed(v) :- fstr(_, v), v != "#n0".
 up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
 .output up
 "##;
-    let staging = FileLocal::staging(&branded(qualified(read(text), &[("exported", CROSS_FILE), ("exported", STAGED), ("first", CROSS_FILE), ("first", STAGED), ("reexported", CROSS_FILE), ("reexported", STAGED), ("exported_at", CROSS_FILE), ("exported_line", CROSS_FILE)])), &Default::default(), &Default::default()).unwrap();
+    let staging = FileLocal::staging(&branded(qualified(read(text), &[("exported", CROSS_FILE), ("exported", STAGED), ("first", CROSS_FILE), ("first", STAGED), ("reexported", CROSS_FILE), ("reexported", STAGED), ("exported_at", CROSS_FILE), ("exported_line", CROSS_FILE), ("exported_line", STAGED), ("ndefs", CROSS_FILE), ("ndefs", STAGED)])), &Default::default(), &Default::default()).unwrap();
     let split = &staging.split;
-    assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned()].into_iter().collect(), "causes: {:?}", split.causes);
+    assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned(), "ndefs".to_owned()].into_iter().collect(), "causes: {:?} refused: {:?}", split.causes, staging.refused);
+    assert!(staging.refused.get("exported_line").is_some_and(|c| c.contains("may hold a position")), "{:?}", staging.refused);
+    assert!(split.local.contains("many"), "{:?}", split.causes);
     assert!(split.local.contains("uses") && split.local.contains("at_first"), "{:?}", split.causes);
     assert!(!split.local.contains("reexported"), "{:?}", split.causes);
     for rel in ["at_def", "at_line", "ruses"] {
@@ -329,6 +394,74 @@ up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
     // A view of values whose reader is per-file once `exported` is staged is the split's to cover, not a stage's: its
     // reader holds the value (decision 0708), and no stage runs it over every file (UP032's `mixed`).
     assert!(split.local.contains("up") && split.local.contains("mixed"), "{:?} {:?}", staging.refused.get("mixed"), split.causes.get("mixed"));
+}
+
+/// A constant (`ver`, as `py_version`) and the relations of names that cross files through it (`msym`, a class's
+/// methods by symbol, as python/calls' `method_sym`, through `sym` as `pt_scope_tm`; `sub`, as python/scopes'
+/// `subclass`; `mro`, its ancestors' methods, as `mro_method_sym`), each declared `staged` as the library declares
+/// them (decisions 0652, 0709, 0729 rule 4): the program passes 0729's lints, each is staged as declared, and the
+/// per-file finding `found` (the data layer's LEG_083_TYPED's, through `eager`) is per file, no node in the cross
+/// part (decision 0677). Undeclared, `mro` is a per-file rule over one document (rule 2): nothing infers the crossing.
+#[test]
+fn a_declared_crossing_keeps_a_constants_staging() {
+    let text = r##"
+.decl env(k: symbol, v: symbol)
+.decl kind(n: node, k: symbol)
+.decl scope(f: node, q: symbol)
+.decl term(c: node)
+.decl owner(c: node, f: node)
+.decl call_target(c: node, g: symbol)
+.decl method(c: symbol, x: symbol, f: node)
+.decl cls(n: node, c: symbol)
+.decl base(n: node, b: symbol)
+.decl vt(n: node, w: symbol)
+.decl file_line(path: symbol, i: number, text: symbol)
+.input env, kind, scope, term, owner, call_target, method, cls, base, vt, file_line
+.decl ext(c: symbol, b: symbol)
+ext(c, b) :- cls(n, c), base(n, b).
+.decl vtext(v: symbol)
+vtext(v) :- env("version", v).
+vtext(v) :- !env("version", _), env("venv", e), f = cat(e, "/pyvenv.cfg"), file_line(f, _, v).
+.decl ver(v: symbol) staged
+ver(v) :- vtext(v).
+ver("3") :- !vtext(_).
+.decl live(f: node)
+live(f) :- kind(f, "function_definition"), vt(f, w), ver(w).
+.decl sym(f: node, q: symbol)
+sym(f, q) :- live(f), scope(f, q).
+.decl msym(c: symbol, x: symbol, q: symbol) staged
+msym(c, x, q) :- method(c, x, f), sym(f, q).
+.decl sub(c: symbol, b: symbol) staged
+sub(c, b) :- ext(c, b).
+sub(c, b) :- sub(c, m), sub(m, b).
+.decl mro(c: symbol, x: symbol, q: symbol) staged
+mro(c, x, q) :- msym(c, x, q).
+mro(c, x, q) :- sub(c, b), !msym(c, x, _), msym(b, x, q).
+// A per-file reader of the stage's rows, as python/calls' resolution of `cq().x` at its call.
+.decl resolved(f: node)
+resolved(f) :- sym(f, q), mro(_, _, q).
+.output resolved
+.decl inh(n: node)
+inh(n) :- cls(n, c), sub(c, "Base").
+.output inh
+.decl eager_at(q: symbol)
+eager_at(q) :- term(c), owner(c, f), sym(f, q).
+// A function's calls by symbol, said in its own file, as python/calls' `calls` (`call_target` at a call node): one
+// document's rows, so `eager`, which follows them, is too (decision 0729 rule 2). An input of symbols alone would be
+// the run's, no document's, and a per-file reader of it is refused (RR323).
+.decl calls(q: symbol, g: symbol)
+calls(q, g) :- owner(c, f), sym(f, q), call_target(c, g).
+.decl eager(q: symbol)
+eager(q) :- eager_at(q).
+eager(q) :- calls(q, g), eager(g).
+.decl found(f: node)
+found(f) :- kind(f, "function_definition"), sym(f, q), eager(q).
+.output found
+"##;
+    let constants: std::collections::BTreeSet<String> = ["ver".to_owned()].into_iter().collect();
+    let declared = FileLocal::staging(&branded(read(text)), &Default::default(), &constants).unwrap();
+    assert!(["ver", "msym", "sub", "mro"].iter().all(|r| declared.staged.contains(*r)), "staged as declared: {:?} refused {:?}", declared.staged, declared.refused);
+    assert!(declared.split.local.contains("found") && declared.split.local.contains("resolved"), "per file: {:?}", declared.split.causes);
 }
 
 /// `nearest(f, s, k)` places both nodes: `s` is an ancestor of `f`, in its tree (decision 0709). Python's scope walk
@@ -791,6 +924,58 @@ pair(a, b) :- defined(x), option(x, a), option(a, b).
     assert_eq!(reads(&v, pair[0]), ["defined", "option", "option"], "{}", v.show_rule(pair[0]));
 }
 
+/// A push's round after the first is written as an edit of the last round's program, which differs from it by the
+/// rules held back, and its split is carried across that edit: each round written as an edit of the input program
+/// changed every relation the push rewrites, and `points_to`'s 669 relations were split whole on every round. A rule
+/// pushed at level 1 as at level 0 (no negation a level less leaves out) is held back two levels at once: pushed
+/// again the same, `points_to`'s 121 refused rules took a round each. With placement declared (decision 0729), a
+/// push of this program's joins takes one round: its split is carried across the push's edit of the input.
+#[test]
+fn a_push_round_is_an_edit_of_the_last_and_its_split_is_carried() {
+    let mut text = String::from(r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl option(k: symbol, v: symbol)
+.input node, text, option
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl finding(n: node, v: symbol)
+.output finding
+// Pushed and taken: a chunk joins a node's kind and text, and the cross part reads the join.
+finding(n, v) :- node(_, n, "call", _, _), text(n, v), v != "x", !defined(v).
+"#);
+    for k in ["call", "name", "attribute", "subscript"] {
+        text.push_str(&format!("finding(n, v) :- node(_, n, \"{k}\", _, _), option(\"target\", v), v != \"none\", !defined(v).\n"));
+    }
+    // The rest of a program the rounds leave as it is: the rounds' edits are a few of its relations.
+    text.push_str(".decl c0(n: node, s: symbol)\nc0(n, s) :- node(_, n, \"identifier\", _, _), text(n, s).\n");
+    for i in 1..40 {
+        text.push_str(&format!(".decl c{i}(n: node, s: symbol)\nc{i}(n, s) :- c{}(n, s), s != \"{i}\".\n", i - 1));
+    }
+    text.push_str(".output c39\n");
+    // `defined` is any file's names, declared cross-file (decision 0729: placement is declared).
+    let v = crossing(read(&text), &["defined"]);
+    let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
+    crate::code_rule_dsl::logic::profile::set(true);
+    let mut pass = PushLocalJoins::default();
+    let mut p = Pipeline::new("test", v);
+    p.program(&mut pass);
+    let pushed = p.finish().unwrap().0;
+    let decided = crate::code_rule_dsl::logic::profile::decisions();
+    crate::code_rule_dsl::logic::profile::set(false);
+    let count = |topic: &str, has: &str| decided.iter().filter(|((t, d), _)| t == topic && d.contains(has)).map(|(_, n)| *n).sum::<u64>();
+    let shown: Vec<_> = decided.iter().filter(|((t, _), _)| t.contains("split") || t.contains("carried") || t.contains("held back")).collect();
+    assert!(!pass.made.is_empty() && pass.made.iter().all(|m| split_of(&pushed).local.contains(m)), "{:?}", pass.made);
+    // A helper is per file as declared (decision 0729 rule 2: it reads its file's rows and the run's options), and the
+    // reader keeps the negation of `defined` (`reader_test`): the split takes every helper, and nothing is held back.
+    // (Inferred, the option rules' helper was refused and held back two levels in a second round.)
+    assert_eq!(pass.rounds, 1, "one round, each helper taken: {shown:?}");
+    assert_eq!(count("a pushed join the split did not take: its rules held back a level", ""), 0, "{shown:?}");
+    // The round's program is an edit of the input, its split carried across it: a few of the program's relations
+    // split again alone.
+    assert!(count("the file-local split carried across an edit", "waves") >= 1, "{shown:?}");
+}
+
 /// A cross-file rule's file-local part is made per chunk: the rule reads one exported join, not its base relations.
 #[test]
 fn a_cross_file_rules_local_join_is_pushed_into_the_chunks() {
@@ -1152,6 +1337,24 @@ fn an_exported_output_is_the_cross_file_parts_to_write() {
     let cross = &parts.versions.cross;
     let outputs: Vec<&str> = cross.outputs().map(|a| cross.text(a)).collect();
     assert!(outputs.contains(&"hit") && outputs.contains(&"hits"), "{outputs:?}");
+}
+
+/// An output of constants alone (`langs`, of stated facts) is the run's one set of rows: the cross part derives it, as
+/// both parts derive every constant, and writes it, so a run that loads no file has its rows. Written by each file's
+/// part, it had none there, and no check said so.
+#[test]
+fn a_constant_output_is_the_cross_file_parts_to_derive_and_write() {
+    let text = ".decl kind(n: node, k: number)\n.input kind\n\
+        .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
+        .decl lang(m: symbol)\nlang(\"py\").\n.decl langs(m: symbol)\nlangs(m) :- lang(m).\n.output hit, langs\n";
+    let parts = programs_of(read(text)).unwrap();
+    assert!(parts.constants.contains("langs") && parts.file_local.contains("hit"), "{:?} {:?}", parts.constants, parts.file_local);
+    let (local, cross) = (&parts.versions.local, &parts.versions.cross);
+    let local_outputs: Vec<&str> = local.outputs().map(|a| local.text(a)).collect();
+    let cross_outputs: Vec<&str> = cross.outputs().map(|a| cross.text(a)).collect();
+    assert!(cross_outputs.contains(&"langs") && !local_outputs.contains(&"langs"), "local {local_outputs:?}, cross {cross_outputs:?}");
+    assert!(cross.rules().any(|r| cross.rel_name(r.head().rel()) == "langs"), "the cross part derives langs");
+    assert!(!parts.exports.iter().any(|e| e == "langs"), "langs is no export: {:?}", parts.exports);
 }
 
 /// `boot-python.rerail`'s `deco_word`: a disjunction's branch `(e0 = d ; …)` leaves `e0 = d` between two per-file pieces.
@@ -1574,6 +1777,7 @@ fn local_joins_are_pushed_on_a_version() {
 .decl docof(n: node, d: number)
 .decl line(n: node, l: number)
 .input node, child, text, docof, line
+// Any file's names, read by every file: declared `cross_file` by the test (`crossing`, decisions 0652, 0729).
 .decl defined(s: symbol)
 defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
 .decl uses(f: node, x: symbol)

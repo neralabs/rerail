@@ -430,7 +430,9 @@ mod tests {
         let codes = aux_index::sample::renumbered(&aux_index::sample::codes(), &number);
         let named: Vec<u64> = codes.named.iter().chain(&codes.comments).copied().collect();
         // Documents: the sample, and its first subtrees as documents of their own.
-        let mut docs: Vec<(Vec<(u32, u64, u64, usize)>, Vec<u8>)> = vec![(sample.nodes.clone(), sample.source.clone())];
+        // A document's nodes (kind, start, end, depth) and its source.
+        type Doc = (Vec<(u32, u64, u64, usize)>, Vec<u8>);
+        let mut docs: Vec<Doc> = vec![(sample.nodes.clone(), sample.source.clone())];
         let mut c = 1;
         while c < sample.nodes.len() && docs.len() < 6 {
             let end = sample.nodes[c].3;
@@ -484,7 +486,7 @@ mod tests {
         };
         let mut queue = crate::device::ComputeQueue::new(&shared.queue);
         const K: &str = "#include <ukl/reads/aux_index.h>\n\
-            DEFINE_KERNEL2(t, t_hash, ROBUFFER, uint8_t, src, \"[bytes]\", ROBUFFER, uint32_t, at, \"[n * 3]\", RWBUFFER, uint64_t, out, \"[n]\", GID0, uint32_t, i, )\n\
+            UKL_DEFINE_KERNEL(t, t_hash, ROBUFFER, uint8_t, src, \"[bytes]\", ROBUFFER, uint32_t, at, \"[n * 3]\", RWBUFFER, uint64_t, out, \"[n]\", GID0, uint32_t, i, )\n\
             { if (i < at[0]) out[i] = ukl_aux_text_hash(src + at[3u * i + 1u], at[3u * i + 2u], at[3u * i + 3u]); }\n";
         let p = crate::kernels::program("aux_index_hash", K).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
         let src: Vec<u8> = (0..256u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();

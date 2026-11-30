@@ -21,7 +21,7 @@ pub fn with_offsets<N: Copy>(parts: &[(N, &str)]) -> Vec<(String, N, u8, usize)>
     let local = p.nodes().find(|&(_, id)| matches!(dialect.name(p.f(), id), "string" | "concatenated_string")).unwrap().0;
     from_tape(&p, &dialect, local, false).into_iter().map(|(v, at, spec, offset)| {
         // `at` is a node id: its low bits are a local id only under preorder ids.
-        let at = p.local_of(at as u32).expect("a node of the document");
+        let at = p.local_of(p.position_of(at)).expect("a node of the document");
         let start = p.f().start(p.node(at as u32));
         let node = positions.iter().find(|&&(s, _)| s == start).unwrap().1;
         (v, node, spec, offset)

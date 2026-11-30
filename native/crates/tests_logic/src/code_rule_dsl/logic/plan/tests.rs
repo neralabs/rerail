@@ -202,10 +202,10 @@ fn a_relation_past_the_width_cap_stops_the_run_or_is_cut() {
 }
 
 /// Whether this process numbers nodes in preorder, as T's facts and outputs do (`RERAIL_NODE_IDS=preorder`). The
-/// tests that compare with T run only then: under ids per definition (the default, decision 0094 §2a) a program that
-/// orders nodes reads `node_order`, which T's facts do not have, and outputs show ids as `slot.index`.
+/// tests that compare with T run only then: under tape ids (the default, decision 0724 §1) an id is a tape position,
+/// in preorder but not dense, which T's ids are.
 fn t_numbering(test: &str) -> bool {
-    let preorder = !crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
+    let preorder = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Preorder;
     if !preorder {
         eprintln!("{test}: skipped, T's facts number nodes in preorder; run with RERAIL_NODE_IDS=preorder");
     }
@@ -2064,6 +2064,46 @@ seen(x, "c") :- c(_, x, _).
     assert_eq!(got, stored, "the start stored");
 }
 
+/// S1's pass a name where the start's head column is a call's value (`path_module(d, @replace_all(..))`): unfolded
+/// into its readers, the call binds the reader's variable (`$q = @dot(..)`, the variable on the left, as the planner
+/// binds one), and the rows are those stored. Unfolded as `@dot(..) = $q`, the planner bound nothing, and the rule's
+/// literals stayed unplaced (`pn_path_module`, the data layer's `cached-pure-lazy-allowlist` of 2026-11-27).
+#[test]
+fn a_start_whose_head_is_a_calls_value_unfolds_into_its_readers() {
+    let program = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.input node
+.layout node key(n)
+.decl nm(n: node, x: number)
+nm(n, x) :- node(_, n, "identifier", x, _).
+.decl near(n: node, s: node)
+near(n, s) :- node(d, n, "identifier", _, _), node(d, s, "module", _, _).
+.decl st(n: node, q: symbol)
+.layout st key(n)
+st(n, @dot("m", to_string(x))) :- nm(n, x), near(n, _).
+.decl a(n: node, x: number, q: symbol)
+a(n, x, q) :- nm(n, x), st(n, q).
+.decl b(n: node, x: number, q: symbol)
+b(n, x, q) :- st(n, q), nm(n, x), x > 10.
+.decl c(n: node, x: number, q: symbol)
+c(n, x, q) :- st(n, q), nm(n, x), !b(n, x, q).
+.decl seen(q: symbol, w: symbol)
+seen(q, "a") :- a(_, _, q).
+seen(q, "b") :- b(_, _, q).
+seen(q, "c") :- c(_, _, q).
+.output seen
+"#;
+    let src = [("a.py", "f = 1\ng = f\nprint(g, f)\n")];
+    let got = corpus_outputs("per-name-call", &src, program, &["seen"]);
+    assert!(got[0].iter().any(|r| r[1] == "b") && got[0].iter().any(|r| r[1] == "c"), "{got:?}");
+    assert!(got[0].iter().all(|r| r[0].starts_with("m.")), "each a call's value: {got:?}");
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let stored = corpus_outputs("per-name-call-off", &src, program, &["seen"]);
+    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
+    assert_eq!(got, stored, "the start stored");
+}
+
 /// A variable named `top` is a variable where an atom binds it, not the lattice's top: `child(p, top, _)` joins as
 /// `child(p, c, _)` does.
 #[test]
@@ -3034,6 +3074,90 @@ fn a_recheck_is_priced_with_its_head_bound_and_kept_apart() {
     assert_eq!(lead(&again).as_deref(), Some("a"));
     let ((alone_again, _, _), _) = model.plan_rule_reused(fields, &own, None).unwrap();
     assert_eq!(lead(&alone_again).as_deref(), Some("c"), "the rule's own order is its own");
+}
+
+/// A line's kept plan is found for its statistics where planning finds it: the run's, else the store's. A new
+/// process starts with the store's alone, and its rounds asked statistics of every line whose plan the store held
+/// ("no kept plan"), though planning then took that plan as it is: on a one-file edit of callreal, 189 lines' worth.
+/// `r(x) :- a(x, y), c(y)` ran under a search's work, its plans handed to the next run through the store only:
+/// its round asks nothing of `a`, still to be measured, and its plan is taken as it is.
+#[test]
+fn a_line_whose_stored_plan_is_taken_as_it_is_asks_no_statistics() {
+    let p = parse(".decl a(x: number, y: number)\n.decl c(y: number)\n.decl r(x: number)\nr(x) :- a(x, y), c(y).\n.output r\n").unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+    for (rel, rows, ndv) in [("a", 1_000_000.0, vec![1_000_000.0, 100_000.0]), ("c", 10.0, vec![10.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.into_iter().enumerate() {
+            model.ndv.insert((rel, c), n);
+            model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+        }
+    }
+    model.stats.nodes = 1_000_000.0;
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let own = body::nth(&p, 0);
+    let stored = {
+        let _plans = KeepPlans::start();
+        model.plan_rule_reused(fields, &own, None).unwrap();
+        model.ran_as_planned(&own, None, 2.0);
+        plans_to_store().expect("the run kept a plan")
+    };
+    let _plans = KeepPlans::start();
+    take_stored_plans(std::sync::Arc::new(stored));
+    model.stats.lazily("a", 1_000_000, std::sync::Arc::new(Unbound { rel: "a".into(), width: 2, rows: 1_000_000 }));
+    let mut wanted = BTreeSet::new();
+    model.wants([(&own, None)], &mut wanted);
+    assert!(wanted.is_empty(), "its stored plan is taken as it is: no statistics asked, {wanted:?}");
+    assert!(model.has_deferred(), "`a`'s statistics are still to be made");
+}
+
+/// A maintain mode's line that ran planned free to start (`under_floor_line`) is planned free again, with no led plan
+/// made first (`Model::free_taken`): its work is kept under the free plan's key alone, so the led plan made first on
+/// every run read as never run and was priced again (callreal's edits: 8 such lines a one-file edit). A free plan
+/// planned and never run, or a led plan that ran, is no free plan that ran; the store hands the record to the next
+/// process.
+#[test]
+fn a_maintain_line_that_ran_free_is_planned_free_again() {
+    let p = parse(".decl a(x: number, y: number)\n.decl c(y: number)\n.decl r(x: number)\nr(x) :- a(x, y), c(y).\n.output r\n").unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+    for (rel, rows, ndv) in [("a", 1_000_000.0, vec![1_000_000.0, 100_000.0]), ("c", 10.0, vec![10.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.into_iter().enumerate() {
+            model.ndv.insert((rel, c), n);
+            model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+        }
+    }
+    model.stats.nodes = 1_000_000.0;
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let own = body::nth(&p, 0);
+    let first = Some(0);
+    let stored = {
+        let _plans = KeepPlans::start();
+        assert!(!model.free_taken(&own, first), "no plan kept");
+        // Led by its delta, run.
+        model.plan_rule_reused(fields, &own, first).unwrap();
+        model.ran_as_planned(&own, first, 5.0);
+        assert!(!model.free_taken(&own, first), "a led plan that ran is no free one");
+        // Free, planned, not run.
+        model.stats.lead_free = true;
+        model.plan_rule_reused(fields, &own, first).unwrap();
+        model.stats.lead_free = false;
+        assert!(!model.free_taken(&own, first), "a free plan never run");
+        model.stats.lead_free = true;
+        model.ran_as_planned(&own, first, 20_000.0);
+        model.stats.lead_free = false;
+        assert!(model.free_taken(&own, first), "a free plan that ran, over a search's work too");
+        assert!(!model.stats.lead_free, "asked, the model is left led");
+        plans_to_store().expect("the run kept its plans")
+    };
+    let _plans = KeepPlans::start();
+    take_stored_plans(std::sync::Arc::new(stored));
+    assert!(model.free_taken(&own, first), "the next process reads it from the store");
 }
 
 /// Decision 0689: a relation made per value looked up (`Source::made_on_lookup`, the cross part's `text` read by node
@@ -4916,4 +5040,26 @@ fn issued_ahead_child() {
         o.sort();
         assert_eq!(o.len(), 2, "{rel}: {o:?}");
     }
+}
+
+/// Decision 0209 §6 on the CPU: a relation's heavy values, counted from rows read a row at a time
+/// (`Source::row_at_memo`), are the counts of each column's values read one at a time (`Source::value`), for every
+/// view of a batch's documents, every column, together.
+#[test]
+fn heavy_values_counted_by_rows_are_those_of_each_value() {
+    use crate::code_rule_dsl::facts::vtab::syntax;
+    let path = crate::code_rule_dsl::fixtures::temp();
+    let store = ContentStore::open(&path).unwrap();
+    let sources = syntax::sources(&store, syntax::fixtures::documents()).unwrap();
+    let reqs: Vec<table::HeavyReq> = sources.iter().filter(|(_, s)| s.len() > 0).map(|(_, s)| (Some(Arc::clone(s)), None, (0..s.columns().len()).collect())).collect();
+    assert!(reqs.len() > 3, "{}", reqs.len());
+    let want: Vec<Option<Vec<table::HeavyCol>>> = reqs.iter().map(|(s, _, cols)| {
+        let s = s.as_ref().unwrap();
+        Some(cols.iter().map(|&c| {
+            let mut counts: HashMap<i64, u64> = HashMap::new();
+            (0..s.len()).for_each(|r| *counts.entry(s.value(r, c)).or_default() += 1);
+            table::HeavyCol::of_counts(counts)
+        }).collect())
+    }).collect();
+    assert_eq!(table::heavy_batch(reqs), want);
 }

@@ -77,7 +77,7 @@ pub struct Report {
 /// The capture's tape (the engine's format 16) and its language's table.
 fn captured(f: &File) -> Result<(Tape16, &'static Lang), String> {
     let Some(lang) = f16::lang(f.tag) else { return Err(format!("no format 16 table for tag {}", f.tag)) };
-    Ok((Tape16::from_bytes(f.image.clone())?, lang))
+    Ok((Tape16::from_bytes(std::sync::Arc::new(f.image.clone()))?, lang))
 }
 
 /// `t`'s nodes in preorder as `f16::write` takes them (a format 16 tape's codes are its language's numbers).

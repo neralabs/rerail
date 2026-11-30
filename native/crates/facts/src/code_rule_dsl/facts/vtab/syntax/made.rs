@@ -54,7 +54,7 @@ pub(super) fn view_counts(p: &Projected) -> ViewCounts {
 /// counted (`Batch::firsts`), and each document's reads layer on its first read (`Docs::reads`). Its homes are fixed:
 /// the `i`th document's tape in home `3i`, its lines in `3i + 1`, its source in `3i + 2`, the 16z cache in `3n`
 /// (`ViewDir::cache` is `3n + 1` once it is made), the codes' directory in `3n + 1` (`ViewDir::codes`: the binary's,
-/// decision 0697; its device address written with the first row the device reads). Beside it, each document's views'
+/// decision 0697, by its fixed descriptor). Beside it, each document's views'
 /// counts as the documents' table gave them (`Given`, `[counts, 1]`, or
 /// zeros where none was given). Its offset in the block, and the given counts'.
 pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<ViewCounts>)>, n: usize, ids: &Ids, numbered: &[Arc<Numbered>]) -> (usize, usize) {
@@ -96,25 +96,32 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     assert_eq!(k, n, "a key for every document");
     // SAFETY: the `n` keys just written in `block`.
     debug_assert!(unsafe { std::slice::from_raw_parts(keys, n) }.windows(2).all(|w| w[0] < w[1]), "a batch's documents in key order");
+    // The codes' directory, the binary's, by its fixed descriptor (decision 0740): every executor reads it through its
+    // own table, whatever device the directory is made for.
+    let codes = rerail_tape_format::codes_dir::bytes();
+    let codes = rerail_blocks::descriptor::refer(rerail_blocks::descriptor::fixed(codes.as_ptr(), codes.len()), 0).expect("a fixed descriptor's offset 0");
     // SAFETY: the cache's and the codes' homes, just allocated.
     unsafe {
         homes.add(HOMES * n).write(ViewHome::default());
-        homes.add(HOMES * n + 1).write(ViewHome { host: rerail_tape_format::codes_dir::bytes().as_ptr() as u64, gpu: 0 });
+        homes.add(HOMES * n + 1).write(ViewHome { r: codes });
     }
     let at = block.offset_of(dir);
+    // Its offsets in the block, 32 bits (decision 0740): the directory is the block's first writing (its batch's, made
+    // with the block), so they lie in its first pages.
+    let off = |o: usize| u32::try_from(o).expect("a batch's directory in its block's first 4 GB (decision 0740)");
     // SAFETY: the directory just allocated in `block`.
     unsafe {
         dir.write(ViewDir {
-            at: at as u64,
+            at: off(at),
             ndocs: n as u32,
             nhomes: (HOMES * n) as u32 + 2,
-            rows: block.offset_of(rows) as u64,
-            homes: block.offset_of(homes) as u64,
+            rows: off(block.offset_of(rows)),
+            homes: off(block.offset_of(homes)),
             nbatch: n as u32,
-            keys: block.offset_of(keys) as u64,
+            keys: off(block.offset_of(keys)),
             codes: (HOMES * n) as u32 + 1,
-            pages: ids.table_at() as u64,
-            order: block.offset_of(order) as u64,
+            pages: off(ids.table_at()),
+            order: off(block.offset_of(order)),
             first,
             span,
             ..Default::default()
@@ -288,6 +295,19 @@ impl Docs {
     }
 
     /// `documents`, sorted by key and distinct, with the views' counts `given` of some, by key.
+    /// A located node or token (its document's key above its tape position) as the growth's rows name it: its cell
+    /// where the cells are based and its document's ids are taken, by any batch of the growth (decision 0724 §9: a
+    /// tape value's host may be another value's node); else itself. A span's and any other value as they are.
+    pub(super) fn cell_of_located(&self, v: i64) -> i64 {
+        if !rerail_blocks::located::is_located(v) {
+            return v;
+        }
+        let at = rerail_blocks::located::Located(v);
+        if super::granules::span_of(at.low()).is_some() {
+            return v;
+        }
+        self.context.ids.base_of(at.key()).map_or(v, |b| i64::from(b + at.low()))
+    }
     pub(super) fn new(documents: Vec<Input>, context: Context, given: &HashMap<u32, ViewCounts>) -> Self {
         let numbered: Vec<Arc<Numbered>> = documents.iter().map(|d| context.ids.numbered(d.key())).collect();
         let (dir, given) = directory(&context.block, documents.iter().map(|d| (d.key(), given.get(&d.key()).copied())), documents.len(), &context.ids, &numbered);
@@ -351,6 +371,10 @@ impl Docs {
     /// Its documents made so far, with the projection they were made with (`Projections`, decision 0683).
     pub(super) fn made_slots(&self) -> Vec<Arc<Slot>> {
         self.slots.iter().filter(|s| s.made.get().is_some()).cloned().collect()
+    }
+    /// Its documents' projections made so far.
+    fn made_projections(&self) -> impl Iterator<Item = &Projected> + '_ {
+        self.slots.iter().filter_map(|s| s.made.get()).map(|m| &m.p)
     }
     /// The files' lines its guests are placed by (`Context::lines_of`), which a batch renewed from it shares.
     pub(super) fn lines_of(&self) -> &Arc<parking_lot::RwLock<HashMap<u32, Arc<crate::code_rule_dsl::lines::LineTable>>>> {
@@ -454,6 +478,28 @@ impl Docs {
     pub fn tag(&self, i: usize) -> u8 {
         self.slots[i].input.tag()
     }
+    /// The document of node cell `n` (decision 0724 §9: its document's base in the growth, `base`, and its tape
+    /// position) and its position: its page's document (`ViewDir::doc_of_id`), where its page is taken and its
+    /// document is the batch's.
+    pub fn of_cell(&self, n: u32) -> Option<(usize, u32)> {
+        let dir = self.dir();
+        // SAFETY: the directory's page table, the growth's, in the batch's block; a page read only once taken.
+        unsafe {
+            if !rerail_clif::view_reads::IdPages::taken(rerail_clif::view_reads::ViewDir::table_of(dir), n) {
+                return None;
+            }
+            let row = rerail_clif::view_reads::ViewDir::doc_of_id(dir, n);
+            if row == rerail_clif::view_reads::NO_DOC {
+                return None;
+            }
+            Some((self.of_row(row)?, rerail_clif::view_reads::ViewDir::local_of_id(dir, n)))
+        }
+    }
+    /// The cell of tape position `x` of document `i` (`of_cell`'s inverse): its base and `x`. `None` where its ids
+    /// could not be taken (the batch fails).
+    pub fn node_cell(&self, i: usize, x: u32) -> Option<i64> {
+        self.base(i).map(|b| i64::from(b + x))
+    }
     /// The index of the document of key `key`.
     pub fn position(&self, key: u32) -> Option<usize> {
         self.position_from(key, rerail_clif::view_reads::NO_DOC)
@@ -556,6 +602,12 @@ impl Docs {
         self.slots[i].made.get_or_init(|| {
             self.made.fetch_add(1, Ordering::Relaxed);
             let made = self.project(i);
+            // Its cells' base (decision 0724 §9): taken here, by its counts, so its makers give cells from the first
+            // (`Projected::set_cells`); `base` reads the same once taken.
+            let p = &made.p;
+            if let Some(b) = self.context.ids.base(&self.numbered[i], || base_ids(p)) {
+                p.set_cells(b);
+            }
             // Its counts as given (the documents' table's): the views' rows were placed by them.
             if let Some(given) = self.given(i)
                 && given != view_counts(&made.p)
@@ -588,14 +640,24 @@ impl Docs {
     /// in the growth; `None` where its role's region has no room (the batch fails).
     pub fn base(&self, i: usize) -> Option<u32> {
         let d = &self.numbered[i];
-        let base = self.context.ids.base(d, || {
-            let p = &self.made_alone(i).p;
-            p.locs() + p.f().lines.count() as u32 + 1
-        });
+        if let Some(base) = self.context.ids.taken(d) {
+            return base;
+        }
+        // Its making takes its base (`made_alone`, decision 0724 §9): made first, so its base is
+        // not asked for inside its own taking (a `OnceLock`'s init does not re-enter: a lookup by a cell of a document
+        // not yet made hung).
+        let _ = self.made_alone(i);
+        let base = self.context.ids.base(d, || base_ids(&self.made_alone(i).p));
         if base.is_none() {
             self.fail(format!("{}: its ids pass its role's region of the chunk's ids (plan \"Chunk node numbers\")", self.slots[i].input.path()));
         }
         base
+    }
+    /// Document `i`'s cells (decision 0724 §9): from its base, the ids its base took (`base_ids`). `None` where its
+    /// role's region had no room.
+    pub fn cell_range(&self, i: usize) -> Option<[u32; 2]> {
+        let base = self.base(i)?;
+        Some([base, base + base_ids(&self.made_alone(i).p)])
     }
     /// Document `i`'s later spans (its comments no node is, then its matches: `ids` of them, made with its rows):
     /// their first id and first local id, taken once in the growth.
@@ -711,10 +773,6 @@ impl Docs {
             x.ends = nodes;
         }
         p.module = crate::code_rule_dsl::module_path::ModulePath::dotted(d.module.as_deref().unwrap_or(&module(&d.path)));
-        // Its positions (tokens, text, lines) in the top slots (`granules::span_low`): past them ids would clash.
-        if p.defs.is_some() && u64::from(p.locs() - p.len()) > granules::POSITIONS {
-            self.fail(format!("{} has more than {} positions (tokens and lines: core.rerail's span ids)", d.path, granules::POSITIONS));
-        }
         // Ids that are tape positions: the tape below the slots of the spans, and the spans within theirs.
         if p.tape_ids() && (p.f().len() as u64 > granules::TAPE_POSITIONS || u64::from(p.locs() - p.len() - p.ranks().count(super::Item::Token)) > granules::POSITIONS) {
             self.fail(format!("{} has more than {} tape nodes or {} spans (ids as tape positions)", d.path, granules::TAPE_POSITIONS, granules::POSITIONS));
@@ -1382,9 +1440,14 @@ impl ByDocument {
         }
     }
     /// The key of the document `value` (of `column`) names, if it names one: the row's own, or its host's.
-    fn document(self, value: i64) -> Option<u32> {
+    /// The key of the document `value` names in this column: a key's itself; a node's or a span's id's, a based
+    /// cell's by its page in `docs` (decision 0724 §9).
+    fn document(self, value: i64, docs: &Docs) -> Option<u32> {
         match self {
             Self::Key(_) => u32::try_from(value).ok(),
+            // A based cell's document is its page's (decision 0724 §9); a value below `1 << 32` no taken page holds is
+            // a keyed id of a document keyed 0 (a span's: `rerail_blocks::located`'s rule), whose located ids lie there.
+            Self::Id(_) | Self::Host(_) if rerail_blocks::located::is_based_cell(value) && let Some((i, _)) = docs.of_cell(value as u32) => Some(docs.key(i)),
             Self::Id(_) | Self::Host(_) => rerail_blocks::located::Located::key_of(value),
             Self::No => None,
         }
@@ -1547,12 +1610,18 @@ impl Rows {
     }
 }
 
+/// The ids a document's base takes (`Docs::base`): its local ids, and its tape's positions (a node's cell, decision
+/// 0724 §9, is its base and its tape position): as many as the more of them.
+fn base_ids(p: &Projected) -> u32 {
+    (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)
+}
+
 /// What a column of a batch's source holds, known before its rows are made (`Source::col_bounds`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ColKind {
     /// A document's key.
     Key,
-    /// A node's or a span's id, `key << 32 | slot`.
+    /// A node's cell (its document's base and tape position, decision 0724 §9) or a span's id, `key << 32 | slot`.
     Node,
     /// A node's or a span's id, or -1 for none (a node's sibling before it, its end point where the document's are
     /// not made).
@@ -1567,8 +1636,8 @@ pub(super) enum ColKind {
 impl Batch {
     /// Bounds of what a column of `kind` of the batch's rows holds, its documents made or not (`Source::col_bounds`).
     /// A key: the least and greatest of its documents' keys and their files' (a program's document and nodes are its
-    /// file's, decision 0431 §4: `Docs::file`, a key that need not be the batch's). A node: every slot of the
-    /// least's to the greatest's, so one document's are 32 bits. `[MAX, MIN]` with no documents.
+    /// file's, decision 0431 §4: `Docs::file`, a key that need not be the batch's). A node: from 0 (a node's cell,
+    /// decision 0724 §9) to the greatest's keyed span. `[MAX, MIN]` with no documents.
     pub(super) fn bounds_of(&self, kind: ColKind) -> [i64; 2] {
         let keys = (0..self.docs.len()).fold([i64::MAX, i64::MIN], |[lo, hi], i| {
             let (key, file) = (self.docs.key(i), self.docs.file(i));
@@ -1577,7 +1646,8 @@ impl Batch {
         match kind {
             ColKind::Key => keys,
             ColKind::Node if keys[0] > keys[1] => keys,
-            ColKind::Node => rerail_blocks::located::Located::range(keys[0], keys[1]),
+            // A node's cell is below `1 << 32` (decision 0724 §9), a span's keyed above.
+            ColKind::Node => [0, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::NodeOrNone if keys[0] > keys[1] => keys,
             ColKind::NodeOrNone => [-1, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::Atom | ColKind::U32 => [0, i64::from(u32::MAX)],
@@ -1785,7 +1855,7 @@ impl Batch {
                 _ => by.column().map(|c| (c, &keys, by)),
             };
             for (c, within, by) in checked.into_iter().chain(also.iter().map(|&c| (c, &keys, ByDocument::Id(c)))) {
-                if let Some(row) = (0..Source::len(r)).find(|&row| !by.document(Source::value(r, row, c)).is_some_and(|k| within.contains(&k))) {
+                if let Some(row) = (0..Source::len(r)).find(|&row| !by.document(Source::value(r, row, c), &self.docs).is_some_and(|k| within.contains(&k))) {
                     return Err(StoreError::Invalid(format!(
                         "{name}: a row's column {c} ({}) names a document outside its group {keys:?} (hosts {hosts:?}), which a probe of it would not make (decision 0494)",
                         Source::value(r, row, c)
@@ -2205,7 +2275,7 @@ impl MadeRows {
         if by.column() != Some(column) || matches!(by, ByDocument::Host(_)) {
             return None;
         }
-        let key = by.document(value)?;
+        let key = by.document(value, &self.batch.docs)?;
         let docs = &self.batch.docs;
         let last = hint[0].wrapping_sub(1) as usize;
         if last < docs.len() && docs.key(last) == key {
@@ -2240,13 +2310,13 @@ impl MadeRows {
         Some(if by.column() == Some(column) && matches!(by, ByDocument::Host(_)) {
             // A host's node: the guests of the documents named, which make the rows.
             let guests = self.batch.guests_of()?;
-            values.iter().filter_map(|&v| by.document(v)).flat_map(|h| guests.get(&h).into_iter().flatten().copied()).collect()
+            values.iter().filter_map(|&v| by.document(v, &self.batch.docs)).flat_map(|h| guests.get(&h).into_iter().flatten().copied()).collect()
         } else if by.column() == Some(column) {
-            values.iter().filter_map(|&v| by.document(v)).collect()
+            values.iter().filter_map(|&v| by.document(v, &self.batch.docs)).collect()
         } else if self.batch.rows.also[self.rel].contains(&column) {
             // A node of the row's own document: every value must name one of the batch's, or the read is not routed
             // (a row of a document left unmade could hold it).
-            values.iter().map(|&v| ByDocument::Id(column).document(v).filter(|&k| self.batch.docs.position(k).is_some())).collect::<Option<_>>()?
+            values.iter().map(|&v| ByDocument::Id(column).document(v, &self.batch.docs).filter(|&k| self.batch.docs.position(k).is_some())).collect::<Option<_>>()?
         } else if self.batch.rows.key_column[self.rel] == Some(column) {
             self.batch.keys_of_documents(values)
         } else if self.batch.rows.path_column[self.rel] == Some(column) {
@@ -2291,6 +2361,12 @@ impl Source for MadeRows {
         match self.done() {
             Some(t) => t.syntax_batch(),
             None => self.template().syntax_batch(),
+        }
+    }
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
+        match self.done() {
+            Some(t) => t.cells(),
+            None => self.template().cells(),
         }
     }
     fn row_stream(&self,_range:Range<usize>,_reverse:bool)->Option<Box<dyn RowStream>> {
@@ -2450,7 +2526,7 @@ impl Source for MadeRows {
             return false;
         }
         // Its documents' groups, made if they are not: their ranges hold every row a key names.
-        let docs: BTreeSet<u32> = keys.iter().filter_map(|&v| by.document(v)).collect();
+        let docs: BTreeSet<u32> = keys.iter().filter_map(|&v| by.document(v, &self.batch.docs)).collect();
         let groups = self.batch.groups_of(docs);
         let r = self.batch.made_so_far(self.rel);
         let (rel, mut row) = (r.as_ref(), vec![0i64; columns.len()]);
@@ -2556,7 +2632,7 @@ impl Source for MadeRows {
                 rows.extend(range);
             } else {
                 let c = by.own_column()?;
-                rows.extend(range.filter(|&row| by.document(Source::value(r.as_ref(), row, c)).is_some_and(|k| docs.contains(&k))));
+                rows.extend(range.filter(|&row| by.document(Source::value(r.as_ref(), row, c), &self.batch.docs).is_some_and(|k| docs.contains(&k))));
             }
         }
         rows.sort_unstable();
@@ -2579,7 +2655,7 @@ impl Source for MadeRows {
         let mut rows = rerail_blocks::vector::Vector::new();
         for g in groups {
             rows.extend(g.ranges[self.rel].clone().filter(|&row| {
-                _values.contains(&Source::value(r.as_ref(), row, _column)) && by.own_column().is_none_or(|c| by.document(Source::value(r.as_ref(), row, c)) == u32::try_from(_doc).ok())
+                _values.contains(&Source::value(r.as_ref(), row, _column)) && by.own_column().is_none_or(|c| by.document(Source::value(r.as_ref(), row, c), &self.batch.docs) == u32::try_from(_doc).ok())
             }));
         }
         Some(rows)
@@ -2600,6 +2676,14 @@ impl Source for MadeRows {
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.done().and_then(|t| t.in_block())
     }
+    fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        self.target().in_block_whole()
+    }
+    /// `in_block_whole`'s answer, the batch's documents not made for it (decision 0494): its made rows' where they are,
+    /// else a relation in a block, as a whole read makes them.
+    fn whole_in_block(&self) -> bool {
+        self.done().is_none_or(|t| t.whole_in_block())
+    }
     fn own_index(&self, _columns: &[usize]) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         self.done().and_then(|t| t.own_index(_columns))
     }
@@ -2617,6 +2701,12 @@ impl Source for MadeRows {
     /// The made relation's, once its rows are made.
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.done().and_then(|t| t.statistics())
+    }
+    /// The made relation, where it is counted where it lies: made, as a count reads every row.
+    fn placed(&self) -> Option<Arc<Relation>> {
+        self.target();
+        let made = &self.batch.rows.complete.get()?[self.rel];
+        made.is_counted_in_place().then(|| Arc::clone(made))
     }
     /// The made relation's, or before its rows are made, its sample's (`sampled`).
     fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
@@ -2675,7 +2765,10 @@ impl Source for MadeRows {
         // A range of the column that names a document, within known bounds: its documents' keys, each made.
         if let (Some((lo, _)), Some((hi, _))) = (_lower, _upper)
             && self.by().own_column() == Some(_column)
-            && let (Some(first), Some(last)) = (self.by().document(lo), self.by().document(hi))
+            && let (Some(first), Some(last)) = (self.by().document(lo, &self.batch.docs), self.by().document(hi, &self.batch.docs))
+            // Based cells are in the order their documents were made, not their keys': a range of them names its
+            // ends' documents alone where those are one (decision 0724 §9).
+            && first == last
         {
             let keys = self.batch.docs.keys().filter(|k| (first..=last).contains(k));
             let groups = self.batch.groups_of(keys.collect::<Vec<_>>());
@@ -2719,23 +2812,24 @@ impl Source for MadeRows {
         let (_, rows) = self.rows_at(keys.into_iter().collect(), columns[lead], &values[lead..=lead], |r, row| columns.iter().zip(values).all(|(&c, &v)| Source::value(r, row, c) == v))?;
         Some(rows)
     }
+    /// A key column of the made rows (`Relation::keys_rows`: as many distinct values as rows). Before the rows are
+    /// made, none: the template holds none of them, and an empty or one-row table has every column a key, so a plan
+    /// made then (`setfix::at_most_one`) took `docof` by its document for a one-row lookup and kept one node a
+    /// document.
     fn keys_rows(&self, _column: usize) -> bool {
-        match self.done() {
-            Some(t) => t.keys_rows(_column),
-            None => self.template().keys_rows(_column),
-        }
+        self.done().is_some_and(|t| t.keys_rows(_column))
     }
     /// A batch of rows by their own id (decision 0706 E1; a fused row program's tests of the nodes it bound, t57
-    /// E6) as `keys_rows` answers: the relation's once made, else its template's (a view of the tape reads a node's
-    /// document in place, makes no document's rows).
+    /// E6): the relation's once made, else its template's (a view of the tape reads a node's document in place, makes
+    /// no document's rows). No key is claimed before the rows are made (`keys_rows`): this read is by own id alone.
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
         match self.done() {
             Some(t) => t.read_own_batch(column, values, reads, out, found, cursor),
             None => self.template().read_own_batch(column, values, reads, out, found, cursor),
         }
     }
-    /// A key column's row. `keys_rows` answers from the template before the rows are made, and a key's values are one
-    /// row each in any order of the rows: but a measure's sample makes its documents' groups first
+    /// A key column's row. `keys_rows` answers from the made rows, and a key's values are one row each in any order of
+    /// the rows: but a measure's sample makes its documents' groups first
     /// (`Batch::sample_groups`), so the made relation's rows may not be in the order of its ids, and its column then
     /// not a key it searches (`Relation::key_row`). Then the row is its index's (`sorted_rows`), nothing allocated.
     fn key_row(&self, _column: usize, _value: i64) -> Option<usize> {
@@ -3067,6 +3161,11 @@ impl Source for TextTest {
     }
     fn made_on_lookup(&self) -> bool {
         self.whole.get().is_none() && self.batch.lazy()
+    }
+    /// Its test's matcher (`Source::text_matcher`): a bound string is tested by it where it lies, no string of the
+    /// batch scanned.
+    fn text_matcher(&self) -> Option<Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        Some(Arc::clone(&self.tested.tests.tests[self.k].1))
     }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()

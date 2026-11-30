@@ -49,7 +49,7 @@ use rerail_blocks::vector::Vector;
         let dir = std::env::var("RERAIL_RELATIONAL_LAB_REPLAY").expect("RERAIL_RELATIONAL_LAB_REPLAY");
         let mut captures: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sqlite") && p.file_name().is_some_and(|n| n != "atoms.sqlite")).collect();
         captures.sort();
-        let (mut same, mut all) = (0, 0);
+        let (mut same, mut all, mut classes_same) = (0, 0, 0);
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let mut device = Device::default();
         println!("{:>9} {:>9} {:>10}  {:<5} capture", "cpu ms", "solve ms", "rows", "rows");
@@ -156,13 +156,45 @@ use rerail_blocks::vector::Vector;
             all += 1;
             same += usize::from(ok);
             println!("{cpu:>9.1} {solve:>9.1} {n:>10}  {:<5} {}", if ok { "same" } else { "DIFF" }, path.file_name().unwrap().to_string_lossy());
+            // The walk against the classes ("Drop-in Join Classes"): the stratum replayed with each rule of a shape a
+            // class is built of run by the walk, then by its class (the call at the walk's top), best of
+            // `RERAIL_RELATIONAL_LAB_REPEAT` runs each; both runs' relations the run's, their counts equal.
+            let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+            let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool)> = Vec::new();
+            for mode in [1u8, 2] {
+                super::super::set_class_mode(mode);
+                let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
+                for _ in 0..repeat.max(1) {
+                    load(&db, true);
+                    super::super::open(&db, &spec).unwrap();
+                    let c0 = thread_cpu();
+                    super::super::run(&db, &name, 0).unwrap();
+                    best = best.min((thread_cpu() - c0) * 1e3);
+                    counts = super::super::step_counts(&db, &name).unwrap();
+                    super::super::close(&db, &name).unwrap();
+                    right &= outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out));
+                }
+                sides.push((best, counts, right));
+            }
+            super::super::set_class_mode(0);
+            let (walk, class) = (&sides[0], &sides[1]);
+            let agree = walk.2 && class.2 && walk.1 == class.1;
+            classes_same += usize::from(agree);
+            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree { "same rows and counts" } else if !class.2 { "the class's rows DIFF" } else if !walk.2 { "the walk's rows DIFF" } else { "counts DIFF" });
+            for (p, (w, c)) in walk.1.iter().zip(&class.1).enumerate().filter(|(_, (w, c))| w != c) {
+                println!("      probe {p}: walked {w:?}, by class {c:?}");
+            }
+            if walk.1.len() != class.1.len() {
+                println!("      {} probes walked, {} by class; past the shorter: {:?} / {:?}", walk.1.len(), class.1.len(), walk.1.get(class.1.len()..), class.1.get(walk.1.len()..));
+            }
             drop(db);
             let _ = std::fs::remove_file(&store);
         }
-        println!("{same} of {all} captures give the run's rows");
+        println!("{same} of {all} captures give the run's rows; {classes_same} of {all} walked and by class, the same rows and counts");
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         device.report();
         assert_eq!(same, all);
+        assert_eq!(classes_same, all, "a capture's rows or counts differ between the walk and the classes");
     }
 
     /// The process's CPU seconds, user and system (every thread's: Metal's completion threads too).
@@ -191,7 +223,7 @@ use rerail_blocks::vector::Vector;
             for case in cases {
                 let n = case.gathered.first().map_or(0, |g| g.1.len());
                 let at = |c: usize| case.gathered.iter().position(|g| g.0 == c).expect("gathered");
-                let inputs: Vec<Input> = case.inputs.iter().map(|w| match *w { Word::Col(c) => Input::Col(at(c)), Word::Doc(c) => Input::Doc(at(c)), Word::Held(_) | Word::Look(..) | Word::Bound { .. } => unreachable!("a scan case asks no input and spans no bindings") }).collect();
+                let inputs: Vec<Input> = case.inputs.iter().map(|w| match *w { Word::Col(c) => Input::Col(at(c)), Word::Doc(c) => Input::Doc(at(c)), Word::Held(_) | Word::Look(..) | Word::Bound { .. } | Word::Call(_) | Word::Has(_) => unreachable!("a scan case asks no input, calls nothing and spans no bindings") }).collect();
                 let cols: Vec<&[i64]> = case.gathered.iter().map(|g| g.1.as_slice()).collect();
                 let resident = Resident::new(&cols, n).expect("resident");
                 let got = match scan(&case.program, &inputs, &resident, &case.params) {

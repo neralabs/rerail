@@ -681,8 +681,9 @@ mod tests {
             w.lay_aux(&aux).unwrap();
             assert!(w.lay_aux(&aux).is_err(), "laid once");
             let home = w.extent().to_vec();
-            // A home's tape, presence and aux bytes, as its format reads them back.
-            type Held = Box<dyn Fn(&[u8]) -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>), String>>;
+            // A tape's bytes, its presence and its auxiliary index, as read back from its home.
+            type Parts = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+            type Held = Box<dyn Fn(&[u8]) -> Result<Parts, String>>;
             let held: Held = if z {
                 Box::new(|b| Tape16Z::from_bytes(crate::Vector::from(b)).map(|t| (t.as_bytes().to_vec(), t.presence_bytes().unwrap().to_vec(), t.aux_bytes().map(<[u8]>::to_vec))))
             } else {

@@ -35,19 +35,19 @@ UKL_REFLECT_STRUCT(BitProductArgs, n, m, kw, mode, mw)
 #define BP_STRIDE 72u
 #define BP_OWNERS (REL_TG / UKL_MMA_LANES)
 #define BP_NF (UKL_MMA_LANES >= 16u ? UKL_MMA_LANES / 16u : 1u)
-DEFINE_KERNEL2(relational, bp_tile,
-               ROBUFFER, uint64_t, A,     "[n * kw]",
-               ROBUFFER, uint64_t, B,     "[m * kw]",
-               RWBUFFER, uint32_t, C,     "[n * m]",
-               RWBUFFER, uint32_t, mask,  "[n * mw]",
-               ROBUFFER, uint32_t, minv,  "[m]",
-               ARGS,     BitProductArgs, args, ,
-               SHARED,   uint64_t, S,     1152,
-               SHARED,   uint32_t, tmask, 128,
-               TGID0,    uint32_t, tgx,   ,
-               TGID1,    uint32_t, tgy,   ,
-               LID0,     uint32_t, tpx,   ,
-               LID1,     uint32_t, tpy,   )
+UKL_DEFINE_KERNEL(relational, bp_tile,
+                  ROBUFFER, uint64_t, A,     "[n * kw]",
+                  ROBUFFER, uint64_t, B,     "[m * kw]",
+                  RWBUFFER, uint32_t, C,     "[n * m]",
+                  RWBUFFER, uint32_t, mask,  "[n * mw]",
+                  ROBUFFER, uint32_t, minv,  "[m]",
+                  ARGS,     BitProductArgs, args, ,
+                  SHARED,   uint64_t, S,     1152,
+                  SHARED,   uint32_t, tmask, 128,
+                  TGID0,    uint32_t, tgx,   ,
+                  TGID1,    uint32_t, tgy,   ,
+                  LID0,     uint32_t, tpx,   ,
+                  LID1,     uint32_t, tpy,   )
 {
   const uint32_t t = tpy * 16u + tpx;
   const uint32_t row0 = tgy * 64u, col0 = tgx * 64u;
@@ -94,7 +94,7 @@ DEFINE_KERNEL2(relational, bp_tile,
   for (uint32_t n = 0u; n < BP_NF; n++) {
     uint32_t f = owner + n * BP_OWNERS;
     if (BP_OWNERS * BP_NF > 16u && f >= 16u) break;  // only where the owners outnumber the fragments
-    UKL_MMA_EACH(c[n], at, row, col, v) {
+    UKL_MMA_EACH(i32, c[n], at, row, col, v) {
       uint32_t lrow = (f % 4u) * 16u + row, lcol = (f / 4u) * 16u + col;
       uint32_t i = row0 + lrow, j = col0 + lcol;
       if (i < args.n && j < args.m) {
@@ -121,12 +121,12 @@ UKL_REFLECT_STRUCT(ScatterArgs, cap, mw, nw)
 // The thresholded pairs: mask word `w` writes its set bits as (row, column) at its scanned offset `ex[w]`.
 // Words are row-major and bits ascend, so the pairs come out in (i, j) order. Writes past `cap` are dropped (the
 // host sees the total and runs this pass again into a buffer of the exact size).
-DEFINE_KERNEL2(relational, bp_scatter,
-               ROBUFFER, uint32_t, mask,  "[nw]",
-               ROBUFFER, uint32_t, ex,    "[nw + 1]",
-               RWBUFFER, uint32_t, pairs, "[2 * cap]",
-               ARGS,     ScatterArgs, args, ,
-               GID0,     uint32_t, w,     )
+UKL_DEFINE_KERNEL(relational, bp_scatter,
+                  ROBUFFER, uint32_t, mask,  "[nw]",
+                  ROBUFFER, uint32_t, ex,    "[nw + 1]",
+                  RWBUFFER, uint32_t, pairs, "[2 * cap]",
+                  ARGS,     ScatterArgs, args, ,
+                  GID0,     uint32_t, w,     )
 {
   if (w >= args.nw) return;
   uint32_t x = mask[w];
@@ -156,16 +156,16 @@ UKL_INLINE uint32_t tg_max(UKL_GLOBAL const uint16_t* col, uint32_t a, uint32_t 
 
 // Per left row of partition p, the right rows of p with its code. Every left row is written exactly once: in the
 // pass of its code's window, or with 0 when its code is above the partition's right codes.
-DEFINE_KERNEL2(relational, ct_count,
-               ROBUFFER, uint16_t, left,    "[loff[parts]]",
-               ROBUFFER, uint16_t, right,   "[roff[parts]]",
-               ROBUFFER, uint32_t, loff,    "[parts + 1]",
-               ROBUFFER, uint32_t, roff,    "[parts + 1]",
-               RWBUFFER, uint32_t, counts,  "[loff[parts]]",
-               SHARED,   uint32_t, T,       REL_TABLE,
-               SHARED,   uint32_t, scratch, REL_TG / UKL_SIMD_WIDTH,
-               TGID0,    uint32_t, p,       ,
-               LID0,     uint32_t, t,       )
+UKL_DEFINE_KERNEL(relational, ct_count,
+                  ROBUFFER, uint16_t, left,    "[loff[parts]]",
+                  ROBUFFER, uint16_t, right,   "[roff[parts]]",
+                  ROBUFFER, uint32_t, loff,    "[parts + 1]",
+                  ROBUFFER, uint32_t, roff,    "[parts + 1]",
+                  RWBUFFER, uint32_t, counts,  "[loff[parts]]",
+                  SHARED,   uint32_t, T,       REL_TABLE,
+                  SHARED,   uint32_t, scratch, REL_TG / UKL_SIMD_WIDTH,
+                  TGID0,    uint32_t, p,       ,
+                  LID0,     uint32_t, t,       )
 {
   const uint32_t l0 = loff[p], l1 = loff[p + 1u], r0 = roff[p], r1 = roff[p + 1u];
   if (l0 == l1) return;  // uniform across the threadgroup
@@ -195,19 +195,19 @@ UKL_REFLECT_STRUCT(CapArgs, cap)
 // scanned offset `ex[li]`. So pairs are in left order, then right order, as the reference's. The right codes are
 // staged through threadgroup memory, REL_TABLE at a time (4 KB). Writes past `cap` are dropped (the host reruns
 // the pass into a buffer of the exact size).
-DEFINE_KERNEL2(relational, ct_scatter,
-               ROBUFFER, uint16_t, left,   "[loff[parts]]",
-               ROBUFFER, uint16_t, right,  "[roff[parts]]",
-               ROBUFFER, uint32_t, loff,   "[parts + 1]",
-               ROBUFFER, uint32_t, roff,   "[parts + 1]",
-               ROBUFFER, uint32_t, counts, "[loff[parts]]",
-               ROBUFFER, uint32_t, ex,     "[loff[parts] + 1]",
-               RWBUFFER, uint32_t, pairs,  "[2 * cap]",
-               ARGS,     CapArgs,  args,   ,
-               SHARED,   uint16_t, R,      REL_TABLE,
-               SHARED,   uint32_t, any,    1,
-               TGID0,    uint32_t, p,      ,
-               LID0,     uint32_t, t,      )
+UKL_DEFINE_KERNEL(relational, ct_scatter,
+                  ROBUFFER, uint16_t, left,   "[loff[parts]]",
+                  ROBUFFER, uint16_t, right,  "[roff[parts]]",
+                  ROBUFFER, uint32_t, loff,   "[parts + 1]",
+                  ROBUFFER, uint32_t, roff,   "[parts + 1]",
+                  ROBUFFER, uint32_t, counts, "[loff[parts]]",
+                  ROBUFFER, uint32_t, ex,     "[loff[parts] + 1]",
+                  RWBUFFER, uint32_t, pairs,  "[2 * cap]",
+                  ARGS,     CapArgs,  args,   ,
+                  SHARED,   uint16_t, R,      REL_TABLE,
+                  SHARED,   uint32_t, any,    1,
+                  TGID0,    uint32_t, p,      ,
+                  LID0,     uint32_t, t,      )
 {
   const uint32_t l0 = loff[p], l1 = loff[p + 1u], r0 = roff[p], r1 = roff[p + 1u];
   if (l0 == l1 || r0 == r1) return;  // uniform: no pairs
@@ -261,25 +261,25 @@ UKL_REFLECT_STRUCT(WalkArgs, comps, seeds, capacity)
 // group waits for another. The queue's capacity is the continuations and a slot a group (a take may give one up).
 //
 // `queue`: 0-3 the queue's control (head, tail, active, overflow), 4 the seeds taken; then the queue's slots.
-DEFINE_KERNEL2(relational, cl_walk,
-               RWBUFFER, uint32_t, R,       "[rows[2 * comps - 2] + rows[2 * comps - 1]]",
-               RWBUFFER, uint32_t, out,     "[out words]",
-               ROBUFFER, uint32_t, rows,    "[2 * comps]",
-               ROBUFFER, uint32_t, soff,    "[comps + 1]",
-               ROBUFFER, uint32_t, sdst,    "[soff[comps]]",
-               ROBUFFER, uint32_t, toff,    "[comps + 1]",
-               ROBUFFER, uint32_t, tdst,    "[toff[comps]]",
-               ROBUFFER, uint32_t, poff,    "[comps + 1]",
-               ROBUFFER, uint32_t, pdst,    "[poff[comps]]",
-               ROBUFFER, uint32_t, moff,    "[comps + 1]",
-               ROBUFFER, uint32_t, mout,    "[moff[comps]]",
-               ROBUFFER, uint32_t, seeds,   "[args.seeds]",
-               RWBUFFER, uint32_t, pending, "[comps]",
-               RWBUFFER, uint32_t, queue,   "[5 + capacity]",
-               ARGS,     WalkArgs, args,    ,
-               SHARED,   uint32_t, took,    2,
-               LID0,     uint32_t, lane,    ,
-               LSZ0,     uint32_t, lsz,     )
+UKL_DEFINE_KERNEL(relational, cl_walk,
+                  RWBUFFER, uint32_t, R,       "[rows[2 * comps - 2] + rows[2 * comps - 1]]",
+                  RWBUFFER, uint32_t, out,     "[out words]",
+                  ROBUFFER, uint32_t, rows,    "[2 * comps]",
+                  ROBUFFER, uint32_t, soff,    "[comps + 1]",
+                  ROBUFFER, uint32_t, sdst,    "[soff[comps]]",
+                  ROBUFFER, uint32_t, toff,    "[comps + 1]",
+                  ROBUFFER, uint32_t, tdst,    "[toff[comps]]",
+                  ROBUFFER, uint32_t, poff,    "[comps + 1]",
+                  ROBUFFER, uint32_t, pdst,    "[poff[comps]]",
+                  ROBUFFER, uint32_t, moff,    "[comps + 1]",
+                  ROBUFFER, uint32_t, mout,    "[moff[comps]]",
+                  ROBUFFER, uint32_t, seeds,   "[args.seeds]",
+                  RWBUFFER, uint32_t, pending, "[comps]",
+                  RWBUFFER, uint32_t, queue,   "[5 + capacity]",
+                  ARGS,     WalkArgs, args,    ,
+                  SHARED,   uint32_t, took,    2,
+                  LID0,     uint32_t, lane,    ,
+                  LSZ0,     uint32_t, lsz,     )
 {
   UklWorkQueue q;
   q.control = queue; q.slots = queue + 5u; q.capacity = args.capacity; q.ring = 0u; q.budget = 0u;

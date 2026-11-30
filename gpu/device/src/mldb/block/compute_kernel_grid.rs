@@ -19,6 +19,12 @@
 //! device memory (`readArrayElement`) is left unsolved, where upstream read the array back. Memory regions, the
 //! hazard tracking, events, tracing and the multi-device context are not brought over: a buffer argument is a
 //! Metal buffer.
+//!
+//! A template is made from its kernel's declared rows (`from_declared`, decision 0731): the `UKL_DEFINE_KERNEL` rows
+//! carry the parameters (each buffer and threadgroup row, each `ARGS` structure's fields), the dimensions (`DOMAIN`),
+//! the tuneables and their defaults (`TUNE`: expressions over the launch's knowns), the solver's constraints
+//! (`SOLVE`) and the grid (`GRID groups` and `GRID threads`), so nothing is registered beside the kernel. A tuneable's
+//! default yields to `RERAIL_TUNE_<name>` in the environment.
 
 use crate::device::{ComputeKernelType, GridComputeFunctionArgumentDisposition, KernelBaseType, ComputeFunction};
 use crate::device::BufferRef;
@@ -308,7 +314,8 @@ pub struct GridComputeKernelTemplate {
     pub function_name: String,
     pub dims: Vec<KernelDimension>,
     pub params: Vec<KernelParameter>,
-    pub tuneables: Vec<(String, i64)>,
+    /// Each tuneable and its default, an expression over the launch's other knowns.
+    pub tuneables: Vec<(String, Expr)>,
     pub constraints: Vec<KernelConstraint>,
     pub pre_constraints: Vec<KernelConstraint>,
     pub post_constraints: Vec<KernelConstraint>,
@@ -321,6 +328,63 @@ pub struct GridComputeKernelTemplate {
 impl GridComputeKernelTemplate {
     pub fn new(kernel_name: &str) -> Self {
         GridComputeKernelTemplate { kernel_name: kernel_name.to_string(), ..Default::default() }
+    }
+
+    /// The template of kernel `k` from its declared rows (decision 0731), `structs` giving each `ARGS` row's fields:
+    /// named as the kernel is, in its library.
+    pub fn from_declared(k: &rerail_ukl_rows::Declared, structs: &[rerail_ukl_rows::DeclaredStruct]) -> Result<Self, String> {
+        let mut t = GridComputeKernelTemplate::new(k.name);
+        t.set_compute_function(k.library, k.name);
+        let what = |r: &rerail_ukl_rows::DeclaredRow, e: String| format!("kernel {}: row {} {}: {e}", k.name, r.access, r.name);
+        // A row's bounds as an expression: `[expr]` (a dimension's extent, a buffer's length, a grid), a quoted
+        // expression's text, or a number.
+        let bracketed = |b: &str| b.strip_prefix('[').and_then(|b| b.strip_suffix(']')).map(str::to_owned);
+        for r in k.rows {
+            let access = match r.access {
+                "ARGS" => {
+                    let s = structs.iter().find(|s| s.name == r.ty).ok_or_else(|| what(r, format!("no declared structure {}", r.ty)))?;
+                    for f in s.fields {
+                        if t.param_index(f).is_none() {
+                            t.add_parameter(f, "r", "");
+                        }
+                    }
+                    continue;
+                }
+                "DOMAIN" => {
+                    let range = bracketed(r.bounds).ok_or_else(|| what(r, "its extent is not `[name]`".into()))?;
+                    t.add_dimension(r.name, range.trim());
+                    continue;
+                }
+                "TUNE" => {
+                    let e = Expr::parse(r.bounds).map_err(|e| what(r, e))?;
+                    t.tuneables.push((r.name.to_owned(), e));
+                    continue;
+                }
+                "SOLVE" => {
+                    let e = Expr::parse(r.bounds).map_err(|e| what(r, e))?;
+                    t.constraints.push(KernelConstraint { lhs: r.name.to_owned(), op: "==".into(), rhs: e, description: String::new() });
+                    continue;
+                }
+                "GRID" => {
+                    let e = Expr::parse(r.bounds).map_err(|e| what(r, e))?;
+                    match r.name {
+                        "groups" => t.grid_expression = Some(e),
+                        "threads" => t.block_expression = Some(e),
+                        n => return Err(what(r, format!("a grid row is `groups` or `threads`, not {n}"))),
+                    }
+                    continue;
+                }
+                "ROBUFFER" | "CONSTBUFFER" | "LITERAL" | "TUNEABLE" => "r",
+                "RWBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" => "rw",
+                "WOBUFFER" | "RWLOCAL" | "LOCAL" => "w",
+                // Positions, sizes, lanes and the kernel's own threadgroup storage: no parameter.
+                _ => continue,
+            };
+            let ty = if r.bounds.starts_with('[') { format!("{}{}", r.ty, r.bounds) } else { r.ty.to_owned() };
+            let ty = ParamType::parse(&ty).map_err(|e| what(r, e))?;
+            t.params.push(KernelParameter { name: r.name.into(), access: access.into(), ty });
+        }
+        Ok(t)
     }
 
     pub fn add_dimension(&mut self, name: &str, range: &str) -> &mut Self {
@@ -379,7 +443,7 @@ impl GridComputeKernelTemplate {
     }
 
     pub fn add_tuneable(&mut self, name: &str, default_value: i64) -> &mut Self {
-        self.tuneables.push((name.into(), default_value));
+        self.tuneables.push((name.into(), Expr::Int(default_value)));
         self
     }
 
@@ -453,10 +517,29 @@ pub trait GridBindContext {
     }
     /// A launch of as many threadgroups of `block` threads as the three u32s at byte `offset` of `groups` say when
     /// the launch runs (work before it may write them), at most `max_groups` (decision 0440 step B): Metal's
-    /// indirect dispatch; on the CPU the counts are read when the launch runs; CUDA and OpenCL launch `max_groups`
-    /// and the groups past the counts return at once. Counts past `max_groups` are an error the caller must not make.
+    /// indirect dispatch; on the CPU the counts are read when the launch runs; on CUDA a device-side enqueue, else (and
+    /// on HIP and OpenCL) the groups the device holds at once, each running the virtual groups below the counts
+    /// (decision 0731). Counts past `max_groups` are an error the caller must not make.
     fn launch_indirect(&mut self, _groups: &BufferRef, _offset: u64, _max_groups: &[u64], _block: &[u64]) -> Result<(), String> {
         Err("an indirect launch is not made here".into())
+    }
+    /// Whether this launch would launch one of `tail` itself, on the device (`launch_tailed`): CUDA's, where both
+    /// kernels have a device-side enqueue and the way allows it. Where not, the caller launches this one, then binds
+    /// and launches the tail: a backend whose binding is its encoder's (Metal's) binds the tail only after this
+    /// launch is encoded.
+    fn tails(&self, _tail: &crate::device::ComputeFunction) -> bool {
+        false
+    }
+    /// This launch, then `tail`'s indirect launch at the counts this one writes (three u32s at byte `offset` of
+    /// `counts`), as its tail (decision 0731), where `tails` says so: the kernel's `ukl_tail_launch(counts)` launches
+    /// it on the device, with nothing between them. Else, as here, the two launches in turn.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut Self, counts: &BufferRef, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
     }
 }
 
@@ -609,7 +692,7 @@ impl GridComputeKernelSpecialization {
     /// `bind` and `GridComputeQueue::enqueue`: binds the arguments (by parameter name) and launches over `grid`
     /// (one range per dimension) on the bind context.
     pub fn enqueue(&self, named: &[(&str, ComputeKernelArgument)], grid: &[u32], ctx: &mut dyn GridBindContext) -> Result<(), String> {
-        let (args, knowns, mtl_grid, mtl_block) = self.resolve(named, grid)?;
+        let (args, knowns, mtl_grid, mtl_block) = self.resolve(named, grid, &[])?;
         let err = |e: String| format!("Error launching Grid kernel {}: {e}", self.kernel.kernel_name);
         for action in &self.bind_actions {
             action.apply(&args, &knowns, ctx).map_err(err)?;
@@ -621,7 +704,13 @@ impl GridComputeKernelSpecialization {
     /// bytes, for these arguments. A replay binds only the buffers, which may change from launch to launch; the
     /// values may not (a launch with other values needs its own plan).
     pub fn plan(&self, named: &[(&str, ComputeKernelArgument)], grid: &[u32]) -> Result<GridLaunchPlan, String> {
-        let (args, knowns, mtl_grid, mtl_block) = self.resolve(named, grid)?;
+        self.plan_with(named, grid, &[])
+    }
+
+    /// `plan`, with host scalars the launch knows by name (a program's, decision 0731): the dimensions' extents, the
+    /// structures' fields and what the solver learns from them, so a launch need pass no grid.
+    pub fn plan_with(&self, named: &[(&str, ComputeKernelArgument)], grid: &[u32], scalars: &[(&str, i64)]) -> Result<GridLaunchPlan, String> {
+        let (args, knowns, mtl_grid, mtl_block) = self.resolve(named, grid, scalars)?;
         let err = |e: String| format!("Error planning Grid kernel {}: {e}", self.kernel.kernel_name);
         let mut rec = RecordingBindContext::default();
         let mut buffers = Vec::new();
@@ -683,7 +772,7 @@ impl GridComputeKernelSpecialization {
 
     /// The arguments in parameter order, the knowns solved from them, and the launch's grid and block.
     #[allow(clippy::type_complexity)]
-    fn resolve<'b>(&self, named: &[(&str, ComputeKernelArgument<'b>)], grid: &[u32]) -> Result<(Vec<Option<ComputeKernelArgument<'b>>>, Knowns, Vec<u64>, Vec<u64>), String> {
+    fn resolve<'b>(&self, named: &[(&str, ComputeKernelArgument<'b>)], grid: &[u32], scalars: &[(&str, i64)]) -> Result<(Vec<Option<ComputeKernelArgument<'b>>>, Knowns, Vec<u64>, Vec<u64>), String> {
         let kernel = &self.kernel;
         let err = |e: String| format!("Error launching Grid kernel {}: {e}", kernel.kernel_name);
         let mut args: Vec<Option<ComputeKernelArgument>> = vec![None; kernel.params.len()];
@@ -691,14 +780,23 @@ impl GridComputeKernelSpecialization {
             let i = kernel.param_index(name).ok_or_else(|| err(format!("no parameter {name}")))?;
             args[i] = Some(*a);
         }
-        let mut knowns = Knowns::new();
-        for (name, v) in &kernel.tuneables {
-            knowns.insert(name.clone(), Value::Int(*v));
-        }
+        let mut knowns: Knowns = scalars.iter().map(|&(n, v)| (n.to_owned(), Value::Int(v))).collect();
         for (p, a) in kernel.params.iter().zip(&args) {
             if let Some(v) = a.as_ref().and_then(argument_value) {
                 knowns.insert(p.name.clone(), v);
             }
+        }
+        // Each tuneable not passed: the environment's value, else its default, in the rows' order (a default may
+        // name an earlier tuneable).
+        for (name, default) in &kernel.tuneables {
+            if knowns.contains_key(name) {
+                continue;
+            }
+            let v = match std::env::var(format!("RERAIL_TUNE_{name}")).ok().and_then(|v| v.parse::<i64>().ok()) {
+                Some(v) => Value::Int(v),
+                None => default.evaluate(&knowns).map_err(|e| err(format!("tuneable {name}: {e}")))?,
+            };
+            knowns.insert(name.clone(), v);
         }
         for (i, &g) in grid.iter().enumerate() {
             let dim = kernel.dims.get(i).ok_or_else(|| err(format!("grid has {} dimensions, kernel {}", grid.len(), kernel.dims.len())))?;

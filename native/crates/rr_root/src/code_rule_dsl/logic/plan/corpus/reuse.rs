@@ -113,7 +113,8 @@ fn key(given: &super::Texts<'_>, added: &super::added::Added, root: &Path, optio
     h.update(super::phases::handed_down_text().as_bytes());
     h.update([0]);
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
-    h.update([u8::from(crate::code_rule_dsl::facts::vtab::syntax::definition_ids())]);
+    // The node id scheme byte, 0 since ids are never by definition: keys made before stay valid.
+    h.update([0]);
     // What can change the outputs from outside the text: every engine switch (a sample of the corpus, decision 0091's
     // guards, the matcher and planner switches). Listing only some reused a run made under others: a run with
     // `RERAIL_AST_PARTS=off` answered with the outputs of one with it on. The cache's own path names the store.
@@ -391,7 +392,7 @@ fn miss(why: &str) {
     }
 }
 
-pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path, options: &serde_json::Value, report: &Report, captured: Option<&[u8]>) -> Result<()> {
+pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path, options: &serde_json::Value, report: &Report, captured: Option<std::borrow::Cow<'_, [u8]>>) -> Result<()> {
     let programs = given.programs;
     // Every phase's program is among the rule files (`rule_files`), and what each phase consulted is the frame's
     // too: a phase's exports are a function of its program and what it consulted, so a run whose every leaf, its
@@ -414,9 +415,11 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
         miss("not recorded: the program's summary does not encode");
         return Ok(());
     };
+    // The outputs whole, where the run left them (its capture, or its bytes as written, `Report::outputs_image`), else
+    // read back from `out`.
     let image = match captured {
-        Some(bytes) => bytes.to_vec(),
-        None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default(),
+        Some(bytes) => bytes,
+        None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default().into(),
     };
     let Some(store) = super::phases::reading_store() else { return Ok(()) };
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {
@@ -454,7 +457,8 @@ pub mod command {
         h.update(modes.as_bytes());
         h.update(format!("\0{typing:?}\0{extra}\0").as_bytes());
         h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
-        h.update([u8::from(crate::code_rule_dsl::facts::vtab::syntax::definition_ids())]);
+        // As above: the node id scheme byte.
+        h.update([0]);
         h.update(super::switches());
         Ok(h.finalize().into())
     }

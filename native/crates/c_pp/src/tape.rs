@@ -381,6 +381,37 @@ fn write(nodes: &[Node], src: &[u8], widths: Widths, target: Target) -> Result<W
     Ok(w)
 }
 
+/// A step of a walk of the tape (`walk`): a node opened (`Some`: its kind, an index of `KINDS`; its field, of `FIELDS`
+/// from 1, 0 none; its start and end), or the innermost open node closed (`None`).
+pub type Step = Option<(u16, u16, u32, u32)>;
+
+/// `src`'s preprocessor tape as a walk (a tape writer of another table's, the engine's): each node opened in preorder
+/// and closed once its subtree is told (`Step`), the root (`pp`, the whole file) first. The nodes `image` writes, in its
+/// order.
+pub fn walk<E>(src: &[u8], opts: Options, each: &mut dyn FnMut(Step) -> Result<(), E>) -> Result<(), E> {
+    let nodes = nodes(src, opts);
+    let kf = |key: u32| ((key & ((1 << rerail_tape_format::KIND_BITS) - 1)) as u16, (key >> rerail_tape_format::KIND_BITS) as u16);
+    each(Some((PP, 0, 0, src.len() as u32)))?;
+    let mut ends: Vec<u32> = Vec::new();
+    for n in &nodes {
+        while ends.last().is_some_and(|&e| e <= n.start) {
+            ends.pop();
+            each(None)?;
+        }
+        let (kind, field) = kf(n.key);
+        each(Some((kind, field, n.start, n.end)))?;
+        if n.rank == 3 {
+            each(None)?;
+        } else {
+            ends.push(n.end);
+        }
+    }
+    for _ in ends {
+        each(None)?;
+    }
+    each(None)
+}
+
 /// A directive as a tape gives it: its kind's name, its bytes, and the conditional directive that
 /// opened the group it sits in (`c_cond_parent`, as `directives::Directive::parent`).
 #[derive(Clone, Debug, PartialEq, Eq)]

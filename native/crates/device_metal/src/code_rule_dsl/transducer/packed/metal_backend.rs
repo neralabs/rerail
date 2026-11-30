@@ -188,17 +188,17 @@ pub fn prepare_anchor_scan_with_eligibility(
     u32::try_from(table.nodes).map_err(|_| Error::BackendFailure)?;
     // UKL (decision 0440 step C): one thread a node, its document found among the views.
     let source = format!(
-        r#"{view}
+        r#"{view}#include <ukl/tape_view.h>
 typedef struct AnchorArgs {{ uint32_t count; uint32_t documents; }} AnchorArgs;
 UKL_REFLECT_STRUCT(AnchorArgs, count, documents)
-DEFINE_KERNEL2(anchor_scan, anchors,
-               ROBUFFER, DocView,  docs,         "[args.documents]",
-               ROBUFFER, uint32_t, groupEnabled, "[args.documents * {group_words}]",
-               RWBUFFER, uint32_t, hits,         "[2 * args.count]",
-               RWBUFFER, uint32_t, hitCount,     "[1]",
-               ARGS,     AnchorArgs, args,       ,
-               ROBUFFER, uint8_t,  chunk,        "[slab]",
-               GID0,     uint32_t, id,           )
+UKL_DEFINE_KERNEL(anchor_scan, anchors,
+                  ROBUFFER, DocView,  docs,         "[args.documents]",
+                  ROBUFFER, uint32_t, groupEnabled, "[args.documents * {group_words}]",
+                  RWBUFFER, uint32_t, hits,         "[2 * args.count]",
+                  RWBUFFER, uint32_t, hitCount,     "[1]",
+                  ARGS,     AnchorArgs, args,       ,
+                  ROBUFFER, uint8_t,  chunk,        "[slab]",
+                  GID0,     uint32_t, id,           )
 {{
  if(id>=args.count)return;
  uint32_t file=doc_index(docs,args.documents,id);
@@ -273,7 +273,7 @@ impl PreparedAnchorScan {
         let _evaluation = evaluation_scope();
         let dispatch_started = std::time::Instant::now();
         let count = self.table.nodes as u32;
-        let block = self.table.block.as_ref().ok_or(Error::BackendFailure)?;
+        let chunk = self.table.chunk().ok_or(Error::BackendFailure)?;
         // One launch is the complete anchor-selection phase, after the hit count is zeroed.
         let mut command = rerail_metal::lane::Command::new("anchor_selection");
         command.fill(&self.hit_count, 0, 1, 0);
@@ -284,16 +284,17 @@ impl PreparedAnchorScan {
             .buffer("hits", &self.hits)
             .buffer("hitCount", &self.hit_count)
             .value("args", &AnchorArgs { count, documents: self.table.views.len() as u32 })
-            .buffer("chunk", block.device_buffer());
-        for slab in &self.table.slabs {
+            .buffer("chunk", chunk);
+        // Every slab its documents lie in, read through the table of bases (decision 0740), and the 16z cache.
+        for slab in self.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = &self.table.cache {
+        if let Some(cache) = self.table.cache() {
             launch = launch.uses(cache);
         }
         launch.threads(u64::from(count), 64);
         command.run()?;
-        if self.table.cache.as_ref().is_some_and(|cache| rerail_metal::slabs::zcache_failed(cache) != 0) {
+        if self.table.cache().is_some_and(|cache| rerail_metal::slabs::zcache_failed(cache) != 0) {
             return Err(Error::BackendCapacity);
         }
         let dispatch_and_wait = dispatch_started.elapsed();

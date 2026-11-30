@@ -10,8 +10,9 @@ build); by hand:
 
 Only Rerail's cargo target directories the farm saw a build in (`farm.tidy` records them), and
 only what a build makes again; never one a cargo build is running in (its profile's `.cargo-lock`
-is held while the removal runs). In order, each stage over the targets least recently built first,
-until enough is free:
+is held while the removal runs). First the trash (farm 65): what agents moved into `/tmp/ai-trash`
+(they move what they delete there, never `rm` it) more than 2 hours ago, the oldest first. Then, in
+order, each stage over the targets least recently built first, until enough is free:
 
   1. a profile's `incremental` state, in targets not built for 30 minutes (each crate then
      compiles whole once: about a minute for the engine);
@@ -47,6 +48,8 @@ STAGES = [
 ]
 LOG = farm.state("free-local.log")
 NOTIFY_SECONDS = 3600
+TRASH = "/private/tmp/ai-trash"
+TRASH_HOURS = 2
 
 
 def say(message):
@@ -137,6 +140,39 @@ def remove(path, profile, dry):
             lock.close()
 
 
+def trash():
+    """This user's entries in the trash moved there over TRASH_HOURS ago: (moved, path), oldest
+    first. A rename sets the entry's change time, so that is when it was moved in."""
+    out = []
+    try:
+        names = os.listdir(TRASH)
+    except OSError:
+        return out
+    for name in names:
+        p = os.path.join(TRASH, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if st.st_uid == os.getuid() and time.time() - st.st_ctime > TRASH_HOURS * 3600:
+            out.append((st.st_ctime, p))
+    return sorted(out)
+
+
+def empty(path, dry):
+    """Removes one trash entry: the bytes freed."""
+    size = blocks(path)
+    if not dry:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    return size
+
+
 def candidates(stage, target):
     """What `stage` removes of `target`: (path, its profile)."""
     if stage == "incremental state":
@@ -159,9 +195,17 @@ def main(argv):
         if dry:
             print(f"free-local: {free:.0f} GB free, not under {floor:.0f}: nothing to do (--floor to see a plan)")
         return
-    say(f"{free:.0f} GB free, under {floor}: freeing Rerail's builds to {goal}{' (dry run)' if dry else ''}")
+    say(f"{free:.0f} GB free, under {floor}: freeing the trash and Rerail's builds to {goal}{' (dry run)' if dry else ''}")
     freed, done = 0, []
     now = time.time()
+    for moved, path in trash():
+        if free >= goal:
+            break
+        got = empty(path, dry)
+        freed += got
+        free = free_gb() if not dry else free + got / 1e9
+        done.append(f"trash, {os.path.basename(path)}: {got / 1e9:.1f} GB")
+        say(f"{'would empty' if dry else 'emptied'} {done[-1]} (moved there {(now - moved) / 3600:.1f} h ago); {free:.0f} GB free")
     for stage, idle_hours in STAGES:
         for when, target in targets():
             if free >= goal:
@@ -185,9 +229,9 @@ def main(argv):
         if free >= goal:
             break
     if free >= goal:
-        summary = f"freed {freed / 1e9:.0f} GB of Rerail's builds ({len(done)} removals); {free:.0f} GB free"
+        summary = f"freed {freed / 1e9:.0f} GB of the trash and Rerail's builds ({len(done)} removals); {free:.0f} GB free"
     else:
-        summary = (f"freed {freed / 1e9:.0f} GB of Rerail's builds and found no more it may remove; {free:.0f} GB free, "
+        summary = (f"freed {freed / 1e9:.0f} GB of the trash and Rerail's builds and found no more it may remove; {free:.0f} GB free, "
                    f"under {goal}: the rest of the disk is other data, or builds made in the last 30 minutes")
     say(summary)
     stamp = farm.state("free-local.notified")

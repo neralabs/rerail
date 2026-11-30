@@ -831,6 +831,18 @@ empty(r,k) :- selected(r,k), !member(r,k,_).
     }
 }
 
+/// `.rerail`'s arithmetic takes two arguments, but t17's `@sub` any number (`a − b − c`, folded); another count is
+/// refused by name.
+#[test]
+fn arithmetic_of_another_count_is_refused() {
+    let e = parse(".decl a(x: number)\n.output a\na(x) :- x = @add(3, 2, 1).").unwrap_err().to_string();
+    assert!(e.contains("@add takes two arguments, not 3"), "{e}");
+    parse(".decl a(x: number)\n.output a\na(x) :- x = @sub(3, 2, 1).").unwrap();
+    // SQL's `substr(s, y)` is not `.rerail`'s `@substr(s, start, length)`.
+    let e = parse(".decl a(x: symbol)\n.output a\na(x) :- x = @substr(\"abc\", 2).").unwrap_err().to_string();
+    assert!(e.contains("@substr takes three arguments"), "{e}");
+}
+
 /// What is not lowered yet says so by name. A `must` head needs its relation declared `must, may`; a `.violation`
 /// at a span or loc whose values can be spans the engine does not make lowers (such a row has no `docof`, and so no
 /// finding).
@@ -1113,7 +1125,8 @@ fn without_requests(p: &Version) -> Arc<Version> {
 }
 
 /// Decision 0729's rules 2, 3 and 4, refused at load (`rr::document_rules`), as its lints find them in a rule file:
-/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads. A printed program keeps its `doc` columns, so it loads
+/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads (a finding's too:
+/// `.violation … cross_file`, the run's findings, decision 0729 rule 3; undeclared, the split refuses its rule, RR323). A printed program keeps its `doc` columns, so it loads
 /// again (the round trip a handed or combined program takes).
 #[test]
 fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
@@ -1139,12 +1152,15 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
         assert!(err.contains(code) && err.contains("decision 0729"), "{code}: {err}");
     }
-    // The rewrites: a relation that names its document, and a relation of names a stage makes.
+    // The rewrites: a relation that names its document, and a relation of names a stage makes. Two reads tied by
+    // `@doc(a) = @doc(b)` (through `b = c`, as the JSON translator writes its metavariables) are one document's.
     let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(m: symbol) cross_file staged\nnamed(m) :- imp(_, m).\n\
         .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
         .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
+        .decl same_doc(m: symbol)\nsame_doc(m) :- node(_, a, \"def\", _, _), text(a, m), node(_, c, \"import\", _, _), b = c, text(b, m), @doc(a) = @doc(b).\n\
         .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
-        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n");
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, same_doc, ls, gone\n\
+        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n");
     let v = parse(&good).unwrap();
     let printed = print_version(&v).unwrap();
     assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
@@ -1817,7 +1833,9 @@ P(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "builtins.len").
     assert_eq!(files, ["a_plain.py", "e_strann.py"], "each file's `len` call, the one with a string annotation too: {result:#}");
 }
 
-/// Empty scopes still run global absence checks; they must not become a planning error or an early return.
+/// Empty scopes still run global absence checks; they must not become a planning error or an early return. The
+/// finding is the run's (`cross_file`, decision 0729 rule 3), and reads a document's facts through a file's own
+/// relation (`present`): the cross part reads no base relation (0727).
 #[test]
 fn empty_corpora_run_global_absence_findings() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("emptyrr");
@@ -1826,8 +1844,10 @@ fn empty_corpora_run_global_absence_findings() {
     let policy = dir.join("rule.rerail");
     std::fs::write(&policy, r#"
 .policy "empty-contract" revision 1
-.violation Missing(at: place) code "MISSING" "required file is absent"
-Missing(@place("required.py", 1)) :- !doc(_, "required.py", _).
+.decl present(p: symbol)
+present(p) :- doc(_, p, _).
+.violation Missing(at: place) cross_file code "MISSING" "required file is absent"
+Missing(@place("required.py", 1)) :- !present("required.py").
 "#).unwrap();
     let result = crate::code_rule_dsl::tools::run_rr(&policy, &corpus, &dir.join("out"), &serde_json::Value::Null).unwrap();
     assert_eq!(result["files"], 0);
@@ -2198,38 +2218,6 @@ unit(x, s) :- def_digest(n, s), field(n, "name", i), text(i, x).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Node ids per definition (decision 0083 §3, `RERAIL_NODE_IDS=definition`): a line added in one function's body
-/// renumbers that function's nodes only, where preorder ids renumber every node after it. Counted over `kind` and
-/// `parent` rows as output (`path:id`); run once under each scheme (the scheme is the process's).
-#[test]
-fn definition_ids_keep_other_definitions_rows_across_a_body_edit() {
-    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("defids");
-    let rows = |source: &str| -> std::collections::BTreeSet<Vec<String>> {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.py"), source).unwrap();
-        let rule = dir.join("d.rerail");
-        std::fs::write(&rule, ".decl k(n: node, s: symbol)\nk(n, s) :- kind(n, s).\n.decl p(n: node, q: node, i: number)\np(n, q, i) :- child(n, q, i).\n.output k, p\n").unwrap();
-        let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-        let out = dir.join("out");
-        crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
-        ["k", "p"].iter().flat_map(|r| crate::code_rule_dsl::logic::plan::output::shown(&out, r).unwrap().into_iter().map(|row| std::iter::once((*r).to_owned()).chain(row).collect::<Vec<_>>()).collect::<Vec<_>>()).collect()
-    };
-    let body = |extra: &str| format!("import os\n\ndef f(a):\n    {extra}return a + 1\n\nclass C:\n    def m(self, x):\n        return [x, x * 2]\n\n    def n(self):\n        return {{1: 2}}\n\ndef g():\n    return os.path.join('a', 'b')\n");
-    let before = rows(&body(""));
-    let after = rows(&body("y = 2\n    "));
-    let changed = before.symmetric_difference(&after).count();
-    let definition = crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
-    eprintln!("node ids {}: {} rows before, {} after, {changed} differ", if definition { "per definition" } else { "preorder" }, before.len(), after.len());
-    if definition {
-        // `f`'s own nodes from the new statement on, and nothing of `C`, `m`, `n`, `g` or the module's import.
-        assert!(changed <= 30, "{changed} rows differ");
-    } else {
-        assert!(changed > before.len() / 2, "{changed} rows differ");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// `match_all` and `match` with captures (`core.rerail`): over a `source` or `src_line` span each group is a span, with
 /// its text and line (`rx_span`); over a symbol, `match_all` gives a row per match with its groups' text.
 #[test]
@@ -2435,6 +2423,33 @@ in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all("
     assert_eq!(read("comma"), [["1", "3"], ["1", "6"]]);
     assert_eq!(read("in_node"), [["(a, b, c)", "2"], ["(d)", "0"]]);
     assert_eq!(read("in_text"), [["(a, b, c)", "2"], ["(d)", "0"]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A typed regex prints by its subject's type (decision 0724 §4): `line_regex_match` and the rest lower to the engine's
+/// `match_all` and `match_group`, which a `.rerail` program may not write over a place, so a printed program that
+/// wrote them was refused when parsed again (a test's program flattened by `print_version`).
+#[test]
+fn a_typed_regex_prints_by_its_subjects_type() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("typedregex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("m.rerail");
+    std::fs::write(&rule, r#"#include "core.rerail"
+.decl todo(l: number)
+todo(l) :- document_source(_, sp), line_regex_match("TODO", sp, m), place_line_number(m, l).
+.decl comma(l: number)
+comma(l) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l).
+.decl named(s: symbol)
+named(s) :- document_source(_, sp), line_regex_match("(?<x>a)b", sp, m), match_regex_group("(?<y>a)", m, mm, "y", g), place_text(g, s).
+.output todo, comma, named
+"#).unwrap();
+    let printed = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    for typed in ["line_regex_match(", "match_regex_group("] {
+        assert!(printed.contains(typed), "{typed} printed: {printed}");
+    }
+    let again = dir.join("again.rerail");
+    std::fs::write(&again, &printed).unwrap();
+    crate::code_rule_dsl::logic::rr::parse_file_version(&again).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3668,6 +3683,37 @@ Call(c) :- node(_, c, "call", _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A finding of the run (`@place` of a stated path, binding no document) under `.scope report dirs`: its rule writes
+/// the finding itself, once, reading the scope's drop at any document (`doc_key`'s run-level rule, decision 0729 rule
+/// 2), its head the finding's own relation. Each document's copy read the drop of `p` at that document, which only
+/// `p`'s holds: every other kept the finding outside the scope (`file-length`'s, the data layer's FILE_LENGTH).
+#[test]
+fn a_finding_of_the_run_is_written_once_and_dropped_outside_its_scope() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("scope-run-level");
+    for p in ["impl/a.py", "impl/c.py", "other/b.py"] {
+        std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(p), "f()\n").unwrap();
+    }
+    let program = r#"
+.policy "t:scope-run-level" revision 1
+.language python
+.scope report dirs "impl"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl line(n: node, l: number)
+.decl doc(d: number, path: symbol, module: symbol)
+.input node, line, doc
+.decl want(p: symbol)
+want("impl/a.py"). want("other/b.py").
+.violation Fixed(at: place) "fixed"
+Fixed(@place(p, 1)) :- want(p).
+"#;
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().iter().map(|r| r[3].clone()).collect();
+    assert_eq!(got, ["impl/a.py"], "once, inside the scope alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The other `.scope` forms (O117): `dirs option("…")` takes its directories from the run's options, `text` reads
 /// documents of no grammar as text only (lines, no tree), `report dirs` drops findings outside its directories while
 /// facts still come from the whole scope, and `embedded false` is `.guests off`.
@@ -3823,7 +3869,9 @@ group(n) :- n = count : { order(_, _) }.
 
 /// The native steps a string rule takes: a concatenation (`q = cat("m", ".", x)`), a split read back
 /// (`split_dot`'s `$s = @cat($m, $x)`), a set of constant patterns (`contains(…, {…})` once they are symbols) and
-/// a set membership (`x = "a" ; x = "b"` as `@equals`). Their rows are the SQL backend's.
+/// a set membership (`x = "a" ; x = "b"` as `@equals`). Their rows are the SQL backend's. A split after the atom
+/// that binds its whole is fused into the atom's row program (`rowcode::Call::part`): at the last "." of a whole
+/// with dots in its first part (`deep`), and `""` and the whole of one with none (`bare`), as the walk splits.
 #[test]
 fn string_steps_give_the_rows_sql_gives() {
     let rule = r#"
@@ -3837,14 +3885,101 @@ last(n, x) :- dotted(n, q), split_dot(q, m, x), m != "".
 hit(x) :- ident(_, x), (contains("ol", x) ; contains("et", x)).
 .decl one(x: symbol)
 one(x) :- ident(_, x), (x = "alpha" ; x = "beta").
-.output last, hit, one
+.decl nested(n: node, q: symbol)
+nested(n, q) :- ident(n, x), q = cat("p.m", ".", x).
+.decl deep(m: symbol, x: symbol)
+deep(m, x) :- nested(_, q), split_dot(q, m, x).
+.decl bare(m: symbol, x: symbol)
+bare(m, x) :- ident(_, q), split_dot(q, m, x).
+.output last, hit, one, deep, bare
 "#;
-    let [last, hit, one] = <[Vec<Vec<String>>; 3]>::try_from(guests_run("stringsteps", &[("a.py", "alpha = beta + gamma\nwolf = 1\n")], rule, &["last", "hit", "one"])).unwrap();
+    let [last, hit, one, deep, bare] = <[Vec<Vec<String>>; 5]>::try_from(guests_run("stringsteps", &[("a.py", "alpha = beta + gamma\nwolf = 1\n")], rule, &["last", "hit", "one", "deep", "bare"])).unwrap();
+    let sorted = |mut v: Vec<Vec<String>>| {
+        v.sort();
+        v
+    };
+    let words = ["alpha", "beta", "gamma", "wolf"];
+    assert_eq!(sorted(deep), words.map(|w| vec!["p.m".to_owned(), w.to_owned()]));
+    assert_eq!(sorted(bare), words.map(|w| vec![String::new(), w.to_owned()]));
     let mut words: Vec<String> = last.iter().map(|l| l[1].clone()).collect();
     words.sort();
     assert_eq!(words, ["alpha", "beta", "gamma", "wolf"]);
     assert_eq!(hit, [["beta"], ["wolf"]]);
     assert_eq!(one, [["alpha"], ["beta"]]);
+}
+
+/// Decision 0091 at its least: a policy of one rule over a base relation (`kind`), scoped to one file, beside a policy
+/// of no scope. Combined, its findings are its alone, of its file only: its read is guarded (`!rr_scope_not(d)`).
+/// The data layer of 2026-11-27 lost it: SBC's and LCB's findings in files outside their scopes, beside
+/// `noqa-sec-ratchet`.
+#[test]
+fn a_scoped_policys_findings_beside_an_unscoped_one_stay_in_its_scope() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("scope-beside");
+    for (p, text) in [("keep/a.py", "def f():\n    pass\n"), ("other/b.py", "def g():\n    pass\n")] {
+        std::fs::create_dir_all(dir.join("src").join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join("src").join(p), text).unwrap();
+    }
+    let policy = |name: &str, body: &str| -> String {
+        let rule = dir.join(format!("{name}.rerail"));
+        std::fs::write(&rule, format!(".policy \"t:{name}\" revision 1\n.language python\n{body}\n")).unwrap();
+        crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
+    };
+    let s = policy("s", ".scope include \"keep/a.py\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
+    let t = policy("t", ".violation T1(at: node) \"a pass\"\nT1(p) :- kind(p, \"pass_statement\").");
+    let run = |programs: &[&str], out: &str| -> Vec<String> {
+        let out = dir.join(out);
+        crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let mut got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap_or_default().iter().map(|r| format!("{}:{}", r[1], r[3])).collect();
+        got.sort();
+        got
+    };
+    let alone: Vec<String> = [run(&[&s], "out-s"), run(&[&t], "out-t")].concat();
+    assert_eq!(alone, ["S1:keep/a.py", "T1:keep/a.py", "T1:other/b.py"]);
+    let combined = crate::code_rule_dsl::logic::plan::corpus::combine(&[&s, &t]).unwrap().heads_and_reads();
+    assert!(
+        combined.iter().any(|(h, reads)| h == "p0_S1" && reads.iter().any(|(neg, x)| *neg && x == "p0_rr_scope_not")),
+        "S1's read is guarded: {:?}",
+        combined.iter().filter(|(h, _)| h.starts_with("p0_")).collect::<Vec<_>>()
+    );
+    let mut both = run(&[&s, &t], "out-st");
+    both.sort();
+    assert_eq!(both, alone, "each policy's findings are its alone, S1's in its scope");
+    // And its head made of its scope's rows alone, not filtered when the findings are written.
+    let head: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&dir.join("out-st"), "p0_S1").unwrap_or_default().iter().map(|r| r[0].split(':').next().unwrap_or("").to_owned()).collect();
+    assert_eq!(head, ["keep/a.py"], "S1's head, its scope's rows");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decisions 0091 and 0677: a policy that reads guests (its library's `.context`, so a finding's node may be a guest's,
+/// placed through `rr_placed_line`) beside a scoped policy with a `@place` finding: each finding is made per file,
+/// as when each runs alone, and no node reaches the cross part.
+#[test]
+fn a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("guests-beside-place");
+    for (p, text) in [("keep/a.py", "def f():\n    pass\n"), ("other/b.py", "def g():\n    pass\n")] {
+        std::fs::create_dir_all(dir.join("src").join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join("src").join(p), text).unwrap();
+    }
+    let policy = |name: &str, body: &str| -> String {
+        let rule = dir.join(format!("{name}.rerail"));
+        std::fs::write(&rule, format!(".policy \"t:{name}\" revision 1\n.language python\n{body}\n")).unwrap();
+        crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
+    };
+    let s = policy("s", "#include \"python/ast.rerail\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
+    // `M` reads the run's `file` and binds no document: the run's finding, declared `cross_file` (decision 0729 rule 3).
+    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) cross_file \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
+    let run = |programs: &[&str], out: &str| -> Vec<String> {
+        let out = dir.join(out);
+        crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let mut got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap_or_default().iter().map(|r| format!("{}:{}", r[1], r[3])).collect();
+        got.sort();
+        got
+    };
+    let mut alone: Vec<String> = [run(&[&s], "out-s"), run(&[&t], "out-t")].concat();
+    alone.sort();
+    assert_eq!(alone, ["M:x.json", "S1:keep/a.py", "S1:other/b.py"]);
+    assert_eq!(run(&[&s, &t], "out-st"), alone, "each policy's findings, combined as alone");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Decision 0091: in a combined run, an included library's relations are one copy for the run, made over every
@@ -3898,8 +4033,8 @@ def_at(f, s) :- kind(f, "function_definition"), field(f, "name", n), text(n, s).
 
 /// Decision 0091 with the libraries held once (0089): the library is a part of its own, under its own names, made
 /// over every document read; each policy's rules still see only its scope. Policy B's cross-file rule (a name called
-/// in two documents, by the documents: their nodes would cross, decision 0677) would join a call only A's scope reads
-/// if the library's rows reached it unguarded.
+/// in two files, counted by name: no node and no document crosses, decision 0677) would count a call only A's scope
+/// reads if the library's rows reached it unguarded.
 #[test]
 fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("held-once");
@@ -3925,6 +4060,10 @@ fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     assert!(!rules_of("call_name").is_empty() && rules_of("p0_call_name").is_empty(), "the library is held once, under its own names");
     assert!(rules_of("call_name").iter().all(|(_, reads)| reads.iter().all(|(_, x)| !x.contains("rr_scope_"))), "the library's rules are unguarded");
     assert!(combined.iter().any(|(h, reads)| h.starts_with("p1_") && reads.iter().any(|(neg, x)| *neg && x == "p1_rr_scope_not")), "B's rule is guarded");
+    // A name called in two of B's files: each call found in its own file, from the count of files by name (`twice`,
+    // names alone: staged before the program, decision 0709), A's call of it still not counted.
+    std::fs::write(dir.join("src/b/z.py"), "f()\n").unwrap();
+    assert_eq!(run(&[&a, &b], "out-ab2"), ["Dup:b/y.py", "Dup:b/z.py", "Fn:a/x.py"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3968,7 +4107,7 @@ fn a_nested_aggregate_keeps_the_rules_variables_it_reads() {
 
 /// Rules that order nodes by id mean what they did under preorder ids (decision 0094 §2, `lower::order_nodes`):
 /// nodes in different granules (module statements, functions, classes) compare and aggregate by their preorder
-/// keys. Each pair `x` before `x` and the last `x` are by line, under either numbering.
+/// keys. Each pair `x` before `x` and the file's last and first `x` are by line, under either numbering.
 #[test]
 fn ordering_nodes_follows_preorder_across_granules() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("nodeorder");
@@ -3997,8 +4136,9 @@ first(l) :- m = min k : { xs(k) }, node_line_number(m, l).
     want.sort_unstable();
     want.dedup();
     assert_eq!(read("before"), want);
-    assert_eq!(read("last"), [["10"]]);
-    assert_eq!(read("first"), [["1"]]);
+    let line_of = |rel: &str| read(rel).iter().map(|r| r.last().cloned().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(line_of("last"), ["10"]);
+    assert_eq!(line_of("first"), ["1"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4119,12 +4259,17 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
-    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread.
+    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread, and the
+    // test's run context (`run_state::Carry`): its own store among it. Without it a thread is no test's, its runs used
+    // the process's store, the one every other test process's unnamed threads used too, and waited on their leases
+    // (a lowering of half a second held for minutes once the crate's tests ran together).
     let object = crate::code_rule_dsl::logic::profile::shared_here();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 let _within = crate::code_rule_dsl::logic::profile::within(std::sync::Arc::clone(&object));
+                let _carried = carry.enter();
                 loop {
                     let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(item) = items.get(at) else { break };
@@ -5517,10 +5662,10 @@ fn aggregate_demand_is_placed_on_the_version() {
     assert!(s.iter().all(|x| x.contains("!") && !x.contains("count")), "a count of zero is an anti-join: {s:?}");
 }
 
-/// The lowering tail's node rewrites run on a modular text's version (decision 0281's path, step 7b): two nodes compared
-/// by their preorder keys (`node_order`), a `max` over nodes taken through a helper named by its content (`rr_ordered_<digest>`), as
-/// `lowering_tail::OrderNodes` makes them, and a tree axis read declared an input (`lowering_tail::DeclareAxes`); a debug build checks the
-/// image against the tree's (`link_seeded_version`).
+/// The lowering tail's node rewrites run on a modular text's version (decision 0281's path, step 7b): a tree axis read
+/// declared an input (`lowering_tail::DeclareAxes`); a debug build checks the image against the tree's
+/// (`link_seeded_version`). Two nodes compared, and a `max` over nodes, stay as written: a node id is its tape
+/// position, in preorder (decision 0724 §1).
 #[test]
 fn finishs_rewrites_run_on_the_version() {
     let src = concat!(
@@ -5532,15 +5677,14 @@ fn finishs_rewrites_run_on_the_version() {
         "last(m) :- m = max k : { xs(k) }.\n",
         "owner(n, a) :- xs(n), inside(n, a, \"module\").\n",
     );
-    assert!(crate::code_rule_dsl::logic::front::orders_nodes(), "node ids per definition");
     let files = super::read_text(src).unwrap().files().expect("a modular text");
     let library = super::lower_library(&files, None).unwrap();
     let scoped = library.scoped(&files);
     let v = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
     let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
     let before = rules.iter().find(|x| x.starts_with("before(")).expect("before's rule");
-    assert!(before.contains("node_order("), "{before}");
-    assert!(rules.iter().any(|x| x.starts_with("rr_ordered_")), "the max's helper: {rules:#?}");
+    assert!(!before.contains("node_order("), "{before}");
+    assert!(!rules.iter().any(|x| x.starts_with("rr_ordered_")), "no helper of the max: {rules:#?}");
     let owner = rules.iter().find(|x| x.starts_with("owner(")).expect("owner's rule");
     let axis = owner.split(|c: char| !(c.is_alphanumeric() || c == '_')).find(|w| w.starts_with("rr_inside_")).unwrap_or_else(|| panic!("an axis read: {owner}"));
     assert!(v.input_names().iter().any(|i| i == axis) && v.declares(axis), "the axis {axis} an input: {:?}", v.input_names());

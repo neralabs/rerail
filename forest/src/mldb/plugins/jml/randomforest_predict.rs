@@ -22,7 +22,7 @@ use crate::jml::decision_tree::DecisionTree;
 use crate::jml::split::Op;
 use crate::jml::tree::{Ptr, Tree};
 use crate::memory_region::Pod;
-use crate::randomforest_kernels_grid::kernel;
+use crate::randomforest_kernels_metal::kernel;
 use crate::randomforest_procedure::Forest;
 
 /// The rows to predict: per feature (in the feature space's column order), the rows' buckets.
@@ -300,10 +300,16 @@ impl FlatColumns {
     }
 }
 
+/// The threads of a prediction group: `predictForestKernel`'s `threadsPerGroup` row (rows times their lanes).
+pub fn predict_group_threads() -> u32 {
+    let k = crate::randomforest_kernels_metal::declared::KERNELS.iter().find(|k| k.name == "predictForestKernel").expect("predictForestKernel is declared");
+    k.row("threadsPerGroup").and_then(|r| r.bounds.parse().ok()).expect("predictForestKernel's threadsPerGroup row is a number")
+}
+
 /// The threads a row takes in `predictForestKernel`: enough that a batch keeps the device's threads busy (about
 /// 64k of them), at most one a tree and at most the group's threads; a power of 2.
 pub fn lanes_per_row(num_rows: usize, num_trees: usize) -> u32 {
-    let group = crate::randomforest_kernels_grid::PREDICT_GROUP_THREADS as usize;
+    let group = predict_group_threads() as usize;
     let want = (65536 / num_rows.max(1)).clamp(1, group).min(num_trees.max(1).next_power_of_two());
     // The largest power of 2 not above `want`.
     1 << (usize::BITS - 1 - want.leading_zeros())
@@ -851,7 +857,7 @@ impl DeviceForest {
             }
         }
         let d_data = kept::<u32>(device, &mut scratch.data, stride * columns.len() + 1);
-        let k = kernel("rowBuckets")?;
+        let k = kernel("rowBucketsKernel")?;
         let buffers: [(&str, &crate::device::BufferRef); 6] =
             [("columns", &d_columns), ("numbers", &d_numbers), ("codes", &d_codes), ("splitKeys", &b.split_keys), ("codeTables", &d_tables), ("bucketDataOut", &d_data)];
         let key = (num_rows, stride);
@@ -904,7 +910,7 @@ impl DeviceForest {
     ) -> Result<(), String> {
         use ComputeKernelArgument::{Buffer as B, Int};
         let items = num_rows * self.num_forests as usize;
-        let k = kernel("predictForest")?;
+        let k = kernel("predictForestKernel")?;
         let lanes = lanes_per_row(items, self.max_trees as usize);
         let buffers: [(&str, &crate::device::BufferRef); 8] = [
             ("bucketData", d_data),
@@ -987,7 +993,7 @@ impl DeviceForest {
             *v += 1;
             (e.clone(), *v)
         };
-        let k = kernel("rowBuckets")?;
+        let k = kernel("rowBucketsKernel")?;
         let buffers: [(&str, &crate::device::BufferRef); 6] =
             [("columns", &bufs.columns), ("numbers", &bufs.numbers), ("codes", &bufs.codes), ("splitKeys", &b.split_keys), ("codeTables", &bufs.tables), ("bucketDataOut", &bufs.data)];
         let key = (rows, stride);
@@ -1882,7 +1888,7 @@ mod tests {
             phase(0, &mut t);
             let mut queue = ComputeQueue::new(&shared.queue);
             phase(1, &mut t);
-            let k = kernel("predictForest").unwrap();
+            let k = kernel("predictForestKernel").unwrap();
             let mut ctx = queue.new_bind_context(k.function);
             phase(2, &mut t);
             k.enqueue(&[

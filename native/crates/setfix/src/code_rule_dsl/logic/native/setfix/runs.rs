@@ -589,8 +589,8 @@ impl Run {
         }
     }
 
-    /// Runs of rows in place that meet in order (`Index::joined_in_place`) as one: rows `lo..hi`, their prints
-    /// joined (prints where each has them), its fences made once; the run `merge` makes of them two at a time.
+    /// Runs of rows in place that meet in order (`Index::joined_in_place`) as one: rows `lo..hi`, their prints joined
+    /// (where each has them), its fences made once; the run `merge` makes of them two at a time.
     fn rows_joined<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], runs: &[Arc<Run>]) -> Run {
         let lo = match runs[0].ids { Ids::Rows(lo, _) => lo, Ids::List(_) => unreachable!("runs of rows in place") };
         let hi = match runs[runs.len() - 1].ids { Ids::Rows(_, hi) => hi, Ids::List(_) => unreachable!("runs of rows in place") };
@@ -1246,6 +1246,18 @@ impl Index {
         Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0 }
     }
 
+    /// The order on every column (`0..k`) of `n` rows that lie strictly sorted on columns 0, 1, … in turn (a kept
+    /// entry's canonical order, `packed::prepare_rows`, the value order an index's is): the rows themselves, so no
+    /// list is kept (decision 0180) and none sorted (`Rel::based` sorted every kept recursive relation's rows in each
+    /// process).
+    /// A run of the rows in place as any known sorted range is (`add_run_in`), its fences made: a probe finds its
+    /// block by them (`held_sorted`), and a run without them panicked at the first probe past its first block.
+    pub(super) fn of_lex<D: RowData + ?Sized>(data: &D, k: usize, n: u32) -> Index {
+        let mut ix = Index::new((0..k).collect());
+        ix.add_run_in(data, k, 0, n as usize, 0, &[(0, n)]);
+        ix
+    }
+
     /// Its runs as one run, merged where they are several (decision 0478 step 5b: a frozen relation's order is one
     /// sorted order in its block), with its columns and whether it is printed; `None` with no runs.
     pub(super) fn into_one<D: RowData + ?Sized>(mut self, data: &D, k: usize) -> Option<(Vector<usize>, usize, Run)> {
@@ -1398,8 +1410,8 @@ impl Index {
     }
 
     /// `parts` (in row order) with each chain of runs of rows in place that meet in order joined into one run of rows
-    /// in place, as `Run::merge` joins two (the first's last row not past the second's first), built once: its
-    /// prints joined once and its fences made once over its rows. Joined two at a time, a run a round of a device
+    /// in place, as `Run::merge` joins two (the first's last row not past the second's first), built once: its prints
+    /// joined once and its fences made once over its rows. Joined two at a time, a run a round of a device
     /// fixpoint was built again at each join, its rows' every round over.
     fn joined_in_place<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], parts: Vec<Arc<Run>>) -> Vec<Arc<Run>> {
         let meets = |a: &Run, b: &Run| match (&a.ids, &b.ids) {
@@ -1437,8 +1449,8 @@ impl Index {
     }
 
     /// `parts` merged into one, as `merged` merges them (runs of rows in place that meet joined first, then by the
-    /// order on `cols`, then id), each id's key read once: its values on `cols`,
-    /// into arrays the merges compare, smallest runs first. No row is read while they merge.
+    /// order on `cols`, then id), each id's key read once: its values on `cols` (an order is by value, decision
+    /// 0187 P1), into arrays the merges compare, smallest runs first. No row is read while they merge.
     fn merged_keyed<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], parts: Vec<Arc<Run>>) -> Run {
         let mut joined = Self::joined_in_place(data, k, cols, parts);
         if joined.len() == 1 {
@@ -1765,6 +1777,45 @@ mod index_spike;
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Rows that lie strictly sorted on every column in turn (a kept entry's canonical order) give `Index::of_lex`,
+    /// the rows as they lie, the order on every column a sort of the rows gives: the same ids in the same order.
+    /// Column 0 holds node-like ids (a document in the high bits), a negative value, and values many rows share.
+    #[test]
+    fn an_order_of_rows_in_lex_order_is_the_sorted_order() {
+        let k = 3;
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut rows: Vec<[i64; 3]> = (0..5000).map(|_| {
+            let r = next();
+            let lead = if r % 97 == 0 { -5 } else { ((r >> 8) % 40) as i64 * (1 << 32) + ((r >> 20) % 30) as i64 };
+            [lead, ((r >> 32) % 7) as i64, ((r >> 40) % 50) as i64]
+        }).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let data: Vec<i64> = rows.iter().flatten().copied().collect();
+        let n = rows.len() as u32;
+        let lex = Index::of_lex(&data[..], k, n);
+        let mut sorted = Index::new((0..k).collect());
+        sorted.add_run(&data[..], k, 0, n as usize, 0);
+        let (a, b) = (&lex.runs[0].0, &sorted.runs[0].0);
+        assert_eq!(a.ids.iter().collect::<Vec<_>>(), b.ids.iter().collect::<Vec<_>>(), "the ids in the sorted order");
+        assert!(matches!(a.ids, Ids::Rows(0, m) if m == n), "the rows in place, no list");
+        assert_eq!(a.fences.iter().collect::<Vec<_>>(), b.fences.iter().collect::<Vec<_>>(), "fenced as the sorted order is");
+        // Probed as a kept relation's rows are (`held_sorted`): every row held, past the first block too.
+        let order: Vec<u32> = (0..n).step_by(7).collect();
+        let mut held = vec![false; order.len()];
+        lex.held_sorted(&data[..], k, &data[..], &order, |_| true, &mut held);
+        assert!(held.iter().all(|&h| h), "every row held by its order");
+        for r in rows.iter().step_by(13) {
+            assert!(super::super::find_row(std::slice::from_ref(&lex), &data[..], k, r, |_| false).is_some(), "{r:?} found by its order");
+        }
+    }
 
     /// Inside a build other jobs may wait for (`inline`, a lazy order's), sorts and merges stay on the thread, nested
     /// builds too, and leave it as they found it, a panic included; outside, a large one goes on the pool. The sort's

@@ -71,6 +71,20 @@ pub(super) fn sums(steps: &[Step], head: &[Term]) -> Vec<Edit> {
                     "An unused slot copy introduces no observation of its input",
                 ))
             }
+            // A concatenation is made of any two texts: one no step reads tests nothing (the parts of an implied
+            // inverse, `implied_inverses`), a plan's own (`Step::Cat`) or a call's.
+            Step::Cat { out, bind: true, .. } if !live.contains(out) => {
+                Some(crate::code_rule_dsl::logic::analysis::Decision::new(
+                    true,
+                    "An unread concatenation introduces no observation of its parts",
+                ))
+            }
+            Step::Func { name, out, bind: true, .. } if name.as_str() == "str_concat" && !live.contains(out) => {
+                Some(crate::code_rule_dsl::logic::analysis::Decision::new(
+                    true,
+                    "An unread concatenation introduces no observation of its parts",
+                ))
+            }
             _ => None,
         };
         if let Some(proof) = proof.filter(|p| p.proven) {

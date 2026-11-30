@@ -29,6 +29,8 @@
 // use, a call past an argument's or its scope's end, the stacks' depth, the work bound) is
 // refused (`px_refuse`), and the unit is the serial pass's.
 
+#include <ukl/pp.h>
+
 // The frames' and the calls' stacks (powers of two): an index into them is masked with its size less one, so the M3's
 // back end (G15) cannot fold a top's `sp - 1` into an address 2^16 bytes off (`p - zext16(x)`).
 #define LP_DEPTH (64u)

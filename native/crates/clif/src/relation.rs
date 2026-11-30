@@ -628,12 +628,39 @@ pub fn rel_group_mark(b: &mut B<'_, '_>) -> Value {
 /// `rel_key_mix(rel, h, v)`: a key's hash `h` with its next value `v` mixed in (`rerail_blocks::mix`; a key's
 /// hash is its values mixed in order into `rerail_blocks::SEED`). The one hash of a key: the host's index builder,
 /// the device's and every probe's (decision 0325 step 5). It reads nothing of the relation.
+///
+/// In 32-bit multiplies only (`rerail_blocks::mix` says why): the halves' xors `x` and `y`, each multiplied with the
+/// other turned by 16 bits folded in, each shifted down, each folding in the other's top half.
 pub fn rel_key_mix(b: &mut B<'_, '_>) -> Value {
     let (h, v) = (b.arg(0), b.arg(1));
-    let h = b.f.ins().bxor(h, v);
-    let h = b.f.ins().imul_imm(h, 0x9E37_79B9_7F4A_7C15_u64 as i64);
-    let s = b.f.ins().ushr_imm(h, 29);
-    b.f.ins().bxor(h, s)
+    let hv = b.f.ins().bxor(h, v);
+    let x = b.f.ins().ireduce(I32, hv);
+    let hi = b.f.ins().ushr_imm(hv, 32);
+    let y = b.f.ins().ireduce(I32, hi);
+    // Turned by 16 bits as two shifts and an or (every back end's; no rotate needed).
+    let turn = |b: &mut B<'_, '_>, z: Value| {
+        let l = b.f.ins().ishl_imm(z, 16);
+        let r = b.f.ins().ushr_imm(z, 16);
+        b.f.ins().bor(l, r)
+    };
+    let ty = turn(b, y);
+    let tx = turn(b, x);
+    let a = b.f.ins().bxor(x, ty);
+    let a = b.f.ins().imul_imm(a, i64::from(0x9E37_79B1_u32 as i32));
+    let bb = b.f.ins().bxor(y, tx);
+    let bb = b.f.ins().imul_imm(bb, i64::from(0x85EB_CA77_u32 as i32));
+    let s = b.f.ins().ushr_imm(a, 15);
+    let a = b.f.ins().bxor(a, s);
+    let s = b.f.ins().ushr_imm(bb, 13);
+    let bb = b.f.ins().bxor(bb, s);
+    let s = b.f.ins().ushr_imm(bb, 16);
+    let low = b.f.ins().bxor(a, s);
+    let s = b.f.ins().ushr_imm(a, 16);
+    let high = b.f.ins().bxor(bb, s);
+    let low = b.f.ins().uextend(I64, low);
+    let high = b.f.ins().uextend(I64, high);
+    let high = b.f.ins().ishl_imm(high, 32);
+    b.f.ins().bor(high, low)
 }
 
 /// `bloom_hash(_, key)`: the hash a Bloom filter places a key by (`rerail_blocks::bloom`), in 32-bit multiplies (the
@@ -1019,6 +1046,16 @@ mod tests {
         let (hash, mask): (Wide, Wide) = unsafe { (std::mem::transmute::<*const u8, Wide>(reads.function("bloom_hash")), std::mem::transmute::<*const u8, Wide>(reads.function("bloom_mask"))) };
         let may: May = unsafe { std::mem::transmute::<*const u8, May>(reads.function("bloom_may")) };
         let (at, len): (Atom, Len) = unsafe { (std::mem::transmute::<*const u8, Atom>(reads.function("atoms_at")), std::mem::transmute::<*const u8, Len>(reads.function("atoms_len"))) };
+        type RunOf = extern "C" fn(*const u8, u32) -> u64;
+        type Runs = extern "C" fn(*const u8) -> u32;
+        // SAFETY: each read's signature: the directory's address, then its parameters.
+        let (run_of, run_at, run_ids): (RunOf, RunOf, RunOf) = unsafe { (std::mem::transmute::<*const u8, RunOf>(reads.function("atoms_run")), std::mem::transmute::<*const u8, RunOf>(reads.function("atoms_run_at")), std::mem::transmute::<*const u8, RunOf>(reads.function("atoms_run_ids"))) };
+        let runs_n: Runs = unsafe { std::mem::transmute::<*const u8, Runs>(reads.function("atoms_runs")) };
+        // A run's reference resolved as the host resolves it (decision 0740).
+        let root = |r: u64| {
+            let (d, off) = rerail_blocks::descriptor::split(r);
+            (rerail_blocks::descriptor::host_base(d) + u64::from(off)) as *const u8
+        };
         let keys: Vec<i64> = (0..3_000i64).map(|i| (i * 0x9E37_79B9) ^ (i << 40)).chain([0, -1, i64::MIN, i64::MAX]).collect();
         for &k in &keys {
             let h = bloom::hash(k);
@@ -1055,27 +1092,34 @@ mod tests {
             b.append(w, k_hash(w)).unwrap();
         }
         let runs = [a.run_from(1), b.run_from(12)];
-        let dir = AtomsDir::host(&runs);
+        let dir = AtomsDir::new(&runs);
         for id in 0..=22u32 {
             // SAFETY: a host directory over blocks that live here.
             let host = unsafe { str_in(dir.root(), id) };
-            let n = len(dir.root(), id);
-            let jit = (n != u32::MAX).then(|| unsafe { std::slice::from_raw_parts(at(dir.root(), id) as *const u8, n as usize) });
+            let r = run_of(dir.root(), id);
+            let jit = if id == 0 {
+                Some(&b""[..])
+            } else {
+                (r != 0).then(|| unsafe { std::slice::from_raw_parts(at(root(r), id) as *const u8, len(root(r), id) as usize) })
+            };
             assert_eq!(jit, host, "id {id}");
         }
         // A string by its hash (decision 0666): the JIT's candidates, each compared as the kernels compare them,
         // find what the host's `find_in` finds. Every word, a word under another's hash (a tag that differs), one of
         // a length no atom of its tag has, one in no run, and a block of one hash for every atom (each a candidate).
-        type Find = extern "C" fn(*const u8, u64, u32, u32) -> u32;
-        // SAFETY: the read's signature: the directory's address, the hash, the length, the candidate's number.
+        type Find = extern "C" fn(*const u8, u64, u32, u32, u64) -> u32;
+        // SAFETY: the read's signature: the run's root, the hash, the length, the candidate's number, the run's ids.
         let find: Find = unsafe { std::mem::transmute::<*const u8, Find>(reads.function("atoms_find")) };
         let by_jit = |dir: &AtomsDir, s: &[u8], h: u64| -> Option<u32> {
             if s.is_empty() {
                 return Some(0);
             }
-            (0..).map(|k| find(dir.root(), h, s.len() as u32, k)).take_while(|&id| id != u32::MAX).find(|&id| {
-                // SAFETY: an id the read gives is one a run holds.
-                (unsafe { str_in(dir.root(), id) }) == Some(s)
+            (0..runs_n(dir.root())).find_map(|k| {
+                let (r, ids) = (root(run_at(dir.root(), k)), run_ids(dir.root(), k));
+                (0..).map(|j| find(r, h, s.len() as u32, j, ids)).take_while(|&id| id != u32::MAX).find(|&id| {
+                    // SAFETY: an id the read gives is one a run holds.
+                    (unsafe { str_in(dir.root(), id) }) == Some(s)
+                })
             })
         };
         let mut asked: Vec<(Vec<u8>, u64)> = words.iter().map(|w| (w.as_bytes().to_vec(), k_hash(w))).collect();
@@ -1089,7 +1133,7 @@ mod tests {
         for w in &words {
             same.append(w, 7 << 32).unwrap();
         }
-        let one = AtomsDir::host(&[same.run_from(1)]);
+        let one = AtomsDir::new(&[same.run_from(1)]);
         for (k, w) in words.iter().enumerate() {
             assert_eq!(by_jit(&one, w.as_bytes(), 7 << 32), Some(k as u32 + 1), "{w}: a candidate of many");
         }

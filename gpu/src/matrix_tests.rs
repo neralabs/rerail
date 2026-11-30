@@ -27,11 +27,11 @@ const UNITS: &str = r#"
         ukl_mma_##T(&c, &a, &b, at __UKL_ARGS);                                                                         \
         ukl_mma_store_c_##C(&c, (UKL_GLOBAL CT*)out, 16u, UKL_ROW_MAJOR, at);                                           \
     }
-DEFINE_KERNEL2(tests, t_mma_units,
-               ROBUFFER, uint64_t, mem, "[1024]",
-               RWBUFFER, uint32_t, out, "[256]",
-               ROBUFFER, uint32_t, sel, "[1]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(tests, t_mma_units,
+                  ROBUFFER, uint64_t, mem, "[1024]",
+                  RWBUFFER, uint32_t, out, "[256]",
+                  ROBUFFER, uint32_t, sel, "[1]",
+                  LID0,     uint32_t, lid, )
 {
     UklMmaAt at = ukl_mma_at(lid);
     const uint32_t which = sel[0];
@@ -282,7 +282,7 @@ fn matrix_shapes_divide_the_block() {
         let s = &c[t..t + 5];
         assert!(s[0..2].iter().all(|&d| d > 0 && 64 % d == 0), "the shape {:?} divides 64", &s[0..3]);
         if t == 18 {
-            assert!(s[2] > 0 && s[2] % 64 == 0, "b1's K {} is whole words", s[2]);
+            assert!(s[2] > 0 && s[2].is_multiple_of(64), "b1's K {} is whole words", s[2]);
         } else {
             assert!(s[2] > 0 && 64 % s[2] == 0, "the shape {:?} divides 64", &s[0..3]);
         }

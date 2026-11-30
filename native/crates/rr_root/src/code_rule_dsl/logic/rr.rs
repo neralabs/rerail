@@ -1621,6 +1621,17 @@ pub(crate) fn with_cone_version(program: &std::sync::Arc<super::program_image::V
     if lattice.len() != n {
         b.fields().set_field(Field::Lattice(&lattice));
     }
+    // And its qualifiers: a library relation's placement (`cross_file`, `staged`, decision 0729) and `extensible` are its
+    // declaration's, the program's copy's too. Without them a combined run's request copy (`q<k>_ratchet_sig`) was a
+    // per-file output of no document (RR323) where the library declared it `cross_file`.
+    let mut qualifiers = ProgramFields::qualifiers(&**program);
+    let before = qualifiers.clone();
+    for (rel, words) in ProgramFields::qualifiers(&**library).into_iter().filter(|(r, _)| take.contains(r)) {
+        qualifiers.entry(rel).or_default().extend(words);
+    }
+    if qualifiers != before {
+        b.fields().set_field(Field::Qualifiers(&qualifiers));
+    }
     b.finish_overlay()
 }
 
@@ -1690,9 +1701,9 @@ pub enum TailStep {
     ScopeGlobs,
     /// Both rounds of `lower::ON_REQUEST`.
     SourcesOnRequest,
-    OrderNodes,
     DeclareAxes,
-    /// Each place read by its value's type (decision 0724 step 3), once the findings' and core's reads are written.
+    /// Each place read by its value's type (decision 0724 step 3), once the findings' and core's reads are written: its
+    /// types inferred over every rule's heads, so the whole program's.
     TypedReads,
     /// `finish`'s checks, on the version.
     Checks,
@@ -1706,9 +1717,9 @@ pub enum TailStep {
 }
 
 /// The tail's steps in the order `whole` runs them.
-pub const TAIL: [TailStep; 28] = {
+pub const TAIL: [TailStep; 27] = {
     use TailStep::*;
-    [ContextPasses, CrossingCycles, HostCopiesOut, PassesOnce, Declared, ThreeValued, Findings, CoreDecls, SpanPatterns, GrammarNames, BuiltinsOut, WithinRead, KindSets, Unit, BooleanRelations, ScopeGlobs, SourcesOnRequest, OrderNodes, DeclareAxes, TypedReads, Checks, AggregateDemand, Unit, LiteralsOnce, DropSelfRules, DropRepeated, FactsOnce, Widen]
+    [ContextPasses, CrossingCycles, HostCopiesOut, PassesOnce, Declared, ThreeValued, Findings, CoreDecls, SpanPatterns, GrammarNames, BuiltinsOut, WithinRead, KindSets, Unit, BooleanRelations, ScopeGlobs, SourcesOnRequest, DeclareAxes, TypedReads, Checks, AggregateDemand, Unit, LiteralsOnce, DropSelfRules, DropRepeated, FactsOnce, Widen]
 };
 
 /// The tail's steps that read what the whole program reads (decision 0639 §6, downward), in `TAIL`'s order: those
@@ -1872,9 +1883,6 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                 TailStep::SourcesOnRequest => {
                     p.program(&mut SourcesOnRequest { round: lower::ON_REQUEST[part] });
                 }
-                TailStep::OrderNodes => {
-                    p.program(&mut lowering_tail::OrderNodes);
-                }
                 TailStep::DeclareAxes => {
                     p.program(&mut lowering_tail::DeclareAxes);
                 }
@@ -1982,12 +1990,12 @@ impl TailStep {
         use TailStep::*;
         match self {
             ContextPasses | CrossingCycles | ThreeValued | SpanPatterns | Checks => Place::Upward,
-            KindSets | SourcesOnRequest => Place::Downward,
+            KindSets | SourcesOnRequest | TypedReads => Place::Downward,
             // What a module holds, kept, dropped or stated by what other modules derive or read: a prelude's `within`,
             // which its readers read; a context's pass, which each module that reads it states as its scope makes it,
             // and the host's copies its instance, made in a reader, holds.
             AggregateDemand | Widen | WithinRead | PassesOnce | HostCopiesOut => Place::Across,
-            Declared | Findings | CoreDecls | GrammarNames | BuiltinsOut | Unit | BooleanRelations | ScopeGlobs | OrderNodes | DeclareAxes | TypedReads | LiteralsOnce | DropSelfRules | DropRepeated | FactsOnce => Place::Local,
+            Declared | Findings | CoreDecls | GrammarNames | BuiltinsOut | Unit | BooleanRelations | ScopeGlobs | DeclareAxes | LiteralsOnce | DropSelfRules | DropRepeated | FactsOnce => Place::Local,
         }
     }
 }
@@ -2098,7 +2106,7 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
 
 /// The alias the library linked from modules `keys` is kept under.
 /// The values of the switches that change lowering (`plan::corpus::COMBINING`: `RERAIL_NODE_SOURCES` in
-/// `on_request::SourcesOnRequest`, `RERAIL_ORDER_RAW` and `RERAIL_NODE_IDS` in `lowering_tail::OrderNodes`), for an image's
+/// `on_request::SourcesOnRequest`, `RERAIL_NODE_IDS` in the ids a lowering reads), for an image's
 /// key: an image lowered under one value is not another's. Only those set: an unset switch keeps the key every run
 /// has had, and the engine's shipped images (decision 0264) with it.
 fn switched(bytes: &mut Vec<u8>) {
@@ -2517,8 +2525,9 @@ pub fn metadata(program: &(impl super::program_image::fields::ProgramFields + ?S
     use syntax::Tok;
     let mut policies = program.policies();
     // A program's passes (decision 0597: `.context` and `.from` as written, `.pass` as made) are its structure, not
-    // its metadata: a pack's member's header holds its library's as written, its run alone the made ones.
-    let settings: Vec<(String, String)> = program.settings().into_iter().filter(|(key, _)| !matches!(key.as_str(), "context" | "from" | "pass")).collect();
+    // its metadata: a pack's member's header holds its library's as written, its run alone the made ones. So are its
+    // relations' Rust forms (`.form`), which the passes make again for their instances (`contexts`).
+    let settings: Vec<(String, String)> = program.settings().into_iter().filter(|(key, _)| !matches!(key.as_str(), "context" | "from" | "pass" | "form")).collect();
     for (_, text) in settings.iter().filter(|(key, _)| key == "policy") {
         let tokens = syntax::tokens(text)?;
         let Some((Tok::Str(id), _, _)) = tokens.first() else {
@@ -2612,13 +2621,31 @@ pub const DERIVED_BY: [(&str, &str); 5] = [
 /// The library file whose `reference_edge` and `reference_open` are W's Rust graph (`corpus::w_references`).
 pub const REFERENCES_W: &str = "python/references_w.rerail";
 
-/// An include's name as the run reads it: `python/references.rerail` is `REFERENCES_W` where `RERAIL_REFERENCES=rust`
-/// (the reference graph made by W's Rust, not the rules; for comparing the two on one program), else itself.
+/// An include's name as the run reads it: `python/references.rerail` is `REFERENCES_W`, the reference graph made by
+/// W's Rust (user decision, 2026-11-27: on by default again while the rules' graph is made faster), unless
+/// `RERAIL_REFERENCES=rules` or a caller's `set_references_rules` asks for the rules' (decision 0483); else itself.
 pub(in crate::code_rule_dsl) fn include_switched(name: &str) -> String {
-    if name == "python/references.rerail" && std::env::var("RERAIL_REFERENCES").is_ok_and(|v| v == "rust") {
+    if name == "python/references.rerail" && !references_by_rules() {
         return REFERENCES_W.to_owned();
     }
     name.to_owned()
+}
+
+/// Whether the run's reference graph is the rules' (`python/references.rerail`), not W's Rust's.
+pub fn references_by_rules() -> bool {
+    match rerail_prof::code_rule_dsl::logic::profile::bound::<ReferencesByRules>().0 {
+        Some(rules) => rules,
+        None => std::env::var("RERAIL_REFERENCES").is_ok_and(|v| v == "rules"),
+    }
+}
+
+/// A caller's choice of the reference graph (a test's of the rules), over the environment's.
+#[derive(Clone, Copy, Default)]
+struct ReferencesByRules(Option<bool>);
+
+/// The reference graph by the rules (`python/references.rerail` as written), until the guard drops.
+pub fn set_references_rules() -> rerail_prof::code_rule_dsl::logic::profile::Bound {
+    rerail_prof::code_rule_dsl::logic::profile::bind(ReferencesByRules(Some(true)))
 }
 /// The library's programs the engine adds to a run itself (decision 0076's import components).
 const ENGINE_FILES: [&str; 1] = ["components.rerail"];
@@ -3481,7 +3508,7 @@ mod key_tests {
         let mut bytes = format!("rerail linked library {}\0{}\0", crate::code_rule_dsl::logic::program_image::FORMAT, crate::code_rule_dsl::build_ids::engine()).into_bytes();
         bytes.extend_from_slice(&scope[0].sha256_bytes().unwrap_or_default());
         assert_eq!(default.2, crate::content_store::HashKey::sha256(&bytes));
-        for switch in ["RERAIL_NODE_SOURCES", "RERAIL_ORDER_RAW", "RERAIL_NODE_IDS"] {
+        for switch in ["RERAIL_NODE_SOURCES", "RERAIL_NODE_IDS"] {
             let _set = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[(switch, "eager")]);
             assert_ne!(program_key("x(1).", &scope), default.0, "{switch}");
             assert_ne!(planned_key(&plan).unwrap(), default.1, "{switch}");

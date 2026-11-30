@@ -7,9 +7,10 @@
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TapeView {
-    /// The document's first byte from its batch's bound block (the device's; 0 on the host), with `at_high` an i64:
-    /// every offset below counts from it. A document in another slab of the batch is reached by the difference of
-    /// the slabs' GPU addresses (decision 0353 step 4, 0471), so a batch reads its documents where they lie.
+    /// The document's first byte, with `at_high` a reference (decision 0740): its offset from its block's base, and
+    /// `at_high` the block's descriptor. Every offset below counts from it. A reader resolves it through its table of
+    /// bases (a batch's, word `d` descriptor `d`'s block's base as its kernels reach it; the host's), so a batch
+    /// reads its documents where they lie, in as many slabs as they are in (0471), and the view holds no address.
     pub at: u32,
     pub nodes: u32,
     pub node_base: u32,
@@ -50,36 +51,38 @@ pub struct TapeView {
     /// u32 presences, u32 0]`, then the document's words and each block's (`tape_has_kind`). 0 where it has none (a
     /// tape stored without one).
     pub presence: u32,
-    /// `at`'s high word (`at` and this, an i64: `TapeView::offset`).
+    /// The document's block's descriptor (`at` and this, a reference: `TapeView::place`).
     pub at_high: u32,
-    /// `source`'s high word: `source` and this, an i64 from the document's first byte (`source_offset`). A source in
-    /// a room of its own (decision 0353 step 7, row 13: loaded there, read where it lies) may be in another slab, before
-    /// the document or past 4 GiB of it, reached by the slabs' GPU addresses as a document in another slab is.
+    /// The source's block's descriptor: `source` (its first byte's offset from that block's base) and this, a
+    /// reference (`source_place`). A source in a room of its own (decision 0353 step 7, row 13: loaded there, read
+    /// where it lies) may be in another slab than its tape, named by its own block as a document is.
     pub source_high: u32,
-    /// Unused: the view is a whole number of words (8 bytes), as its high words make it.
-    pub spare: u32,
+    /// The document's first node cell in its batch's growth plus one (decision 0724 §9: a node's or a stored token's
+    /// cell is its document's base and its tape position), 0 where its cells are its key above its low bits. Per
+    /// batch, as the row's view is: a projection shared between batches holds no numbering.
+    pub cells: u32,
 }
 const _: () = assert!(std::mem::size_of::<TapeView>() == 136);
 
 impl TapeView {
-    /// The document's first byte from its batch's bound block: `at` and `at_high`, an i64.
-    pub fn offset(&self) -> i64 {
-        (u64::from(self.at_high) << 32 | u64::from(self.at)) as i64
+    /// The document's first byte as a reference (decision 0740): its block's descriptor and its offset there.
+    pub fn place(&self) -> u64 {
+        u64::from(self.at_high) << 32 | u64::from(self.at)
     }
 
-    /// Sets the document's first byte from its batch's bound block (`offset`).
-    pub fn set_offset(&mut self, offset: i64) {
-        (self.at, self.at_high) = (offset as u32, (offset >> 32) as u32);
+    /// Sets the document's first byte's reference (`place`).
+    pub fn set_place(&mut self, r: u64) {
+        (self.at, self.at_high) = (r as u32, (r >> 32) as u32);
     }
 
-    /// The source's first byte from the document's: `source` and `source_high`, an i64.
-    pub fn source_offset(&self) -> i64 {
-        (u64::from(self.source_high) << 32 | u64::from(self.source)) as i64
+    /// The source's first byte as a reference: its block's descriptor and its offset there.
+    pub fn source_place(&self) -> u64 {
+        u64::from(self.source_high) << 32 | u64::from(self.source)
     }
 
-    /// Sets the source's first byte from the document's (`source_offset`).
-    pub fn set_source_offset(&mut self, offset: i64) {
-        (self.source, self.source_high) = (offset as u32, (offset >> 32) as u32);
+    /// Sets the source's first byte's reference (`source_place`).
+    pub fn set_source_place(&mut self, r: u64) {
+        (self.source, self.source_high) = (r as u32, (r >> 32) as u32);
     }
 }
 
@@ -111,7 +114,7 @@ pub fn ukl() -> String {
         ("uint32_t", "presence", offset_of!(TapeView, presence)),
         ("uint32_t", "at_high", offset_of!(TapeView, at_high)),
         ("uint32_t", "source_high", offset_of!(TapeView, source_high)),
-        ("uint32_t", "spare", offset_of!(TapeView, spare)),
+        ("uint32_t", "cells", offset_of!(TapeView, cells)),
     ];
     let mut s = String::from("#include <ukl/backend.h>\ntypedef struct TapeView {\n");
     for (ty, name, _) in fields.iter() {
@@ -454,6 +457,7 @@ pub mod at {
     pub const LINE_COUNT: i32 = offset_of!(TapeView, line_count) as i32;
     pub const SOURCE_LEN: i32 = offset_of!(TapeView, source_len) as i32;
     pub const PRESENCE: i32 = offset_of!(TapeView, presence) as i32;
+    pub const CELLS: i32 = offset_of!(TapeView, cells) as i32;
 }
 
 #[cfg(test)]

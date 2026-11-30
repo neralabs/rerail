@@ -13,6 +13,10 @@
 //!   a dynamic library costs more than one within a unit, and a small read called a thread an element (the tape's
 //!   reads) pays it every element; without a barrier the unit does not inline it at every site.
 //! - **The kernel** is the source with every unit's function an `extern` declaration.
+//! - **Each keeps only what it reaches** (`reached_only`): a top-level function neither the unit's function (the
+//!   kernel's: its kernels) nor the text outside every function's body names, directly or through what those name, is
+//!   a declaration, its body dropped. A unit carried the whole source, every helper's body parsed and checked again in
+//!   each of a library's units (28 units of 473 KB each, the M3, 2026-11-28).
 //! - **`depth`** is the deepest chain of `UKL_ONCE` calls from a kernel: the pipeline's `maxCallStackDepth` (Metal's
 //!   default of 1 page-faults once a dynamic library calls another).
 //!
@@ -206,8 +210,15 @@ pub fn split(msl: &str) -> Option<Split> {
     }
     let depth = kernels(msl).iter().flat_map(|k| reached_once(k)).map(|f| longest(&f, &deps, &mut chain)).max().unwrap_or(1);
     Some(Split {
-        units: units.iter().map(|u| Unit { name: u.name.clone(), source: without_kernels(&edited(Some(&u.name))), calls: unit_calls(&u.name), level: level[&u.name] }).collect(),
-        kernel: edited(None),
+        units: units
+            .iter()
+            .map(|u| Unit { name: u.name.clone(), source: reached_only(&without_kernels(&edited(Some(&u.name))), &[u.name.as_str()]), calls: unit_calls(&u.name), level: level[&u.name] })
+            .collect(),
+        kernel: {
+            let k = edited(None);
+            let roots = kernels(&k);
+            reached_only(&k, &roots)
+        },
         depth,
         local: once.iter().filter(|o| local.contains(&o.name)).map(|o| o.name.clone()).collect(),
     })
@@ -339,16 +350,12 @@ fn definitions(msl: &str) -> HashMap<&str, (usize, usize)> {
         } else if d == 0 && (c.is_ascii_alphabetic() || c == b'_') && (i == 0 || !is_ident(s[i - 1])) {
             let end = i + s[i..].iter().position(|&c| !is_ident(c)).unwrap_or(s.len() - i);
             let k = skip_trivia(s, end);
-            if s.get(k) == Some(&b'(') {
-                if let Some(close) = matching(s, k) {
-                    let r = skip_trivia(s, close);
-                    if s.get(r) == Some(&b'{') {
-                        if let Some(stop) = matching(s, r) {
-                            out.entry(&msl[i..end]).or_insert((r, stop));
-                            i = stop;
-                            continue;
-                        }
-                    }
+            if s.get(k) == Some(&b'(') && let Some(close) = matching(s, k) {
+                let r = skip_trivia(s, close);
+                if s.get(r) == Some(&b'{') && let Some(stop) = matching(s, r) {
+                    out.entry(&msl[i..end]).or_insert((r, stop));
+                    i = stop;
+                    continue;
                 }
             }
             i = end;
@@ -357,6 +364,189 @@ fn definitions(msl: &str) -> HashMap<&str, (usize, usize)> {
         i += 1;
     }
     out
+}
+
+/// Every function defined at the top level, overloads included, in order: its name, where its name begins, and its
+/// body's range, braces included.
+fn all_definitions(msl: &str) -> Vec<(&str, usize, usize, usize)> {
+    let s = msl.as_bytes();
+    let mut out = Vec::new();
+    let (mut d, mut i) = (0usize, 0);
+    while i < s.len() {
+        if let Some(j) = not_code(s, i) {
+            i = j;
+            continue;
+        }
+        let c = s[i];
+        if c == b'{' {
+            d += 1;
+        } else if c == b'}' {
+            d = d.saturating_sub(1);
+        } else if d == 0 && (c.is_ascii_alphabetic() || c == b'_') && (i == 0 || !is_ident(s[i - 1])) {
+            let end = i + s[i..].iter().position(|&c| !is_ident(c)).unwrap_or(s.len() - i);
+            let k = skip_trivia(s, end);
+            if s.get(k) == Some(&b'(') && let Some(close) = matching(s, k) {
+                let r = skip_trivia(s, close);
+                if s.get(r) == Some(&b'{') && let Some(stop) = matching(s, r) {
+                    out.push((&msl[i..end], i, r, stop));
+                    i = stop;
+                    continue;
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The identifiers in `text`, outside comments, literals and line markers.
+fn idents(text: &str) -> impl Iterator<Item = &str> {
+    let s = text.as_bytes();
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while i < s.len() {
+            if let Some(j) = not_code(s, i) {
+                i = j;
+                continue;
+            }
+            if (s[i].is_ascii_alphabetic() || s[i] == b'_') && (i == 0 || !is_ident(s[i - 1])) {
+                let end = i + s[i..].iter().position(|&c| !is_ident(c)).unwrap_or(s.len() - i);
+                let id = &text[i..end];
+                i = end;
+                return Some(id);
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
+/// The names text between top-level definitions uses: every identifier inside braces (a structure's methods), and
+/// at the top level every one but a declarator's (`T name(`, after a type, `*`, `&`, `>` or an attribute's `)`): a
+/// forward declaration names a function without using it.
+fn outside_uses(text: &str) -> Vec<&str> {
+    let s = text.as_bytes();
+    let mut out = Vec::new();
+    let (mut d, mut i) = (0usize, 0);
+    while i < s.len() {
+        if let Some(j) = not_code(s, i) {
+            i = j;
+            continue;
+        }
+        let c = s[i];
+        if c == b'{' {
+            d += 1;
+        } else if c == b'}' {
+            d = d.saturating_sub(1);
+        } else if (c.is_ascii_alphabetic() || c == b'_') && (i == 0 || !is_ident(s[i - 1])) {
+            let end = i + s[i..].iter().position(|&c| !is_ident(c)).unwrap_or(s.len() - i);
+            let declarator = d == 0 && s.get(skip_trivia(s, end)) == Some(&b'(') && {
+                let before = text[..i].trim_end().as_bytes();
+                before.last().is_some_and(|&p| is_ident(p) || matches!(p, b'*' | b'&' | b'>' | b')'))
+            };
+            if !declarator {
+                out.push(&text[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The identifiers on every preprocessor line (`#` first on its line, through its `\\` continuations).
+fn directive_idents(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut continued = false;
+    for line in text.lines() {
+        if continued || line.trim_start().starts_with('#') {
+            let mut i = 0;
+            let b = line.as_bytes();
+            while i < b.len() {
+                if (b[i].is_ascii_alphabetic() || b[i] == b'_') && (i == 0 || !is_ident(b[i - 1])) {
+                    let end = i + b[i..].iter().position(|&c| !is_ident(c)).unwrap_or(b.len() - i);
+                    out.push(&line[i..end]);
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            continued = line.trim_end().ends_with('\\');
+        }
+    }
+    out
+}
+
+/// `msl` with only the functions it reaches defined: `roots`, every function the text outside all functions' bodies
+/// names (a structure's methods, a constant's initializer, a type), and what those name, by any mention of a name (a
+/// call, a template's `f<T>(`, an address). Every other top-level function keeps its declaration and drops its body.
+pub fn reached_only<'a>(msl: &'a str, roots: &[&str]) -> String {
+    let defs = all_definitions(msl);
+    if defs.is_empty() {
+        return msl.to_owned();
+    }
+    let defined: HashSet<&'a str> = defs.iter().map(|d| d.0).collect();
+    let mut bodies: HashMap<&'a str, Vec<(usize, usize)>> = HashMap::new();
+    for &(n, at, _, stop) in &defs {
+        bodies.entry(n).or_default().push((at + n.len(), stop));
+    }
+    let mut reach: HashSet<&'a str> = HashSet::new();
+    let mut todo: Vec<&'a str> = Vec::new();
+    let add = |id: &str, reach: &mut HashSet<&'a str>, todo: &mut Vec<&'a str>| {
+        if let Some(&n) = defined.get(id)
+            && reach.insert(n)
+        {
+            todo.push(n);
+        }
+    };
+    for r in roots {
+        add(r, &mut reach, &mut todo);
+    }
+    // A source not yet preprocessed: what its directives name (a macro's body, continued lines included) is used.
+    for id in directive_idents(msl) {
+        add(id, &mut reach, &mut todo);
+    }
+    let mut at = 0;
+    for &(_, from, _, stop) in &defs {
+        for id in outside_uses(&msl[at..from]) {
+            add(id, &mut reach, &mut todo);
+        }
+        at = stop;
+    }
+    for id in outside_uses(&msl[at..]) {
+        add(id, &mut reach, &mut todo);
+    }
+    while let Some(f) = todo.pop() {
+        for &(a, b) in &bodies[f] {
+            for id in idents(&msl[a..b]) {
+                add(id, &mut reach, &mut todo);
+            }
+        }
+    }
+    let mut out = String::with_capacity(msl.len());
+    let mut at = 0;
+    for &(n, _, body, stop) in &defs {
+        if !reach.contains(n) {
+            out.push_str(&msl[at..body]);
+            out.push(';');
+            at = stop;
+        }
+    }
+    out.push_str(&msl[at..]);
+    out
+}
+
+/// `msl` with only what its kernels reach defined (`reached_only`): a library compiled whole.
+/// A source without a kernel (a library of functions others link) is kept whole.
+pub fn kernels_reached_only(msl: &str) -> String {
+    let k = kernels(msl);
+    if k.is_empty() {
+        return msl.to_owned();
+    }
+    reached_only(msl, &k)
 }
 
 /// The names called in `text`: each identifier followed by `(`.
@@ -410,10 +600,8 @@ fn kernel_spans(msl: &str) -> Vec<(usize, &str, usize)> {
         // Attributes before it (`[[max_total_threads_per_threadgroup(N)]] kernel`) go with it.
         let mut start = k;
         let before = msl[..k].trim_end();
-        if before.ends_with("]]") {
-            if let Some(open) = before.rfind("[[") {
-                start = open;
-            }
+        if before.ends_with("]]") && let Some(open) = before.rfind("[[") {
+            start = open;
         }
         out.push((start, name, end));
         at = end;
@@ -499,6 +687,31 @@ static __attribute__((noinline)) uint high(threadgroup uint* t, device const uin
         assert!(s.local.is_empty());
         assert_eq!(s.units[2].calls, ["low", "read_one"]);
         assert_eq!(s.depth, 3);
+    }
+
+    /// Only what is reached keeps its body: a kernel's calls, a structure's method's, what those call; an unreached
+    /// function (and its overload) is a declaration. Each unit of a split keeps only what its function reaches.
+    #[test]
+    fn only_what_a_kernel_reaches_is_defined() {
+        let src = "static inline uint unused(uint x);\n\
+                   struct S { uint m() const { return in_method(1u); } };\n\
+                   static inline uint in_method(uint x) { return x; }\n\
+                   static inline uint unused(uint x) { return x + 2u; }\n\
+                   static inline uint unused(float x) { return 3u; }\n\
+                   static inline uint used(uint x) { return x * 2u; }\n\
+                   kernel void k(device uint* o [[buffer(0)]]) { o[0] = used(1u); }\n";
+        let r = kernels_reached_only(src);
+        assert!(r.contains("uint used(uint x) { return x * 2u; }") && r.contains("uint in_method(uint x) { return x; }"), "{r}");
+        assert!(r.contains("static inline uint unused(uint x) ;") && r.contains("static inline uint unused(float x) ;"), "{r}");
+        assert!(!r.contains("x + 2u") && r.contains("kernel void k("), "{r}");
+        // A macro's use keeps the function, through a continued line.
+        let m = kernels_reached_only(&format!("#define TWICE(x) \\\n    used2(x)\n{}", src.replace("used(1u)", "TWICE(1u)").replace("uint used(", "uint used2(")));
+        assert!(m.contains("uint used2(uint x) { return x * 2u; }"), "{m}");
+        let s = split(SOURCE).unwrap();
+        // `low`'s unit reaches `helper`, not the local `read_one`, which `high`'s keeps.
+        assert!(s.units[0].source.contains("uint helper(uint x) { return x + 1u; }"));
+        assert!(s.units[0].source.contains("uint read_one(device const uint* d, uint i) ;"), "{}", s.units[0].source);
+        assert!(s.units[1].source.contains("uint i) { return d[i] + helper(i); }"), "{}", s.units[1].source);
     }
 
     /// No `UKL_ONCE` function past the local rule: no split.

@@ -24,6 +24,12 @@ const NODES: &str = "#nodes";
 /// `hold` reads nothing of the entry. Only a hint for that: the entry reads by its strings, in every process. An entry
 /// written before it has one row.
 const SYMS: &str = "#syms";
+/// The atom id each of the image's symbol strings (`0..SYMS`) had where the entry was made, in their order. A reader
+/// checks each id it needs against its own table's string (`Atoms::same_strs`), a compare of bytes and no hash
+/// lookup; where any differs (another numbering, a fork, an id not held here) it reads the entry by its strings
+/// (`intern_all`), as before. On callreal's one-file edits interning the outputs' strings was about half of the
+/// unchanged files' decode. An entry written before it has none, and reads by its strings.
+const IDS: &str = "#ids";
 
 fn bad(what: impl std::fmt::Display) -> StoreError {
     StoreError::Invalid(format!("a corpus memo entry {what}"))
@@ -51,6 +57,8 @@ fn encode_in(fr: &rerail_blocks::frame::Frame, entry: &Entry, syms: &Syms, atoms
     // The symbols' strings first, so they are the image's strings `0..SYMS`: holding the entry's atoms reads them
     // there, not every row (`hold`).
     let mut shown: HashMap<i64, i64> = HashMap::new();
+    // Each symbol's id, in its string's order (`IDS`).
+    let mut ids: Vector<i64> = Vector::new();
     for (key, (w, values)) in &entry.rows {
         let w = *w;
         if w == 0 {
@@ -61,10 +69,12 @@ fn encode_in(fr: &rerail_blocks::frame::Frame, entry: &Entry, syms: &Syms, atoms
         for row in values.chunks_exact(w) {
             for (c, &v) in row.iter().enumerate() {
                 // A node path's atom: its high 32 bits (decision 0722).
-                let v = if paths[c] { v >> 32 } else { v };
+                let v = if paths[c] { i64::from(rerail_blocks::located::path_atom(v)) } else { v };
                 if (cols[c] || paths[c]) && !shown.contains_key(&v) {
                     let atom = Sym::try_from(v).map_err(|_| bad(format!("of {key}: symbol {v} is no atom")))?;
                     let at = atoms.with_str(atom, |s| i64::from(b.text(s))).ok_or_else(|| bad(format!("of {key}: symbol {v} is no atom of this process's")))?;
+                    assert_eq!(at, ids.len() as i64, "symbol {v}'s string is not the image's next: the symbols are its first strings, one each");
+                    ids.push(v);
                     shown.insert(v, at);
                 }
             }
@@ -72,6 +82,7 @@ fn encode_in(fr: &rerail_blocks::frame::Frame, entry: &Entry, syms: &Syms, atoms
     }
     let end = shown.keys().copied().max().map_or(0, |m| m + 1);
     b.rows_as_is(SYMS, &[col::INT], &[shown.len() as i64, end]);
+    b.rows_as_is(IDS, &[col::INT], &ids);
     b.rows_as_is(NODES, &[col::INT], &[entry.nodes as i64]);
     for (key, (w, values)) in &entry.rows {
         let w = *w;
@@ -87,8 +98,8 @@ fn encode_in(fr: &rerail_blocks::frame::Frame, entry: &Entry, syms: &Syms, atoms
         for row in values.chunks_exact(w) {
             for (c, &v) in row.iter().enumerate() {
                 if paths[c] {
-                    let at = *shown.get(&(v >> 32)).ok_or_else(|| bad(format!("of {key}: node path {v}'s atom is not shown")))?;
-                    rows.push(at << 32 | (v & 0xffff_ffff));
+                    let at = *shown.get(&i64::from(rerail_blocks::located::path_atom(v))).ok_or_else(|| bad(format!("of {key}: node path {v}'s atom is not shown")))?;
+                    rows.push(rerail_blocks::located::path(at, rerail_blocks::located::path_steps(v)));
                     continue;
                 }
                 if !cols[c] {
@@ -132,8 +143,38 @@ fn image(bytes: &SegmentBytes) -> StoreResult<Image> {
     Image::in_block(block, at, bytes.len()).map_err(bad)
 }
 
+/// This process's atoms of the image's symbol strings: the ids it was made with, by string (`IDS`), or each found.
+enum Ids<'i> {
+    /// Each of the image's symbols' ids (`0..SYMS`), every one this table's atom of its string.
+    Made(&'i [i64]),
+    /// The strings the kept relations name, each found by its string.
+    Found(HashMap<u32, i64>),
+}
+
+impl Ids<'_> {
+    fn of(&self, v: i64) -> StoreResult<i64> {
+        match self {
+            Ids::Made(made) => usize::try_from(v).ok().and_then(|v| made.get(v)).copied(),
+            Ids::Found(found) => found.get(&(v as u32)).copied(),
+        }
+        .ok_or_else(|| bad("names a string not interned"))
+    }
+}
+
+/// The ids the image was made with, where this table holds each for its string: every symbol's checked, not the kept
+/// relations' alone, so no value is read to find which.
+fn made_ids<'i>(image: &'i Image, atoms: &Atoms) -> Option<&'i [i64]> {
+    let made = image.rel(IDS)?.col(0);
+    let ids: Vec<Sym> = made.iter().map(|&v| Sym::try_from(v).ok()).collect::<Option<_>>()?;
+    let strings: Vec<&str> = (0..made.len() as u32).map(|i| image.string(i)).collect();
+    atoms.same_strs(&ids, &strings).then_some(made)
+}
+
 /// Each string the symbol columns of the relations `keep` takes hold (by the image's index), as this process's atom.
-fn atoms_of(image: &Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<HashMap<u32, i64>> {
+fn atoms_of<'i>(image: &'i Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<Ids<'i>> {
+    if let Some(made) = made_ids(image, atoms) {
+        return Ok(Ids::Made(made));
+    }
     let mut wanted: Vector<u32> = rerail_blocks::vector::Vector::new();
     for (name, rel) in image.relations() {
         let Some(key) = name.strip_prefix("r:") else { continue };
@@ -144,7 +185,7 @@ fn atoms_of(image: &Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreR
             if t == col::TEXT {
                 wanted.extend(rel.col(c).iter().map(|&v| v as u32));
             } else if t == col::PATH {
-                wanted.extend(rel.col(c).iter().map(|&v| (v >> 32) as u32));
+                wanted.extend(rel.col(c).iter().map(|&v| rerail_blocks::located::path_atom(v)));
             }
         }
     }
@@ -152,7 +193,7 @@ fn atoms_of(image: &Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreR
     wanted.dedup();
     let strings: Vec<&str> = wanted.iter().map(|&i| image.string(i)).collect();
     let got = atoms.intern_all(&strings)?;
-    Ok(wanted.into_iter().zip(got).map(|(i, a)| (i, i64::from(a))).collect())
+    Ok(Ids::Found(wanted.into_iter().zip(got).map(|(i, a)| (i, i64::from(a))).collect()))
 }
 
 /// Holds the atoms of the entry's symbols in this process (interned, or found where the store holds them), before a
@@ -189,7 +230,7 @@ pub fn hold(entries: &[&SegmentBytes], atoms: &Atoms) -> StoreResult<usize> {
                 if t == col::TEXT {
                     wanted.extend(rel.col(c).iter().map(|&v| v as u32));
                 } else if t == col::PATH {
-                    wanted.extend(rel.col(c).iter().map(|&v| (v >> 32) as u32));
+                    wanted.extend(rel.col(c).iter().map(|&v| rerail_blocks::located::path_atom(v)));
                 }
             }
         }
@@ -216,7 +257,7 @@ pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) 
     let mut columns: HashMap<&str, Vector<usize>> = HashMap::new();
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for (name, rel) in image.relations() {
-        if name == SYMS {
+        if name == SYMS || name == IDS {
             continue;
         } else if name == NODES {
             entry.nodes = rel.col(0).first().copied().unwrap_or(0) as u64;
@@ -230,8 +271,9 @@ pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) 
                 for (c, &t) in types.iter().enumerate() {
                     let v = rel.col(c)[i];
                     values.push(match t {
-                        col::TEXT => *ids.get(&(v as u32)).ok_or_else(|| bad("names a string not interned"))?,
-                        col::PATH => *ids.get(&((v >> 32) as u32)).ok_or_else(|| bad("names a string not interned"))? << 32 | (v & 0xffff_ffff),
+                        col::TEXT => ids.of(v)?,
+                        // A node path's atom is its high 32 bits (decision 0722).
+                        col::PATH => rerail_blocks::located::path(ids.of(i64::from(rerail_blocks::located::path_atom(v)))?, rerail_blocks::located::path_steps(v)),
                         _ => v,
                     });
                 }

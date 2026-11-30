@@ -718,7 +718,7 @@ impl<'p> Findings<'_, 'p> {
     fn error_diagnostic(&mut self, policy: &str, clause: &str, code: &str, body: &dyn Fn(&mut Self, &mut Open)) -> Result<(), Error> {
         let finding = Violation {
             name: clause.to_owned(), arity: 1, code: FindingCode::Constant(code.to_owned()), node: false,
-            places: true, columns: vec![("at".to_owned(), "place".to_owned())], message: String::new(), tag: None,
+            places: true, columns: vec![("at".to_owned(), "place".to_owned())], message: String::new(), tag: None, cross: false,
         };
         self.diagnostic_rule(policy, &finding, &[Tm::Int(0)], Tm::Int(0), Location::File, body)
     }
@@ -975,6 +975,10 @@ impl<'p> Findings<'_, 'p> {
         let pairs: Vec<(&str, &str)> = decl.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
         self.b.fields().declare(&rel, &pairs);
         self.b.fields().add_output(&rel);
+        // A finding declared `cross_file`: its rows are the run's too (decision 0729 rule 3), as a tool call's.
+        if finding.cross {
+            self.b.fields().add_qualifiers(&[(rel.as_str(), "cross_file")]);
+        }
         let mut o = self.open(&rel, &args);
         body(self, &mut o);
         for read in reads {

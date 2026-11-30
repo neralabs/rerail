@@ -24,7 +24,7 @@
 //   ukl_mma_load_b_<T>(&b, p, stride, layout, at)        B likewise; ..._c_<C> for C
 //   ukl_mma_<T>(&c, &a, &b, at)                          c += a · b
 //   ukl_mma_store_c_<C>(&c, p, stride, layout, at)       C into memory
-//   UKL_MMA_EACH(c, at, row, col, v) { ... }             each element this thread holds: its row, column and value
+//   UKL_MMA_EACH(C, c, at, row, col, v) { ... }          each element this thread holds: its row, column and value
 //   ukl_gemm_tile_<T>(C, ldc, A, lda, B, ldb, K, ...)    level 2: a 64×64 block of C += A[64×K] · B[K×64]
 //
 // The loads and stores read device memory (`UKL_GLOBAL`); their `_local` forms read threadgroup memory. Each reads
@@ -345,23 +345,22 @@ typedef struct ukl_mma_b_b1 { uint32_t w[4]; } ukl_mma_b_b1;
 typedef struct ukl_mma_a_b1 { uint64_t w[UKL_MMA_RB * UKL_MMA_KW_b1]; } ukl_mma_a_b1;
 typedef struct ukl_mma_b_b1 { uint64_t w[UKL_MMA_CB * UKL_MMA_KW_b1]; } ukl_mma_b_b1;
 #endif
-// The accumulators' elements are `x`: `UKL_MMA_EACH` names them.
-typedef struct ukl_mma_c_f32 { float x[UKL_MMA_C_PER]; } ukl_mma_c_f32;
-typedef struct ukl_mma_c_i32 { int32_t x[UKL_MMA_C_PER]; } ukl_mma_c_i32;
+// The accumulators' elements are `x`, of type `ukl_mma_e_<C>`: `UKL_MMA_EACH` names them.
+typedef float ukl_mma_e_f32;
+typedef int32_t ukl_mma_e_i32;
+typedef struct ukl_mma_c_f32 { ukl_mma_e_f32 x[UKL_MMA_C_PER]; } ukl_mma_c_f32;
+typedef struct ukl_mma_c_i32 { ukl_mma_e_i32 x[UKL_MMA_C_PER]; } ukl_mma_c_i32;
 
-// Each element of `c` this thread holds, as `v` (read, and written back after the body), at `row` and `col` of the
-// fragment. `break` and `continue` leave the element's body, its value kept.
-#if defined(__cplusplus)
-#define UKL_MMA_ELEM_TYPE_(x) decltype(x)
-#else
-#define UKL_MMA_ELEM_TYPE_(x) __typeof__(x)
-#endif
-#define UKL_MMA_EACH(c, at, row, col, v)                                                                                \
+// Each element of `c`, a `ukl_mma_c_<C>` (C: f32 or i32), this thread holds, as `v` (read, and written back after the
+// body), at `row` and `col` of the fragment. `break` and `continue` leave the element's body, its value kept. The
+// element's type is named by `C`, not taken from `c` (`typeof`, `decltype`): one C on every backend, which a C reader
+// of the kernel's expansion reads (tree-sitter-c's grammar has no `typeof`).
+#define UKL_MMA_EACH(C, c, at, row, col, v)                                                                             \
     for (uint32_t __ukl_mma_e = 0u; __ukl_mma_e < UKL_MMA_C_PER; __ukl_mma_e++)                                         \
         for (uint32_t row = ukl_mma_row(__ukl_mma_e / UKL_MMA_CB, (at)), col = ukl_mma_col(__ukl_mma_e % UKL_MMA_CB, (at)), \
                       __ukl_mma_once = 1u;                                                                              \
              __ukl_mma_once != 0u; __ukl_mma_once = 0u)                                                                 \
-            for (UKL_MMA_ELEM_TYPE_((c).x[0]) v = (c).x[__ukl_mma_e]; __ukl_mma_once != 0u;                             \
+            for (ukl_mma_e_##C v = (c).x[__ukl_mma_e]; __ukl_mma_once != 0u;                                           \
                  (c).x[__ukl_mma_e] = v, __ukl_mma_once = 0u)
 
 // ---- C: fill, load, store (`C` f32 or i32, `CT` its element type). ----

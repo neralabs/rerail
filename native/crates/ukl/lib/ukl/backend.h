@@ -34,7 +34,14 @@ typedef uint32_t ukl_mask_t;
 
 // Qualifiers: a function the library inlines; a struct's method; device memory; device memory another threadgroup
 // of the same dispatch writes (coherent); threadgroup memory; a thread's own.
-#define UKL_INLINE static inline
+//
+// On Metal the compiler decides what it inlines (the user, 2026-11-29, decision 0731): a small function is `static`,
+// no hint (`unused`: a header's functions a kernel does not call are not warned of). Only a rare case (`UKL_COLD`) and a
+// body compiled once (`UKL_ONCE`, and with it `UKL_LARGE`) are calls by force. A kernel may define `UKL_INLINE`,
+// `UKL_SHARED`, `UKL_COLD` and `UKL_ONCE` before its includes.
+#ifndef UKL_INLINE
+#define UKL_INLINE static __attribute__((unused))
+#endif
 // A function written as a rare case (a generated read marked cold, decision 0310): a call, not inlined. Inlined at
 // every call site, 16z's block decode made the view reads' test kernel take 387 s in Metal's back end (2.9 s as
 // calls). A parent walk calling `clif_tape_parent` runs 1.3% slower than with it inlined. A kernel may define
@@ -51,20 +58,17 @@ typedef uint32_t ukl_mask_t;
 #ifndef UKL_ONCE
 #define UKL_ONCE static __attribute__((noinline))
 #endif
-// A small read many places of a kernel reach (a tape read, a node's, a relation's column): `UKL_SHARED`. A large
-// body many reach (an interpreter's step, its evaluators, a join stage's row writer): `UKL_LARGE`. Both inlined
-// here; calls on CUDA and OpenCL (decision 0576 §22). A rare case's body, called on every
+// A small read many places of a kernel reach (a tape read, a node's, a relation's column): `UKL_SHARED`, the
+// compiler's to inline. A large body many reach (an interpreter's step, its evaluators, a join stage's row writer):
+// `UKL_LARGE`, a call (decision 0731, the user, 2026-11-29: "switch to calls"; 0576 §22 inlined it on Metal). Inlined,
+// the interpreter and the label sweep took 9 to 13 s in the M3's back end, 2.1 to 2.4 s as calls. On the Apple G13
+// (decision 0672) it was a call already: inlined, the interpreter's task, steps and evaluators numbered their loops'
+// exits past 255 in one function, which its back end tests by their low byte. A rare case's body, called on every
 // backend but OpenCL: `UKL_RARE`.
+#ifndef UKL_SHARED
 #define UKL_SHARED UKL_INLINE
-// On the Apple G13 (the M1s: the `apple7-g13` target's `UKL_METAL_G13`, decision 0645) a large body is a call:
-// inlined, the interpreter's task, steps and evaluators numbered their loops' exits past 255 in one function (412 in
-// `run_batch`, 807 in `label_sweep`), and the G13's back end tests an exit's number by its low byte, so a thread past
-// 255 left its loop as though it had returned (decision 0672). Called, each function's highest is under 190.
-#if defined(UKL_METAL_G13)
-#define UKL_LARGE UKL_ONCE
-#else
-#define UKL_LARGE UKL_INLINE
 #endif
+#define UKL_LARGE UKL_ONCE
 #define UKL_RARE UKL_COLD
 #define UKL_GLOBAL device
 #define UKL_COHERENT device coherent(device)
@@ -589,7 +593,43 @@ UKL_INLINE int32_t ukl_dot4_i8_native(uint32_t a, uint32_t b, int32_t acc) { ret
 UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { return acc + dot(as_uchar4(a), as_uchar4(b)); }
 #endif
 
-#if defined(UKL_OPENCL_EMULATED_SG)
+#if defined(UKL_OPENCL_NVIDIA)
+// NVIDIA's warps, 32 lanes, by their own instructions in inline PTX (NVIDIA's OpenCL compiler takes it): CUDA's
+// `__shfl_sync` and `__ballot_sync` of the full warp, as the CUDA shim's. A thread's lane is its index in the
+// threadgroup mod 32, as NVIDIA makes warps of it (the host checks both at the device's opening, `nv_warps_are`).
+// Each SIMD group's operation is its own warp's: groups of a threadgroup may take different paths, as on CUDA. The
+// emulation below, whose exchange is the threadgroup's barrier, needs every group at each one; the join program's
+// `join_phase` does not keep that, and faulted on the GB10 (decision 0731).
+UKL_INLINE uint32_t __ukl_nv_read(uint32_t v, uint32_t from)
+{
+    uint32_t r;
+    asm volatile("shfl.sync.idx.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(r) : "r"(v), "r"(from & 31u));
+    return r;
+}
+UKL_INLINE uint32_t ukl_sg_shuffle(uint32_t v, uint32_t lane __UKL_PARAMS) { return __ukl_nv_read(v, lane); }
+UKL_INLINE uint32_t ukl_sg_shuffle_up(uint32_t v, uint32_t d __UKL_PARAMS)
+{
+    uint32_t l = __UKL_CL_LANE;
+    return __ukl_nv_read(v, l >= d ? l - d : l);
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d __UKL_PARAMS)
+{
+    uint32_t l = __UKL_CL_LANE;
+    return __ukl_nv_read(v, l + d < UKL_SIMD_WIDTH ? l + d : l);
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_xor(uint32_t v, uint32_t m __UKL_PARAMS) { return __ukl_nv_read(v, __UKL_CL_LANE ^ m); }
+UKL_INLINE ukl_mask_t ukl_sg_ballot(bool b __UKL_PARAMS)
+{
+    uint32_t r, x = b ? 1u : 0u;
+    asm volatile("{ .reg .pred p; setp.ne.u32 p, %1, 0; vote.sync.ballot.b32 %0, p, 0xffffffff; }" : "=r"(r) : "r"(x));
+    return r;
+}
+UKL_INLINE void ukl_sg_barrier()
+{
+    mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+    asm volatile("bar.warp.sync 0xffffffff;" ::: "memory");
+}
+#elif defined(UKL_OPENCL_EMULATED_SG)
 // The SIMD group through threadgroup memory: each thread writes its value to its word of `__ukl_sg`, and reads its
 // source lane's. A barrier before the write keeps the last operation's reads ahead of it; one after makes the
 // writes seen. OpenCL 1.2's barrier is the workgroup's: every live thread of the threadgroup reaches each operation.
@@ -853,4 +893,12 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 #else
 #define ukl_clock_ns() ((uint64_t)0)
 #endif
+#endif
+
+// A kernel's tail call of the launch the host bound as its tail, at the counts it wrote (three words; decision 0731):
+// the CUDA shim's where the target has it (`UKL_HAS_DEVICE_ENQUEUE`). Elsewhere none: 0, and the host launches the
+// tail itself, indirectly, after this launch (`launch_tailed`'s fallback). Called by one thread, after its writes of
+// the counts.
+#ifndef ukl_tail_launch
+#define ukl_tail_launch(Counts) ((void)(Counts), 0)
 #endif
