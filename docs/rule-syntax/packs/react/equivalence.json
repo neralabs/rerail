@@ -23,16 +23,6 @@
           "translationOnly": 5
         }
       }
-    },
-    "react-hooks-rules-of-hooks": {
-      "reason": "5 keys, all translation-only on samples-react, are calls ESLint reports and the original misses: a top-level `use(chaiAsPromised)` imported from chai (cypress parse-changelog-spec.ts:6), a top-level `Md.use(...)` (lepton markdown/index.js:13), and Playwright fixtures calling `use` in async functions (polar e2e/utils/test.ts:48, 54, 57). NOTES-react-02.md. (The 23 keys under suppression comments that react-02 recorded are gone: the suite now applies the suppressions the translation declares.)",
-      "right": "translation",
-      "counts": {
-        "samples-react": {
-          "originalOnly": 0,
-          "translationOnly": 5
-        }
-      }
     }
   }
 }
