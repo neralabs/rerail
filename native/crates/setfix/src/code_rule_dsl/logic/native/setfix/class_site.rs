@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
+use rerail_join_classes::text::{Book, FuncCall, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
 use rerail_join_classes::view::{NodeBytes, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
@@ -686,6 +686,9 @@ enum Kind {
     /// A node's text whole (`rr_node_text_any`: `TextPart::Node`), read where its document's source lies through the
     /// walk's node source, as the device's node-text `ROWTEXT`.
     NodeText,
+    /// Any other function of the row's values (`TextPart::Func`), computed as the walk computes it
+    /// (`strings::functions::eval`): its number bound or compared, its text made or found.
+    Func,
 }
 
 impl Kind {
@@ -708,6 +711,7 @@ impl Kind {
             Kind::TextIs => "TextIs",
             Kind::TextOp => "TextOp",
             Kind::NodeText => "NodeText",
+            Kind::Func => "Func",
         }
     }
 }
@@ -767,6 +771,9 @@ enum TextPart {
     Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
     /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is.
     Node { from: usize, to: usize, found: bool },
+    /// Its step's function (`Kind::Func`) into slot `to`, or (`test`) compared with it: a text made (its place in the
+    /// book) or (`found`) the atom it is. `made`: bit `k` where argument `k` is a made text (read from the book).
+    Func { to: usize, found: bool, test: bool, made: u8 },
 }
 
 /// The slots `step` binds.
@@ -1095,6 +1102,17 @@ fn made_fn(name: &str) -> Option<(usize, usize)> {
     }
 }
 
+/// Whether `step` is a function the class computes as the walk does (`Kind::Func`): one of known signature
+/// (`strings::functions::signature`), at most 8 arguments, not a node's read (its `texts`), not one a filter
+/// computes (`arith_of`), a text part makes (`made_fn`), or a cat is (`joined`).
+fn generic_fn(step: &Step) -> bool {
+    use crate::code_rule_dsl::logic::strings::functions::signature;
+    matches!(step, Step::Func { name, kinds, args, texts, .. }
+        if texts.is_none() && args.len() <= 8 && kinds.len() == args.len() && signature(name).is_some() && made_fn(name).is_none())
+        && arith_of(step).is_none()
+        && joined(step).is_none()
+}
+
 /// Why the class cannot read slot `x`'s made text as each step after step `i` reads it (none: it can): a cat of
 /// it, a text function of it, a comparison of it (`text_step` checks the form of each). The head reads it as its
 /// atom (`Out::Made`).
@@ -1104,7 +1122,11 @@ fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
             Step::Eq { .. } | Step::Ne { .. } => true,
             Step::Test { op, p, .. } => literal_test(op) && !matches!(p, Key::Slot(y) if *y == x),
             _ if joined(s).is_some() => true,
-            Step::Func { name, .. } => made_fn(name).is_some(),
+            Step::Func { name, .. } if made_fn(name).is_some() => true,
+            // Read as a text argument, from the book (`TextPart::Func`'s `made`).
+            Step::Func { kinds, args, out, .. } if generic_fn(s) => {
+                *out != x && args.iter().zip(kinds.iter()).all(|(a, k)| !matches!(a, Key::Slot(y) if *y == x) || *k == crate::code_rule_dsl::logic::strings::functions::Kind::Text)
+            }
             _ => false,
         };
         if !ok {
@@ -1239,6 +1261,43 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
                 _ => 2,
             };
             Some(Ok(vec![(Kind::TextOp, 1, Some(TextPart::Op { x: ts.op(*p), y: ts.op(*subj), op: o, keep: *want, split: true }))]))
+        }
+        // Any other function (`generic_fn`): its arguments the row's values, a made text's read from the book.
+        Step::Func { name, kinds, args, out, bind, .. } if i > 0 && generic_fn(step) => {
+            use crate::code_rule_dsl::logic::strings::functions::{signature, Kind as Of};
+            if args.iter().any(unbound) {
+                return Some(Err("a function of an unbound slot"));
+            }
+            let mut made = 0u8;
+            for (k, (a, kind)) in args.iter().zip(kinds.iter()).enumerate() {
+                let Key::Slot(x) = *a else { continue };
+                if ts.held(x).is_some() {
+                    return Some(Err("a function of a held cat"));
+                }
+                if ts.is_made(x) {
+                    if *kind != Of::Text {
+                        return Some(Err("a text function of a text where a number is"));
+                    }
+                    made |= 1 << k;
+                }
+            }
+            let text = signature(name).is_some_and(|(_, _, k)| k == Of::Text);
+            ts.last = None;
+            if !*bind {
+                if ts.texty(*out) {
+                    return Some(Err("a function compared with a text no symbol is"));
+                }
+                return Some(Ok(vec![(Kind::Func, 1, Some(TextPart::Func { to: *out, found: text, test: true, made }))]));
+            }
+            let found = text && finds(true);
+            if text && !found {
+                if let Err(e) = made_readers(j, i, *out) {
+                    return Some(Err(e));
+                }
+                ts.made.push(*out);
+                ts.last = Some(*out);
+            }
+            Some(Ok(vec![(Kind::Func, 1, Some(TextPart::Func { to: *out, found, test: false, made }))]))
         }
         _ => None,
     }
@@ -1876,6 +1935,16 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 super::run_counts().class_node_texts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
+            Kind::Func => {
+                let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
+                let Step::Func { name, kinds, args, .. } = step else { unreachable!("a function's part is of a function") };
+                let book = book.clone().expect("a text part's book");
+                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, Arc::clone(&syms.atoms), book.clone());
+                let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, to, test, book);
+                parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
+                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
             Kind::MadeText | Kind::TextIs | Kind::TextOp => {
                 let text = plan.texts[q + shift].expect("a text part's text (`text_step`)");
                 let book = book.clone().expect("a text part's book");
@@ -1899,6 +1968,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
                     TextPart::Node { .. } => unreachable!("a node text's part is `Kind::NodeText`'s"),
+                    TextPart::Func { .. } => unreachable!("a function's part is `Kind::Func`'s"),
                 });
                 continue;
             }
@@ -2209,6 +2279,55 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Some(e) => Err(e),
         None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent }),
     }
+}
+
+/// A function's call as the walk's `Step::Func` makes it (`strings::functions::eval`): each text argument a symbol's
+/// text (`Interner::with_name`'s: no text for a value no atom is) or, its bit in `made`, a made text's from the
+/// book; each number argument its value. A number for a function of a number, a text for one of a text; else none.
+fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings::functions::Kind>, made: u8, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
+    use crate::code_rule_dsl::logic::strings::functions::{eval, signature, Kind as Of};
+    use rusqlite::types::Value;
+    let text = signature(name).is_some_and(|(_, _, k)| k == Of::Text);
+    Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
+        const ARGS: usize = 8;
+        let mut buf = String::new();
+        let (mut ends, mut numbers) = ([0usize; ARGS], [0i64; ARGS]);
+        let (mut nt, mut nn) = (0, 0);
+        for (k, (&v, kind)) in vals.iter().zip(&kinds).enumerate() {
+            match kind {
+                Of::Text => {
+                    if made >> k & 1 != 0 {
+                        // SAFETY: the book's texts are its own or lie where their sources are, live while the run is.
+                        buf.push_str(std::str::from_utf8(unsafe { book.borrow().get(v) }.unwrap_or(&[])).unwrap_or(""));
+                    } else if let Ok(a) = crate::content_store::atoms::Sym::try_from(v) {
+                        if atoms.with_str(a, |s| buf.push_str(s)).is_none() {
+                            buf.push_str(&atoms.value(a).ok().flatten().unwrap_or_default());
+                        }
+                    }
+                    ends[nt] = buf.len();
+                    nt += 1;
+                }
+                Of::Number => {
+                    numbers[nn] = v;
+                    nn += 1;
+                }
+            }
+        }
+        let mut strs = [""; ARGS];
+        let mut from = 0;
+        for (s, &end) in strs.iter_mut().zip(&ends[..nt]) {
+            *s = &buf[from..end];
+            from = end;
+        }
+        match eval(name, &strs[..nt], &numbers[..nn]) {
+            Value::Integer(n) if !text => FuncOut::Num(n),
+            Value::Text(t) if text => {
+                out.extend_from_slice(t.as_bytes());
+                FuncOut::Text
+            }
+            _ => FuncOut::None,
+        }
+    })
 }
 
 /// The store's hash of a made text (`rerail_atoms::hash_str`, its atoms' tables'), by which its atom is found.

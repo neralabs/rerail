@@ -759,3 +759,95 @@ impl<const S: usize> Step<S> for TextOp {
         next(c);
     }
 }
+
+/// A function of a row's values its site computes (setfix's: the walk's `strings::functions::eval`, as its
+/// `Step::Func` calls it), each row's values those of `reads`. Its value a number into slot `to`, or a text made:
+/// its place in the book, or (`found`) the atom it is, no row where none is. `test`: compared with slot `to`, the
+/// row kept where equal, not bound. No value: no row. Rows of the same values as the row before share its value.
+pub struct Func;
+
+/// A function's value for a row (`FuncSetup`'s site's call).
+pub enum FuncOut {
+    Num(i64),
+    /// A text, its bytes in the call's buffer.
+    Text,
+    None,
+}
+
+/// The site's call of a function: a row's values of its `reads`, and a buffer for a text it makes.
+pub type FuncCall<'a> = Box<dyn Fn(&[i64], &mut Vec<u8>) -> FuncOut + 'a>;
+
+pub struct FuncSetup<'a> {
+    reads: Vec<Val>,
+    to: usize,
+    test: bool,
+    book: Texts,
+    found: Option<(*const u8, fn(&[u8]) -> u64)>,
+    call: FuncCall<'a>,
+    /// The last row's values and its value (none before the first row).
+    last: core::cell::RefCell<(Vec<i64>, Option<Option<i64>>)>,
+}
+
+impl<'a> FuncSetup<'a> {
+    /// A function of `reads` by the site's `call`, its value into slot `to` (compared with it where `test`), a text
+    /// made into `book`.
+    pub fn new(reads: Vec<Val>, call: FuncCall<'a>, to: usize, test: bool, book: Texts) -> Self {
+        FuncSetup { reads, to, test, book, found: None, call, last: Default::default() }
+    }
+
+    /// Its text the atom it is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where none is.
+    pub fn found(mut self, atoms: *const u8, hash: fn(&[u8]) -> u64) -> Self {
+        self.found = Some((atoms, hash));
+        self
+    }
+
+    /// The value of a row of values `vals`.
+    fn value(&self, vals: &[i64], buf: &mut Vec<u8>) -> Option<i64> {
+        buf.clear();
+        match (self.call)(vals, buf) {
+            FuncOut::Num(n) => Some(n),
+            FuncOut::None => None,
+            FuncOut::Text => match self.found {
+                // SAFETY: the run's atoms' directory, its blocks mapped while the class runs (`found`'s caller's).
+                Some((atoms, hash)) => unsafe { rerail_blocks::atoms::find_in(atoms, buf, hash(buf)) }.map(i64::from),
+                None => Some(self.book.borrow_mut().made(buf)),
+            },
+        }
+    }
+}
+
+impl<const S: usize> Step<S> for Func {
+    type Setup<'a> = FuncSetup<'a>;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let mut buf = Vec::new();
+        let mut vals = Vec::with_capacity(s.reads.len());
+        let last = &mut *s.last.borrow_mut();
+        for &r in &at[..n] {
+            let r = r as usize;
+            vals.clear();
+            vals.extend(s.reads.iter().map(|&v| val(v, c, r)));
+            let v = match &last.1 {
+                Some(v) if last.0 == vals => *v,
+                _ => {
+                    let v = s.value(&vals, &mut buf);
+                    last.0.clone_from(&vals);
+                    last.1 = Some(v);
+                    v
+                }
+            };
+            match v {
+                Some(v) if s.test => {
+                    if c.cols[s.to][r] != v {
+                        c.live[r / 64] &= !(1 << (r % 64));
+                    }
+                }
+                Some(v) => c.cols[s.to][r] = v,
+                None => c.live[r / 64] &= !(1 << (r % 64)),
+            }
+        }
+        next(c);
+    }
+}

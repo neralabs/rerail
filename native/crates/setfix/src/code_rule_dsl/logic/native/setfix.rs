@@ -12975,6 +12975,8 @@ pub struct SetfixCounts {
     pub chunk_asks: [std::sync::atomic::AtomicU64; 4],
     /// Join-class runs that read a node's text whole by their `NodeText` part (`class_site`, decision 0724).
     pub class_node_texts: std::sync::atomic::AtomicU64,
+    /// Join-class runs that computed a function by their `Func` part (`class_site`, decision 0724).
+    pub class_funcs: std::sync::atomic::AtomicU64,
 }
 
 /// The run's `SetfixCounts`.

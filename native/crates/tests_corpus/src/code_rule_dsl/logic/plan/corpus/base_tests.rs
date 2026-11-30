@@ -2042,6 +2042,53 @@ same(a, b) :- kind(n, "identifier"), text(n, t), docof(n, d), kind(m, "call"), d
     }
 }
 
+/// Decision 0724: on the CPU, setfix's join classes compute a function the device stages no part for (`@strlen`,
+/// `@head`, `@dir`) by their `Func` part, as the walk computes it (`strings::functions::eval`); their rows are the
+/// walk's. Each rule runs by the walk, by its class, and checked (both, their rows and counts asserted equal): a
+/// number of a node's text, a text of a node's text, a text of a text the rule made, and a number compared.
+#[test]
+fn a_function_is_computed_by_setfixs_class_as_by_its_walk() {
+    let source: String = (0..60).map(|i| format!("v{} = m{}.f{}(hit, v{})\n", i % 7, i % 2, i % 3, i % 5)).collect();
+    let program = r#"#include "core.rerail"
+.language python
+.decl lens(t: symbol, n: number)
+lens(t, n) :- kind(i, "identifier"), text(i, t), n = @strlen(t).
+.decl heads(h: symbol, l: number)
+heads(h, l) :- kind(c, "call"), text(c, t), h = @head(t), line(c, l).
+.decl dirs(d: symbol)
+dirs(d) :- kind(i, "identifier"), text(i, t), x = @concat(t, "/a"), d = @dir(x).
+.decl short(t: symbol)
+short(t) :- kind(i, "identifier"), text(i, t), n = @strlen(t), n = 3.
+.output lens, heads, dirs, short
+"#;
+    let outs = ["lens", "heads", "dirs", "short"];
+    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    let mut runs = Vec::new();
+    for how in ["walk", "class", "check"] {
+        // The run's own scope, held here: its counts are read before it ends.
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let funcs = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_funcs.load(std::sync::atomic::Ordering::Relaxed);
+        // Each run its own corpus, its files' contents their own (a comment): none reads another's kept rows.
+        let (a, b) = (format!("# {how}\n{source}"), format!("# {how}\nhit = g(1)\nother = hit\n"));
+        let dir = corpus(&format!("func-class-{how}"), &[("a.py", a.as_str()), ("b.py", b.as_str())]);
+        let go = || run(&dir, program, &outs);
+        let got = match how {
+            "walk" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(false, go),
+            "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
+            _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
+        };
+        assert_eq!(funcs() > 0, how != "walk", "{how}: functions computed by a class's part ({} runs)", funcs());
+        runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
+    }
+    let (_, walk) = &runs[0];
+    for (k, rel) in outs.iter().enumerate() {
+        assert!(!walk[k].is_empty(), "{rel}: the walk makes rows");
+    }
+    for (how, got) in &runs[1..] {
+        assert_eq!(got, walk, "{how}: the walk's rows");
+    }
+}
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
 /// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.
