@@ -2853,3 +2853,126 @@ impl Check {
         }
     }
 }
+
+/// A rule's class as the device runs it (decision 0724, step 4): its chain's parts' names, each part's record (the
+/// emit's last, its head's relation set when the head is made), and the blocks its relation-reading parts read, in
+/// the chain's order, each held while the run reads it (`InBlock`).
+pub struct DeviceClass {
+    pub chain: Vec<&'static str>,
+    pub parts: Vec<rerail_join_classes::device::ClassPart>,
+    pub blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock>,
+    /// The head's slots, a column each.
+    pub slots: Vec<usize>,
+}
+
+/// `j`'s class as the device runs it (`DeviceClass`), its form the one that collects every row (`Plan::all`), with
+/// the slots `preset` holds constants: or why it has none on the device. Its parts are the device's
+/// (`join_classes/src/parts.uglykl`) and read their inputs where their blocks hold them (`device_placed`), each probe
+/// by the relation's own index of its keys, built before (decision 0707); its head's terms are slots.
+pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -> std::result::Result<DeviceClass, &'static str> {
+    use rerail_join_classes::device::ClassPart;
+    let kinds = plan.kinds(true).ok_or("no class of the form that collects")?;
+    let preset_of = |s: usize| preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
+    let val = |k: Key| match k {
+        Key::Const(v) => Val::Const(v),
+        Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
+    };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new() };
+    for (q, &kind) in kinds.iter().enumerate() {
+        let (i, span) = plan.steps[q];
+        let fused = plan.fused[q].as_ref();
+        let step = &j.steps[i];
+        c.chain.push(kind.name());
+        let part = match kind {
+            Kind::Filter if fused.is_none() => {
+                let (Some(op), Step::Func { args, out, .. }) = (arith_of(step), step) else { return Err("a filter of no program the device has") };
+                let mut prog = RowProg::default();
+                let (mut sources, mut at) = (0u32, [0u32; 2]);
+                for (k, &a) in args.iter().enumerate().take(2) {
+                    match val(a) {
+                        Val::Slot(x) => {
+                            prog.cols.push(Read { src: Col::Slot(x), doc: false });
+                            at[k] = (prog.cols.len() - 1) as u32;
+                        }
+                        Val::Const(v) => {
+                            prog.pars.push(Read { src: Col::Const(v), doc: false });
+                            at[k] = (prog.pars.len() - 1) as u32;
+                            sources |= 1 << k;
+                        }
+                    }
+                }
+                prog.arith.push([op, at[0], at[1], sources]);
+                prog.binds.push((Bind::Arith(0), *out));
+                ClassPart::filter(&prog)?
+            }
+            Kind::Filter => {
+                let mut prog = RowProg::default();
+                record_prog(fused.expect("a filter's program"), &mut Col::Slot, &mut |k| Ok(match val(k) {
+                    Val::Const(v) => Col::Const(v),
+                    Val::Slot(s) => Col::Slot(s),
+                }), true, &mut prog)?;
+                ClassPart::filter(&prog)?
+            }
+            Kind::Map => {
+                let mut binds = Vec::new();
+                for s in &j.steps[i..i + span] {
+                    let (a, b, doc) = match *s {
+                        Step::Let { a, b } => (a, b, false),
+                        Step::DocOf { out, n, bind: true } => (out, n, true),
+                        _ => return Err("a map of steps that bind no slot"),
+                    };
+                    let src = match val(b) {
+                        Val::Slot(s) => Col::Slot(s),
+                        Val::Const(v) => Col::Const(v),
+                    };
+                    binds.push((Read { src, doc }, a));
+                }
+                ClassPart::map(&binds)?
+            }
+            Kind::Pass => ClassPart::pass(),
+            Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti => {
+                let Step::Atom { src: Src::In(rel, _), keys, binds, tests, .. } = step else { return Err("an atom over a component's rows (the device reads inputs in blocks)") };
+                if j.ranges.get(i).copied().flatten().is_some() {
+                    return Err("an atom a range narrows");
+                }
+                let rel = j.bound(rel);
+                if rel.ndead > 0 {
+                    return Err("an input of dead rows");
+                }
+                let (b, _) = super::device_placed(rel).ok_or("an input in no block")?;
+                let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
+                if let Some(f) = fused {
+                    let none = |_: usize| None;
+                    fuse_into(&mut cols, &mut prog, f, &|c| c, &val, (kind == Kind::Scan).then_some(&none as &dyn Fn(usize) -> Option<usize>));
+                }
+                // Each column where its relation's owner holds it (a whole view's source's).
+                let owned: Vec<usize> = cols.iter().map(|&x| super::owner_col(rel, x)).collect();
+                let at = b.at as u64;
+                let part = if kind == Kind::Scan {
+                    if !keys.is_empty() {
+                        return Err("a first atom keyed");
+                    }
+                    ClassPart::scan(at, &owned, &prog)?
+                } else {
+                    let nk = keys.len();
+                    let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
+                    let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
+                    let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
+                    ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?
+                };
+                c.blocks.push(b);
+                part
+            }
+            _ => return Err("a part the device has no form of"),
+        };
+        c.parts.push(part);
+    }
+    for t in &j.out {
+        match *t {
+            Term::Slot(s) if preset_of(s).is_none() && !plan.made_head.contains(&s) => c.slots.push(s),
+            _ => return Err("a head term not a slot"),
+        }
+    }
+    c.parts.push(ClassPart::emit(0, &c.slots)?);
+    Ok(c)
+}

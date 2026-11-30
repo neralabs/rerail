@@ -114,6 +114,7 @@ mod forms;
 pub use forms::executor_names;
 mod cands;
 mod class_site;
+pub use class_site::DeviceClass;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -8920,6 +8921,13 @@ pub fn with_key_counts<R>(f: impl FnOnce() -> R) -> R {
 /// built or not. The device's plan of `j` maps to the same (the shape-mapping test).
 pub fn join_shape_parts(j: &JoinRule) -> std::result::Result<Vec<&'static str>, &'static str> {
     class_site::shape_parts(j)
+}
+
+/// `j`'s class as the device runs it (decision 0724, step 4: `class_site::device_class`), the slots `preset` holds
+/// constants: its chain, each part's record, the blocks its inputs lie in; or why it has none on the device.
+pub fn device_class(j: &JoinRule, preset: &[(usize, i64)]) -> std::result::Result<DeviceClass, &'static str> {
+    let plan = j.class.get_or_init(|| class_site::plan(j)).as_ref().map_err(|e| *e)?;
+    class_site::device_class(plan, j, preset)
 }
 
 /// Runs `f` with each rule whose shape has a join class walked and run by its class beside the walk, the two's rows,
