@@ -147,17 +147,25 @@ async function caseCaught(pack: string, ruleId: string, entry: DraftedCase): Pro
   return findings.length > 0;
 }
 
+/** How many cases run at once: each is a run in a child process of its own. */
+const CASE_RUNS_AT_ONCE = 4;
+
 /**
  * Rule `ruleId` of pack `pack` on the cases it was drafted with (`cases`, a draft's `cases` as `rerail rules test`
- * reads them: `caught` and `passed`), each case run alone.
+ * reads them: `caught` and `passed`), each case run alone, in the cases' order.
  */
 export async function packRuleCaseResults(pack: string, ruleId: string, cases: unknown): Promise<PackRuleCaseResult[]> {
   const { caught, passed } = casesSchema.parse(cases);
   const entries = [...caught.map(entry => ["caught", entry] as const), ...passed.map(entry => ["passed", entry] as const)];
-  const results: PackRuleCaseResult[] = [];
-  for (const [expected, entry] of entries) {
-    const found = await caseCaught(pack, ruleId, entry);
-    results.push({ expected, caught: found, ok: found === (expected === "caught"), label: "path" in entry ? entry.path : `${entry.source}: ${entry.text}` });
-  }
+  const results: PackRuleCaseResult[] = new Array(entries.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let index = next++; index < entries.length; index = next++) {
+      const [expected, entry] = entries[index]!;
+      const found = await caseCaught(pack, ruleId, entry);
+      results[index] = { expected, caught: found, ok: found === (expected === "caught"), label: "path" in entry ? entry.path : `${entry.source}: ${entry.text}` };
+    }
+  };
+  await Promise.all(Array.from({ length: CASE_RUNS_AT_ONCE }, worker));
   return results;
 }

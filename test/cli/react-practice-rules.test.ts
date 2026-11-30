@@ -12,7 +12,8 @@ import { requirePackFixture } from "../../scripts/s3/pack-fixtures.mjs";
 import { repositoryPath } from "../support/oracles.js";
 import { packRuleCaseResults } from "../support/pack-rerail-rule.js";
 
-const TIMEOUT = 120_000;
+/** A rule's cases each start the runner's child, a few at a time: a rule with many cases takes minutes on a loaded machine. */
+const TIMEOUT = 600_000;
 
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 
