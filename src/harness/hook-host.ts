@@ -335,9 +335,9 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
 /**
  * Runs the hook's handler with an `ingest` that leaves each event in the home's untaken folder for the daemon `daemon`
  * names, which runs but does not read (`untaken-events.ts`), and gives the coding agent the answer of a hook with
- * nothing to deliver: the handler touches none of the session's files then (`RerailEventLoop.untaken`) but one, which
- * it locks for that write alone once its event is left, so the hook holds no session lock through its run, waits for
- * another hook of its session only for that write, and loses no event to a lock it is not given. The daemon checks the
+ * nothing to deliver: the handler writes the session's files then (`RerailEventLoop.untaken`) only under the lock it
+ * takes for those writes, so the hook holds no session lock through its run, waits for another hook of its session
+ * only for those writes, and loses no event to a lock it is not given. The daemon checks the
  * event as it reads again, before any event sent to it after, and what that check finds reaches the agent with the
  * session's next answer.
  */
@@ -346,8 +346,8 @@ async function leaveForDaemon(hook: HookRun, daemon: DaemonState): Promise<HookO
 }
 
 /**
- * The lock of a hook that leaves its event: it holds nothing, as such a hook touches none of its session's files but
- * the one it locks for itself (`RerailEventLoop.untaken`).
+ * The lock of a hook that leaves its event: it holds nothing, as such a hook writes its session's files only under the
+ * lock it takes for those writes (`RerailEventLoop.untaken`).
  */
 const NO_LOCK: SessionLock = {
   released: async work => await work(),

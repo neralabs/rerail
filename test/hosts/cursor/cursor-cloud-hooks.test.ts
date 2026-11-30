@@ -7,7 +7,7 @@ import { codeRuleSchema, defaultRerailDatabasePath, sessionStartNote, type Adapt
 import { CLOUD_PROMPT_NOT_CAPTURED } from "../../../src/hosts/cursor/cursor-cloud-session.js";
 import { markCursorCloud } from "../../../src/hosts/cursor/cursor-cloud.js";
 import { handleCursorEvent, runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
-import type { HookInput, HookOptions, HookOutput } from "../../../src/harness/index.js";
+import { withSessionLock, type HookInput, type HookOptions, type HookOutput } from "../../../src/harness/index.js";
 import { answering, scriptedLoop, temporaryDirectories } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -261,6 +261,31 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
     await Promise.all(loops.map(async loop => await handleCursorEvent(failure("missing.ts"), loop, storage)));
     const results = loops.flatMap(loop => loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : [])));
     expect(results.sort()).toEqual(["t1", "t2"]);
+  });
+
+  // A hook the daemon answers holds the session's lock through its run: such a failure then pairs without the lock and
+  // leaves its event all the same, and forgets its call once the lock is free.
+  it("leaves the event of an id-less failure whose session's lock another hook holds, paired with its call", { timeout: 20_000 }, async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: "t1" }, untakenLoop(), storage);
+    let letGo = (): void => {};
+    const held = new Promise<void>(resolve => {
+      letGo = resolve;
+    });
+    const holding = withSessionLock(storage, "cursor", "failing-session", async () => await held);
+    const loop = untakenLoop();
+    const answered = handleCursorEvent(failure("missing.ts"), loop, storage);
+    await vi.waitFor(() => {
+      expect(loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : []))).toEqual(["t1"]);
+    }, { timeout: 10_000 });
+    letGo();
+    await holding;
+    expect(await answered).toEqual({});
+    // The call is forgotten: a later failure of the same Read matches no open call.
+    const later = daemonLoop();
+    await handleCursorEvent(failure("missing.ts"), later, storage);
+    expect(later.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : []))).toEqual([expect.stringMatching(/^unpaired-/u)]);
   });
 });
 

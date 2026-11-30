@@ -16,6 +16,7 @@ import {
   persistPending,
   prepareGuidanceOutput,
   routeDeliveries,
+  SessionLockTimeoutError,
   type HookInput,
   type HookOutput,
   type SessionLock,
@@ -227,16 +228,10 @@ export async function handleCursorEvent(
   const path = pendingPath(storageRoot, "cursor", sessionId);
   const untaken = eventLoop.untaken === true;
   // A hook the daemon answers records its call here, under its lock. One that leaves its event holds no lock until the
-  // event is left, and records its call then (`leftAnswer`), but for a failure without its call's id: that one takes an
-  // open call's id and forgets the call in one step under the lock, so two parallel ones never take the same call.
-  const pairedNow = untaken && pairsByMatch(received);
-  const input = pairedNow
-    ? await withSessionLock(storageRoot, "cursor", sessionId, async () => {
-      const paired = await withToolUseId(received, path);
-      await recordToolCall(paired, path);
-      return paired;
-    })
-    : await withToolUseId(received, path);
+  // event is left, and records its call then (`leftAnswer`), but for a failure without its call's id (`untakenPairing`).
+  const { input, recorded } = untaken && pairsByMatch(received)
+    ? await untakenPairing(received, path, storageRoot, sessionId)
+    : { input: await withToolUseId(received, path), recorded: false };
   if (!untaken) await keptBy(lock, async () => await recordToolCall(input, path));
   const event = cursorHookEvent(input);
   const descriptor = event.session ?? cursorSession(input);
@@ -247,8 +242,31 @@ export async function handleCursorEvent(
   const deliveries = transcriptOwnsText && (hook === "afterAgentResponse" || hook === "stop")
     ? []
     : await eventLoop.ingest(event);
-  if (untaken) return await leftAnswer(input, descriptor, storageRoot, { startLeft, recordsCall: !pairedNow && recordsToolCall(input) });
+  if (untaken) return await leftAnswer(input, descriptor, storageRoot, { startLeft, recordsCall: !recorded && recordsToolCall(input) });
   return await answerCursorHook(input, { hook, descriptor, path, answered: answeredFacts(eventLoop), cloud }, deliveries);
+}
+
+/** How long a failure without its call's id that leaves its event waits for its session's lock before it pairs without it. */
+const PAIRING_LOCK_WAIT_MS = 2_000;
+
+/**
+ * The input of a failure without its call's id that leaves its event (`pairsByMatch`), paired with an open call, and
+ * whether that call is forgotten already. It pairs and forgets in one step under the session's lock, so two such
+ * failures side by side never take the same call. A lock it does not get within {@link PAIRING_LOCK_WAIT_MS}, held by
+ * a hook the daemon answers, costs it no event, as a hook that leaves its event loses none to a lock: it pairs without
+ * the lock and forgets the call once its event is left (`leftAnswer`), where at worst two such failures take one id.
+ */
+async function untakenPairing(received: CursorHookInput, path: string, storageRoot: string, sessionId: string): Promise<{ input: CursorHookInput; recorded: boolean }> {
+  try {
+    return await withSessionLock(storageRoot, "cursor", sessionId, async () => {
+      const input = await withToolUseId(received, path);
+      await recordToolCall(input, path);
+      return { input, recorded: true };
+    }, { waitMs: PAIRING_LOCK_WAIT_MS });
+  } catch (error) {
+    if (!(error instanceof SessionLockTimeoutError)) throw error;
+    return { input: await withToolUseId(received, path), recorded: false };
+  }
 }
 
 /**
