@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { planRun } from "../../scripts/release/prep/plan.mjs";
-import { changedEntries, commitMessage, conflictBody, prepBody, PUSH_REFSPEC, pushPlan, rejectedAsBehind, reviewerRemovalFields, staleBody, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { changedEntries, commitMessage, conflictBody, prepBody, PUSH_REFSPEC, pushPlan, refusedBody, rejectedAsBehind, reviewerRemovalFields, staleBody, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { mergedPullRequests, packageJsonRefusal, PREP_BRANCH, prepPathRefusal, prepTitle, readStableMark, readWatermark, RELEASE_BRANCH, runKind, withStableMark, withWatermark } from "../../scripts/release/prep/rules.mjs";
 
 describe("watermark", () => {
@@ -215,6 +215,16 @@ describe("pushPlan", () => {
     expect(plan.restore[0].reason).toBe("`docs/x.md` has mode 120000: release prep edits only regular files (100644)");
     expect(plan.restore[4].reason).toBe("`docs/z.md` had mode 120000: release prep edits only regular files (100644)");
   });
+  it("restores a deleted link at a path it may edit", () => {
+    expect(pushPlan({ ...input, changed: [edit("docs/x.md", "120000", "000000")] }).restore).toEqual([{ path: "docs/x.md", reason: "`docs/x.md` had mode 120000: release prep edits only regular files (100644)" }]);
+  });
+  it("is stale when the agent job's plan started from another base or prep pull request than this job's", () => {
+    expect(pushPlan({ ...input, agent: { base: "merge", prep: "7" } }).action).toBe("push");
+    expect(pushPlan({ ...input, agent: { base: "merge", prep: "6" } })).toEqual({ action: "stale", keep: [], restore: [] });
+    expect(pushPlan({ ...input, base: "fresh", startedFrom: { number: 7, state: "MERGED" }, agent: { base: "merge", prep: "7" } }).action).toBe("stale");
+    expect(pushPlan({ ...input, base: "fresh", startedFrom: { number: null, state: null }, agent: { base: "fresh", prep: "" } }).action).toBe("push");
+    expect(pushPlan({ ...input, base: "fresh", startedFrom: { number: 7, state: "MERGED" }, agent: { base: "fresh", prep: "" } }).action).toBe("stale");
+  });
   it("keeps a regular file added or deleted at a path it may edit", () => {
     expect(pushPlan({ ...input, changed: [edit("docs/new.md", "000000", "100644"), edit(".changelog/fixed-x.md", "100644", "000000")] }).keep).toEqual(["docs/new.md", ".changelog/fixed-x.md"]);
   });
@@ -256,6 +266,29 @@ describe("prepBody", () => {
     expect(body).toContain(`<!-- release-prep-through: ${"a".repeat(40)} -->`);
     expect(body).toContain("<!-- release-prep-stable: 0.2.1 -->");
   });
+  const head = "a".repeat(40);
+  it("drops control characters other than tab, carriage return and newline", () => {
+    expect(prepBody({ body: "a\u0000b\u0007c\td\r\ne\u001bf\u009bg", restore: [], head, stable: "0.2.1" })).toMatch(/^abc\td\r\nefg\n\n<!-- release-prep-through/u);
+  });
+  it("cuts a description longer than 60,000 characters and says so under Needs you", () => {
+    const body = prepBody({ body: `## Summary\n\n${"word ".repeat(20).concat("\n").repeat(1000)}`, restore: [{ path: "src/b.ts", reason: "why" }], head, stable: "0.2.1" });
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body).toContain("- The run's edit to `src/b.ts` was dropped: why\n- The description the run wrote was longer than 60000 characters, so it was cut\n");
+    expect(body).toContain(`<!-- release-prep-through: ${head} -->`);
+    expect(body.endsWith("<!-- release-prep-stable: 0.2.1 -->")).toBe(true);
+  });
+  it("closes a code block and drops a comment the cut leaves open", () => {
+    const fenced = prepBody({ body: `\`\`\`\n${"x\n".repeat(40_000)}`, restore: [], head, stable: "0.2.1" });
+    expect(fenced.match(/^```/gmu)).toHaveLength(2);
+    const commented = prepBody({ body: `<!--\n${"x\n".repeat(40_000)}`, restore: [], head, stable: "0.2.1" });
+    expect(commented.startsWith("## Needs you")).toBe(true);
+  });
+  it("lists dropped edits within a share of the limit, counting the rest", () => {
+    const restore = Array.from({ length: 1000 }, (_, index) => ({ path: `src/${index}.ts`, reason: "r".repeat(100) }));
+    const body = prepBody({ body: "x", restore, head, stable: "0.2.1" });
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body).toMatch(/- \d+ more of the run's edits were dropped for the same kind of reason\n/u);
+  });
 });
 
 describe("conflictBody", () => {
@@ -296,6 +329,17 @@ describe("changedEntries", () => {
     ]);
     expect(changedEntries("")).toEqual([]);
   });
+  it("reads a path that starts with a colon", () => {
+    const sha = "0".repeat(40);
+    expect(changedEntries(`:100644 100644 ${sha} ${sha} M\0:odd.md\0:000000 100644 ${sha} ${sha} A\0docs/a.md\0`)).toEqual([
+      { path: ":odd.md", oldMode: "100644", newMode: "100644" },
+      { path: "docs/a.md", oldMode: "000000", newMode: "100644" },
+    ]);
+  });
+});
+
+it("says under Needs you that git refused the run's patch", () => {
+  expect(refusedBody("x")).toBe("x\n\n## Needs you\n\n- git refused this run's patch\n");
 });
 
 describe("staleBody", () => {

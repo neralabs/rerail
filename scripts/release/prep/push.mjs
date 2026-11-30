@@ -8,9 +8,12 @@
 // (`plan.mjs <out-dir>`) left it on the local prep branch, maybe mid-merge of main. <out-dir>/plan.json is that plan
 // step's, so it is trusted (and still checked against git). <agent-dir> holds the agent job's untrusted output:
 // agent.patch (its edits against the merged tree, `git add -A && git diff --cached --binary <mergedTree>`) and
-// pr-body.md. The patch is applied with `git apply --index --3way`; when it no longer applies (the prep branch moved
-// since), nothing is pushed and the open prep pull request says so. Every module is imported before the patch is
-// applied, and every git command runs with hooks and the file-system monitor off, so nothing the patch writes runs.
+// pr-body.md, each a regular file within a size limit. The patch is applied with `git apply --index --3way`. Nothing
+// is pushed, and the open prep pull request says why, when the patch no longer applies (the prep branch moved since),
+// when git refuses it, or when the agent job's plan started from another base or prep pull request than this job's
+// (RELEASE_PREP_AGENT_BASE and RELEASE_PREP_AGENT_PR, its plan step's `base` and `prep` outputs; unset in a local run,
+// which skips that check). Every module is imported before the patch is applied, and every git command runs with
+// hooks and the file-system monitor off, so nothing the patch writes runs.
 //
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
 // name or URL to push to (default origin); RELEASE_PREP_HEAD, as plan.mjs read it, is the commit on main the run checks
@@ -18,7 +21,7 @@
 //
 //   node scripts/release/prep/push.mjs <out-dir> <agent-dir>
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nextCoreVersion } from "../core.mjs";
@@ -54,17 +57,22 @@ function modeRefusal({ path, oldMode, newMode }) {
   return mode === ABSENT || mode === REGULAR ? null : `\`${path}\` ${tense} mode ${mode}: release prep edits only regular files (${REGULAR})`;
 }
 
+/** Whether the agent job's plan (`agent`: its `base` and `prep` outputs) started from another branch than this job's. */
+const movedSinceAgent = (agent, base, startedFrom) => agent !== null && (agent.base !== base || agent.prep !== String(startedFrom.number ?? ""));
+
 /**
  * What the push step does with the entries the run `changed` against the plan step's merged tree (`changedEntries`):
  * keep each release prep may edit, and restore every other one, with the reason. An entry that is or was not a regular
  * file is refused first, then a path release prep does not edit; a package.json is kept only when its keywords or
  * repository alone changed: `readBefore` and `readAfter` give its text in the merged tree and in the commit (null where
- * it is absent). `startedFrom` is the prep pull request the plan step read, with its state read again just before the
- * push: when the run merged main into it (`base` other than "fresh") and it has since merged or closed, the run is
- * "superseded" and pushes nothing. Otherwise it is "push" when a path is kept or a merge of main is in progress
- * (`merging`: the commit concludes it), else "nothing".
+ * it is absent). The run is "stale", pushing nothing, when `agent` (the agent job's plan outputs `base` and `prep`, or
+ * null for a local run) differs from this job's `base` and `startedFrom` pull request: the agent edited another branch.
+ * `startedFrom`'s state is read again just before the push: when the run merged main into it (`base` other than
+ * "fresh") and it has since merged or closed, the run is "superseded" and pushes nothing. Otherwise it is "push" when a
+ * path is kept or a merge of main is in progress (`merging`: the commit concludes it), else "nothing".
  */
-export function pushPlan({ changed, readBefore, readAfter, startedFrom, base, merging = false }) {
+export function pushPlan({ changed, readBefore, readAfter, startedFrom, base, merging = false, agent = null }) {
+  if (movedSinceAgent(agent, base, startedFrom)) return { action: "stale", keep: [], restore: [] };
   if (superseded(base, startedFrom.state)) return { action: "superseded", keep: [], restore: [] };
   const packageJson = (path) => (/(?:^|\/)package\.json$/u.test(path) ? packageJsonChangeRefusal(path, readBefore(path), readAfter(path)) : null);
   const refusal = (entry) => modeRefusal(entry) ?? prepPathRefusal(entry.path) ?? packageJson(entry.path);
@@ -74,13 +82,14 @@ export function pushPlan({ changed, readBefore, readAfter, startedFrom, base, me
   return { action: keep.length > 0 || merging ? "push" : "nothing", keep, restore };
 }
 
-/** The entries of `git diff --raw -z --no-renames` output: each path with its old and new mode. */
+/** The entries of `git diff --raw -z --no-renames` output, a header and a path each: the path with its old and new mode. */
 export function changedEntries(raw) {
   const fields = raw.split("\0");
-  return fields.flatMap((field, index) => {
-    if (!field.startsWith(":")) return [];
-    const [oldMode, newMode] = field.slice(1).split(" ");
-    return [{ path: fields[index + 1], oldMode, newMode }];
+  return Array.from({ length: Math.floor(fields.length / 2) }, (_, index) => {
+    const [header, path] = [fields[2 * index], fields[2 * index + 1]];
+    if (!header.startsWith(":")) throw new Error(`not a git diff --raw header: ${header}`);
+    const [oldMode, newMode] = header.slice(1).split(" ");
+    return { path, oldMode, newMode };
   });
 }
 
@@ -117,18 +126,53 @@ export function withNeedsYou(body, lines) {
   return `${body.slice(0, section.start)}\n\n${[held.trim(), ...added].filter((line) => line !== "").join("\n")}\n${rest === "" ? "" : `\n${rest}`}`;
 }
 
+/** The longest description the push step writes: GitHub refuses one over 65,536 characters, after the push. */
+const BODY_LIMIT = 60_000;
+/** The share of BODY_LIMIT the list of dropped edits may take. */
+const DROPPED_LIMIT = 20_000;
+/** Control characters other than tab, carriage return and newline: the description is the agent job's, so untrusted. */
+const CONTROLS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/gu;
+
+/** `lines` from the first while they fit in `limit` characters, with a last line counting the rest. */
+function within(lines, limit) {
+  const fit = [];
+  for (const line of lines) {
+    if ([...fit, line].join("\n").length > limit) return [...fit, `- ${lines.length - fit.length} more of the run's edits were dropped for the same kind of reason`];
+    fit.push(line);
+  }
+  return fit;
+}
+
+/** `text` cut to at most `length` characters, at a line end where it can: an HTML comment left open is dropped, a code block closed. */
+function cut(text, length) {
+  const kept = text.slice(0, length);
+  const atLine = kept.lastIndexOf("\n") > 0 ? kept.slice(0, kept.lastIndexOf("\n")) : kept;
+  const open = atLine.lastIndexOf("<!--");
+  const shown = open > atLine.lastIndexOf("-->") ? atLine.slice(0, open) : atLine;
+  return (shown.match(/^ {0,3}```/gmu) ?? []).length % 2 === 1 ? `${shown}\n\`\`\`` : shown;
+}
+
 /**
- * The prep pull request's description: the model step's `body`, with each path the push step `restore`d listed under
- * "Needs you" with its reason, and the markers naming main's `head` the run checked through and the `stable` version.
+ * The prep pull request's description: the model step's `body`, without control characters, with each path the push
+ * step `restore`d listed under "Needs you" with its reason, and the markers naming main's `head` the run checked
+ * through and the `stable` version. It stays within BODY_LIMIT: a longer `body` is cut, and "Needs you" says so.
  */
 export function prepBody({ body, restore, head, stable }) {
-  const lines = restore.map(({ path, reason }) => `- The run's edit to \`${path}\` was dropped: ${reason}`);
-  return withStableMark(withWatermark(withNeedsYou(body, lines).trimEnd(), head), stable);
+  const text = body.replace(CONTROLS, "");
+  const dropped = within(restore.map(({ path, reason }) => `- The run's edit to \`${path}\` was dropped: ${reason}`), DROPPED_LIMIT);
+  const render = (model, lines) => withStableMark(withWatermark(withNeedsYou(model, lines).trimEnd(), head), stable);
+  const whole = render(text, dropped);
+  if (whole.length <= BODY_LIMIT) return whole;
+  const notes = [...dropped, `- The description the run wrote was longer than ${BODY_LIMIT} characters, so it was cut`];
+  return render(cut(text, BODY_LIMIT - render("", notes).length - 16), notes);
 }
 
 /** The open prep pull request's `body` naming the files main's merge `conflicts` in, its markers as they were. */
 export const conflictBody = (body, conflicts) =>
   withNeedsYou(body, [`- main conflicts with this branch in: ${conflicts.map((path) => `\`${path}\``).join(", ")}; merge main into ${PREP_BRANCH} by hand`]);
+
+/** The open prep pull request's `body` saying git refused the run's patch, its markers as they were. */
+export const refusedBody = (body) => withNeedsYou(body, ["- git refused this run's patch"]);
 
 /** The open prep pull request's `body` saying the run's edits no longer apply, its markers as they were. */
 export const staleBody = (body) => withNeedsYou(body, ["- This run's edits no longer apply; the next run redoes them"]);
@@ -161,6 +205,8 @@ const gh = (...args) => JSON.parse(run("gh", args));
 
 /** A notice in the run's log; on GitHub Actions, an annotation on the run. */
 const notice = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::notice::${message}` : message);
+/** A warning in the run's log; on GitHub Actions, an annotation on the run. */
+const warn = (message) => console.error(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
 
 /** Whether `git args` exits 0, its output discarded: a check, such as whether a path or ref exists. */
 function gitSucceeds(...args) {
@@ -202,15 +248,43 @@ function checkStart(plan, merging) {
   if (!asPlanned || !holdsMain(plan.head, merging)) throw new Error(`the checkout or plan.json is not as the plan step left it (HEAD ${start}, main ${head}, tree ${plan.mergedTree}): the push step pushes nothing`);
 }
 
-/** Applies the agent's patch to the index and the working tree; false when it no longer applies. An empty one applies. */
+/**
+ * Applies the agent's patch to the index and the working tree: "applied" (an empty patch too), "stale" when it no
+ * longer applies (git apply exits 1), else "refused".
+ */
 function applyPatch(patch) {
-  if (readFileSync(patch, "utf8").trim() === "") return true;
+  if (readFileSync(patch, "utf8").trim() === "") return "applied";
   try {
     gitExec(["apply", "--index", "--3way", patch], { stdio: ["ignore", "inherit", "inherit"] });
-    return true;
-  } catch {
-    return false;
+    return "applied";
+  } catch (error) {
+    if (error.status === 1) return "stale";
+    warn(`release prep: git refused this run's patch (git apply exit code ${error.status}); nothing was pushed`);
+    return "refused";
   }
+}
+
+/** The most the agent job's files may hold, in bytes. */
+const AGENT_FILE_LIMITS = { "agent.patch": 5 * 1024 * 1024, "pr-body.md": 1024 * 1024 };
+
+/** The agent job's files in `agentDir` by name, or null (with a warning) when one is not a regular file within its limit. */
+function agentFiles(agentDir) {
+  const paths = Object.fromEntries(Object.keys(AGENT_FILE_LIMITS).map((name) => [name, join(agentDir, name)]));
+  const bad = Object.entries(AGENT_FILE_LIMITS).find(([name, limit]) => {
+    const stat = lstatSync(paths[name], { throwIfNoEntry: false });
+    return !stat?.isFile() || stat.size > limit;
+  });
+  if (bad === undefined) return paths;
+  warn(`release prep: the agent job's ${bad[0]} is not a regular file of at most ${bad[1]} bytes; nothing was pushed`);
+  return null;
+}
+
+/** The agent job's plan outputs `base` and `prep`, from RELEASE_PREP_AGENT_BASE and RELEASE_PREP_AGENT_PR; null when both are unset. */
+function agentPlan() {
+  const { RELEASE_PREP_AGENT_BASE: base, RELEASE_PREP_AGENT_PR: prep } = process.env;
+  if (base === undefined && prep === undefined) return null;
+  if (base === undefined || prep === undefined) throw new Error("set both RELEASE_PREP_AGENT_BASE and RELEASE_PREP_AGENT_PR, or neither");
+  return { base, prep };
 }
 
 /** Puts each path in `restore` back as `tree` has it, removing one `tree` lacks, then checks only `keep` still differs. */
@@ -263,24 +337,35 @@ function editOpenBody(outDir, edit, none) {
 }
 
 /**
- * What the push step does with the agent's patch, applied to the checkout the plan step left: `pushPlan`'s decision,
- * or null when the patch no longer applies.
+ * What the push step does with the agent job's `files` (null when refused), its patch applied to the checkout the plan
+ * step left: "refused" or "stale" when the patch cannot be used, else `pushPlan`'s decision.
  */
-function decide(plan, agentDir) {
+function decide(plan, files) {
   if (typeof plan.mergedTree !== "string") throw new Error(`plan.json of a ${plan.kind} run has no mergedTree`);
+  if (files === null) return { action: "refused", keep: [], restore: [] };
   const merging = gitSucceeds("rev-parse", "--quiet", "--verify", "MERGE_HEAD");
   checkStart(plan, merging);
-  if (!applyPatch(join(agentDir, "agent.patch"))) return null;
+  const applied = applyPatch(files["agent.patch"]);
+  if (applied !== "applied") return { action: applied, keep: [], restore: [] };
   const state = plan.base === "merge" ? gh("pr", "view", String(plan.startedFrom.number), "--json", "state").state : plan.startedFrom.state;
-  return pushPlan({ changed: stagedEntries(plan.mergedTree), readBefore: textIn(plan.mergedTree), readAfter: textIn(":0"), startedFrom: { ...plan.startedFrom, state }, base: plan.base, merging });
+  const input = { changed: stagedEntries(plan.mergedTree), readBefore: textIn(plan.mergedTree), readAfter: textIn(":0"), startedFrom: { ...plan.startedFrom, state } };
+  return pushPlan({ ...input, base: plan.base, merging, agent: agentPlan() });
 }
+
+/** What a run that pushes nothing does, by `pushPlan`'s action: it says why in the open prep pull request, or in the log. */
+const halts = (outDir, plan) => ({
+  stale: () => editOpenBody(outDir, staleBody, "release prep: this run's edits no longer apply, and no prep pull request is open; nothing was pushed"),
+  refused: () => editOpenBody(outDir, refusedBody, "release prep: git refused this run's patch, and no prep pull request is open; nothing was pushed"),
+  superseded: () => notice(`release prep: prep pull request #${plan.startedFrom.number} merged or closed during this run, so it pushes nothing; the next run starts a fresh branch`),
+});
 
 /** An incremental or full run: commits what release prep may edit, pushes the prep branch and creates or edits its pull request. */
 function prepRun(outDir, agentDir, plan) {
-  const body = readFileSync(join(agentDir, "pr-body.md"), "utf8");
-  const decision = decide(plan, agentDir);
-  if (decision === null) return editOpenBody(outDir, staleBody, "release prep: the agent's edits no longer apply, and no prep pull request is open; nothing was pushed");
-  if (decision.action === "superseded") return notice(`release prep: prep pull request #${plan.startedFrom.number} merged or closed during this run, so it pushes nothing; the next run starts a fresh branch`);
+  const files = agentFiles(agentDir);
+  const decision = decide(plan, files);
+  const halt = halts(outDir, plan)[decision.action];
+  if (halt !== undefined) return halt();
+  const body = readFileSync(files["pr-body.md"], "utf8");
   restorePaths(plan.mergedTree, decision);
   if (decision.action === "push") git("commit", "--quiet", "-m", commitMessage(plan.head));
   const title = prepTitle(nextCoreVersion(JSON.parse(readFileSync("package.json", "utf8")).version, readFileSync("CHANGELOG.md", "utf8")));

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // The plan step of a release-prep run (docs/release.md, "Release-prep pull request"): decides what the run checks and
 // merges main into the prep branch, so the model step starts from a tree that already holds main's changes.
-// It writes <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `since`, `stable`. The
-// push job runs it again in its own checkout and gives push.mjs that plan.json, never the agent job's.
+// It writes <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `since`, `stable`,
+// `base` and `prep` (the prep pull request it started from, or empty). The push job runs it again in its own checkout
+// and gives push.mjs that plan.json, never the agent job's; the agent job's `base` and `prep` let push.mjs tell when
+// the prep pull request changed between the jobs.
 //
 // Running the CLI switches the checkout to a local release-prep/main, and may leave a merge of main in progress (the
 // push step's commit concludes it). It needs origin/main, origin/release-prep/main (when the prep pull request is
@@ -138,7 +140,7 @@ function main(outDir) {
   mkdirSync(outDir, { recursive: true });
   const startedFrom = { number: pull?.number ?? null, state: pull?.state ?? null };
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify({ ...plan, head: input.head, mergedTree, startedFrom }, null, 2)}\n`);
-  const outputs = `kind=${plan.kind}\nsince=${plan.since}\nstable=${plan.stable}\n`;
+  const outputs = `kind=${plan.kind}\nsince=${plan.since}\nstable=${plan.stable}\nbase=${plan.base ?? ""}\nprep=${startedFrom.number ?? ""}\n`;
   if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, outputs);
   else process.stdout.write(outputs);
 }
