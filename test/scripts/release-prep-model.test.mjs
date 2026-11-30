@@ -158,10 +158,30 @@ describe("toolRefusal", () => {
     expect(refusal("NotebookEdit", { notebook_path: "/w/repo/a.ipynb" })).not.toBeNull();
   });
 
-  it("refuses the network tools, and leaves the others to the permission rules", () => {
-    expect(refusal("WebFetch", { url: "https://example.com" })).not.toBeNull();
-    expect(refusal("WebSearch", { query: "x" })).not.toBeNull();
-    expect(refusal("Agent", { prompt: "x" })).toBeNull();
+  it("refuses a path the tool would read differently than the guard: home-relative, with a variable, or relative", () => {
+    for (const path of ["~/x", "~root/x", "$HOME/x", "/w/repo/$HOME", "x", "./docs/a.md", "docs/a.md"]) {
+      for (const [tool, input] of [["Read", { file_path: path }], ["Write", { file_path: path }], ["Edit", { file_path: path }], ["Grep", { pattern: "x", path }], ["Glob", { pattern: "*.md", path }]]) {
+        expect(refusal(tool, input), `${tool} ${path}`).not.toBeNull();
+      }
+    }
+    for (const pattern of ["~/x/*", "~root/*", "$HOME/*", "docs/$X/*"]) {
+      expect(refusal("Glob", { pattern }), pattern).not.toBeNull();
+      expect(refusal("Grep", { pattern: "x", glob: pattern }), pattern).not.toBeNull();
+    }
+  });
+
+  it("lets an absolute path inside each allowed root through", () => {
+    for (const path of ["/w/repo/docs/a.md", "/t/out/context/commits.md", "/t/stable/README.md"]) {
+      expect(refusal("Read", { file_path: path }), path).toBeNull();
+      expect(refusal("Grep", { pattern: "x", path }), path).toBeNull();
+      expect(refusal("Glob", { pattern: "*.md", path }), path).toBeNull();
+    }
+    expect(refusal("Write", { file_path: "/t/out/findings/a.json" })).toBeNull();
+  });
+
+  it("refuses the network tools and every tool it does not know, and lets the ones that run nothing through", () => {
+    for (const tool of ["WebFetch", "WebSearch", "BashOutput", "Monitor", "mcp__x__y", "PowerShell"]) expect(refusal(tool, {}), tool).not.toBeNull();
+    for (const tool of ["Agent", "Task", "SendMessage", "ToolSearch", "TodoWrite", "Skill"]) expect(refusal(tool, { prompt: "x" }), tool).toBeNull();
   });
 
   it("refuses everything when a root is unset, so a guard started without its environment fails closed", () => {

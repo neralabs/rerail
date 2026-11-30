@@ -421,7 +421,8 @@ describe("release-prep.yml", () => {
   it("denies the network and reads outside the working directories, and puts every call through the guard, failing closed", () => {
     const settings = JSON.parse(model.with.settings);
     expect(settings.permissions).toEqual({
-      deny: ["WebFetch", "WebSearch", "Read(//proc/**)", "Read(~/.*)", "Read(~/.*/**)"],
+      // Named home folders, not a pattern: the work tree is under home too, and its .changelog/ must stay readable.
+      deny: ["WebFetch", "WebSearch", "Read(//proc/**)", "Read(~/.claude/**)", "Read(~/.config/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)"],
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
     });
@@ -436,7 +437,7 @@ describe("release-prep.yml", () => {
   it("exports the edit set on every run with a Release commit, from the plan's outputs, and keeps it with the status for the push job", () => {
     const exported = agent.steps[runs(agent.steps, "scripts/release/prep/export.mjs")];
     expect(exported.if).toBe("steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'");
-    expect(exported.run).toBe('node scripts/release/prep/export.mjs "$RUNNER_TEMP/release-prep"');
+    expect(exported.run).toBe('node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"');
     expect(exported.env).toEqual({ RELEASE_PREP_KIND: "${{ steps.plan.outputs.kind }}", RELEASE_PREP_RELEASE: "${{ steps.plan.outputs.release }}" });
     expect(agent.steps.indexOf(exported)).toBeGreaterThan(agent.steps.indexOf(model));
     const [upload] = uploads(agent);

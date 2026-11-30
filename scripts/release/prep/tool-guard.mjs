@@ -10,8 +10,9 @@
 //   - Write, Edit and NotebookEdit: only the model's own files in the run's folder (WRITABLE): never plan.json, the
 //     context or the previous status, which the steps after the model read, and never the work tree, which changes
 //     only through apply.mjs;
-//   - no WebFetch or WebSearch;
-// and leaves every other tool to the permission rules. The roots come from the step's environment: RELEASE_PREP_WORKSPACE,
+//   - the tools that only start or talk to subagents, find deferred tools or keep a task list (INERT);
+// and refuses every other tool, WebFetch and WebSearch among them, whatever name a tool that runs commands or reaches
+// the network comes under. The roots come from the step's environment: RELEASE_PREP_WORKSPACE,
 // RELEASE_PREP_OUT, RELEASE_PREP_STABLE_TREE and RELEASE_PREP_TRUSTED. A refusal exits 2, which blocks the call; the
 // workflow runs the guard as `node … || exit 2`, so a guard that cannot start blocks it too.
 //
@@ -53,11 +54,27 @@ function bashRefusal(command, { workspace, out, trusted }, real) {
   return forms[script]() ? null : `${basename(script)} takes other arguments here; see the release-prep skill`;
 }
 
-/** Whether a Glob or Grep pattern stays under the directory it searches: not absolute, no `..`. */
-const relativePattern = (pattern) => pattern === undefined || (!isAbsolute(pattern) && !String(pattern).split("/").includes(".."));
+/**
+ * Why a path a file tool names is refused before it is resolved, or null: the tools expand `~` to the home folder and
+ * may expand a variable, where the guard would resolve the text as it is, so only a plain absolute path is checked.
+ */
+function unplainPath(path) {
+  const text = String(path);
+  if (text.startsWith("~") || text.includes("$")) return "a path may not start with `~` or hold `$`";
+  return isAbsolute(text) ? null : "a path must be absolute";
+}
+
+/** Whether a Glob or Grep pattern stays under the directory it searches: not absolute, no `~`, `$` or `..`. */
+const relativePattern = (pattern) => {
+  if (pattern === undefined) return true;
+  const text = String(pattern);
+  return !isAbsolute(text) && !text.startsWith("~") && !text.includes("$") && !text.split("/").includes("..");
+};
 
 /** Why reading `path` (default: the work tree) is refused, or null. */
 function readRefusal(path, { workspace, out, stable }, real) {
+  const unplain = path === undefined ? null : unplainPath(path);
+  if (unplain !== null) return unplain;
   const target = real(path ?? workspace);
   return [workspace, out, stable].some((root) => within(target, root)) ? null : "reads only the work tree, the run's folder and the stable release's tree";
 }
@@ -69,12 +86,17 @@ function searchRefusal(tool, input, roots, real) {
 }
 
 /** Why a file-writing call with `input` is refused, or null. */
-const writeRefusal = (input, roots, real) =>
-  writable(real(input.file_path ?? input.notebook_path ?? ""), roots.out) ? null : "writes only the run's baseline.md, status.md, findings/, edits/, undo/ and stale/; the work tree changes only through apply.mjs";
+function writeRefusal(input, roots, real) {
+  const path = input.file_path ?? input.notebook_path ?? "";
+  const unplain = unplainPath(path);
+  if (unplain !== null) return unplain;
+  return writable(real(path), roots.out) ? null : "writes only the run's baseline.md, status.md, findings/, edits/, undo/ and stale/; the work tree changes only through apply.mjs";
+}
 
-const NO_NETWORK = () => "the release-prep run has no network";
+/** Tools that run nothing and read nothing outside the session: left to the permission rules. */
+const INERT = new Set(["Agent", "Task", "SendMessage", "ToolSearch", "TodoWrite", "Skill"]);
 
-/** The check of each tool the guard decides on; any other tool is left to the permission rules. */
+/** The check of each tool the guard lets through with conditions; INERT tools pass, and every other tool is refused. */
 const CHECKS = {
   Bash: (_, input, roots, real) => bashRefusal(input.command, roots, real),
   Read: searchRefusal,
@@ -84,8 +106,6 @@ const CHECKS = {
   Edit: (_, input, roots, real) => writeRefusal(input, roots, real),
   MultiEdit: (_, input, roots, real) => writeRefusal(input, roots, real),
   NotebookEdit: (_, input, roots, real) => writeRefusal(input, roots, real),
-  WebFetch: NO_NETWORK,
-  WebSearch: NO_NETWORK,
 };
 
 /**
@@ -97,7 +117,8 @@ export function toolRefusal({ tool, input, roots, real }) {
   if ([roots.workspace, roots.out, roots.trusted].includes("")) return "the guard has no roots: RELEASE_PREP_WORKSPACE, RELEASE_PREP_OUT and RELEASE_PREP_TRUSTED must be set";
   // Resolved here, whatever `real` does, so a `..` never walks out of a root.
   const place = (path) => real(resolve(path));
-  return Object.hasOwn(CHECKS, tool) ? CHECKS[tool](tool, input, roots, place) : null;
+  if (INERT.has(tool)) return null;
+  return Object.hasOwn(CHECKS, tool) ? CHECKS[tool](tool, input, roots, place) : `${tool} is not a tool the release-prep run uses`;
 }
 
 /* v8 ignore start: the hook's CLI over toolRefusal, run by Claude Code in the release-prep model step. */

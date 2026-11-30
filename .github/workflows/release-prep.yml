@@ -189,7 +189,7 @@ jobs:
           settings: |
             {
               "permissions": {
-                "deny": ["WebFetch", "WebSearch", "Read(//proc/**)", "Read(~/.*)", "Read(~/.*/**)"],
+                "deny": ["WebFetch", "WebSearch", "Read(//proc/**)", "Read(~/.claude/**)", "Read(~/.config/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)"],
                 "blockReadsOutsideWorkingDirectories": true,
                 "blockWritesOutsideWorkingDirectories": true
               },
@@ -205,13 +205,13 @@ jobs:
 
       # A "reproduce" run has no model step: export.mjs writes its status.md from the previous run's, as plan.mjs
       # verified it. The kind and the Release commit come from the plan step's outputs, never from the folder the model
-      # wrote in.
+      # wrote in, and the script from the trusted copy, so it is this commit's, as plan.mjs and the guard are.
       - name: Export the edit set
         if: steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'
         env:
           RELEASE_PREP_KIND: ${{ steps.plan.outputs.kind }}
           RELEASE_PREP_RELEASE: ${{ steps.plan.outputs.release }}
-        run: node scripts/release/prep/export.mjs "$RUNNER_TEMP/release-prep"
+        run: node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"
 
       - name: Keep the edit set for the push job
         if: steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'
