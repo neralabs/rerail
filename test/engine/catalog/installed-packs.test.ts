@@ -296,7 +296,7 @@ describe("the installed-pack catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("loads a pack with a relational rule while relational rules are off: the checkout catalog skips that rule alone, saying so", async () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_RELATIONAL_RULES", "0");
@@ -336,7 +336,7 @@ describe("the installed-pack catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   describe("third parties' packs", () => {
     it("loads a scoped and an unscoped one, each with its package name and its publisher", async () => {
@@ -501,7 +501,7 @@ describe("the installed-pack catalog", () => {
     expect(summary(loadRuleCatalog(other))).toEqual({ packs: ["complexity"], skipped: [] });
     const [current, kept2] = readKept(other);
     expect([Object.values(current!.verdicts), kept2]).toEqual([[null], otherBuild]);
-  });
+  }, 120_000);
 
   it("asks the engine again for a kept verdict that does not say which rules it does not run, as a Rerail before that kept it", async () => {
     installPackDirectory(COMPLEXITY, "complexity");

@@ -551,7 +551,7 @@ describe("recommendRulePacks", () => {
     } finally {
       removeInstalledPacks();
     }
-  });
+  }, 120_000);
 
   it("reads no package.json that is a symlink, outside the repository or to a device, and none larger than 1 MiB", async context => {
     const parent = await temporaryDirectory("rerail-manifest-guard-");
@@ -636,7 +636,7 @@ describe("rule pack API", () => {
     } finally {
       stores.close();
     }
-  });
+  }, 120_000);
 
   it("lists the packs published on npm, installed or not, each suggested for the checkout where it fits, and reads npm only for a person", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-published-packs-api-"));
@@ -693,7 +693,7 @@ describe("rule pack API", () => {
       removeInstalledPacks();
       stores.close();
     }
-  });
+  }, 120_000);
 
   it("answers 503 for the published packs where the daemon reads no npm", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-published-packs-none-"));

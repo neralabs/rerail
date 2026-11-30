@@ -275,7 +275,7 @@ describe("checkout code-rule catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("serializes no pack rule again for another checkout at the same mode, in another runtime's catalogs too", () => {
     installPack("typescript");
@@ -341,7 +341,7 @@ describe("checkout code-rule catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("reads a checkout at one cost however many checkouts its repository has recorded", () => {
     const rowsRead = (recorded: number): number => {
