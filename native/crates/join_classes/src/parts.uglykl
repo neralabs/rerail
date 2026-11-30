@@ -1122,11 +1122,70 @@ UKL_INLINE bool cp_trim_has(CpTxt x, uint32_t i, uint32_t k, CpTxt y, uint32_t l
     return false;
 }
 
+// Word `i` of block bytes `g` (little-endian, at any alignment).
+UKL_INLINE uint32_t cp_word(CPB g, uint32_t i) {
+    return (uint32_t)g[4u * i] | (uint32_t)g[4u * i + 1u] << 8 | (uint32_t)g[4u * i + 2u] << 16 | (uint32_t)g[4u * i + 3u] << 24;
+}
+
+// `replace_all` of a regex over x by z (`text::table::Replacer`'s automata `g`, where the automata block holds them),
+// a byte at a time by the lane, as the join program's `rx_replace_txt`: each match's end the forward automaton's last
+// match before it dies (its states a byte late: one accepting after byte i is a match ending at i), its start the
+// reverse automaton's furthest match back from that end. The replaced text's length; written to `o` where `write`.
+UKL_INLINE uint32_t cp_rx_replace(CPB g, CpTxt x, CpTxt z, bool write, UKL_GLOBAL uint8_t* o) {
+    uint32_t fS = cp_word(g, 0u), fC = cp_word(g, 1u), fdead = cp_word(g, 4u), rS = cp_word(g, 5u), rC = cp_word(g, 6u), rdead = cp_word(g, 9u);
+    CPB ft = g + cp_word(g, 10u);
+    CPB rt = g + cp_word(g, 11u);
+    CPB fnext = ft + 256;
+    CPB feoi = fnext + fS * fC;
+    CPB facc = feoi + fS;
+    CPB rnext = rt + 256;
+    CPB reoi = rnext + rS * rC;
+    CPB racc = reoi + rS;
+    uint32_t n = cp_txt_len(x), lz = cp_txt_len(z), pos = 0u, w = 0u;
+    while (pos < n) {
+        uint32_t st = pos == 0u ? cp_word(g, 2u) : cp_word(g, 3u), last = CP_NONE;
+        bool dead = false;
+        for (uint32_t i = pos; i < n; i++) {
+            uint32_t q = fnext[st * fC + ft[cp_txt_byte(x, i)]];
+            if (q == fdead) {
+                dead = true;
+                break;
+            }
+            if (facc[q] != 0u) last = i;
+            st = q;
+        }
+        if (!dead && facc[feoi[st]] != 0u) last = n;
+        if (last == CP_NONE) break;
+        uint32_t e = last, lo = pos > 0u ? pos - 1u : 0u, first = CP_NONE;
+        uint32_t rs = e == n ? cp_word(g, 7u) : cp_word(g, 8u);
+        bool rd = false;
+        for (uint32_t k = e; k > lo; k--) {
+            uint32_t q = rnext[rs * rC + rt[cp_txt_byte(x, k - 1u)]];
+            if (q == rdead) {
+                rd = true;
+                break;
+            }
+            if (racc[q] != 0u) first = k;
+            rs = q;
+        }
+        if (!rd && pos == 0u && racc[reoi[rs]] != 0u) first = 0u;
+        if (first == CP_NONE || first < pos) break;
+        if (write) {
+            for (uint32_t i = 0u; i < first - pos; i++) o[w + i] = cp_txt_byte(x, pos + i);
+            for (uint32_t i = 0u; i < lz; i++) o[w + first - pos + i] = cp_txt_byte(z, i);
+        }
+        w += first - pos + lz;
+        pos = e;
+    }
+    if (write) for (uint32_t i = 0u; i < n - pos; i++) o[w + i] = cp_txt_byte(x, pos + i);
+    return w + n - pos;
+}
+
 // A text function of X (`CPF_TEXT`, the join program's `TEXTFN_*`: `head`, `dir`, `rr_substr`, `slice`, `sql_substr`,
-// the ASCII cases, `pkg_up`, the trims), its numbers Z's first and second read, a trim's set Y: its text made into the
-// arena (`cp_text_out`). Kept (`ttest`, the chain of functions' id and 1) in the store's one rolling cache `vc` by its
+// the ASCII cases, `pkg_up`, the trims; and 22, a regex's `replace_all` by Y, its automata at `tab` in `autos`), its
+// numbers Z's first and second read, a trim's set Y: its text made into the arena (`cp_text_out`). Kept (`ttest`, the chain of functions' id and 1) in the store's one rolling cache `vc` by its
 // source symbol (Z's fourth word, decision 0478 step 2e): one kept there is copied, one made is kept.
-UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB vc) {
+UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc) {
     UKL_GLOBAL const uint32_t* d = p->topnd[2];
     uint32_t ksym = 0u;
     bool keeps = p->ttest != 0u;
@@ -1193,11 +1252,12 @@ UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB vc) {
             }
         }
     }
-    uint32_t len = to - from;
+    uint32_t len = f == 22u ? cp_rx_replace(autos + p->tab, x, y, false, (UKL_GLOBAL uint8_t*)0) : to - from;
     uint32_t off = ukl_atomic_add(&tx[0], len);
     if ((uint64_t)off + len > (uint64_t)tx[1]) return false;
     UKL_GLOBAL uint8_t* o = cp_arena(tx) + off;
-    for (uint32_t i = 0u; i < len; i++) {
+    if (f == 22u) cp_rx_replace(autos + p->tab, x, y, true, o);
+    else for (uint32_t i = 0u; i < len; i++) {
         uint8_t c = cp_txt_byte(x, from + i);
         if (f == 8u) c = (c >= 'A' && c <= 'Z') ? (uint8_t)(c + 32) : c;
         else if (f == 9u) c = (c >= 'a' && c <= 'z') ? (uint8_t)(c - 32) : c;
@@ -1249,7 +1309,7 @@ UKL_INLINE bool cp_fn_num(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
 // in the store's one rolling cache `vc` (decision 0478 step 2d), the CPU's too, where the test has an id there
 // (`ttest`): only a symbol an atom is keeps one. Every lane of the group calls it (`live` its row's).
 UKL_INLINE bool cp_func(CPP p, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t lane __UKL_PARAMS) {
-    if (p->tfn == CPF_TEXT) return live && cp_fn_text(p, s CPT_ARGS, vc);
+    if (p->tfn == CPF_TEXT) return live && cp_fn_text(p, s CPT_ARGS, autos, vc);
     if (p->tfn == CPF_NUM) return live && cp_fn_num(p, s CPT_ARGS);
     if (p->tfn != CPF_TEST) return false;
     // The verdicts kept: each lane looks up its symbol's, a group's at once. An entry holds 64 symbols of the test,

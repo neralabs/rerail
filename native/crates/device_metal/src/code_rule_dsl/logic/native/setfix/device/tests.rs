@@ -1900,7 +1900,11 @@ use rerail_blocks::vector::Vector;
         // Each case on the device, then on the CPU. The device first: a
         // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
         // first run is refused.
-        for (case, rules, on_device) in [("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
+        // The regex replacements alone: each its join class's (decision 0724), its automata walked where the automata
+        // block holds them.
+        let replaced: Vec<String> = rules.iter().filter(|r| r.contains("replace")).cloned().collect();
+        assert_eq!(replaced.len(), 5);
+        for (case, rules, on_device) in [("replaced", &replaced[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
@@ -1917,6 +1921,9 @@ use rerail_blocks::vector::Vector;
                     let r = report.as_ref().expect("a device report");
                     if on_device {
                         assert!(r.refused.is_none(), "{case}: {r:?}");
+                    }
+                    if case == "replaced" {
+                        assert_eq!(r.classes, rules.len() as u32, "{case}: each rule its class: {r:?}");
                     }
                     if case == "arena" {
                         assert!(r.made > 2000 && r.arena_reruns == 0 && r.remaps >= 1, "{case}: texts made in an arena that grew in place: {r:?}");

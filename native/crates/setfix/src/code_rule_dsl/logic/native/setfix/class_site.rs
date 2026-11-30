@@ -2973,7 +2973,7 @@ impl DeviceClass {
 /// the slots `preset` holds constants: or why it has none on the device. Its parts are the device's
 /// (`join_classes/src/parts.uglykl`) and read their inputs where their blocks hold them (`device_placed`), each probe
 /// by the relation's own index of its keys, built before (decision 0707); its head's terms are slots.
-pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], comp: &dyn CompRows) -> std::result::Result<DeviceClass, &'static str> {
+pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], comp: &dyn CompRows, atoms: &crate::content_store::atoms::Atoms) -> std::result::Result<DeviceClass, &'static str> {
     use rerail_join_classes::device::ClassPart;
     let kinds = plan.kinds(true).ok_or("no class of the form that collects")?;
     let preset_of = |s: usize| preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
@@ -3178,8 +3178,35 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                         };
                         ClassPart::func_num(f, text(0)?, if texts > 1 { Some(text(1)?) } else { None }, to, test)?
                     }
-                    DeviceFn::Text { f, .. } => {
+                    dfn @ (DeviceFn::Text { .. } | DeviceFn::RegexReplace) => {
+                        // A regex's replacement: its regex and replacement constants, its automata made once
+                        // (`text::table::replacer`) into the automata block, walked where it holds them.
+                        let rx = if dfn == DeviceFn::RegexReplace {
+                            let name_of = |k: usize| -> Result<String, &'static str> {
+                                let Some(Val::Const(v)) = args.get(k).map(|&a| val(a)) else { return Err("a regex's replacement of a regex or replacement not a constant") };
+                                let a = crate::content_store::atoms::Sym::try_from(v).map_err(|_| "a regex's replacement of a regex or replacement no symbol")?;
+                                let mut b = String::new();
+                                if atoms.with_str(a, |t| b.push_str(t)).is_none() {
+                                    b.push_str(&atoms.value(a).ok().flatten().ok_or("a regex's replacement of a regex or replacement no atom")?);
+                                }
+                                Ok(b)
+                            };
+                            let (pattern, with) = (name_of(1)?, name_of(2)?);
+                            if with.contains('$') {
+                                return Err("a regex's replacement naming a group ($)");
+                            }
+                            let r = crate::code_rule_dsl::text::table::replacer(&pattern).map_err(|_| "a regex the device's replacement has no automata of")?;
+                            c.automata = true;
+                            Some(r.automaton.at as u64)
+                        } else {
+                            None
+                        };
+                        let f = match dfn {
+                            DeviceFn::Text { f, .. } => f,
+                            _ => F::Lower,
+                        };
                         let (f, nums, set) = match f {
+                            _ if rx.is_some() => (TextFn::RxReplace, 0, false),
                             F::Head => (TextFn::Head, 0, false),
                             F::Dir => (TextFn::Dir, 0, false),
                             F::Substr => (TextFn::Substr, 2, false),
@@ -3218,7 +3245,12 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                         };
                         c.kept |= kept.is_some();
                         let (n0, n1) = (if nums > 0 { Some(num(1)?) } else { None }, if nums > 1 { Some(num(2)?) } else { None });
-                        ClassPart::func_text(f, text(0)?, if set { Some(text(1)?) } else { None }, n0, n1, to, found, test, kept)?
+                        let y = if rx.is_some() { Some(text(2)?) } else if set { Some(text(1)?) } else { None };
+                        let part = ClassPart::func_text(f, text(0)?, y, n0, n1, to, found, test, kept)?;
+                        match rx {
+                            Some(at) => part.automata_at(at),
+                            None => part,
+                        }
                     }
                     _ => return Err("a function the device's class has no form of"),
                 }

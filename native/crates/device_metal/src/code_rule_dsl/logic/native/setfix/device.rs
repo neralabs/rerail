@@ -2418,7 +2418,7 @@ pub(in crate::code_rule_dsl) fn run(rules: &[(&Plan, &JoinRule, usize)], store: 
 }
 
 fn run_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
-    let why = match classes(rules, store) {
+    let why = match classes(rules, store, names) {
         Ok(cs) => return on_lane("stratum join classes", rules.len(), || run_classes(rules, cs, store, names, fresh)),
         Err(why) => why,
     };
@@ -2435,7 +2435,7 @@ fn run_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fr
 /// one chain of phases (`rerail_join_classes::device::run`) reading its inputs where their blocks hold them, with the
 /// head's rows it holds already, where it holds some, in their block: or why one has none, counted (the stratum is
 /// then the join program's).
-fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, &'static str> {
+fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, &'static str> {
     let refuse = |why: &'static str| {
         crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", why, 1);
         Err(why)
@@ -2443,7 +2443,7 @@ fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(us
     let mut out = Vec::new();
     for k in live(rules) {
         let (_, j, h) = rules[k];
-        let c = match super::device_class(j, &[], &super::Inputs) {
+        let c = match super::device_class(j, &[], &super::Inputs, &names.atoms) {
             Ok(c) => c,
             Err(why) => return refuse(why),
         };
@@ -2867,7 +2867,7 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
     // A stratum the join classes run: its first launch encoded into the wave's batch.
-    if let Ok(cs) = classes(rules, store) {
+    if let Ok(cs) = classes(rules, store, names) {
         return submit_classes(rules, cs, store, names);
     }
     let _in = in_device();
@@ -4128,7 +4128,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         for k in live(rules) {
             let (_, j, h) = rules[k];
             let i = heads.iter().position(|&x| x == h).ok_or("a rule's head outside its component")?;
-            match super::device_class(j, &[], &comp) {
+            match super::device_class(j, &[], &comp, &names.atoms) {
                 Ok(c) if !c.made.is_empty() => {
                     // Its texts named only once the run is done, where its rounds read them as symbols before.
                     let why = "a recursive head of made texts";

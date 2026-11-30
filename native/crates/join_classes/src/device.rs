@@ -124,6 +124,8 @@ pub enum TextFn {
     TrimSet = 19,
     LTrimSet = 20,
     RTrimSet = 21,
+    /// A regex's `replace_all` of X by Y (`text::table::Replacer`'s automata, `ClassPart::automata_at`).
+    RxReplace = 22,
 }
 
 /// A function of texts to a number on the device (`parts.uglykl`'s `CPN_*`).
@@ -276,6 +278,12 @@ impl ClassPart {
         (p.tfn, p.tab, p.tstates, p.tclasses, p.tstart, p.twant) = (CPF_TEST, tab, states, classes, start, u32::from(want));
         p.ttest = test.map_or(Ok(0), |t| t.checked_add(1).ok_or("a test id past a word"))?;
         Ok(p)
+    }
+
+    /// Its automata where the automata block holds them (`tab`, `autos`): a regex's replacement's.
+    pub fn automata_at(mut self, at: u64) -> ClassPart {
+        self.tab = at;
+        self
     }
 
     /// A text function `f` (`Func`) of X, its numbers `n0` and `n1` (`slice`'s, `pkg_up`'s first), a trim's set Y:
