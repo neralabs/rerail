@@ -1,7 +1,7 @@
 {
   "name": "@neralabs/rerail-pack-python-practice",
   "version": "0.1.0",
-  "description": "Rerail rule pack: Rerail's own Python rules for async code, cancellation, timeouts, retries and resource cleanup.",
+  "description": "Rerail rule pack: Rerail's own Python rules for timeouts on HTTP calls made through a requests Session.",
   "keywords": [
     "rerail",
     "rerail-pack",

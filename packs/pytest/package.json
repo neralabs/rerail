@@ -1,7 +1,7 @@
 {
   "name": "@neralabs/rerail-pack-pytest",
   "version": "0.1.0",
-  "description": "Rerail rule pack: Rerail's own pytest rules, from the pytest docs and maintainers' review advice, for isolated tests, sound fixtures and mocks that check what they claim.",
+  "description": "Rerail rule pack: Rerail's own pytest rules, from the pytest docs and maintainers' review advice, for mocks that check what they claim.",
   "keywords": [
     "rerail",
     "rerail-pack",

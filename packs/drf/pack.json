@@ -115,42 +115,6 @@
       }
     },
     {
-      "id": "drf-practice-serializer-exposes-secret-field",
-      "document": "rules/drf-practice-serializer-exposes-secret-field.rerail",
-      "title": "DRF practice: a ModelSerializer that returns a password, token or API key",
-      "group": "Django REST framework",
-      "dimensions": {
-        "risk": "security",
-        "layer": "server",
-        "severity": "critical",
-        "hazard": "data.sensitive-fields-exposed"
-      },
-      "mode": "log",
-      "on": false,
-      "examples": {
-        "caught": {
-          "path": "clients/serializers.py",
-          "text": "from rest_framework import serializers\n\nfrom clients.models import ApiClient\n\n\nclass ApiClientSerializer(serializers.ModelSerializer):\n    class Meta:\n        model = ApiClient\n        fields = \"__all__\"\n",
-          "with": [
-            {
-              "path": "clients/models.py",
-              "text": "from django.db import models\n\n\nclass ApiClient(models.Model):\n    name = models.CharField(max_length=100)\n    api_token = models.CharField(max_length=64, unique=True)\n    token_expires = models.DateTimeField(null=True)\n"
-            }
-          ]
-        },
-        "passes": {
-          "path": "clients/serializers.py",
-          "text": "from rest_framework import serializers\n\nfrom clients.models import ApiClient\n\n\nclass ApiClientSerializer(serializers.ModelSerializer):\n    class Meta:\n        model = ApiClient\n        fields = [\"id\", \"name\", \"api_token\", \"token_expires\"]\n        extra_kwargs = {\"api_token\": {\"write_only\": True}}\n",
-          "with": [
-            {
-              "path": "clients/models.py",
-              "text": "from django.db import models\n\n\nclass ApiClient(models.Model):\n    name = models.CharField(max_length=100)\n    api_token = models.CharField(max_length=64, unique=True)\n    token_expires = models.DateTimeField(null=True)\n"
-            }
-          ]
-        }
-      }
-    },
-    {
       "id": "drf-practice-declared-field-meta-ignored",
       "document": "rules/drf-practice-declared-field-meta-ignored.rerail",
       "title": "DRF practice: read_only_fields or extra_kwargs naming a declared serializer field",
@@ -289,66 +253,6 @@
             {
               "path": "shop/serializers.py",
               "text": "from rest_framework import serializers\n\nfrom shop.models import Author, Book\n\n\nclass AuthorSerializer(serializers.ModelSerializer):\n    class Meta:\n        model = Author\n        fields = [\"id\", \"name\"]\n\n\nclass BookSerializer(serializers.ModelSerializer):\n    author = AuthorSerializer(read_only=True)\n\n    class Meta:\n        model = Book\n        fields = [\"id\", \"title\", \"author\", \"tags\"]\n"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "drf-practice-list-without-pagination",
-      "document": "rules/drf-practice-list-without-pagination.rerail",
-      "title": "DRF practice: list endpoint with no pagination, or a pagination class with no page size",
-      "group": "Django REST framework",
-      "dimensions": {
-        "risk": "availability",
-        "layer": "server",
-        "severity": "medium",
-        "hazard": "api.unpaginated-list"
-      },
-      "mode": "log",
-      "on": false,
-      "examples": {
-        "caught": {
-          "path": "shop/views.py",
-          "text": "from rest_framework import serializers, viewsets\n\nfrom shop.models import Order\n\n\nclass OrderSerializer(serializers.ModelSerializer):\n    class Meta:\n        model = Order\n        fields = [\"id\", \"created\"]\n\n\nclass OrderViewSet(viewsets.ModelViewSet):\n    queryset = Order.objects.all()\n    serializer_class = OrderSerializer\n",
-          "with": [
-            {
-              "path": "config/__init__.py",
-              "text": "# empty module\n"
-            },
-            {
-              "path": "config/settings.py",
-              "text": "REST_FRAMEWORK = {\n    \"PAGE_SIZE\": 50,\n}\n"
-            },
-            {
-              "path": "shop/__init__.py",
-              "text": "# empty module\n"
-            },
-            {
-              "path": "shop/models.py",
-              "text": "from django.db import models\n\n\nclass Order(models.Model):\n    created = models.DateTimeField(auto_now_add=True)\n"
-            }
-          ]
-        },
-        "passes": {
-          "path": "shop/views.py",
-          "text": "from rest_framework import serializers, viewsets\nfrom rest_framework.pagination import PageNumberPagination\n\nfrom shop.models import Order\n\n\nclass OrderSerializer(serializers.ModelSerializer):\n    class Meta:\n        model = Order\n        fields = [\"id\", \"created\"]\n\n\nclass OrderPagination(PageNumberPagination):\n    page_size = 50\n    max_page_size = 500\n\n\nclass OrderViewSet(viewsets.ModelViewSet):\n    queryset = Order.objects.all()\n    serializer_class = OrderSerializer\n    pagination_class = OrderPagination\n",
-          "with": [
-            {
-              "path": "config/__init__.py",
-              "text": "# empty module\n"
-            },
-            {
-              "path": "config/settings.py",
-              "text": "REST_FRAMEWORK = {\n    \"PAGE_SIZE\": 50,\n}\n"
-            },
-            {
-              "path": "shop/__init__.py",
-              "text": "# empty module\n"
-            },
-            {
-              "path": "shop/models.py",
-              "text": "from django.db import models\n\n\nclass Order(models.Model):\n    created = models.DateTimeField(auto_now_add=True)\n"
             }
           ]
         }

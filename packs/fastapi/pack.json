@@ -3,7 +3,7 @@
   "id": "fastapi",
   "name": "FastAPI",
   "category": "framework",
-  "covers": "Rerail's own FastAPI rules, from the FastAPI docs and maintainers' review advice, for safe dependencies, response models and async endpoints.",
+  "covers": "Rerail's own FastAPI rules, from the FastAPI docs and maintainers' review advice, for safe dependencies, routes, lifespans and async endpoints.",
   "reason": "matches FastAPI",
   "match": {
     "any": [
@@ -187,78 +187,6 @@
         "passes": {
           "path": "app/main.py",
           "text": "from fastapi import FastAPI\nfrom fastapi.middleware.cors import CORSMiddleware\n\napp = FastAPI()\napp.add_middleware(\n    CORSMiddleware,\n    allow_origins=[\"https://app.example.com\"],\n    allow_credentials=True,\n    allow_methods=[\"*\"],\n    allow_headers=[\"*\"],\n)\n"
-        }
-      }
-    },
-    {
-      "id": "fastapi-practice-response-exposes-secret-field",
-      "document": "rules/fastapi-practice-response-exposes-secret-field.rerail",
-      "title": "FastAPI practice: a route's response sends a password hash, key or secret field to clients",
-      "group": "FastAPI practice",
-      "dimensions": {
-        "risk": "security",
-        "layer": "server",
-        "severity": "critical",
-        "hazard": "data.sensitive-fields-exposed"
-      },
-      "mode": "log",
-      "on": false,
-      "examples": {
-        "caught": {
-          "path": "app/api/routes/users.py",
-          "text": "from fastapi import APIRouter\n\nfrom app.models import User\n\nrouter = APIRouter()\n\n\n@router.get(\"/users/{user_id}\", response_model=User)\ndef read_user(user_id: int):\n    return User(id=user_id, email=\"a@example.com\", hashed_password=\"x\")\n",
-          "with": [
-            {
-              "path": "app/models.py",
-              "text": "from sqlmodel import Field, SQLModel\n\n\nclass UserBase(SQLModel):\n    email: str\n\n\nclass User(UserBase, table=True):\n    id: int | None = Field(default=None, primary_key=True)\n    hashed_password: str\n\n\nclass UserPublic(UserBase):\n    id: int\n"
-            }
-          ]
-        },
-        "passes": {
-          "path": "app/api/routes/users.py",
-          "text": "from fastapi import APIRouter\n\nfrom app.models import User, UserPublic\n\nrouter = APIRouter()\n\n\n@router.get(\"/users/{user_id}\", response_model=UserPublic)\ndef read_user(user_id: int):\n    return User(id=user_id, email=\"a@example.com\", hashed_password=\"x\")\n",
-          "with": [
-            {
-              "path": "app/models.py",
-              "text": "from sqlmodel import Field, SQLModel\n\n\nclass UserBase(SQLModel):\n    email: str\n\n\nclass User(UserBase, table=True):\n    id: int | None = Field(default=None, primary_key=True)\n    hashed_password: str\n\n\nclass UserPublic(UserBase):\n    id: int\n"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "fastapi-practice-route-missing-sibling-auth",
-      "document": "rules/fastapi-practice-route-missing-sibling-auth.rerail",
-      "title": "FastAPI practice: one route of a router leaves out the auth dependency every other route requires",
-      "group": "FastAPI practice",
-      "dimensions": {
-        "risk": "security",
-        "layer": "server",
-        "severity": "critical",
-        "hazard": "auth.mutation-without-auth"
-      },
-      "mode": "log",
-      "on": false,
-      "examples": {
-        "caught": {
-          "path": "app/routes/items.py",
-          "text": "from fastapi import APIRouter, Depends\n\nfrom app.deps import get_current_user\n\nrouter = APIRouter(prefix=\"/items\")\n\n\n@router.get(\"/\")\ndef list_items(user=Depends(get_current_user)):\n    return []\n\n\n@router.post(\"/\")\ndef create_item(user=Depends(get_current_user)):\n    return {}\n\n\n@router.put(\"/{item_id}\")\ndef update_item(item_id: int, user=Depends(get_current_user)):\n    return {}\n\n\n@router.delete(\"/{item_id}\")\ndef delete_item(item_id: int):\n    return {}\n",
-          "with": [
-            {
-              "path": "app/deps.py",
-              "text": "from fastapi import Depends, HTTPException\nfrom fastapi.security import OAuth2PasswordBearer\n\noauth2_scheme = OAuth2PasswordBearer(tokenUrl=\"/login/access-token\")\n\n\ndef get_current_user(token: str = Depends(oauth2_scheme)):\n    if not token:\n        raise HTTPException(status_code=401)\n    return {\"id\": 1}\n"
-            }
-          ]
-        },
-        "passes": {
-          "path": "app/routes/items.py",
-          "text": "from fastapi import APIRouter, Depends\n\nfrom app.deps import get_current_user\n\nrouter = APIRouter(prefix=\"/items\")\n\n\n@router.get(\"/\")\ndef list_items(user=Depends(get_current_user)):\n    return []\n\n\n@router.post(\"/\")\ndef create_item(user=Depends(get_current_user)):\n    return {}\n\n\n@router.put(\"/{item_id}\")\ndef update_item(item_id: int, user=Depends(get_current_user)):\n    return {}\n\n\n@router.delete(\"/{item_id}\")\ndef delete_item(item_id: int, user=Depends(get_current_user)):\n    return {}\n",
-          "with": [
-            {
-              "path": "app/deps.py",
-              "text": "from fastapi import Depends, HTTPException\nfrom fastapi.security import OAuth2PasswordBearer\n\noauth2_scheme = OAuth2PasswordBearer(tokenUrl=\"/login/access-token\")\n\n\ndef get_current_user(token: str = Depends(oauth2_scheme)):\n    if not token:\n        raise HTTPException(status_code=401)\n    return {\"id\": 1}\n"
-            }
-          ]
         }
       }
     },

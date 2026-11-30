@@ -4,14 +4,14 @@ Rerail's own SQLAlchemy rules, from the SQLAlchemy 2.0 docs and migration guide,
 
 ## Rules
 
-In reading order: by the harm each prevents and the trust its corpus numbers earn.
+In reading order: by the harm each prevents and the trust its corpus numbers earn. All three start on. Two rules left
+the pack on 2026-11-30, below the release bar: `bulk-write-skips-hooks` and `lazy-many-to-one-in-loop` are
+[candidates](candidates/README.md).
 
 | Rule | Mode | Starts | Catches |
 |---|---|---|---|
 | `sqlalchemy-practice-session-reused-after-failed-commit` | Steer | on | SQLAlchemy practice: an except handler swallows a failed commit() or flush() and the session is used again without rollback() |
-| `sqlalchemy-practice-bulk-write-skips-hooks` | Log | off | SQLAlchemy practice: a bulk UPDATE, DELETE or INSERT on a model whose mapper events, attribute events or validators it skips |
 | `sqlalchemy-practice-lazy-load-in-loop` | Steer | on | SQLAlchemy practice: a loop over ORM rows that reads a lazily loaded collection of every row |
-| `sqlalchemy-practice-lazy-many-to-one-in-loop` | Log | off | SQLAlchemy practice: a loop over ORM rows that reads a lazily loaded many-to-one relationship of every row |
 | `sqlalchemy-practice-connect-without-commit` | Log | on | SQLAlchemy practice: writes on a connection from engine.connect() are committed, or the connection comes from engine.begin() |
 
 The corpus figures below were measured with `corpus-run` on the pinned commits of the benchmark's `MANIFEST.tsv`
@@ -130,124 +130,13 @@ write raises PendingRollbackError and the document stays "indexing"), `regenerat
   block](https://docs.sqlalchemy.org/en/20/orm/session_basics.html#framing-out-a-begin-commit-rollback-block): the
   `try: ... commit() except: rollback(); raise` shape.
 
-### `sqlalchemy-practice-bulk-write-skips-hooks`
-
-Rerail's own rule, not a port. SQLAlchemy's ORM-enabled UPDATE, DELETE and INSERT statements, the legacy
-`Query.update()`/`Query.delete()` and the `bulk_*` session methods write rows without the unit of work: no mapper
-event (`before_`/`after_` `insert`, `update`, `delete`) fires, and neither do attribute `set` events nor
-`@validates` methods. A model's audit rows, cache invalidation, timestamps and derived fields are then silently left
-stale. It is the twin of `django-practice-bulk-write-skips-hooks`.
-
-It matches, outside test code and Alembic revisions:
-
-- `session.execute(update(M)…)`, `session.execute(delete(M)…)`, `session.execute(insert(M)…)` and
-  `session.execute(insert(M), rows)`, on any receiver (`connection.execute(...)` skips the hooks the same way), with
-  the statement written inline, bound to a name first (`stmt = update(M).where(...).values(...)`;
-  `session.execute(stmt)`), or returned by a function of the run (`session.execute(build_update(new))`, across
-  files, through further names and calls);
-- the same on the model's own table, `update(M.__table__)`, `delete(M.__table__)`, `insert(M.__table__)`: a Core
-  write on the mapped table skips the same hooks;
-- `update(self.model)` in a repository class that binds `model = M`, or whose subclasses do (one finding per model);
-- `session.query(M)….update({...})`, `….delete()` and Flask-SQLAlchemy's `M.query.filter(...).delete()`;
-- `session.bulk_insert_mappings(M, rows)`, `session.bulk_update_mappings(M, rows)`, and
-  `session.bulk_save_objects([...])` when the objects are a list or list comprehension of `M(...)`;
-
-when model M has a hook for that operation in any non-test file of the run:
-
-- a mapper event for the operation (`before_update`/`after_update` for an update, and so on), registered with
-  `@event.listens_for(M, "...")` or `event.listen(M, "...", fn)`; on a base class of M in the run when it passes
-  `propagate=True`; or `event.listen(cls, ...)` inside `__declare_last__`/`__declare_first__` of M or a base of M (it
-  runs once for every mapped subclass, as Netflix/dispatch's `TimeStampMixin` registers its `updated_at` bump);
-- for an update or insert, a `set` event on `M.<col>` (`propagate=True` for a base's column) or a `@validates("<col>")`
-  method of M or a base class (a mixin included), for a column the write sets: `.values(col=...)`,
-  `.values({"col": ...})`, `.values({M.col: ...})`, the `Query.update({...})` dict. When the columns cannot be read
-  (`insert(M), rows`, `.values(**d)`, a values dict held in a name, `bulk_*_mappings`, an upsert's
-  `on_conflict_do_update`, `from_select`), every column counts. `bulk_save_objects` builds its objects with `M(...)`,
-  so their validators and `set` events already ran; only its insert mapper events count.
-
-The message names every skipped hook with its path and line, and says to do the hook's work at the write or to change
-the rows through the session, and to leave the write alone when skipping the hooks is deliberate.
-
-It leaves alone a hook the write makes up for, read from the listener's own code:
-
-- a listener whose only effect is assigning columns of its target (`target.updated_at = now()`,
-  `target.revision += 1`, under ifs too; local assignments and docstrings aside, no call made for its effect, no
-  `raise`), when the write sets every one of those columns: polar's `expire_open_checkouts` sets `status=expired`,
-  all that its `check_expiration` listener would do;
-- a mapper listener that never reads its target (a cache clear, a version bump), when the same function later changes,
-  adds or deletes an instance of the model through the session (`obj.col = v`, `session.add(obj)`,
-  `session.delete(obj)`; `obj` resolved as an instance: a local, a parameter, or `self._theme` annotated
-  `Optional[Theme]`) for an operation the same listener is registered for: the flush runs it once, which is all it
-  does (superset's `SetSystemDefaultThemeCommand`).
-
-It also leaves alone: models with no hook for that operation (a validator or `set` event is no delete hook; a `delete`
-listener is no update hook); a validator or `set` event on a column the write does not set, when the set columns can
-be read; a listener on a base class without `propagate=True`; a write inside one of the model's own hooks (the
-listener def, a method the registration names such as superset's
-`sa.event.listen(SqlaTable, "before_update", SqlaTable.before_update)`, a validator), which writes in bulk on purpose;
-writes whose operation a session-level `do_orm_execute` listener inspects (`is_update`, `is_delete`, `is_insert`)
-when the listener names the model or names no model (it may run the hooks itself); tests; Alembic revisions (a CLI
-module importing `alembic.command` is checked); Core tables of no model (`update(table)`, `sa.table(...)`).
-
-**Gaps:** a model held in an attribute set at run time (`self.model = model`, mealie's generic repository) or
-`type(obj)`; relationship-based dynamic queries (`obj.items.filter(...).delete()`); `event.listen(Mapper, ...)` or a
-listener registered on a variable target; a `do_orm_execute` listener that delegates to helpers; a hook whose work the
-rows make moot (a listener that would leave the written rows alone, as polar's expiry check does for checkouts that
-are already expired) is still reported, since that is data.
-
-**Overlap:** none. Ruff, Bandit, pylint, mypy, flake8-sqlalchemy(2) and the Semgrep registry have no check that
-relates a bulk write to the model's events; SQLAlchemy warns about nothing.
-
-**Corpus:** every match read; "real" means the skipped hook's work is missing where the write stands.
-
-| Repository (commit) | Run | Matches | Real |
-|---|---|--:|--:|
-| apache/superset (`fdf6172`, `superset/`) | this version | 4 | 3 |
-| mealie-recipes/mealie (`8dbb928`) | this version | 4 | 3 |
-| polarsource/polar (`872272f`, `server/polar` reduced) | this version | 1 | 0 |
-| open-webui/open-webui (`0666e59`), fastapi/full-stack-fastapi-template (`77e550a`), jupyterhub/jupyterhub (`3ca3744`) | this version | 0 | - |
-| Netflix/dispatch (`dd2837e`) | this version | 0 | - |
-| langgenius/dify (`724ac15`, `api/`) | not re-run | 0 | - |
-| freqtrade/freqtrade (`7fcb509`), fastapi-users/fastapi-users (`e9c57ff`) | review's run | 0 | - |
-| **Total** | | **9** | **6 (67%)** |
-
-The review measured 12 matches, 6 real (50%). The three it read as harmless and this version leaves alone: superset
-`superset/commands/theme/set_system_theme.py:44` and `:75` (the Set commands change and add a Theme right after, whose
-flush runs the target-free `clear_bootstrap_cache` listener) and polar `polar/checkout/repository.py:131` (the write
-sets `status=expired`, all its `check_expiration` listener assigns). Real: superset `set_system_theme.py:99` and `:116`
-(the Clear commands flush nothing afterwards, so the bootstrap cache serves the old theme),
-`superset/views/sql_lab/views.py:199` (`Query.update(fields)` skips `ExtraJSONMixin.ensure_extra_json_is_not_none`);
-mealie `mealie/repos/repository_factory.py:230`, `repository_foods.py:143`, `repository_units.py:130`
-(`update(ShoppingListItem)` skips the listener that bumps the shopping lists' `updated_at`). Not real: superset
-`superset/semantic_layers/models.py:297` (a cache-version bump the permission-sync listener does not need), mealie
-`mealie/repos/repository_recipes.py:165` (the rating recompute is for a recipe deleted in the same method), polar
-`polar/checkout/repository.py:183` (anonymizes expired checkouts the expiry listener would leave alone). At 67% the
-rule stays in `log` and starts off.
-
-**Sources:**
-- SQLAlchemy docs, [ORM-Enabled INSERT, UPDATE, and DELETE statements: Important Notes and Caveats for ORM-Enabled
-  Update and Delete](https://docs.sqlalchemy.org/en/20/orm/queryguide/dml.html#important-notes-and-caveats-for-orm-enabled-update-and-delete):
-  "The ORM-enabled UPDATE and DELETE features bypass ORM unit of work automation in favor of being able to emit a
-  single UPDATE or DELETE statement that matches multiple rows at once without complexity"; they do not run
-  in-Python relationship cascades, and "In order to intercept ORM-enabled UPDATE and DELETE operations with event
-  handlers, use the SessionEvents.do_orm_execute() event."
-- SQLAlchemy docs, [ORM Events: Execute Events](https://docs.sqlalchemy.org/en/20/orm/session_events.html#execute-events):
-  `do_orm_execute` is "a comprehensive hook designed to intercept all SELECT statements made on behalf of the ORM as
-  well as bulk UPDATE and DELETE statements"; the mapper events (`before_update` and the rest) run inside the flush.
-- SQLAlchemy GitHub issue [#9339 "before_update is not triggered for update statement"](https://github.com/sqlalchemy/sqlalchemy/issues/9339):
-  the maintainer's answer: "before_update applies only to ORM flush operations. for all use at [the ORM DML page], the
-  only event hook to use is do_orm_execute()".
-- SQLAlchemy docs, [Simple Validators](https://docs.sqlalchemy.org/en/20/orm/mapped_attributes.html#simple-validators):
-  "Validators, like all attribute extensions, are only called by normal userland code": they run when an attribute
-  of an object is set, which a bulk statement never does.
-
 ### `sqlalchemy-practice-lazy-load-in-loop`
 
 Rerail's own rule, not a port; the SQLAlchemy twin of `django-practice-select-related-in-loop`. A relationship whose
 loader is `lazy="select"` (the default) emits a SELECT the first time it is read on each instance. For a collection
 (one-to-many or many-to-many) that is one SELECT per row of a loop, whatever the data: N+1 queries. A loader option on
-the statement (`selectinload(M.rel)`) loads them all with the rows. Many-to-one reads are
-`sqlalchemy-practice-lazy-many-to-one-in-loop`'s, since their cost depends on how many rows share a parent.
+the statement (`selectinload(M.rel)`) loads them all with the rows. Many-to-one reads are left alone, since their cost
+depends on how many rows share a parent (the many-to-one rule is a [candidate](candidates/README.md)).
 
 It matches a loop over ORM rows of model M that reads `x.rel` of each row, where `rel` is a collection of M with the
 lazy "select" strategy. The relationship, its strategy and its direction are read from the models, across files, by
@@ -256,7 +145,7 @@ by another model's `backref=`; a collection when it is `Mapped[list[...]]` (or s
 `secondary=` (keyword or second positional argument), a relationship whose foreign key sits on the target
 (`foreign_keys=[B.a_id]`, `foreign_keys="B.a_id"`, or only the target has a ForeignKey to this table, table names read
 from `__tablename__` or, without one, the class name in snake case), or the backref of a many-to-one. A relationship
-whose direction cannot be decided is left to the many-to-one rule.
+whose direction cannot be decided is left alone, as a many-to-one read.
 
 The loops and rows come from lib/sqlalchemy_loops:
 
@@ -324,55 +213,6 @@ all still reported and all real: dispatch `src/dispatch/entity_type/service.py:9
 - SQLAlchemy FAQ, [Performance: Query Profiling](https://docs.sqlalchemy.org/en/20/faq/performance.html#query-profiling):
   SQL logging shows "if dozens/hundreds of queries are being issued which could be better organized into much fewer
   queries"; the ORM's "eager loading" feature automates this.
-
-### `sqlalchemy-practice-lazy-many-to-one-in-loop`
-
-Rerail's own rule, not a port; the many-to-one half of `sqlalchemy-practice-lazy-load-in-loop`. A lazily loaded single
-object (many-to-one or one-to-one) read on each row of a loop emits a SELECT for each parent the session's identity map
-has not seen yet: one per row when every row has its own parent (an incident's commander), one in all when they share
-it (a handful of priorities or tag types). The rule cannot see the data, so it ships in `log` and off.
-
-It matches the same loops, rows and reads as the collection rule, for a relationship that is a single object
-(`Mapped["B"]`, `Optional[...]`, `uselist=False`, a foreign key on the declaring model: `b_id =
-Column(ForeignKey("b.id"))`, `foreign_keys=[b_id]`, `remote_side=`; or the backref of a one-to-many) or whose direction
-cannot be decided.
-
-It leaves alone a statement that keeps the rows to one parent: a `where`/`filter` comparing one of the relationship's
-foreign key columns with `==` (`select(Line).where(Line.order_id == order_id)`), or `filter_by(order_id=...)`, in the
-loop's function or in the callee that builds the rows; collections (the other rule); and everything the collection
-rule leaves alone (loader options, streams, single rows, tests, Alembic revisions).
-
-**Gaps:** how many distinct parents the rows have is data; a filter on the parent through a join
-(`.join(M.rel).where(P.id == v)`) is not read as one parent; a loop that stops after a few rows is reported.
-
-**Overlap:** none, as for the collection rule.
-
-**Corpus:** every match read; "real" means the rows point at a distinct parent each.
-
-| Repository (commit) | Run | Matches | Real |
-|---|---|--:|--:|
-| Netflix/dispatch (`dd2837e`) | this version | 17 | 12 |
-| mealie-recipes/mealie (`8dbb928`), open-webui/open-webui (`0666e59`), fastapi/full-stack-fastapi-template (`77e550a`), jupyterhub/jupyterhub (`3ca3744`) | this version | 0 | - |
-| **Total** | | **17** | **12 (71%)** |
-
-Real (a distinct parent per row): dispatch `feedback/service/scheduled.py:128` and `:134` (`commander`, `assignee`),
-`incident/scheduled.py:278` and `:301`, `report/flows.py:116`, `task/scheduled.py:39`, and, read through the
-function each loop hands its row to, `case/scheduled.py:46`, `:72`, `:92` (`case.assignee` in the reminder helpers),
-`incident/scheduled.py:232`, `report/scheduled.py:66`, `:87` (`incident.commander`). Not real: `ai/service.py:558`
-(`tag.tag_type`, a handful of types), `cli.py:919`, `:924`, `:1173` (one organization, a few plugins, a loop that
-stops at its first match) and `report/scheduled.py:49` (`incident.incident_priority`, a few priorities). The
-shared-parent reads are data the rule cannot see, so it ships in `log`, off.
-
-**Sources:**
-- SQLAlchemy 2.0 docs, [Relationship Loading Techniques: Lazy Loading](https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html#lazy-loading):
-  "The one case where SQL is not emitted is for a simple many-to-one relationship, when the related object can be
-  identified by its primary key alone and that object is already present in the current Session. For this reason,
-  while lazy loading can be expensive for related collections, in the case that one is loading lots of objects with
-  simple many-to-ones against a relatively small set of possible target objects, lazy loading may be able to refer to
-  these objects locally without emitting as many SELECT statements as there are parent objects."
-- SQLAlchemy 2.0 docs, [Relationship Loading Techniques: Select IN loading](https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html#select-in-loading):
-  selectin loading emits a SELECT with "the primary key values of the parent object, or in the case of a many-to-one
-  relationship to those of the child objects, inside of an IN clause".
 
 ### `sqlalchemy-practice-connect-without-commit`
 

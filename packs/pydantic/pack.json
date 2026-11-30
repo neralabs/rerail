@@ -198,7 +198,7 @@
         "hazard": "deps.deprecated-api"
       },
       "mode": "log",
-      "on": false,
+      "on": true,
       "examples": {
         "caught": {
           "path": "app/schemas.py",

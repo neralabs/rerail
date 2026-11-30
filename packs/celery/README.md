@@ -13,7 +13,7 @@ In the order a team should read them: what it loses when the rule is missing com
 | `celery-practice-countdown-past-visibility-timeout` | Steer | Celery practice: a task delayed past the broker's redelivery limit | 4 (4) | 100% (4 of 4) |
 | `celery-practice-result-get-in-task` | Steer | Celery practice: a task waits on another task's result | 0 | no match (cases and counterexamples only) |
 | `celery-practice-task-arg-not-serializable` | Steer | Celery practice: a SQLAlchemy model or session, a set, a file, a lambda or a function passed as a Celery task argument | 0 | no match (cases and counterexamples only) |
-| `celery-practice-unknown-task-name` | Log, starts off | Celery practice: task named by a string that no task of the run registers | 0 | no match (cases and counterexamples only) |
+| `celery-practice-unknown-task-name` | Log | Celery practice: task named by a string that no task of the run registers | 0 | no match (cases and counterexamples only) |
 
 Each rule's `.test cases exactly` block reads its cases, one small repository per rule, from
 `upstream/celery-practice/authored/<id>/`: pack test data in S3 (`npm run fixtures:pull -- --pack celery`), not in git.
@@ -402,8 +402,11 @@ registry and, for a name no task registered, logs "Received unregistered task of
 and discarded." A beat entry whose `"task"` has a typo, or names a task that was renamed or moved to another module, is
 sent on schedule and dropped every time: the job silently never runs, and nothing fails at deploy.
 
-It ships in `log` mode, off by default: no corpus repository has a real unknown name, so its precision on real code is
-unmeasured, and the cases and counterexamples are its evidence.
+It ships in `log` mode and starts on (since 2026-11-30). With no match on real code it is under the release gate's
+floor of 5 judged matches in 2 unseen apps, so it ships on the gate's other condition: no false match of it is known
+anywhere. It matches nothing in the 20 corpus repositories or in the benchmark's unseen repositories (0 matches), and
+its 2 findings on the review's counterexamples are both real. Its precision on real code is still unmeasured, so it
+stays in `log`, and the cases and counterexamples are its evidence.
 
 It matches, at the naming site, a task name that no task of the run registers, when the run owns the name:
 
@@ -446,7 +449,8 @@ fires: on the review's counterexamples (`celery-final-cx-uk`) 2 findings, both r
 and the review's missed `dict(task="app.tasks.missing", ...)` item assignment), and the review's four false positives
 (a factory-built app, a class name from a constant, another service's `tasks.x`, an ML job list with `"options"`) are
 silent; a copy of paperless-ngx's settings with one name changed (`documents.tasks.empty_trsh`) reports exactly that
-line through `parse_beat_schedule()`. Precision on real code stays unmeasured, hence log, off.
+line through `parse_beat_schedule()`. Precision on real code stays unmeasured, hence log; no false match is known, hence
+on.
 
 **Sources:**
 - Celery docs, [Tasks: Names](https://docs.celeryq.dev/en/stable/userguide/tasks.html#names): every task has a unique

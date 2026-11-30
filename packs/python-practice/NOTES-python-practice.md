@@ -71,12 +71,19 @@ freqtrade, Netflix dispatch and polar with the engine, plus text searches over a
 ## 3. Build list, ranked
 
 1. `python-practice-blocking-call-reached-from-async` (availability, critical): one blocking helper stalls the whole
-   service; Ruff only sees the direct call.
-2. `python-practice-coroutine-never-awaited` (correctness, high): work silently never happens.
-3. `python-practice-cancellation-swallowed` (availability, high): shutdowns and timeouts hang.
-4. `python-practice-retry-without-limit` (availability, high): an endless retry on a permanent error.
+   service; Ruff only sees the direct call. A candidate since 2026-11-30.
+2. `python-practice-coroutine-never-awaited` (correctness, high): work silently never happens. A candidate since
+   2026-11-30.
+3. `python-practice-cancellation-swallowed` (availability, high): shutdowns and timeouts hang. A candidate since
+   2026-11-30.
+4. `python-practice-retry-without-limit` (availability, high): an endless retry on a permanent error. A candidate
+   since 2026-11-30, as is `python-practice-retry-loop-without-limit`, split from it later.
 5. `python-practice-requests-session-without-timeout` (availability, high): a stalled peer hangs a worker forever.
 6. `python-practice-contextmanager-cleanup-skipped` (availability, medium): locks and connections left held on error.
+   A candidate since 2026-11-30.
 
 Six rules, fewer than the guide's eight: the other candidates are either enforced already or had no real occurrence in
 the corpus and no cross-file angle that would add one.
+
+Since 2026-11-30 the pack ships only `python-practice-requests-session-without-timeout`; the rules marked a candidate
+above are under the release bar and live in `candidates/` (see `candidates/README.md`).

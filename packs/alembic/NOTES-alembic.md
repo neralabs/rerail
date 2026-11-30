@@ -68,7 +68,8 @@ before any rule was written; the writers' engine runs give the final numbers.
 
 ## 3. Build list, ranked
 
-Outage and failed-deploy first, then data loss, then silent wrong results.
+Outage and failed-deploy first, then data loss, then silent wrong results. Rules 1, 3-8 and 10 are candidates since
+2026-11-30 (below the release bar; [candidates/README.md](candidates/README.md)).
 
 1. `alembic-practice-index-not-concurrent`: write lock for the length of an index build on a live table (the most
    common hazard in the corpus).
@@ -106,20 +107,22 @@ The probe rule and its cases were deleted after the run.
 
 ## 5. Outcome
 
-All 12 candidates on the build list shipped; each writer's corpus run replaced the survey counts of section 2.
+All 12 candidates on the build list shipped; each writer's corpus run replaced the survey counts of section 2. On
+2026-11-30 the eight marked "candidate" below left the pack for [candidates/](candidates/README.md): below the release
+bar on the benchmark's repositories.
 
 | Rule | Mode, on | Corpus matches (repos) | Read precision |
 |---|---|---|---|
-| index-not-concurrent | steer, on | 296 (6) | 296/296 |
+| index-not-concurrent (candidate) | steer, on | 296 (6) | 296/296 |
 | concurrent-index-outside-autocommit | steer, on | 0 | n/a (224 wrapped concurrent calls silent) |
-| not-null-without-server-default | steer, on | 13 (3) | 13/13 |
-| drop-mapped-column | steer, on | 0 | n/a (edit-window test on a mealie copy) |
-| constraint-without-not-valid | steer, on | 221 (8) | 221/221 |
-| column-type-rewrite | steer, on | 34 (6) | 34/34 (46 widenings left alone) |
-| set-not-null-scan | log, on | 77 (6) | 74/77 |
-| missing-lock-timeout | log, on | 579 (8) | 220/220 hold the pattern; 155/220 where a lock queue can form |
+| not-null-without-server-default (candidate) | steer, on | 13 (3) | 13/13 |
+| drop-mapped-column (candidate) | steer, on | 0 | n/a (edit-window test on a mealie copy) |
+| constraint-without-not-valid (candidate) | steer, on | 221 (8) | 221/221 |
+| column-type-rewrite (candidate) | steer, on | 34 (6) | 34/34 (46 widenings left alone) |
+| set-not-null-scan (candidate) | log, on | 77 (6) | 74/77 |
+| missing-lock-timeout (candidate) | log, on | 579 (8) | 220/220 hold the pattern; 155/220 where a lock queue can form |
 | multiple-heads | steer, on | 0 | n/a (edit-window tests on polar and superset copies) |
-| rename-as-drop-add | log, off | 2 (1) | 1/2 |
+| rename-as-drop-add (candidate) | log, off | 2 (1) | 1/2 |
 | model-import-in-migration | steer, on | 13 (4) | 13/13 |
 | empty-downgrade | log, on | 3 (2) | 3/3 |
 

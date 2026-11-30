@@ -7,7 +7,7 @@
 // pyproject.toml, requirements*.txt, setup.cfg, uv.lock, poetry.lock and Pipfile at the root and up to 3 levels below
 // it) still calls Pydantic 1's API on its v2 models where Pydantic 2 keeps it working, with a deprecation warning, and
 // pydantic's main (v3) branch has deleted it. Nothing breaks today: this is the upgrade list for a team planning the
-// Pydantic 3 move, so the rule logs and ships off. Reported:
+// Pydantic 3 move, so the rule logs. Reported:
 //   on a v2 model class or instance: `.dict()`, `.json()`, `.parse_obj()`, `.parse_raw()`, `.parse_file()`,
 //   `.from_orm()`, `.copy()`, `.construct()`, `.schema()`, `.schema_json()`, `.update_forward_refs()`, `.validate()`,
 //   `__fields__`, `__fields_set__`; `@validator`, `@root_validator` with `pre=True` or `skip_on_failure=True`; a nested

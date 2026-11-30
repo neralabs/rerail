@@ -76,11 +76,11 @@ non-test code, before any rule existed; the writers' engine runs give the real n
 |---|---|---|---|
 | 1 | `drf-practice-object-permission-skipped` | security | any authenticated user reads or changes any row; silent |
 | 2 | `drf-practice-view-without-permission` | security | a public endpoint by default; silent |
-| 3 | `drf-practice-serializer-exposes-secret-field` | security | secrets in every response |
+| 3 | `drf-practice-serializer-exposes-secret-field` | security | secrets in every response; a candidate since 2026-11-30 ([candidates/](candidates/README.md)) |
 | 4 | `drf-practice-declared-field-meta-ignored` | security | a field believed read-only stays writable (or a write-only one readable); silent |
 | 5 | `drf-practice-validate-returns-value` | correctness | the field's value silently becomes None |
 | 6 | `drf-practice-page-size-uncapped` | availability | one request loads a whole table |
-| 7 | `drf-practice-list-without-pagination` | availability | every request loads a whole table, growing with the data |
+| 7 | `drf-practice-list-without-pagination` | availability | every request loads a whole table, growing with the data; a candidate since 2026-11-30 ([candidates/](candidates/README.md)) |
 | 8 | `drf-practice-related-field-not-prefetched` | performance | one query per row on list endpoints |
 | 9 | `drf-practice-method-field-query` | performance | one query per row on list endpoints |
 

@@ -124,14 +124,14 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
 | `postgres-migrations` | none: Rerail's own rules for scans and blocking indexes on existing PostgreSQL tables, and missing lock timeouts |
 | `drf` | none: Rerail's own rules for Django REST framework serializers, permissions, querysets and pagination |
-| `fastapi` | none: Rerail's own rules for FastAPI dependencies, sessions, response models, auth and async routes |
+| `fastapi` | none: Rerail's own rules for FastAPI dependencies, sessions, routes, lifespans and async endpoints |
 | `pydantic` | none: Rerail's own rules for Pydantic 2 models, validators, settings and serialization |
-| `sqlalchemy` | none: Rerail's own rules for SQLAlchemy sessions, transactions, relationship loading and bulk writes |
-| `alembic` | none: Rerail's own rules for Alembic migrations that run safely against a live PostgreSQL database |
+| `sqlalchemy` | none: Rerail's own rules for SQLAlchemy sessions, transactions and relationship loading |
+| `alembic` | none: Rerail's own rules for Alembic migrations that deploy and roll back cleanly |
 | `celery` | none: Rerail's own rules for Celery tasks dispatched after commit, serializable, retry-safe and registered |
-| `pytest` | none: Rerail's own rules for isolated tests, sound fixtures and mocks that patch what the code uses |
-| `python-practice` | none: Rerail's own rules for Python async code, cancellation, timeouts, retries and resource cleanup |
-| `python-security` | none: Rerail's own rules for untrusted request data that reaches SQL, shells, URLs, files or deserializers |
+| `pytest` | none: Rerail's own rules for mocks that patch what the code uses |
+| `python-practice` | none: Rerail's own rules for timeouts on HTTP calls made through a requests Session |
+| `python-security` | none: Rerail's own rules for request data run as code and JWTs trusted without verification |
 
 A ported rule ships only once it passes the conformance check: it is scored against the original tool's own findings on the tool's tests, at the exact release the pack pins, and on real-code samples. Ports that are not ready yet sit in each pack's `candidates/`, scored but never shipped. Each pack is versioned with changesets and released separately from core. See [Rule packs](docs/rule-packs.md), the [pack format](docs/pack-format.md) and [the conformance check](conformance/README.md#the-gate).
 

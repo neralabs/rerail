@@ -145,7 +145,6 @@
         "hazard": "queue.unregistered-task-name"
       },
       "mode": "log",
-      "on": false,
       "examples": {
         "caught": {
           "path": "proj/celery.py",

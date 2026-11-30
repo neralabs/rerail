@@ -5,14 +5,14 @@
 .scope include "**/*.py"
 // Rerail's own rule, not a port. A loop (a for statement or a comprehension) over ORM rows of model M that reads a
 // lazily loaded collection `x.rel` of each row (one-to-many or many-to-many; lazy="select", the default) emits one
-// SELECT per row: the N+1 problem of the Relationship Loading Techniques docs. Many-to-one reads are
-// sqlalchemy-practice-lazy-many-to-one-in-loop's: the identity map answers a parent it has seen, so their cost depends
-// on how many rows share one.
+// SELECT per row: the N+1 problem of the Relationship Loading Techniques docs. Many-to-one reads are left alone (a
+// candidate rule, not shipped, reads them): the identity map answers a parent it has seen, so their cost depends on
+// how many rows share one.
 // The relationship and its direction are read from the models, across files, by symbol (lib's sa_lazy_rel_q and
 // sa_rel_dir_q): a collection is `Mapped[list[...]]` (or set, Sequence, ...), `uselist=True`, `secondary=`, a
 // relationship whose foreign key sits on the target (`foreign_keys=[B.a_id]`, or only B has a ForeignKey to this
-// table), or the backref of a many-to-one. A relationship whose direction cannot be decided is left to the many-to-one
-// rule.
+// table), or the backref of a many-to-one. A relationship whose direction cannot be decided is left alone, as a
+// many-to-one read.
 // The loops and rows are lib/sqlalchemy_loops' sl_hit_q: `for o in session.scalars(select(M)…)`, `….all()`, a legacy
 // query, rows or a statement held in a name, `for i, o in enumerate(rows)`, `for o, l in session.execute(select(M,
 // L))`, rows a function of the run returns (one hop: `for o in order_service.get_all(db_session=s)`), and reads made

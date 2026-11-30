@@ -12,7 +12,7 @@ Rerail's own Pydantic rules, from the Pydantic v2 docs and migration guide, for 
 | `pydantic-practice-default-factory` | Steer | On | Pydantic practice: field default computed once at import instead of a default_factory |
 | `pydantic-practice-before-validator-raw-input` | Log | On | Pydantic practice: a before, wrap or plain validator that uses its raw input as one type without checking it |
 | `pydantic-practice-secret-settings-str` | Log | On | Pydantic practice: secret on a settings class typed str instead of SecretStr |
-| `pydantic-practice-deprecated-v1-api` | Log | Off | Pydantic practice: Pydantic 1 API that Pydantic 2 deprecates and Pydantic 3 removes, in a project pinned to Pydantic 2 |
+| `pydantic-practice-deprecated-v1-api` | Log | On | Pydantic practice: Pydantic 1 API that Pydantic 2 deprecates and Pydantic 3 removes, in a project pinned to Pydantic 2 |
 
 The rules are listed in the order to read them, by what they prevent: an import-time crash or a silently ignored
 setting, a code path that raises every time, a field or model silently None, one value shared by every instance, a
@@ -28,7 +28,7 @@ raises, or a setting is silently dropped. The rule reads the project's manifests
 `requirements*.txt`, `setup.cfg`, `uv.lock`, `poetry.lock`, `Pipfile`, at the root and up to 3 levels below it) to tell
 v1 code from v2 code: in a directory whose nearest manifests pin Pydantic 1, or with no pin and no v2-only import, it
 says nothing. What Pydantic 2 deprecated but still runs (`.dict()`, `@validator`, a nested `class Config:`) is
-`pydantic-practice-deprecated-v1-api`'s, off by default.
+`pydantic-practice-deprecated-v1-api`'s.
 
 **Catches**, each checked against pydantic 2.11.4 and 2.12.5: `Field(regex=...)`, `Field(const=...)`,
 `Field(unique_items=...)` (pydantic's own `Field`, under any import alias: `PydanticUserError` when the class is
@@ -613,10 +613,12 @@ reader of the field, and a reader missed gets `'**********'` silently.
 ### `pydantic-practice-deprecated-v1-api`
 
 A project pinned to Pydantic 2 still calls Pydantic 1's API where Pydantic 2 keeps it working with a deprecation
-warning; Pydantic 3 removes it (pydantic's `main` branch already has). Nothing breaks today, so the rule logs and
-ships off: it is the upgrade list for a team planning the move to Pydantic 3. The project's major is read from its
-manifests as for `pydantic-practice-v1-api-in-v2`, which reports what Pydantic 2 already broke; a line gets one
-message when both run.
+warning; Pydantic 3 removes it (pydantic's `main` branch already has). Nothing breaks today, so the rule logs: it is
+the upgrade list for a team planning the move to Pydantic 3. Since 2026-11-30 it starts on: it meets the release
+gate's bar (more than 90% of judged matches real on repositories it was not tuned on, with at least 5 judged in at
+least 2 of them), with 28 of 30 judged matches real (93%) in 12 of the benchmark's unseen repositories, and 53 of 53
+read real on the corpus below. The project's major is read from its manifests as for `pydantic-practice-v1-api-in-v2`,
+which reports what Pydantic 2 already broke; a line gets one message when both run.
 
 **Catches**, on a v2 model class or instance: `.dict()`, `.json()`, `.parse_obj()`, `.parse_raw()`, `.parse_file()`,
 `.from_orm()` (on a model for which `from_attributes` is on), `.copy()`, `.construct()`, `.schema()`, `.schema_json()`,
@@ -678,4 +680,7 @@ calls); `src/dispatch/incident/views.py:200` `IncidentRead.from_orm(current_inci
 `src/dispatch/plugins/dispatch_slack/middleware.py:132` `EngagementMetadata.parse_raw(...)` (4); six
 `pydantic_encoder` uses, five of them in Alembic revisions; khoj's `Field(..., min_items=1)` (5); open-webui's
 `@validator('content', pre=True)`; nested `class Config` in letta, dify and zenml's example code. Volume is why the
-rule logs and ships off: dispatch, a v2 codebase that kept the v1 names, carries 161 of them in 74 files.
+rule logs: dispatch, a v2 codebase that kept the v1 names, carries 161 of them in 74 files.
+
+**On #1120's engine (benchmark).** 38 matches on 12 repositories outside the corpus above, 30 judged (in all 12): 28
+real deprecated uses (93%), 2 not.

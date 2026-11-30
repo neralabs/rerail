@@ -77,7 +77,8 @@ configuration, a callee); S = one file is enough.
 
 ## 3. The build list, ranked
 
-1. `sqlalchemy-practice-bulk-write-skips-hooks` — data-safety, cross-file (hazard `orm.bulk-write-skips-hooks`).
+1. `sqlalchemy-practice-bulk-write-skips-hooks` — data-safety, cross-file (hazard `orm.bulk-write-skips-hooks`). A
+   candidate since 2026-11-30 (`candidates/`), below the release bar.
 2. `sqlalchemy-practice-session-reused-after-failed-commit` — availability: a swallowed flush error poisons the
    session for the rest of the request or batch (proposed hazard `tx.no-rollback-after-error`).
 3. `sqlalchemy-practice-connect-without-commit` — data loss, silent (hazard `tx.writes-without-transaction`).
@@ -90,5 +91,6 @@ configuration, a callee); S = one file is enough.
 8. `sqlalchemy-practice-lazy-load-in-loop` — performance, cross-file (hazard `orm.query-in-loop`).
 9. `sqlalchemy-practice-legacy-query-get` — maintainability (no hazard).
 
-The rules' results (shipped or not, mode, corpus precision) are in the README; the independent review is
+The rules' results (shipped or not, mode, corpus precision) are in the README, and those of the candidates
+(bulk-write-skips-hooks and lazy-many-to-one-in-loop) in `candidates/README.md`; the independent review is
 `REVIEW-sqlalchemy.md`.

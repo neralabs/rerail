@@ -101,8 +101,8 @@ Ranked by the value a hit brings: outage and breach first, then data integrity, 
 |---|---|---|---|---|
 | 1 | `fastapi-practice-sync-session-in-async-route` | availability / server / critical / `async.blocking-call-in-async` | steer if precise | the most frequent FastAPI outage shape, found in four corpus apps, and invisible to every linter |
 | 2 | `fastapi-practice-cors-wildcard-with-credentials` | security / server / critical / `web.cors-credentialed-wildcard` (new) | steer | a breach by configuration, one real default-on case in the corpus |
-| 3 | `fastapi-practice-response-exposes-secret-field` | security / server / critical / `data.sensitive-fields-exposed` | steer | a breach when it fires; precision decides how wide its "secret" vocabulary may be |
-| 4 | `fastapi-practice-route-missing-sibling-auth` | security / server / critical / `auth.route-without-auth` (new) | log unless precise | high value, intentional public routes make it noisy |
+| 3 | `fastapi-practice-response-exposes-secret-field` | security / server / critical / `data.sensitive-fields-exposed` | steer | a breach when it fires; precision decides how wide its "secret" vocabulary may be; a candidate since 2026-11-30 ([candidates/](candidates/README.md)) |
+| 4 | `fastapi-practice-route-missing-sibling-auth` | security / server / critical / `auth.route-without-auth` (new) | log unless precise | high value, intentional public routes make it noisy; a candidate since 2026-11-30 ([candidates/](candidates/README.md)) |
 | 5 | `fastapi-practice-yield-dependency-cleanup` | availability / server / high / `resource.cleanup-skipped-on-error` (new) | steer | pool exhaustion on errors; exact shape |
 | 6 | `fastapi-practice-request-session-in-background-task` | data-safety / server / high / `web.request-resource-in-background` (new) | steer if precise | writes outside the request's transaction on a closed session; real cases in dispatch |
 | 7 | `fastapi-practice-route-shadowed` | correctness / server / high / `web.unreachable-route` (new) | steer | silent 404/422 on a published path; one live corpus bug |

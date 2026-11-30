@@ -68,12 +68,14 @@ Ruff 0.16.9 and Bandit 1.9.4 ports, flake8-pytest-style, pylint, mypy, pytest's 
 1. `pytest-practice-patch-misses-from-import`: silent wrong result (the code under test runs the real function: real
    e-mail, real HTTP, `assert_not_called` always passes); cross-file.
 2. `pytest-practice-patch-decorator-order`: silent wrong result (asserts on the wrong mock); 4/4 real in the corpus.
-3. `pytest-practice-scoped-fixture-mutated`: test pollution through a shared fixture value; cross-file (conftest).
+3. `pytest-practice-scoped-fixture-mutated`: test pollution through a shared fixture value; cross-file (conftest). A
+   candidate since 2026-11-30 (`candidates/`), below the release bar.
 4. `django-settings-in-test` (moved to the django pack as `django-practice-settings-in-test`): Django settings leaking
    between tests, stale caches; framework-aware, the test-side half of `django-practice-settings-runtime-assignment`.
-5. `pytest-practice-environ-without-monkeypatch`: environment leaking between tests (and into subprocesses).
+5. `pytest-practice-environ-without-monkeypatch`: environment leaking between tests (and into subprocesses). A
+   candidate since 2026-11-30 (`candidates/`), below the release bar.
 6. `pytest-practice-module-state-without-monkeypatch`: module globals and class attributes leaking between tests;
-   cross-file.
+   cross-file. A candidate since 2026-11-30 (`candidates/`), below the release bar.
 7. `pytest-practice-yield-fixture-unsafe-setup`: teardown skipped when setup fails half-way (log).
 8. `pytest-practice-sleep-in-test`: slow, flaky tests (log).
 

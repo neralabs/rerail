@@ -136,13 +136,14 @@ sink-named function whose argument the library's taint reaches) found before wri
 
 All twelve are `security` risks; they are ranked by the worst realistic outcome, then by how often teams hit it.
 
-1. `python-security-sql-injection`: data theft and loss through the database (critical).
-2. `python-security-command-injection`: remote command execution (critical).
+1. `python-security-sql-injection`: data theft and loss through the database (critical). A candidate since 2026-11-30.
+2. `python-security-command-injection`: remote command execution (critical). A candidate since 2026-11-30.
 3. `python-security-code-injection`: remote code execution through deserializers, templates and `eval` (critical).
-4. `python-security-path-traversal`: arbitrary file read, write or delete (critical).
+4. `python-security-path-traversal`: arbitrary file read, write or delete (critical). A candidate since 2026-11-30.
 5. `python-security-jwt-unverified`: authentication bypass (critical).
 6. `python-security-orm-lookup-injection`: hidden-field leaks through the ORM, SQL injection on unpatched Django (high).
-7. `python-security-ssrf`: internal network and cloud-metadata access (high).
+   A candidate since 2026-11-30.
+7. `python-security-ssrf`: internal network and cloud-metadata access (high). A candidate since 2026-11-30.
 8. `python-security-cors-credentials-any-origin`: any site reads authenticated responses (high).
 9. `python-security-xss-unescaped-html`: XSS through the frameworks' escape hatches (high).
 10. `python-security-csrf-exempt-session-write`: cross-site writes as the logged-in user (high).
