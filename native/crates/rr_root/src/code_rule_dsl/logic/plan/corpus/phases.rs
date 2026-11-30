@@ -1696,14 +1696,72 @@ struct Ran {
     run: PhaseRun,
 }
 
+/// A run's stages' exports, by stage, once each (decision 0733): a stage read by another stage's own run (layered
+/// stages: `facts` in that run plans the stages its program reads again, a stage never being given) takes the rows its
+/// run left, or waits for the run of it under way. Run again, the 50-file data layer's first stage made its rows twice
+/// (61 G of 809 G instructions, profiled). A stage's name is its program's hash, and its exports are over the run's
+/// documents, the same whoever asks: rows made for a superset of the exports asked serve the ask.
+#[derive(Clone, Default)]
+struct StageMemo(Option<std::sync::Arc<parking_lot::Mutex<HashMap<String, StageSlot>>>>);
+
+enum StageSlot {
+    UnderWay,
+    Done(BTreeSet<String>, std::sync::Arc<BTreeMap<String, Vec<Vec<Value>>>>),
+}
+
+/// Each stage's evaluations in the runs under way, by stage, when bound (a test's count; unbound, nothing is kept): a
+/// stage's rows taken from `StageMemo` are no evaluation.
+#[derive(Clone, Default)]
+pub struct StagesEvaluated(pub Option<std::sync::Arc<parking_lot::Mutex<BTreeMap<String, usize>>>>);
+
+/// Clears a stage's `UnderWay` slot if its run fails, so a reader waiting for it runs it itself.
+struct StageUnderWay<'a>(&'a parking_lot::Mutex<HashMap<String, StageSlot>>, &'a str, bool);
+impl Drop for StageUnderWay<'_> {
+    fn drop(&mut self) {
+        if !self.2 {
+            self.0.lock().remove(self.1);
+        }
+    }
+}
+
 /// Phase `node`'s own run, handed `upstream`, the facts it reads from the phases before it: its own program, its own
 /// scratch, its exports written as its outputs; an asked phase's rounds until its asks stay as they were.
 fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Ran> {
     let name = node.name.clone();
-    let _running = Running::enter(&name)?;
     let (handed, declared, keys) = (&node.handed, &node.declared, &node.keys);
     let wanted = node.wanted();
     let rounds_of = declared.rounds.clone();
+    // A stage another run of this run made, or is making (`StageMemo`).
+    let memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.filter(|_| staged(&name).is_some() && rounds_of.is_empty());
+    let mut claimed = None;
+    if let Some(memo) = &memo {
+        let hit = rerail_accel::exec::help_until_as("a stage's run under way for another reader", || {
+            let mut slots = memo.lock();
+            match slots.get(&name) {
+                Some(StageSlot::UnderWay) => None,
+                Some(StageSlot::Done(made, rows)) if wanted.iter().all(|e| made.contains(e)) => Some(Some(std::sync::Arc::clone(rows))),
+                _ => {
+                    slots.insert(name.clone(), StageSlot::UnderWay);
+                    Some(None)
+                }
+            }
+        });
+        match hit {
+            Some(rows) => {
+                let rows: BTreeMap<String, Vec<Vec<Value>>> = wanted.iter().filter_map(|e| rows.get(e).map(|r| (e.clone(), r.clone()))).collect();
+                let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, |v| v.len()))).collect();
+                let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
+                return Ok(Ran { rows, run: PhaseRun { name, report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
+            }
+            None => claimed = Some(StageUnderWay(&**memo, node.name.as_str(), false)),
+        }
+    }
+    if staged(&name).is_some()
+        && let Some(counts) = crate::code_rule_dsl::logic::profile::bound::<StagesEvaluated>().0
+    {
+        *counts.lock().entry(name.clone()).or_default() += 1;
+    }
+    let _running = Running::enter(&name)?;
     // Each rounds' export and the name a round reads its last rows under (`py_names__ask_in`).
     let own_reads: Vec<(String, String)> = rounds_of.iter().map(|r| (r.clone(), format!("{name}{SEP}{r}"))).collect();
     let made: Vec<String> = wanted.iter().cloned().chain(rounds_of.iter().cloned()).collect::<BTreeSet<String>>().into_iter().collect();
@@ -1771,6 +1829,10 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
     // How its readers' relations are keyed in their memo: as the phase declares its exports.
     let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
     let prepared_ahead = Ahead::taken(&name);
+    if let (Some(memo), Some(mut c)) = (&memo, claimed) {
+        memo.lock().insert(name.clone(), StageSlot::Done(wanted.iter().cloned().collect(), std::sync::Arc::new(rows.clone())));
+        c.2 = true;
+    }
     Ok(Ran { rows, run: PhaseRun { name, report, exports, frame: None, rounds, keys: reader_keys, beside, prepared_ahead } })
 }
 
@@ -1809,6 +1871,8 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
         return Ok((handed.unwrap_or_default(), Vec::new()));
     }
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    // The run's stages made once (`StageMemo`): bound by the run's own `facts`, read by every phase's run under it.
+    let _memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(StageMemo(Some(Default::default()))));
     let plan = plan(prog, shape, dir.as_deref(), handed.as_ref())?;
     // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
     // `RERAIL_SOURCES_PHASE=off`) reads none.
