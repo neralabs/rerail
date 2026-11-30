@@ -1804,6 +1804,9 @@ impl<'a> Bytes<'a> {
         self.fwd_jumps = jumped;
         let marker = format!("{SEEN}{}\u{0}\n", self.fwd_seen.len() - 1);
         let pre = format!("{SEEN}pre{}\u{0}\n", self.fwd_seen.len() - 1);
+        // The run's notes and their stores (`end_seen`, `end_fills`), where a test after it reads them (`seen_tests`).
+        let decl = format!("{SEEN}decl{}\u{0}\n", self.fwd_seen.len() - 1);
+        let store = format!("{SEEN}store{}\u{0}\n", self.fwd_seen.len() - 1);
         self.fwd_stops = parts
             .iter()
             .map(|(_, stop)| match stop {
@@ -1813,7 +1816,7 @@ impl<'a> Bytes<'a> {
             .collect();
         self.fwd_used = true;
         let step = if jumps.is_empty() { "            q += 1;\n".to_owned() } else { format!("{jump_why}            q = {jumps}{{\n                q + 1\n            }};\n") };
-        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).\n        let mut q = {s0};\n        let mut last = 0u32;\n        let mut seen = 0u32;\n        let mut fills = 0u32;\n{pre}{firsts}        while now != 0 {{\n{marker}            last = now;\n{step}            if q >= n {{\n                break;\n            }}\n            now = 0;\n{tests}        }}\n        end_last = last;\n        end_seen = seen;\n        end_fills = fills;\n        q.saturating_sub(1)\n    }}"))
+        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).\n        let mut q = {s0};\n        let mut last = 0u32;\n{decl}{pre}{firsts}        while now != 0 {{\n{marker}            last = now;\n{step}            if q >= n {{\n                break;\n            }}\n            now = 0;\n{tests}        }}\n        end_last = last;\n{store}        q.saturating_sub(1)\n    }}"))
     }
 
     /// The window function of the local `m` for a test of bytes `..=b` from the window's first (`l_m`), written once:
@@ -2261,7 +2264,19 @@ impl<'a> Bytes<'a> {
                     let _ = write!(notes, "            if q > {s0} {{\n                if {xt} {{\n                    fills |= 1 << {k};\n                }} else if {et} {{\n                    fills &= !(1 << {k});\n                }}\n            }}\n");
                 }
             }
-            t = t.replace(&marker, &notes).replace(&format!("{SEEN}pre{id}\u{0}\n"), &pre);
+            // Each of the run's notes kept where a test after the run reads it: a run no test asks of has none.
+            let (mut decl, mut store) = (String::new(), String::new());
+            for (name, read) in [("seen", !es.is_empty()), ("fills", !self.fwd_fills[id].is_empty())] {
+                if read {
+                    let _ = writeln!(decl, "        let mut {name} = 0u32;");
+                    let _ = writeln!(store, "        end_{name} = {name};");
+                }
+            }
+            t = t
+                .replace(&marker, &notes)
+                .replace(&format!("{SEEN}pre{id}\u{0}\n"), &pre)
+                .replace(&format!("{SEEN}decl{id}\u{0}\n"), &decl)
+                .replace(&format!("{SEEN}store{id}\u{0}\n"), &store);
         }
         t
     }
@@ -2290,7 +2305,14 @@ impl<'a> Bytes<'a> {
     pub(super) fn block_decls(&self) -> String {
         let mut out: String = self.block.iter().map(|m| format!("        let k_{m} = unsafe {{ w_{m}(src, n, base as isize, &mut 0) }};\n")).collect();
         if self.fwd_used {
-            out.push_str("        // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.\n        #[allow(unused_assignments)]\n        let mut end_last = 0u32;\n        #[allow(unused_assignments)]\n        let mut end_seen = 0u32;\n        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.\n        #[allow(unused_assignments)]\n        let mut end_fills = 0u32;\n");
+            out.push_str("        // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.\n        #[allow(unused_assignments)]\n        let mut end_last = 0u32;\n");
+            // The notes, where a test after a run reads them (`seen_tests`).
+            if self.fwd_seen.iter().any(|(_, es)| !es.is_empty()) {
+                out.push_str("        #[allow(unused_assignments)]\n        let mut end_seen = 0u32;\n");
+            }
+            if self.fwd_fills.iter().any(|f| !f.is_empty()) {
+                out.push_str("        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.\n        #[allow(unused_assignments)]\n        let mut end_fills = 0u32;\n");
+            }
         }
         out
     }

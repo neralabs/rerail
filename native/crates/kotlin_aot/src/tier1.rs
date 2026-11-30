@@ -5200,8 +5200,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
         // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
         let mut q = s;
         let mut last = 0u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
         // (`run_last`'s).
         q += 1;
@@ -5224,8 +5222,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
             }
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -5276,8 +5272,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
         // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
         let mut q = s;
         let mut last = 0u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
         // (`run_last`'s).
         q += 1;
@@ -5300,8 +5294,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
             }
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -9469,8 +9461,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
         // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
         let mut q = s;
         let mut last = 0u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
         // (`run_last`'s).
         q += 1;
@@ -9493,8 +9483,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
             }
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -9541,8 +9529,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
         // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
         let mut q = s;
         let mut last = 0u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
         // (`run_last`'s).
         q += 1;
@@ -9565,8 +9551,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
             }
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
