@@ -194,17 +194,24 @@ interface RefEntry {
 }
 
 /**
+ * Whether `name`, a path in the rules folder at a ref in `/` form, stays inside that folder on every platform: it has
+ * no empty, `.` or `..` part, and no part holding a `\` or a `:` (a separator or a drive on Windows).
+ */
+export function staysInRulesFolder(name: string): boolean {
+  return name.split("/").every(part => part !== "" && part !== "." && part !== ".." && !part.includes("\\") && !part.includes(":"));
+}
+
+/**
  * The entries of `.rerail/rules/` at the commit `resolved`, its subfolders' among them: the files a `.rerail` rule
- * includes from beside it (`lib/<name>.rerail`). `<mode> <type> <object>\t<name>`; a name with an empty, `.` or `..`
- * part, or a part holding a `\` or a `:` (a separator or a drive on Windows), is left out.
+ * includes from beside it (`lib/<name>.rerail`). `<mode> <type> <object>\t<name>`; a name that would leave the folder
+ * on some platform is left out ({@link staysInRulesFolder}).
  */
 function refRuleEntries(root: string, resolved: string): RefEntry[] {
   return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
     const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
     if (match === null) return [];
     const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
-    const unsafe = name.split("/").some(part => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes(":"));
-    return unsafe ? [] : [{ mode, type, object, name }];
+    return staysInRulesFolder(name) ? [{ mode, type, object, name }] : [];
   });
 }
 

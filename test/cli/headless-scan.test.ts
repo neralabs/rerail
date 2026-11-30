@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 import { runAuditCommand, SCAN_VIOLATIONS_EXIT } from "../../src/cli/audit-cli.js";
 import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
-import { describeScan, runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
+import { describeScan, runHeadlessScan, staysInRulesFolder, type ScanReport } from "../../src/cli/headless-scan.js";
 import { installPackDirectory, removeInstalledPacks, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { honoursNoLazyFetch, partialCloneLacks } from "../support/partial-clone.js";
@@ -195,7 +195,20 @@ describe("headless rerail scan", () => {
     expect(report.failures).toEqual([]);
   });
 
-  it("writes no entry at --rules-ref whose name holds a \\ or a :, which on Windows would leave the rules folder", async () => {
+  it.each(["x.json", "lib/x.rerail", "lib/deeper/x.rerail"])("keeps the entry %s at --rules-ref, which stays in the rules folder", name => {
+    expect(staysInRulesFolder(name)).toBe(true);
+  });
+
+  // Tested by name, on every platform: a `\` is a separator and `c:` a drive only on Windows.
+  it.each(["..\\x.json", "c:x.json", "lib/..\\x.rerail", "lib/c:x.rerail", "../x.json", "lib/../../x.json", "./x.json", "lib//x.rerail"])(
+    "leaves out the entry %s at --rules-ref, which would leave the rules folder on some platform or is no plain path",
+    name => {
+      expect(staysInRulesFolder(name)).toBe(false);
+    },
+  );
+
+  // Git for Windows refuses such a name in its index ("Invalid path"), so this end-to-end case runs elsewhere only.
+  it.skipIf(process.platform === "win32")("writes no entry at --rules-ref whose name holds a \\ or a :, which on Windows would leave the rules folder", async () => {
     const root = checkout();
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "escaped", encoding: "utf8" }).trim();
     for (const name of ["..\\..\\escaped.json", "c:escaped.json"]) git(root, "update-index", "--add", "--cacheinfo", `100644,${blob},.rerail/rules/${name}`);
