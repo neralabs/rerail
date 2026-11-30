@@ -56,7 +56,7 @@ impl<'a> Checks<'a> {
     /// match ends before it, and is the check's where the state is final (the rest of the grammar may match nothing).
     /// It is `check_{name}`'s from state 0, a decision at each byte as its code's: the generator refuses a check where
     /// two places after one take a byte. From any state it runs over a piece of a token, as the long pass walks one.
-    pub fn automaton(&self, name: &str, kind: &str, body: &Gram) -> Result<String, String> {
+    pub fn automaton(&self, name: &str, kind: &str, body: &Gram) -> Result<(String, usize), String> {
         let mut places: Vec<Vec<u8>> = Vec::new();
         let mut follow: Vec<Vec<usize>> = vec![Vec::new()];
         let (first, last, empty) = self.glushkov(body, &mut places, &mut follow)?;
@@ -100,12 +100,12 @@ impl<'a> Checks<'a> {
         }
         let up = name.to_uppercase();
         let list = |v: &[u8]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ");
-        Ok(format!(
-            "/// `check {kind}` as an automaton (`bitlex_check_rust::Checks::automaton`): each byte's class (0: no place takes it).\npub static {up}_CLASS: [u8; 256] = [{}];\n\n/// Its step from each state ({states}) by each class ({classes}): the state after it, or 255 where the match ends before it.\npub static {up}_NEXT: [u8; {}] = [{}];\n\n/// Its final states (a bit each): where the match may end.\npub const {up}_FINAL: u32 = {fin:#x};\n\n/// Its state after byte `b` from state `q`, or 255 where the match ends before `b`.\n#[inline(always)]\npub fn {name}_step(q: u32, b: u8) -> u32 {{\n{up}_NEXT[q as usize * {classes} + usize::from({up}_CLASS[usize::from(b)])] as u32\n}}\n\n",
+        Ok((format!(
+            "/// `check {kind}` as an automaton (`bitlex_check_rust::Checks::automaton`): each byte's class (0: no place takes it).\npub static {up}_CLASS: [u8; 256] = [{}];\n\n/// Its step from each state ({states}) by each class ({classes}): the state after it, or 255 where the match ends before it.\npub static {up}_NEXT: [u8; {}] = [{}];\n\n/// Its final states (a bit each): where the match may end.\npub const {up}_FINAL: u32 = {fin:#x};\n\n/// Its states.\npub const {up}_STATES: u32 = {states};\n\n/// Its state after byte `b` from state `q`, or 255 where the match ends before `b`.\n#[inline(always)]\npub fn {name}_step(q: u32, b: u8) -> u32 {{\n{up}_NEXT[q as usize * {classes} + usize::from({up}_CLASS[usize::from(b)])] as u32\n}}\n\n",
             list(&class),
             states * classes,
             list(&next)
-        ))
+        ), states))
     }
 
     /// Glushkov's sets of `g`: its first places, its last, whether it may match none; each place's bytes into

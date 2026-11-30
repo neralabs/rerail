@@ -13,12 +13,12 @@ mod tier1;
 #[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables, unused_assignments)]
 mod tier2;
 
-pub use tier1::{Carries, LANES, Lexed, PADDING, Rec, BEARS, LONG, SLOTS, SUM_K, SUM_W, TYPE_NAMES, TYPES, Typed, lane_carries, lane_of, Counted, lex, lex_chunked, lex_count, lex_typed, lex_typed_in, stage1_from_best, stage1_sum_best, sum_merge, sum_unit, w16, w32, w64};
+pub use tier1::{Carries, LANES, LANE_ESCAPED, LANE_INSIDE, Lexed, PADDING, Rec, BEARS, LONG, SLOTS, SUM_K, SUM_W, TYPE_NAMES, TYPES, Typed, lane_carries, lane_of, Counted, lex, lex_chunked, lex_count, lex_typed, lex_typed_in, stage1_from_best, stage1_sum_best, sum_merge, sum_unit, w16, w32, w64};
 /// The code table tier 2's numbers are of: each number's kind, field and supertypes.
 pub use tier2::{ENTRIES, WIDTHS};
 /// The number's check and its automaton (`bitlex_check_rust`), and the string's piece: the long pass walks a long
 /// token's pieces by them.
-pub use tier2::{NUMBER_FINAL, check_number, number_step, string_piece};
+pub use tier2::{LONG_SUM_WORDS, NUMBER_FINAL, check_number, number_step, string_piece};
 /// Tier 1's passes as UKL, printed from its Rust (decision 0726; `bitlex_lex_rust::ukl`, held by `json_rust_is_current`):
 /// kernels `json_t1_sum` and `json_t1_write`, its two phases (`<ukl/lex_run.h>`).
 pub const TIER1_UKL: &str = include_str!("tier1.uglykl");

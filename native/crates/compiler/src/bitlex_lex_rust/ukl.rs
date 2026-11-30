@@ -1955,7 +1955,7 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
 /// The tables of `lines` (`static X: [u8 | u32; N] = [...];`), each `UKL_TABLE`, its name prefixed.
 fn tables(lines: &[&str], p: &str, names: &mut HashMap<String, String>, out: &mut String) -> Result<(), String> {
     for l in lines {
-        let Some(r) = l.strip_prefix("static ").and_then(|r| r.strip_suffix("];")) else { continue };
+        let Some(r) = l.strip_prefix("static ").or_else(|| l.strip_prefix("pub static ")).and_then(|r| r.strip_suffix("];")) else { continue };
         let (n, r) = r.split_once(": [").ok_or("as UKL: a table")?;
         let (t, r) = r.split_once("; ").ok_or("as UKL: a table's type")?;
         let (len, vals) = r.split_once("] = [").ok_or("as UKL: a table's values")?;
@@ -2082,6 +2082,51 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
     for f in walk {
         print_fn(&lines, f, &format!("{p}{f}_Tok"), &format!("{p}Tok"), p, &names, &returns, &mut fns)?;
     }
+    // The long pass's (`<ukl/long.h>`): the region's piece walker, the check's automaton, the primitive's arms.
+    let piece = lines.iter().find_map(|l| l.strip_prefix("pub unsafe fn ").and_then(|r| r.split_once("_piece(")).map(|(n, _)| format!("{n}_piece")));
+    let step = lines.iter().find_map(|l| l.strip_prefix("pub fn ").and_then(|r| r.split_once("_step(q: u32, b: u8)")).map(|(n, _)| n.to_string()));
+    let mut long = String::new();
+    if let (Some(piece), Some(check)) = (&piece, &step) {
+        names.insert(piece.clone(), format!("{p}{piece}"));
+        returns.insert(piece.clone(), Ty::Res);
+        let st = format!("{check}_step");
+        names.insert(st.clone(), format!("{p}{st}"));
+        let mut more = String::new();
+        print_fn(&lines, piece, &format!("{p}{piece}"), "", p, &names, &returns, &mut more)?;
+        print_fn(&lines, &st, &format!("{p}{st}"), "", p, &names, &returns, &mut more)?;
+        out.push_str(&fns);
+        fns = more;
+        let up = check.to_uppercase();
+        let konst = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("pub const {n}: ")).and_then(|r| r.split_once(" = ")).map(|(_, v)| v.trim_end_matches(';').to_string())).ok_or(format!("as UKL: no `{n}`"));
+        let (fin, states, words) = (konst(&format!("{up}_FINAL"))?, konst(&format!("{up}_STATES"))?, konst("LONG_SUM_WORDS")?);
+        // The primitive's arms: a first byte's pattern (`0x22 =>`, `0x2d | 0x30..=0x39 =>`), the region's read or the
+        // check's end after it; each one's first node's number (`n[k]`).
+        let at = find_fn(&lines, prim)?;
+        let (mut region, mut checked) = (None, None);
+        for (k, l) in lines[at..].iter().enumerate().take_while(|(k, l)| *k == 0 || !(l.starts_with("fn ") || l.starts_with("pub ") || l.starts_with("unsafe fn "))) {
+            let Some(pat) = l.strip_suffix(" => {") else { continue };
+            let next = lines[at + k + 1];
+            let test = pat
+                .split(" | ")
+                .map(|a| match a.split_once("..=") {
+                    Some((lo, hi)) => format!("(b >= {lo}u && b <= {hi}u)"),
+                    None => format!("b == {a}u"),
+                })
+                .collect::<Vec<_>>()
+                .join(" || ");
+            let num = |l: &str| l.split_once("n[").and_then(|(_, r)| r.split_once(']')).and_then(|(k, _)| k.parse::<u32>().ok());
+            if next.contains(&format!(" {}(src, starts, d, &mut i, [n[", piece.trim_end_matches("_piece"))) {
+                region = Some((test, num(next).ok_or("as UKL: the region arm's number")?));
+            } else if next.contains(&format!("{check}_end(src, s)")) {
+                checked = Some((test, num(lines[at + k + 2]).ok_or("as UKL: the check arm's number")?));
+            }
+        }
+        let (Some((rt, rk)), Some((ct, ck))) = (region, checked) else { return Err("as UKL: the primitive's region and check arms".into()) };
+        let _ = write!(
+            long,
+            "// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),\n// its piece walker, its automaton.\n#define UKL_LONG_R {p}R\n#define UKL_LONG_ARM(b) (({rt}) ? 1u : ({ct}) ? 2u : 0u)\n#define UKL_LONG_REGION_KIND {rk}u\n#define UKL_LONG_CHECK_KIND {ck}u\n#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) {p}{piece}(src, s, lo, hi, esc, a, out)\n#define UKL_LONG_STEP(q, b) {p}{st}(q, b)\n#define UKL_LONG_STATES {states}u\n#define UKL_LONG_FINAL {fin}u\n#define UKL_LONG_ENDS(b) {p}ends(b)\n#define UKL_LONG_SUM_WORDS {words}u\n#define UKL_LONG_SHORT(src, s, b, t) {p}long_short(src, s, b, t)\n"
+        );
+    }
     out.push_str(&fns);
     let nums = (0..arity).map(|k| format!("{k}u")).collect::<Vec<_>>().join(", ");
     let _ = write!(
@@ -2128,9 +2173,13 @@ UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint3
 // newlines', its first record's, first newline's and first token's ranks in its chunk), its chunk's first token
 // `tbase`, its bytes from `at` in the source. The tokens are dense: a token's place is its chunk's first, its block's
 // rank, and the tokens before it in the block.
-UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t bears, uint32_t tbase, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room)
+//
+// A long record's token (`<ukl/lex_pool.h>`'s `ukl_long_is`: the size `big`, the file's `n` bytes, `after` lane blocks
+// after this one) is the long pass's (`<ukl/long.h>`): skipped.
+UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t bears, uint32_t tbase, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room,
+                                 uint32_t big, uint32_t after, uint32_t n)
 {{
-    uint32_t tok = 0u, nodes = 0u, k0 = tbase + mk[nt + 4u];
+    uint32_t tok = 0u, nodes = 0u, k0 = tbase + mk[nt + 4u], lbb = lx[7] & 255u, sl = (lx[7] >> 8) & 255u;
     for (uint32_t t = 0u; t < nt; t++)
         if (((bears >> t) & 1u) != 0u)
             tok |= mk[1u + t];
@@ -2149,6 +2198,8 @@ UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
             continue;
         for (uint32_t m = mk[1u + t]; m != 0u; m &= m - 1u) {{
             uint32_t p = ukl_ctz32(m);
+            if (ukl_long_is(mk, sl, p, lbb, after, at + p, n, big))
+                continue;
             uint32_t one[1] = {{at + p}};
             nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k0 + ukl_popcount32(tok & ((1u << p) - 1u)));
         }}
@@ -2157,6 +2208,8 @@ UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
     uint32_t k = k0;
     for (uint32_t m = tok; m != 0u; m &= m - 1u, k++) {{
         uint32_t p = ukl_ctz32(m);
+        if (ukl_long_is(mk, sl, p, lbb, after, at + p, n, big))
+            continue;
         uint32_t one[1] = {{at + p}};
         nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k);
     }}
@@ -2230,7 +2283,8 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         for (uint32_t t = 0u; t < nt; t++)
             if (((bears >> t) & 1u) != 0u)
                 tbase += w[3u + t];
-        nodes = {p}tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, bears, tbase, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM]);
+        uint32_t nw = (n - off + lb - 1u) / lb, big = (tokens + at[4] + UKL_LEX_LONGS_AT(lx))[UKL_LONG_L];
+        nodes = {p}tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, bears, tbase, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM], big, nw - 1u - j, n);
     }}
 #else
     bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
@@ -2244,5 +2298,64 @@ DEFINE_KERNEL2(tier2, {p}tokens,
 "#,
         firsts = tests.join(" || "),
     );
+    if !long.is_empty() {
+        out.push_str(&long);
+        let _ = write!(
+            out,
+            r#"
+// The token pass's walk of the token at `s` (its first byte `b`) into `t`, for the long pass: a token whose record is
+// long for the white space after it.
+UKL_INLINE void {p}long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b, UKL_PRIVATE uint32_t* t)
+{{
+    if ({firsts}) {{
+        {p}Tok d;
+        d.kind = 0u;
+        d.nodes = 0u;
+        d.last = 0u;
+        uint32_t one[1] = {{s}};
+        uint32_t i = 0u;
+        uint32_t nn[{arity}] = {{{nums}}};
+        {p}R x = {p}{prim}_Tok(src, one, &d, &i, nn);
+        if (x.ok) {{
+            t[0] = x.v;
+            t[1] = d.kind;
+            t[2] = d.nodes;
+            t[3] = d.last;
+        }} else {{
+            t[4] = x.v;
+        }}
+    }}
+}}
+#include <ukl/long.h>
+
+// The long pass (`<ukl/long.h>`): each file's long records' tokens, walked in pieces by its threads (`args.n` a file,
+// the grid by the files), beside the token pass, which skips them. Their nodes summed in the pool, as the token
+// pass's.
+DEFINE_KERNEL2(tier2, {p}long,
+               ARGS,     {p}TArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               ROBUFFER, uint32_t, starts, "[count + 3]",
+               RWBUFFER, uint32_t, lexed,  "[32]",
+               RWBUFFER, uint32_t, tokens, "[count]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
+    UKL_GLOBAL uint32_t* lx = lexed + at[1];
+    uint32_t nodes = 0u;
+#if UKL_T1_SHAPE == 2
+    if (lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u)
+        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx));
+#endif
+    uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
+    if (lane == 0u && sum != 0u)
+        ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);
+}}
+"#,
+            firsts = tests.join(" || "),
+        );
+    }
     Ok(out)
 }

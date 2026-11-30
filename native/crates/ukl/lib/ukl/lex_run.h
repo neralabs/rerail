@@ -394,6 +394,10 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->starts, UKL_T1_WG_WRITE, r->starts, none, r->tokens, ukl_lex_long_st(r, c), r->uni, r->gst) && sg == 0u)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
         if (sg == 0u) {
+            // The chunk's entry lane, where the long pass resumes a token's walk at its first byte.
+            uint32_t st = ukl_lex_long_st(r, c);
+            if (st != 0u)
+                r->blk[st + UKL_LONG_C_LANE] = chunk;
             UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
             for (uint32_t k = 0u; k < UKL_LEX_K; k++)
                 leaf[k] = at[k];

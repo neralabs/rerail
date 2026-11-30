@@ -2598,6 +2598,23 @@ impl Gen<'_> {
         };
         let mut out = String::new();
         let fields: String = carries.iter().map(|c| format!("    pub {c}: u64,\n")).collect();
+        // The long pass's reading of a lane (a chunk's entry): the bit of the carry that is a byte's escape
+        // (`escaped(B)`), and of the one that is a region's inside (`toggle(Q)`), where one carry is each (else 0).
+        let carry_of = |f: &str| -> u32 {
+            let ks: Vec<usize> = (0..self.nodes.len())
+                .filter(|&i| live[i] && self.nodes[i].carry)
+                .enumerate()
+                .filter(|(_, i)| matches!(&self.nodes[*i].expr, Some(Expr::Call(g, _)) if g == f))
+                .map(|(k, _)| k)
+                .collect();
+            if let [k] = ks.as_slice() { 1 << k } else { 0 }
+        };
+        let _ = write!(
+            out,
+            "/// A lane's carries as the long pass reads a chunk's entry: the bit of its byte's escape (`escaped`), and of its\n/// region's inside (`toggle`); 0 where no one carry is it.\npub const LANE_ESCAPED: u32 = {};\npub const LANE_INSIDE: u32 = {};\n\n",
+            carry_of("escaped"),
+            carry_of("toggle")
+        );
         let _ = write!(
             out,
             "/// A chunk's entry or end state: each carry stage 1 holds from block to block, 0 or 1.\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub struct Carries {{\n{fields}}}\n\n/// The lanes `stage1_sum` runs at once: one for each value of the carries.\npub const LANES: usize = {};\n\n/// Lane `l`'s entry: carry `k` is bit `k` of `l`.\npub fn lane_carries(l: usize) -> Carries {{\n    Carries {{\n{}    }}\n}}\n\n/// The lane whose entry is `c`.\npub fn lane_of(c: Carries) -> usize {{\n    {}\n}}\n\n",

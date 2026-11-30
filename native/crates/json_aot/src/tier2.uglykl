@@ -9,6 +9,8 @@
 #include <ukl/token.h>
 
 UKL_TABLE uint8_t json_t2_ROWS[256] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 3, 3, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 3, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3};
+UKL_TABLE uint8_t json_t2_NUMBER_CLASS[256] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 0, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+UKL_TABLE uint8_t json_t2_NUMBER_NEXT[77] = {255, 255, 1, 255, 2, 3, 255, 255, 255, 255, 255, 2, 3, 255, 255, 255, 255, 5, 255, 255, 7, 255, 255, 255, 5, 4, 4, 7, 255, 255, 255, 5, 4, 4, 7, 255, 255, 255, 255, 6, 6, 255, 255, 255, 255, 255, 6, 6, 7, 255, 8, 9, 255, 10, 10, 255, 255, 255, 255, 255, 10, 10, 255, 255, 255, 255, 255, 10, 10, 255, 255, 255, 255, 255, 10, 10, 255};
 UKL_TABLE uint32_t json_t2_HEX_VALUE[256] = {0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 10u, 11u, 12u, 13u, 14u, 15u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 10u, 11u, 12u, 13u, 14u, 15u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u};
 #define json_t2_DEPTH 1024u
 
@@ -314,6 +316,110 @@ return json_t2_err(json_t2_at(src, starts, i));
 return json_t2_ok(e);
 }
 
+UKL_INLINE json_t2_R json_t2_string_piece(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t lo, uint32_t hi, bool escaped, uint32_t a_in, UKL_PRIVATE uint32_t* out)
+{
+uint32_t nodes = 0u;
+uint32_t last = 0u;
+uint32_t e = 0u;
+uint32_t p = (escaped ? (lo + 1u) : lo);
+if ((lo == s)) {
+nodes = 1u;
+last = s;
+p = (s + 1u);
+}
+// The second byte 6 after the string's last `high` piece: the only one a piece reads it at (0: none).
+uint32_t after2 = 0u;
+after2 = a_in;
+uint32_t x = p;
+uint32_t lead;
+uint32_t quote;
+ukl_b32_marks(src + x, 0x5cu, 0x22u, &lead, &quote);
+// A content's start where no part starts at it: the first, the token's; each after a piece, the piece's.
+if (((lo == s) && (((lead | quote) & 1u) == 0u))) {
+nodes += 1u;
+last = p;
+}
+while (true) {
+if ((((lead - 1u) & quote) != 0u)) {
+uint32_t c = (x + ((uint32_t)(ukl_ctz32(quote))));
+if ((c < hi)) {
+e = (c + 1u);
+}
+break;
+}
+if ((lead == 0u)) {
+x += 32u;
+if ((x >= hi)) {
+break;
+}
+ukl_b32_marks(src + x, 0x5cu, 0x22u, &lead, &quote);
+continue;
+}
+uint32_t q = (x + ((uint32_t)(ukl_ctz32(lead))));
+if ((q >= hi)) {
+break;
+}
+p = q;
+// The grammar's errors at an escape, from its bytes: its second byte `y`.
+uint32_t y = (p + 1u);
+// Its second byte decided once: the words', the checks at the gate's.
+{
+uint32_t m0_ = src[y];
+if ((m0_ == 0x75u)) {
+// Not the low half of the pair the escape 6 before checked (`escaped_string`'s `low_checked`): there no error
+// holds.
+if ((after2 != y)) {
+// The 4 digits as a number (simdjson's `hex_to_u32_nocheck`): a byte not hex puts bits past them.
+uint32_t cp = ((((json_t2_HEX_VALUE[((uint32_t)(src[(y + 1u)]))] << 12u) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 2u)]))] << 8u)) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 3u)]))] << 4u)) | json_t2_HEX_VALUE[((uint32_t)(src[(y + 4u)]))]);
+uint32_t n7 = ((((json_t2_HEX_VALUE[((uint32_t)(src[(y + 7u)]))] << 12u) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 8u)]))] << 8u)) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 9u)]))] << 4u)) | json_t2_HEX_VALUE[((uint32_t)(src[(y + 10u)]))]);
+// mask high
+bool m2 = (cp >= 0xd800u && cp <= 0xdbffu);
+// mask low
+bool m3 = (cp >= 0xdc00u && cp <= 0xdfffu);
+// \u without four hex digits
+if ((cp > 0xffffu)) {
+return json_t2_err(((uint32_t)(y)));
+}
+// a lone high surrogate
+if ((m2 && (!(((src[(y + 5u)] == 0x5cu) && (src[(y + 6u)] == 0x75u)) && (n7 >= 0xdc00u && n7 <= 0xdfffu))))) {
+return json_t2_err(((uint32_t)(y)));
+}
+// a lone low surrogate
+if (m3) {
+return json_t2_err(((uint32_t)(y)));
+}
+if (m2) {
+after2 = (y + 6u);
+}
+}
+}
+else if ((m0_ == 0x22u || m0_ == 0x5cu || m0_ == 0x2fu || m0_ == 0x62u || m0_ == 0x66u || m0_ == 0x6eu || m0_ == 0x72u || m0_ == 0x74u)) {}
+else {
+return json_t2_err(((uint32_t)(p)));
+}
+}
+nodes += 1u;
+last = p;
+p += 2u;
+x = p;
+ukl_b32_marks(src + x, 0x5cu, 0x22u, &lead, &quote);
+if ((((lead | quote) & 1u) == 0u)) {
+nodes += 1u;
+last = p;
+}
+}
+out[0u] = nodes;
+out[1u] = ((uint32_t)(last));
+out[2u] = ((uint32_t)(e));
+out[3u] = ((after2 >= hi) ? ((uint32_t)(after2)) : 0u);
+return json_t2_ok(e);
+}
+
+UKL_INLINE uint32_t json_t2_number_step(uint32_t q, uint32_t b)
+{
+return ((uint32_t)(json_t2_NUMBER_NEXT[((((uint32_t)(q)) * 7u) + ((uint32_t)(json_t2_NUMBER_CLASS[((uint32_t)(b))])))]));
+}
+
 typedef struct json_t2_TArgs {
     uint32_t n;
     uint32_t count;
@@ -356,9 +462,13 @@ UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS 
 // newlines', its first record's, first newline's and first token's ranks in its chunk), its chunk's first token
 // `tbase`, its bytes from `at` in the source. The tokens are dense: a token's place is its chunk's first, its block's
 // rank, and the tokens before it in the block.
-UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t bears, uint32_t tbase, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room)
+//
+// A long record's token (`<ukl/lex_pool.h>`'s `ukl_long_is`: the size `big`, the file's `n` bytes, `after` lane blocks
+// after this one) is the long pass's (`<ukl/long.h>`): skipped.
+UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t bears, uint32_t tbase, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room,
+                                 uint32_t big, uint32_t after, uint32_t n)
 {
-    uint32_t tok = 0u, nodes = 0u, k0 = tbase + mk[nt + 4u];
+    uint32_t tok = 0u, nodes = 0u, k0 = tbase + mk[nt + 4u], lbb = lx[7] & 255u, sl = (lx[7] >> 8) & 255u;
     for (uint32_t t = 0u; t < nt; t++)
         if (((bears >> t) & 1u) != 0u)
             tok |= mk[1u + t];
@@ -377,6 +487,8 @@ UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL 
             continue;
         for (uint32_t m = mk[1u + t]; m != 0u; m &= m - 1u) {
             uint32_t p = ukl_ctz32(m);
+            if (ukl_long_is(mk, sl, p, lbb, after, at + p, n, big))
+                continue;
             uint32_t one[1] = {at + p};
             nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k0 + ukl_popcount32(tok & ((1u << p) - 1u)));
         }
@@ -385,6 +497,8 @@ UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL 
     uint32_t k = k0;
     for (uint32_t m = tok; m != 0u; m &= m - 1u, k++) {
         uint32_t p = ukl_ctz32(m);
+        if (ukl_long_is(mk, sl, p, lbb, after, at + p, n, big))
+            continue;
         uint32_t one[1] = {at + p};
         nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k);
     }
@@ -458,7 +572,8 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
         for (uint32_t t = 0u; t < nt; t++)
             if (((bears >> t) & 1u) != 0u)
                 tbase += w[3u + t];
-        nodes = json_t2_tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, bears, tbase, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM]);
+        uint32_t nw = (n - off + lb - 1u) / lb, big = (tokens + at[4] + UKL_LEX_LONGS_AT(lx))[UKL_LONG_L];
+        nodes = json_t2_tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, bears, tbase, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM], big, nw - 1u - j, n);
     }
 #else
     bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
@@ -469,3 +584,67 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
         ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);
 }
 
+// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),
+// its piece walker, its automaton.
+#define UKL_LONG_R json_t2_R
+#define UKL_LONG_ARM(b) ((b == 0x22u) ? 1u : (b == 0x2du || (b >= 0x30u && b <= 0x39u)) ? 2u : 0u)
+#define UKL_LONG_REGION_KIND 0u
+#define UKL_LONG_CHECK_KIND 4u
+#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) json_t2_string_piece(src, s, lo, hi, esc, a, out)
+#define UKL_LONG_STEP(q, b) json_t2_number_step(q, b)
+#define UKL_LONG_STATES 11u
+#define UKL_LONG_FINAL 0x45cu
+#define UKL_LONG_ENDS(b) json_t2_ends(b)
+#define UKL_LONG_SUM_WORDS 11u
+#define UKL_LONG_SHORT(src, s, b, t) json_t2_long_short(src, s, b, t)
+
+// The token pass's walk of the token at `s` (its first byte `b`) into `t`, for the long pass: a token whose record is
+// long for the white space after it.
+UKL_INLINE void json_t2_long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b, UKL_PRIVATE uint32_t* t)
+{
+    if (b == 0x22u || b == 0x74u || b == 0x66u || b == 0x6eu || b == 0x2du || (b >= 0x30u && b <= 0x39u)) {
+        json_t2_Tok d;
+        d.kind = 0u;
+        d.nodes = 0u;
+        d.last = 0u;
+        uint32_t one[1] = {s};
+        uint32_t i = 0u;
+        uint32_t nn[5] = {0u, 1u, 2u, 3u, 4u};
+        json_t2_R x = json_t2_value_primitive_Tok(src, one, &d, &i, nn);
+        if (x.ok) {
+            t[0] = x.v;
+            t[1] = d.kind;
+            t[2] = d.nodes;
+            t[3] = d.last;
+        } else {
+            t[4] = x.v;
+        }
+    }
+}
+#include <ukl/long.h>
+
+// The long pass (`<ukl/long.h>`): each file's long records' tokens, walked in pieces by its threads (`args.n` a file,
+// the grid by the files), beside the token pass, which skips them. Their nodes summed in the pool, as the token
+// pass's.
+DEFINE_KERNEL2(tier2, json_t2_long,
+               ARGS,     json_t2_TArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               ROBUFFER, uint32_t, starts, "[count + 3]",
+               RWBUFFER, uint32_t, lexed,  "[32]",
+               RWBUFFER, uint32_t, tokens, "[count]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
+    UKL_GLOBAL uint32_t* lx = lexed + at[1];
+    uint32_t nodes = 0u;
+#if UKL_T1_SHAPE == 2
+    if (lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u)
+        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx));
+#endif
+    uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
+    if (lane == 0u && sum != 0u)
+        ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);
+}

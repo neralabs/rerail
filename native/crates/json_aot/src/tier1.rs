@@ -232,6 +232,11 @@ rerail_simd8::kernel! {
     fn stage1_best(src: &[u8], n: usize) -> Stage1 = stage1, on stage1_on;
 }
 
+/// A lane's carries as the long pass reads a chunk's entry: the bit of its byte's escape (`escaped`), and of its
+/// region's inside (`toggle`); 0 where no one carry is it.
+pub const LANE_ESCAPED: u32 = 1;
+pub const LANE_INSIDE: u32 = 2;
+
 /// A chunk's entry or end state: each carry stage 1 holds from block to block, 0 or 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Carries {

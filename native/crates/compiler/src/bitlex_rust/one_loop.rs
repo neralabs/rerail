@@ -652,9 +652,9 @@ impl Lp<'_, '_> {
                  /// checks' state the piece before's (`a_in`). Into `out`: its nodes (each counted by the piece its start is found\n\
                  /// in: the node and its first content by the first piece, a piece and the content after it by the piece's), the\n\
                  /// last one's start, its end where its closer is in the piece (else 0), and its checks' state where it reads past\n\
-                 /// `hi` (else 0); or the byte it is refused at.\n\
+                 /// `hi` (else 0); its end (as `out`'s), or the byte it is refused at.\n\
                  #[inline(always)]\n\
-                 pub unsafe fn {name}_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<(), u32> {{\n\
+                 pub unsafe fn {name}_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<usize, u32> {{\n\
                  let (mut nodes, mut last, mut e) = (0u32, 0usize, 0usize);\n\
                  let mut p = if escaped {{ lo + 1 }} else {{ lo }};\n\
                  if lo == s {{\nnodes = 1;\nlast = s;\np = s + 1;\n}}\n\
@@ -681,7 +681,7 @@ impl Lp<'_, '_> {
                  if (lead | quote) & 1 == 0 {{\nnodes += 1;\nlast = p;\n}}\n\
                  }}\n\
                  out[0] = nodes;\nout[1] = last as u32;\nout[2] = e as u32;\nout[3] = {a_out};\n\
-                 Ok(())\n\
+                 Ok(e)\n\
                  }}\n\n"
             );
             if !self.method_code.borrow().contains(&piece) {
@@ -1195,9 +1195,10 @@ impl Lp<'_, '_> {
     }
 
     /// A `check K = G` as a function of the token's bytes (`bitlex_check_rust`), the source padded.
-    fn check_fn(&self, kind: &str, body: &Gram) -> Result<String, String> {
+    fn check_fn(&self, kind: &str, body: &Gram) -> Result<(String, usize), String> {
         let checks = self.checks();
-        Ok(checks.check_fn(&ident(kind), kind, body, true)? + &checks.automaton(&ident(kind), kind, body)?)
+        let (auto, states) = checks.automaton(&ident(kind), kind, body)?;
+        Ok((checks.check_fn(&ident(kind), kind, body, true)? + &auto, states))
     }
 
     /// The bytes a check's grammar may start with, and whether it may match none.
@@ -1495,8 +1496,12 @@ matches!(ROWS[usize::from(b)], {pat})
         let _ = write!(words, "/// A `{name}` token's word: its keyword's, 0 for none.\n#[inline(always)]\nfn word_{}(b: &[u8]) -> u32 {{\nmatch b {{\n{arms}_ => 0,\n}}\n}}\n\n", ident(name));
     }
     let mut check_fns = lp.run_ends.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
+    // The long pass's summary of a piece (`<ukl/long.h>`): a region's 6 words, a check's a word a state.
+    let mut sum_words = 6usize;
     for (k, b) in &checks {
-        check_fns.push_str(&lp.check_fn(k, b)?);
+        let (code, states) = lp.check_fn(k, b)?;
+        sum_words = sum_words.max(states);
+        check_fns.push_str(&code);
         // A run's end, its check's (the lean parser's `number_end`): written once, read at each place.
         if let Ok((rk, End::Run)) = lp.token(k) {
             let after = match &lp.run_ends {
@@ -1589,6 +1594,7 @@ matches!(ROWS[usize::from(b)], {pat})
     out.push('\n');
     out.push_str(&words);
     out.push_str(&check_fns);
+    let _ = write!(out, "/// A piece's summary's words in the long pass (`<ukl/long.h>`'s `UKL_LONG_SUM_WORDS`): a region's 6, a check's a\n/// word a state of its automaton.\npub const LONG_SUM_WORDS: usize = {sum_words};\n\n");
     for m in lp.method_code.borrow().iter() {
         out.push_str(m);
     }

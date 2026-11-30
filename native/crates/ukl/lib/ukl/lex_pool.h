@@ -59,9 +59,13 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #define UKL_LONG_LEN 9u        // the file's length
 #define UKL_LONG_WORK 10u      // where the long records' work is (words from the header): `UKL_LONG_WORK_WORDS` each
 #define UKL_LONG_SUMS 12u      // the pieces' summaries: two places a chunk (the long pass's, the grammar's words each)
+#define UKL_LONG_LANE_ESCAPED 13u // tier 1's lane bit of a chunk's first byte escaped (its `LANE_ESCAPED`)
+#define UKL_LONG_LANE_INSIDE 14u  // and of its first byte inside the region (`LANE_INSIDE`)
 #define UKL_LONG_HEAD 16u      // then each chunk's words (`UKL_LONG_CHUNK_WORDS`, CARRY's at first, WRITE_G's): its last
-                               // record so far and its first (none: all ones), the size, and the state's place
-#define UKL_LONG_CHUNK_WORDS 4u
+                               // record so far and its first (none: all ones), the size, the state's place, and its
+                               // entry lane (`UKL_LONG_C_LANE`: tier 1's state at its first byte, the long pass's)
+#define UKL_LONG_CHUNK_WORDS 8u
+#define UKL_LONG_C_LANE 4u
 #define UKL_LONG_WORK_WORDS 4u // a long record's start, its next record's (its bound), its pieces claimed, and done
 
 // Long record `s` (its next record at `e`) into the long records' work of the state at `lg` (words in `blk`). Past
@@ -77,4 +81,22 @@ UKL_INLINE void ukl_long_put(UKL_GLOBAL uint32_t* blk, uint32_t lg, uint32_t s, 
     wk[1] = e;
     wk[2] = 0u;
     wk[3] = 0u;
+}
+
+// Whether the record at bit `p` of a lane block (its record mask at `mk[0]`, the blocks after it at `mk[slots * d]`,
+// `after` of them in the file; `lb` bytes a block) is long, the token pass's test of its token (the long pass walks
+// it): its block's last record, its next record's start more than `big` bytes after its own (`s`; the file's end `n`
+// where none follows). The blocks after are read until a record, or past the size.
+UKL_INLINE bool ukl_long_is(UKL_GLOBAL const uint16_t* mk, uint32_t slots, uint32_t p, uint32_t lb, uint32_t after, uint32_t s, uint32_t n, uint32_t big)
+{
+    if (big == 0u || ((uint32_t)mk[0] >> p) > 1u)
+        return false;
+    for (uint32_t d = 1u; d <= after; d++) {
+        uint32_t r = mk[slots * d], at = s - p + lb * d;
+        if (r != 0u)
+            return at + ukl_ctz32(r) - s > big;
+        if (at + lb - s > big)
+            return true;
+    }
+    return n - s > big;
 }

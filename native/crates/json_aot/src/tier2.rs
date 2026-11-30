@@ -163,6 +163,9 @@ pub static NUMBER_NEXT: [u8; 77] = [255, 255, 1, 255, 2, 3, 255, 255, 255, 255, 
 /// Its final states (a bit each): where the match may end.
 pub const NUMBER_FINAL: u32 = 0x45c;
 
+/// Its states.
+pub const NUMBER_STATES: u32 = 11;
+
 /// Its state after byte `b` from state `q`, or 255 where the match ends before `b`.
 #[inline(always)]
 pub fn number_step(q: u32, b: u8) -> u32 {
@@ -179,6 +182,10 @@ _ => Err(s as u32),
 }
 }
 
+/// A piece's summary's words in the long pass (`<ukl/long.h>`'s `UKL_LONG_SUM_WORDS`): a region's 6, a check's a
+/// word a state of its automaton.
+pub const LONG_SUM_WORDS: usize = 11;
+
 /// Each byte's hex digit value, or bits past four digits' where it is none (simdjson's `digit_to_val32`).
 static HEX_VALUE: [u32; 256] = [0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 10, 11, 12, 13, 14, 15, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 10, 11, 12, 13, 14, 15, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_0000];
 
@@ -187,9 +194,9 @@ static HEX_VALUE: [u32; 256] = [0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_00
 /// checks' state the piece before's (`a_in`). Into `out`: its nodes (each counted by the piece its start is found
 /// in: the node and its first content by the first piece, a piece and the content after it by the piece's), the
 /// last one's start, its end where its closer is in the piece (else 0), and its checks' state where it reads past
-/// `hi` (else 0); or the byte it is refused at.
+/// `hi` (else 0); its end (as `out`'s), or the byte it is refused at.
 #[inline(always)]
-pub unsafe fn string_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<(), u32> {
+pub unsafe fn string_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<usize, u32> {
 let (mut nodes, mut last, mut e) = (0u32, 0usize, 0usize);
 let mut p = if escaped { lo + 1 } else { lo };
 if lo == s {
@@ -277,7 +284,7 @@ out[0] = nodes;
 out[1] = last as u32;
 out[2] = e as u32;
 out[3] = if after2 >= hi { after2 as u32 } else { 0 };
-Ok(())
+Ok(e)
 }
 
 /// `string`, its pieces leaves, read at the next record (`ip`): the token's end. `n`: the numbers of its nodes written with its

@@ -1595,7 +1595,7 @@ fn a_strings_pieces_are_its_read() {
                 let mut out = [0u32; 4];
                 // SAFETY: the padded source; the pieces in the token's bytes.
                 match unsafe { rerail_json_aot::string_piece(&buf, s, lo, hi, escaped[lo], a, &mut out) } {
-                    Ok(()) => {
+                    Ok(_) => {
                         nodes += out[0];
                         if out[0] != 0 {
                             last = out[1];
