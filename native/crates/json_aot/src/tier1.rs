@@ -447,6 +447,9 @@ pub const BEARS: [bool; TYPES] = [true, false, true];
 /// The masks' shape: a lane block's 16-bit words (its records', each type's, its newlines', its first record's, first
 /// newline's and first token's ranks in its chunk).
 pub const SLOTS: usize = 8;
+/// The size from which a record's token is long (`long N`, the grammar's or the compiler's): its next record more
+/// than this many bytes after it, or the file's end where none follows. A long token is walked in pieces, apart.
+pub const LONG: u32 = 1024;
 
 /// Block bits `bits` from `base` as indexes at `si[*count..]`, one write a bit: no write past the chunk's records.
 ///
@@ -1408,7 +1411,7 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
 /// # Safety
 /// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.
 #[inline(always)]
-pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4], tokens: *mut u32) -> (bool, Carries) {
+pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4], tokens: *mut u32, lg: u32) -> (bool, Carries) {
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(BYTES);
     let from = from * (64 / BYTES);
@@ -1633,6 +1636,7 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
                 unsafe { w::put_mask(si, qb as u32, 6, 8, nl_first as u64) };
                 unsafe { w::put_mask(si, qb as u32, 7, 8, (tw_0 + tw_2) as u64) };
             }
+            unsafe { w::put_long(lg, (off + BYTES * qb) as u32, rec as u64, lane) };
             unsafe { w::put_exact(si, count, w::sum(k), first, (off + BYTES * qb) as u32, rec as u64, lane, qb as u32) };
             unsafe { w::put_numbers(types[0], tc_0, w::sum(k_0), tw_0, first, rec as u64, ty_0 as u64, lane, qb as u32, 0) };
             unsafe { w::put_numbers(types[1], tc_1, w::sum(k_1), tw_1, first, rec as u64, ty_1 as u64, lane, qb as u32, 1) };

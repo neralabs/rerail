@@ -79,6 +79,14 @@ pub fn lists() -> bool {
 #[inline(always)]
 pub unsafe fn put_mask(_dst: *mut u32, _q: u32, _slot: usize, _slots: usize, _bits: u64) {}
 
+/// The long records among a lane block's records `rec` (its bytes from `base`; the device's SIMD group's,
+/// `<ukl/warp.h>`'s `ukl_g_put_long`, its chunk's words of their state at `st`): a warp of one lane finds none.
+///
+/// # Safety
+/// None: it writes nothing.
+#[inline(always)]
+pub unsafe fn put_long(_st: u32, _base: u32, _rec: u64, _lane: usize) {}
+
 /// The lane's records' starts (`base` plus each bit of `bits`, its block `_block`), numbered from `first`, at `dst[first..]`: the warp's
 /// records a run of `total` from `at`, each lane's at its place in it. A warp of one lane writes its own in place (the
 /// device's SIMD group stages the run and writes it out together, `<ukl/warp.h>`'s `ukl_g_put_exact`).

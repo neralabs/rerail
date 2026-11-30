@@ -1377,6 +1377,8 @@ impl Lowering {
                 }
                 // Made first (`prefix_value`).
                 Stmt::Prefix(_) => {}
+                // The token pass's (`long_of`).
+                Stmt::Long(_) => {}
                 // Asked once the token rows are made (`assumptions`).
                 Stmt::Assume { .. } | Stmt::AssumeEnds { .. } | Stmt::Speculate { .. } => {}
                 Stmt::Skip(expr) => {

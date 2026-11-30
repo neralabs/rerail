@@ -35,6 +35,46 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 // The token pass's long tokens (`<ukl/token.h>`): how many it found, and the host's room for them.
 #define UKL_LEX_LONGS 24u
 #define UKL_LEX_LONG_ROOM 25u
+
 // The file's newlines (the line index's `m`), said by the sums' root.
 #define UKL_LEX_NEWLINES 31u
 
+// The tokens' part (words from its start): the tokens' room (`UKL_LEX_ROOM` words, `<ukl/token.h>`), the long
+// tokens' area (8 words each, `UKL_LEX_LONG_ROOM` of them), then the long records' state (`UKL_LONG_*`).
+#define UKL_LEX_LONGS_AT(m) ((m)[UKL_LEX_ROOM] + 8u * (m)[UKL_LEX_LONG_ROOM])
+
+// The long records' state: a record whose next record starts more than `UKL_LONG_L` bytes after it (or none follows,
+// and the file ends so far after it) is long; its token is walked apart from the others (the long pass), in pieces of
+// a chunk each. WRITE_G finds them (`<ukl/warp.h>`'s `ukl_g_put_long`, given its chunk's words: the next record in the
+// step, or the next step's first), BASES those whose next record is in a later chunk; each is noted (`ukl_long_put`)
+// with its bound alone. The long pass claims its pieces by its own counter, the records by the state's, and keeps a
+// piece's summary at its chunk: at most one record of several pieces goes on through a chunk, and at most one starts
+// in it and goes on past it, so two places a chunk hold them all. Its header's words (the host's but the counts):
+#define UKL_LONG_L 0u          // the size past which a record is long (the grammar's `long N`; 0: none is)
+#define UKL_LONG_OFF 1u        // the file's first byte past its prefix (a byte order mark's 3, else 0)
+#define UKL_LONG_COUNT 2u      // the long records found
+#define UKL_LONG_ROOM 4u       // the room for them
+#define UKL_LONG_CHUNK 6u      // a chunk's bytes: a piece's
+#define UKL_LONG_CLAIM 8u      // the long pass's claims of the records
+#define UKL_LONG_LEN 9u        // the file's length
+#define UKL_LONG_WORK 10u      // where the long records' work is (words from the header): `UKL_LONG_WORK_WORDS` each
+#define UKL_LONG_SUMS 12u      // the pieces' summaries: two places a chunk (the long pass's, the grammar's words each)
+#define UKL_LONG_HEAD 16u      // then each chunk's words (`UKL_LONG_CHUNK_WORDS`, CARRY's at first, WRITE_G's): its last
+                               // record so far and its first (none: all ones), the size, and the state's place
+#define UKL_LONG_CHUNK_WORDS 4u
+#define UKL_LONG_WORK_WORDS 4u // a long record's start, its next record's (its bound), its pieces claimed, and done
+
+// Long record `s` (its next record at `e`) into the long records' work of the state at `lg` (words in `blk`). Past
+// the room nothing is written: the host runs the file again with room for them all.
+UKL_INLINE void ukl_long_put(UKL_GLOBAL uint32_t* blk, uint32_t lg, uint32_t s, uint32_t e)
+{
+    UKL_GLOBAL uint32_t* h = blk + lg;
+    uint32_t slot = ukl_atomic_add(&h[UKL_LONG_COUNT], 1u);
+    if (slot >= h[UKL_LONG_ROOM])
+        return;
+    UKL_GLOBAL uint32_t* wk = h + h[UKL_LONG_WORK] + UKL_LONG_WORK_WORDS * slot;
+    wk[0] = s;
+    wk[1] = e;
+    wk[2] = 0u;
+    wk[3] = 0u;
+}

@@ -429,7 +429,7 @@ ends_out[l].m_in_string = ((uint64_t)(c_m_in_string[l]));
 }
 }
 
-UKL_INLINE bool json_t1_stage1_from_w(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_PRIVATE json_t1_Carries* end_out)
+UKL_INLINE bool json_t1_stage1_from_w(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg, UKL_PRIVATE json_t1_Carries* end_out)
 {
 uint32_t off = ((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u);
 uint32_t nw = (((n - off) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES);
@@ -654,6 +654,7 @@ ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 5u, 8u, ((uint64_t)(first)));
 ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)));
 ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 7u, 8u, ((uint64_t)((tw_0 + tw_2))));
 }
+ukl_w_put_long(blk, lg, ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane);
 ukl_w_put_exact(blk, si, count, ukl_w_sum(k), first, ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)));
 ukl_w_put_numbers(blk, types, tc_0, ukl_w_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u);
 ukl_w_put_numbers(blk, types, tc_1, ukl_w_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u);
@@ -684,7 +685,7 @@ refused |= ukl_w_any(((ukl_l_nonzero(error) != 0u) || open));
 return refused;
 }
 
-UKL_INLINE bool json_t1_stage1_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_PRIVATE json_t1_Carries* end_out, UKL_LOCAL uint32_t* uni, UKL_LOCAL uint32_t* gst)
+UKL_INLINE bool json_t1_stage1_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg, UKL_PRIVATE json_t1_Carries* end_out, UKL_LOCAL uint32_t* uni, UKL_LOCAL uint32_t* gst)
 {
 UKL_UNI_BEGIN
 UKL_UNID_DECLARE(uint32_t, 0); UKL_UNID_SET(uint32_t, 0, n);
@@ -915,6 +916,7 @@ ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 5u, 
 ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)), gst);
 ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 7u, 8u, ((uint64_t)((tw_0 + tw_2))), gst);
 }
+ukl_g_put_long(blk, lg, ((uint32_t)((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, gst);
 ukl_g_put_exact(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), UKL_UNI_GET(uint32_t, 9), ukl_g_sum(k), first, ((uint32_t)((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)), gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 10), ukl_g_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u, gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 11), ukl_g_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u, gst);
@@ -948,7 +950,7 @@ return refused;
 // The group pass's uniform words' slots.
 #define UKL_T1_UNI_N 15u
 
-UKL_INLINE bool json_t1_stage1_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, UKL_LOCAL uint32_t* starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_PRIVATE json_t1_Carries* end_out)
+UKL_INLINE bool json_t1_stage1_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, UKL_LOCAL uint32_t* starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg, UKL_PRIVATE json_t1_Carries* end_out)
 {
 uint32_t off = ((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u);
 uint32_t nw = (((n - off) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES);
@@ -1173,6 +1175,7 @@ ukl_ring_put_mask(si, ((uint32_t)(qb)), 5u, 8u, ((uint64_t)(first)));
 ukl_ring_put_mask(si, ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)));
 ukl_ring_put_mask(si, ((uint32_t)(qb)), 7u, 8u, ((uint64_t)((tw_0 + tw_2))));
 }
+ukl_w_put_long(blk, lg, ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane);
 ukl_ring_put_exact(si, count, ukl_w_sum(k), first, ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)));
 ukl_w_put_numbers(blk, types, tc_0, ukl_w_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u);
 ukl_w_put_numbers(blk, types, tc_1, ukl_w_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u);
@@ -1214,10 +1217,10 @@ UKL_INLINE json_t1_Carries ukl_lex_entry(uint32_t lane) { return json_t1_lane_ca
 // Pass 2 (`stage1_from_l`) of blocks `from..to` from carries `e` (its end there after): its records into this thread's
 // ring `ring` (`UKL_LEX_RING` words), each type's records' numbers at `types`; whether it refuses.
 UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE json_t1_Carries* e, UKL_PRIVATE uint32_t* at,
-                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens)
+                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg)
 {
     json_t1_Carries end;
-    bool refused = json_t1_stage1_from_l(blk, src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, tokens, &end);
+    bool refused = json_t1_stage1_from_l(blk, src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, tokens, lg, &end);
     *e = end;
     return refused;
 }
@@ -1237,20 +1240,20 @@ UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32
 // Pass 2 (`stage1_from_w`) of a span, from entry lane `lane` (`lane_carries`): its counts from `at` on, its records and
 // its types' written where `write`; whether it refuses.
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens)
+                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg)
 {
     json_t1_Carries end;
-    return json_t1_stage1_from_w(blk, src, n, from, to, 0u, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, tokens, &end);
+    return json_t1_stage1_from_w(blk, src, n, from, to, 0u, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, tokens, lg, &end);
 }
 
 // Pass 2 (`stage1_from_g`) of a chunk (blocks `from..to`) as the SIMD group's, a block a lane (lane `sg`), from entry
 // lane `lane`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_LOCAL uint32_t* uni,
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg, UKL_LOCAL uint32_t* uni,
                                UKL_LOCAL uint32_t* gst)
 {
     json_t1_Carries end;
-    return json_t1_stage1_from_g(blk, src, n, from, to, sg, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, tokens, &end, uni, gst);
+    return json_t1_stage1_from_g(blk, src, n, from, to, sg, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, tokens, lg, &end, uni, gst);
 }
 
 // The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:

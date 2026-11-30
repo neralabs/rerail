@@ -6,6 +6,7 @@
 #pragma once
 #include <ukl/simd.h>
 #include <ukl/lane.h>
+#include <ukl/lex_pool.h>
 
 // A thread's ring in threadgroup memory (`stage1_from_l`'s records, a word `k` at `k` modulo it): a block's records at
 // most.
@@ -240,6 +241,47 @@ UKL_INLINE void ukl_g_put_mask(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t 
     ukl_w_put_mask(blk, dst, q, slot, slots, bits);
 }
 UKL_INLINE void ukl_ring_put_mask(UKL_LOCAL uint32_t* ring, uint32_t q, uint32_t slot, uint32_t slots, uint64_t bits) {}
+// The long records (`<ukl/lex_pool.h>`'s `UKL_LONG_*`) among lane block `q`'s records `rec` (its bytes from `base`),
+// the SIMD group's step of a chunk, given the chunk's words at `st` (0: none, the lists' shape). (Only a lane block's
+// last record can be long: the size is at least a lane block's.) The step's first lane with a record checks the
+// chunk's last record so far against its first, and its last lane with a record stores its own last; where the size is under the step's bytes, a lane's last record is checked against the next
+// lane's with a record first too. A warp of one lane finds none.
+UKL_INLINE void ukl_w_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane) {}
+UKL_INLINE void ukl_ring_put_long(UKL_LOCAL uint32_t* ring, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane) {}
+UKL_INLINE void ukl_g_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane, UKL_LOCAL uint32_t* gst)
+{
+    if (UKL_T1_SHAPE != 2 || st == 0u)
+        return;
+    uint32_t r = (uint32_t)rec;
+    uint64_t has = (uint64_t)ukl_sg_ballot(r != 0u __UKL_ARGS);
+    uint32_t big = blk[st + 2u];
+    if (big == 0u || has == 0u)
+        return;
+    // A lane's long record (at most one: its last record's within the step, or the step's first record's end of the
+    // chunk's last so far), appended at one place.
+    uint32_t s = 0u, e = 0u;
+    if (big < UKL_SIMD_WIDTH * UKL_LANE_BYTES) {
+        uint32_t f = base + ukl_ctz32(r), l = base + 31u - ukl_clz32(r);
+        uint64_t higher = has & ~((2ull << lane) - 1ull);
+        uint32_t nf = ukl_sg_shuffle(f, higher != 0u ? ukl_ctz64(higher) : lane __UKL_ARGS);
+        if (r != 0u && higher != 0u && nf - l > big)
+            s = l, e = nf;
+    }
+    // The chunk's last record so far: every lane's one load, before any lane's store (so no barrier: the storing
+    // lane's own load is before its store).
+    uint32_t pend = blk[st];
+    if (lane == ukl_ctz64(has)) {
+        uint32_t f = base + ukl_ctz32(r);
+        if (pend == 0xffffffffu)
+            blk[st + 1u] = f;
+        else if (f - pend > big)
+            s = pend, e = f;
+    }
+    if (lane == 63u - ukl_clz64(has))
+        blk[st] = base + 31u - ukl_clz32(r);
+    if (e != 0u)
+        ukl_long_put(blk, blk[st + 3u], s, e);
+}
 // The SIMD group's stage, or (0) each lane's own written in place, as a warp of one lane. Measured on 128 x 2 MB of
 // JSON, WRITE_G: on CUDA (GB10) the stage 6.2 ms against 7.45 in place; on Metal (M1 Max) 7.18 against 6.28, its
 // barriers and copies the ALU's (its limiter 55 -> 67) for the stores they save. So the stage on all but Metal. The

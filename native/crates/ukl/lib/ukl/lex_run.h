@@ -26,7 +26,8 @@
 // tree, writes each lane block's masks and ranks within the chunk (from 0), and stores the chunk's counts as a leaf
 // of the counts' tree; then
 //   BASES   each chunk's counts before it (the counts' tree's prefix), into its first span's words (`w[2..]`): its
-//           first record, each type's and its first newline, which the token pass adds to a block's ranks.
+//           first record, each type's and its first newline, which the token pass adds to a block's ranks; and the
+//           long records whose next record is in a later chunk (`ukl_lex_longs`).
 //
 // The grammar's (the printer's): `ukl_lex_carry` (a span's map), `ukl_lex_from` (pass 2 of a span from an entry
 // lane), declared here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES`, `UKL_LEX_CARRIES` (its carries' type) defined before it
@@ -106,16 +107,16 @@ UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* a
 // where `shape[3]` (`[L, high bits' word, low parts' word, on]`); whether it refuses.
 UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to);
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens);
+                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg);
 // Entry lane `lane`'s carries; pass 2 of blocks `from..to` from carries `e` (its end there after), its records into this
 // thread's ring; whether it refuses.
 UKL_INLINE UKL_LEX_CARRIES ukl_lex_entry(uint32_t lane);
 UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE UKL_LEX_CARRIES* e, UKL_PRIVATE uint32_t* at,
-                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens);
+                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg);
 // Pass 2 of a chunk as the SIMD group's, lane `sg`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_LOCAL uint32_t* uni,
-                               UKL_LOCAL uint32_t* gst);
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg,
+                               UKL_LOCAL uint32_t* uni, UKL_LOCAL uint32_t* gst);
 
 // The maps: each entry lane's end lane, 4 bits an entry lane; none's (each lane its own), and `a` then `b`.
 UKL_INLINE uint32_t ukl_lex_map_unit(void)
@@ -259,6 +260,71 @@ UKL_INLINE uint32_t ukl_lex_scan_maps(uint32_t map, uint32_t sg __UKL_PARAMS)
     return map;
 }
 
+// The chunk after `c` with a record (the counts' tree's leaves, from `c`'s up and down again), or none.
+UKL_INLINE uint32_t ukl_lex_next_chunk(UKL_PRIVATE UklLex* r, uint32_t c)
+{
+    UklLexPool m = UKL_LEX_M(r);
+    uint32_t n = m[UKL_LEX_CHUNKS], lv = n, base = 0u, i = c, h = 0u;
+    for (;; h++) {
+        if ((i & 1u) == 0u && i + 1u < lv && ukl_lex_node(r, 1u, base + i + 1u)[0] != 0u) {
+            i += 1u;
+            break;
+        }
+        if (lv <= 1u || h >= 40u)
+            return 0xffffffffu;
+        base += lv;
+        lv = (lv + 1u) >> 1;
+        i >>= 1;
+    }
+    // Down to its first leaf with a record: each level's first node from the leaves up.
+    for (; h > 0u; h--) {
+        uint32_t b = 0u, size = n;
+        for (uint32_t k = 0u; k + 1u < h; k++) {
+            b += size;
+            size = (size + 1u) >> 1;
+        }
+        i *= 2u;
+        if (ukl_lex_node(r, 1u, b + i)[0] == 0u)
+            i += 1u;
+    }
+    return i;
+}
+
+// The long records' state (`<ukl/lex_pool.h>`), words in the block: none in the lists' shape.
+UKL_INLINE uint32_t ukl_lex_long_at(UKL_PRIVATE UklLex* r)
+{
+    return UKL_T1_SHAPE == 2 ? r->tokens + UKL_LEX_LONGS_AT(UKL_LEX_M(r)) : 0u;
+}
+
+// Chunk `c`'s words of the long records' state (`UKL_LONG_HEAD`, words in the block), 0 where none.
+UKL_INLINE uint32_t ukl_lex_long_st(UKL_PRIVATE UklLex* r, uint32_t c)
+{
+    uint32_t lg = ukl_lex_long_at(r);
+    return lg == 0u ? 0u : lg + UKL_LONG_HEAD + UKL_LONG_CHUNK_WORDS * c;
+}
+
+// BASES's long records: chunk `c`'s last record (WRITE_G's), its next the next chunk's first (the next chunk's own
+// where it has records, else the next with any from the counts' tree), or the file's end.
+UKL_INLINE void ukl_lex_longs(UKL_PRIVATE UklLex* r, uint32_t c)
+{
+    uint32_t lg = ukl_lex_long_at(r);
+    if (lg == 0u)
+        return;
+    UKL_GLOBAL uint32_t* h = r->blk + lg;
+    UKL_GLOBAL uint32_t* st = h + UKL_LONG_HEAD;
+    const uint32_t none = 0xffffffffu, cw = UKL_LONG_CHUNK_WORDS;
+    uint32_t big = h[UKL_LONG_L], pend = st[cw * c];
+    if (big == 0u || pend == none)
+        return;
+    uint32_t next = c + 1u < UKL_LEX_M(r)[UKL_LEX_CHUNKS] ? st[cw * (c + 1u) + 1u] : h[UKL_LONG_LEN];
+    if (next == none) {
+        uint32_t d = ukl_lex_next_chunk(r, c);
+        next = d == none ? h[UKL_LONG_LEN] : st[cw * d + 1u];
+    }
+    if (next - pend > big)
+        ukl_long_put(r->blk, lg, pend, next);
+}
+
 // Chunk `c`, lane `sg` of its group: span `c * UKL_SIMD_WIDTH + sg`.
 UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uint32_t sg __UKL_PARAMS)
 {
@@ -276,6 +342,14 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         if (sg == 0u) {
             ukl_lex_node(r, 0u, c)[0] = all;
             ukl_lex_up(r, 0u, c);
+            // The chunk's words of the long records' state: no record yet, the size, the state's place.
+            uint32_t lg = ukl_lex_long_at(r), st = ukl_lex_long_st(r, c);
+            if (lg != 0u) {
+                r->blk[st] = 0xffffffffu;
+                r->blk[st + 1u] = 0xffffffffu;
+                r->blk[st + 2u] = r->blk[lg + UKL_LONG_L];
+                r->blk[st + 3u] = lg;
+            }
         }
         return;
     }
@@ -289,7 +363,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         for (uint32_t k = 0u; k < UKL_LEX_K; k++)
             at[k] = 0u;
         if (from < blocks_in)
-            ukl_lex_from(r->blk, r->src, n, from, to, lane, at, r->starts, r->types, false, r->starts, none, r->tokens);
+            ukl_lex_from(r->blk, r->src, n, from, to, lane, at, r->starts, r->types, false, r->starts, none, r->tokens, 0u);
         w[1] = lane;
         UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
         for (uint32_t k = 0u; k < UKL_LEX_K; k++) {
@@ -307,6 +381,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
             ukl_lex_path(r, 1u, c, at);
             for (uint32_t k = 0u; k < UKL_LEX_K; k++)
                 w[2u + k] = at[k];
+            ukl_lex_longs(r, c);
         }
         return;
     }
@@ -316,7 +391,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         uint32_t chunk = ukl_lex_path(r, 0u, c, at) & 15u, span0 = c * UKL_SIMD_WIDTH * blocks;
         for (uint32_t k = 0u; k < UKL_LEX_K; k++)
             at[k] = 0u;
-        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->starts, UKL_T1_WG_WRITE, r->starts, none, r->tokens, r->uni, r->gst) && sg == 0u)
+        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->starts, UKL_T1_WG_WRITE, r->starts, none, r->tokens, ukl_lex_long_st(r, c), r->uni, r->gst) && sg == 0u)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
         if (sg == 0u) {
             UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
@@ -339,7 +414,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     }
     if (ph == UKL_LEX_PH_WRITE_G) {
         uint32_t chunk = ukl_lex_span(r, c * UKL_SIMD_WIDTH)[1], span0 = c * UKL_SIMD_WIDTH * blocks;
-        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, UKL_T1_WG_WRITE, r->starts, none, r->tokens, r->uni, r->gst) && sg == 0u)
+        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, UKL_T1_WG_WRITE, r->starts, none, r->tokens, 0u, r->uni, r->gst) && sg == 0u)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
     } else if (ph == UKL_LEX_PH_WRITE_L) {
         // A block at a time (each lane's the same count of calls), each lane's records into its ring, then the group's
@@ -350,7 +425,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         for (uint32_t b = from; b < to; b++) {
             uint32_t was = at[0];
             if (b < blocks_in)
-                refused |= ukl_lex_from_l(r->blk, r->src, n, b, b + 1u, &e, at, r->stage, r->types, r->starts, none, r->tokens);
+                refused |= ukl_lex_from_l(r->blk, r->src, n, b, b + 1u, &e, at, r->stage, r->types, r->starts, none, r->tokens, 0u);
             ukl_sg_barrier();
             for (uint32_t k = 0u; k < UKL_SIMD_WIDTH; k++) {
                 uint32_t lo = ukl_sg_shuffle(was, k __UKL_ARGS), hi = ukl_sg_shuffle(at[0], k __UKL_ARGS);
@@ -362,7 +437,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         }
         if (refused)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
-    } else if (from < blocks_in && ukl_lex_from(r->blk, r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none, r->tokens)) {
+    } else if (from < blocks_in && ukl_lex_from(r->blk, r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none, r->tokens, 0u)) {
         ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
     }
     // (Each record no type takes got its token none in the pass, `write_none`; the token pass writes every typed
