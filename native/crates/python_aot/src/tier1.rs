@@ -324,10 +324,41 @@ static HI_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x0d, 0x02, 0x0c, 0x02, 0x00, 0
 static DISPATCH_LO: [u32; 16] = [0x188123, 0x1d0043, 0x610803, 0x1d1003, 0x450007, 0x450043, 0x390043, 0x1d2003, 0x1d0043, 0x1d0042, 0x1e0042, 0x406c3, 0x404d2, 0x8402c2, 0x44683, 0xc004b];
 static DISPATCH_HI: [u32; 16] = [0x1, 0x2, 0x7844, 0x38088, 0x240100, 0x480210, 0x240020, 0xd00408, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
 
-/// `src`'s records, in one pass over its blocks (decisions 0619, 0623): each block's token starts from its 64 bytes, and
-/// each mask a token reads from the bytes where it reads it, as the lean lexer reads its window's.
+/// `src`'s records, as the lean lexer's: the token loop (`lex_range`) from the file's first byte to its end.
 #[inline(always)]
 unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
+    let mut s1 = Stage1::new(n.div_ceil(64));
+    let mut st1 = stage1_at(src, n, &mut s1, 0);
+    let mut recs: Vec<Rec> = Vec::with_capacity(n + 1);
+    let mut extras: Vec<Rec> = Vec::new();
+    let (mut e, mut refused, mut len) = (Entry::START, false, 0usize);
+    let mut reads = Reads::NONE;
+    // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
+    unsafe { lex_range::<true, false, false>(src, n, &mut e, &mut st1, &mut s1, usize::MAX, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
+    // SAFETY: `len` records written.
+    unsafe { recs.set_len(len) };
+    if !refused {
+        finish(src, n, &e, &mut refused);
+    }
+    let lx = Lexed { recs, extras, refused, levels: Vec::new(), xlevels: Vec::new() };
+    // The loop with its checks of the regions' walk writes the same records.
+    #[cfg(feature = "test-hooks")]
+    {
+        let w = unsafe { lex_walked(src, n) };
+        assert_eq!(w.refused, lx.refused, "the walked loop refuses as the loop does");
+        if !w.refused {
+            let same = |a: &[Rec], b: &[Rec]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x.start, x.last, x.code) == (y.start, y.last, y.code));
+            assert!(same(&w.recs, &lx.recs), "the walked loop's records are the loop's");
+            assert!(same(&w.extras, &lx.extras), "the walked loop's extras are the loop's");
+        }
+    }
+    lx
+}
+
+/// `src`'s records by the token loop with its checks of the regions' walk: a test build's.
+#[cfg(feature = "test-hooks")]
+#[allow(dead_code)]
+unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
     let nw = n.div_ceil(64);
     let mut refused = false;
     // The tokens: from the first byte `skip` does not hold, the token whose start holds there, to its last byte by its rule.
@@ -365,18 +396,18 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
         let lv = valid(n, base as isize);
         let k_m_lf = cur[0];
         let k_m_word = cur[1];
-        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'e' | b'E')))) & (cur[5] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'0'..=b'9')) << 63)));
+        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | bits_before(src, base, 1, |c| matches!(c, b'e' | b'E')))) & (cur[5] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'0'..=b'9')))));
         let k_t99 = (cur[2] | cur[4]);
-        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & (cur[6] >> 2 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & ((cur[7] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 63) | ((cur[6] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63) & (cur[7] >> 4 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 60 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 61 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 62 | u64::from(base + 67 < n && matches!(src[base + 67], b'\'' | b'"')) << 63))));
+        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
         let k_t80 = ((cur[8] | 0u64) | cur[9]);
         let k_t94 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
-        let k_m_hash = cur[10];
-        let k_m_rbrace = cur[11];
-        let k_t89 = (cur[12] | cur[0]);
-        let k_m_ws = cur[13];
-        let k_t72_a = cur[14];
-        let k_t76 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_rbrace = cur[10];
+        let k_t89 = (cur[11] | cur[0]);
+        let k_m_ws = cur[12];
+        let k_t72_a = cur[13];
+        let k_t76 = (cur[13] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[14];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 {
         let s = base + firsts.trailing_zeros() as usize;
@@ -395,6 +426,10 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
             acc_0 = true;
             rec_0 = true;
         }
+        // At an interpolation's end (an interpolation's `=`).
+        let rd_end_bad = |s: usize| ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))));
+        // At an interpolation's end (an empty interpolation; a comment in an interpolation).
+        let rd_code_bad = |s: usize| (s == rd_open + 1) || (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
         // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `rbrace`, its spec, its conversion are the string reader's.
         let rd_pick = if rd_on && rd_level == 0 {
             if ((src[s] == b'}')) {
@@ -416,72 +451,52 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                 // `\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f$?\`\x7f`
                 0 | 1 | 2 | 3 | 4 | 5 => 10,
                 // `!%&()*+,-/;<=>@[]^{|~`
-                6 | 7 | 8 | 9 | 10 => if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
+                6 | 7 | 8 | 9 | 10 => if (!((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'=')))) {
                     3
                 } else {
                     usize::MAX
                 },
-                // `"`
-                11 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
+                // `"'`
+                11 | 13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
                 },
                 // `#`
                 12 => 5,
-                // `'`
-                13 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
-                    6
-                } else {
-                    usize::MAX
-                },
                 // `.`
-                14 => if ((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
+                14 => if (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
                     2
-                } else if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
+                } else if (!(((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     3
-                } else if (((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
-                    4
                 } else {
-                    usize::MAX
+                    4
                 },
                 // `0`
-                15 => if ((((src[s] == b'0') && (((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
+                15 => if (((((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     1
-                } else if (((matches!(src[s], b'0'..=b'9') && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))) && !((src[s] == b'0') && (((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B')))))) {
+                } else if ((!(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))) && !(((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B'))))) {
                     2
                 } else {
                     usize::MAX
                 },
                 // `123456789`
-                16 => if (((matches!(src[s], b'0'..=b'9') && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))) && !((src[s] == b'0') && (((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B')))))) {
+                16 => if (!(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))) {
                     2
                 } else {
                     usize::MAX
                 },
-                // `:`
-                17 => if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
+                // `:}`
+                17 | 23 => {
                     3
-                } else {
-                    usize::MAX
                 },
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
-                18 | 19 | 20 => if (((matches!(src[s], b'a'..=b'z' | b'A'..=b'Z' | b'_') && !((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"'))))) && !(((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
-                    0
-                } else {
-                    usize::MAX
-                },
+                18 | 19 | 20 => 0,
                 // `BFRTUbfrtu`
-                21 | 22 => if (((matches!(src[s], b'a'..=b'z' | b'A'..=b'Z' | b'_') && !((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"'))))) && !(((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                21 | 22 => if ((!(is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) && !is_p2(src, n, s))) {
                     0
-                } else if ((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || (((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                } else if (((is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || is_p2(src, n, s))) {
                     6
-                } else {
-                    usize::MAX
-                },
-                // `}`
-                23 => if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
-                    3
                 } else {
                     usize::MAX
                 },
@@ -493,7 +508,7 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                     let l = brun_last(n, base, k_m_word, s, |p: isize, esc: &mut u64| unsafe { w_m_word(src, n, p, esc) });
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if (((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (s + 2 < n && matches!(src[s + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 3 < n && matches!(src[s + 3], b'\'' | b'"')) || ((s + 3 < n && matches!(src[s + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (s + 4 < n && matches!(src[s + 4], b'\'' | b'"')))))) {
+                    if (at_e3(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -576,7 +591,7 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                         }
                     }
                     // punct: a triple's last byte starts a pair: at the token's first byte
-                    if (((((((((src[s] == b'*') && (s + 1 < n && (src[s + 1] == b'*'))) && (s + 2 < n && (src[s + 2] == b'='))) || (((src[s] == b'/') && (s + 1 < n && (src[s + 1] == b'/'))) && (s + 2 < n && (src[s + 2] == b'=')))) || (((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'<'))) && (s + 2 < n && (src[s + 2] == b'=')))) || (((src[s] == b'>') && (s + 1 < n && (src[s + 1] == b'>'))) && (s + 2 < n && (src[s + 2] == b'=')))) && ((((((((((((((((((((((src[s] == b'*') && (s + 1 < n && (src[s + 1] == b'*'))) || ((src[s] == b'/') && (s + 1 < n && (src[s + 1] == b'/')))) || ((src[s] == b'=') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'!') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'>') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'<')))) || ((src[s] == b'>') && (s + 1 < n && (src[s + 1] == b'>')))) || ((src[s] == b'-') && (s + 1 < n && (src[s + 1] == b'>')))) || ((src[s] == b'+') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'-') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'*') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'/') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'%') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'&') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'|') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'^') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'@') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b':') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'>')))) && !{ let mut k6 = s; let mut odd = false; while k6 > 0 && (((((((((((((((((((((k6 - 1 < n && (src[k6 - 1] == b'*')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'*'))) || ((k6 - 1 < n && (src[k6 - 1] == b'/')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'/')))) || ((k6 - 1 < n && (src[k6 - 1] == b'=')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'!')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'<')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'>')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'<')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'<')))) || ((k6 - 1 < n && (src[k6 - 1] == b'>')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'>')))) || ((k6 - 1 < n && (src[k6 - 1] == b'-')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'>')))) || ((k6 - 1 < n && (src[k6 - 1] == b'+')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'-')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'*')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'/')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'%')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'&')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'|')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'^')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'@')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b':')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'<')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'>')))) { odd = !odd; k6 -= 1; } odd })) && (((((((((((((((((((((s + 2 < n && (src[s + 2] == b'*')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'*'))) || ((s + 2 < n && (src[s + 2] == b'/')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'/')))) || ((s + 2 < n && (src[s + 2] == b'=')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'!')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'<')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'>')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'<')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'<')))) || ((s + 2 < n && (src[s + 2] == b'>')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'>')))) || ((s + 2 < n && (src[s + 2] == b'-')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'>')))) || ((s + 2 < n && (src[s + 2] == b'+')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'-')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'*')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'/')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'%')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'&')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'|')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'^')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'@')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b':')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'<')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'>')))))) {
+                    if (at_e6(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -614,7 +629,7 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                             break 'tokens;
                         };
                         let qi = if ((q < n && (src[q] == b'"'))) { 1u8 } else { 0u8 };
-                        let fl = u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b'r' | b'R')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b'r' | b'R'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'r' | b'R')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 0 | u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b'b' | b'B')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b'b' | b'B'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'b' | b'B')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 1 | u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b'f' | b'F')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b'f' | b'F'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'f' | b'F')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 2 | u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b't' | b'T')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b't' | b'T'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b't' | b'T')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 3 | u8::from(((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\'')))) || ((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))))) << 7;
+                        let fl = src[s..q].iter().fold(0u8, |f, &c| f | u8::from(matches!(c, b'r' | b'R')) | u8::from(matches!(c, b'b' | b'B')) << 1 | u8::from(matches!(c, b'f' | b'F')) << 2 | u8::from(matches!(c, b't' | b'T')) << 3) | u8::from(((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\'')))) || ((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))))) << 7;
                         let seg = q;
                         let o = if fl & 0x80 != 0 { q + 2 } else { q };
                         let o1 = o + 1;
@@ -676,18 +691,13 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                         more = 0;
                         // Its `}`, then the string's text as the template's string reads it.
                         let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);
-                        if (((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>')))))))))) {
+                        if rd_end_bad(s) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if s == rd_open + 1 {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some() {
-                            // a comment in an interpolation
+                        if rd_code_bad(s) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -730,18 +740,13 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                     // `spec_text`: `colon`, a format spec, at its template's level 0
                     let l = {
                         more = 0;
-                        if (((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>')))))))))) {
+                        if rd_end_bad(s) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if s == rd_open + 1 {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some() {
-                            // a comment in an interpolation
+                        if rd_code_bad(s) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -772,7 +777,7 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                     // `type_conversion`: a conversion, at its template's level 0
                     let l = {
                         more = 0;
-                        if (((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>')))))))))) {
+                        if rd_end_bad(s) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -1107,6 +1112,84 @@ fn brun_last(n: usize, base: usize, k: u64, s: usize, w: impl FnMut(isize, &mut 
     wrun_last(n, base + 63, w)
 }
 
+/// Class `t`'s bits of the `k` bytes after the 64 from `base`, at the word's top `k` bits (none past the file), as the
+/// lean lexer's `shift_in` carries the next block's bytes into a mask read `k` bytes on.
+#[inline(always)]
+#[allow(dead_code)]
+fn bits_after(src: &[u8], n: usize, base: usize, k: usize, t: impl Fn(u8) -> bool) -> u64 {
+    (0..k).fold(0, |m, j| m | u64::from(base + 64 + j < n && t(src[base + 64 + j])) << (64 - k + j))
+}
+
+/// Class `t`'s bits of the `k` bytes before `base`, at the word's low `k` bits (none before the file).
+#[inline(always)]
+#[allow(dead_code)]
+fn bits_before(src: &[u8], base: usize, k: usize, t: impl Fn(u8) -> bool) -> u64 {
+    (0..k).fold(0, |m, j| m | u64::from(base >= k - j && t(src[base - (k - j)])) << j)
+}
+
+/// Whether mask `pw` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_pw(src: &[u8], n: usize, q: usize) -> bool {
+    ((q < n && matches!(src[q], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (q < n && !(q >= 1 && (q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))))
+}
+
+/// Whether mask `p2` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_p2(src: &[u8], n: usize, q: usize) -> bool {
+    ((is_pw(src, n, q) && (q + 1 < n && matches!(src[q + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((q + 2 < n && (src[q + 2] == b'\'')) || (q + 2 < n && (src[q + 2] == b'"'))))
+}
+
+/// Whether the test holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_e3(src: &[u8], n: usize, q: usize) -> bool {
+    (((is_pw(src, n, q) && (q + 1 < n && matches!(src[q + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (q + 2 < n && matches!(src[q + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((q + 3 < n && matches!(src[q + 3], b'\'' | b'"')) || ((q + 3 < n && matches!(src[q + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (q + 4 < n && matches!(src[q + 4], b'\'' | b'"')))))
+}
+
+/// Whether the test holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_e4(src: &[u8], n: usize, q: usize) -> bool {
+    (q < n && !{ let mut k6 = q; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd })
+}
+
+/// Whether mask `two_start_three` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_two_start_three(src: &[u8], n: usize, q: usize) -> bool {
+    ((q + 3 <= n && matches!(&src[q..q + 3], b"**=" | b"//=" | b"<<=" | b">>=")) && ((q + 2 <= n && matches!(&src[q..q + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) && at_e4(src, n, q)))
+}
+
+/// Whether the test holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_e6(src: &[u8], n: usize, q: usize) -> bool {
+    (is_two_start_three(src, n, q) && ((q + 2) + 2 <= n && matches!(&src[(q + 2)..(q + 2) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")))
+}
+
+/// Whether mask `eq_end` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_eq_end(src: &[u8], n: usize, q: usize) -> bool {
+    ((q < n && (src[q] == b'=')) && (q < n && !(q >= 1 && (((q - 1 < n && (src[q - 1] == b'=')) || (q - 1 < n && (src[q - 1] == b'!'))) || (q - 1 < n && matches!(src[q - 1], b'<' | b'>'))))))
+}
+
+/// Whether mask `sq3_c` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_sq3_c(src: &[u8], n: usize, q: usize) -> bool {
+    (((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\''))) && (q < n && !(q + 3 < n && (src[q + 3] == b'\'')))) && (q < n && !{ let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))
+}
+
+/// Whether mask `dq3_c` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_dq3_c(src: &[u8], n: usize, q: usize) -> bool {
+    (((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))) && (q < n && !(q + 3 < n && (src[q + 3] == b'"')))) && (q < n && !{ let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))
+}
+
 /// Class `lf`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
 unsafe fn cls_lf(src: &[u8], n: usize, p: isize) -> u64 {
@@ -1275,21 +1358,6 @@ unsafe fn w_t1(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_sq(src, n, p) } | unsafe { cls_dq(src, n, p) })
 }
 
-/// Class `hash`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_hash(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x23);
-    padded(b, q, p)
-}
-
-/// `m_hash`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_m_hash(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    unsafe { cls_hash(src, n, p) }
-}
-
 /// Class `rbrace`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
 unsafe fn cls_rbrace(src: &[u8], n: usize, p: isize) -> u64 {
@@ -1363,6 +1431,21 @@ unsafe fn l_t72_a(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u
 #[allow(unused_variables)]
 unsafe fn l_t76(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     ((live & unsafe { cls_tab_ff(src, n, p) }) & (!(!0u64 & valid(n, (p - 1))) & valid(n, p)))
+}
+
+/// Class `hash`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_hash(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x23);
+    padded(b, q, p)
+}
+
+/// `m_hash`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_m_hash(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    unsafe { cls_hash(src, n, p) }
 }
 
 /// `m_hash`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
@@ -1443,7 +1526,7 @@ unsafe fn l_t91(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64
     ((live & (!unsafe { cls_bslash(src, n, p) } & valid(n, p))) & (!{ let a = escaped_step(unsafe { cls_bslash(src, n, p) }, esc); if a == 0 { 0 } else { a & ((unsafe { cls_quote(src, n, p) } | unsafe { cls_bslash(src, n, p) }) | unsafe { cls_lf(src, n, p) }) } } & valid(n, p)))
 }
 
-/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `hash`, `rbrace`, `lbrace`, `ws`, `tab_ff`), each's bits in the block at `base`, a byte of the file: one load, and one
+/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `rbrace`, `lbrace`, `ws`, `tab_ff`, `hash`), each's bits in the block at `base`, a byte of the file: one load, and one
 /// classify a pair of nibble tables, as the lean lexer's `Window`. None past the file.
 #[inline(always)]
 unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 15] {
@@ -1456,7 +1539,7 @@ unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 15] {
         let c1 = s::classify(v, &LO_1, &HI_1);
         let c2 = s::classify(v, &LO_2, &HI_2);
         let c4 = s::classify(v, &LO_4, &HI_4);
-        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x23) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv]
+        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv, s::eq_mask(v, 0x23) & lv]
     }
 }
 
@@ -1570,7 +1653,7 @@ unsafe fn string_text<const WRITE: bool>(src: &[u8], n: usize, out: *mut Rec, le
             at = p + 1;
             continue;
         }
-        if fl & 0x80 != 0 && !(match qi { 0 => ((((((p < n && (src[p] == b'\'')) && (p + 1 < n && (src[p + 1] == b'\''))) && (p + 2 < n && (src[p + 2] == b'\''))) && (p < n && !(p + 3 < n && (src[p + 3] == b'\'')))) && (p < n && !{ let mut k2 = p; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))), _ => ((((((p < n && (src[p] == b'"')) && (p + 1 < n && (src[p + 1] == b'"'))) && (p + 2 < n && (src[p + 2] == b'"'))) && (p < n && !(p + 3 < n && (src[p + 3] == b'"')))) && (p < n && !{ let mut k2 = p; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))) }) {
+        if fl & 0x80 != 0 && !(match qi { 0 => (is_sq3_c(src, n, p)), _ => (is_dq3_c(src, n, p)) }) {
             at = p + 1;
             continue;
         }
@@ -1677,7 +1760,7 @@ static WORDS: [(u64, u64, u32, u32); 512] = {
 /// first 8 bytes, masked to its length, and the length, hashed by one multiply into `WORDS`; its bytes 8 to 16 masked
 /// the same, compared with the first and the length in one test (lean's `ninth`), without a branch.
 #[inline(always)]
-fn word_at(src: &[u8], s: usize, len: usize) -> u32 {
+pub(crate) fn word_at(src: &[u8], s: usize, len: usize) -> u32 {
     let raw = u64::from_le_bytes(src[s..s + 8].try_into().expect("the padded source"));
     let rest = u64::from_le_bytes(src[s + 8..s + 16].try_into().expect("the padded source"));
     let k = raw & (u64::MAX >> (64 - 8 * len.clamp(1, 8)));
@@ -1871,7 +1954,7 @@ unsafe fn w_m_ws(src: &[u8], n: usize, p: isize, _esc: &mut u64) -> u64 {
         return 0;
     }
     let base = p as usize & !63;
-    (unsafe { block_classes(src, n, base) })[13] >> (p as usize - base)
+    (unsafe { block_classes(src, n, base) })[12] >> (p as usize - base)
 }
 
 /// An interpolation's kind of string: its level's kind (251: none, a string no interpolation is in).
@@ -2083,6 +2166,7 @@ fn rd_frame(r: &mut Reads) {
 
 /// A read of bit `b` of the interpolation's kind (`rd_frame`'s): one its level's kind does not know, its kind by it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn rd_bit(r: &mut Reads, b: u8) {
     if r.fd == usize::MAX || r.kind_of.is_some() {
         return;
@@ -2096,6 +2180,7 @@ fn rd_bit(r: &mut Reads, b: u8) {
 
 /// The tail's read of its flag `f` (`fl & f`).
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn rd_flag(r: &mut Reads, fl: u8, f: u8) -> u8 {
     if let Some(b) = FREE.iter().position(|&x| x == f) {
         rd_bit(r, b as u8);
@@ -2105,6 +2190,7 @@ fn rd_flag(r: &mut Reads, fl: u8, f: u8) -> u8 {
 
 /// The tail's read of its quote.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn rd_quote(r: &mut Reads, qi: u8) -> u8 {
     rd_bit(r, QUOTE_BIT.trailing_zeros() as u8);
     qi
@@ -2184,10 +2270,11 @@ struct Force {
 
 /// The token loop (`lex_on`'s, the product's) from `e` to block `to`: `e` where the next token starts after it, its
 /// records written where `WRITE` (pass 2) from `*len_io`, counted where not (pass 1), and its reads of the nest below
-/// its entry in `reads`. Its first token `force` where given; only that one where `ONE`.
+/// its entry in `reads` where `NOTE` (a lane's: the serial run and pass 2 note none). Its first token `force` where
+/// given; only that one where `ONE`.
 #[inline(always)]
 #[allow(unused_variables, unused_assignments, unused_mut, unused_labels, clippy::all)]
-unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e: &mut Entry, mut st1: &mut Stage1Run, mut s1: &mut Stage1, to: usize, refused_io: &mut bool, out: *mut Rec, len_io: &mut usize, extras: &mut Vec<Rec>, reads: &mut Reads, force: Option<Force>) {
+unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &[u8], n: usize, e: &mut Entry, mut st1: &mut Stage1Run, mut s1: &mut Stage1, to: usize, refused_io: &mut bool, out: *mut Rec, len_io: &mut usize, extras: &mut Vec<Rec>, reads: &mut Reads, force: Option<Force>) {
     let mut force = force;
     let nw = n.div_ceil(64);
     let mut refused = *refused_io;
@@ -2207,18 +2294,18 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
         let lv = valid(n, base as isize);
         let k_m_lf = cur[0];
         let k_m_word = cur[1];
-        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'e' | b'E')))) & (cur[5] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'0'..=b'9')) << 63)));
+        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | bits_before(src, base, 1, |c| matches!(c, b'e' | b'E')))) & (cur[5] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'0'..=b'9')))));
         let k_t99 = (cur[2] | cur[4]);
-        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & (cur[6] >> 2 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & ((cur[7] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 63) | ((cur[6] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63) & (cur[7] >> 4 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 60 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 61 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 62 | u64::from(base + 67 < n && matches!(src[base + 67], b'\'' | b'"')) << 63))));
+        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
         let k_t80 = ((cur[8] | 0u64) | cur[9]);
         let k_t94 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
-        let k_m_hash = cur[10];
-        let k_m_rbrace = cur[11];
-        let k_t89 = (cur[12] | cur[0]);
-        let k_m_ws = cur[13];
-        let k_t72_a = cur[14];
-        let k_t76 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_rbrace = cur[10];
+        let k_t89 = (cur[11] | cur[0]);
+        let k_m_ws = cur[12];
+        let k_t72_a = cur[13];
+        let k_t76 = (cur[13] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[14];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 || force.is_some() {
         let s = match force {
@@ -2244,6 +2331,11 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
             acc_0 = true;
             rec_0 = true;
         }
+        // At an interpolation's end (an interpolation's `=`).
+        let rd_end_bad = |s: usize| ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))));
+        // At an interpolation's end (an empty interpolation; a comment in an interpolation).
+        rd_code_read(reads);
+        let rd_code_bad = |s: usize| (s == rd_open + 1) || (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
         // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `rbrace`, its spec, its conversion are the string reader's.
         rd_top(reads);
         let rd_pick = if rd_on && rd_level == 0 {
@@ -2266,72 +2358,52 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                 // `\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f$?\`\x7f`
                 0 | 1 | 2 | 3 | 4 | 5 => 10,
                 // `!%&()*+,-/;<=>@[]^{|~`
-                6 | 7 | 8 | 9 | 10 => if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
+                6 | 7 | 8 | 9 | 10 => if (!((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'=')))) {
                     3
                 } else {
                     usize::MAX
                 },
-                // `"`
-                11 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
+                // `"'`
+                11 | 13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
                 },
                 // `#`
                 12 => 5,
-                // `'`
-                13 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
-                    6
-                } else {
-                    usize::MAX
-                },
                 // `.`
-                14 => if ((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
+                14 => if (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
                     2
-                } else if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
+                } else if (!(((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     3
-                } else if (((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
-                    4
                 } else {
-                    usize::MAX
+                    4
                 },
                 // `0`
-                15 => if ((((src[s] == b'0') && (((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
+                15 => if (((((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     1
-                } else if (((matches!(src[s], b'0'..=b'9') && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))) && !((src[s] == b'0') && (((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B')))))) {
+                } else if ((!(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))) && !(((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B'))))) {
                     2
                 } else {
                     usize::MAX
                 },
                 // `123456789`
-                16 => if (((matches!(src[s], b'0'..=b'9') && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))) && !((src[s] == b'0') && (((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B')))))) {
+                16 => if (!(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))) {
                     2
                 } else {
                     usize::MAX
                 },
-                // `:`
-                17 => if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
+                // `:}`
+                17 | 23 => {
                     3
-                } else {
-                    usize::MAX
                 },
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
-                18 | 19 | 20 => if (((matches!(src[s], b'a'..=b'z' | b'A'..=b'Z' | b'_') && !((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"'))))) && !(((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
-                    0
-                } else {
-                    usize::MAX
-                },
+                18 | 19 | 20 => 0,
                 // `BFRTUbfrtu`
-                21 | 22 => if (((matches!(src[s], b'a'..=b'z' | b'A'..=b'Z' | b'_') && !((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"'))))) && !(((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                21 | 22 => if ((!(is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) && !is_p2(src, n, s))) {
                     0
-                } else if ((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || (((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                } else if (((is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || is_p2(src, n, s))) {
                     6
-                } else {
-                    usize::MAX
-                },
-                // `}`
-                23 => if (((matches!(src[s], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' | b'@' | b'!') && !((((src[s] == b'.') && (s + 1 < n && (src[s + 1] == b'.'))) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) && !((src[s] == b'!') && !(s + 1 < n && (src[s + 1] == b'='))))) {
-                    3
                 } else {
                     usize::MAX
                 },
@@ -2345,7 +2417,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                     let l = brun_last(n, base, k_m_word, s, |p: isize, esc: &mut u64| unsafe { w_m_word(src, n, p, esc) });
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if (((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (s + 2 < n && matches!(src[s + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 3 < n && matches!(src[s + 3], b'\'' | b'"')) || ((s + 3 < n && matches!(src[s + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (s + 4 < n && matches!(src[s + 4], b'\'' | b'"')))))) {
+                    if (at_e3(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -2430,7 +2502,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                         }
                     }
                     // punct: a triple's last byte starts a pair: at the token's first byte
-                    if (((((((((src[s] == b'*') && (s + 1 < n && (src[s + 1] == b'*'))) && (s + 2 < n && (src[s + 2] == b'='))) || (((src[s] == b'/') && (s + 1 < n && (src[s + 1] == b'/'))) && (s + 2 < n && (src[s + 2] == b'=')))) || (((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'<'))) && (s + 2 < n && (src[s + 2] == b'=')))) || (((src[s] == b'>') && (s + 1 < n && (src[s + 1] == b'>'))) && (s + 2 < n && (src[s + 2] == b'=')))) && ((((((((((((((((((((((src[s] == b'*') && (s + 1 < n && (src[s + 1] == b'*'))) || ((src[s] == b'/') && (s + 1 < n && (src[s + 1] == b'/')))) || ((src[s] == b'=') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'!') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'>') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'<')))) || ((src[s] == b'>') && (s + 1 < n && (src[s + 1] == b'>')))) || ((src[s] == b'-') && (s + 1 < n && (src[s + 1] == b'>')))) || ((src[s] == b'+') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'-') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'*') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'/') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'%') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'&') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'|') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'^') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'@') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b':') && (s + 1 < n && (src[s + 1] == b'=')))) || ((src[s] == b'<') && (s + 1 < n && (src[s + 1] == b'>')))) && !{ let mut k6 = s; let mut odd = false; while k6 > 0 && (((((((((((((((((((((k6 - 1 < n && (src[k6 - 1] == b'*')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'*'))) || ((k6 - 1 < n && (src[k6 - 1] == b'/')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'/')))) || ((k6 - 1 < n && (src[k6 - 1] == b'=')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'!')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'<')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'>')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'<')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'<')))) || ((k6 - 1 < n && (src[k6 - 1] == b'>')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'>')))) || ((k6 - 1 < n && (src[k6 - 1] == b'-')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'>')))) || ((k6 - 1 < n && (src[k6 - 1] == b'+')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'-')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'*')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'/')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'%')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'&')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'|')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'^')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'@')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b':')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'=')))) || ((k6 - 1 < n && (src[k6 - 1] == b'<')) && (((k6 - 1) + 1) < n && (src[((k6 - 1) + 1)] == b'>')))) { odd = !odd; k6 -= 1; } odd })) && (((((((((((((((((((((s + 2 < n && (src[s + 2] == b'*')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'*'))) || ((s + 2 < n && (src[s + 2] == b'/')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'/')))) || ((s + 2 < n && (src[s + 2] == b'=')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'!')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'<')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'>')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'<')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'<')))) || ((s + 2 < n && (src[s + 2] == b'>')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'>')))) || ((s + 2 < n && (src[s + 2] == b'-')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'>')))) || ((s + 2 < n && (src[s + 2] == b'+')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'-')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'*')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'/')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'%')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'&')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'|')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'^')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'@')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b':')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'=')))) || ((s + 2 < n && (src[s + 2] == b'<')) && (((s + 2) + 1) < n && (src[((s + 2) + 1)] == b'>')))))) {
+                    if (at_e6(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -2468,7 +2540,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                             break 'tokens;
                         };
                         let qi = if ((q < n && (src[q] == b'"'))) { 1u8 } else { 0u8 };
-                        let fl = u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b'r' | b'R')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b'r' | b'R'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'r' | b'R')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 0 | u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b'b' | b'B')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b'b' | b'B'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'b' | b'B')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 1 | u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b'f' | b'F')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b'f' | b'F'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'f' | b'F')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 2 | u8::from(((((q < n && (src[q] == b'\'')) || (q < n && (src[q] == b'"'))) && (((q >= 1 && ((((q - 1 < n && matches!(src[q - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'\'')) || (((q - 1) + 1) < n && (src[((q - 1) + 1)] == b'"')))) && (q - 1 < n && matches!(src[q - 1], b't' | b'T')))) || (q >= 2 && (((((q - 2 < n && matches!(src[q - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((q - 2) < n && !((q - 2) >= 1 && (((q - 2) - 1) < n && matches!(src[((q - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((q - 2) + 1) < n && matches!(src[((q - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'\'')) || (((q - 2) + 2) < n && (src[((q - 2) + 2)] == b'"')))) && (q - 2 < n && matches!(src[q - 2], b't' | b'T'))))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b't' | b'T')) && ((q - 1) >= 1 && ((((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (((q - 1) - 1) < n && !(((q - 1) - 1) >= 1 && ((((q - 1) - 1) - 1) < n && matches!(src[(((q - 1) - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'\'')) || ((((q - 1) - 1) + 2) < n && (src[(((q - 1) - 1) + 2)] == b'"'))))))))))) << 3 | u8::from(((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\'')))) || ((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))))) << 7;
+                        let fl = src[s..q].iter().fold(0u8, |f, &c| f | u8::from(matches!(c, b'r' | b'R')) | u8::from(matches!(c, b'b' | b'B')) << 1 | u8::from(matches!(c, b'f' | b'F')) << 2 | u8::from(matches!(c, b't' | b'T')) << 3) | u8::from(((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\'')))) || ((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))))) << 7;
                         let seg = q;
                         let o = if fl & 0x80 != 0 { q + 2 } else { q };
                         let o1 = o + 1;
@@ -2538,18 +2610,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                         // Its `}`, then the string's text as the template's string reads it.
                         rd_frame(reads);
                         let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);
-                        if !forced && ((((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>'))))))))))) {
+                        if !forced && (rd_end_bad(s)) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if !forced && (s == rd_open + 1) {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if !forced && (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some()) {
-                            // a comment in an interpolation
+                        if !forced && (rd_code_bad(s)) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -2599,18 +2666,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                     // `spec_text`: `colon`, a format spec, at its template's level 0
                     let l = {
                         more = 0;
-                        if !forced && ((((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>'))))))))))) {
+                        if !forced && (rd_end_bad(s)) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if !forced && (s == rd_open + 1) {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if !forced && (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some()) {
-                            // a comment in an interpolation
+                        if !forced && (rd_code_bad(s)) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -2643,7 +2705,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize, e:
                     // `type_conversion`: a conversion, at its template's level 0
                     let l = {
                         more = 0;
-                        if !forced && ((((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>'))))))))))) {
+                        if !forced && (rd_end_bad(s)) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -2872,7 +2934,7 @@ fn lanes_from(src: &[u8], n: usize, s1: &mut Stage1, st1: &mut Stage1Run, starts
         enter_cond(&mut e, &mut reads, cond);
         let (mut refused, mut len) = (false, 0usize);
         // SAFETY: no record written (`WRITE` false).
-        unsafe { lex_range::<false, false>(src, n, &mut e, st1, s1, to, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+        unsafe { lex_range::<false, false, true>(src, n, &mut e, st1, s1, to, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
         // It read the kind of a level it entered with none: one lane for each kind, not this one.
         if let Some(d) = reads.kind_of {
             for &kind in split_kinds(k[d], &reads) {
@@ -2993,7 +3055,7 @@ fn chunk_ends(src: &[u8], n: usize, s1: &mut Stage1, from: usize, to: usize) -> 
             let mut first = Entry::START;
             first.at = p;
             // SAFETY: no record written (`WRITE` false).
-            unsafe { lex_range::<false, true>(src, n, &mut first, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+            unsafe { lex_range::<false, true, true>(src, n, &mut first, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
             if !refused && first.at > start && first.at <= end && !ends.contains(&first.at) {
                 ends.push(first.at);
                 if !starts.iter().any(|x| x.at == first.at) {
@@ -3021,7 +3083,7 @@ fn chunk_ends(src: &[u8], n: usize, s1: &mut Stage1, from: usize, to: usize) -> 
         let mut reads = Reads::NONE;
         let mut extras = Vec::new();
         // SAFETY: no record written (`WRITE` false).
-        unsafe { lex_range::<false, true>(src, n, &mut e, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, Some(Force { s, open, row, lv })) };
+        unsafe { lex_range::<false, true, true>(src, n, &mut e, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, Some(Force { s, open, row, lv })) };
         if refused || seen.contains(&e.at) {
             continue;
         }
@@ -3053,7 +3115,7 @@ pub fn serial_entries(src: &[u8], n: usize, blocks: usize) -> Vec<(Entry, usize)
             let at = (e, len);
             let mut reads = Reads::NONE;
             // SAFETY: no record written (`WRITE` false).
-            unsafe { lex_range::<false, false>(src, n, &mut e, &mut st1, &mut s1, q + blocks.max(1), &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+            unsafe { lex_range::<false, false, false>(src, n, &mut e, &mut st1, &mut s1, q + blocks.max(1), &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
             out.push(());
             at
         })
@@ -3081,7 +3143,7 @@ pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (Lexed, usize) {
         let mut len = recs.len();
         let mut reads = Reads::NONE;
         // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
-        unsafe { lex_range::<true, false>(src, n, &mut e, &mut st1, &mut s1, q + blocks, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
+        unsafe { lex_range::<true, false, false>(src, n, &mut e, &mut st1, &mut s1, q + blocks, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
         // SAFETY: `len` records written.
         unsafe { recs.set_len(len) };
         if refused {

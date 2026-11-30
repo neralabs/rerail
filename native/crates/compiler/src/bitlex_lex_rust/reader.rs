@@ -230,8 +230,9 @@ impl Gen<'_> {
         // them first, and the token is read again (decision 0619). One by a count is the file's.
         let refuse = |why: &str| format!("                    // {why}\n                    if made < nw {{\n                        {PAUSE}\n                    }}\n                    refused = true;\n                    break 'tokens;\n");
         let refuse_now = |why: &str| format!("                    // {why}\n                    refused = true;\n                    break 'tokens;\n");
-        let at_place = |place: RefuseAt, byte: &str, range: Option<(&str, &str)>| -> String {
-            let mut out = String::new();
+        // Each refusal at `place`: its reason and its test.
+        let place_tests = |place: RefuseAt, byte: &str, range: Option<(&str, &str)>| -> Vec<(String, String)> {
+            let mut out = Vec::new();
             for (r, masks) in tests.iter().filter(|(r, _)| r.at == place) {
                 let hold = match (masks.is_empty(), range) {
                     (true, _) => "true".to_owned(),
@@ -242,7 +243,14 @@ impl Gen<'_> {
                     Some(c) => format!("{c} && {hold}"),
                     None => hold,
                 };
-                let _ = write!(out, "                if {test} {{\n{}                }}\n", refuse(&r.why));
+                out.push((r.why.clone(), test));
+            }
+            out
+        };
+        let at_place = |place: RefuseAt, byte: &str, range: Option<(&str, &str)>| -> String {
+            let mut out = String::new();
+            for (why, test) in place_tests(place, byte, range) {
+                let _ = write!(out, "                if {test} {{\n{}                }}\n", refuse(&why));
             }
             out
         };
@@ -361,7 +369,15 @@ impl Gen<'_> {
             let _ = write!(h, "{{\n                more = 0;\n                // Its quote: the first after its prefix's letters; its flags by its prefix (at its quote); a triple's.\n                let Some(q) = first_bit(&{qs}[..made], s) else {{\n                    if made < nw {{\n                        {PAUSE}\n                    }}\n                    refused = true;\n                    break 'tokens;\n                }};\n");
             h.push_str(&pause_at("q + 2"));
             let qi = if q_each.len() == 1 { "0u8".to_owned() } else { q_each.iter().enumerate().skip(1).fold("0u8".to_owned(), |acc, (i, m)| format!("if bit(&{m}, q) {{ {i}u8 }} else {{ {acc} }}")) };
-            let flags: Vec<String> = flag_masks.iter().enumerate().map(|(i, m)| format!("u8::from(bit(&{m}, q)) << {i}")).chain(std::iter::once(format!("u8::from({}) << 7", q3_each.iter().map(|m| format!("bit(&{m}, q)")).collect::<Vec<_>>().join(" || ")))).collect();
+            // With a prefix, its flags from its letters (the token's bytes before its quote), as the lean lexer's `string`
+            // reads its prefix; else each flag's mask at the quote.
+            let classes = super::bytes::Bytes::new(x.stmts, std::collections::HashMap::new(), std::collections::HashMap::new());
+            let by_letter: Option<Vec<String>> = rd.prefix.as_ref().and_then(|_| rd.flags.iter().enumerate().map(|(i, (_, c))| classes.class_test(c, "c").map(|t| if i == 0 { format!("u8::from({t})") } else { format!("u8::from({t}) << {i}") })).collect());
+            let triple = format!("u8::from({}) << 7", q3_each.iter().map(|m| format!("bit(&{m}, q)")).collect::<Vec<_>>().join(" || "));
+            let flags: Vec<String> = match by_letter {
+                Some(ls) => vec![format!("src[s..q].iter().fold(0u8, |f, &c| f | {})", ls.join(" | ")), triple],
+                None => flag_masks.iter().enumerate().map(|(i, m)| format!("u8::from(bit(&{m}, q)) << {i}")).chain(std::iter::once(triple)).collect(),
+            };
             let _ = write!(h, "                let qi = {qi};\n                let fl = {};\n                let seg = q;\n                let o = if fl & {TRIPLE} != 0 {{ q + 2 }} else {{ q }};\n                let o1 = o + 1;\n", flags.join(" | "));
             h.push_str(&at_place(RefuseAt::Open, "q", None));
             if !head_k[6].is_empty() {
@@ -377,17 +393,29 @@ impl Gen<'_> {
         let mut level = String::new();
         let mut level_bytes = [false; 256];
         if let Some(i) = &interp {
-            // An end's refusals, the code's since its `{`.
+            // An end's refusals (`rd_end_bad`), and the code's since its `{` (`rd_code_bad`), each written once in the
+            // pick and asked at each end's row, as the lean lexer's `interpolation` asks them where its code ends.
+            let mut end_bad: Vec<(String, String)> = place_tests(RefuseAt::End, "s", None);
+            let mut code_bad: Vec<(String, String)> = Vec::new();
+            for (r, _) in tests.iter().filter(|(r, _)| r.at == RefuseAt::EndEmpty) {
+                code_bad.push((r.why.clone(), "s == rd_open + 1".to_owned()));
+            }
+            for (r, m) in tests.iter().filter(|(r, _)| r.at == RefuseAt::Code) {
+                let hold = m.first().map_or("true".to_owned(), |m| format!("any_in(&{m}, rd_code, s - 1)"));
+                code_bad.push((r.why.clone(), format!("rd_code != usize::MAX && {hold}")));
+            }
+            let joined = |v: &[(String, String)]| (v.iter().map(|(w, _)| w.clone()).collect::<Vec<_>>().join("; "), v.iter().map(|(_, t)| format!("({t})")).collect::<Vec<_>>().join(" || "));
+            let mut bad_fns = String::new();
+            for (name, v) in [("rd_end_bad", &mut end_bad), ("rd_code_bad", &mut code_bad)] {
+                if !v.is_empty() {
+                    let (why, test) = joined(v);
+                    let _ = writeln!(bad_fns, "        // At an interpolation's end ({why}).\n        let {name} = |s: usize| {test};");
+                    *v = vec![(why, format!("{name}(s)"))];
+                }
+            }
             let end = |h: &mut String, with_empty: bool| {
-                h.push_str(&at_place(RefuseAt::End, "s", None));
-                if with_empty {
-                    for (r, _) in tests.iter().filter(|(r, _)| r.at == RefuseAt::EndEmpty) {
-                        let _ = write!(h, "                if s == rd_open + 1 {{\n{}                }}\n", refuse(&r.why));
-                    }
-                    for (r, m) in tests.iter().filter(|(r, _)| r.at == RefuseAt::Code) {
-                        let hold = m.first().map_or("true".to_owned(), |m| format!("any_in(&{m}, rd_code, s - 1)"));
-                        let _ = write!(h, "                if rd_code != usize::MAX && {hold} {{\n{}                }}\n", refuse(&r.why));
-                    }
+                for (why, t) in end_bad.iter().chain(if with_empty { code_bad.iter() } else { [].iter() }) {
+                    let _ = write!(h, "                if {t} {{\n{}                }}\n", refuse(why));
                 }
             };
             if let (Some(row), Some(tk)) = (tail_row, &tail_k) {
@@ -436,6 +464,7 @@ impl Gen<'_> {
                 tests_at.push((format!("bit(&{}, s) && bit(&{}, s + 1) && {ends}", self.val(&n(bang))?, self.val(&n(l))?), arm(conv_row)));
             }
             let chain = tests_at.iter().map(|(t, r)| format!("if {t} {{\n                {r}\n            }}")).collect::<Vec<_>>().join(" else ");
+            pick.push_str(&bad_fns);
             let _ = write!(pick, "        // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `{}`, its spec, its conversion are the string reader's.\n        let rd_pick = if rd_on && rd_level == 0 {{\n            if s + 2 >= 64 * made && made < nw {{\n                wait = (2 * made - b).min(nw);\n                continue 'pass;\n            }}\n            {chain} else {{\n                usize::MAX\n            }}\n        }} else {{\n            usize::MAX\n        }};\n", i.close);
             // The brackets of a template's code: the walk's level, every template's frames its bound.
             let Some(lv) = self.reader_level.clone() else { unreachable!("checked") };

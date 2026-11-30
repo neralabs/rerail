@@ -38,6 +38,11 @@ mod chunked;
 mod strata;
 #[path = "bitlex_lex_rust/layout.rs"]
 mod layout;
+#[path = "bitlex_lex_rust/sigil_arms.rs"]
+mod sigil_arms;
+// Tier 1's passes as UKL (decision 0726).
+#[path = "bitlex_lex_rust/ukl.rs"]
+pub mod ukl;
 
 /// What the generator reads: the lexer's statements and the compiler's tables.
 pub struct Input<'a> {
@@ -373,6 +378,9 @@ pub enum CodeMask {
 /// A region tier 2 reads in parts (`read K | … parts { … }`), and the masks tier 1 gives it, each
 /// a field of tier 1's `Masks`.
 pub struct Reader {
+    /// Whether its regions are a sigil's reader's strings (`sigil`): tier 2 reads their pieces from the bytes, as the
+    /// lean parser's `string_literal` reads one, and tier 1 writes no field of them.
+    pub stops: bool,
     /// Its token's kind.
     pub kind: String,
     /// The field its tokens' starts are in: where tier 2 splits a record.
@@ -783,12 +791,13 @@ fn is_last_byte(e: &Expr, defs: &HashMap<String, Expr>, pre: usize) -> bool {
 }
 
 /// The kinds of the grammar's string readers (`read R { … }`, decision 0698): tier 1 reads their tokens in pieces, as
-/// the lean lexer's `string` pushes them, and tier 2 reads the pieces as records.
+/// the lean lexer's `string` pushes them, and tier 2 reads the pieces as records. A sigil's reader's are not: its
+/// strings are regions as any other, one record each, their pieces tier 2's (as the lean parser's `string_literal`).
 pub fn string_reader_kinds(stmts: &[Stmt]) -> Vec<String> {
     stmts
         .iter()
         .filter_map(|s| match s {
-            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
+            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().filter(|rd| rd.sigil.is_none()).flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
             _ => None,
         })
         .flatten()
@@ -802,6 +811,14 @@ pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
     let mut starts: HashMap<String, Vec<Expr>> = HashMap::new();
     let mut all = Vec::new();
     let owned = string_reader_kinds(stmts);
+    let sigil: Vec<String> = stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().filter(|rd| rd.sigil.is_some()).flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     for s in stmts {
         let Stmt::Token { kind, start, rule: Some(TokenRule::ReadParts(rs, parts)), .. } = s else { continue };
         if rs.iter().all(|r| owned.contains(&r.kind)) {
@@ -854,7 +871,7 @@ pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
             let o = rs.iter().map(|q| name(format!("o_{}", q.kind))).reduce(or).expect("a region");
             field_of(&o, r, "open_last", &mut masks, &mut all)
         });
-        out.push(Reader { kind: kind.clone(), open: String::new(), close, regions: rs.clone(), region_open, region_or, parts: parts_out, checks, open_last, content: parts.content.clone(), closes, masks });
+        out.push(Reader { stops: rs.iter().all(|q| sigil.contains(&q.kind)), kind: kind.clone(), open: String::new(), close, regions: rs.clone(), region_open, region_or, parts: parts_out, checks, open_last, content: parts.content.clone(), closes, masks });
     }
     for (r, rd) in out.iter_mut().enumerate() {
         let open = starts[&rd.kind].iter().cloned().reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a row");
@@ -1187,8 +1204,10 @@ struct FieldPart {
 struct RegionCheck {
     why: String,
     at: Option<String>,
-    body: Vec<(i64, Option<i64>, String)>,
+    body: Vec<(i64, Option<i64>, String, Expr)>,
     closer: Option<String>,
+    /// A body's mask that is a fill's bytes and a test (`fill(A, E) & X`): `A`'s, `E`'s and `X`'s names, and `A` and `X`.
+    run: Option<(String, String, String, Expr, Expr)>,
 }
 
 /// The bytes a mask is read at and those about it (`in_region_of`): offset `o` from it, -4 to 4,
@@ -1599,6 +1618,9 @@ struct Gen<'a> {
     skipped: [bool; 256],
     /// The bytes a token's start is known to be one of (`dispatch`'s group); none: any not skipped.
     start_in: Option<[bool; 256]>,
+    /// In the rows' pick by group (`start_in` the group's bytes): a start's parts its group decides, decided
+    /// (`fold_start`).
+    fold_pick: bool,
     /// The region a token's start opens, where it is known (a region token's row): `at_start` reads
     /// the regions' openers there as known.
     start_open: Option<usize>,
@@ -1688,6 +1710,11 @@ struct Gen<'a> {
     reader_level: Option<::bitlex::syntax::RegionLevel>,
     /// A count the token loop keeps reads the regions: its region tokens keep their closer (`close`, `region_scan`).
     region_counts: bool,
+    /// A sigil's reader's kinds (Kotlin's strings and their tails), each whether a triple's and at two sigils: their
+    /// closers found from stop to stop (`sclose`), as the lean lexer's `string_end`.
+    sigil_ends: HashMap<String, (bool, bool)>,
+    /// That reader's quote, escape, sigil and template opener, each one byte.
+    sigil_bytes: Option<[u8; 4]>,
 }
 
 /// A mask of a pass over the file's words (`Gen::fuse`): its word at word `i` a local of the step (`w_NAME`), the word
@@ -3014,6 +3041,58 @@ impl Gen<'_> {
     /// there (`opens`): the loop is never inside one, so the hidden bytes are none, and a region's
     /// opener and its fill hold at `s` where it opens there (`open`); a mask made of them, its
     /// expression there. `None`: `e` reads a region's mask elsewhere than at `s`.
+    /// `e` with each part that holds at none of the start's bytes `u` none (`Empty`), and each that holds at all of
+    /// them every byte (`~Empty`); a name stays a name, as the assumption writes it.
+    fn fold_start(&mut self, e: &Expr, u: &[bool; 256]) -> Expr {
+        let all = || Expr::Not(Box::new(Expr::Empty));
+        let is_all = |x: &Expr| matches!(x, Expr::Not(y) if **y == Expr::Empty);
+        match e {
+            Expr::And(a, b) => {
+                let (fa, fb) = (self.fold_start(a, u), self.fold_start(b, u));
+                if fa == Expr::Empty || fb == Expr::Empty {
+                    Expr::Empty
+                } else if is_all(&fa) {
+                    fb
+                } else if is_all(&fb) {
+                    fa
+                } else {
+                    Expr::And(Box::new(fa), Box::new(fb))
+                }
+            }
+            Expr::Or(a, b) => {
+                let (fa, fb) = (self.fold_start(a, u), self.fold_start(b, u));
+                if is_all(&fa) || is_all(&fb) {
+                    all()
+                } else if fa == Expr::Empty {
+                    fb
+                } else if fb == Expr::Empty {
+                    fa
+                } else {
+                    Expr::Or(Box::new(fa), Box::new(fb))
+                }
+            }
+            Expr::Not(a) if **a != Expr::Empty => match self.fold_start(a, u) {
+                Expr::Empty => all(),
+                x if is_all(&x) => Expr::Empty,
+                x => Expr::Not(Box::new(x)),
+            },
+            Expr::Empty => Expr::Empty,
+            _ if is_all(e) => e.clone(),
+            _ => {
+                let at = self.bytes_at(e, 0, &mut HashMap::new());
+                if (0..256).all(|i| !u[i] || !at[i]) {
+                    return Expr::Empty;
+                }
+                if let Some(x) = self.exact_bytes(e)
+                    && (0..256).all(|i| !u[i] || x[i])
+                {
+                    return all();
+                }
+                e.clone()
+            }
+        }
+    }
+
     fn at_start(&mut self, e: &Expr) -> Result<Option<String>, String> {
         if !self.regional(e) {
             // A start is never a skipped byte, and is one of `start_in` where that is known: a
@@ -3037,6 +3116,14 @@ impl Gen<'_> {
         {
             if self.regional(a) {
                 return Err(format!("tier 1 as Rust: `assume … {n} = …` reads a region's mask"));
+            }
+            // In the rows' pick, its parts the group's bytes decide, decided (`punct` at a group of punctuation), as
+            // the lean lexer's `match` on the first byte decides them; what is left read at the start.
+            if self.fold_pick
+                && let Some(u) = self.start_in
+            {
+                let f = self.fold_start(a, &u);
+                return self.at_start(&f);
             }
             return self.at_start(a);
         }
@@ -3673,6 +3760,12 @@ impl Gen<'_> {
         {
             return Some(Known::Yes);
         }
+        // `~X` where no way `X` may hold meets them.
+        if let Expr::Not(x) = e
+            && !at.meets(&self.bytes_at(x, 0, &mut HashMap::new()))
+        {
+            return Some(Known::Yes);
+        }
         test().map(Known::Test)
     }
 
@@ -4015,7 +4108,18 @@ impl Gen<'_> {
                             let (a, b) = (a.code(), b.code());
                             if a == b { if a == "true" { Known::Yes } else if a == "false" { Known::No } else { Known::Test(a) } } else { Known::Test(format!("if l > s {{ {a} }} else {{ {b} }}")) }
                         };
-                        let fl = pick(ft, fs.clone());
+                        // The fill's mask as the kind assumes it at the token's bytes (`in integer_literal as_run = empty`):
+                        // its value at the last byte.
+                        let assumed = self.x.assumed.iter().find(|a| a.0.as_deref() == Some(kind.as_str()) && (name.as_deref() == Some(a.1.as_str()) || self.defs.get(&a.1) == Some(e))).map(|a| &a.2);
+                        // Not proved: a test build checks the fill against its mask, as the other reads of the assumptions.
+                        if matches!(assumed, Some(Expr::Empty)) || matches!(assumed, Some(Expr::Not(a)) if matches!(**a, Expr::Empty)) {
+                            assumed_rows.push((*row, kind.clone(), false));
+                        }
+                        let fl = match assumed {
+                            Some(Expr::Empty) => Known::No,
+                            Some(Expr::Not(a)) if matches!(**a, Expr::Empty) => Known::Yes,
+                            _ => pick(ft, fs.clone()),
+                        };
                         info.push(RowFill { row: *row, at_s: fs, at_l: fl.clone(), tail_starts, tail_stop: et, region: false, dies: false });
                         (fl, pick(xt, xs))
                     }
@@ -4848,8 +4952,10 @@ impl Gen<'_> {
                 if self.regional(&s0) || self.regional(&e0) {
                     return None;
                 }
+                // `e` holds at each of the bytes `yb`: of its exact bytes, or a `~X` where no way `X` may hold meets them.
                 let stops = |s: &Expr, e: &Expr, yb: &Bytes, memo: &mut ByteMemo| {
-                    !meets(&self.bytes_at(s, 0, memo), yb) && self.exact_bytes(e).is_some_and(|x| yb.within(&x))
+                    !meets(&self.bytes_at(s, 0, memo), yb)
+                        && (self.exact_bytes(e).is_some_and(|x| yb.within(&x)) || matches!(e, Expr::Not(x) if !meets(&self.bytes_at(x, 0, memo), yb)))
                 };
                 for end in ends {
                     // `s` (anywhere) does not start it there.
@@ -5262,6 +5368,7 @@ impl Gen<'_> {
                 let _ = write!(picks.open, "            // `{shown}`\n            {pats} => {},\n", if_chain(&chain, "usize::MAX", "            "));
             }
             self.start_in = Some(*b);
+            self.fold_pick = true;
             let mut chain: Vec<(String, String)> = Vec::new();
             let mut left = may_open.clone();
             let mut reads: Vec<Option<String>> = Vec::new();
@@ -5279,6 +5386,7 @@ impl Gen<'_> {
                 };
                 order.push((i, st));
             }
+            self.fold_pick = false;
             let (mut order, code): (Vec<(usize, String)>, Vec<(usize, String)>) = order.into_iter().partition(|(_, st)| uses(st, "open"));
             order.extend(code);
             for (i, st) in order {
@@ -6506,10 +6614,24 @@ impl Gen<'_> {
                 }
             }
             let mut b = Vec::new();
+            let mut run = None;
             for (lo, hi, x) in body {
-                b.push((lo, hi, self.val(&x)?));
+                // `fill(A, E) & X`: the run from `A` to before `E` (`fill`), `X` at one of its bytes.
+                if lo == 1 && hi.is_none() {
+                    let cs = conjuncts(&x);
+                    let fills: Vec<usize> = (0..cs.len()).filter(|&i| matches!(&cs[i], Expr::Call(f, a) if f == "fill" && a.len() == 2)).collect();
+                    if let [i] = fills.as_slice()
+                        && let Expr::Call(_, a) = &cs[*i]
+                        && let [::bitlex::syntax::Arg::E(sa), ::bitlex::syntax::Arg::E(ea)] = a.as_slice()
+                        && cs.len() > 1
+                    {
+                        let xs = cs.iter().enumerate().filter(|(j, _)| j != i).map(|(_, c)| c.clone()).reduce(|p, q| Expr::And(Box::new(p), Box::new(q))).expect("a test");
+                        run = Some((self.val(sa)?, self.val(ea)?, self.val(&xs)?, sa.clone(), xs));
+                    }
+                }
+                b.push((lo, hi, self.val(&x)?, x));
             }
-            self.region_checks[k].push(RegionCheck { why: why.to_owned(), at: v[0].clone(), body: b, closer: v[1].clone() });
+            self.region_checks[k].push(RegionCheck { why: why.to_owned(), at: v[0].clone(), body: b, closer: v[1].clone(), run });
         }
         if let Some(v) = outside {
             let name = self.val(&v)?;
@@ -6524,16 +6646,46 @@ impl Gen<'_> {
     fn region_tests(&self, kind: &str) -> String {
         let Some(k) = self.opens.as_ref().and_then(|o| o.iter().position(|(q, _, _)| q == kind)) else { return String::new() };
         let mut out = String::new();
-        for RegionCheck { why, at, body, closer } in self.region_checks.get(k).map(Vec::as_slice).unwrap_or(&[]) {
+        // A sigil's string (`sclose`): an escape over its whole body that holds only at a stop byte (`sstop`) is a test
+        // at each stop, all of them in one walk from stop to stop, as the lean parser's `string_literal` tells each at
+        // its byte.
+        let stop = match (self.sigil_bytes, self.sigil_ends.contains_key(kind)) {
+            (Some([q, e, d, _]), true) => Some(Bytes::of(&std::array::from_fn(|i| i == usize::from(q) || i == usize::from(e) || i == usize::from(d)))),
+            _ => None,
+        };
+        let at_stops = |x: &Expr| stop.as_ref().is_some_and(|st| {
+            let b = self.bytes_at(x, 0, &mut HashMap::new());
+            (0..256).all(|i| !b.has(i) || st.has(i))
+        });
+        let mut walk: Vec<(String, String)> = Vec::new();
+        for RegionCheck { why, at, body, closer, run } in self.region_checks.get(k).map(Vec::as_slice).unwrap_or(&[]) {
+            if let (None, [(1, None, m, x)], None) = (at, body.as_slice(), closer)
+                && at_stops(x)
+            {
+                walk.push((why.clone(), format!("bit(&{m}, q)")));
+                continue;
+            }
+            // A fill from a stop: at the stop its start holds at, its bytes to before its end, as the lean lexer's
+            // `name_end` reads a template's name; `X` holds at none of the start's bytes.
+            if let (None, [(1, None, _, _)], None, Some((a, e, t, ax, tx))) = (at, body.as_slice(), closer, run)
+                && at_stops(ax)
+                && {
+                    let (b, c) = (self.bytes_at(ax, 0, &mut HashMap::new()), self.bytes_at(tx, 0, &mut HashMap::new()));
+                    (0..256).all(|i| !(b.has(i) && c.has(i)))
+                }
+            {
+                walk.push((why.clone(), format!("(bit(&{a}, q) && (q + 1..c).take_while(|&r| !bit(&{e}, r)).any(|r| bit(&{t}, r)))")));
+                continue;
+            }
             let mut tests = Vec::new();
             match (at, body.as_slice()) {
                 // The same mask at the start and after it: one range.
-                (Some(a), [(1, None, i)]) if a == i => tests.push(format!("any_in(&{a}, s, c - 1)")),
+                (Some(a), [(1, None, i, _)]) if a == i => tests.push(format!("any_in(&{a}, s, c - 1)")),
                 _ => {
                     if let Some(m) = at {
                         tests.push(format!("bit(&{m}, s)"));
                     }
-                    for (lo, hi, m) in body {
+                    for (lo, hi, m, _) in body {
                         tests.push(match hi {
                             None => format!("any_in(&{m}, s + {lo}, c - 1)"),
                             Some(h) if h == lo => format!("(s + {lo} < c && bit(&{m}, s + {lo}))"),
@@ -6546,6 +6698,11 @@ impl Gen<'_> {
                 tests.push(format!("any_in(&{m}, c, last)"));
             }
             let _ = write!(out, "// {why}\nif {} {{\n    refused = true;\n    break;\n}}\n", tests.join(" || "));
+        }
+        if !walk.is_empty() {
+            let whys = walk.iter().map(|(w, _)| format!("// {w}\n")).collect::<String>();
+            let tests = walk.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>().join(" || ");
+            let _ = write!(out, "{whys}if sany(n, src, s + 1, c, |q: usize| {tests}) {{\n    refused = true;\n    break;\n}}\n");
         }
         out
     }
@@ -6586,19 +6743,42 @@ impl Gen<'_> {
         let _ = write!(out, "/// Region `k`'s token from its opener `s`, as the walk reads it: none where its opener does not hold there, or no\n/// closer follows.\n#[allow(unused_variables)]\nunsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {{\n    let n = src.len();\n    match k {{\n{span}        _ => None,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    /// Region `k`'s token from its opener `s` (`span_on`).\n    pub fn span(src: &[u8], k: u8, s: usize) -> Option<Span> = span_on, on span_on_best;\n}}\n\n");
         let _ = write!(out, "/// Whether region `k`'s opener holds at byte `s`.\n#[allow(unused_variables)]\nunsafe fn opens_on(src: &[u8], k: u8, s: usize) -> bool {{\n    let n = src.len();\n    match k {{\n{open}        _ => false,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    /// Whether region `k`'s opener holds at byte `s` (`opens_on`).\n    pub fn opens(src: &[u8], k: u8, s: usize) -> bool = opens_on, on opens_on_best;\n}}\n\n/// The token of the first region of `ks` (in the walk's order) whose opener holds at `s`.\npub fn open_at(src: &[u8], ks: &[u8], s: usize) -> Option<Span> {{\n    ks.iter().find(|&&k| opens(src, k, s)).and_then(|&k| span(src, k, s))\n}}\n\n");
         let per: Vec<Vec<(usize, String)>> = (0..opens.len()).map(|k| self.field_lines(k)).collect();
-        let mut arms = String::new();
+        // Who asks each field: tier 2's split, of its 64 bytes (`ffirst`, `fbit`).
+        let mut by_window: HashSet<String> = HashSet::new();
+        // A sigil's reader's strings tier 2 reads from the bytes (`stops`, the lean parser's `string_literal`): no field.
+        for rd in readers(x.stmts).into_iter().filter(|rd| !rd.stops) {
+            by_window.insert(rd.close.clone());
+            by_window.extend(rd.parts.iter().filter_map(|p| p.3.clone()));
+            by_window.extend(rd.open_last.iter().cloned());
+            let tests = rd.parts.iter().map(|p| p.1.clone()).chain(rd.closes.iter().map(|c| c.1.clone())).chain(rd.region_or.iter().flatten().cloned());
+            by_window.extend(tests);
+        }
+        let mut outer_arms = String::new();
         for (i, (f, v)) in field_plan.iter().enumerate() {
+            if !by_window.contains(f) {
+                continue;
+            }
+            let mut arms_f = String::new();
+            let arms = &mut arms_f;
             let _ = write!(arms, "        {i} => {{\n            // `{f}`\n");
             match self.field_writes.iter().position(|fw| fw.var == *v) {
                 Some(w) => {
                     if let Some(o) = &self.field_writes[w].outside {
                         let _ = writeln!(arms, "            put(&mut fwin, &{o}, p, p + 63);");
                     }
-                    let mut ks = String::new();
+                    // The regions whose writes are the same: one arm.
+                    let mut same: Vec<(Vec<usize>, String)> = Vec::new();
                     for (k, lines) in per.iter().enumerate() {
                         if let Some((_, l)) = lines.iter().find(|l| l.0 == w) {
-                            let _ = write!(ks, "                {k} => {{\n{}\n                }}\n", l.lines().map(|l| format!("                    {l}")).collect::<Vec<_>>().join("\n"));
+                            match same.iter_mut().find(|(_, b)| b == l) {
+                                Some((ks, _)) => ks.push(k),
+                                None => same.push((vec![k], l.clone())),
+                            }
                         }
+                    }
+                    let mut ks = String::new();
+                    for (k, l) in &same {
+                        let _ = write!(ks, "                {} => {{\n{}\n                }}\n", k.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(" | "), l.lines().map(|l| format!("                    {l}")).collect::<Vec<_>>().join("\n"));
                     }
                     if !ks.is_empty() {
                         let _ = write!(arms, "            match k {{\n{ks}                _ => {{}}\n            }}\n");
@@ -6609,7 +6789,9 @@ impl Gen<'_> {
                 }
             }
             arms.push_str("        }\n");
+            outer_arms.push_str(&arms_f);
         }
+        let arms = outer_arms;
         let _ = write!(out, "/// Field `f`'s bits at the 64 bytes from `p` (a multiple of 64) in region token `sp`, as tier 1 wrote them over the token.\n#[allow(unused_variables, unused_mut)]\nunsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {{\n    let n = src.len();\n    let Span {{ k, s, c, last }} = sp;\n    let mut fwin = 0u64;\n    match f {{\n{arms}        _ => {{}}\n    }}\n    fwin\n}}\n\nrerail_simd8::kernel! {{\n    /// Field `f`'s bits at the 64 bytes from `p` in region token `sp` (`field_on`).\n    pub fn field(f: u8, src: &[u8], sp: Span, p: usize) -> u64 = field_on, on field_on_best;\n}}\n\n");
         out.push_str(WIN_HELPERS);
         out.push_str(T2_END);
@@ -6780,7 +6962,11 @@ impl Gen<'_> {
                     Some(self.nodes[id].name.clone())
                 };
                 let mut parts = Vec::new();
-                for (p0, body, p2, grid) in per {
+                for (k, (p0, body, p2, grid)) in per.into_iter().enumerate() {
+                    // A region that does not nest: its closer `c` the first of its closers from `s + opens`, which so
+                    // hold at none of the bytes from there to `c - 1`.
+                    let r = self.kinds[k].clone();
+                    let own = if r.nests.is_none() { Some(self.val(&r.closers())?) } else { None };
                     // `None`: as outside, nothing to write; `0`: none; `!`: all; else a mask.
                     let mut code = |v: &Expr| -> Result<Option<String>, String> {
                         Ok(match v {
@@ -6798,6 +6984,7 @@ impl Gen<'_> {
                     let mut b: Vec<(i64, Option<i64>, Option<String>)> = Vec::new();
                     for (lo, hi, v) in body {
                         let m = code(&v)?;
+                        let m = if lo >= i64::from(r.opens) && m.is_some() && m == own { Some("0".to_owned()) } else { m };
                         match b.last_mut() {
                             Some((_, h, y)) if *y == m && h.is_some_and(|h| h == lo - 1) => *h = hi,
                             _ => b.push((lo, hi, m)),
@@ -6832,9 +7019,24 @@ impl Gen<'_> {
         let ks = &rg.kinds;
         self.kinds = ks.clone();
         self.forget_cubes();
-        self.readers = rg.readers.clone();
-        self.reader_level = if rg.readers.is_empty() { None } else { rg.level.clone() };
-        self.reader_kinds = rg.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect();
+        // A sigil's reader (Kotlin's) declares regions read as any other: no reader's arms (`reader.rs`).
+        self.readers = rg.readers.iter().filter(|rd| rd.sigil.is_none()).cloned().collect();
+        self.reader_level = if self.readers.is_empty() { None } else { rg.level.clone() };
+        self.reader_kinds = self.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect();
+        // A sigil's reader's closers, from stop to stop, where its quote, escape, sigil and opener are a byte each.
+        for rd in rg.readers.iter().filter(|rd| rd.sigil.is_some()) {
+            let one = |m: &str| self.exact_bytes(&Expr::Name(m.to_owned())).and_then(|b| {
+                let v: Vec<usize> = (0..256).filter(|&i| b[i]).collect();
+                (v.len() == 1).then(|| v[0] as u8)
+            });
+            let (Some((d, _)), Some(i)) = (&rd.sigil, &rd.interpolation) else { continue };
+            let (Some(q), Some(e), Some(d), Some(o)) = (rd.quotes.first().and_then(|q| one(q)), one(&rd.escape), one(d), one(&i.open)) else { continue };
+            self.sigil_bytes = Some([q, e, d, o]);
+            for k in &rd.kinds {
+                let base = k.strip_suffix("_2").unwrap_or(k);
+                self.sigil_ends.insert(k.clone(), (base.ends_with('3'), base.len() != k.len()));
+            }
+        }
         self.hidden = rg.hidden.clone();
         let mut opens = Vec::new();
         let mut closers = Vec::new();
@@ -7056,6 +7258,9 @@ impl Gen<'_> {
     /// the token loop refuses (`None`); the walk (`deep`) marks its `else` and opens none, as the
     /// rounds do.
     fn closer_from(&mut self, r: &Region, from: &str, deep: bool) -> Result<String, String> {
+        if let (false, Some(&(triple, two))) = (deep, self.sigil_ends.get(&r.kind)) {
+            return Ok(format!("sclose(n, src, {from}, {triple}, {two})"));
+        }
         let c = self.val(&r.closers())?;
         let Some((d, e)) = r.nests.clone() else { return Ok(format!("first_bit(&{c}, {from})")) };
         let io = self.val(&Expr::And(Box::new(r.opener.clone()), Box::new(Expr::Not(Box::new(r.closers())))))?;
@@ -7115,6 +7320,11 @@ impl Gen<'_> {
         let named = self.kinds.iter().any(|q| q.after.iter().any(|a| a == kind));
         let Some((c2, _)) = self.kinds[k].or.clone().filter(|_| named && self.kinds[k].after.is_empty()) else { return Ok(found) };
         let c2 = self.val(&c2)?;
+        // A sigil's string's template: at its closer's stop (`template_at`).
+        let at_template = match self.sigil_ends.get(kind) {
+            Some(&(_, two)) => format!("template_at(src, n, c, {two})"),
+            None => format!("bit(&{c2}, c)"),
+        };
         // Resumed (decision 0600): this token's record, the next pushed, stays open, over any
         // open already (a template in a template's code), as deep as the level's frames: the
         // token loop reads the regions by its own frames (`nest`), and the records follow them.
@@ -7128,10 +7338,15 @@ impl Gen<'_> {
             }
             None => String::new(),
         };
-        Ok(format!("{{\n                    if bit(&{c2}, c) {{\n                        template = {k};{push}{open}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
+        Ok(format!("{{\n                    if {at_template} {{\n                        template = {k};{push}{open}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
     }
 
     fn closer_last(&mut self, r: &Region, closes: &[(String, Expr, u8)]) -> Result<String, String> {
+        // A sigil's string's closer (`sclose`) stops only at its quote (a triple's last three) or at a template's
+        // sigil: its last byte the quote's, or the template's `{`.
+        if let Some(&(triple, two)) = self.sigil_ends.get(&r.kind) {
+            return Ok(format!("if template_at(src, n, c, {two}) {{ c + {} }} else {{ c + {} }}", 1 + usize::from(two), 2 * usize::from(triple)));
+        }
         let mut out = String::new();
         let k = self.kinds.iter().position(|q| q.kind == r.kind);
         for (_, e, n) in closes {
@@ -8600,7 +8815,10 @@ impl Gen<'_> {
                         Some((c2, _)) => match (self.nest.clone(), Self::row_region(start, rs).and_then(|r| r.after.first()).and_then(|a| self.kinds.iter().position(|q| q.kind == *a))) {
                             // With a nest the `}` closed its template's level (before the row); a
                             // close at its `$` opens its string's next.
-                            (Some(Nest { max: d, .. }), Some(q)) => format!("if bit(&{}, close) {{\n                        if depth == {d} {{\n                            refused = true;\n                            break 'tokens;\n                        }}\n                        nest[depth] = {q};\n                        depth += 1;\n                        template = {q};\n                    }} else {{\n                        opened -= 1;\n                    }}", self.val(&c2)?),
+                            (Some(Nest { max: d, .. }), Some(q)) => format!("if {} {{\n                        if depth == {d} {{\n                            refused = true;\n                            break 'tokens;\n                        }}\n                        nest[depth] = {q};\n                        depth += 1;\n                        template = {q};\n                    }} else {{\n                        opened -= 1;\n                    }}", match Self::row_region(start, rs).and_then(|r| self.sigil_ends.get(&r.kind)) {
+                                Some(&(_, two)) => format!("template_at(src, n, close, {two})"),
+                                None => format!("bit(&{}, close)", self.val(&c2)?),
+                            }),
                             _ => format!("if !bit(&{}, close) {{\n                        opened -= 1;\n                        template = usize::MAX;\n                    }}", self.val(&c2)?),
                         },
                         None => "opened -= 1;".to_owned(),
@@ -8648,6 +8866,10 @@ impl Gen<'_> {
                 }
             }
             row_shapes.push(row_shape);
+            let start_read = {
+                let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
+                if these.is_empty() { start.clone() } else { substitute(&start, &these, &self.defs) }
+            };
             // A template's code's brackets, in a token of code whose bytes may hold one.
             if let Some(rc) = &reader_code
                 && reader_row.is_none()
@@ -8657,10 +8879,6 @@ impl Gen<'_> {
                 scans.push_str(&rc.level);
             }
             let sb = if picked { [false; 256] } else { sb };
-            let start_read = {
-                let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
-                if these.is_empty() { start.clone() } else { substitute(start, &these, &self.defs) }
-            };
             row_arms.push(RowArm { resume, word, open: open_k.is_some(), row: *row, first: sb, tail, starts: first_tests, start: if picked { Expr::Empty } else { start.clone() }, start_read: if picked { Expr::Empty } else { start_read }, check, body: format!("{{\n            // `{kind}`: {how}\n{decl}            //~defs\n            //~spans\n            let l = {l};\n            let l = l.max(s);\n{pause}{scans}            //~passed\n{hits}            (l, {k}, {extra_is}, "), bits });
         }
         // Each gap mark's bit at a grammar token, and at an extra the marks it keeps of its own gap.
@@ -9432,6 +9650,102 @@ impl Gen<'_> {
         let word_fn = format!("/// A token's word: the code of the word its bytes are, 0 for none.\nfn word(b: &[u8]) -> u32 {{\n    match b {{\n{words}        _ => 0,\n    }}\n}}\n\n");
         out.push_str(&word_fn);
         out.push_str(&pair_fns);
+        if let Some([q, e, d, o]) = self.sigil_bytes {
+            let _ = write!(out, r#"
+/// Whether `test` holds at a stop byte (`sstop`) from `from` to before `to`: a sigil's string's escapes that hold only
+/// at its stops, read from stop to stop as the lean parser's `string_literal` reads the string.
+#[inline(always)]
+#[allow(dead_code)]
+fn sany(n: usize, src: &[u8], from: usize, to: usize, test: impl Fn(usize) -> bool) -> bool {{
+    let mut q = from;
+    while let Some(x) = sstop(n, src, q) {{
+        if x >= to {{
+            return false;
+        }}
+        if test(x) {{
+            return true;
+        }}
+        q = x + 1;
+    }}
+    false
+}}
+
+/// The first byte from `at` a sigil's string stops at (`{qc}`, `{ec}` or `{dc}`), as the lean lexer's `string_stop`: the
+/// stop bytes' bits a window of 64 at a time.
+#[inline(always)]
+pub(crate) fn sstop(n: usize, src: &[u8], at: usize) -> Option<usize> {{
+    let mut p = at as isize;
+    while p < n as isize {{
+        if let Some((v, q)) = unsafe {{ window(src, n, p) }} {{
+            let b = padded(s::eq_mask(v, {q:#04x}) | s::eq_mask(v, {e:#04x}) | s::eq_mask(v, {d:#04x}), q, p) & valid(n, p);
+            if b != 0 {{
+                return Some(p as usize + b.trailing_zeros() as usize);
+            }}
+        }}
+        p += 64;
+    }}
+    None
+}}
+
+/// A sigil's string's closer from `from`, as the lean lexer's `string_end` reads one: from stop to stop (`sstop`), what
+/// the stops before one escape kept while they are adjacent. The first quote no run of escapes escapes (in a triple,
+/// the last three of a run of three quotes or more, which no escape escapes), or the first template's sigil (`{dc}`,
+/// two where `two`) before its `{oc}` that no escape escapes and that follows no escaped `{dc}`. None past the file's end.
+#[inline(always)]
+fn sclose(n: usize, src: &[u8], from: usize, triple: bool, two: bool) -> Option<usize> {{
+    // Odd: the run of escapes before the stop (`raw`), and of those that escape (`bs`: one after an escaped sigil does
+    // not); the byte before the stop a sigil that escapes escape (`esc0`), and that escaping ones escape (`escd`).
+    let (mut raw, mut bs, mut esc0, mut escd) = (false, false, false, false);
+    let mut at = from;
+    loop {{
+        let i = sstop(n, src, at)?;
+        if i != at {{
+            (raw, bs, esc0, escd) = (false, false, false, false);
+        }}
+        match src[i] {{
+            {q:#04x} if triple => {{
+                let mut k = i + 1;
+                while k < n && src[k] == {q:#04x} {{
+                    k += 1;
+                }}
+                if k - i >= 3 {{
+                    return Some(k - 3);
+                }}
+                (raw, bs, esc0, escd) = (false, false, false, false);
+                at = k;
+                continue;
+            }}
+            {q:#04x} => {{
+                if !bs {{
+                    return Some(i);
+                }}
+                (raw, bs, esc0, escd) = (false, false, false, false);
+            }}
+            {e:#04x} => {{
+                bs = !esc0 && !bs;
+                raw = !raw;
+                (esc0, escd) = (false, false);
+            }}
+            _ => {{
+                if !bs && !escd && (if two {{ i + 2 < n && src[i + 1] == {d:#04x} && src[i + 2] == {o:#04x} }} else {{ i + 1 < n && src[i + 1] == {o:#04x} }}) {{
+                    return Some(i);
+                }}
+                (esc0, escd) = (raw, bs);
+                (raw, bs) = (false, false);
+            }}
+        }}
+        at = i + 1;
+    }}
+}}
+
+/// Whether a sigil's string's template opens at `c`, where its closer stopped (`sclose`): `{dc}{oc}`, or `{dc}{dc}{oc}`
+/// where `two`, as the lean lexer's `string_end` tells a `{dc}` before an `{oc}`.
+#[inline(always)]
+fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
+    if two {{ c + 2 < n && src[c] == {d:#04x} && src[c + 1] == {d:#04x} && src[c + 2] == {o:#04x} }} else {{ c + 1 < n && src[c] == {d:#04x} && src[c + 1] == {o:#04x} }}
+}}
+"#, qc = char::from(q), ec = char::from(e), dc = char::from(d), oc = char::from(o));
+        }
         let s1 = self.stage1_parts(fused);
         // Stage 1 as a function of its own, for the test build's walk: none where the loop reads the bytes (below).
         let mut alone_text = String::new();
@@ -9566,6 +9880,9 @@ impl Gen<'_> {
             let (live, _, codes) = self.stage1_codes();
             let class_code: HashMap<String, String> = self.nodes.iter().zip(&live).zip(&codes).filter(|((n, l), _)| **l && n.class.is_some()).filter_map(|((n, _), c)| n.what.strip_prefix("class ").map(|w| (w.to_owned(), c.clone()))).collect();
             let mut by = bytes::Bytes::new(x.stmts, locals, class_code);
+            // Long tests written once, but where the loop's rows are picked by their guards' bytes as text (`one_pick`,
+            // `chunked_lean`'s pass 1: a grammar with no string reader).
+            by.share = !self.readers.is_empty();
             by.row_firsts = row_ids.iter().zip(&row_arms).map(|(r, a)| (r.0.clone(), a.first)).collect();
             by.row_start = row_starts.clone();
             let firsts: Vec<[bool; 256]> = row_arms.iter().map(|a| a.first).collect();
@@ -10096,6 +10413,9 @@ impl Gen<'_> {
             && let Some(t) = chunked::chunked_lean(&out, enters, opens)
         {
             out.push_str(&t);
+            // The serial lexer the token loop from the middle (`lex_range`) run from the first block, as the lean lexer
+            // has one loop.
+            out = chunked::lean_one_loop(&out).unwrap_or(out);
         }
         // The lean lexer's micro-lexers, where a read is one (decision 0655 step 7).
         if out.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("micro::"))
@@ -10182,7 +10502,7 @@ fn under_unless(e: &Expr, after: &[bool; 256], stmts: &[Stmt], depth: usize) -> 
     }
 }
 
-fn at_byte(e: &Expr, b: u8, stmts: &[Stmt]) -> Option<bool> {
+pub(crate) fn at_byte(e: &Expr, b: u8, stmts: &[Stmt]) -> Option<bool> {
     let f = |x: &Expr| at_byte(x, b, stmts);
     match e {
         Expr::Name(n) => stmts.iter().rev().find_map(|s| match s {
@@ -10868,16 +11188,128 @@ fn absorb(a: &str, b: &str) -> String {
 fn if_chain(chain: &[(String, String)], none: &str, at: &str) -> String {
     let mut out = String::new();
     for (i, (c, v)) in chain.iter().enumerate() {
-        if c == "true" {
-            if i == 0 {
+        // `true` after a test build's checks: the checks, then the value.
+        let checks = c.strip_prefix('{').and_then(|b| b.trim_end().strip_suffix('}')).and_then(|b| b.trim_end().strip_suffix("true")).filter(|b| {
+            let mut test = false;
+            b.lines().map(str::trim).filter(|l| !l.is_empty()).all(|l| {
+                let ok = l.starts_with("//") || l == "#[cfg(feature = \"test-hooks\")]" || (test && l.starts_with("assert"));
+                test = l == "#[cfg(feature = \"test-hooks\")]";
+                ok
+            })
+        });
+        if c == "true" || checks.is_some() {
+            let lines: String = checks.iter().flat_map(|b| b.lines()).map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("{at}    {l}\n")).collect();
+            if i == 0 && lines.is_empty() {
                 return v.clone();
             }
-            let _ = write!(out, "else {{\n{at}    {v}\n{at}}}");
+            let _ = write!(out, "{}{{\n{lines}{at}    {v}\n{at}}}", if i == 0 { "" } else { "else " });
             return out;
         }
         let _ = write!(out, "{}if {c} {{\n{at}    {v}\n{at}}} ", if i == 0 { "" } else { "else " });
     }
     let _ = write!(out, "else {{\n{at}    {none}\n{at}}}");
+    out
+}
+
+/// `t` without its blanks at its ends and the brackets around the whole of it.
+fn bare(t: &str) -> &str {
+    let mut t = t.trim();
+    while t.starts_with('(') && t.ends_with(')') && bytes::closing(&t[1..]) == Some(t.len() - 2) {
+        t = t[1..t.len() - 1].trim();
+    }
+    t
+}
+
+/// The token loop's picks of a row (`match group {`), as the lean lexer's `match` of a token's first byte: in a chain of
+/// tests (`if A {` … `} else if B {`), a test that is the negation of one before it (`!(A)`, or `A` after `!(A)`) holds
+/// where it is asked, and is the chain's `else` (the `else` after it reached by none); and the arms whose values are the
+/// same are one arm, its patterns each's (`11 | 13`, the two quotes).
+fn picks_tidied(code: &str) -> String {
+    let negates = |a: &str, b: &str| bare(a).strip_prefix('!').is_some_and(|x| bare(x) == bare(b));
+    let mut out = String::new();
+    // Each open chain: its indent, its tests, whether a test of it always holds.
+    let mut chains: Vec<(usize, Vec<String>, bool)> = Vec::new();
+    // The indent of the chain whose `else` none reaches, while its lines go.
+    let mut skip: Option<usize> = None;
+    for l in code.split_inclusive('\n') {
+        let t = l.trim_end_matches('\n');
+        let body = t.trim_start();
+        let pad = t.len() - body.len();
+        if let Some(p) = skip {
+            if pad == p && body.starts_with('}') {
+                skip = None;
+                chains.retain(|ch| ch.0 < p);
+                out.push_str(l);
+            }
+            continue;
+        }
+        let cond_of = |r: &str| r.strip_suffix(" {").map(str::to_owned);
+        if let Some(c) = body.strip_prefix("} else if ").and_then(cond_of) {
+            if let Some(ch) = chains.iter_mut().rev().find(|ch| ch.0 == pad) {
+                if !ch.2 && ch.1.iter().any(|b| negates(&c, b) || negates(b, &c)) {
+                    ch.2 = true;
+                    let _ = writeln!(out, "{}}} else {{", &t[..pad]);
+                    continue;
+                }
+                ch.1.push(c);
+            }
+        } else if body == "} else {" {
+            if chains.iter().rev().find(|ch| ch.0 == pad).is_some_and(|ch| ch.2) {
+                skip = Some(pad);
+                continue;
+            }
+        } else if let Some(c) = body.split_once(" => if ").and_then(|(_, r)| cond_of(r)).or_else(|| body.strip_prefix("if ").and_then(cond_of)) {
+            chains.retain(|ch| ch.0 < pad);
+            chains.push((pad, vec![c], false));
+        } else if body.starts_with('}') {
+            chains.retain(|ch| ch.0 < pad);
+        }
+        out.push_str(l);
+    }
+    merged_picks(&out)
+}
+
+/// `code` with each `match group {`'s arms whose values are the same one arm (`picks_tidied`).
+fn merged_picks(code: &str) -> String {
+    let lines: Vec<&str> = code.split_inclusive('\n').collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        out.push_str(lines[i]);
+        if !lines[i].trim_end().ends_with("match group {") {
+            i += 1;
+            continue;
+        }
+        let pad = lines[i].len() - lines[i].trim_start().len() + 4;
+        let at = " ".repeat(pad);
+        let head = format!("{at}// `");
+        i += 1;
+        // An arm's head: a comment of its bytes, then its patterns (the groups' numbers).
+        let arm_at = |i: usize| lines[i].starts_with(&head) && lines.get(i + 1).and_then(|l| l.strip_prefix(&at)).is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()));
+        // The arms: its head, its value, to the next arm's head.
+        let mut arms: Vec<(String, String, String)> = Vec::new();
+        while i < lines.len() && arm_at(i) {
+            let shown = lines[i].trim_end().strip_prefix(&head).and_then(|c| c.strip_suffix('`')).unwrap_or("").to_owned();
+            i += 1;
+            let Some((pats, first)) = lines.get(i).and_then(|l| l.strip_prefix(&at)).and_then(|l| l.split_once(" => ")) else { break };
+            let mut value = first.to_owned();
+            i += 1;
+            while i < lines.len() && !arm_at(i) && !lines[i].starts_with(&format!("{at}_ =>")) && lines[i].len() - lines[i].trim_start().len() > pad - 4 {
+                value.push_str(lines[i]);
+                i += 1;
+            }
+            match arms.iter_mut().find(|a| a.2 == value) {
+                Some(a) => {
+                    a.0.push_str(&shown);
+                    a.1 = format!("{} | {pats}", a.1);
+                }
+                None => arms.push((shown, pats.to_owned(), value)),
+            }
+        }
+        for (shown, pats, value) in &arms {
+            let _ = write!(out, "{head}{shown}`\n{at}{pats} => {value}");
+        }
+    }
     out
 }
 
@@ -11201,7 +11633,62 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
     let chunk_reader = std::cell::RefCell::new(None);
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), passes: Vec::new(), open_pass: None, lane_passes: HashSet::new(), in_lane: false, walk_writes: false, walk_read: Vec::new(), region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, t2_spans: Vec::new(), gap_escapes: Vec::new(), types: Vec::new(), chunk_reader: &chunk_reader }.source().and_then(|t| layout::with_layout(strata::with_strata(chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref()), x), x))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), passes: Vec::new(), open_pass: None, lane_passes: HashSet::new(), in_lane: false, walk_writes: false, walk_read: Vec::new(), region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, t2_spans: Vec::new(), gap_escapes: Vec::new(), types: Vec::new(), chunk_reader: &chunk_reader, fold_pick: false, sigil_ends: HashMap::new(), sigil_bytes: None }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t)).map(|t| picks_tidied(&t)).and_then(|t| layout::with_layout(strata::with_strata(t, x), x))
+}
+
+/// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides
+/// otherwise (`at_run_end`) leaves the windows made for its first reading unread. Each with its doc and attributes,
+/// until none is left so.
+fn unread_windows_dropped(text: &str) -> String {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let window = |l: &str| -> Option<String> {
+        let rest = l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("fn "))?;
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        ["w_", "l_", "wf_", "af_"].iter().any(|p| name.starts_with(p)).then_some(name)
+    };
+    let named = |lines: &[&str], name: &str| -> usize {
+        lines
+            .iter()
+            .map(|l| {
+                let b = l.as_bytes();
+                l.match_indices(name)
+                    .filter(|(i, _)| {
+                        let before = i.checked_sub(1).map(|j| b[j]);
+                        let after = b.get(i + name.len()).copied();
+                        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_') && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    })
+                    .count()
+            })
+            .sum()
+    };
+    loop {
+        let mut dropped = false;
+        let mut i = 0;
+        while i < lines.len() {
+            if let Some(name) = window(lines[i])
+                && let Some(end) = (i..lines.len()).find(|&j| lines[j] == "}")
+                && named(&lines, &name) == 1
+            {
+                let mut start = i;
+                while start > 0 && (lines[start - 1].starts_with("///") || lines[start - 1].starts_with("#[")) {
+                    start -= 1;
+                }
+                lines.drain(start..=end);
+                dropped = true;
+                i = start;
+                continue;
+            }
+            i += 1;
+        }
+        if !dropped {
+            break;
+        }
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// Whether `e` names `n`.

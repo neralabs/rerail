@@ -2165,7 +2165,7 @@ mod tests {
             return;
         }
         const SRC: &str = "#include <ukl/backend.h>\n#include <ukl/chain.h>\n\
-DEFINE_KERNEL2(chaintest, chain_test,\n\
+UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     RWBUFFER, uint32_t, ctl, \"[4 + 4 * 256]\",\n\
     RWBUFFER, uint32_t, done, \"[256]\",\n\
     RWBUFFER, uint32_t, seen, \"[5 * 2048]\",\n\

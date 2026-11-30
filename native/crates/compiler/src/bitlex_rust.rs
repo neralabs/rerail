@@ -146,6 +146,8 @@ struct G<'a> {
     mark_words: std::cell::OnceCell<Option<(HashSet<String>, HashSet<String>)>>,
     /// Whether a decision reads `marked` (`!self.marked`, `after_mark`): where none does, nothing writes it.
     marked_read: std::cell::Cell<bool>,
+    /// The rules a mark's trial read reads (`E reads R`), each its `reads_R` (`trial_at`).
+    trials: std::cell::RefCell<std::collections::BTreeSet<String>>,
     /// The takes of the rules' code (`moves::Names`), once every rule is made (`printed`): the helpers it calls, and
     /// the tests they ask (`take_helpers`).
     names: std::cell::OnceCell<moves::Names>,
@@ -360,7 +362,7 @@ impl<'a> G<'a> {
                 refusing.clear();
             }
         }
-        G { x, rules, order, flags, readings, remember, recover, refusing, endings, reads: std::cell::Cell::new(reads), own_fields: Default::default(), most_field: Default::default(), firsts: Default::default(), busy: Default::default(), kinds: Default::default(), fields: Default::default(), follows: Default::default(), follows_taken: Default::default(), mark_words: Default::default(), call_saves: Default::default(), peek_marks: Default::default(), anon: Default::default(), recognizers, leaf_refuses, leaf_call: Default::default(), cuts: Default::default(), scans: Default::default(), marked_read: Default::default(), names: Default::default(), inline: Default::default(), methods: Default::default(), ladder_of: Default::default() }
+        G { x, rules, order, flags, readings, remember, recover, refusing, endings, reads: std::cell::Cell::new(reads), own_fields: Default::default(), most_field: Default::default(), firsts: Default::default(), busy: Default::default(), kinds: Default::default(), fields: Default::default(), follows: Default::default(), follows_taken: Default::default(), mark_words: Default::default(), call_saves: Default::default(), peek_marks: Default::default(), anon: Default::default(), recognizers, leaf_refuses, leaf_call: Default::default(), cuts: Default::default(), scans: Default::default(), marked_read: Default::default(), trials: Default::default(), names: Default::default(), inline: Default::default(), methods: Default::default(), ladder_of: Default::default() }
     }
 
     fn mark_of(&self, name: &str) -> Option<usize> {
@@ -636,6 +638,33 @@ impl<'a> G<'a> {
                     Test::Kind(k) if !kinds.iter().any(|x| x.0 == *k && x.1 == *f) => kinds.push((k.clone(), f.clone(), i)),
                     _ => {}
                 }
+            }
+        }
+        // Where none passing refuses, the arm of the most tests of words and kinds alone the `else`, untested: its code
+        // refuses where its first tokens are not, as the lean parser's `else { self.expression()? }` leaves the test
+        // to the call. Every test before it still decides the tokens it holds at; only a token none passes, refused
+        // here before, goes in.
+        let default_body;
+        let mut none = none;
+        if matches!(none.as_slice(), [Op::Refuse]) {
+            // Its marks peeks only (`peeks`, tests of the tokens ahead), none a question: what they decided its code decides.
+            let peeks = self.peeks();
+            let plain = |t: usize| arms[t].0.iter().all(|(x, f)| f.is_none() && match x {
+                Test::Word(_) | Test::Kind(_) => true,
+                Test::Mark(m) => peeks >> *m & 1 == 1 && !self.asks(*m),
+            });
+            let owned = |t: usize| words.iter().filter(|x| x.2 == t).count() + 2 * kinds.iter().filter(|x| x.2 == t).count() + 3 * marks.iter().filter(|x| x.2 == t).count();
+            // No other arm's test may hold where its own do: there the test after it took the token before.
+            let alone = |t: usize| {
+                let mine: Vec<Holds> = arms[t].0.iter().map(|(x, _)| self.first_holds(x)).collect();
+                arms.iter().enumerate().filter(|&(o, _)| o != t).all(|(_, (fs, _))| fs.iter().all(|(x, _)| mine.iter().all(|m| self.apart(m, &self.first_holds(x)))))
+            };
+            if let Some(t) = (0..n).filter(|&t| plain(t) && owned(t) > 0 && alone(t)).max_by_key(|&t| (owned(t), t)) {
+                words.retain(|x| x.2 != t);
+                kinds.retain(|x| x.2 != t);
+                marks.retain(|x| x.2 != t);
+                default_body = arms[t].1.clone();
+                none = &default_body;
             }
         }
         // A mark that holds only at one kind's tokens, where the kind goes to the same arm: no test of its own, as the
@@ -2061,6 +2090,120 @@ impl<'a> G<'a> {
         ))
     }
 
+    /// The trial reads, added to `out`, as the lean parser's `split_operand_reads` reads one: `trial`, the parser's
+    /// state saved, a rule read in place from token `j` as `P::new` starts a read (the caller's flags, depth and
+    /// strings kept), then the writer rewound and the state given back; and each rule's `reads_R`, where `R` read
+    /// from the token stopped, none where it refused. The functions on a way to a trial read take the parser `mut`, and
+    /// so do the marks' `h_` and `held`'s.
+    fn trial_reads(mut out: String, rules: &std::collections::BTreeSet<String>) -> Result<String, String> {
+        let at = out.find("        let mut p = P { ").ok_or("tier 2 as Rust: the trial reads: no `P::new`")?;
+        let line = &out[at..at + out[at..].find('\n').ok_or("tier 2 as Rust: the trial reads: `P::new`'s line")?];
+        let fields = line.trim().strip_prefix("let mut p = P { ").and_then(|l| l.strip_suffix(" };")).ok_or("tier 2 as Rust: the trial reads: `P::new`'s fields")?;
+        // The fields, split at the commas outside brackets.
+        let (mut parts, mut depth, mut from) = (Vec::new(), 0i32, 0usize);
+        for (k, c) in fields.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(fields[from..k].to_owned());
+                    from = k + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(fields[from..].to_owned());
+        // Each field: kept and not saved (the input), the writer's checkpoint, a list's length (its entries past it the
+        // trial's) or the pieces taken aside, else saved and given back, and set as a read starts or kept as it is.
+        let (mut saved, mut set, mut lens) = (Vec::new(), Vec::new(), Vec::new());
+        for f in parts {
+            let name = f.split(':').next().unwrap_or(&f).trim().to_owned();
+            let init = f.split_once(':').map_or(name.as_str(), |(_, v)| v).trim().to_owned();
+            match name.as_str() {
+                "src" | "recs" | "xs" | "n" | "w" | "sub" => {}
+                _ if init.starts_with("Vec::") => lens.push(name),
+                _ => {
+                    let to = match name.as_str() {
+                        "flags" | "depth" | "string_k" | "strings" | "asks" => None,
+                        "i" | "leaf_from" => Some("j".to_owned()),
+                        "pend" | "xi" => Some("xi".to_owned()),
+                        "next_x" => Some("self.xs.get(xi).map_or(u32::MAX, |x| x.start)".to_owned()),
+                        "last_end" => Some("self.recs[j - 1].last + 1".to_owned()),
+                        _ => Some(init),
+                    };
+                    if let Some(to) = to {
+                        set.push((name.clone(), to));
+                    }
+                    saved.push(name);
+                }
+            }
+        }
+        let join = |v: &[String]| v.iter().map(|n| format!("self.{n}")).collect::<Vec<_>>().join(", ");
+        let set_names: Vec<String> = set.iter().map(|(n, _)| n.clone()).collect();
+        let set_values: Vec<String> = set.iter().map(|(_, v)| v.clone()).collect();
+        let mut lens_of: Vec<String> = lens.iter().map(|n| format!("self.{n}.len()")).chain(lens.is_empty().then(|| "0".to_owned())).collect();
+        // A tuple of one is `(x,)`.
+        if lens_of.len() == 1 {
+            lens_of[0].push(',');
+        }
+        let truncate: String = lens.iter().enumerate().map(|(k, n)| format!("        self.{n}.truncate(lens.{k});\n")).collect();
+        let mut code = format!(
+            "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n    /// `read` from token `j` (after the first) as a trial, in place: the state saved, the tree rewound and the state\n    /// given back after it, as the lean parser's `split_operand_reads`. Where it stopped; none where it refused.\n    fn trial(&mut self, j: usize, read: fn(&mut Self) -> R) -> Option<usize> {{\n        let (w, lens, sub) = (self.w.checkpoint(), ({}), std::mem::take(&mut self.sub));\n        let saved = ({});\n        let xi = self.xs.partition_point(|x| x.start < self.recs[j].start);\n        ({}) = ({});\n        let r = self.arrive().and_then(|()| read(self));\n        let stop = self.i;\n        self.w.rewind(w);\n{truncate}        self.sub = sub;\n        ({}) = saved;\n        r.ok().map(|()| stop)\n    }}\n",
+            lens_of.join(", "),
+            join(&saved),
+            join(&set_names),
+            set_values.join(", "),
+            join(&saved)
+        );
+        for r in rules {
+            let f = rule_fn(r);
+            let _ = write!(code, "\n    /// Where `{r}` read from token `j` stops: none where it refused (a trial read, its tree rewound).\n    fn reads_{f}(&mut self, j: usize) -> Option<usize> {{\n        self.trial(j, Self::{f})\n    }}\n");
+        }
+        code.push_str("}\n");
+        out.push_str(&code);
+        Self::mutable_runs(out)
+    }
+
+    /// The token marks' functions on a way to a trial read or a kept mark's place (`keep_at`): `&mut self`, from those
+    /// that read or keep to those that call them; and so the marks' `h_` and `held`'s.
+    fn mutable_runs(mut out: String) -> Result<String, String> {
+        let sig = |name: &str| format!("    fn {name}(&self, j: usize, prev: usize) -> bool {{\n");
+        let mut bodies: Vec<(String, String)> = Vec::new();
+        for (k, _) in out.match_indices("    fn ") {
+            let head = &out[k + 7..];
+            let Some(name) = head.split('(').next().filter(|n| n.starts_with("nx_") || n.starts_with("pat_")) else { continue };
+            if !out[k..].starts_with(&sig(name)) {
+                continue;
+            }
+            let end = out[k..].find("\n    }\n").map_or(out.len(), |e| k + e);
+            bodies.push((name.to_owned(), out[k..end].to_owned()));
+        }
+        let mut mutable: std::collections::BTreeSet<String> = bodies.iter().filter(|(_, b)| b.contains("self.reads_") || b.contains("self.keep_at = ")).map(|(n, _)| n.clone()).collect();
+        loop {
+            let more: Vec<String> = bodies.iter().filter(|(n, b)| !mutable.contains(n) && mutable.iter().any(|m| b.contains(&format!("self.{m}(")))).map(|(n, _)| n.clone()).collect();
+            if more.is_empty() {
+                break;
+            }
+            mutable.extend(more);
+        }
+        for n in &mutable {
+            out = out.replace(&sig(n), &format!("    fn {n}(&mut self, j: usize, prev: usize) -> bool {{\n"));
+        }
+        let held = "fn held(&mut self, order: u32, h: fn(&Self) -> bool) -> bool {";
+        if out.matches(held).count() != 1 {
+            return Err("tier 2 as Rust: the trial reads or kept marks: `held`".into());
+        }
+        out = out.replace(held, "fn held(&mut self, order: u32, h: fn(&mut Self) -> bool) -> bool {");
+        let mut k = 0;
+        while let Some(at) = out[k..].find("    fn h_").map(|a| a + k) {
+            let line_end = out[at..].find('\n').map_or(out.len(), |e| at + e);
+            let line = out[at..line_end].replace("(&self) -> bool", "(&mut self) -> bool");
+            out.replace_range(at..line_end, &line);
+            k = at + line.len();
+        }
+        Ok(out)
+    }
+
     /// `recover`'s runtime (decision 0650), added to `out`: the statement's `Mark` (what a statement changes of the
     /// parser's state, as the lean parser's), `mark` and `reset`, `recover` (the ERROR leaf to the resume point), and `limited` (a limit refuses the file).
     fn recovery(&self, mut out: String, clauses: &[::bitlex::syntax::RecoverClause]) -> Result<String, String> {
@@ -2160,6 +2303,8 @@ impl<'a> G<'a> {
                 TokenElem::With(m) => and.push(format!("self.bit_at({j}, {})", self.bit_of(m)?)),
                 TokenElem::Starting(bytes) => and.push(format!("({j} < self.n && matches!(self.src[self.recs[{j}].start as usize], {}))", bytes.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(" | "))),
                 TokenElem::Many(..) => return Err("a run inside an element".into()),
+                // Its trial read and the mark it keeps are the run's (`then_at`).
+                TokenElem::Reads(_) | TokenElem::Keeps(_) => {}
             }
         }
         // Words alone at one token: one `matches!`, as the lean parser's `matches!(k - P0, EQ | NE | …)`.
@@ -2255,9 +2400,12 @@ impl<'a> G<'a> {
         let _ = writeln!(b, "            if depth.iter().all(|&d| d == 0) && {} {{
                 return Some(j + 1);
             }}", self.elem(&seq[h + 2], "j")?);
-        let _ = writeln!(b, "            if j >= self.n || !({}) {{
+        let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+        let c = self.elem(choices, "j")?;
+        let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
+        let _ = writeln!(b, "            if j >= self.n || !({c}) {{
                 return None;
-            }}", self.elem(choices, "j")?);
+            }}");
         for (d, n) in nests.iter().enumerate() {
             let _ = writeln!(b, "            if {} {{
                 depth[{d}] += 1;
@@ -2279,7 +2427,7 @@ impl<'a> G<'a> {
     /// Whether a run's tokens are each one token at a place it knows (no repetition, no mark asked of a token): a peek
     /// tests it inline.
     fn fixed(seq: &[Vec<TokenElem>]) -> bool {
-        seq.iter().all(|e| e.iter().all(|x| !matches!(x, TokenElem::Many(..) | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Starting(_))))
+        seq.iter().all(|e| e.iter().all(|x| !matches!(x, TokenElem::Many(..) | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_))))
     }
 
     fn run_prev(seq: &[Vec<TokenElem>]) -> &'static str {
@@ -2289,36 +2437,432 @@ impl<'a> G<'a> {
         }
     }
 
-    /// A run of token elements from `j` (the token before: `prev`), as a function's body: whether
-    /// they hold.
+    /// Whether any of the runs `seqs` holds from token `j` (the token before: `prev`): a tree of their elements, a
+    /// function a node, the runs from it on its key in `trie` (the same rest one function, whichever mark's it is).
+    /// At a node the runs whose next element is the same are one branch: a token's test, then the node of their
+    /// rests from the next token; a run `(C)*`, its loop trying the node of their rests at each token. The
+    /// function's name, `nx_K`.
+    fn runs(&self, seqs: &[&[Vec<TokenElem>]], trie: &mut Trie) -> String {
+        let key = node_key(seqs);
+        if let Some(f) = trie.names.get(&key) {
+            return f.clone();
+        }
+        let name = format!("nx_{}", trie.names.len());
+        trie.names.insert(key, name.clone());
+        trie.todo.push((name.clone(), seqs.iter().map(|q| q.to_vec()).collect()));
+        name
+    }
+
+    /// The functions of the trees `runs` named, once every mark's are known: a rest two branches reach (of one mark's
+    /// tree or of two marks') its own function, called where it is reached, as the lean parser's lookaheads call one
+    /// another; every other rest written where it is reached (`trie_block`).
+    fn trie_fns(&self, trie: &mut Trie, fns: &mut String) -> Result<(), String> {
+        fn count(seqs: &[&[Vec<TokenElem>]], counts: &mut HashMap<String, usize>) {
+            let n = counts.entry(node_key(seqs)).or_default();
+            *n += 1;
+            if *n > 1 || seqs.iter().any(|q| q.is_empty()) {
+                return;
+            }
+            let mut groups: Vec<(&Vec<TokenElem>, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+            for q in seqs {
+                match groups.iter_mut().find(|g| g.0 == &q[0]) {
+                    Some(g) => g.1.push(&q[1..]),
+                    None => groups.push((&q[0], vec![&q[1..]])),
+                }
+            }
+            for (_, rests) in groups {
+                if !rests.iter().any(|r| r.is_empty()) {
+                    count(&rests, counts);
+                }
+            }
+        }
+        let roots = std::mem::take(&mut trie.todo);
+        let mut counts = HashMap::new();
+        for (_, seqs) in &roots {
+            let seqs: Vec<&[Vec<TokenElem>]> = seqs.iter().map(Vec::as_slice).collect();
+            count(&seqs, &mut counts);
+        }
+        trie.shared = counts.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
+        trie.todo = roots;
+        let mut done = HashSet::new();
+        while let Some((name, seqs)) = trie.todo.pop() {
+            if !done.insert(name.clone()) {
+                continue;
+            }
+            let seqs: Vec<&[Vec<TokenElem>]> = seqs.iter().map(Vec::as_slice).collect();
+            let body = self.trie_block(&seqs, "        ", "return false", &mut 0, trie)?;
+            let _ = write!(fns, "    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]\n    fn {name}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+        }
+        for code in std::mem::take(&mut trie.scans) {
+            let head = code.lines().find(|l| l.trim_start().starts_with("fn ")).unwrap_or_default().to_owned();
+            if !fns.contains(&head) {
+                fns.push_str(&code);
+            }
+        }
+        Ok(())
+    }
+
+    /// The call of rest `rests`' own function where two branches reach it (`trie_fns`), else none.
+    fn shared_rest(rests: &[&[Vec<TokenElem>]], trie: &mut Trie) -> Option<String> {
+        let key = node_key(rests);
+        if !trie.shared.contains(&key) {
+            return None;
+        }
+        let n = trie.names.len();
+        let name = trie.names.entry(key).or_insert_with(|| format!("nx_{n}")).clone();
+        trie.todo.push((name.clone(), rests.iter().map(|q| q.to_vec()).collect()));
+        Some(name)
+    }
+
+    /// The code of `runs` from `seqs` at `ind`, its own `j` and `prev`: `return true` where one of them holds, else
+    /// `fail`. The runs whose next element is the same one branch: its token's test, then their rests from the next
+    /// token; a run `(C)*` its loop, trying their rests at each token. Each branch but the last in a block of its own
+    /// that it leaves where it fails (`break 'bK`), the next branch then tried from the same token.
+    fn trie_block(&self, seqs: &[&[Vec<TokenElem>]], ind: &str, fail: &str, labels: &mut usize, trie: &mut Trie) -> Result<String, String> {
+        let code = self.trie_code(seqs, ind, fail, labels, trie)?;
+        let mut pre = String::new();
+        if code.contains("j += 1;") || code.contains("j = s;") {
+            let _ = writeln!(pre, "{ind}let mut j = j;");
+        }
+        if code.contains("prev = ") {
+            let _ = writeln!(pre, "{ind}let mut prev = prev;");
+        }
+        Ok(pre + &code)
+    }
+
+    /// A run `(C)*` that nothing it takes follows (`disjoint`), at `ind`: a scan to where it stops, its depths counted
+    /// (a closer whose depth is 0 is one the run takes, where what follows does not start: `fail`), then its `ending`
+    /// asked of its last token (`prev`, kept where `track`) and every depth 0, else `fail`.
+    fn scanned_run(&self, choices: &[TokenElem], nests: &[::bitlex::syntax::Nest], ending: &[TokenElem], track: bool, ind: &str, fail: &str) -> Result<String, String> {
+        let mut g = String::new();
+        let step = if track { format!("{ind}    prev = j;\n") } else { String::new() };
+        let c = self.elem(choices, "j")?;
+        if nests.is_empty() {
+            let _ = writeln!(g, "{ind}while j < self.n && {c} {{\n{step}{ind}    j += 1;\n{ind}}}");
+        } else {
+            let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+            let c = if inside.is_empty() { c } else { format!("({} || {c})", inside.join(" || ")) };
+            let _ = writeln!(g, "{ind}let mut depth = [0u32; {}];\n{ind}while j < self.n && {c} {{", nests.len());
+            for (d, nn) in nests.iter().enumerate() {
+                let _ = writeln!(g, "{ind}    if {} {{\n{ind}        depth[{d}] += 1;\n{ind}    }} else if {} {{\n{ind}        if depth[{d}] == 0 {{\n{ind}            {fail};\n{ind}        }}\n{ind}        depth[{d}] -= 1;\n{ind}    }}", moves::bare(&self.elem(&nn.open, "j")?), moves::bare(&self.elem(&nn.close, "j")?));
+            }
+            let _ = writeln!(g, "{step}{ind}    j += 1;\n{ind}}}");
+        }
+        let all = match nests.len() {
+            0 => String::new(),
+            1 => "depth[0] == 0".to_owned(),
+            _ => "depth.iter().all(|&d| d == 0)".to_owned(),
+        };
+        let end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
+        let ok = [all, end].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" && ");
+        if !ok.is_empty() {
+            let _ = writeln!(g, "{ind}if !({ok}) {{\n{ind}    {fail};\n{ind}}}");
+        }
+        Ok(g)
+    }
+
+    fn trie_code(&self, seqs: &[&[Vec<TokenElem>]], ind: &str, fail: &str, labels: &mut usize, trie: &mut Trie) -> Result<String, String> {
+        // A run done: the node holds.
+        if seqs.iter().any(|q| q.is_empty()) {
+            return Ok(format!("{ind}return true;\n"));
+        }
+        let mut groups: Vec<(&Vec<TokenElem>, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+        for q in seqs {
+            match groups.iter_mut().find(|g| g.0 == &q[0]) {
+                Some(g) => g.1.push(&q[1..]),
+                None => groups.push((&q[0], vec![&q[1..]])),
+            }
+        }
+        // Whether a rest reads `prev` first: a run `(C)*` with an `ending`.
+        let reads_prev = |rests: &[&[Vec<TokenElem>]]| rests.iter().any(|r| matches!(r.first().map(Vec::as_slice), Some([TokenElem::Many(_, _, ending)]) if !ending.is_empty()));
+        let mut b = String::new();
+        let n = groups.len();
+        for (gi, (e, rests)) in groups.into_iter().enumerate() {
+            let last = gi + 1 == n;
+            let (gind, gfail, label) = if last {
+                (ind.to_owned(), fail.to_owned(), None)
+            } else {
+                *labels += 1;
+                let l = format!("'b{labels}");
+                (format!("{ind}    "), format!("break {l}"), Some(l))
+            };
+            let mut g = String::new();
+            // A run of no depths none of whose tokens starts what follows it (`disjoint`): what follows can start
+            // only where the run stops. A scan to there, the `ending` asked of the run's last token, then the rest,
+            // as the lean parser's `while self.kind_at(j + 1) == T::Dot && … { j += 2 }`.
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice()
+                && rests.iter().all(|r| r.first().is_some_and(|f| disjoint(choices, f)))
+            {
+                let track = !ending.is_empty() || reads_prev(&rests);
+                g.push_str(&self.scanned_run(choices, nests, ending, track, &gind, &gfail)?);
+                match Self::shared_rest(&rests, trie) {
+                    Some(f) if gfail == "return false" => {
+                        let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
+                    }
+                    Some(f) => {
+                        let _ = writeln!(g, "{gind}if self.{f}(j, prev) {{\n{gind}    return true;\n{gind}}}\n{gind}{gfail};");
+                    }
+                    None => g.push_str(&self.trie_code(&rests, &gind, &gfail, labels, trie)?),
+                }
+            } else if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
+                let deeper = format!("{gind}    ");
+                let inner = format!("{deeper}    ");
+                let ok_end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
+                let all = if nests.is_empty() { ok_end } else if ok_end.is_empty() { "depth.iter().all(|&d| d == 0)".to_owned() } else { format!("depth.iter().all(|&d| d == 0) && {ok_end}") };
+                if !nests.is_empty() {
+                    let _ = writeln!(g, "{gind}let mut depth = [0u32; {}];", nests.len());
+                }
+                let _ = writeln!(g, "{gind}loop {{");
+                let (open, close, at) = if all.is_empty() { (String::new(), String::new(), deeper.clone()) } else { (format!("{deeper}if {all} {{\n"), format!("{deeper}}}\n"), inner.clone()) };
+                if rests.iter().any(|r| r.is_empty()) {
+                    let _ = write!(g, "{open}{at}return true;\n{close}");
+                } else if let Some(f) = Self::shared_rest(&rests, trie) {
+                    let _ = write!(g, "{open}{at}if self.{f}(j, prev) {{\n{at}    return true;\n{at}}}\n{close}");
+                } else {
+                    *labels += 1;
+                    let l = format!("'r{labels}");
+                    let code = self.trie_block(&rests, &format!("{at}    "), &format!("break {l}"), labels, trie)?;
+                    let _ = write!(g, "{open}{at}{l}: {{\n{code}{at}}}\n{close}");
+                }
+                let c = self.elem(choices, "j")?;
+                let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+                let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
+                let _ = writeln!(g, "{deeper}if j >= self.n || {} {{\n{inner}break;\n{deeper}}}", negated(moves::bare(&c)));
+                for (d, nn) in nests.iter().enumerate() {
+                    let _ = writeln!(g, "{deeper}if {} {{\n{inner}depth[{d}] += 1;\n{deeper}}} else if {} {{\n{inner}if depth[{d}] == 0 {{\n{inner}    break;\n{inner}}}\n{inner}depth[{d}] -= 1;\n{deeper}}}", moves::bare(&self.elem(&nn.open, "j")?), moves::bare(&self.elem(&nn.close, "j")?));
+                }
+                if !ending.is_empty() || reads_prev(&rests) {
+                    let _ = writeln!(g, "{deeper}prev = j;");
+                }
+                let _ = writeln!(g, "{deeper}j += 1;\n{gind}}}\n{gind}{gfail};");
+            } else {
+                // A branch of one test, or one test and a rest of its own function: one `if`, as the lean parser's
+                // lookaheads ask `is_p_at(j) && rest(j + 1)`.
+                let plain = !e.iter().any(|x| matches!(x, TokenElem::Keeps(_) | TokenElem::Reads(_)));
+                let done = rests.iter().any(|r| r.is_empty());
+                // An opening token, the run of a bracket's tokens and its closing token (`bracket`): what follows the
+                // run can start only at its closing token where every depth is 0, where the run stops. One scan to
+                // the close (`scan_fn`, every mark's that asks it), then the rest from the token after it, as the
+                // lean parser's `type_args_end` and `paren_end`.
+                let opens = plain && !done && rests.iter().all(|r| r.len() >= 2 && r[..2] == rests[0][..2]);
+                let three = if opens { vec![e.clone(), rests[0][0].clone(), rests[0][1].clone()] } else { Vec::new() };
+                if opens && Self::bracket(&three) == Some(0) {
+                    let (f, code) = self.scan_fn(&three, 0)?;
+                    trie.scans.push(code);
+                    let after: Vec<&[Vec<TokenElem>]> = rests.iter().map(|r| &r[2..]).collect();
+                    let one = after.iter().all(|r| r.len() == 1 && !r[0].iter().any(|x| matches!(x, TokenElem::Many(..) | TokenElem::Keeps(_) | TokenElem::Reads(_))));
+                    if one && label.is_none() && gfail == "return false" {
+                        let mut tests: Vec<String> = Vec::new();
+                        for r in &after {
+                            let t = moves::bare(&self.elem(&r[0], "e")?).to_owned();
+                            if !tests.contains(&t) {
+                                tests.push(t);
+                            }
+                        }
+                        let _ = writeln!(b, "{ind}return self.{f}(j).is_some_and(|e| {});", tests.join(" || "));
+                        continue;
+                    }
+                    let _ = writeln!(g, "{gind}let Some(s) = self.{f}(j) else {{\n{gind}    {gfail};\n{gind}}};");
+                    if after.iter().any(|r| r.is_empty()) {
+                        let _ = writeln!(g, "{gind}return true;");
+                    } else {
+                        if reads_prev(&after) {
+                            let _ = writeln!(g, "{gind}prev = s - 1;");
+                        }
+                        let _ = writeln!(g, "{gind}j = s;");
+                        match Self::shared_rest(&after, trie) {
+                            Some(f) if gfail == "return false" => {
+                                let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
+                            }
+                            Some(f) => {
+                                let _ = writeln!(g, "{gind}if self.{f}(j, prev) {{\n{gind}    return true;\n{gind}}}\n{gind}{gfail};");
+                            }
+                            None => g.push_str(&self.trie_code(&after, &gind, &gfail, labels, trie)?),
+                        }
+                    }
+                    match label {
+                        Some(l) => {
+                            let pre = if g.contains("j = s;") { format!("{gind}let mut j = j;\n") } else { String::new() };
+                            let pre = if g.contains("prev = ") { format!("{pre}{gind}let mut prev = prev;\n") } else { pre };
+                            let _ = write!(b, "{ind}{l}: {{\n{pre}{g}{ind}}}\n");
+                        }
+                        None => b.push_str(&g),
+                    }
+                    continue;
+                }
+                let shared = if plain && !done { Self::shared_rest(&rests, trie) } else { None };
+                if plain && (done || shared.is_some()) {
+                    let pos = moves::bare(&self.elem(e, "j")?).to_owned();
+                    let pos = if disjuncts(&pos).len() > 1 { format!("({pos})") } else { pos };
+                    let test = match shared {
+                        Some(f) => format!("{pos} && self.{f}(j + 1, j)"),
+                        None => pos,
+                    };
+                    if label.is_none() && fail == "return false" {
+                        let _ = writeln!(b, "{ind}return {test};");
+                    } else {
+                        let _ = writeln!(b, "{ind}if {test} {{\n{ind}    return true;\n{ind}}}");
+                        if label.is_none() {
+                            let _ = writeln!(b, "{ind}{fail};");
+                        }
+                    }
+                    continue;
+                }
+                let _ = writeln!(g, "{gind}if {} {{\n{gind}    {gfail};\n{gind}}}", negated(moves::bare(&self.elem(e, "j")?)));
+                if e.iter().any(|x| matches!(x, TokenElem::Keeps(_))) {
+                    let _ = writeln!(g, "{gind}self.keep_at = j + 1;");
+                }
+                match e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None }) {
+                    Some(r) => {
+                        self.trials.borrow_mut().insert(r.clone());
+                        let _ = writeln!(g, "{gind}let Some(s) = self.reads_{}(j) else {{\n{gind}    {gfail};\n{gind}}};", rule_fn(r));
+                        if !done {
+                            if reads_prev(&rests) {
+                                let _ = writeln!(g, "{gind}prev = s - 1;");
+                            }
+                            let _ = writeln!(g, "{gind}j = s;");
+                        }
+                    }
+                    None if done => {}
+                    None => {
+                        if reads_prev(&rests) {
+                            let _ = writeln!(g, "{gind}prev = j;");
+                        }
+                        let _ = writeln!(g, "{gind}j += 1;");
+                    }
+                }
+                if !done {
+                    match Self::shared_rest(&rests, trie) {
+                        Some(f) if gfail == "return false" => {
+                            let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
+                        }
+                        Some(f) => {
+                            let _ = writeln!(g, "{gind}if self.{f}(j, prev) {{\n{gind}    return true;\n{gind}}}\n{gind}{gfail};");
+                        }
+                        None => g.push_str(&self.trie_code(&rests, &gind, &gfail, labels, trie)?),
+                    }
+                } else {
+                    let _ = writeln!(g, "{gind}return true;");
+                }
+            }
+            match label {
+                Some(l) => {
+                    // The branch's own `j` and `prev`, the next branch's from the same token.
+                    let mut pre = String::new();
+                    if g.contains("j += 1;") || g.contains("j = s;") {
+                        let _ = writeln!(pre, "{gind}let mut j = j;");
+                    }
+                    if g.contains("prev = ") {
+                        let _ = writeln!(pre, "{gind}let mut prev = prev;");
+                    }
+                    let _ = write!(b, "{ind}{l}: {{\n{pre}{g}{ind}}}\n");
+                }
+                None => b.push_str(&g),
+            }
+        }
+        Ok(b)
+    }
+
+    /// A run of token elements from `j` (the token before: `prev`), as one function, `name`: whether they hold, as
+    /// the lean parser's `as_split` reads its tokens in one function. A token's test an `if` whose block reads the
+    /// rest from the next token; a run `(C)*` a loop that tries the rest at each token, where every depth is 0 (and,
+    /// with `ending`, after one of its tokens), else takes one more of the run's: a rest that fails falls through to
+    /// the loop's next token.
     fn run(&self, seq: &[Vec<TokenElem>], name: &str, fns: &mut String) -> Result<(), String> {
+        let body = self.run_block(seq, "        ", "return false", &mut 0)?;
+        let _ = write!(fns, "    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]\n    fn {name}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+        Ok(())
+    }
+
+    /// The code of `run` from `seq` at `ind`, its own `j` and `prev`: `return true` where the run holds, else `fail`
+    /// (the function's `return false`, or a loop's rest's `break 'rK`, the loop then trying its next token). `prev`
+    /// kept only where a run's `ending` reads it.
+    fn run_block(&self, seq: &[Vec<TokenElem>], ind: &str, fail: &str, labels: &mut usize) -> Result<String, String> {
+        // Whether the run from element `k` reads `prev` before it sets it: a run `(C)*` with an `ending` first.
+        let reads_prev = |k: usize| matches!(seq.get(k).map(Vec::as_slice), Some([TokenElem::Many(_, _, ending)]) if !ending.is_empty());
+        let sets_prev = (0..seq.len()).any(|k| reads_prev(k + 1) || matches!(seq[k].as_slice(), [TokenElem::Many(_, _, ending)] if !ending.is_empty()));
+        let sets_j = seq.len() > 1 || seq.iter().flatten().any(|x| matches!(x, TokenElem::Many(..) | TokenElem::Reads(_)));
+        let mut b = String::new();
+        if sets_j {
+            let _ = writeln!(b, "{ind}let mut j = j;");
+        }
+        if sets_prev {
+            let _ = writeln!(b, "{ind}let mut prev = prev;");
+        }
         for (k, e) in seq.iter().enumerate() {
-            let next = if k + 1 == seq.len() { "true".to_owned() } else { format!("self.{name}_{}(j + 1, j)", k + 1) };
-            let body = if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
-                // `(C)*`: the elements after it tried at each token from here, where every depth is
-                // 0 (and, with `ending`, after one of its tokens); else one more of the run's.
-                let after = if k + 1 == seq.len() { "true".to_owned() } else { format!("self.{name}_{}(j, prev)", k + 1) };
-                let mut b = String::new();
-                let _ = writeln!(b, "        let (mut j, mut prev) = (j, prev);\n        let mut depth = [0u32; {}];", nests.len().max(1));
-                b.push_str("        loop {\n");
-                let ok_end = if ending.is_empty() { "true".to_owned() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
-                let _ = writeln!(b, "            if depth.iter().all(|&d| d == 0) && {ok_end} && {after} {{\n                return true;\n            }}");
+            let rest = &seq[k + 1..];
+            // A run that nothing it takes follows: a scan to its end, then the rest (`scanned_run`).
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice()
+                && rest.first().is_some_and(|f| disjoint(choices, f))
+            {
+                let track = !ending.is_empty() || reads_prev(k + 1);
+                b.push_str(&self.scanned_run(choices, nests, ending, track, ind, fail)?);
+                continue;
+            }
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
+                let deeper = format!("{ind}    ");
+                let inner = format!("{deeper}    ");
+                let _ = writeln!(b, "{ind}let mut depth = [0u32; {}];\n{ind}loop {{", nests.len().max(1));
+                let ok_end = if ending.is_empty() { String::new() } else { format!(" && prev < self.n && {}", self.elem(ending, "prev")?) };
+                let all = if nests.is_empty() { "depth[0] == 0".to_owned() } else { "depth.iter().all(|&d| d == 0)".to_owned() };
+                let (all, ok_end) = if nests.is_empty() { (ok_end.strip_prefix(" && ").unwrap_or("").to_owned(), String::new()) } else { (all, ok_end) };
+                let open = if all.is_empty() { String::new() } else { format!("{deeper}if {all}{ok_end} {{\n") };
+                let (close, at) = if all.is_empty() { (String::new(), deeper.clone()) } else { (format!("{deeper}}}\n"), inner.clone()) };
+                if rest.is_empty() {
+                    let _ = write!(b, "{open}{at}return true;\n{close}");
+                } else {
+                    *labels += 1;
+                    let l = format!("'r{labels}");
+                    let code = self.run_block(rest, &format!("{at}    "), &format!("break {l}"), labels)?;
+                    let _ = write!(b, "{open}{at}{l}: {{\n{code}{at}}}\n{close}");
+                }
                 let c = self.elem(choices, "j")?;
                 // Inside a depth it takes whole (decision 0633): any token.
                 let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
                 let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
-                let _ = writeln!(b, "            if j >= self.n || !({c}) {{\n                return false;\n            }}");
+                let _ = writeln!(b, "{deeper}if j >= self.n || {} {{\n{inner}break;\n{deeper}}}", negated(moves::bare(&c)));
                 for (d, n) in nests.iter().enumerate() {
-                    let _ = writeln!(b, "            if {} {{\n                depth[{d}] += 1;\n            }} else if {} {{\n                if depth[{d}] == 0 {{\n                    return false;\n                }}\n                depth[{d}] -= 1;\n            }}", moves::bare(&self.elem(&n.open, "j")?), moves::bare(&self.elem(&n.close, "j")?));
+                    let _ = writeln!(b, "{deeper}if {} {{\n{inner}depth[{d}] += 1;\n{deeper}}} else if {} {{\n{inner}if depth[{d}] == 0 {{\n{inner}    break;\n{inner}}}\n{inner}depth[{d}] -= 1;\n{deeper}}}", moves::bare(&self.elem(&n.open, "j")?), moves::bare(&self.elem(&n.close, "j")?));
                 }
-                b.push_str("            prev = j;\n            j += 1;\n        }\n");
-                b
-            } else {
-                format!("        let _ = prev;\n        {} && {next}\n", self.elem(e, "j")?)
-            };
-            let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}_{k}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+                if !ending.is_empty() || reads_prev(k + 1) || matches!(rest.first().map(Vec::as_slice), Some([TokenElem::Many(_, _, x)]) if !x.is_empty()) {
+                    let _ = writeln!(b, "{deeper}prev = j;");
+                }
+                let _ = writeln!(b, "{deeper}j += 1;\n{ind}}}");
+                // No `depth` where no bracket is nested: the loop's test alone.
+                if nests.is_empty() {
+                    b = b.replace(&format!("{ind}let mut depth = [0u32; 1];\n{ind}loop {{"), &format!("{ind}loop {{"));
+                }
+                let _ = writeln!(b, "{ind}{fail};");
+                return Ok(b);
+            }
+            let _ = writeln!(b, "{ind}if {} {{\n{ind}    {fail};\n{ind}}}", negated(moves::bare(&self.elem(e, "j")?)));
+            // An element that keeps a mark (`E keeps M`) sets `keep_at` to its token first, the place its mark's take
+            // keeps (`take_`), as the lean parser's `split_type` sets `kw_at`.
+            if e.iter().any(|x| matches!(x, TokenElem::Keeps(_))) {
+                let _ = writeln!(b, "{ind}self.keep_at = j + 1;");
+            }
+            // From where its trial read (`E reads R`) stopped, none where the rule refused (the lean parser's
+            // `split_operand_reads`); else from the next token.
+            match e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None }) {
+                Some(r) => {
+                    self.trials.borrow_mut().insert(r.clone());
+                    let _ = writeln!(b, "{ind}let Some(s) = self.reads_{}(j) else {{\n{ind}    {fail};\n{ind}}};", rule_fn(r));
+                    if reads_prev(k + 1) {
+                        let _ = writeln!(b, "{ind}prev = s - 1;");
+                    }
+                    let _ = writeln!(b, "{ind}j = s;");
+                }
+                None if rest.is_empty() => {}
+                None => {
+                    if reads_prev(k + 1) {
+                        let _ = writeln!(b, "{ind}prev = j;");
+                    }
+                    let _ = writeln!(b, "{ind}j += 1;");
+                }
+            }
         }
-        Ok(())
+        let _ = writeln!(b, "{ind}return true;");
+        Ok(b)
     }
 
     /// A gap question's element at a record (`GapPattern`, decision 0451): comment `j` where `x`, else token `j`;
@@ -2328,31 +2872,61 @@ impl<'a> G<'a> {
             [TokenElem::Not(inner)] => (true, inner.as_slice()),
             c => (false, c),
         };
-        let mut pos = Vec::new();
-        let mut and = Vec::new();
+        // The comments' kinds one test, the words one, as the lean lexer asks `matches!(kind, …)`.
+        let (mut extras, mut words, mut pos, mut and) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for c in choices {
             match c {
-                TokenElem::Kind(k) if self.x.extras.contains(k) => pos.push(format!("(x && extra_kind(self.xs[{j}].code) == {})", self.kind_const(k)?)),
+                TokenElem::Kind(k) if self.x.extras.contains(k) => extras.push(self.kind_const(k)?),
                 TokenElem::Kind(k) => {
-                    pos.push(format!("(!x && {})", self.kind_test(k, &format!("(self.recs[{j}].code & 0xff)"), &format!("(self.recs[{j}].code >> 8 & 0xff)"))));
+                    pos.push(format!("!x && {}", self.kind_test(k, &format!("(self.recs[{j}].code & 0xff)"), &format!("(self.recs[{j}].code >> 8 & 0xff)"))));
                 }
                 TokenElem::Word(w) => match self.word_of(&String::from_utf8_lossy(w)) {
-                    Some(id) => pos.push(format!("(!x && self.recs[{j}].code >> 8 & 0xff == w::{})", self.word_const(id))),
+                    Some(id) => words.push(format!("w::{}", self.word_const(id))),
                     None => pos.push("false".into()),
                 },
                 TokenElem::With(m) => and.push(format!("self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
                 TokenElem::Without(m) => and.push(format!("!self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
                 TokenElem::Starting(bytes) => and.push(format!("matches!(self.src[self.record(x, {j}).start as usize], {})", bytes.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(" | "))),
-                TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) => return Err(format!("a gap question's element {c:?}")),
+                TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) | TokenElem::Reads(_) | TokenElem::Keeps(_) => return Err(format!("a gap question's element {c:?}")),
             }
         }
-        // No kinds or words: any record.
-        let takes = if pos.is_empty() { "true".to_owned() } else { format!("({})", pos.join(" || ")) };
-        let mut c = if not { format!("!{takes}") } else { takes };
+        match extras.as_slice() {
+            [] => {}
+            [k] => pos.insert(0, format!("x && extra_kind(self.xs[{j}].code) == {k}")),
+            ks => pos.insert(0, format!("x && matches!(extra_kind(self.xs[{j}].code), {})", ks.join(" | "))),
+        }
+        match words.len() {
+            0 => {}
+            1 => pos.push(format!("!x && self.recs[{j}].code >> 8 & 0xff == {}", words[0])),
+            _ => pos.push(format!("!x && matches!(self.recs[{j}].code >> 8 & 0xff, {})", moves::word_pattern(&words))),
+        }
+        // No kinds or words: any record. A word's test negated is `x || word != W`.
+        let word_ne = |t: &str| t.strip_prefix("!x && ").and_then(|r| r.split_once(" == ")).filter(|(_, w)| !w.contains(' ')).map(|(a, w)| format!("x || {a} != {w}"));
+        let mut c = match (pos.len(), not) {
+            (0, false) => String::new(),
+            (0, true) => "false".to_owned(),
+            (1, true) => match word_ne(&pos[0]) {
+                Some(t) if and.is_empty() => t,
+                Some(t) => format!("({t})"),
+                None => format!("!({})", pos[0]),
+            },
+            (1, false) => pos.remove(0),
+            (_, true) => format!("!({})", pos.join(" || ")),
+            (_, false) => format!("({})", pos.join(" || ")),
+        };
         for a in and {
-            c = format!("{c} && {a}");
+            c = if c.is_empty() { a } else { format!("{c} && {a}") };
+        }
+        if c.is_empty() {
+            c = "true".to_owned();
         }
         Ok((c, not))
+    }
+
+    /// Whether mark `m` is a kept one (`E keeps M` of some mark's pattern): it holds at the token its keeper kept.
+    fn kept_mark(&self, m: &str) -> bool {
+        let keeps = |e: &Vec<TokenElem>| e.iter().any(|x| matches!(x, TokenElem::Keeps(k) if k == m));
+        self.x.marks.iter().any(|d| d.tokens.is_some_and(|(_, s)| s.iter().any(keeps)) || d.next.iter().any(|(_, s)| s.iter().any(keeps)))
     }
 
     fn bit_num(&self, m: &str) -> Result<u32, String> {
@@ -2371,14 +2945,14 @@ impl<'a> G<'a> {
             let (c, not) = self.gap_elem(e, "j")?;
             if q.since && i == 0 {
                 // The grammar token before (none before the file's first).
-                let none = if not { "true" } else { "false" };
-                conds.push(format!("{{ if here == 0 {{ {none} }} else {{ let (x, j) = (false, here - 1); {c} }} }}"));
+                conds.push(if not { format!("(here == 0 || {{ let (x, j) = (false, here - 1); {c} }})") } else { format!("here > 0 && {{ let (x, j) = (false, here - 1); {c} }}") });
             } else if q.since {
                 // The comments since it, before the token.
-                conds.push(format!("{{ let (x, j) = (true, x0 + {i} - 1); j < self.xi && {c} }}"));
+                let at = if i == 1 { "x0".to_owned() } else { format!("x0 + {}", i - 1) };
+                conds.push(format!("{{ let (x, j) = (true, {at}); j < self.xi && {c} }}"));
             } else {
-                let none = if not { "true" } else { "false" };
-                conds.push(format!("{{ match self.back(here, {}) {{ Some((x, j)) => {c}, None => {none} }} }}", a - i as isize));
+                let way = if not { "is_none_or" } else { "is_some_and" };
+                conds.push(format!("self.back(here, {}).{way}(|(x, j)| {c})", a - i as isize));
             }
         }
         for (i, e) in q.before.iter().enumerate() {
@@ -2387,10 +2961,10 @@ impl<'a> G<'a> {
                 continue;
             }
             let (c, _) = self.gap_elem(e, "j")?;
-            conds.push(format!("{{ match self.ahead(here, {i}) {{ Some((x, j)) => {c}, None => false }} }}"));
+            conds.push(format!("self.ahead(here, {i}).is_some_and(|(x, j)| {c})"));
         }
         let g = if q.since { "        let x0 = self.since_comments(here);\n" } else { "" };
-        let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}(&self, here: usize) -> bool {{\n{g}        {}\n    }}\n\n", if conds.is_empty() { "true".to_owned() } else { conds.iter().map(|c| format!("({c})")).collect::<Vec<_>>().join("\n            && ") });
+        let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}(&self, here: usize) -> bool {{\n{g}        {}\n    }}\n\n", if conds.is_empty() { "true".to_owned() } else { conds.join("\n            && ") });
         Ok(())
     }
 
@@ -2444,7 +3018,7 @@ impl<'a> G<'a> {
             }
             let defs: Vec<&Mark> = self.x.marks.iter().filter(|x| x.name == self.x.marks[o].name).collect();
             // A mark of tokens, or of a gap's bit (a line break before the token, as the lean parser's `on_line`).
-            let plain = defs.iter().all(|d| {
+            let plain = !self.kept_mark(&self.x.marks[o].name) && defs.iter().all(|d| {
                 d.next.is_empty()
                     && !d.ends
                     && !d.settles
@@ -2623,7 +3197,7 @@ impl<'a> G<'a> {
                 continue;
             }
             if !Self::fixed(seq) {
-                c.push(Cond::text(format!("self.pat_{}_{d}_0(self.i, {})", ident(name), Self::run_prev(seq))));
+                c.push(Cond::text(format!("self.pat_{}_{d}(self.i, {})", ident(name), Self::run_prev(seq))));
                 ors.push(all(c));
                 continue;
             }
@@ -3104,6 +3678,7 @@ impl<'a> G<'a> {
             moves::known_takes(b);
             moves::joined(b);
             moves::into_default(b, &holds, &apart);
+            moves::common_tails(b);
         });
         // A method those made short and of one caller: written there, and its caller's arms joined again.
         let methods = self.methods.borrow().clone();
@@ -3117,6 +3692,7 @@ impl<'a> G<'a> {
                 moves::known_takes(b);
                 moves::joined(b);
                 moves::into_default(b, &holds, &apart);
+                moves::common_tails(b);
             });
         }
         let names = self.names.get_or_init(|| moves::Names::of(&mut bs));
@@ -3206,6 +3782,8 @@ impl<'a> G<'a> {
         let mut bits_of: HashMap<String, Option<u64>> = HashMap::default();
         let mut kinds_of: HashMap<String, Option<Vec<String>>> = HashMap::default();
         let peeks = self.peeks();
+        // The runs' tree, every mark's: a node's function by the runs from it on (`runs`).
+        let mut trie = Trie::default();
         for (order, m) in self.x.marks.iter().enumerate() {
             if !done.insert(m.name.as_str()) {
                 continue;
@@ -3256,6 +3834,11 @@ impl<'a> G<'a> {
                 any.then_some(a)
             }));
             let mut holds = Vec::new();
+            // The runs of the definitions that are runs alone (no other test), by the token before their first: one
+            // tree each, in `holds` where the first of them is, as the lean parser's `as_split` reads `as` and `as?`
+            // and the type after them once.
+            let mut pool: Vec<(&str, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+            let mut pool_at: Option<usize> = None;
             // The words the token must be for any definition to hold: a guard before the mark's cache (`held`).
             let mut firsts: Option<Vec<String>> = Some(Vec::new());
             for (d, (_, def)) in defs.iter().enumerate() {
@@ -3277,16 +3860,24 @@ impl<'a> G<'a> {
                 // A token mark's run and its `after`: one of the mark's patterns, its other
                 // `before`s the rest (decision 0633).
                 let mut main = None;
-                if let Some((before, seq)) = def.tokens {
+                // A run with no token before it to test: a root of the tree its `before`s are.
+                let mut main_seq: Option<&[Vec<TokenElem>]> = None;
+                if let Some((before, seq)) = def.tokens.filter(|(b, _)| b.is_empty()) {
+                    let _ = before;
+                    main_seq = Some(&seq[..]);
+                } else if let Some((before, seq)) = def.tokens {
                     let pat = format!("pat_{n}_{d}");
                     self.run(seq, &pat, &mut fns)?;
-                    let mut m = vec![format!("self.{pat}_0(self.i, {})", Self::run_prev(seq))];
+                    let mut m = vec![format!("self.{pat}(self.i, {})", Self::run_prev(seq))];
                     if !before.is_empty() {
                         let p = self.elem(before, "p")?;
                         let negated = matches!(before, [TokenElem::Not(_)]);
                         m.push(if negated { format!("{{ let p = self.prev_tok(self.i); p >= self.n || {p} }}") } else { format!("{{ let p = self.prev_tok(self.i); p < self.n && {p} }}") });
                     }
                     main = Some(m.join(" && "));
+                } else if self.kept_mark(&def.name) {
+                    // A kept mark (`keeps`): at the token its keeper's take kept, as the lean parser's `self.i == self.kw_at`.
+                    c.push(if def.end { "(self.i >= self.n || self.kept == self.i + 1)".to_owned() } else { "self.kept == self.i + 1".to_owned() });
                 } else if let Some(b) = def.bit {
                     self.read_bit(u32::from(b));
                     if def.word != 0 {
@@ -3302,13 +3893,44 @@ impl<'a> G<'a> {
                         c.push(format!("{{ let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::{} }}", self.word_const(id)));
                     }
                 }
-                // `before` and `unless before`: the runs from the token.
+                // `before` and `unless before`: the runs from the token, each kind of them one tree of the runs'
+                // elements (`runs`): a prefix they share tested once, as the lean parser's `as_split` reads the
+                // names and angles once and then tells the cases apart.
                 let (mut yes, mut no) = (Vec::new(), Vec::new());
-                for (e, (unless, seq)) in def.next.iter().enumerate() {
-                    let pat = format!("next_{n}_{d}_{e}");
-                    self.run(seq, &pat, &mut fns)?;
-                    let call = format!("self.{pat}_0(self.i, {})", Self::run_prev(seq));
-                    if *unless { no.push(call) } else { yes.push(call) }
+                let alone = c.is_empty() && main.is_none() && def.next.iter().all(|(u, _)| !*u);
+                for unless in [false, true] {
+                    let mut by_prev: Vec<(&str, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+                    if !unless && let Some(seq) = main_seq {
+                        by_prev.push((Self::run_prev(seq), vec![seq]));
+                    }
+                    for (u, seq) in def.next {
+                        if *u != unless {
+                            continue;
+                        }
+                        let p = Self::run_prev(seq);
+                        match by_prev.iter_mut().find(|g| g.0 == p) {
+                            Some(g) => g.1.push(seq.as_slice()),
+                            None => by_prev.push((p, vec![seq.as_slice()])),
+                        }
+                    }
+                    if alone && !unless {
+                        for (p, seqs) in by_prev {
+                            match pool.iter_mut().find(|g| g.0 == p) {
+                                Some(g) => g.1.extend(seqs),
+                                None => pool.push((p, seqs)),
+                            }
+                        }
+                        if pool_at.is_none() {
+                            pool_at = Some(holds.len());
+                            holds.push(String::new());
+                        }
+                        continue;
+                    }
+                    for (p, seqs) in by_prev {
+                        let f = self.runs(&seqs, &mut trie);
+                        let call = format!("self.{f}(self.i, {p})");
+                        if unless { no.push(call) } else { yes.push(call) }
+                    }
                 }
                 for x in no {
                     c.push(format!("!{x}"));
@@ -3319,7 +3941,13 @@ impl<'a> G<'a> {
                 if !yes.is_empty() {
                     c.push(format!("({})", yes.join(" || ")));
                 }
-                holds.push(format!("({})", c.join(" && ")));
+                if !alone {
+                    holds.push(format!("({})", c.join(" && ")));
+                }
+            }
+            if let Some(at) = pool_at {
+                let calls: Vec<String> = pool.iter().map(|(p, seqs)| format!("self.{}(self.i, {p})", self.runs(seqs, &mut trie))).collect();
+                holds[at] = if holds.len() == 1 { calls.join(" || ") } else { format!("({})", calls.join(" || ")) };
             }
             guards.insert(n.clone(), firsts.clone());
             // A test of the tokens alone (no state the rules set): `open_mark` asks it afresh, not through the cache.
@@ -3331,7 +3959,7 @@ impl<'a> G<'a> {
                 [Some(::bitlex::syntax::Column::Shallower)] => " && self.level() < self.indent".to_owned(),
                 _ => return Err(format!("tier 2 as Rust: mark `{}`: its definitions ask different columns", m.name)),
             };
-            let pure = column.is_empty() && ["self.flags", "self.asks", "self.word ", "self.word)", "self.refusing", "self.taken", "self.marked"].iter().all(|s| !body.contains(s));
+            let pure = column.is_empty() && ["self.flags", "self.asks", "self.word ", "self.word)", "self.refusing", "self.taken", "self.marked", "self.kept", "self.keep_at"].iter().all(|s| !body.contains(s));
             direct.insert(n.clone(), pure.then_some(order));
             let guard = match firsts {
                 Some(mut ws) if !ws.is_empty() => {
@@ -3355,6 +3983,17 @@ impl<'a> G<'a> {
             {
                 self.read_bit(u32::from(b));
                 let _ = writeln!(take, "        self.settle({b});");
+            }
+            // A keeper (`E keeps M`): the token its pattern kept is its kept mark's, as the lean parser's `kw_at`. Each of
+            // its patterns keeps one, so the place is the one that held.
+            let keeping = |seq: &[Vec<TokenElem>]| seq.iter().any(|e| e.iter().any(|x| matches!(x, TokenElem::Keeps(_))));
+            let keeper = defs.iter().any(|(_, d)| d.tokens.is_some_and(|(_, s)| keeping(s)) || d.next.iter().any(|(_, s)| keeping(s)));
+            if keeper {
+                let all = defs.iter().all(|(_, d)| d.tokens.is_none_or(|(_, s)| keeping(s)) && d.next.iter().all(|(u, s)| *u || keeping(s)));
+                if !all {
+                    return Err(format!("tier 2 as Rust: mark `{}`: a pattern of it keeps no mark, another does", m.name));
+                }
+                take.push_str("        self.kept = self.keep_at;\n");
             }
             let drops = qs(|d| d.drops);
             if !drops.is_empty() {
@@ -3386,6 +4025,7 @@ impl<'a> G<'a> {
                 let _ = writeln!(out, "    /// Mark `{}`'s questions, where a decision tests it (`end`: where the level may end at it).\n    fn ask_{n}(&mut self, end: bool) -> R {{\n        if end && self.asks >> {order} & 1 == 0 {{\n            return Ok(());\n        }}\n{ask}        Ok(())\n    }}\n", m.name);
             }
         }
+        self.trie_fns(&mut trie, &mut fns)?;
         out.push_str(&fns);
         // The marks no rule may pass: where one holds at a token taken, the file is refused.
         // Asked by the token's word, as the lean parser's: a mark whose runs start with words only at those words; the
@@ -3446,6 +4086,218 @@ impl<'a> G<'a> {
         };
         let _ = writeln!(out, "    /// A mark no rule takes holds at the token (a mark not hidden).\n    fn open_mark(&mut self) -> bool {{\n        {body}\n    }}\n");
         Ok(())
+    }
+
+    /// A sigil's reader's string from its opener (`resumes`: from a template's `}`), as the lean parser's
+    /// `string_literal` reads one: from stop to stop, a piece at each `$` (text, a template's name, or its `{`, where
+    /// the string's `$`s are as many as its prefix's), `\` (the byte after it text; `\$` and the quote the end), and
+    /// quote (a triple's closer the last three of a run, the quotes before them `lead`s). Its byte tests the reader's
+    /// masks' bytes (each one byte, the names' a class), its pieces' kinds its parts'.
+    fn sigil_reader(&self, rd: &crate::bitlex_lex_rust::Reader, resumes: bool, piece: &dyn Fn(&str, bool) -> Option<u8>, kind_or: &dyn Fn(Option<u8>, &str) -> String) -> Result<(String, String), String> {
+        let sr = self
+            .x
+            .lexer
+            .iter()
+            .filter_map(|s| match s {
+                ::bitlex::syntax::Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter()),
+                _ => None,
+            })
+            .flatten()
+            .find(|x| x.sigil.is_some() && rd.regions.iter().all(|g| x.kinds.contains(&g.kind)))
+            .ok_or("tier 2 as Rust: a sigil's reader's regions with no reader")?;
+        let bytes = |m: &str| -> Vec<u8> { (0..=255u8).filter(|&b| crate::bitlex_lex_rust::at_byte(&::bitlex::syntax::Expr::Name(m.to_owned()), b, self.x.lexer) == Some(true)).collect() };
+        let one = |m: &str| -> Result<String, String> {
+            match bytes(m).as_slice() {
+                [b] => Ok(byte_lit(*b)),
+                _ => Err(format!("tier 2 as Rust: a sigil's reader's `{m}` of more than one byte")),
+            }
+        };
+        let class = |m: &str, v: &str| -> String {
+            let bs = bytes(m);
+            let mut runs: Vec<(u8, u8)> = Vec::new();
+            for b in bs {
+                match runs.last_mut() {
+                    Some(r) if u16::from(r.1) + 1 == u16::from(b) => r.1 = b,
+                    _ => runs.push((b, b)),
+                }
+            }
+            let pats: Vec<String> = runs.iter().map(|&(a, z)| if a == z { byte_lit(a) } else { format!("{}..={}", byte_lit(a), byte_lit(z)) }).collect();
+            format!("matches!({v}, {})", pats.join(" | "))
+        };
+        let (Some((d, _)), Some(it), Some((nk, nf, nj, nw))) = (&sr.sigil, &sr.interpolation, &sr.names) else {
+            return Err("tier 2 as Rust: a sigil's reader with no interpolation or names".into());
+        };
+        let q = one(sr.quotes.first().ok_or("tier 2 as Rust: a sigil's reader with no quote")?)?;
+        let (e, d, o, cl) = (one(&sr.escape)?, one(d)?, one(&it.open)?, one(&it.close)?);
+        let k = |name: &str, closes: bool, at: &str| kind_or(piece(name, closes), at);
+        let text = |at: &str| k(&sr.text, false, at);
+        // The string's closer: a closer of a kind of its own (`closes`, a tail's quote), else its region's.
+        let close_name = rd.closes.iter().map(|c| c.0.as_str()).find(|n| *n != it.open_kind);
+        let closer = |at: &str| match close_name {
+            Some(c) => kind_or(piece(c, true), at),
+            None => kind_or(piece(&rd.kind, true), at),
+        };
+        let (qk, qd) = sr.quote_escape.clone().ok_or("tier 2 as Rust: a sigil's reader with no `quote escape`")?;
+        // Each region's triple and its sigils, of its kind's name (`d3`, `d1_2`: the reader's).
+        let mut regions = String::new();
+        for g in &rd.regions {
+            let base = g.kind.strip_suffix("_2").unwrap_or(&g.kind);
+            let _ = writeln!(regions, "            crate::tier1::regions::k_{} => ({}, {}),", g.kind, base.ends_with('3'), if base.len() == g.kind.len() { 1 } else { 2 });
+        }
+        let template = "                            if !resumes {\n                                if self.strings < self.string_k.len() {\n                                    self.string_k[self.strings] = k;\n                                }\n                                self.strings += 1;\n                            }\n";
+        let first = if resumes {
+            "        let mut i = s + 1;\n".to_owned()
+        } else {
+            let more = sr.more.as_deref().ok_or("tier 2 as Rust: a sigil's reader with no `start`")?;
+            format!("        let mut i = s + 1;\n        if triple {{\n            self.piece(s + 1, s + 2, {});\n            i = s + 3;\n        }}\n", k(more, false, "s + 1"))
+        };
+        let lead = sr.lead.as_deref().ok_or("tier 2 as Rust: a sigil's reader with no `lead`")?;
+        let mut b = String::new();
+        let _ = write!(b, "        let (triple, prefix) = match sp.k {{\n{regions}            _ => return self.refuse(),\n        }};\n{first}        self.string_parts(i, sp.k, triple, prefix, {resumes})\n");
+        // The walk, one for the string's opener and its tails (`resumes`: from a template's `}`, the string's level
+        // gone at its closer; else a template's opener the string's level).
+        let mut w = String::new();
+        let _ = write!(
+            w,
+            r#"    /// A string's pieces from byte `i`, of region `k`: from stop to stop, as the lean parser's `string_literal` reads
+    /// one (`resumes`: from a template's `}}`).
+    fn string_parts(&mut self, mut i: usize, k: u8, triple: bool, prefix: usize, resumes: bool) -> R {{
+        let src = self.src;
+        let at = |k: usize| src.get(k).copied().unwrap_or(0);
+        'string: loop {{
+            let mut j = i;
+            let mut has = false;
+            loop {{
+                if j >= src.len() {{
+                    return self.refuse();
+                }}
+                let c = src[j];
+                if c == {d} {{
+                    if has {{
+                        self.piece(i, j - 1, {text_ij});
+                        i = j;
+                        break;
+                    }}
+                    j += 1;
+                    let first = j;
+                    while at(j) == {d} {{
+                        j += 1;
+                    }}
+                    let total = j - i;
+                    if total >= prefix && (at(j) == {o} || {name_first}) {{
+                        // More `$`s than the string's: the first is text.
+                        if total > prefix {{
+                            self.piece(i, first - 1, {text_ij});
+                            i = first;
+                            break;
+                        }}
+                        if at(j) == {o} {{
+                            if at(j + 1) == {cl} {{
+                                return self.refuse();
+                            }}
+                            self.piece(i, j, {open});
+{template}                            return Ok(());
+                        }}
+                        self.piece(i, j - 1, {name_start});
+                        let mut e = j;
+                        while {name_byte} {{
+                            e += 1;
+                        }}
+                        self.piece(j, e - 1, {name_k});
+                        i = e;
+                        break;
+                    }}
+                    self.piece(i, j - 1, {text_ij});
+                    i = j;
+                    break;
+                }}
+                if c == {e} {{
+                    j += 1;
+                    if at(j) == {d} {{
+                        j += 1;
+                        if at(j) == {q} {{
+                            // `\$` before the quote: the end; the text before it the piece `drop` takes.
+                            if has {{
+                                self.piece(i, j - 3, {text_ij});
+                                self.piece(j - 2, j - 1, {qd_k});
+                            }} else {{
+                                self.piece(j - 2, j - 1, {qk_k});
+                            }}
+                            self.piece(j, j, {close_j});
+                            break 'string;
+                        }}
+                    }} else if triple && at(j) == {q} {{
+                        has = true;
+                        continue;
+                    }}
+                    if j >= src.len() {{
+                        return self.refuse();
+                    }}
+                    j += 1;
+                    has = true;
+                    continue;
+                }}
+                if c == {q} {{
+                    if triple {{
+                        if at(j + 1) != {q} {{
+                            self.piece(i, j, {text_ij});
+                            i = j + 1;
+                            break;
+                        }}
+                        if at(j + 2) != {q} {{
+                            self.piece(i, j + 1, {text_ij});
+                            i = j + 2;
+                            break;
+                        }}
+                        if has {{
+                            self.piece(i, j - 1, {text_ij});
+                            i = j;
+                            break;
+                        }}
+                        // The closer: the run's last three quotes, the quotes before them `lead`s.
+                        let mut k = j + 3;
+                        while at(k) == {q} {{
+                            k += 1;
+                        }}
+                        for p in j..k - 3 {{
+                            self.piece(p, p, {lead_k});
+                        }}
+                        self.piece(k - 3, k - 1, {close_k3});
+                        break 'string;
+                    }}
+                    if has {{
+                        self.piece(i, j - 1, {text_ij});
+                        i = j;
+                        break;
+                    }}
+                    self.piece(j, j, {close_j});
+                    break 'string;
+                }}
+                j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
+                has = true;
+            }}
+        }}
+        if resumes {{
+            self.strings = self.strings.saturating_sub(1);
+        }}
+        Ok(())
+    }}
+
+"#,
+            text_ij = text("i"),
+            name_first = class(nf, "at(j)"),
+            name_byte = class(nw, "at(e)"),
+            // A template's `{`: a closer of the string's (`closes`).
+            open = k(&it.open_kind, true, "i"),
+            name_start = k(nk, false, "i"),
+            name_k = k(nj, false, "j"),
+            qd_k = k(&qd, false, "j - 2"),
+            qk_k = k(&qk, false, "j - 2"),
+            close_j = closer("j"),
+            close_k3 = closer("k - 3"),
+            lead_k = k(lead, false, "p"),
+        );
+        Ok((b, w))
     }
 
     /// The split of each region tier 2 reads in parts (`Split::Tier2`, decision 0323's lowering B),
@@ -3555,6 +4407,19 @@ impl<'a> G<'a> {
                 };
                 (format!("split_{r}"), "record `j`", format!("j: usize, sp: crate::tier1::Span) -> R {{\n        let s = self.recs[j].start as usize;{o}\n        self.sub.clear();\n        self.k = 0;\n        self.sub.push((s as u32, {at} as u32, self.recs[j].code));{from}"))
             };
+            // A sigil's reader's strings (`stops`): read from the bytes as the lean parser's `string_literal` reads one,
+            // its quote, escape, sigil, opener and names the reader's (`StringReader`), no field of tier 1's.
+            if rd.stops {
+                let (body, walk) = self.sigil_reader(rd, resumes, &piece, &kind_or)?;
+                // The walk once, the opener's and its tails' (each reader's the same).
+                match out.find("    fn string_parts(") {
+                    None => out.push_str(&walk),
+                    Some(_) if out.contains(&walk) => {}
+                    Some(_) => return Err("tier 2 as Rust: two sigil readers whose strings' walks differ".into()),
+                }
+                let _ = write!(out, "    /// `{kind}`'s region (`read {regions}`), {doc}: read as the lean parser's `string_literal` reads one.\n    fn {name}(&mut self, {head}\n{body}    }}\n\n", kind = rd.kind, regions = regions.join(" | "));
+                continue;
+            }
             let _ = write!(
                 out,
                 "    /// `{kind}`'s region (`read {regions} parts`), {doc}: its opener's byte, each part, each run of the bytes between, its closer.\n    fn {name}(&mut self, {head}\n        let mut at = s + 1;\n        loop {{\n            let Some(c) = self.ffirst(crate::tier1::fields::{close}, sp, at) else {{\n                return self.refuse();\n            }};\n            // The part first after `at`, before the closer: the earliest, the shortest at one byte.\n            let mut part: Option<(usize, u8, usize)> = None;\n{parts}            let to = part.map_or(c, |q| q.0);\n            if to > at {{\n                self.piece(at, to - 1, {content});\n            }}\n            match part {{\n                Some((e, _, i)) => {{\n                    let (l, kind) = match i {{\n{lasts}                        _ => unreachable!(),\n                    }};\n                    self.piece(e, l, kind);\n                    at = l + 1;\n                }}\n                None => {{\n                    let (l, kind) = {closer};\n                    self.piece(c, l, kind);\n{strings}                    return Ok(());\n                }}\n            }}\n        }}\n    }}\n\n",
@@ -3568,23 +4433,20 @@ impl<'a> G<'a> {
         }
         let _ = write!(out, "    /// Past the token, to the next grammar token's record{}.\n    #[inline(always)]\n    fn advance(&mut self, from: usize) -> R {{\n{resume}        // The next token, the comments before it passed.\n        self.i += 1;\n        self.pass_comments();\n        self.arrive()\n    }}\n\n", if resume.is_empty() { "" } else { ", or the string's parts a template's `}` resumes, at the record before the next (decision 0600)" });
         let _ = write!(out, "    /// Record `j` split where its first byte opens a region tier 2 reads in parts.\n    #[inline(always)]\n    fn split(&mut self, j: usize) -> R {{\n        let s = self.recs[j].start as usize;\n{at}        let _ = s;\n        Ok(())\n    }}\n\n");
-        // A piece's word: its kind's keywords', as the lean lexer finds a word.
+        // A piece's word: tier 1's word of its bytes (`word_at`, the lean lexer's `word_code`), where it is one of its
+        // kind's keywords.
         let mut arms = String::new();
         for (b, name) in self.x.tokens {
             let mut words: Vec<&Vec<u8>> = self.x.keywords.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(w, _)| w)).collect();
             words.extend(self.x.soft.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter()));
-            let mut pats = String::new();
-            for w in words {
-                if let Some(id) = self.word_of(&String::from_utf8_lossy(w)) {
-                    let lit: String = w.iter().map(|&c| if c.is_ascii_alphanumeric() || c == b'_' { (c as char).to_string() } else { format!("\\x{c:02x}") }).collect();
-                    let _ = writeln!(pats, "            b\"{lit}\" => w::{},", self.word_const(id));
-                }
-            }
-            if !pats.is_empty() {
-                let _ = write!(arms, "        {b} => match b {{\n{pats}            _ => 0,\n        }},\n");
+            let mut ws: Vec<String> = words.iter().filter_map(|w| self.word_of(&String::from_utf8_lossy(w))).map(|id| format!("w::{}", self.word_const(id))).collect();
+            if !ws.is_empty() {
+                ws.sort_by_key(|w| w.rsplit('_').next().and_then(|d| d.parse::<u32>().ok()).unwrap_or(0));
+                ws.dedup();
+                let _ = writeln!(arms, "        {b} => matches!(word, {}),", moves::word_pattern(&ws));
             }
         }
-        let _ = write!(free, "/// The word of a piece of record kind `kind`, its bytes `b`: its kind's keywords'.\nfn word_in(kind: u32, b: &[u8]) -> u32 {{\n    match kind {{\n{arms}        _ => 0,\n    }}\n}}\n\n");
+        let _ = write!(free, "/// The word of a piece of record kind `kind`, from byte `s` to `l`: tier 1's word of its bytes, where it is one of\n/// its kind's keywords.\nfn word_in(kind: u32, src: &[u8], s: usize, l: usize) -> u32 {{\n    let word = crate::tier1::word_at(src, s, l + 1 - s);\n    let ok = match kind {{\n{arms}        _ => false,\n    }};\n    if ok {{ word }} else {{ 0 }}\n}}\n\n");
         let kinds: Vec<String> = self.x.kinds.iter().map(|k| k.to_string()).collect();
         let _ = write!(free, "/// Each byte's record kind, as a token's first byte (`Records::kinds`).\nconst KINDS: [u8; 256] = [{}];\n\n", kinds.join(", "));
         Ok(())
@@ -3597,6 +4459,169 @@ impl<'a> G<'a> {
         let hard = self.x.keywords.iter().filter(|r| r.0 == k).flat_map(|r| r.1.iter().map(|(w, _)| w));
         let soft = self.x.soft.iter().filter(|r| r.0 == k).flat_map(|r| r.1.iter());
         hard.chain(soft).filter_map(|w| self.word_of(&String::from_utf8_lossy(w))).map(|w| format!("w::{}", self.word_const(w))).collect()
+    }
+
+    /// The tests of a kind with hard keywords (`kind_test`: its kind, and its word none of them) as one helper each,
+    /// `is_K_at(j)` and `is_K()`, as the lean parser's `is_ident_at`: written last, so the passes before read the test.
+    fn kind_helpers(&self, mut out: String) -> String {
+        let mut names: Vec<String> = self.x.tokens.iter().map(|(_, n)| n.strip_suffix("_close").unwrap_or(n).to_owned()).collect();
+        names.sort();
+        names.dedup();
+        let mut helpers = String::new();
+        for k in &names {
+            let at = self.kind_test(k, "self.kind_at(@)", "self.word_at(@)");
+            if !at.contains(" && ") || at.matches('@').count() != 2 {
+                continue;
+            }
+            let name = format!("is_{}", ident(k).to_ascii_lowercase());
+            // `self.kind() == …`: the token's (also as a fact's mix, `self.kind_at(self.i)` and `self.word()`).
+            let here = self.kind_test(k, "self.kind()", "self.word()");
+            let mixed = self.kind_test(k, "self.kind_at(self.i)", "self.word()");
+            let mut used = out.contains(&here) || out.contains(&mixed);
+            out = out.replace(&here, &format!("self.{name}()")).replace(&mixed, &format!("self.{name}()"));
+            // `self.kind_at(J) == …`: token `J`'s, `J` any balanced argument.
+            let parts: Vec<&str> = at.split('@').collect();
+            let mut res = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(i) = rest.find(parts[0]) {
+                let after = &rest[i + parts[0].len()..];
+                let mut depth = 0i32;
+                let close = after.char_indices().find(|&(_, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' if depth == 0 => return true,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    false
+                });
+                let whole = close.map(|(e, _)| (&after[..e], format!("{}{}{}", parts[1], &after[..e], parts[2])));
+                match whole {
+                    Some((arg, tail)) if after[arg.len()..].starts_with(&tail) => {
+                        res.push_str(&rest[..i]);
+                        res.push_str(&format!("self.{name}_at({arg})"));
+                        rest = &after[arg.len() + tail.len()..];
+                        used = true;
+                    }
+                    _ => {
+                        res.push_str(&rest[..i + parts[0].len()]);
+                        rest = after;
+                    }
+                }
+            }
+            res.push_str(rest);
+            out = res;
+            // A helper's negation needs no parentheses: `!self.is_K_at(j)`.
+            for arg in ["j", "prev", "self.i + 1"] {
+                out = out.replace(&format!("!(self.{name}_at({arg}))"), &format!("!self.{name}_at({arg})"));
+            }
+            out = out.replace(&format!("!(self.{name}())"), &format!("!self.{name}()"));
+            if used {
+                let at_j = at.replace('@', "j");
+                let _ = write!(helpers, "    /// Whether token `j` is a `{k}`: its kind, and no hard keyword.\n    #[inline(always)]\n    fn {name}_at(&self, j: usize) -> bool {{\n        {at_j}\n    }}\n\n    /// Whether the token is a `{k}` (`{name}_at`).\n    #[inline(always)]\n    fn {name}(&self) -> bool {{\n        {here}\n    }}\n\n");
+            }
+        }
+        if !helpers.is_empty() {
+            let _ = write!(out, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
+        }
+        asks_values(Self::condition_helpers(word_sets(empty_arms(out))))
+    }
+
+    /// Tests their arms ask at two places or more as predicates of their own, as the lean parser's
+    /// `starts_expression()` (`shared_tests`): named for the rule the code after them calls first where it is one
+    /// (`starts_R`), else numbered (`ahead_N`). Written last, as `kind_helpers`.
+    fn condition_helpers(out: String) -> String {
+        let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+        let found = shared_tests(&mut lines);
+        if found.is_empty() {
+            return out;
+        }
+        let mut text = lines.join("\n");
+        text.push('\n');
+        // Each helper read through `&self`: where each method it calls is (the file's `fn X(&self`, the helpers so).
+        let mut by_ref: HashSet<String> = text
+            .lines()
+            .filter_map(|l| {
+                let r = l.trim_start().strip_prefix("fn ").or_else(|| l.trim_start().strip_prefix("pub fn "))?;
+                let name: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                let after = &r[name.len()..];
+                let after = if after.starts_with('<') { &after[after.find('>')? + 1..] } else { after };
+                after.starts_with("(&self").then_some(name)
+            })
+            .collect();
+        let calls_of = |b: &str| -> Vec<String> { b.match_indices("self.").filter_map(|(i, _)| {
+            let r = &b[i + 5..];
+            let name: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            r[name.len()..].starts_with('(').then_some(name)
+        }).collect() };
+        let mut shared = vec![false; found.len()];
+        loop {
+            let mut changed = false;
+            for (k, b) in found.iter().enumerate() {
+                if !shared[k] && calls_of(b).iter().all(|c| by_ref.contains(c)) {
+                    shared[k] = true;
+                    by_ref.insert(format!("__h{k}"));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Each helper's name: the rule the code after a test that is the helper alone calls, where every such test's
+        // code calls one.
+        let mut helpers = String::new();
+        let mut names = std::collections::BTreeSet::new();
+        let tlines: Vec<&str> = text.lines().collect();
+        let mut renames = Vec::new();
+        for (k, body) in found.iter().enumerate() {
+            let at = format!("self.__h{k}()");
+            let at_j = reads_local(body);
+            let mut calls = Vec::new();
+            for (i, l) in tlines.iter().enumerate() {
+                let t = l.trim_start();
+                let c = t.strip_prefix("} else if ").or_else(|| t.strip_prefix("if ")).or_else(|| t.strip_prefix("while ")).and_then(|r| r.strip_suffix(" {"));
+                if c != Some(at.as_str()) {
+                    continue;
+                }
+                let call = tlines.get(i + 1).map(|n| n.trim()).and_then(|n| {
+                    let r = n.strip_prefix("self.")?;
+                    let r = r.strip_prefix("list_1(Self::").unwrap_or(r);
+                    let f: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    (!f.is_empty() && !["p", "p_stored", "bump_as", "implied", "tk_as", "id", "retag", "open", "wrap", "mark_semi", "flush"].contains(&f.as_str())).then_some(f)
+                });
+                calls.push(call);
+            }
+            let one = calls.first().cloned().flatten().filter(|f| calls.iter().all(|x| x.as_deref() == Some(f.as_str())));
+            // A test of marks alone (`self.m_X()`, with their gates): `at_X_or_Y`, as the lean parser's `ended`.
+            let mark = |d: &str| -> Option<String> {
+                let d = d.strip_prefix("self.asks >> ").map_or(Some(d), |r| r.split_once(" & 1 != 0 && ").map(|x| x.1))?;
+                let d = d.strip_prefix("!self.marked && ").unwrap_or(d);
+                let m = d.strip_prefix("self.m_")?.strip_suffix("()")?;
+                m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_').then(|| m.to_owned())
+            };
+            let marks: Vec<String> = disjuncts(body).into_iter().map_while(mark).collect();
+            let of_marks = (1..=2).contains(&marks.len()) && marks.len() == disjuncts(body).len();
+            let mut name = match one {
+                Some(f) => format!("starts_{}", f.strip_prefix("r_").unwrap_or(&f)),
+                None if of_marks => format!("at_{}", marks.join("_or_")),
+                None => format!("ahead_{k}"),
+            };
+            if !names.insert(name.clone()) {
+                name = format!("{name}_{k}");
+                names.insert(name.clone());
+            }
+            renames.push((format!("__h{k}("), format!("{name}(")));
+            let recv = if shared[k] { "&self" } else { "&mut self" };
+            let (param, doc) = if at_j { (", j: usize", "token `j`") } else { ("", "the token") };
+            let _ = write!(helpers, "    /// Whether {doc} starts what the code that asks this goes on to read: the test, written once.\n    fn __h{k}({recv}{param}) -> bool {{\n        {body}\n    }}\n\n");
+        }
+        let _ = write!(text, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
+        // Longest placeholder first, so `__h1(` is not renamed inside `__h12(`: each ends at its `(`.
+        for (from, to) in renames {
+            text = text.replace(&format!(".{from}"), &format!(".{to}")).replace(&format!("fn {from}"), &format!("fn {to}"));
+        }
+        text
     }
 
     fn kind_test(&self, k: &str, kind: &str, word: &str) -> String {
@@ -3822,6 +4847,23 @@ impl<'a> G<'a> {
                 out = out.replace(a, b);
             }
         }
+        // A kept mark (`E keeps M`): the token a pattern kept, then the one its keeper's take kept, as the lean parser's
+        // `kw_at`. Before the trial reads, which save them and start from none.
+        if out.contains("self.keep_at = ") {
+            for (a, b) in [("    /// The last token's end.\n    last_end: u32,\n", "    /// The last token's end.\n    last_end: u32,\n    /// The token a mark's pattern kept, plus one (`keeps`), and the one its take kept: a kept mark holds there, as\n    /// the lean parser's `kw_at`.\n    keep_at: usize,\n    kept: usize,\n"), ("last_end: 0, ", "last_end: 0, keep_at: 0, kept: 0, ")] {
+                if out.matches(a).count() != 1 {
+                    return Err(format!("tier 2 as Rust: a kept mark's place in the runtime: {a:?}"));
+                }
+                out = out.replace(a, b);
+            }
+        }
+        // The trial reads (`E reads R`): a parser of its own at the token, as the lean parser's `split_operand_reads`.
+        let trials = self.trials.borrow();
+        if !trials.is_empty() {
+            out = Self::trial_reads(out, &trials)?;
+        } else if out.contains("self.keep_at = ") {
+            out = Self::mutable_runs(out)?;
+        }
         // The helpers only some grammars' rules call, each written where it is called.
         // A leaf's refused marks (`leaf_refuses`): one set, the grammar's, else no check.
         let used: Vec<String> = MORE
@@ -3901,7 +4943,7 @@ impl<'a> G<'a> {
                 ("sub: Vec::new(), k: 0, ", ""),
                 ("        if j == self.i && self.k < self.sub.len() && self.sub[self.k].0 as usize != s {\n            return false;\n        }\n", ""),
                 (" None at a\n    /// piece after its record's first.\n", "\n"),
-                ("    /// A piece of the record split, `s..=l`, of record kind `kind` and the word its bytes are.\n    fn piece(&mut self, s: usize, l: usize, kind: u32) {\n        let word = word_in(kind, &self.src[s..=l]);\n        self.sub.push((s as u32, l as u32, kind | word << 8));\n    }\n\n", ""),
+                ("    /// A piece of the record split, `s..=l`, of record kind `kind` and the word its bytes are.\n    fn piece(&mut self, s: usize, l: usize, kind: u32) {\n        let word = word_in(kind, self.src, s, l);\n        self.sub.push((s as u32, l as u32, kind | word << 8));\n    }\n\n", ""),
                 ("    /// Record `j`'s code, its first and its last byte: the piece's at the token.\n    #[inline(always)]\n    fn code_at(&self, j: usize) -> u32 {\n        if j == self.i && self.k < self.sub.len() { self.sub[self.k].2 } else { self.recs[j].code }\n    }\n", "    /// Record `j`'s code.\n    #[inline(always)]\n    fn code_at(&self, j: usize) -> u32 {\n        self.recs[j].code\n    }\n"),
                 ("        } else if self.k < self.sub.len() {\n            self.sub[self.k].0\n", ""),
                 ("string_k: [0; 8], ", ""),
@@ -4467,7 +5509,7 @@ impl<'a, L: Layout> P<'a, L> {
 
     /// A piece of the record split, `s..=l`, of record kind `kind` and the word its bytes are.
     fn piece(&mut self, s: usize, l: usize, kind: u32) {
-        let word = word_in(kind, &self.src[s..=l]);
+        let word = word_in(kind, self.src, s, l);
         self.sub.push((s as u32, l as u32, kind | word << 8));
     }
 
@@ -4952,7 +5994,118 @@ pub fn tier2(x: &Input<'_>) -> Result<String, String> {
     if x.tree.iter().any(|s| matches!(s, Stmt::Indented(_))) {
         return Err("an `indented` level: not yet in Rust (decision 0698)".into());
     }
-    G::new(x).source()
+    let g = G::new(x);
+    let out = g.source()?;
+    Ok(hoisted_allows(&marks_folded(&g.kind_helpers(out))))
+}
+
+/// The span of function `name`'s item in `code`: from its doc comment and attributes to the blank line after it, and
+/// its body's lines (between its braces).
+fn item_of(code: &str, name: &str) -> Option<(usize, usize, String)> {
+    let head = format!("\n    fn {name}(");
+    let at = code.find(&head)? + 1;
+    let open = at + code[at..].find("{\n")? + 2;
+    let close = open + code[open..].find("\n    }\n")?;
+    let mut end = close + "\n    }\n".len();
+    if code[end..].starts_with('\n') {
+        end += 1;
+    }
+    let mut start = at;
+    while let Some(p) = code[..start - 1].rfind('\n') {
+        let line = &code[p + 1..start - 1];
+        if line.starts_with("    ///") || line.starts_with("    #[") {
+            start = p + 1;
+        } else {
+            break;
+        }
+    }
+    Some((start, end, code[open..close].to_owned()))
+}
+
+/// `code` with its marks' plumbing folded, as the lean parser goes on past a decision with no function of its own: a
+/// mark whose taking only passes it and the marks before it (`take_M`: `self.taken |= ` every bit up to its order)
+/// taken by one function of every mark's, `self.mark(Self::m_M, order)`; another's taking written in its `mark_M`;
+/// and a mark's test (`h_M`) that only its `m_M` asks, written there, the closure `held` caches.
+pub(crate) fn marks_folded(code: &str) -> String {
+    let mut out = code.to_owned();
+    let names: Vec<String> = out.match_indices("\n    fn take_").map(|(k, _)| out[k + 13..].split('(').next().unwrap_or_default().to_owned()).collect();
+    let (mut plain, mut marked) = (false, false);
+    for n in names {
+        let (Some((ts, te, take)), Some((_, _, mark))) = (item_of(&out, &format!("take_{n}")), item_of(&out, &format!("mark_{n}"))) else { continue };
+        if out.matches(&format!("self.take_{n}()")).count() != 1 || !mark.ends_with(&format!("        self.take_{n}()")) {
+            continue;
+        }
+        let head = format!("        if !self.m_{n}() {{\n            return self.refuse();\n        }}\n");
+        let standard = mark == format!("{head}        self.take_{n}()") || mark == format!("{head}        self.marked = true;\n        self.take_{n}()");
+        let mask = take.strip_prefix("        self.taken |= ").and_then(|r| r.strip_suffix(";\n        Ok(())")).and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok());
+        match mask {
+            Some(m) if standard && m != 0 && m & (m + 1) == 0 => {
+                marked |= mark.contains("self.marked = true;");
+                out.replace_range(ts..te, "");
+                let (ms, me, _) = item_of(&out, &format!("mark_{n}")).expect("its mark");
+                out.replace_range(ms..me, "");
+                out = out.replace(&format!("self.mark_{n}()"), &format!("self.mark(Self::m_{n}, {})", m.count_ones() - 1));
+                plain = true;
+            }
+            _ => {
+                out.replace_range(ts..te, "");
+                out = out.replace(&format!("        self.take_{n}()\n    }}\n"), &format!("{take}\n    }}\n"));
+            }
+        }
+    }
+    if plain && let Some(at) = out.find("    /// Whether mark `order` holds at the token") {
+        let set = if marked { "        self.marked = true;\n" } else { "" };
+        out.insert_str(at, &format!("    /// Mark `order` where the rule takes it: it must hold (`holds`); it and the marks before it passed at this\n    /// token.\n    fn mark(&mut self, holds: fn(&mut Self) -> bool, order: u32) -> R {{\n        if !holds(self) {{\n            return self.refuse();\n        }}\n{set}        self.taken |= u64::MAX >> (63 - order);\n        Ok(())\n    }}\n\n"));
+    }
+    let tests: Vec<String> = out.match_indices("\n    fn h_").map(|(k, _)| out[k + 10..].split('(').next().unwrap_or_default().to_owned()).collect();
+    for n in tests {
+        let call = format!("Self::h_{n})");
+        let Some((_, _, body)) = item_of(&out, &format!("h_{n}")) else { continue };
+        if out.matches(&call).count() != 1 || body.contains('\n') || body.contains("me.") {
+            continue;
+        }
+        // A test that is one call of the token's look-ahead: that call where the test is asked afresh too.
+        let direct = format!("self.h_{n}()");
+        if out.contains(&direct) {
+            let one = body.trim();
+            let simple = one.strip_prefix("self.").and_then(|r| r.strip_suffix("(self.i, self.n)")).is_some_and(|f| f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            if !simple {
+                continue;
+            }
+            out = out.replace(&direct, one);
+        }
+        let Some((hs, he, _)) = item_of(&out, &format!("h_{n}")) else { continue };
+        let test = body.trim().replace("self.", "me.");
+        if test.contains("self") {
+            continue;
+        }
+        out.replace_range(hs..he, "");
+        out = out.replace(&call, &format!("|me| {test})"));
+    }
+    out
+}
+
+/// `code` with its items' `#[allow(…)]` of the lints a generated function may raise (a local it writes and never
+/// reads, a label it never breaks to, …) once for the file (`#![allow(…)]`, after its header), as the lean parser's
+/// file allows what it allows once: none at each function.
+pub(crate) fn hoisted_allows(code: &str) -> String {
+    const LINTS: [&str; 8] = ["clippy::all", "dead_code", "unreachable_code", "unused_assignments", "unused_labels", "unused_mut", "unused_parens", "unused_variables"];
+    let mut used = [false; LINTS.len()];
+    let mut out = String::new();
+    for l in code.split_inclusive('\n') {
+        let lints: Option<Vec<usize>> = l.trim().strip_prefix("#[allow(").and_then(|r| r.strip_suffix(")]")).and_then(|r| r.split(',').map(|x| LINTS.iter().position(|y| *y == x.trim())).collect());
+        match lints {
+            Some(ls) => ls.into_iter().for_each(|i| used[i] = true),
+            None => out.push_str(l),
+        }
+    }
+    if !used.contains(&true) {
+        return code.to_owned();
+    }
+    let all: Vec<&str> = LINTS.iter().zip(used).filter(|(_, u)| *u).map(|(l, _)| *l).collect();
+    let at = out.find("\n\n").map_or(0, |i| i + 2);
+    out.insert_str(at, &format!("#![allow({})]\n\n", all.join(", ")));
+    out
 }
 
 /// Tier 2's reads of a region token's fields (decision 0721 step 16): of the bytes at the token, a word of 64 at a time,
@@ -4999,3 +6152,440 @@ const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in
     }
 
 "#;
+
+/// The tests inside a line: each `if C {`, `else if C {` or `while C {` line's `C`, and each parenthesized test inside
+/// one (after `!`, `(`, or a space: no call's arguments, no macro's), as byte ranges of the line.
+fn test_slots(l: &str) -> Vec<(usize, usize)> {
+    let t = l.trim_start();
+    let lead = l.len() - t.len();
+    let Some((pre, rest)) = ["} else if ", "if ", "while ", "return ", "_ if "].iter().find_map(|p| t.strip_prefix(p).map(|r| (p.len(), r))) else { return Vec::new() };
+    // A match arm's guard (`_ if C => {`), a `return`'s value, an `if`'s or a `while`'s test.
+    let c = if t.starts_with("_ if ") {
+        rest.strip_suffix(" => {")
+    } else if t.starts_with("return ") {
+        rest.strip_suffix(';')
+    } else {
+        rest.strip_suffix(" {")
+    };
+    let Some(c) = c else { return Vec::new() };
+    let s = lead + pre;
+    let mut out = vec![(s, s + c.len())];
+    let b = c.as_bytes();
+    let mut stack = Vec::new();
+    for (i, &x) in b.iter().enumerate() {
+        match x {
+            b'(' => {
+                let before = if i > 0 { b[i - 1] } else { b' ' };
+                let before2 = if i > 1 { b[i - 2] } else { b' ' };
+                let expr = before == b' ' || before == b'(' || (before == b'!' && !(before2.is_ascii_alphanumeric() || before2 == b'_'));
+                stack.push((i, expr));
+            }
+            b')' => {
+                if let Some((o, true)) = stack.pop() {
+                    out.push((s + o + 1, s + i));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `c`'s top-level `||` parts.
+fn disjuncts(c: &str) -> Vec<&str> {
+    let b = c.as_bytes();
+    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'|' if depth == 0 && i + 1 < b.len() && b[i + 1] == b'|' => {
+                out.push(c[start..i].trim());
+                start = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(c[start..].trim());
+    out
+}
+
+/// Whether test `c` reads a local (a held scan, a pattern's `j`): a name not after `.` or `::`, no path, macro or
+/// literal.
+fn reads_local(c: &str) -> bool {
+    reads_local_but(c, "")
+}
+
+/// Whether test `c` reads a local other than `but`.
+fn reads_local_but(c: &str, but: &str) -> bool {
+    let b = c.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let qualified = s > 0 && (b[s - 1] == b'.' || b[s - 1] == b':' || b[s - 1].is_ascii_digit());
+            if !qualified && !c[i..].starts_with("::") && !c[i..].starts_with('!') && c[s..i] != *but && !["self", "true", "false", "as", "usize", "u8", "u16", "u32", "u64"].contains(&&c[s..i]) {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// The sets of a test's parts that tests ask at two places or more, each as one helper (`self.__hK()`), in `lines`:
+/// the set that saves the most bytes first, its parts gone from every test that has them all, the helper in the place
+/// of its first; then again, over the tests and helpers as they are, until none saves. A test's parts are its
+/// top-level `||` parts, which read the tokens and the marks (`held`), so their order is no answer's. The helpers'
+/// bodies, in order.
+fn shared_tests(lines: &mut [String]) -> Vec<String> {
+    // A helper of one part: 100 bytes or more; of two or more (a level's end, of its marks): 60.
+    const LONG: usize = 100;
+    const SET: usize = 60;
+    let mut helpers: Vec<String> = Vec::new();
+    loop {
+        // The sources: the lines, then the helpers (a pseudo-line `if BODY {`).
+        let mut src: Vec<String> = lines.iter().cloned().collect();
+        src.extend(helpers.iter().map(|h| format!("if {h} {{")));
+        let mut ids: HashMap<String, usize> = HashMap::new();
+        let mut slots: Vec<Vec<usize>> = Vec::new();
+        for l in &src {
+            for (a, b) in test_slots(l) {
+                let c = &l[a..b];
+                if c.len() < SET {
+                    continue;
+                }
+                let ds: Vec<usize> = disjuncts(c).into_iter().map(|d| {
+                    let n = ids.len();
+                    *ids.entry(d.to_owned()).or_insert(n)
+                }).collect();
+                slots.push(ds);
+            }
+        }
+        if slots.len() < 2 {
+            break;
+        }
+        let mut text: Vec<&str> = vec![""; ids.len()];
+        for (d, &i) in &ids {
+            text[i] = d.as_str();
+        }
+        let words = slots.len().div_ceil(64);
+        let mut has = vec![vec![0u64; words]; ids.len()];
+        for (k, s) in slots.iter().enumerate() {
+            for &d in s {
+                has[d][k / 64] |= 1 << (k % 64);
+            }
+        }
+        let mut distinct: Vec<&Vec<usize>> = slots.iter().collect();
+        distinct.sort();
+        distinct.dedup();
+        let mut best: Option<(usize, Vec<usize>)> = None;
+        let mut tried = HashSet::new();
+        for (x, a) in distinct.iter().enumerate() {
+            for b in distinct[x..].iter() {
+                let h: Vec<usize> = a.iter().copied().filter(|d| b.contains(d) && !reads_local_but(text[*d], "j")).collect();
+                let len: usize = h.iter().map(|&d| text[d].len() + 4).sum();
+                if h.is_empty() || len < if h.len() > 1 { SET } else { LONG } || !tried.insert(h.clone()) {
+                    continue;
+                }
+                let mut all = vec![!0u64; words];
+                for &d in &h {
+                    all.iter_mut().zip(&has[d]).for_each(|(x, y)| *x &= y);
+                }
+                let n: usize = all.iter().map(|w| w.count_ones() as usize).sum();
+                let saves = (n.saturating_sub(1) * len).saturating_sub(n * 12 + 120);
+                if saves > 0 && best.as_ref().is_none_or(|(s, _)| saves > *s) {
+                    best = Some((saves, h));
+                }
+            }
+        }
+        let Some((_, h)) = best else { break };
+        let k = helpers.len();
+        let set: HashSet<&str> = h.iter().map(|&d| text[d]).collect();
+        let body = h.iter().map(|&d| text[d]).collect::<Vec<_>>().join(" || ");
+        // A test at a pattern's token `j`: its argument.
+        let call = if reads_local(&body) { format!("self.__h{k}(j)") } else { format!("self.__h{k}()") };
+        let rewrite = |l: &mut String| loop {
+            let mut done = true;
+            for (a, b) in test_slots(l) {
+                let ds = disjuncts(&l[a..b]);
+                if !set.iter().all(|x| ds.contains(x)) {
+                    continue;
+                }
+                let mut parts: Vec<String> = Vec::new();
+                for d in ds {
+                    if set.contains(d) {
+                        if !parts.contains(&call) {
+                            parts.push(call.clone());
+                        }
+                    } else {
+                        parts.push(d.to_owned());
+                    }
+                }
+                l.replace_range(a..b, &parts.join(" || "));
+                done = false;
+                break;
+            }
+            if done {
+                break;
+            }
+        };
+        for l in lines.iter_mut() {
+            rewrite(l);
+        }
+        for hb in helpers.iter_mut() {
+            let mut l = format!("if {hb} {{");
+            rewrite(&mut l);
+            *hb = l["if ".len()..l.len() - 2].to_owned();
+        }
+        helpers.push(body);
+        // A helper alone in parentheses: none.
+        let paren = format!("({call})");
+        for l in lines.iter_mut() {
+            while l.contains(&paren) {
+                *l = l.replace(&paren, &call);
+            }
+        }
+        for hb in helpers.iter_mut() {
+            *hb = hb.replace(&paren, &call);
+        }
+    }
+    helpers
+}
+
+/// The questions' settings (`self.asks = asks & keep | set`, as the passes read them) as the lean parser writes a
+/// value: `set` where none is kept, `asks & keep` where none is set.
+fn asks_values(out: String) -> String {
+    let mut text = String::with_capacity(out.len());
+    for l in out.lines() {
+        let t = l.trim_start();
+        let lead = &l[..l.len() - t.len()];
+        let value = ["self.asks = asks & ", "self.asks = level_asks & "].iter().find_map(|p| {
+            let r = t.strip_prefix(p)?.strip_suffix(';')?;
+            let (k, s) = r.split_once(" | ")?;
+            let v = if p.contains("level") { "level_asks" } else { "asks" };
+            Some(match (k, s) {
+                ("0x0", s) => s.to_owned(),
+                (k, "0x0") => format!("{v} & {k}"),
+                _ => return None,
+            })
+        });
+        match value {
+            Some(v) => {
+                text.push_str(lead);
+                text.push_str(&format!("self.asks = {v};"));
+            }
+            None => text.push_str(l),
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The decisions' empty arms, as the lean parser writes none: `if A {} else if B { … }` (B's arm the last) as
+/// `if !A && B { … }`, `if A {} else { … }` as `if !A { … }`, both of A then B as before; a last `else if A {}` gone
+/// where A reads only the tokens and the marks (no pattern, which writes `keep_at`, nor a trial).
+fn empty_arms(out: String) -> String {
+    let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let cond = |l: &str| -> Option<(String, String)> {
+        let t = l.trim_start();
+        let (pre, rest) = if let Some(r) = t.strip_prefix("} else if ") { ("} else ", r) } else { ("", t.strip_prefix("if ")?) };
+        Some((pre.to_owned(), rest.strip_suffix(" {")?.to_owned()))
+    };
+    let pure = |c: &str| !["self.pat_", "self.nx_", "self.ahead_", "self.starts_", "self.reads_", "self.trial", "self.__h"].iter().any(|p| c.contains(p));
+    let paren = |c: &str| if disjuncts(c).len() > 1 { format!("({c})") } else { c.to_owned() };
+    // An empty `else`: nothing.
+    let mut k = 0;
+    while k + 1 < lines.len() {
+        if lines[k].trim() == "} else {" && lines[k + 1].trim() == "}" && indent(&lines[k]) == indent(&lines[k + 1]) {
+            lines.remove(k + 1);
+            lines[k] = format!("{}}}", " ".repeat(indent(&lines[k])));
+        } else {
+            k += 1;
+        }
+    }
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let at = indent(&lines[i]);
+        let next = lines[i + 1].clone();
+        let Some((pre, a)) = cond(&lines[i]) else {
+            i += 1;
+            continue;
+        };
+        if indent(&next) != at {
+            i += 1;
+            continue;
+        }
+        let lead = " ".repeat(at);
+        let nt = next.trim_start();
+        if nt == "} else {" {
+            lines[i] = format!("{lead}{pre}if {} {{", negated(&a));
+            lines.remove(i + 1);
+            continue;
+        }
+        if let Some(b) = nt.strip_prefix("} else if ").and_then(|r| r.strip_suffix(" {")) {
+            // B's arm the last: its `}` at this indent, no `else` after it.
+            let end = (i + 2..lines.len()).find(|&k| indent(&lines[k]) == at && lines[k].trim_start().starts_with('}'));
+            if end.is_some_and(|k| lines[k].trim() == "}") {
+                lines[i] = format!("{lead}{pre}if {} && {} {{", negated(&a), paren(b));
+                lines.remove(i + 1);
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if nt == "}" && pre == "} else " && pure(&a) {
+            lines[i] = format!("{lead}}}");
+            lines.remove(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+/// The parts of a test that compare one word or kind (`self.word_at(j) == w::A || self.word_at(j) == w::B`, and
+/// `matches!` of it) one `matches!`, where the first of them is, as the lean parser writes a set of tokens. The parts
+/// read the tokens alone, so their order is no answer's.
+fn word_sets(out: String) -> String {
+    // A part's subject and its patterns: `S == P` or `matches!(S, P)`, `S` a word's or a kind's read.
+    fn split(d: &str) -> Option<(&str, &str)> {
+        let subject = |x: &str| ["self.word", "self.kind"].iter().any(|p| x.starts_with(p)) && !x.contains(' ');
+        let path = |x: &str| x.split(" | ").all(|p| p.split("..=").all(|q| (q.starts_with("w::") || q.starts_with("t::")) && q[3..].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')));
+        if let Some(r) = d.strip_prefix("matches!(").and_then(|r| r.strip_suffix(')')) {
+            let (a, b) = r.split_once(", ")?;
+            return (subject(a) && path(b)).then_some((a, b));
+        }
+        let (a, b) = d.split_once(" == ")?;
+        (subject(a) && path(b)).then_some((a, b))
+    }
+    let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    for l in lines.iter_mut() {
+        'again: loop {
+            for (a, b) in test_slots(l) {
+                let ds = disjuncts(&l[a..b]);
+                if ds.len() < 2 {
+                    continue;
+                }
+                let subs: Vec<Option<(&str, &str)>> = ds.iter().map(|d| split(d)).collect();
+                let Some(s0) = subs.iter().flatten().map(|x| x.0).find(|s| subs.iter().flatten().filter(|x| x.0 == *s).count() > 1) else { continue };
+                let pats: Vec<&str> = subs.iter().flatten().filter(|x| x.0 == s0).map(|x| x.1).collect();
+                let mut parts: Vec<String> = Vec::new();
+                let mut put = false;
+                for (d, x) in ds.iter().zip(&subs) {
+                    match x {
+                        Some((sj, _)) if *sj == s0 => {
+                            if !put {
+                                parts.push(format!("matches!({s0}, {})", pats.join(" | ")));
+                                put = true;
+                            }
+                        }
+                        _ => parts.push((*d).to_owned()),
+                    }
+                }
+                let new = parts.join(" || ");
+                l.replace_range(a..b, &new);
+                continue 'again;
+            }
+            break;
+        }
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+/// `!c` as the lean parser writes it: `a != b` for one compare, `!f(…)` for one call, else `!(c)`.
+fn negated(c: &str) -> String {
+    let top = |c: &str, op: &str| {
+        let (b, mut depth) = (c.as_bytes(), 0i32);
+        let mut at = Vec::new();
+        for i in 0..b.len() {
+            match b[i] {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                _ if depth == 0 && c[i..].starts_with(op) => at.push(i),
+                _ => {}
+            }
+        }
+        at
+    };
+    let ops = ["&&", "||", "<", ">", "!=", "+", "-", "&", "|"];
+    let eq = top(c, " == ");
+    if eq.len() == 1 && ops.iter().all(|o| top(c, o).is_empty()) {
+        return format!("{} != {}", &c[..eq[0]], &c[eq[0] + 4..]);
+    }
+    let plain = eq.is_empty() && !c.contains(' ') || (moves::one_group(&c[c.find('(').unwrap_or(0)..]) && !c[..c.find('(').unwrap_or(0)].contains(' '));
+    if plain && !c.starts_with('!') {
+        return format!("!{c}");
+    }
+    format!("!({c})")
+}
+
+/// The trees of the token marks' runs (`G::runs`): each node's function by its runs' key, the nodes two branches
+/// reach (`shared`), and the functions still to write.
+/// Whether no token run choices `choices` take is one element `f` takes (its first test): `f` takes only words no
+/// choice takes, and words of punctuation where a choice is a kind (a kind's token is never one of them), or it takes
+/// the file's end; a `~(…)` of the choices excludes every word `f` takes.
+fn disjoint(choices: &[TokenElem], f: &[TokenElem]) -> bool {
+    let mut words: Vec<&[u8]> = Vec::new();
+    for x in f {
+        match x {
+            TokenElem::Word(w) => words.push(w),
+            TokenElem::End | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => {}
+            _ => return false,
+        }
+    }
+    let punct = |w: &[u8]| w.iter().all(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'"' && *b != b'\'' && *b != b'`');
+    let mut taken: Vec<&[u8]> = Vec::new();
+    let mut kinds = false;
+    for x in choices {
+        match x {
+            TokenElem::Word(w) => taken.push(w),
+            TokenElem::Kind(_) => kinds = true,
+            TokenElem::Not(inner) if choices.len() == 1 => {
+                return words.iter().all(|w| inner.iter().any(|i| matches!(i, TokenElem::Word(x) if x == w)));
+            }
+            TokenElem::With(_) | TokenElem::Without(_) => {}
+            _ => return false,
+        }
+    }
+    words.iter().all(|w| !taken.contains(w) && (!kinds || punct(w)))
+}
+
+#[derive(Default)]
+struct Trie {
+    names: HashMap<String, String>,
+    shared: HashSet<String>,
+    todo: Vec<(String, Vec<Vec<Vec<TokenElem>>>)>,
+    /// The bracket scans its branches call (`scan_fn`), each one's code.
+    scans: Vec<String>,
+}
+
+/// A node's key: its runs, in no order.
+fn node_key(seqs: &[&[Vec<TokenElem>]]) -> String {
+    let mut key: Vec<String> = seqs.iter().map(|q| format!("{q:?}")).collect();
+    key.sort();
+    key.dedup();
+    key.join("\n")
+}
+
+/// Byte `b` as a Rust byte literal.
+fn byte_lit(b: u8) -> String {
+    match b {
+        b'\\' => "b'\\\\'".to_owned(),
+        b'\'' => "b'\\''".to_owned(),
+        0x21..=0x7e => format!("b'{}'", b as char),
+        _ => format!("{b:#04x}"),
+    }
+}

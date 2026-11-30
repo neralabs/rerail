@@ -38,14 +38,38 @@ tier 2's form from its loop's text (`run`), appended to the tier:
 - **The walk from any place** (`run_range`): the serial loop with an exit at each place at or past the chunk's end
   (the `'run` and `'ret` loops' heads, and each list's `continue 'lN` made place `N`), its refusals and its end a
   `Stop`, and through `Out` (the writer's cursor, or `Count`, the nodes counted).
-- **A chunk may close more than it opens.** A close below what a lane knows of the nest reads the place the level
-  returns to (`st = ret[depth]`): the lane stops there (`Stop::Read`) and goes on once for each place a level returns
-  to (`RETS`: 3, 6, 7). What it read is its class (`kc`, innermost first); what it leaves open is `p`.
-- **The depth is a prefix sum** of each record's opener and closer (`depths`), a fact of the bytes, so a lane's depth
+- **A chunk may close more than it opens: its closers are anti-opens** (the user, 2026-11-27: "closing should be
+  implemented as accumulating anti-opens as a mirror operation, not as something different"; the design page
+  "Closing as anti-opens"). An open pushes a return place that is a fact of the level it is in, not of its opener:
+  the root's 7, an object's 3, an array's 6 (`CONT`, by the level's kind, the root last), and a chunk's first record
+  is at its innermost level's cycle place (`CYCLE`: an object's 2, an array's 5). The generator derives both from
+  the loop's text: a return place's arm takes its kind's closer (the arm with none is the root's), and its separator
+  goes to the kind's cycle place; a grammar where an arm takes two kinds' closers, or a kind lacks either, is refused.
+- **The bracket scan** (`kinds`): each chunk's word (`Word::of`) is its unmatched closers' kinds in file order (its
+  anti-opens) and the openers it leaves open; two words compose by cancelling the second's anti-opens against the
+  first's opens, innermost first (`Word::then`, the bracket monoid), a mismatched pair breaking the word. Down its
+  tree each chunk gets the open levels' kinds at its first record (`kinds_after`), kept to its anti-opens and the
+  innermost one (`kinds_keep`). It reads each record's first byte only, as `depths` does, before any walk.
+- **One walk a chunk** (`span`): from `CYCLE` of its innermost kind, its levels' places `CONT` of the kinds its
+  anti-opens close, so it never reads a level it does not know and never forks. What it leaves is a span of the
+  writer's frames (`Span`): the frames it closes below its entry and what it writes into them (its anti-frames,
+  `fkc`, `touch`), those it leaves open (`pf`), its nodes, its last start, its exit or end. The forked form it
+  replaces walked each chunk once for each of its start places and each place a closed level could return to, and
+  folded the lanes and their refusals; in a nest 1,023 deep its summaries held 513 lanes before the folding.
+- **The refusal is the first chunk that ended.** The chunk holding the first bracket mismatch has the serial walk's
+  entry (every bracket before it is the serial walk's levels), so its walk refuses as the serial walk does; the
+  frame scan goes on from a span that ended as itself, so it never reaches a chunk past it with no kinds.
+- **The depth is a prefix sum** of each record's opener and closer (`depths`), a fact of the bytes, so a walk's depth
   is the file's and the loop's `DEPTH` test is the serial one. A chunk deeper than `DEPTH` is past a refusal.
-- **Pass 3** (`entries`) composes the summaries by Hillis and Steele's scan, as tier 1's `entries`: a lane goes on in
-  the next range's lanes entered at its place whose closed levels are the ones it leaves open (`then`). The lanes
-  carry their nodes, so the scan gives each chunk its first node number with its state.
+- **Pass 3** (`entries`) is Blelloch's work-efficient scan, for both scans (`tree_of`, `down`): the values' tree up,
+  a node the composition of two below; then the states down it (the root's the file's start; a left child's its
+  parent's, a right child's its parent's through its left sibling's value). The frame scan (`Span::then`,
+  `at_after`) gives each chunk its first node number, its open frames and the start before it; each chunk's levels'
+  places are then `CONT` of its kinds. Hillis and Steele's scan, first, made every chunk's prefix a value in every
+  round: in the 1,023-deep nest its last rounds held the square of the chunks.
+- **A state holds what its range reads** (`kinds_keep`, `at_keep`): as many innermost levels as its chunk closes
+  below its start and as many frames as it closes and then writes into, not the whole nest. Pass 2 places the levels
+  at their depths.
 
 The helpers that write (`open`, `leaf`, `leaf_in`, `token`, `close`, `string`, `value_primitive`) are generic over
 `Out`. The serial walk calls them with the cursor, as before.
@@ -53,7 +77,8 @@ The helpers that write (`open`, `leaf`, `leaf_in`, `token`, `close`, `string`, `
 ### 2. Pass 2: the tape from each chunk's entry
 
 The writer's cursor holds the frames of the open nodes (node, children so far, last child, start) and makes and
-settles blocks in node order. So the lanes carry what a range does to them, as they carry the nest:
+settles blocks in node order. So a chunk's span carries what its range does to them, its anti-frames the mirror of
+its frames, as its word carries the nest's brackets:
 
 - the frames it closes of its entry's (`fkc`), what it writes into those (`touch`: children added, the last), and the
   frames it leaves open (`pf`), their nodes from the range's first; the last node's start (`last_start`). `Shadow` is
@@ -93,7 +118,104 @@ records' mask from their union, and their masks live in pass 2 alone (the serial
   the count, which would reach the next chunk's records.
 - `lex_chunked` is `lex_typed`'s records.
 
-### 4. Every chunk on its own, in any order
+### 4. Stage 2: every token on its own
+
+The token pass (`tokens`) reads each token of the primitive's (`value`'s alternatives that call no level: strings,
+words, numbers) from each type's records, in any order, each one on its own (`token_at`): the primitive run at the
+token's record through `Tok`, an `Out` that keeps its first node's number (the primitive's alternatives numbered 0..),
+its nodes and the last one's start, or the byte the token is refused at. The records it reads are those whose first
+byte is one of the primitive's arms' (`TOKEN_FIRSTS`, from the arms' patterns).
+
+Every helper that takes a token's record (`string`, the primitive) asks its `Out` first (`known`): pass 1's `Shadow`
+answers from the token pass and adds the token's nodes as one child of the open node (`skip`), so pass 1 reads no
+token's bytes. The writer's cursor answers `None`, so pass 2 writes each token's nodes as the serial walk does, and the
+oracle (`serial_entries`) reads each token itself.
+
+### 5. The greedy LZ4 encoder
+
+`ukl/lz4_encode.h` (`ukl_lz4_encode_sg`): a block encoded by one SIMD group, LZ4's fast parse. The walk is the
+group's, in step: from its place the lanes take a window of positions, a position a lane; a position's candidate is
+the latest earlier one with its word's hash (the nearest lane below with an equal hash, by `ukl_sg_match`, else the
+table's, in threadgroup memory); the first lane whose candidate holds its word within 64 KB starts the match (a
+ballot), every position up to it goes in the table, and the walk goes on past the match. So the parse is the serial
+one at every width and on every backend: each position looked up and then put in the table, the first match taken,
+the positions inside a match skipped. A match is measured a byte a lane, literals copied a byte a lane, and LZ4's
+limits hold (no match in the last 12 bytes, the last 5 literals), so LZ4's own decoder takes the block.
+
+**The 16z pieces** (S6). A tape from the middle has every block made first and none final while chunks write, so
+its 16z is made from the finished format 16 tape (`f16::z_of`), every piece on its own: block `b`'s piece `q` is read
+where it lies (array `q`'s column at the block's rows, then side list `q`'s part `b`), and stored LZ4 where that saves
+a tenth, else raw (no repeats, which the reader does not need). The tail is the tape's regions (its part starts, its
+checkpoints in node order, its newline index), then the piece index. `Tape16Z::from_bytes` takes it as the CPU
+writer's.
+
+On the device a SIMD group encodes a piece from its two places (`ukl_lz4_encode2_sg`, `UklLz4Spans`), nothing joined:
+once counting (`write` false: its length alone), then, after a scan of the lengths, written at its place. The
+encoder's room check is exact, so a piece given the room its count found fits it. `f16::lz4_greedy` is the serial
+parse, the one reference the device and `z_of` are held to.
+
+### 6. Tier 1's passes as UKL: a printer of its Rust's lines
+
+Tier 1's passes are written in a narrow form: words of 64 bits a block, the 64-byte blocks' operations of
+`rerail_simd8::portable` (`s::`), loops over the blocks and the lanes, and a few shapes of their own (a lane met, a
+lane's end, the pass's verdict). `bitlex_lex_rust::ukl::tier1` reads its functions (`lane_carries`, `write_exact`,
+`write_numbers`, `stage1_ends`, `stage1_from`) line by line and prints each line as UKL: its expressions parsed and
+printed with every operation in parentheses (Rust's `&` binds tighter than `==`; C's does not), each binding's type
+from its value, a name bound again in its own scope assigned. A line it does not know is an error, so the form stays
+closed: a change to tier 1 the printer does not take fails `json_rust_is_current`, never a kernel. `<ukl/blx64.h>` is
+the block's operations as `s::` defines them, on a block of eight 64-bit words (SWAR): a byte is reached by a shift of
+its word, and a 16-byte table is read once into two words, each byte's entry shifted out (a shuffle in registers). A
+first form, a 64-byte array a block, ran right on the CPU and the M1 Max, but the M3's back end read the bytes written
+into it back with each pair swapped (byte `i` as `i ^ 1`; a probe of the first block's masks showed it), whatever the
+indexes' masks (decision 0540's fix): the words are the GPU's own form of a block, and run right on both.
+
+The kernels are printed with it, a thread a chunk: `json_t1_ends` (pass 1, each lane's end) and `json_t1_from` (pass
+2, counting, or writing each record at its index and each type's records' numbers into one buffer, each type's list
+after the types before it). `json_aot/src/tier1.uglykl` is the printer's, held to it by `json_rust_is_current`
+(`TIER1_UKL`).
+
+The token pass (stage 2, section 4) is printed the same way (`bitlex_lex_rust::ukl::tier2_tokens`): the
+primitive's helpers (`string`, `value_primitive`, the number's check, their tables), each walk helper printed once for
+each `Out` it runs with (here the pass's `Tok`), a `Result<usize, u32>` as a struct (`?` its test hoisted before the
+line), a `match` as tests in turn (C's `switch` would take `break`), and the `known` short cut dropped for an `Out` that
+keeps no answers. Its kernel `json_t2_tokens` reads a token a thread, at each record of tier 1's type lists as
+`json_t1_from` writes them.
+
+Pass 2 is printed with it, in one program (`json_aot/src/tier2.uglykl`, `TIER2_UKL`): the walk from a place
+(`run_range`) and its helpers, for the writer's cursor from the middle, `<ukl/writer_mid.h>`: `writer16`'s
+`Cursor<X, true>` op for op. Chunks write next to each other in one block, so each cell is stored at its width alone
+(a byte at a time), and a side-list mask's 64-bit word takes two 32-bit atomic ors (Metal has none of 64 bits). A
+labelled loop's `continue` past the innermost loop sets a jump word and leaves each loop up to the one it names (Metal
+has no `goto`). Its kernel `json_t2_write` runs a chunk a thread from its state: its frames copied into the chunk's
+room, as `resume` writes them, its levels into its row of the levels' room.
+
+The bracket scan and pass 1 are printed with them. `json_t2_words` makes each chunk's word, a thread a chunk, from
+its records' first bytes (`json_t2_bracket`, from the Rust's `bracket`); the words' scan runs on the scan kernels
+below. `json_t2_spans` is a chunk's one walk, a thread a chunk: the walk and its helpers again, for `Shadow`
+(`{p}Sh`, the writer's frames kept without writing, the token pass's answers read through its `known`), from the
+place and levels its kinds give (`json_t2_cycle`, `json_t2_cont`). Every value is a record of words in a pool taken
+by an atomic bump (`<ukl/middle.h>`'s layouts: a word, kinds, a span, a state); a chunk's frames and its writes into
+its entry's are placed by its first record and its number, so no chunk's room meets another's. A value past the pool
+is `FULL`, and the run is made again with more.
+
+Pass 3 is one set of scan kernels for both scans (`json_t2_up`, `json_t2_root`, `json_t2_down`, `op` naming the
+scan): the tree up, a level a launch, a node the composition of two below (`ukl_word_then`, `ukl_span_then`), the
+last of an odd level its child's offset (the same record, not a copy of it); the file's start at the top and the
+file's end through the root; then the states down it, a level a launch, a right child's through its left sibling
+(`ukl_kinds_after`, `ukl_at_after`), each as its range reads it (`ukl_kinds_keep`, `ukl_at_keep`). `json_t2_levels`
+puts each chunk's levels' places into its state. A state no scan meets is `NONE`, one past the room `FULL`. The
+launches are each tree's height twice, plus three: the phases on one persistent grid make them a fixed count.
+
+Pass 2 reads each chunk's state where pass 3 left it in the pool (`json_t2_write`): its frames into the chunk's room
+(placed by its first record and its number, as pass 1's), its levels into its row. The blocks are made on the device
+before it (`json_t2_blocks`, `<ukl/writer_mid.h>`'s `ukl_wmid_make_block`, a thread a block: a fresh format 16
+writer's block `b` is at a place of `b` alone, so every block at once, as many as the file's end state's nodes fill),
+and the tape ended after it (`json_t2_ended`: each block's side lists counted from their masks, the state's nodes and
+last start the end state's). So passes 1, 3 and 2 run with nothing read by the host between them, in one command
+buffer. The host sets the writer's room before (`reserve_run`, for the most nodes the file's records and bytes can
+have) and finishes the tape after (`finish`).
+
+### 7. Every chunk on its own, in any order
 
 The user (2026-11-27): "run the blocks in random order (including the prefix sum). This should allow us to validate the
 shape." Every pass of both tiers runs its chunks in the order an `Order` gives (a permutation asked each time a pass
@@ -103,27 +225,224 @@ runs them), and each round of every scan too (`each`, `scan`: Hillis and Steele'
   writes (`lex_typed_in`);
 - tier 2: the chunks' starts (each run of `size` records finds its own first record after a separator, placed by a
   prefix sum of the runs that have one), the depths (each chunk's sum of openers and closers, then their scan), pass
-  1 (`summaries`), pass 3 (`entries`), and pass 2's count and writes (`parse_middle`).
+  the bracket scan (`kinds`), pass 1 and pass 3 (`entries`), and pass 2's count and writes (`parse_middle`).
 
 The tests run them in seeded random orders, a new permutation at each ask: the answers are the serial ones. So no
 chunk reads what another wrote but through a scan's rounds, and the shape is the device's: one launch a pass or a
 scan round, each chunk a thread or a group.
 
-### 5. Still to build (the design's stages)
+### 8. Two programs, a launch a phase, the tape finished and stored as 16z on the device
 
-- Stage 2's token pass, one thread a token from each type's records.
-- The greedy LZ4 encoder (`ukl/lz4_encode.h`) and the 16z pieces.
-- The UKL printers in `bitlex_lex_rust` and `one_loop`, the phases on the work queue, and Metal.
+The user (2026-11-27): "Chunk starts and depths computed on the device. The passes run with a fixed number of launches:
+today they take each tree's height twice plus three. The tape finished on the device, then the LZ4 encoding of its
+blocks." Built as two programs:
+
+- `<ukl/middle_run.h>`: every pass of tier 2 from tier 1's records and the token pass's answers to the finished format
+  16 tape, in eleven phases. RUNS: each run's first record after a separator, a leaf of the runs' scan. STARTS: each
+  chunk's start placed. WORDS: each chunk's bracket word and depth change, leaves of the bracket and depth scans.
+  KINDS: each chunk's kinds and depth. SPANS: each chunk's one walk, a leaf of the spans' scan, whose root says the
+  verdict, the nodes and the blocks. STATES: each chunk's state, and the tape's blocks made. COUNT and WRITE: pass 2.
+  END: the blocks ended, the last to end checking the state (`ended`). FIN: each block final (presence by atomics), a
+  leaf of the blocks' scan, whose root lays the tail. LAY: each block's side lists, part starts, faults and presence
+  words where they go, and the newline index.
+- `<ukl/z16_run.h>`: the finished tape stored as 16z where it lies, in two phases. COUNT: each piece counted by a SIMD
+  group's greedy parse (stopping at nine tenths of its bytes), the last to arrive laying the tape out (a scan of the
+  lengths, the head, the piece index). WRITE: each piece at its place with its block's checkpoints, and the tail's
+  part starts and newline index, 4 KB an item.
+
+A phase is a launch, and its items are taken by the launch's SIMD groups by ticket from the count the phases before
+it set (the user, 2026-11-27, of the options: "A launch per phase"). So the launches are a fixed eleven and two, and
+every phase has the whole grid. A scan's tree goes up by arrivals within its leaves' phase (the second child composes
+the parent, the root stores the state at the top and after the file). A later phase gives each leaf its state by
+walking down from the top to it, each step the down-sweep's (a left child its parent's state, a right one its
+parent's after its left sibling's value, each kept to what the child reads), so no level waits for another.
+
+The first form, one persistent dispatch on a work queue whose workers end when they find it empty (decision 0540 step
+7), ran a phase that starts from one item (a root, a fan's first item) on the one SIMD group still running: on the M3
+Max, 2 MB of JSON took 587 ms of GPU in tier 2 and 78 ms in 16z, whatever the groups.
+
+The phases are three kernels of `<ukl/middle_run.h>`, each its phases a constant mask so it holds their code alone:
+pass 1's walks (`json_t2_run_walk`), pass 2's (`json_t2_run_write`, its count and writes one walk), and the rest
+(`json_t2_run_scan`). Compiled cold on the M3 Max (a load average of 10): 0.6 s, 0.9 s and 16.4 s, every kernel 17.9 s.
+A kernel a phase compiled pass 2's walk twice (19 and 20 s); one kernel of every phase took 39 to 67 s.
+
+The host's side is `Writer::reserve_device_finish` (room for the tail) and `Writer::finished_on_device` (the tape taken
+from the region as the device left it, no op run).
+
+### 9. Timings (2026-11-27)
+
+`json_tier2_timings`, `--profile profiling`: a 2,097,222-byte file, 602,915 records, its tape 2,678,063 bytes, its 16z
+467,904; warm, the best of 3. The device's are GPU time by its clock (`gpu_seconds_awaited`); the farm hosts ran other
+work (the M3 Max at a load average of 10, the M1 Max at 9 to 20).
+
+| CPU, one thread | M3 Max | M1 Max |
+|---|---|---|
+| tier 1 (`lex`) | 0.41 ms | 0.54 ms |
+| the token pass | 4.9 ms | 5.6 ms |
+| tier 2's serial walk into the writer | 81 to 86 ms | 94 ms |
+| its finish | 0.25 to 0.29 ms | 0.08 ms |
+| `z_of` | 3.1 ms | 2.7 ms |
+
+| Metal, GPU time, 512 groups of 64 threads | M3 Max | M1 Max |
+|---|---|---|
+| tier 2 to the finished tape, chunks of 16 records (11 launches) | 8.4 ms | 18.4 ms |
+| chunks of 64 | 7.4 ms | 19.0 ms |
+| chunks of 256 | 14.0 ms | 47.5 ms |
+| 16z (2 launches) | 1.2 to 2.0 ms | 2.2 ms |
+
+On the M3 Max, at 64 groups tier 2 took 11.6 to 17.2 ms and 16z 2.1 ms; at 2,048, 7.8 to 13.8 ms and 1.2 to 1.7 ms.
+
+### 10. The whole chain from the bytes on the device
+
+The user (2026-11-27): "which part of parsing JSON on the GPU meant parsing JSON on the CPU?" The timings above fed
+tier 2 tier 1's records and the token pass's answers computed on the host. Now nothing but the source and its
+length goes to the device:
+
+- `<ukl/body/lex_run.h>` (`json_t1_lex`), tier 1 in three phases, a launch each, the scans of `lex_typed_in` on the
+  device. ENDS: pass 1, each chunk's end lane from each entry lane, a map, a leaf of the maps' scan. COUNT: each
+  chunk's entry (the maps before it composed, walked down from the top, applied to the file's start lane), pass 2
+  counting, a leaf of the counts' scan, whose root says the totals and ends the records. WRITE: each chunk's places
+  (walked down; each type's list after the types before it), pass 2 writing the records and the types' records, and
+  each of its records' token none.
+- The token pass (`json_t2_tokens`), a thread a typed record, as many as tier 1's pool says.
+- Tier 2's kernels read the records and the refusal from tier 1's pool's header (`<ukl/lex_pool.h>`); a refused file
+  gives every phase no items.
+
+The host sizes every buffer by the file's length alone (a file of `n` bytes has at most `n + 1` records), so the
+rooms are bounds, not the records' counts.
+
+On the M3 Max (`json_tier2_timings`, the same 2 MB file, 512 groups, a load average of 6), GPU time:
+
+| | chunks of 16 records | 64 | 256 |
+|---|---|---|---|
+| tier 1 and the token pass (4 launches) | 1.4 ms | 2.3 ms | 1.5 ms |
+| tier 2 to the finished tape (11 launches) | 10.3 ms | 8.7 ms | 13.3 ms |
+| 16z (2 launches) | 1.8 ms | 2.0 ms | 1.2 ms |
+| all | 13.5 ms | 13.0 ms | 16.0 ms |
+
+One CPU thread, the same steps: tier 1 0.41 ms, the token pass 4.4 ms, tier 2's serial walk 77 ms, its finish
+0.17 ms, `z_of` 2.7 ms: 85 ms.
+
+That CPU figure is a low bar: its 77 ms is mostly a new writer made each round (`json_writer`), not the walk. The fair
+CPU paths keep their writer from round to round and give its tape back (`recycle`), as `three_parsers_phase_by_phase`
+does. `json_tier2_timings` now times them beside the device, on the same machine in the same run. This Mac (the M3
+Max's connection was lost, so the run fell back here, under the edit loop's load, a load average of 53):
+
+| one CPU thread, writer kept | to 16 | to 16z |
+|---|---|---|
+| the lean parser (simdjson's stage 1 and the kernel's walk, in Rust), its events to format 16's writer | 14.1 ms | 40.3 ms |
+| Bitlex's tiers (`rerail_json_aot::parse`) | 8.2 ms | 11.8 ms |
+
+| the device, the same run | chunks of 16 | 64 | 256 |
+|---|---|---|---|
+| bytes to 16z, GPU time | 8.3 ms | 11.6 ms | 20.9 ms |
+| wall, with the test's buffers | 389 ms | 358 ms | 400 ms |
+
+So against the fair CPU path the device is 1.4 times one thread at best (8.3 against 11.8 ms), not 10 times, and
+its wall time is 30 times the CPU's: the buffers sized by the length alone (about 1 GB for 2 MB) are made and
+mapped each run. The work to close it: buffers sized by what tier 1 finds, kept from file to file as the CPU's
+writer is, and tier 2's walk (5.5 to 19 ms, most of the GPU time) made cheaper.
+
+### 11. Rooms, wall time, the GPU's counters, batches, and 16z's matches (2026-11-27)
+
+The user, after §10: size for the average case times two and a bit, not the worst; keep the buffers (pinned) and
+never zero them; past a room, bail with the memory actually needed and run again. Then find what the wall time is,
+look at what the GPU does with Instruments, fill the GPU, and look at suffix arrays and the matrix units for 16z.
+
+**The wall time** was the host. Each run made about 1 GB of new buffers. Tier 2's pool alone, 537 MB, was built on
+the host and copied in, and the writer's 338 MB region was built and copied twice: 240–300 ms of a 270–360 ms wall.
+
+- The buffers are kept from file to file (`Kept`), grown by a quarter only when a file needs more, never zeroed.
+  A run writes its header and layout. The writer's region gets the state and each part's bytes in use
+  (`device_region_into`), not its room, since the writer's ops write before they read. The tests poison every new
+  buffer with 0xa5 (`RERAIL_T2_POISON`) and stay byte-exact.
+- The trees' arrivals exchange a per-run epoch into a buffer that only ever holds epochs (`ukl_run_meet`,
+  `ukl_lex_meet`): the second arrival finds it there, so no counter is reset between runs.
+- The rooms are twice the average so far and a bit: tier 1's records (0.3 a byte before any file), tier 2's pool
+  (half a word a record and 350 a run, scaled by what runs used). Tier 1 past its room says the records it needs
+  (`UKL_LEX_SHORT`) and writes nothing; tier 2's pool counts the words it took past its room. The host runs again
+  with what they said. The writes test starts from averages far too small and checks the bails happen.
+- The node room is the records plus the tokens' nodes, summed by the token pass a SIMD group at a time (it had run
+  one thread a group), and checked on the device.
+- One writer is kept too. With all of it, bytes to 16z on the M3 Max: 8.0 ms of wall, 15 µs of it the host's
+  before tier 2.
+
+**The counters.** The M3 Max and the M5 refuse Instruments' GPU counters ("Selected counter profile is not
+supported"); the M1 Max gives them. One 2 MB file ran at 2–6% compute occupancy, 3–6% ALU, under 10% bandwidth.
+The last 5.3 ms of tier 2's 14.5 ms ran at 0.6% occupancy: FIN set three device-wide atomic ORs a node into the
+document's presence words, the same few words for every block. A block now gathers its bits in registers and ORs
+each word once: FIN 2.8 → 1.8 ms at 16 records a chunk, 2.5 → 0.8 at 64, 2.0 → 0.5 at 256 (M3 Max).
+
+**Batches.** The device's queue has concurrent compute encoders and barriers (`set_concurrent`, `barrier`), and
+`batch` launches each phase of every file, then a barrier. Each file keeps its own buffers.
+`json_batch_gives_each_files_tape` checks each file's tape and 16z, twice over kept buffers. On the M3 Max
+(`json_batch_timings`), against Bitlex's CPU path to 16z on every core, a file a thread, each thread's writer kept:
+
+| files | the device, wall | GPU | the CPU's cores |
+|---|---|---|---|
+| 1 of 2 MB | 241–320 MB/s | 292–353 MB/s | 235–243 MB/s (1 thread) |
+| 2 of 2 MB | 492 MB/s | 542 MB/s | 453 MB/s |
+| 8 of 2 MB | 698–745 MB/s | 772–813 MB/s | 1,196–1,321 MB/s |
+| 16 of 2 MB | 765 MB/s | 812 MB/s | (one run of 183 MB/s, an outlier, not rerun) |
+| 256 of 64 KB | 448–522 MB/s | 552–652 MB/s | 1,454–2,156 MB/s |
+
+The device saturates near 800 MB/s from 8 files on; 256 to 2,048 groups a launch change nothing. The counters with
+8 files (M1 Max) say why. Occupancy stays at 14–18%, though every kernel allows 1,024 threads a group, so registers
+are not the bound. The walks (pass 2's count and write) are latency-bound: one lane a chunk, serial and divergent,
+8% ALU. One stretch runs at 58% MMU limiter and 78% write bandwidth: scattered writes over about 650 MB of buffers a
+file miss the TLB. Those are the shape of tier 2, not its launch: the next gains are a walk data-parallel by record,
+not by chunk, and buffers a few times the tape, not a hundred.
+
+**16z's matches** (`json_16z_match_finders`, the 2 MB file's tape of 2,678,063 bytes):
+
+| encoder | 16z bytes | CPU |
+|---|---|---|
+| the device's greedy parse (`lz4_greedy`) | 467,904 | 2.6 ms |
+| LZ4's fast parse | 467,668 | 1.0 ms |
+| LZ4 HC, level 9 | 452,500 | 7.7 ms |
+| LZ4 HC, level 12 (the optimal parse) | 451,748 | 32.6 ms |
+| one LZ4 stream for the whole tape, fast | 294,901 | |
+| one LZ4 stream for the whole tape, HC 12 | 270,541 | |
+
+The best a match finder could do within a piece, a suffix array or the matrix units among them, is 3.5%. Matches
+across pieces are worth 37%. So a suffix array pays only over bytes shared by the pieces (a dictionary for the
+tape, built once and searched by every piece at once), and that is a change to 16z's format. The matrix units
+multiply small float matrices; finding byte matches in them would spend a 256-wide one-hot product on each
+comparison a SIMD group's ballot makes in one instruction, so they are not a fit.
 
 ## Tests
 
 `rerail-json-aot`'s `tier2_entries_are_the_serial_walks`: 410 files (the stage-1 cases and `trees()`: lists of
 objects and arrays, nests 40, 1,023 and 1,025 deep, empty levels, and the closer, separator and value refusals), in
-chunks of 1, 2, 3 and 16 records, 11,813 chunks. Each chunk's state from pass 3 (place, record, depth, levels'
-places, nodes before, the file's end) is the serial walk's there, and the walk chunk after chunk ends as `parse`
-does. At most 16 lanes a chunk. `rerail-parser-tests`' `json_rust_is_current` holds the tier to the generator, its
+chunks of 1, 2, 3 and 16 records, 11,972 chunks, every pass in a random order. Each chunk's state from pass 3
+(place, record, depth, levels' places, nodes before, the file's end) is the serial walk's there, and the walk chunk
+after chunk ends as `parse` does; one walk a chunk. Each chunk's kinds from the bracket scan are the serial walk's
+levels there (5,479 anti-opens; the longest word of the tree 1,025 brackets, the 1,025-deep nest's), and the states
+hold at most 4 levels and frames a record (0 in the cases, rounded down). The tests peak at about 1 GB under Relax. `rerail-parser-tests`' `json_rust_is_current` holds the tier to the generator, its
 text checks on the serial walk. `tier2_tape_from_the_middle_is_the_serial_tape`: every file that parses, in chunks of 1, 3 and 16
 records, every pass in order and in two random orders (270 tapes, 13,800 chunks), gives the serial walk's tape byte for byte, and
-every refusal the serial one; the slot and length lists hold up to 991 entries a block there. `typed_records_are_the_records_split_by_type`: 390 files in chunks of
+every refusal the serial one; the slot and length lists hold up to 991 entries a block there. The entries test also runs the token pass in a random order (16,684 tokens): its answers are the same in any order,
+and every chunk's state from them is that of pass 1 reading each token itself. `typed_records_are_the_records_split_by_type`: 390 files in chunks of
 1, 2, 3 and 16 blocks (8,784 records), every pass in a random order, the records `lex`'s and each type's the records split by their first byte.
-`rerail-clif`'s `the_writer_headers_constants_are_the_ops` holds `<ukl/writer.h>`'s side area to the ops'.
+`rerail-gpu`'s `json_tier2_program_is_its_rust`: tier 2 as one program on 27 files' runs (the tier 1 cases, nests 60
+deep, mixed, and closers that do not match) in chunks of 1, 3 and 16 records (12,381 chunks, 3,981 anti-opens, 2
+broken words): each chunk's start, depth, word, kinds, span and state are Rust's (`chunk_starts`, `depths`, `kinds`,
+`span`, `entries`), and the verdict the serial walk's. `json_tier2_writes_from_the_middle_as_its_rust`: the 21 files
+that parse, the same chunks (12,369): the tape the device finished is the serial walk's finished tape byte for byte
+(284,640 bytes), and the 16z tape the device stored is `z_of(tape, lz4_greedy)` byte for byte (79,692 bytes), at
+most 11 and 2 launches. Both on UKL's CPU backend (compiled and on the vector path) and on Metal on the M3 Max and the
+M1 Max. `rerail-gpu`'s `lz4_blocks_encode_greedily`: 26 blocks (0 to 70,000 bytes: matches at every distance, short and long,
+runs, noise, and one byte repeated), each encoded by a group to the bytes of the serial parse (`lz4_greedy`), which
+LZ4's `LZ4_decompress_safe` decodes to the block; on UKL's CPU backend, compiled and on the vector path. The tape test also stores each tape from the middle (90, in order) as 16z by `z_of` and the greedy encoder (129,819
+bytes to 69,804): each loads as a 16z tape and decodes to its tape. `rerail-gpu`'s `z_pieces_encode_in_place`: JSON
+tapes of several blocks with side lists (384 pieces, 388,473 bytes to 36,059), each piece counted and then written by a
+group from where it lies in the tape, at the places its counts give: each the greedy parse of its bytes, on the CPU
+backend, compiled and on the vector path. On Metal, on the farm's M3 Max and M1 Max, the three device tests below give the same answers as on UKL's CPU
+backend (the writer's region taken to the device and back by `Writer::device_region` and `from_device_region`, a
+test's). `json_tokens_as_ukl_are_its_rust`: every record of the tier 1 test's files and of a file of the
+token errors (numbers, words, surrogate pairs, bad escapes): each token is Rust's `tokens`' (14,865 records, 11
+refused). `rerail-gpu`'s `json_tier1_as_ukl_is_its_rust`: JSON files (a list of 400 objects with escapes and multibyte text, a
+byte-order mark, 3,000 strings of backslashes, and the refusals: a control byte in a string, bad UTF-8, a string open at
+the end) in chunks of 1 and 3 blocks (1,275 chunks): each chunk's end from each lane's entry, its counts and its
+verdict are the Rust's, and the records and their types written at the places a scan of the counts gives are
+`lex_typed`'s (29,638 records); on UKL's CPU backend, compiled and on the vector path. `rerail-clif`'s `the_writer_headers_constants_are_the_ops` holds `<ukl/writer.h>`'s side area to the ops'.

@@ -465,6 +465,10 @@ pub fn word_row(parts: &mut Words, line: &mut Line<'_>, keyword: &str) -> Result
             index(line, parts.rules.len(), "rule")?;
             parts.rules.push(line.number("@")?);
         }
+        "trial" => {
+            index(line, parts.trials.len(), "trial")?;
+            parts.trials.push(line.number("@")?);
+        }
         "name" => {
             let what = line.word()?;
             match what.as_str() {
@@ -624,6 +628,12 @@ pub fn word_row(parts: &mut Words, line: &mut Line<'_>, keyword: &str) -> Result
                     elems.last_mut().ok_or("a `run` before its element")?.run = true;
                 } else if w == "since" {
                     elems.last_mut().ok_or("a `since` before its element")?.since = true;
+                } else if let Some(t) = w.strip_prefix("reads") {
+                    let t: u16 = t.parse().map_err(|_| format!("a bad trial read `{w}`"))?;
+                    elems.last_mut().ok_or("a trial read before its element")?.reads = t;
+                } else if let Some(t) = w.strip_prefix("keeps") {
+                    let t: u8 = t.parse().map_err(|_| format!("a bad kept mark `{w}`"))?;
+                    elems.last_mut().ok_or("a kept mark before its element")?.keeps = t;
                 } else if let Some(h) = w.strip_prefix('r') {
                     // A kind of a shared first byte: its rows' start's mark bits (`TokenElem::rows`).
                     let bits = u32::from_str_radix(h, 16).map_err(|_| format!("a bad row mark set `{w}`"))?;
@@ -1200,6 +1210,7 @@ pub fn head_rows(out: &mut String, program: &Words) {
     crate::rir_text::count_rows(out, &program.counts);
     crate::rir_text::local_check_rows(out, &program.local_checks);
     crate::rir_text::rule_rows(out, &program.rules);
+    crate::rir_text::trial_rows(out, &program.trials);
     crate::rir_text::name_rows(out, &program.names);
     for s in &program.pp.ops {
         let _ = writeln!(out, "  ppop s{s}");

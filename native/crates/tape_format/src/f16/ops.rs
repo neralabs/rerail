@@ -552,6 +552,119 @@ impl Writer {
         unsafe { self.nodes.assume_len(n) };
     }
 
+    /// Each part's bytes (its room), by its number (`writer::part`): a test's measure of the region.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn part_lens(&self) -> Vec<usize> {
+        self.parts.iter().map(|p| p.len()).collect()
+    }
+
+    /// The writer's region as one buffer, for a test that runs cursors from the middle on the device (decision 0726): the
+    /// state, then each part at a 64-byte boundary as its buffer is, each part's place its offset from the state.
+    /// `from_device_region` takes it back.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn device_region(&self) -> Vec<u8> {
+        let mut state = *self.state;
+        let mut end = size_of::<State>().next_multiple_of(64);
+        let mut ats = [0usize; part::COUNT];
+        for (k, at) in ats.iter_mut().enumerate() {
+            *at = end;
+            end = (end + self.parts[k].len()).next_multiple_of(64);
+        }
+        let mut bytes = vec![0u8; end];
+        for (k, &at) in ats.iter().enumerate() {
+            // copy: not block data: a test's region handed to the device (the product's parts are the device's memory).
+            bytes[at..at + self.parts[k].len()].copy_from_slice(&self.parts[k]);
+            self.part_mut(&mut state, k).at = at as i64;
+        }
+        // SAFETY: the state is plain integers (`repr(C)`), and the region starts with its room.
+        unsafe { std::ptr::write_unaligned(bytes.as_mut_ptr().cast::<State>(), state) };
+        bytes
+    }
+
+    /// `device_region`'s bytes (its length).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn device_region_len(&self) -> usize {
+        let mut end = size_of::<State>().next_multiple_of(64);
+        for k in 0..part::COUNT {
+            end = (end + self.parts[k].len()).next_multiple_of(64);
+        }
+        end
+    }
+
+    /// `device_region` laid in `dst` (the device's buffer, kept from file to file), its layout the same, with only what
+    /// the device reads before it writes: the state and each part's bytes in use (`len`). Each part's room past them
+    /// is left as `dst` holds it, since the writer's ops write a byte before they read it (`FRESH`'s rule). Its length.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn device_region_into(&self, dst: &mut [u8]) -> usize {
+        let mut state = *self.state;
+        let mut at = size_of::<State>().next_multiple_of(64);
+        for k in 0..part::COUNT {
+            let used = self.len_of(k as u32).min(self.parts[k].len());
+            assert!(at + self.parts[k].len() <= dst.len(), "the device's region is too small");
+            // copy: not block data: a test's region handed to the device (the product's parts are the device's memory).
+            dst[at..at + used].copy_from_slice(&self.parts[k][..used]);
+            self.part_mut(&mut state, k).at = at as i64;
+            at = (at + self.parts[k].len()).next_multiple_of(64);
+        }
+        // SAFETY: the state is plain integers (`repr(C)`), and `dst` starts with its room.
+        unsafe { std::ptr::write_unaligned(dst.as_mut_ptr().cast::<State>(), state) };
+        at
+    }
+
+    /// The region back from the device (`device_region`'s, as the device left it): each part's bytes and the state's
+    /// fields, each part's place its buffer's again.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn from_device_region(&mut self, bytes: &[u8]) {
+        // SAFETY: as `device_region`'s.
+        let state: State = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<State>()) };
+        for k in 0..part::COUNT {
+            let at = self.part_mut(&mut state.clone(), k).at as usize;
+            let len = self.parts[k].len();
+            // copy: not block data: a test's region read back from the device.
+            self.parts[k].copy_from_slice(&bytes[at..at + len]);
+        }
+        *self.state = state;
+        self.bind();
+    }
+
+    /// Room in the tape for its tail and its presence, laid by the device (decision 0726: a run of up to `nodes` nodes
+    /// finished where it was written, `reserve_run` first): the blocks, every block's side lists laid at most, their
+    /// part starts, the newline index, and the presence (each block's where blocks are kept) and a fault a node.
+    pub fn reserve_device_finish(&mut self, nodes: usize) {
+        let count = nodes.div_ceil(Z).max(1);
+        let (kw, fw) = self.presence_words;
+        let need = w::HEAD16 as usize
+            + count * self.state.stride as usize
+            + count * LAID_MAX
+            + 16 * (count + 1)
+            + self.len_of(part::LINES)
+            + 128
+            + super::presence::HEAD
+            + 8 * (kw + fw) * (count + 1)
+            + 4 * nodes;
+        self.reserve(part::OUT, need);
+    }
+
+    /// The tape the device finished in the writer's region (`from_device_region` first): its OUT part to the end of
+    /// its presence, as `finish` lays it, no op run on the host.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn finished_on_device(&mut self) -> Result<Finished, String> {
+        if self.state.bad != 0 {
+            return Err(format!("the device's writer failed: {:#x} at node {}", self.state.bad, self.state.bad_node as i32));
+        }
+        let count = (self.state.n as usize).div_ceil(Z);
+        let (kw, fw) = self.presence_words;
+        let blocks = if self.keep_blocks { count } else { 0 };
+        let end = self.len_of(part::OUT);
+        let home = super::presence::at(end) + super::presence::HEAD + 8 * (kw + fw) * (1 + blocks) + self.len_of(part::ERRORS);
+        let mut out = std::mem::take(&mut self.parts[part::OUT as usize]);
+        self.given = (out.as_ptr() as usize, out.len());
+        out.truncate(home);
+        let tape = if self.z { Written::F16Z(Tape16Z::from_bytes(out)?) } else { Written::F16(Tape16::from_bytes(out)?) };
+        // No record of its nodes nor digest: the device's walk keeps neither.
+        Ok(Finished { tape, nodes: None, digest: None })
+    }
+
     /// The state's address: what code that calls the ops itself passes them (`reserve_run` first).
     pub fn state_address(&mut self) -> *mut u8 {
         std::ptr::from_mut::<State>(&mut self.state).cast::<u8>()

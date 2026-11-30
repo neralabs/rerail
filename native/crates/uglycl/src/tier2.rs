@@ -35,16 +35,15 @@ pub mod w {
     pub const RPAREN_2: u32 = 2;
 }
 
-/// The word of a piece of record kind `kind`, its bytes `b`: its kind's keywords'.
-fn word_in(kind: u32, b: &[u8]) -> u32 {
-    match kind {
-        0 => match b {
-            b"\x28" => w::LPAREN_1,
-            b"\x29" => w::RPAREN_2,
-            _ => 0,
-        },
-        _ => 0,
-    }
+/// The word of a piece of record kind `kind`, from byte `s` to `l`: tier 1's word of its bytes, where it is one of
+/// its kind's keywords.
+fn word_in(kind: u32, src: &[u8], s: usize, l: usize) -> u32 {
+    let word = crate::tier1::word_at(src, s, l + 1 - s);
+    let ok = match kind {
+        0 => matches!(word, w::LPAREN_1 | w::RPAREN_2),
+        _ => false,
+    };
+    if ok { word } else { 0 }
 }
 
 /// Each byte's record kind, as a token's first byte (`Records::kinds`).
@@ -405,13 +404,10 @@ impl<L: Layout> P<'_, L> {
                             st = 4;
                             continue 'run;
                         }
-                        _ if self.kind() == t::NUMBER => {
-                            self.bump_as(k::NUMBER)?;
+                        _ => {
+                            self.tk_as(self.kind() == t::NUMBER, k::NUMBER, 0)?;
                             st = 4;
                             continue 'run;
-                        }
-                        _ => {
-                            return self.refuse();
                         }
                     }
                 }

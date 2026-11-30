@@ -761,6 +761,11 @@ impl<L: Layout> Writer<L> {
         self
     }
 
+    /// The layout the writer was made at: a trial read's writer is made at it (a parser's of its own, dropped).
+    pub fn layout(&self) -> L {
+        self.layout
+    }
+
     /// The widths the writer's columns are at.
     pub fn widths(&self) -> Widths {
         self.layout.widths()

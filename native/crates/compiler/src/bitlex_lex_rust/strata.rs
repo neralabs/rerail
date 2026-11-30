@@ -25,10 +25,11 @@ pub(super) fn with_strata(out: String, x: &super::Input<'_>) -> String {
     }
 }
 
-/// The regions the strata read: those with a string reader and a level.
+/// The regions the strata read: those with a string reader whose interpolation gives the level (0698's design, Python's;
+/// a level of the regions', 0713's, as Kotlin's, gets none).
 fn regions(stmts: &[Stmt]) -> Option<&Regions> {
     stmts.iter().find_map(|s| match s {
-        Stmt::Rounds { regions: Some(r), .. } if r.level.is_some() && !r.readers.is_empty() => Some(r),
+        Stmt::Rounds { regions: Some(r), .. } if r.level.is_some() && r.readers.iter().any(|rd| rd.level) => Some(r),
         _ => None,
     })
 }
@@ -1843,7 +1844,8 @@ fn carried(out: &mut String, ms: &Masks<'_>) {
 /// whose start holds it, its end the first bit of its `last` at or after it, or the run of its `through`.
 fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dyn Fn(&str) -> bool) -> Result<(), String> {
     let stmts = x.stmts;
-    let words = has("\nfn word_at(src: &[u8], s: usize, len: usize) -> u32 {");
+    // Tier 1's word of a token's bytes, its own or tier 2's too (`pub(crate)`, decision 0721 step 94).
+    let words = has("fn word_at(src: &[u8], s: usize, len: usize) -> u32 {");
     let unrecorded = has("\npub const UNRECORDED: u32 = ");
     let toks: Vec<_> = stmts
         .iter()

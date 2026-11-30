@@ -1444,6 +1444,19 @@ impl<'a> Ev<'a> {
         if self.marks.is_empty() {
             return Ok(toks);
         }
+        // A trial read (`E reads R`) reads a grammar rule from a token: tier 2's, which the marks here, read before the
+        // tree, can not answer. The reference refuses such a grammar's files.
+        let trial = |s: &[Vec<TokenElem>]| s.iter().flatten().any(|x| matches!(x, TokenElem::Reads(_)));
+        if self.token_marks.values().any(|(_, s)| trial(s)) || self.next.values().flatten().any(|(_, s)| trial(s)) {
+            self.errors.push("a trial read (`reads R`): tier 2's, read of a rule the reference's marks do not read".into());
+            return Ok(toks);
+        }
+        // A kept mark (`E keeps M`) holds where a mark was taken, which the tree decides: tier 2's too.
+        let keeps = |s: &[Vec<TokenElem>]| s.iter().flatten().any(|x| matches!(x, TokenElem::Keeps(_)));
+        if self.token_marks.values().any(|(_, s)| keeps(s)) || self.next.values().flatten().any(|(_, s)| keeps(s)) {
+            self.errors.push("a kept mark (`keeps M`): tier 2's, held where the tree takes its keeper".into());
+            return Ok(toks);
+        }
         // Each mark before the first grammar token (not an extra) at or after each of its bits.
         let extra = self.tree.as_ref().map_or(&[][..], |t| &t.extra[..]);
         let grammar: Vec<usize> = (0..toks.len()).filter(|&i| !extra.contains(&toks[i].kind)).collect();
@@ -1458,7 +1471,7 @@ impl<'a> Ev<'a> {
         let one = |i: usize, c: &TokenElem| match c {
             TokenElem::Kind(k) => &toks[i].kind == k || &lexed[i] == k,
             TokenElem::Word(w) => toks[i].kind.as_bytes() == w.as_slice() || toks[i].soft.as_deref().is_some_and(|s| s.as_bytes() == w.as_slice()),
-            TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Without(_) | TokenElem::With(_) | TokenElem::Starting(_) => false,
+            TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Without(_) | TokenElem::With(_) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => false,
         };
         // Each mark's bit at each grammar token, as its record holds it (`TokenElem::Without`):
         // its mask's bits (and its tests') lifted to the next grammar token, its `unless after`

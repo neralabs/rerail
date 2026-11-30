@@ -258,92 +258,17 @@ const MULTIPLICATIVE: [u16; 73] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::
 const PUNCTUATION: [u16; 73] = [0, k::HASH_INCLUDE, k::LPAREN, k::RPAREN, k::COMMA, k::DOT, k::SEMI, k::COLON, k::EQ, k::LT, k::GT, k::BANG, k::BAR, k::AT, k::STAR, k::LBRACK, k::RBRACK, k::MINUS, k::PLUS, k::SLASH, k::PERCENT, k::TILDE, k::CARET, k::AMP, 0, k::RBRACE, k::COLON_MINUS, k::EQ_GT, k::BANG_EQ, k::LT_EQ, k::GT_EQ, k::LT_COLON, k::MINUS_GT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 const FLAG_NO_NAMED: u32 = 1 << 0;
-/// The word of a piece of record kind `kind`, its bytes `b`: its kind's keywords'.
-fn word_in(kind: u32, b: &[u8]) -> u32 {
-    match kind {
-        2 => match b {
-            b"\x28" => w::LPAREN_2,
-            b"\x29" => w::RPAREN_3,
-            b"\x2c" => w::COMMA_4,
-            b"\x2e" => w::DOT_5,
-            b"\x3b" => w::SEMI_6,
-            b"\x3a" => w::COLON_7,
-            b"\x3d" => w::EQ_8,
-            b"\x3c" => w::LT_9,
-            b"\x3e" => w::GT_10,
-            b"\x21" => w::BANG_11,
-            b"\x7c" => w::BAR_12,
-            b"\x40" => w::AT_13,
-            b"\x2a" => w::STAR_14,
-            b"\x5b" => w::LBRACK_15,
-            b"\x5d" => w::RBRACK_16,
-            b"\x2d" => w::MINUS_17,
-            b"\x2b" => w::PLUS_18,
-            b"\x2f" => w::SLASH_19,
-            b"\x25" => w::PERCENT_20,
-            b"\x7e" => w::TILDE_21,
-            b"\x5e" => w::CARET_22,
-            b"\x26" => w::AMP_23,
-            b"\x7b" => w::LBRACE_24,
-            b"\x7d" => w::RBRACE_25,
-            b"\x3a\x2d" => w::COLON_MINUS_26,
-            b"\x3d\x3e" => w::EQ_GT_27,
-            b"\x21\x3d" => w::BANG_EQ_28,
-            b"\x3c\x3d" => w::LT_EQ_29,
-            b"\x3e\x3d" => w::GT_EQ_30,
-            b"\x3c\x3a" => w::LT_COLON_31,
-            b"\x2d\x3e" => w::MINUS_GT_32,
-            _ => 0,
-        },
-        4 => match b {
-            b"\x23include" => w::HASH_INCLUDE_1,
-            _ => 0,
-        },
-        8 => match b {
-            b"test" => w::TEST_33,
-            b"fixtures" => w::FIXTURES_34,
-            b"exactly" => w::EXACTLY_35,
-            b"uses" => w::USES_36,
-            b"end" => w::END_37,
-            b"decl" => w::DECL_38,
-            b"violation" => w::VIOLATION_39,
-            b"policy" => w::POLICY_40,
-            b"edit" => w::EDIT_41,
-            b"functor" => w::FUNCTOR_42,
-            b"type" => w::TYPE_43,
-            b"input" => w::INPUT_44,
-            b"output" => w::OUTPUT_45,
-            b"lattice" => w::LATTICE_46,
-            b"pragma" => w::PRAGMA_47,
-            b"true" => w::TRUE_48,
-            b"false" => w::FALSE_49,
-            b"null" => w::NULL_50,
-            b"_" => w::X_51,
-            b"must" => w::MUST_52,
-            b"may" => w::MAY_53,
-            b"count" => w::COUNT_54,
-            b"min" => w::MIN_55,
-            b"max" => w::MAX_56,
-            b"sum" => w::SUM_57,
-            b"product" => w::PRODUCT_58,
-            b"mean" => w::MEAN_59,
-            b"join" => w::JOIN_60,
-            b"by" => w::BY_61,
-            b"at" => w::AT_62,
-            b"sep" => w::SEP_63,
-            b"code" => w::CODE_64,
-            b"in" => w::IN_65,
-            b"tag" => w::TAG_66,
-            b"fix" => w::FIX_67,
-            b"safe" => w::SAFE_68,
-            b"suppress" => w::SUPPRESS_69,
-            b"over" => w::OVER_70,
-            b"options" => w::OPTIONS_71,
-            b"cross_file" => w::CROSS_FILE_72,
-            _ => 0,
-        },
-        _ => 0,
-    }
+/// The word of a piece of record kind `kind`, from byte `s` to `l`: tier 1's word of its bytes, where it is one of
+/// its kind's keywords.
+fn word_in(kind: u32, src: &[u8], s: usize, l: usize) -> u32 {
+    let word = crate::tier1::word_at(src, s, l + 1 - s);
+    let ok = match kind {
+        2 => matches!(word, w::LPAREN_2..=w::MINUS_GT_32),
+        4 => matches!(word, w::HASH_INCLUDE_1),
+        8 => matches!(word, w::TEST_33..=w::CROSS_FILE_72),
+        _ => false,
+    };
+    if ok { word } else { 0 }
 }
 
 /// Each byte's record kind, as a token's first byte (`Records::kinds`).
@@ -833,10 +758,10 @@ impl<L: Layout> P<'_, L> {
 
     /// `raw_line`.
     fn raw_line(&mut self) -> R {
-        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
+        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER {
             self.bump_as(k::RAW_TEXT)?;
         } else {
-            return self.refuse();
+            self.tk_as(self.kind() == t::NUMBER, k::RAW_TEXT, 0)?;
         }
         loop {
             if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) || (self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER) && !(self.i >= self.n || self.bit_at(self.i, 1)) {
@@ -1022,16 +947,14 @@ impl<L: Layout> P<'_, L> {
                         self.include()?;
                         st = 3;
                         continue 'run;
-                    } else if self.word() == w::DOT_5 {
-                        stack.push(3);
-                        st = 12;
-                        continue 'run;
                     } else if matches!(self.word(), w::MUST_52 | w::MAY_53) && self.kind_at(self.i + 1) == t::IDENTIFIER || self.kind() == t::IDENTIFIER {
                         stack.push(3);
                         st = 144;
                         continue 'run;
                     } else {
-                        return self.refuse();
+                        stack.push(3);
+                        st = 12;
+                        continue 'run;
                     }
                 }
                 12 => {
@@ -1168,13 +1091,15 @@ impl<L: Layout> P<'_, L> {
                             st = 20;
                             continue 'run;
                         }
-                        _ if self.kind() == t::STRING || self.kind() == t::NUMBER => {
+                        _ if self.kind() == t::STRING => {
                             self.pass_as(true)?;
                             st = 3;
                             continue 'run;
                         }
                         _ => {
-                            return self.refuse();
+                            self.pass_as(self.kind() == t::NUMBER)?;
+                            st = 3;
+                            continue 'run;
                         }
                     }
                 }
@@ -1653,26 +1578,21 @@ impl<L: Layout> P<'_, L> {
                 68 => {
                     self.open(k::IO_DIRECTIVE);
                     self.p_stored(w::DOT_5, k::DOT)?;
-                    match self.word() {
-                        w::INPUT_44 => {
-                            self.merge_as(true, k::DOT_INPUT)?;
-                        }
-                        w::OUTPUT_45 => {
-                            self.merge_as(true, k::DOT_OUTPUT)?;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::INPUT_44 {
+                        self.merge_as(true, k::DOT_INPUT)?;
+                    } else {
+                        self.merge_as(self.word() == w::OUTPUT_45, k::DOT_OUTPUT)?;
                     }
-                    if self.word() == w::DOT_5 {
-                        st = 5;
-                        continue 'run;
-                    } else if self.kind() == t::IDENTIFIER {
+                    if self.kind() == t::IDENTIFIER {
                         stack.push(70);
                         st = 71;
                         continue 'run;
                     } else {
-                        return self.refuse();
+                        if !(self.word() == w::DOT_5) {
+                            return self.refuse();
+                        }
+                        st = 5;
+                        continue 'run;
                     }
                 }
                 69 => {
@@ -1730,13 +1650,15 @@ impl<L: Layout> P<'_, L> {
                             st = 75;
                             continue 'run;
                         }
-                        _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER => {
+                        _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER => {
                             self.pass_as(true)?;
                             st = 74;
                             continue 'run;
                         }
                         _ => {
-                            return self.refuse();
+                            self.pass_as(self.kind() == t::NUMBER)?;
+                            st = 74;
+                            continue 'run;
                         }
                     }
                 }
@@ -2100,25 +2022,19 @@ impl<L: Layout> P<'_, L> {
                 }
                 102 => {
                     self.open(k::AGGREGATE);
-                    match self.word() {
-                        w::COUNT_54 => {
-                            self.implied()?;
-                            self.p_stored(w::COLON_7, k::COLON)?;
-                            self.p(w::LBRACE_24)?;
-                            st = 128;
-                            continue 'run;
-                        }
-                        w::MIN_55..=w::JOIN_60 => {
-                            self.tk_as((w::MIN_55..=w::JOIN_60).contains(&self.word()), ANON[self.word() as usize], f::OPERATOR)?;
-                            stack.push(u64::from(self.flags));
-                            self.flags = self.flags | FLAG_NO_NAMED;
-                            stack.push(134);
-                            st = 84;
-                            continue 'run;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::COUNT_54 {
+                        self.implied()?;
+                        self.p_stored(w::COLON_7, k::COLON)?;
+                        self.p(w::LBRACE_24)?;
+                        st = 128;
+                        continue 'run;
+                    } else {
+                        self.tk_as((w::MIN_55..=w::JOIN_60).contains(&self.word()), ANON[self.word() as usize], f::OPERATOR)?;
+                        stack.push(u64::from(self.flags));
+                        self.flags = self.flags | FLAG_NO_NAMED;
+                        stack.push(134);
+                        st = 84;
+                        continue 'run;
                     }
                 }
                 103 => {
@@ -2237,20 +2153,14 @@ impl<L: Layout> P<'_, L> {
                 }
                 116 => {
                     self.relabel_field(0)?;
-                    match self.word() {
-                        _ if COMPARISON_OPERATOR[self.word() as usize] != 0 => {
-                            stack.push(3);
-                            st = 117;
-                            continue 'run;
-                        }
-                        w::TILDE_21 => {
-                            self.pattern_tail()?;
-                            st = 3;
-                            continue 'run;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::TILDE_21 {
+                        self.pattern_tail()?;
+                        st = 3;
+                        continue 'run;
+                    } else {
+                        stack.push(3);
+                        st = 117;
+                        continue 'run;
                     }
                 }
                 117 => {
@@ -2351,20 +2261,14 @@ impl<L: Layout> P<'_, L> {
                 }
                 129 => {
                     self.p_stored(w::RPAREN_3, k::RPAREN)?;
-                    match self.word() {
-                        w::SEP_63 => {
-                            self.bump_as(k::SEP)?;
-                            self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
-                            self.p_stored(w::COLON_7, k::COLON)?;
-                            self.p(w::LBRACE_24)?;
-                        }
-                        w::COLON_7 => {
-                            self.bump_as(k::COLON)?;
-                            self.p_stored(w::LBRACE_24, k::LBRACE)?;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::SEP_63 {
+                        self.bump_as(k::SEP)?;
+                        self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
+                        self.p_stored(w::COLON_7, k::COLON)?;
+                        self.p(w::LBRACE_24)?;
+                    } else {
+                        self.p_stored(w::COLON_7, k::COLON)?;
+                        self.p_stored(w::LBRACE_24, k::LBRACE)?;
                     }
                     st = 128;
                     continue 'run;

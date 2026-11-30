@@ -171,6 +171,12 @@ static HEX_VALUE: [u32; 256] = [0xffff_0000, 0xffff_0000, 0xffff_0000, 0xffff_00
 /// caller's key, as each place gives them.
 #[inline(always)]
 unsafe fn string<D: Out>(src: &[u8], starts: &[u32], d: &mut D, ip: &mut usize, n: [u32; 1]) -> Result<usize, u32> {
+if let Some(t) = d.known(*ip) {
+let s = starts[*ip] as u64;
+*ip += 1;
+// SAFETY: as the helper's.
+return t.map(|t| unsafe { d.skip(s, t) });
+}
 let mut i = *ip;
 let mut e = 0usize;
 let s = starts[i] as usize;
@@ -264,6 +270,12 @@ Ok(e)
 /// caller's key, as each place gives them.
 #[inline(always)]
 unsafe fn value_primitive<D: Out>(src: &[u8], starts: &[u32], d: &mut D, ip: &mut usize, n: [u32; 5]) -> Result<usize, u32> {
+if let Some(t) = d.known(*ip) {
+let s = starts[*ip] as u64;
+*ip += 1;
+// SAFETY: as the helper's.
+return t.map(|t| unsafe { d.skip(s, t) });
+}
 let mut i = *ip;
 let mut e = 0usize;
 let s = starts[i] as usize;
@@ -607,9 +619,9 @@ rerail_simd8::kernel! {
 }
 
 // Parsing from the middle (decision 0726): the walk's state at a place (`Entry`), the walk from any place to the
-// first place at or past a record (`run_range`), and the three passes over chunks of records. Pass 1 walks each chunk
-// from each place its first record can be at, forking where it closes a level below its entry (`lanes`); pass 3
-// composes the chunks' summaries by a prefix scan (`entries`); pass 2 walks each chunk from its entry.
+// first place at or past a record (`run_range`), the bracket scan (`kinds`), and the three passes over chunks of
+// records. Pass 1 walks each chunk once, from the place and levels its open levels' kinds give (`span`); pass 3
+// scans the walks' spans of the writer's frames (`entries`); pass 2 walks each chunk from its entry.
 
 /// What the walk writes through: the writer's cursor, or pass 1's count of the nodes.
 pub trait Out {
@@ -619,6 +631,107 @@ pub trait Out {
     unsafe fn leaf(&mut self, number: u32, start: u64, end: u64);
     unsafe fn leaf_in(&mut self, number: u32, child: u32, start: u64, cs: u64, ce: u64, end: u64);
     unsafe fn close(&mut self, end: u64);
+    /// The token pass's answer at record `i`, where this walk reads it (pass 1): the token, or the byte it is refused
+    /// at; `None` where the walk reads the token itself.
+    #[inline(always)]
+    fn known(&self, _i: usize) -> Option<Result<Token, u32>> {
+        None
+    }
+    /// Token `t`, its first byte at `start`, as its nodes would have been written: its end.
+    #[inline(always)]
+    unsafe fn skip(&mut self, _start: u64, t: Token) -> usize {
+        t.end as usize
+    }
+}
+
+/// Stage 2's answer at a token's record (decision 0726): its end, its first node's number among the primitive's
+/// alternatives (`kind`), its nodes and the last one's start; or the byte it is refused at (`err`, else `NONE`). A record
+/// that starts no token of the primitive's has `kind` `NONE` and `err` `NONE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub end: u32,
+    pub kind: u32,
+    pub nodes: u32,
+    pub last: u32,
+    pub err: u32,
+}
+
+impl Token {
+    /// A record that starts no token.
+    pub const NOT: Token = Token { end: 0, kind: NONE, nodes: 0, last: 0, err: NONE };
+}
+
+/// The first bytes of the primitive's tokens (its arms').
+pub const TOKEN_FIRSTS: &[(u8, u8)] = &[(0x22, 0x22), (0x74, 0x74), (0x66, 0x66), (0x6e, 0x6e), (0x2d, 0x2d), (0x30, 0x39)];
+
+/// What the token pass writes through: the first node's number, the nodes, the last one's start.
+#[derive(Default)]
+struct Tok {
+    kind: u32,
+    nodes: u32,
+    last: u32,
+}
+
+impl Tok {
+    #[inline(always)]
+    fn node(&mut self, number: u32, start: u64) {
+        if self.nodes == 0 {
+            self.kind = number;
+        }
+        self.nodes += 1;
+        self.last = start as u32;
+    }
+}
+
+impl Out for Tok {
+    /// The walk's own: the token pass writes no tape, and its first node's number is `ENTRIES`'.
+    #[inline(always)]
+    fn number(&self, number: u32) -> u32 {
+        number
+    }
+    #[inline(always)]
+    unsafe fn open(&mut self, number: u32, start: u64) {
+        self.node(number, start);
+    }
+    #[inline(always)]
+    unsafe fn leaf(&mut self, number: u32, start: u64, _: u64) {
+        self.node(number, start);
+    }
+    #[inline(always)]
+    unsafe fn leaf_in(&mut self, number: u32, _: u32, start: u64, cs: u64, _: u64, _: u64) {
+        self.node(number, start);
+        self.node(number, cs);
+    }
+    #[inline(always)]
+    unsafe fn close(&mut self, _: u64) {}
+}
+
+/// Stage 2, one token: the primitive read at record `r` on its own (each of its alternatives' nodes numbered by the
+/// alternative). Every token reads only its own bytes, so every token is read at once.
+pub fn token_at(src: &[u8], lx: &crate::tier1::Lexed, r: usize) -> Token {
+    let b = src[lx.starts[r] as usize];
+    if !TOKEN_FIRSTS.iter().any(|&(a, z)| a <= b && b <= z) {
+        return Token::NOT;
+    }
+    let mut d = Tok::default();
+    let mut i = r;
+    // SAFETY: the records and the padded source are tier 1's, as the serial walk's.
+    match unsafe { value_primitive(src, &lx.starts, &mut d, &mut i, [0, 1, 2, 3, 4]) } {
+        Ok(e) => Token { end: e as u32, kind: d.kind, nodes: d.nodes, last: d.last, err: NONE },
+        Err(x) => Token { err: x, ..Token::NOT },
+    }
+}
+
+/// Stage 2: every token, from each type's records (tier 1's `Typed::types`), each list's tokens in `order`: the token
+/// at each record.
+pub fn tokens(src: &[u8], lx: &crate::tier1::Lexed, types: &[Vec<u32>], order: Order<'_>) -> Vec<Token> {
+    let mut col = vec![Token::NOT; lx.count];
+    for list in types {
+        for (j, t) in each(list.len(), order, |j| token_at(src, lx, list[j] as usize)).into_iter().enumerate() {
+            col[list[j] as usize] = t;
+        }
+    }
+    col
 }
 
 impl<const MID: bool> Out for Cursor<Cells, MID> {
@@ -669,7 +782,9 @@ pub struct Touch {
 /// it knows (`base`, outermost first) and what it wrote into those below them (`touch`, innermost first), the frames
 /// of its entry it closed (`closed`), and the last node's start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Shadow {
+pub struct Shadow<'a> {
+    /// The token pass's answers (none: the walk reads each token itself, as the serial walk).
+    pub toks: &'a [Token],
     pub n: u32,
     pub own: Vec<Frame>,
     pub base: Vec<Frame>,
@@ -678,7 +793,7 @@ pub struct Shadow {
     pub last_start: Option<u64>,
 }
 
-impl Shadow {
+impl Shadow<'_> {
     /// A node written at `start`: its parent's child.
     #[inline(always)]
     fn node(&mut self, start: u64) -> u32 {
@@ -704,7 +819,26 @@ impl Shadow {
     }
 }
 
-impl Out for Shadow {
+impl Out for Shadow<'_> {
+    #[inline(always)]
+    fn known(&self, i: usize) -> Option<Result<Token, u32>> {
+        let t = *self.toks.get(i)?;
+        if t.err != NONE {
+            Some(Err(t.err))
+        } else if t.kind == NONE {
+            None
+        } else {
+            Some(Ok(t))
+        }
+    }
+    /// The token's nodes as one child of the node open: the first a child, the rest inside it, the last at `t.last`.
+    #[inline(always)]
+    unsafe fn skip(&mut self, start: u64, t: Token) -> usize {
+        self.node(start);
+        self.n += t.nodes - 1;
+        self.last_start = Some(u64::from(t.last));
+        t.end as usize
+    }
     #[inline(always)]
     fn number(&self, number: u32) -> u32 {
         number
@@ -771,7 +905,8 @@ fn delta(b: u8) -> isize {
 }
 
 /// The walk from `en` to the first place at or past record `stop`, through `d`: the levels' places `ret[low..depth]`
-/// known, those below `low` read where the walk closes to them (`Stop::Read`).
+/// known; a close below `low` stops it (`Stop::Read`), which no walk of a chunk from its kinds meets but past a broken
+/// word, where the chunk is past the file's refusal.
 #[inline(always)]
 pub unsafe fn run_range<D: Out>(src: &[u8], lx: &crate::tier1::Lexed, d: &mut D, en: Entry, ret: &mut [u8; DEPTH], low: usize, stop: usize) -> Stop {
 let (starts, count, len) = (&lx.starts[..], lx.count, lx.len);
@@ -1153,16 +1288,148 @@ pub fn depths(src: &[u8], lx: &crate::tier1::Lexed, chunks: &[usize], order: Ord
     each(n, order, |c| if c == 0 { 0 } else { inc[c - 1].max(0) as usize })
 }
 
-/// One lane of a summary: what a range does for the entries at place `st0` whose innermost levels return to `kc`
-/// (innermost first; those it closed). It leaves `p` open above what is left of them (outermost first), and leaves at
-/// `exit`, or the file ends in it (`end`), having written `nodes`. Of the writer's frames: it closes `fkc` of its
-/// entry's, writes `touch` into those (innermost first, the last the one it is in then), leaves `pf` open (their nodes
-/// and last children from the range's first node), and its last node starts at `last_start`.
+/// Each level kind's return place: the place after a value in a level of that kind, which an open in it pushes
+/// (`ret[depth]`), by the kind's bracket, the root's last.
+pub const CONT: &[u8] = &[6, 3, 7];
+
+/// Each level kind's cycle place: where its list's loop is after its separator, a chunk's first record's place.
+pub const CYCLE: &[u8] = &[5, 2];
+
+/// The root's kind: past every bracket's.
+pub const ROOT: u8 = (CONT.len() - 1) as u8;
+
+/// A record's bracket by its first byte: its level's kind, and whether it opens one.
+#[inline(always)]
+fn bracket(b: u8) -> Option<(u8, bool)> {
+    match b {
+        0x5b => Some((0, true)),
+        0x5d => Some((0, false)),
+        0x7b => Some((1, true)),
+        0x7d => Some((1, false)),
+        _ => None,
+    }
+}
+
+/// A range's brackets reduced (the bracket monoid): the closers it cannot match, their kinds in file order (its
+/// anti-opens, the mirror of its opens), then the openers it leaves open, their kinds outermost first. `broken`: a
+/// closer met an opener of another kind (the serial walk refuses there or before).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Word {
+    pub anti: Vec<u8>,
+    pub opens: Vec<u8>,
+    pub broken: bool,
+}
+
+impl Word {
+    /// Records `start..stop`'s word, by their first bytes.
+    pub fn of(src: &[u8], lx: &crate::tier1::Lexed, start: usize, stop: usize) -> Word {
+        let mut w = Word::default();
+        for t in start..stop.min(lx.count) {
+            match bracket(src[lx.starts[t] as usize]) {
+                Some((k, true)) => w.opens.push(k),
+                Some((k, false)) => w.cancel(k),
+                None => {}
+            }
+        }
+        w
+    }
+
+    /// A closer of kind `k` after the word: it cancels the innermost open, or is an anti-open.
+    fn cancel(&mut self, k: u8) {
+        match self.opens.pop() {
+            Some(o) if o == k => {}
+            Some(_) => self.broken = true,
+            None => self.anti.push(k),
+        }
+    }
+
+    /// Word `a` then word `b`: `b`'s anti-opens cancelled against `a`'s opens, innermost first. Associative.
+    pub fn then(a: &Word, b: &Word) -> Word {
+        let mut w = a.clone();
+        w.broken |= b.broken;
+        for &k in &b.anti {
+            w.cancel(k);
+        }
+        w.opens.extend_from_slice(&b.opens);
+        w
+    }
+}
+
+/// The open levels' kinds at a range's start, outermost first, the root's at the bottom: as many as the range reads
+/// (its anti-opens and the innermost level, `Kinds::keep`). `None` past a broken word.
+pub type Kinds = Option<Vec<u8>>;
+
+/// The kinds range `w` leaves after kinds `a` at its start: its anti-opens cancel `a`'s levels, its opens follow.
+fn kinds_after(a: &Kinds, w: &Word) -> Kinds {
+    let mut k = a.clone()?;
+    if w.broken {
+        return None;
+    }
+    for &x in &w.anti {
+        // The root closes to nothing: the serial walk refuses there.
+        match k.pop() {
+            Some(o) if o == x && o != ROOT => {}
+            _ => return None,
+        }
+    }
+    k.extend_from_slice(&w.opens);
+    Some(k)
+}
+
+/// Kinds `a` as range `w` reads them: its anti-opens' levels and the innermost one.
+fn kinds_keep(a: Kinds, w: &Word) -> Kinds {
+    let mut k = a?;
+    let cut = k.len().saturating_sub(w.anti.len() + 1);
+    k.drain(..cut);
+    Some(k)
+}
+
+/// A balanced tree of `xs` by `op` (Blelloch's up-sweep), level 0 `xs`, each next level's node the composition of two
+/// of the level below (the last alone where they are odd), each level's nodes in `order`'s order.
+pub fn tree_of<T: Clone>(xs: &[T], order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec<Vec<T>> {
+    let mut levels: Vec<Vec<T>> = vec![xs.to_vec()];
+    while levels[levels.len() - 1].len() > 1 {
+        let low = &levels[levels.len() - 1];
+        let up = each(low.len().div_ceil(2), order, |i| if 2 * i + 1 < low.len() { op(&low[2 * i], &low[2 * i + 1]) } else { low[2 * i].clone() });
+        levels.push(up);
+    }
+    levels
+}
+
+/// The down-sweep of a tree (`tree_of`): each leaf's state at its start from `start`, a node's left child's its own,
+/// its right child's its state through its left child's value (`after`), each as its node reads it (`keep`); then the
+/// state after the root. Each level's nodes in `order`'s order.
+pub fn down<T, S: Clone>(levels: &[Vec<T>], start: S, order: Order<'_>, after: impl Fn(&S, &T) -> S, keep: impl Fn(S, &T) -> S) -> Vec<S> {
+    let top = levels.len() - 1;
+    let end = after(&start, &levels[top][0]);
+    let mut states: Vec<S> = vec![keep(start, &levels[top][0])];
+    for r in (0..top).rev() {
+        let (low, up) = (&levels[r], &states);
+        states = each(low.len(), order, |c| {
+            let parent = &up[c / 2];
+            let at = if c % 2 == 0 { parent.clone() } else { after(parent, &low[c - 1]) };
+            keep(at, &low[c])
+        });
+    }
+    states.push(end);
+    states
+}
+
+/// Each chunk's open levels' kinds at its first record (the bracket scan), then after the file: the chunks' words,
+/// their tree, and the kinds down it. No walk: each record's first byte.
+pub fn kinds(src: &[u8], lx: &crate::tier1::Lexed, chunks: &[usize], order: Order<'_>) -> (Vec<Word>, Vec<Kinds>) {
+    let words = each(chunks.len(), order, |c| Word::of(src, lx, chunks[c], chunks.get(c + 1).copied().unwrap_or(lx.count)));
+    let levels = tree_of(&words, order, Word::then);
+    let ks = down(&levels, Some(vec![ROOT]), order, kinds_after, kinds_keep);
+    (words, ks)
+}
+
+/// A range's span of the writer's frames (pass 1's summary): it closes `fkc` of the frames open at its entry (its
+/// anti-frames, the mirror of those it opens), writes `touch` into those (innermost first, the last the one it is in
+/// then), leaves `pf` open (their nodes and last children from the range's first node), writes `nodes`, and its last
+/// node starts at `last_start`. It leaves at `exit`, or the file ends in it (`end`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lane {
-    pub st0: u8,
-    pub kc: Vec<u8>,
-    pub p: Vec<u8>,
+pub struct Span {
     pub exit: Entry,
     pub nodes: u32,
     pub end: Option<Result<(), u32>>,
@@ -1172,117 +1439,83 @@ pub struct Lane {
     pub last_start: Option<u64>,
 }
 
-impl Lane {
-    /// A lane from where its walk stopped: its frames from what `sh` kept.
-    fn of(st0: u8, kc: Vec<u8>, p: Vec<u8>, exit: Entry, end: Option<Result<(), u32>>, sh: Shadow) -> Lane {
-        let mut touch = sh.touch;
-        touch.resize(sh.closed + 1, Touch::default());
-        Lane { st0, kc, p, exit, nodes: sh.n, end, fkc: sh.closed, touch, pf: sh.own, last_start: sh.last_start }
+impl Span {
+    /// The span of a walk that stopped at `exit` (or ended, `end`), from what `sh` kept.
+    fn of(exit: Entry, end: Option<Result<(), u32>>, sh: Shadow<'_>) -> Span {
+        let (touch, pf) = if end.is_some() {
+            (vec![Touch::default(); sh.closed + 1], Vec::new())
+        } else {
+            let mut touch = sh.touch;
+            touch.resize(sh.closed + 1, Touch::default());
+            (touch, sh.own)
+        };
+        Span { exit, nodes: sh.n, end, fkc: sh.closed, touch, pf, last_start: sh.last_start }
     }
-}
 
-/// A range's summary: its lanes, its first record and the record past it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Summary {
-    pub lanes: Vec<Lane>,
-    pub start: usize,
-    pub end: usize,
-}
-
-/// Pass 1: chunk `start..stop`'s summary, its first record at depth `depth0`: from each place its first record can be
-/// at, the walk forked where it closes a level below its entry, once for each place a level returns to.
-pub fn lanes(src: &[u8], lx: &crate::tier1::Lexed, start: usize, stop: usize, depth0: usize) -> Summary {
-    let places: &[u8] = if start == 0 { &[0] } else { CYCLES };
-    // Deeper than the walk goes: the serial walk refused the file before this chunk.
-    if depth0 > DEPTH {
-        let lanes = places.iter().map(|&st0| Lane::of(st0, Vec::new(), Vec::new(), Entry::default(), Some(Err(lx.starts[start])), Shadow::default())).collect();
-        return Summary { lanes, start, end: stop };
-    }
-    let mut work: Vec<(u8, Vec<u8>, std::boxed::Box<[u8; DEPTH]>, usize, Entry, Shadow)> =
-        places.iter().map(|&st| (st, Vec::new(), std::boxed::Box::new([0u8; DEPTH]), depth0, Entry { i: start, e: 0, depth: depth0, st }, Shadow::default())).collect();
-    let mut out = Summary { lanes: Vec::new(), start, end: stop };
-    while let Some((st0, kc, mut ret, low, en, mut count)) = work.pop() {
-        // SAFETY: the records and the padded source are tier 1's, as the serial walk's.
-        match unsafe { run_range(src, lx, &mut count, en, &mut *ret, low, stop) } {
-            Stop::At(x) => {
-                let p = ret[low..x.depth].to_vec();
-                out.lanes.push(Lane::of(st0, kc, p, x, None, count));
-            }
-            Stop::Done(r) => out.lanes.push(Lane::of(st0, kc, Vec::new(), Entry::default(), Some(r), count)),
-            Stop::Read(x) => {
-                for &k in RETS {
-                    let mut kc = kc.clone();
-                    kc.push(k);
-                    let mut r = ret.clone();
-                    r[x.depth] = k;
-                    work.push((st0, kc, r, x.depth, Entry { st: k, ..x }, count.clone()));
-                }
-            }
+    /// Span `a` then span `b`: `b`'s anti-frames cancel the frames `a` leaves open, the rest closed below `a`'s
+    /// entry; what `b` wrote into the one it is then in, that frame's. A span that ended goes on as itself.
+    pub fn then(a: &Span, b: &Span) -> Span {
+        if a.end.is_some() {
+            return a.clone();
         }
+        let at = |x: u32| x + a.nodes;
+        let (n, fm) = (a.pf.len(), b.fkc.min(a.pf.len()));
+        let mut pf = a.pf[..n - fm].to_vec();
+        let mut touch = a.touch.clone();
+        if b.fkc < n {
+            let (f, t) = (pf.last_mut().expect("a frame left open"), b.touch[b.fkc]);
+            f.kids += t.kids;
+            if let Some(l) = t.last {
+                f.last = at(l);
+            }
+        } else {
+            let (s, t) = (touch.last_mut().expect("the frame `a` is in"), b.touch[n]);
+            s.kids += t.kids;
+            if let Some(l) = t.last {
+                s.last = Some(at(l));
+            }
+            touch.extend(b.touch[n + 1..].iter().map(|t| Touch { kids: t.kids, last: t.last.map(at) }));
+        }
+        pf.extend(b.pf.iter().map(|f| Frame { node: at(f.node), last: if f.last == NONE { NONE } else { at(f.last) }, ..*f }));
+        Span { exit: b.exit, nodes: a.nodes + b.nodes, end: b.end, fkc: a.fkc + b.fkc - fm, touch, pf, last_start: b.last_start.or(a.last_start) }
     }
-    out
 }
 
-/// Lane `a` then lane `b`, entered where `a` leaves: `b`'s closed levels matched against those `a` leaves open, the
-/// rest of them closed below `a`'s entry. None where they do not meet.
-fn then(a: &Lane, b: &Lane) -> Option<Lane> {
-    if a.end.is_some() {
-        return Some(a.clone());
-    }
-    if b.st0 != a.exit.st {
-        return None;
-    }
-    let m = b.kc.len().min(a.p.len());
-    if (0..m).any(|j| b.kc[j] != a.p[a.p.len() - 1 - j]) {
-        return None;
-    }
-    let mut kc = a.kc.clone();
-    kc.extend_from_slice(&b.kc[m..]);
-    let mut p = a.p[..a.p.len() - m].to_vec();
-    p.extend_from_slice(&b.p);
-    // The frames: `b`'s closed ones matched against those `a` leaves open, the rest closed below `a`'s entry; what
-    // `b` wrote into the one it is then in, that frame's.
-    let at = |x: u32| x + a.nodes;
-    let (n, fm) = (a.pf.len(), b.fkc.min(a.pf.len()));
-    let mut pf = a.pf[..n - fm].to_vec();
-    let mut touch = a.touch.clone();
-    if b.fkc < n {
-        let (f, t) = (pf.last_mut().expect("a frame left open"), b.touch[b.fkc]);
-        f.kids += t.kids;
-        if let Some(l) = t.last {
-            f.last = at(l);
-        }
+/// Pass 1: chunk `start..stop`'s span, its first record at depth `depth0` with the open levels' kinds `kinds` (the
+/// bracket scan's): one walk, from the place and the levels' places they give, so it never reads a level it does not
+/// know. A chunk with no kinds is after the file's refusal (a broken word), as one deeper than the walk goes.
+pub fn span(src: &[u8], lx: &crate::tier1::Lexed, toks: &[Token], start: usize, stop: usize, depth0: usize, kinds: &Kinds, anti: usize) -> Span {
+    let refused = || Span::of(Entry::default(), Some(Err(lx.starts[start])), Shadow::default());
+    let Some(k) = kinds.as_ref().filter(|_| depth0 <= DEPTH) else {
+        return refused();
+    };
+    // The levels it closes that its kinds hold (all but where it closes past the root, which the walk refuses).
+    let known = anti.min(k.len() - 1).min(depth0);
+    let inner = k[k.len() - 1];
+    let st = if start == 0 {
+        0
+    } else if inner == ROOT {
+        return refused();
     } else {
-        let (s, t) = (touch.last_mut().expect("the frame `a` is in"), b.touch[n]);
-        s.kids += t.kids;
-        if let Some(l) = t.last {
-            s.last = Some(at(l));
-        }
-        touch.extend(b.touch[n + 1..].iter().map(|t| Touch { kids: t.kids, last: t.last.map(at) }));
+        CYCLE[inner as usize]
+    };
+    let mut ret = std::boxed::Box::new([0u8; DEPTH]);
+    for j in 0..known {
+        ret[depth0 - 1 - j] = CONT[k[k.len() - 2 - j] as usize];
     }
-    pf.extend(b.pf.iter().map(|f| Frame { node: at(f.node), last: if f.last == NONE { NONE } else { at(f.last) }, ..*f }));
-    let last_start = b.last_start.or(a.last_start);
-    Some(Lane { st0: a.st0, kc, p, exit: b.exit, nodes: a.nodes + b.nodes, end: b.end, fkc: a.fkc + b.fkc - fm, touch, pf, last_start })
+    let mut sh = Shadow { toks, ..Shadow::default() };
+    // SAFETY: the records and the padded source are tier 1's, as the serial walk's.
+    match unsafe { run_range(src, lx, &mut sh, Entry { i: start, e: 0, depth: depth0, st }, &mut *ret, depth0 - known, stop) } {
+        Stop::At(x) => Span::of(x, None, sh),
+        Stop::Done(r) => Span::of(Entry::default(), Some(r), sh),
+        // A level its word does not close: the walk closes a level only at a closer.
+        Stop::Read(_) => refused(),
+    }
 }
 
-/// Two ranges' summaries, one after the other. Associative, so a prefix scan composes them in any tree.
-pub fn compose(a: &Summary, b: &Summary) -> Summary {
-    let mut lanes: Vec<Lane> = Vec::new();
-    for la in &a.lanes {
-        if la.end.is_none() {
-            debug_assert_eq!(la.exit.i, b.start, "a lane leaves at the next range's first record");
-        }
-        let next: Vec<Lane> = if la.end.is_some() { vec![la.clone()] } else { b.lanes.iter().filter_map(|lb| then(la, lb)).collect() };
-        for l in next {
-            if !lanes.contains(&l) {
-                lanes.push(l);
-            }
-        }
-    }
-    Summary { lanes, start: a.start, end: b.end }
-}
-
-/// The walk's state at a range's start: its place, the levels' places, the nodes before it; or the file's end.
+/// The walk's state at a range's start: its place, the levels' places, the nodes before it; or the file's end. Its
+/// levels and frames are the innermost ones, as many as the range reads: the places of the levels below
+/// `entry.depth` it closes, the frames of the open nodes it closes and the one it then writes into, outermost first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct At {
     pub entry: Entry,
@@ -1301,43 +1534,59 @@ impl At {
     }
 }
 
-/// The state range `s` leaves after state `a` at its start: the lane of `a`'s place whose closed levels are `a`'s.
-/// None where no lane meets it.
-pub fn apply(s: &Summary, a: &At) -> Option<At> {
+/// The frames' state range `s` leaves after state `a` (nodes, frames, last start, end; its place `s`'s exit): its
+/// anti-frames cancel `a`'s innermost frames, its opens follow. None where `a` holds fewer frames than it closes.
+fn at_after(a: &Option<At>, s: &Span) -> Option<At> {
+    let a = a.as_ref()?;
     if a.end.is_some() {
         return Some(a.clone());
     }
-    let d = a.ret.len();
-    let l = s.lanes.iter().find(|l| l.st0 == a.entry.st && l.kc.len() <= d && (0..l.kc.len()).all(|j| l.kc[j] == a.ret[d - 1 - j]))?;
-    let mut ret = a.ret[..d - l.kc.len()].to_vec();
-    ret.extend_from_slice(&l.p);
     let at = |x: u32| x + a.nodes;
-    let nf = a.frames.len().checked_sub(l.fkc)?;
+    let nf = a.frames.len().checked_sub(s.fkc)?;
     let mut frames = a.frames[..nf].to_vec();
     if let Some(f) = frames.last_mut() {
-        let t = l.touch[l.fkc];
+        let t = s.touch[s.fkc];
         f.kids += t.kids;
         if let Some(x) = t.last {
             f.last = at(x);
         }
     }
-    frames.extend(l.pf.iter().map(|f| Frame { node: at(f.node), last: if f.last == NONE { NONE } else { at(f.last) }, ..*f }));
-    Some(At { entry: l.exit, ret, nodes: a.nodes + l.nodes, end: l.end, frames, prev_start: l.last_start.unwrap_or(a.prev_start) })
+    frames.extend(s.pf.iter().map(|f| Frame { node: at(f.node), last: if f.last == NONE { NONE } else { at(f.last) }, ..*f }));
+    Some(At { entry: s.exit, ret: Vec::new(), nodes: a.nodes + s.nodes, end: s.end, frames, prev_start: s.last_start.unwrap_or(a.prev_start) })
 }
 
-/// Pass 3: each chunk's state at its start, then the file's end, from the chunks' summaries, by a prefix scan of their compositions: round
-/// `r` composes each chunk's summary after the one `2^r` chunks before it (Hillis and Steele's, as tier 1's
-/// `entries`), each chunk on its own in a round.
-pub fn entries(sums: &[Summary], order: Order<'_>) -> Vec<Option<At>> {
-    let acc = scan(sums.to_vec(), order, compose);
-    each(acc.len() + 1, order, |c| if c == 0 { Some(At::start()) } else { apply(&acc[c - 1], &At::start()) })
+/// State `a` as span `s` reads it: the frames it closes and the one it then writes into.
+fn at_keep(a: Option<At>, s: &Span) -> Option<At> {
+    let mut a = a?;
+    if a.end.is_none() {
+        let cut = a.frames.len().saturating_sub(s.fkc + 1);
+        a.frames.drain(..cut);
+    }
+    Some(a)
 }
 
-/// Every chunk's summary (pass 1), of chunks of about `size` records, in `order`.
-pub fn summaries(src: &[u8], lx: &crate::tier1::Lexed, size: usize, order: Order<'_>) -> Vec<Summary> {
+/// Passes 1 and 3: each chunk's state at its start, then the file's end. The bracket scan gives each chunk's open
+/// levels' kinds, so its place and the levels it closes; one walk a chunk from there gives its span (pass 1); the
+/// frame scan down the spans' tree gives each chunk's nodes before it, its frames and the start before it. Every
+/// pass's chunks, and each level of its scans, in `order`'s order.
+pub fn entries(src: &[u8], lx: &crate::tier1::Lexed, toks: &[Token], size: usize, order: Order<'_>) -> Vec<Option<At>> {
     let chunks = chunk_starts(src, lx, size, order);
     let ds = depths(src, lx, &chunks, order);
-    each(chunks.len(), order, |c| lanes(src, lx, chunks[c], chunks.get(c + 1).copied().unwrap_or(lx.count + 1), ds[c]))
+    let (words, ks) = kinds(src, lx, &chunks, order);
+    let n = chunks.len();
+    let spans = each(n, order, |c| span(src, lx, toks, chunks[c], chunks.get(c + 1).copied().unwrap_or(lx.count + 1), ds[c], &ks[c], words[c].anti.len()));
+    let levels = tree_of(&spans, order, Span::then);
+    let mut ats = down(&levels, Some(At::start()), order, at_after, at_keep);
+    // Each chunk's levels' places, those it closes, from its kinds.
+    for c in order(n) {
+        if let (Some(a), Some(k)) = (ats[c].as_mut(), ks[c].as_ref()) {
+            let known = words[c].anti.len().min(k.len() - 1).min(a.entry.depth);
+            if a.end.is_none() {
+                a.ret = (0..known).rev().map(|j| CONT[k[k.len() - 2 - j] as usize]).collect();
+            }
+        }
+    }
+    ats
 }
 
 /// The serial walk's state at each chunk's start, walked chunk after chunk from the file's, then at the file's end
@@ -1354,7 +1603,7 @@ pub fn serial_entries(src: &[u8], lx: &crate::tier1::Lexed, size: usize) -> Vec<
         }
         let stop = chunks.get(c + 1).copied().unwrap_or(lx.count + 1);
         let mut sh = Shadow { n: at.nodes, base: at.frames.clone(), ..Shadow::default() };
-        // SAFETY: as `lanes`'.
+        // SAFETY: as `span`'s.
         let stopped = unsafe { run_range(src, lx, &mut sh, at.entry, &mut *ret, 0, stop) };
         let mut frames = sh.base[..sh.base.len() - sh.closed].to_vec();
         frames.extend_from_slice(&sh.own);
@@ -1379,7 +1628,9 @@ pub fn serial_entries(src: &[u8], lx: &crate::tier1::Lexed, size: usize) -> Vec<
 /// other chunk writes this one's nodes, nor the record at once; `numbers` holds each of `ENTRIES`'.
 pub unsafe fn write_range(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, nodes: *mut Nodes, numbers: &[u32], at: &At, stop: usize, count: bool) -> Stop {
     let mut ret = std::boxed::Box::new([0u8; DEPTH]);
-    ret[..at.ret.len()].copy_from_slice(&at.ret);
+    // The levels it holds, at their depths.
+    let base = at.entry.depth - at.ret.len();
+    ret[base..at.entry.depth].copy_from_slice(&at.ret);
     // The frames' room: those open at its entry, and as many as a chunk opens at most.
     let mut buf: Vec<u8> = Vec::with_capacity(((DEPTH + 1) * 3 + 1 + at.frames.len()) * 24);
     let frames: Vec<(u32, u32, u32, u64)> = at.frames.iter().map(|f| (f.node, f.kids, f.last, f.start)).collect();
@@ -1393,9 +1644,10 @@ pub unsafe fn write_range(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, 
 /// `src`'s tape into `w` from the middle: each chunk of about `size` records summarised (pass 1), each chunk's state by
 /// a prefix scan of them (pass 3), then each chunk's nodes written from its state (pass 2): every pass's chunks, and
 /// each round of its scans, in the order `order` gives (each on its own: any order writes the same tape). Or the byte
-/// it was refused at. `numbers`: the writer's language's number of each of `ENTRIES`' (empty: its table is `ENTRIES`),
-/// as `parse`'s; the writer's record of the nodes written as `parse` writes it, each chunk's at their indexes.
-pub fn parse_middle(src: &[u8], lx: &crate::tier1::Lexed, w: &mut Writer, numbers: &[u32], size: usize, order: Order<'_>) -> Result<(), u32> {
+/// it was refused at. `types`: each token type's records (`Lexed::types`' lists). `numbers`: the writer's language's
+/// number of each of `ENTRIES`' (empty: its table is `ENTRIES`), as `parse`'s; the writer's record of the nodes written
+/// as `parse` writes it, each chunk's at their indexes.
+pub fn parse_middle(src: &[u8], lx: &crate::tier1::Lexed, types: &[Vec<u32>], w: &mut Writer, numbers: &[u32], size: usize, order: Order<'_>) -> Result<(), u32> {
     if lx.refused {
         return Err(0);
     }
@@ -1403,8 +1655,8 @@ pub fn parse_middle(src: &[u8], lx: &crate::tier1::Lexed, w: &mut Writer, number
         return Err(lx.len as u32);
     }
     let chunks = chunk_starts(src, lx, size, order);
-    let sums = summaries(src, lx, size, order);
-    let ats = entries(&sums, order);
+    let toks = tokens(src, lx, types, order);
+    let ats = entries(src, lx, &toks, size, order);
     let last = ats.last().cloned().flatten().ok_or(0u32)?;
     match last.end {
         Some(Ok(())) => {}
@@ -1436,6 +1688,383 @@ pub fn parse_middle(src: &[u8], lx: &crate::tier1::Lexed, w: &mut Writer, number
         None => Ok(()),
         Some(_) => Err(u32::MAX),
     }
+}
+
+// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a
+// place, so the walk from a place to the first place past record `i` is record `i`'s step.
+
+/// The places of `run_step`'s loop.
+pub const STEP_PLACES: usize = 17;
+
+/// The levels the walk opens at most (`run_step`'s levels' places).
+pub const STEP_DEPTH: usize = DEPTH;
+
+/// `run_step`'s places a level returns to.
+pub const STEP_RETS: &[u8] = &[4, 8, 14];
+
+/// `run_step`'s lists' cycle places.
+pub const STEP_CYCLES: &[u8] = &[2, 7];
+
+/// `run_step`'s return place of each level kind (the root's last).
+pub const STEP_CONT: &[u8] = &[8, 4, 14];
+
+/// `run_step`'s cycle place of each level kind.
+pub const STEP_CYCLE: &[u8] = &[7, 2];
+
+/// The walk from `en` to the first place at or past record `stop`, through `d`: the levels' places `ret[low..depth]`
+/// known; a close below `low` stops it (`Stop::Read`), which no walk of a chunk from its kinds meets but past a broken
+/// word, where the chunk is past the file's refusal.
+#[inline(always)]
+pub unsafe fn run_step<D: Out>(src: &[u8], lx: &crate::tier1::Lexed, d: &mut D, en: Entry, ret: &mut [u8; DEPTH], low: usize, stop: usize) -> Stop {
+let (starts, count, len) = (&lx.starts[..], lx.count, lx.len);
+let _ = (count, len);
+let mut i = en.i;
+let mut e = en.e;
+let mut depth = en.depth;
+let mut st: u8 = en.st;
+'run: loop {
+if i >= stop {
+return Stop::At(Entry { i, e, depth, st });
+}
+match st {
+0 => {
+open(d, 0, at(src, starts, i) as u64);
+match peek(src, starts, i) {
+0x7b => {
+if src[starts[count - 1] as usize] != 0x7d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if depth == DEPTH {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if peek(src, starts, i + 1) == 0x7d {
+// `object`, empty: its opener.
+i += 1;
+st = 15;
+continue 'run;
+} else {
+open(d, 15, at(src, starts, i) as u64);
+ret[depth] = 14;
+depth += 1;
+st = 1;
+continue 'run;
+}
+}
+0x5b => {
+if src[starts[count - 1] as usize] != 0x5d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if depth == DEPTH {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if peek(src, starts, i + 1) == 0x5d {
+// `array`, empty: its opener.
+i += 1;
+st = 16;
+continue 'run;
+} else {
+open(d, 16, at(src, starts, i) as u64);
+ret[depth] = 14;
+depth += 1;
+st = 6;
+continue 'run;
+}
+}
+_ => {
+e = match unsafe { value_primitive(src, starts, d, &mut i, [3, 4, 5, 6, 7]) } {
+Ok(v) => v,
+Err(x) => return Stop::Done(Err(x)),
+};
+}
+}
+close(d, len as u64);
+if i != count {
+return Stop::Done(Err(at(src, starts, i)));
+}
+return Stop::Done(Ok(()));
+}
+1 => {
+i += 1;
+st = 2;
+continue 'run;
+}
+2 => {
+// The list 'l2: its element; its separator, a place of its own, goes back to it.
+open(d, 8, at(src, starts, i) as u64);
+match peek(src, starts, i) {
+0x22 => {}
+_ => return Stop::Done(Err(at(src, starts, i))),
+}
+e = match unsafe { string(src, starts, d, &mut i, [18]) } {
+Ok(v) => v,
+Err(x) => return Stop::Done(Err(x)),
+};
+st = 13;
+continue 'run;
+}
+3 => {
+match peek(src, starts, i) {
+0x2c => {
+i += 1;
+st = 2;
+continue 'run;
+}
+0x7d => {
+let s = starts[i] as usize;
+i += 1;
+e = s + 1;
+close(d, e as u64);
+// The place the level's call returns to, by its depth (a level ends only inside its call).
+if depth == 0 {
+return Stop::Done(Err(at(src, starts, i)));
+}
+depth -= 1;
+if depth < low {
+return Stop::Read(Entry { i, e, depth, st });
+}
+st = ret[depth];
+continue 'run;
+}
+_ => {
+return Stop::Done(Err(at(src, starts, i)));
+}
+}
+}
+4 | 8 | 14 => 'ret: loop {
+if i >= stop {
+return Stop::At(Entry { i, e, depth, st });
+}
+// Where a level returns: its caller's rest, by the place it pushed.
+match st {
+4 => {
+close(d, e as u64);
+st = 3;
+continue 'run;
+}
+8 => {
+match peek(src, starts, i) {
+0x2c => {
+i += 1;
+st = 7;
+continue 'run;
+}
+0x5d => {
+let s = starts[i] as usize;
+i += 1;
+e = s + 1;
+close(d, e as u64);
+// The place the level's call returns to, by its depth (a level ends only inside its call).
+if depth == 0 {
+return Stop::Done(Err(at(src, starts, i)));
+}
+depth -= 1;
+if depth < low {
+return Stop::Read(Entry { i, e, depth, st });
+}
+st = ret[depth];
+continue 'ret;
+}
+_ => {
+return Stop::Done(Err(at(src, starts, i)));
+}
+}
+}
+14 => {
+close(d, len as u64);
+if i != count {
+return Stop::Done(Err(at(src, starts, i)));
+}
+return Stop::Done(Ok(()));
+}
+_ => unreachable!(),
+}
+},
+5 => {
+// `object`, empty: its closer (tested again: a step is taken from every place).
+if i == 0 || peek(src, starts, i) != 0x7d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+let s = starts[i - 1] as usize;
+e = starts[i] as usize + 1;
+i += 1;
+leaf(d, 14, s as u64, e as u64);
+st = 4;
+continue 'run;
+}
+6 => {
+i += 1;
+st = 7;
+continue 'run;
+}
+7 => {
+// The list 'l7: its element; its separator, a place of its own, goes back to it.
+match peek(src, starts, i) {
+0x7b => {
+if depth == DEPTH {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if peek(src, starts, i + 1) == 0x7d {
+// `object`, empty: its opener.
+i += 1;
+st = 9;
+continue 'run;
+} else {
+open(d, 15, at(src, starts, i) as u64);
+ret[depth] = 8;
+depth += 1;
+st = 1;
+continue 'run;
+}
+}
+0x5b => {
+if depth == DEPTH {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if peek(src, starts, i + 1) == 0x5d {
+// `array`, empty: its opener.
+i += 1;
+st = 10;
+continue 'run;
+} else {
+open(d, 16, at(src, starts, i) as u64);
+ret[depth] = 8;
+depth += 1;
+st = 6;
+continue 'run;
+}
+}
+_ => {
+e = match unsafe { value_primitive(src, starts, d, &mut i, [3, 4, 5, 6, 7]) } {
+Ok(v) => v,
+Err(x) => return Stop::Done(Err(x)),
+};
+}
+}
+st = 8;
+continue 'run;
+}
+9 => {
+// `object`, empty: its closer (tested again: a step is taken from every place).
+if i == 0 || peek(src, starts, i) != 0x7d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+let s = starts[i - 1] as usize;
+e = starts[i] as usize + 1;
+i += 1;
+leaf(d, 15, s as u64, e as u64);
+st = 8;
+continue 'run;
+}
+10 => {
+// `array`, empty: its closer (tested again: a step is taken from every place).
+if i == 0 || peek(src, starts, i) != 0x5d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+let s = starts[i - 1] as usize;
+e = starts[i] as usize + 1;
+i += 1;
+leaf(d, 16, s as u64, e as u64);
+st = 8;
+continue 'run;
+}
+11 => {
+// `array`, empty: its closer (tested again: a step is taken from every place).
+if i == 0 || peek(src, starts, i) != 0x5d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+let s = starts[i - 1] as usize;
+e = starts[i] as usize + 1;
+i += 1;
+leaf(d, 17, s as u64, e as u64);
+st = 4;
+continue 'run;
+}
+12 => {
+match peek(src, starts, i) {
+0x7b => {
+if depth == DEPTH {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if peek(src, starts, i + 1) == 0x7d {
+// `object`, empty: its opener.
+i += 1;
+st = 5;
+continue 'run;
+} else {
+open(d, 14, at(src, starts, i) as u64);
+ret[depth] = 4;
+depth += 1;
+st = 1;
+continue 'run;
+}
+}
+0x5b => {
+if depth == DEPTH {
+return Stop::Done(Err(at(src, starts, i)));
+}
+if peek(src, starts, i + 1) == 0x5d {
+// `array`, empty: its opener.
+i += 1;
+st = 11;
+continue 'run;
+} else {
+open(d, 17, at(src, starts, i) as u64);
+ret[depth] = 4;
+depth += 1;
+st = 6;
+continue 'run;
+}
+}
+_ => {
+e = match unsafe { value_primitive(src, starts, d, &mut i, [9, 10, 11, 12, 13]) } {
+Ok(v) => v,
+Err(x) => return Stop::Done(Err(x)),
+};
+}
+}
+st = 4;
+continue 'run;
+}
+13 => {
+match peek(src, starts, i) {
+0x3a => {
+i += 1;
+}
+_ => {
+return Stop::Done(Err(at(src, starts, i)));
+}
+}
+st = 12;
+continue 'run;
+}
+15 => {
+// `object`, empty: its closer (tested again: a step is taken from every place).
+if i == 0 || peek(src, starts, i) != 0x7d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+let s = starts[i - 1] as usize;
+e = starts[i] as usize + 1;
+i += 1;
+leaf(d, 15, s as u64, e as u64);
+st = 14;
+continue 'run;
+}
+16 => {
+// `array`, empty: its closer (tested again: a step is taken from every place).
+if i == 0 || peek(src, starts, i) != 0x5d {
+return Stop::Done(Err(at(src, starts, i)));
+}
+let s = starts[i - 1] as usize;
+e = starts[i] as usize + 1;
+i += 1;
+leaf(d, 16, s as u64, e as u64);
+st = 14;
+continue 'run;
+}
+_ => unreachable!(),
+}
+}
+
 }
 
 /// The names of `ENTRIES`' kinds, by id.

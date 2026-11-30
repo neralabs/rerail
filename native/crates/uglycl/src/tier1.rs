@@ -406,7 +406,7 @@ static WORDS: [(u64, u64, u32, u32); 8] = {
 /// first 8 bytes, masked to its length, and the length, hashed by one multiply into `WORDS`; its bytes 8 to 16 masked
 /// the same, compared with the first and the length in one test (lean's `ninth`), without a branch.
 #[inline(always)]
-fn word_at(src: &[u8], s: usize, len: usize) -> u32 {
+pub(crate) fn word_at(src: &[u8], s: usize, len: usize) -> u32 {
     let raw = u64::from_le_bytes(src[s..s + 8].try_into().expect("the padded source"));
     let rest = u64::from_le_bytes(src[s + 8..s + 16].try_into().expect("the padded source"));
     let k = raw & (u64::MAX >> (64 - 8 * len.clamp(1, 8)));
