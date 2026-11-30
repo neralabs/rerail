@@ -448,6 +448,17 @@ __device__ __forceinline__ bool __ukl_tail_launch(const __UklEnqueue* __restrict
 
 // The rows expanded first: a kernel may give them as a macro (a grid's shared rows), which the body stringizes and
 // counts.
+// A kernel's occupancy hint (`UKL_BOUNDS(group, resident)`: its groups' threads, and the threads that should be
+// resident on an SM, so its registers fit them): what a source sets `UKL_KERNEL_ATTR` to before its kernels.
+#undef UKL_BOUNDS
+#undef UKL_KERNEL_ATTR
+#define UKL_BOUNDS(group, resident) __launch_bounds__((group), (resident) / (group))
+#define UKL_KERNEL_ATTR
+// A kernel's spills into shared memory, where `UKL_KERNEL_PROLOGUE` is `UKL_SMEM_SPILL` (ptxas's, with the bounds).
+#undef UKL_SMEM_SPILL
+#undef UKL_KERNEL_PROLOGUE
+#define UKL_SMEM_SPILL asm volatile(".pragma \"enable_smem_spilling\";");
+#define UKL_KERNEL_PROLOGUE
 #define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
 #define __UKL_DEFINE_KERNEL(Library, Name, ...) \
     extern "C" __device__ const char Name ## __ukl_params[] = #__VA_ARGS__; \
@@ -455,8 +466,9 @@ __device__ __forceinline__ bool __ukl_tail_launch(const __UklEnqueue* __restrict
         { __UKL_FOREACH_QUAD(GEN_ROW_LAYOUT2, __VA_ARGS__) }; \
     __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__ __UKL_TAIL_ROW) ); \
     __UKL_ENQUEUE(Name, __VA_ARGS__) \
-    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, __UKL_TAIL_ROW) ) \
+    extern "C" __global__ void UKL_KERNEL_ATTR Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, __UKL_TAIL_ROW) ) \
     { \
+        UKL_KERNEL_PROLOGUE \
         if (__ukl_groups && (blockIdx.y >= __ukl_groups[1] || blockIdx.z >= __ukl_groups[2])) \
             return; \
         extern __shared__ __align__(16) unsigned char __ukl_shared[]; \

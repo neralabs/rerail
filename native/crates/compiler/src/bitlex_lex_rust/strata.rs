@@ -2007,7 +2007,8 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
             Stmt::Skip(e) => skip = Some(match skip.take() { Some(s) => Expr::Or(Box::new(s), Box::new(e.clone())), None => e.clone() }),
             Stmt::Check { kind, .. } => {
                 let f = format!("check_{}", ident(kind));
-                if !has(&format!("\nfn {f}(b: &[u8]) -> Option<usize> {{")) {
+                // Private, or public where a long pass reads it (decision 0726).
+                if !has(&format!("\nfn {f}(b: &[u8]) -> Option<usize> {{")) && !has(&format!("\npub fn {f}(b: &[u8]) -> Option<usize> {{")) {
                     return Err(format!("`check {kind}`: no `{f}` in tier 1"));
                 }
                 let _ = writeln!(tests, "            if t.kind == {kind:?} && super::{f}(&src[t.start..]) != Some(t.end - t.start) {{\n                refused = true;\n            }}");

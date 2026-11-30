@@ -4,6 +4,8 @@ use rerail_simd8::micro;
 
 #[allow(unused_imports)]
 use rerail_simd8::portable as s;
+#[allow(unused_imports)]
+use rerail_simd8::warp as w;
 
 /// A token's record (the lean lexer's `Tok`): its first and last byte, and its code (its kind and its word).
 #[derive(Clone, Copy)]

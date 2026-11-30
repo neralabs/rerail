@@ -10,6 +10,7 @@ pub mod tape;
 pub mod f16;
 pub mod home;
 pub mod newlines;
+pub mod phases;
 /// The tape's reads in Rust, written directly (decision 0534): this crate's readers'.
 // The reads (decision 0534), in the crate below every reader of a tape (`rerail_reads::tape`), where they were.
 pub use rerail_reads::tape as reads;

@@ -557,6 +557,22 @@ impl ComputeQueue {
         }
     }
 
+    /// Launches from now on unordered between `barrier`s (`true`), so independent launches fill the device together,
+    /// or each after the last (`false`, the default). Metal's concurrent compute encoders, CUDA's and HIP's two streams
+    /// a queue; the CPU and OpenCL run their launches in order either way.
+    pub fn set_concurrent(&self, on: bool) {
+        if let QueueKind::Native(q) = &self.kind {
+            q.set_concurrent(on);
+        }
+    }
+
+    /// The launches after this see the writes of every launch before it (a no-op where launches run in order).
+    pub fn barrier(&self) {
+        if let QueueKind::Native(q) = &self.kind {
+            q.barrier();
+        }
+    }
+
     pub fn flush(&mut self) -> ComputeEvent {
         match &mut self.kind {
             QueueKind::Native(q) => ComputeEvent::Native(q.flush()),

@@ -11,6 +11,17 @@
 
 #pragma once
 
+// A kernel's occupancy hint (`UKL_BOUNDS`, `UKL_KERNEL_ATTR`): the CUDA and Metal shims', none elsewhere.
+#ifndef UKL_BOUNDS
+#define UKL_BOUNDS(group, resident)
+#define UKL_KERNEL_ATTR
+#endif
+// A kernel's spills into shared memory (`UKL_KERNEL_PROLOGUE` set to `UKL_SMEM_SPILL`): CUDA's, none elsewhere.
+#ifndef UKL_SMEM_SPILL
+#define UKL_SMEM_SPILL
+#define UKL_KERNEL_PROLOGUE
+#endif
+
 #include <ukl>
 
 // A SIMD group's lanes as bits, lane `l` at bit `l` (a ballot's, a match's): 32 bits, or 64 where the group is wider

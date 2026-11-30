@@ -449,6 +449,8 @@ impl<'a> Ev<'a> {
             }
             // Read at the start (`stream`).
             Stmt::Prefix(_) => {}
+            // A backend's (`long_of`): no mask.
+            Stmt::Long(_) => {}
             // A fact of the token loop: no mask of its own (decision 0607).
             Stmt::Assume { .. } | Stmt::AssumeEnds { .. } | Stmt::Speculate { .. } => {}
             Stmt::Tree { body, .. } => {

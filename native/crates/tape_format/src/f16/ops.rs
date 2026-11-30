@@ -511,7 +511,8 @@ impl Writer {
     }
 
     /// Every block of a tape of `n` nodes made (`reserve_run` first), for cursors from the middle
-    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `end_middle`, then `finish`.
+    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `place_kept`, `end_middle`
+    /// and `finish`.
     pub fn make_blocks(&mut self, n: usize) -> Result<(), String> {
         let desc = self.desc();
         // SAFETY: the parts' room is `reserve_run`'s; the state is the writer's own.
@@ -521,11 +522,136 @@ impl Writer {
         }
     }
 
+    /// Part 2c (decision 0726): nodes `from..to`'s kept side-list entries (`kept`, the cursors' from the middle) each
+    /// at its rank among its list's rows.
+    ///
+    /// # Safety
+    /// The cursors from the middle kept their entries in `kept` (`Cursor::resume`), every chunk written; no other call
+    /// places these nodes'.
+    pub unsafe fn place_kept(&mut self, kept: *const u64, from: usize, to: usize) {
+        let desc = self.desc();
+        // SAFETY: the caller's.
+        unsafe { ops::w_mid_place(desc, kept, from as u32, to as u32) };
+    }
+
     /// The tape's `n` nodes written by cursors from the middle, the last one starting at `prev_start`: the state's.
     pub fn end_middle(&mut self, n: usize, prev_start: u64) {
         let desc = self.desc();
         // SAFETY: the state is the writer's own.
         unsafe { ops::w_end_middle(desc, n as u32, prev_start) };
+    }
+
+    /// Each part's bytes (its room), by its number (`writer::part`): a test's measure of the region.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn part_lens(&self) -> Vec<usize> {
+        self.parts.iter().map(|p| p.len()).collect()
+    }
+
+    /// The writer's region as one buffer, for a test that runs cursors from the middle on the device (decision 0726): the
+    /// state, then each part at a 64-byte boundary as its buffer is, each part's place its offset from the state.
+    /// `from_device_region` takes it back.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn device_region(&self) -> Vec<u8> {
+        let mut state = *self.state;
+        let mut end = size_of::<State>().next_multiple_of(64);
+        let mut ats = [0usize; part::COUNT];
+        for (k, at) in ats.iter_mut().enumerate() {
+            *at = end;
+            end = (end + self.parts[k].len()).next_multiple_of(64);
+        }
+        let mut bytes = vec![0u8; end];
+        for (k, &at) in ats.iter().enumerate() {
+            // copy: not block data: a test's region handed to the device (the product's parts are the device's memory).
+            bytes[at..at + self.parts[k].len()].copy_from_slice(&self.parts[k]);
+            self.part_mut(&mut state, k).at = at as i64;
+        }
+        // SAFETY: the state is plain integers (`repr(C)`), and the region starts with its room.
+        unsafe { std::ptr::write_unaligned(bytes.as_mut_ptr().cast::<State>(), state) };
+        bytes
+    }
+
+    /// `device_region`'s bytes (its length).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn device_region_len(&self) -> usize {
+        let mut end = size_of::<State>().next_multiple_of(64);
+        for k in 0..part::COUNT {
+            end = (end + self.parts[k].len()).next_multiple_of(64);
+        }
+        end
+    }
+
+    /// `device_region` laid in `dst` (the device's buffer, kept from file to file), its layout the same, with only what
+    /// the device reads before it writes: the state and each part's bytes in use (`len`). Each part's room past them
+    /// is left as `dst` holds it, since the writer's ops write a byte before they read it (`FRESH`'s rule). Its length.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn device_region_into(&self, dst: &mut [u8]) -> usize {
+        let mut state = *self.state;
+        let mut at = size_of::<State>().next_multiple_of(64);
+        for k in 0..part::COUNT {
+            let used = self.len_of(k as u32).min(self.parts[k].len());
+            assert!(at + self.parts[k].len() <= dst.len(), "the device's region is too small");
+            // copy: not block data: a test's region handed to the device (the product's parts are the device's memory).
+            dst[at..at + used].copy_from_slice(&self.parts[k][..used]);
+            self.part_mut(&mut state, k).at = at as i64;
+            at = (at + self.parts[k].len()).next_multiple_of(64);
+        }
+        // SAFETY: the state is plain integers (`repr(C)`), and `dst` starts with its room.
+        unsafe { std::ptr::write_unaligned(dst.as_mut_ptr().cast::<State>(), state) };
+        at
+    }
+
+    /// The region back from the device (`device_region`'s, as the device left it): each part's bytes and the state's
+    /// fields, each part's place its buffer's again.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn from_device_region(&mut self, bytes: &[u8]) {
+        // SAFETY: as `device_region`'s.
+        let state: State = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<State>()) };
+        for k in 0..part::COUNT {
+            let at = self.part_mut(&mut state.clone(), k).at as usize;
+            let len = self.parts[k].len();
+            // copy: not block data: a test's region read back from the device.
+            self.parts[k].copy_from_slice(&bytes[at..at + len]);
+        }
+        *self.state = state;
+        self.bind();
+    }
+
+    /// Room in the tape for its tail and its presence, laid by the device (decision 0726: a run of up to `nodes` nodes
+    /// finished where it was written, `reserve_run` first): the blocks, every block's side lists laid at most, their
+    /// part starts, the newline index, and the presence (each block's where blocks are kept) and a fault a node.
+    pub fn reserve_device_finish(&mut self, nodes: usize) {
+        let count = nodes.div_ceil(Z).max(1);
+        let (kw, fw) = self.presence_words;
+        let need = w::HEAD16 as usize
+            + count * self.state.stride as usize
+            + count * LAID_MAX
+            + 16 * (count + 1)
+            + self.len_of(part::LINES)
+            + 128
+            + super::presence::HEAD
+            + 8 * (kw + fw) * (count + 1)
+            + 4 * nodes;
+        self.reserve(part::OUT, need);
+    }
+
+    /// The tape the device finished in the writer's region (`from_device_region` first): its OUT part to the end of
+    /// its presence, as `finish` lays it, no op run on the host.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn finished_on_device(&mut self) -> Result<Finished, String> {
+        if self.state.bad != 0 {
+            return Err(format!("the device's writer failed: {:#x} at node {}", self.state.bad, self.state.bad_node as i32));
+        }
+        let count = (self.state.n as usize).div_ceil(Z);
+        let (kw, fw) = self.presence_words;
+        let blocks = if self.keep_blocks { count } else { 0 };
+        let end = self.len_of(part::OUT);
+        let home = super::presence::at(end) + super::presence::HEAD + 8 * (kw + fw) * (1 + blocks) + self.len_of(part::ERRORS);
+        let mut out = std::mem::take(&mut self.parts[part::OUT as usize]);
+        self.given = (out.as_ptr() as usize, out.len());
+        out.truncate(home);
+        let tape = if self.z { Written::F16Z(Tape16Z::from_bytes(out)?) } else { Written::F16(Tape16::from_bytes(out)?) };
+        // The device wrote the nodes: no record of them here, and no digest of the source taken.
+        Ok(Finished { tape, nodes: None, digest: None })
     }
 
     /// The state's address: what code that calls the ops itself passes them (`reserve_run` first).
@@ -745,6 +871,221 @@ impl Writer {
     /// The tape in `home`, in the writer's format (16 or 16z).
     fn written(&self, home: crate::home::Home) -> Result<Written, String> {
         Ok(if self.z { Written::F16Z(Tape16Z::from_bytes(home)?) } else { Written::F16(Tape16::from_bytes(home)?) })
+    }
+
+    /// `finish` by phases, for a tape written from the middle (format 16): F1 each block's counts (its faults, its
+    /// side lists' bytes, its kinds and fields seen), their prefix sums placing what F2 writes, each block made final
+    /// at its places; then the tail, each list's parts placed by a prefix sum of their bytes a block (Z1), each block's
+    /// copied there (Z2). Each phase's blocks on their own, in `order`'s order. The tape is `finish`'s byte for byte.
+    pub fn finish_by_phases(&mut self, order: crate::phases::Order<'_>) -> Result<Finished, String> {
+        self.finish_by_phases_with(order, None)
+    }
+
+    /// `finish_by_phases`, 16z's LZ4 blocks by `encode` where given (a device's encoder: `lz4_greedy`), else the
+    /// writer's own.
+    pub fn finish_by_phases_with(&mut self, order: crate::phases::Order<'_>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
+        use crate::phases::{each, prefix};
+        let why = |r: u32| format!("the writer's ops failed: {r:#x}");
+        let count = (self.state.n as usize).div_ceil(Z);
+        self.reserve_final(count);
+        let (kw, fw) = self.presence_words;
+        let words = kw + fw;
+        let desc = self.desc();
+        // SAFETY: the state is the writer's own, its parts reserved (`reserve_final`).
+        let st = unsafe { crate::writer16::state_of(desc) };
+        unsafe { st.phases_begin() }.map_err(why)?;
+        let (n, blocks) = st.phases_shape();
+        let rows = |b: usize| (n - b as u32 * Z as u32).min(Z as u32);
+        // F1: each block's faults, side lists' bytes and presence; a block already final (made so as it was written)
+        // has its parts written, and its lists' bytes count only in the tail.
+        type F1 = (u64, u64, Vec<u64>, u64);
+        let f1: Vec<(u32, [u32; 4], Vec<u64>, bool)> = each(blocks as usize, order, |b| {
+            // SAFETY: block `b` is made.
+            if let Some(lens) = unsafe { st.final_lens(b as u32) } {
+                return (0, lens, vec![0; words], true);
+            }
+            let mut ws = vec![0u64; words];
+            // SAFETY: block `b` is made, not yet final.
+            let (faults, lens) = unsafe { st.block_counts(b as u32, rows(b), &mut ws) };
+            (faults, lens, ws, false)
+        });
+        let sums: Vec<F1> = f1.iter().map(|(f, l, w, done)| if *done { (0, 0, w.clone(), 0) } else { (u64::from(*f), l.iter().map(|&x| u64::from(x)).sum(), w.clone(), 1) }).collect();
+        let (at, total) = prefix(&sums, (0, 0, vec![0; words], 0), order, |a, b| (a.0 + b.0, a.1 + b.1, a.2.iter().zip(&b.2).map(|(x, y)| x | y).collect(), a.3 + b.3));
+        // The parts F2 writes, at their totals.
+        let (e0, l0, f0) = st.phases_parts(total.0, total.1, total.3 as u32).map_err(why)?;
+        // F2: each block not yet final made final at its places.
+        each(blocks as usize, order, |b| {
+            if !f1[b].3 {
+                // SAFETY: block `b` is made, not yet final; its places are F1's sums.
+                unsafe { st.block_final_at(b as u32, rows(b), crate::writer16::FinalAt { errors: e0 + 4 * at[b].0, laid: l0 + at[b].1, free: f0 + 4 * at[b].3 }, f1[b].1, &f1[b].2) };
+            }
+        });
+        // SAFETY: as above.
+        unsafe { st.phases_presence(&total.2) };
+        if self.z {
+            return self.zfinish_by_phases(order, f1.iter().map(|x| (x.1, x.3)).collect(), encode);
+        }
+        // The tail's room, as `finish_ops` reserves it; then its start.
+        let (laid, lines) = (self.len_of(part::LAID), self.len_of(part::LINES));
+        let s = &self.state;
+        let blocks_end = if count == 0 {
+            w::HEAD16 as usize
+        } else {
+            let r = s.n as usize - (count - 1) * Z;
+            w::HEAD16 as usize + (count - 1) * s.stride as usize + r * (s.at[4] as usize / Z) + r.div_ceil(K) * s.cw as usize
+        };
+        let need = blocks_end + laid + 16 * (count + 1) + lines + 8 * 6 + 8;
+        let need = need + 8 + super::presence::HEAD + 8 * (kw + fw) * (1 + if self.keep_blocks { count } else { 0 });
+        self.reserve(part::OUT, need);
+        let desc = self.desc();
+        // SAFETY: as above.
+        let st = unsafe { crate::writer16::state_of(desc) };
+        let blocks_end = unsafe { st.tail_begin() }.map_err(why)?;
+        // Z1: each list's bytes a block, their prefix sum: each list's part's start, each block's place in it.
+        let lens: Vec<[u32; 4]> = f1.iter().map(|x| x.1).collect();
+        let (before, tot) = prefix(&lens, [0; 4], order, |a, b| std::array::from_fn(|q| a[q].wrapping_add(b[q])));
+        let mut tail = [0u64; 10];
+        let mut pos = blocks_end + 8;
+        let mut ends = [0u64; 4];
+        for q in 0..4 {
+            tail[q] = pos;
+            pos += u64::from(tot[q]);
+            ends[q] = pos;
+            pos += 8;
+        }
+        // The padding to the starts' alignment: a zero word at `pad` (the starts after it overwrite its last bytes).
+        let pad = pos;
+        pos = (pos + 3) & !3;
+        for q in 0..4 {
+            tail[4 + q] = pos;
+            pos += 4 * (u64::from(blocks) + 1);
+        }
+        let lines_at = pos;
+        // SAFETY: as above.
+        unsafe { st.tail_zeros(tail[0], ends, pad) };
+        // Z2: each block's lists copied to their places, and their starts.
+        each(blocks as usize, order, |b| {
+            for q in 0..4 {
+                // SAFETY: the tail's room (`tail_begin`); the places are Z1's.
+                unsafe { st.tail_block(b as u32, q, tail[q] + u64::from(before[b][q]), tail[4 + q] + 4 * b as u64, before[b][q]) };
+            }
+        });
+        let lasts = std::array::from_fn(|q| (tail[4 + q] + 4 * u64::from(blocks), tot[q]));
+        // SAFETY: as above.
+        unsafe { st.tail_end(&mut tail, lasts, lines_at) };
+        self.finished_tape()
+    }
+
+    /// 16z's payload and tail by phases, F2 done (`blocks`: each block's side lists' bytes, and whether it was final
+    /// before the end, as it was written: then its pieces are stored already, and the phases refuse). ZP1 each piece's
+    /// bytes, hash and LZ4 block, each on its own; ZP2 the repeats by a table of keys (the device's: `State::zkey`),
+    /// the first piece of a key by a min, a piece repeating it where their bytes are the same; ZP3 each piece's stored
+    /// bytes, their prefix sum its place; ZP4 each piece stored there, each block's checkpoints at theirs; then the
+    /// tail, each list's part starts by block from a prefix sum (Z1). No sort.
+    fn zfinish_by_phases(&mut self, order: crate::phases::Order<'_>, blocks: Vec<([u32; 4], bool)>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
+        use crate::phases::{each, prefix};
+        use crate::writer16 as z;
+        let why = |r: u32| format!("the writer's ops failed: {r:#x}");
+        if blocks.iter().any(|b| b.1) {
+            return Err("16z by phases: a block made final as it was written stored its pieces in order".into());
+        }
+        let nb = blocks.len();
+        let np = 4 * nb;
+        let desc = self.desc();
+        // SAFETY: the state is the writer's own; its blocks laid (F2).
+        let st = unsafe { crate::writer16::state_of(desc) };
+        let n = st.phases_shape().0;
+        let rows = |b: usize| (n - b as u32 * Z as u32).min(Z as u32);
+        // ZP1: each piece's bytes, its hash, its LZ4 block.
+        struct Piece {
+            raw: Vec<u8>,
+            h: u64,
+            z: Option<Vec<u8>>,
+        }
+        let ps: Vec<Piece> = each(np, order, |j| {
+            let mut raw = Vec::new();
+            // SAFETY: block `j / 4` is made and laid.
+            unsafe { st.zpiece_raw(j as u32, rows(j / 4), &mut raw) };
+            let len = raw.len() as u64;
+            let h = if len >= z::REPEAT_MIN { z::State::zhash(&raw) } else { 0 };
+            let z = (len >= z::LZ4_MIN).then(|| {
+                if let Some(e) = encode {
+                    return e(&raw);
+                }
+                let mut d = vec![0u8; raw.len() + raw.len() / 255 + 16];
+                // SAFETY: `d`'s room is the compressor's bound.
+                let k = unsafe { st.zlz4(&raw, &mut d) };
+                d.truncate(k as usize);
+                d
+            });
+            Piece { raw, h, z }
+        });
+        // ZP2: each keyed piece's key, and the first piece of each key (a min, in any order); a piece repeats the first
+        // of its key where their bytes are the same, else it is stored itself.
+        let keyed = |j: usize| ps[j].raw.len() as u64 >= z::REPEAT_MIN;
+        let keys: Vec<Option<u32>> = each(np, order, |j| keyed(j).then(|| z::State::zkey(&ps[j].raw)));
+        let mut first = std::collections::HashMap::new();
+        for j in order(np) {
+            if let Some(k) = keys[j] {
+                first.entry(k).and_modify(|f: &mut usize| *f = (*f).min(j)).or_insert(j);
+            }
+        }
+        let rep: Vec<usize> = each(np, order, |j| match keys[j] {
+            Some(k) if first[&k] < j && ps[first[&k]].raw == ps[j].raw => first[&k],
+            _ => j,
+        });
+        // ZP3: each piece's stored bytes and kind; their prefix sum, each one's place in the payload.
+        let stored: Vec<(u32, Vec<u8>)> = each(np, order, |j| {
+            let p = &ps[j];
+            if rep[j] != j {
+                (z::REPEAT, (rep[j] as u32).to_le_bytes().to_vec())
+            } else if p.z.as_ref().is_some_and(|z| z.len() * 10 <= p.raw.len() * 9) {
+                (z::LZ4, p.z.clone().expect("its block"))
+            } else {
+                (z::RAW, p.raw.clone())
+            }
+        });
+        let (at, total) = prefix(&stored.iter().map(|s| s.1.len() as u64).collect::<Vec<_>>(), 0, order, |a, b| a + b);
+        // The tape's room: the payload, then the tail (`zfinish`'s), then the presence (`finished`).
+        let pos0 = self.len_of(part::OUT) as u64;
+        let end = pos0 + total;
+        let (kw, fw) = self.presence_words;
+        let (clen, llen) = (nb * (Z / K) * self.state.cw as usize, self.len_of(part::LINES));
+        let need = end as usize + 16 * (nb + 1) + clen + llen + 9 * np + 64;
+        let need = need + 8 + super::presence::HEAD + 8 * (kw + fw) * (1 + if self.keep_blocks { nb } else { 0 });
+        self.reserve(part::OUT, need);
+        let desc = self.desc();
+        // SAFETY: as above.
+        let st = unsafe { crate::writer16::state_of(desc) };
+        st.zparts(end, np as u32, nb as u32).map_err(why)?;
+        // ZP4: each piece at its place, each block's checkpoints at theirs.
+        each(np, order, |j| {
+            let (kind, bytes) = &stored[j];
+            // SAFETY: the tape's room (`zparts`); the places are ZP3's.
+            unsafe { st.zpiece_at(j as u32, pos0 + at[j], bytes, ps[j].raw.len() as u64, *kind, ps[j].h) };
+        });
+        each(nb, order, |b| {
+            // SAFETY: block `b`'s checkpoints, at their place.
+            unsafe { st.zckpt(b as u32, rows(b)) };
+        });
+        // Z1: each list's bytes a block, their prefix sum; then the tail.
+        let lens: Vec<[u32; 4]> = blocks.iter().map(|b| b.0).collect();
+        let (before, tot) = prefix(&lens, [0; 4], order, |a, b| std::array::from_fn(|q| a[q].wrapping_add(b[q])));
+        // SAFETY: as above.
+        unsafe { st.zfinish_at(nb as u32, &before, tot) }.map_err(why)?;
+        self.finished_tape()
+    }
+
+    /// The finished writer's tape (`finished`), its OUT part taken.
+    fn finished_tape(&mut self) -> Result<Finished, String> {
+        let count = (self.state.n as usize).div_ceil(Z);
+        let end = self.len_of(part::OUT);
+        let faults = self.len_of(part::ERRORS);
+        let mut out = std::mem::take(&mut self.parts[part::OUT as usize]);
+        self.given = (out.as_ptr() as usize, out.len());
+        out.truncate(end);
+        let (low, high) = self.parts.split_at_mut(part::ERRORS as usize);
+        finished(out, &low[part::PRESENCE as usize], &mut high[0][..faults], self.presence_words, self.keep_blocks.then_some(count), self.z)
     }
 
     /// `finish`'s ops, each with the room it can need reserved first.

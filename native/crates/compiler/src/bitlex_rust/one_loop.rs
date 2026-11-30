@@ -137,6 +137,9 @@ struct Lp<'g, 'a> {
     /// The methods that decide every byte themselves (a choice's alternatives that call no level, `walk`'s
     /// `primitive`), refusing what none takes as a decision does: a decision's arm calling one is its `_`.
     deciding: RefCell<std::collections::BTreeSet<String>>,
+    /// The walk a record at a time (decision 0726's tier 2 by record): every record read ends a place, so the walk
+    /// from a place to the first place past record `i` (`run_range`, stopped at `i + 1`) is record `i`'s step.
+    split: bool,
 }
 
 /// A set of bytes.
@@ -611,8 +614,10 @@ impl Lp<'_, '_> {
         // The pieces' words of two bytes, the lead's, decided by their second byte once (`escaped_string`'s `c`): the
         // gate's bytes its checks' arm, the other words' an arm of none, any other byte refused.
         let seconds: Option<Vec<u8>> = (*len == 2 && words.iter().all(|w| w.len() == 2)).then(|| words.iter().map(|w| w[1]).collect());
+        let mut resume: Option<Option<String>> = Some(None);
         let state = match crate::bitlex_piece_checks::piece_checks(self.g.x.lexer, part_start, Some(quote)) {
             Ok(pc) => {
+                resume = pc.resume.clone();
                 match (&pc.gate, &seconds) {
                     (Some((g, head, inside)), Some(sec)) if sec.iter().any(|b| g[usize::from(*b)]) && (0..256).all(|b| !g[b] || sec.contains(&(b as u8))) => {
                         let gb: Vec<u8> = sec.iter().copied().filter(|b| g[usize::from(*b)]).collect();
@@ -633,6 +638,63 @@ impl Lp<'_, '_> {
         // stage 2 reads past no bound.
         let bound = if !rd.regions.is_empty() && rd.regions.iter().all(|r| crate::bitlex_lex_rust::refuses_open_at_end(self.g.x.lexer, &r.kind)) { String::new() } else { "if x >= len {\nreturn Err(s as u32);\n}\n".to_owned() };
         let test = if t == T::No { format!("match peek(src, starts, i) {{\n{} => {{}}\n_ => return Err(at(src, starts, i)),\n}}\n", pattern(&self.bytes_of(self.token(&o)?.0))) } else { String::new() };
+        // The long pass's piece of it (`{kind}_piece`): the read from a place inside it, where its checks' state is
+        // resumable.
+        if let Some(after) = &resume {
+            let name = ident(kind);
+            let (a_set, a_out) = match after {
+                Some(v) => (format!("{v} = a_in;\n"), format!("if {v} >= hi {{ {v} as u32 }} else {{ 0 }}")),
+                None => ("let _ = a_in;\n".to_owned(), "0".to_owned()),
+            };
+            let piece = format!(
+                "/// `{kind}`'s piece from `lo` to `hi` (the long pass's: a `{kind}` a long token from `s`, a chunk of its bytes a piece),\n\
+                 /// its read (`{name}`'s) resumed at `lo` in tier 1's state there (`escaped`: byte `lo` an escape's second), its\n\
+                 /// checks' state the piece before's (`a_in`). Into `out`: its nodes (each counted by the piece its start is found\n\
+                 /// in: the node and its first content by the first piece, a piece and the content after it by the piece's), the\n\
+                 /// last one's start, its end where its closer is in the piece (else 0), and its checks' state where it reads past\n\
+                 /// `hi` (else 0); its end (as `out`'s), or the byte it is refused at.\n\
+                 #[inline(always)]\n\
+                 pub unsafe fn {name}_piece(src: &[u8], s: usize, lo: usize, hi: usize, escaped: bool, a_in: usize, out: &mut [u32; 4]) -> Result<usize, u32> {{\n\
+                 let (mut nodes, mut last, mut e) = (0u32, 0usize, 0usize);\n\
+                 let mut p = if escaped {{ lo + 1 }} else {{ lo }};\n\
+                 if lo == s {{\nnodes = 1;\nlast = s;\np = s + 1;\n}}\n\
+                 {state}{a_set}\
+                 let mut x = p;\n\
+                 let (mut lead, mut quote) = unsafe {{ marks(src, x, {lead:#04x}, {quote:#04x}) }};\n\
+                 // A content's start where no part starts at it: the first, the token's; each after a piece, the piece's.\n\
+                 if lo == s && (lead | quote) & 1 == 0 {{\nnodes += 1;\nlast = p;\n}}\n\
+                 loop {{\n\
+                 if lead.wrapping_sub(1) & quote != 0 {{\n\
+                 let c = x + quote.trailing_zeros() as usize;\n\
+                 if c < hi {{\ne = c + 1;\n}}\n\
+                 break;\n\
+                 }}\n\
+                 if lead == 0 {{\nx += 32;\nif x >= hi {{\nbreak;\n}}\n(lead, quote) = unsafe {{ marks(src, x, {lead:#04x}, {quote:#04x}) }};\ncontinue;\n}}\n\
+                 let q = x + lead.trailing_zeros() as usize;\n\
+                 if q >= hi {{\nbreak;\n}}\n\
+                 p = q;\n{check}\
+                 nodes += 1;\n\
+                 last = p;\n\
+                 p += {len};\n\
+                 x = p;\n\
+                 (lead, quote) = unsafe {{ marks(src, x, {lead:#04x}, {quote:#04x}) }};\n\
+                 if (lead | quote) & 1 == 0 {{\nnodes += 1;\nlast = p;\n}}\n\
+                 }}\n\
+                 out[0] = nodes;\nout[1] = last as u32;\nout[2] = e as u32;\nout[3] = {a_out};\n\
+                 Ok(e)\n\
+                 }}\n\n"
+            );
+            // Its escape (the pieces' first byte, where the doubled one is a piece: itself escaped): the long pass
+            // finds a piece's state at any byte by the parity of the run of it before.
+            let piece = if words.iter().any(|w| w.as_slice() == [lead, lead]) {
+                format!("{piece}/// `{kind}`'s escape: its pieces' first byte, and the second of one of them.\npub const {}_LEAD: u8 = {lead:#04x};\n\n", name.to_uppercase())
+            } else {
+                piece
+            };
+            if !self.method_code.borrow().contains(&piece) {
+                self.method_code.borrow_mut().push(piece);
+            }
+        }
         // The read, a method of its own (`string` in the lean parser), the node's number its caller's.
         let ns = self.method(&ident(kind), &format!("`{kind}`, its pieces leaves"), |key| {
             let node = self.number(kind, key)?;
@@ -860,8 +922,15 @@ impl Lp<'_, '_> {
         };
         // The cycle after the element, written where the element ends (a level's call returns to it as a place).
         let cycle = self.decide(&arms, &otherwise)?;
-        let body = self.walk(a, &none, K::Code(cycle), T::No)?;
-        let code = format!("// The list: its element, then its separator back to the element, or what follows it.\n'l{head}: loop {{\n{body}}}\n");
+        // A record at a time: the cycle after the element is a place.
+        let after = if self.split { K::Go(self.to_place(K::Code(cycle))) } else { K::Code(cycle) };
+        let body = self.walk(a, &none, after, T::No)?;
+        // A record at a time, the element's end is a place: the loop never goes round, the list is its place.
+        let code = if self.split {
+            format!("// The list 'l{head}: its element; its separator, a place of its own, goes back to it.\n{body}")
+        } else {
+            format!("// The list: its element, then its separator back to the element, or what follows it.\n'l{head}: loop {{\n{body}}}\n")
+        };
         self.places.borrow_mut()[head] = Self::labels(&code, Some(head));
         Ok(head)
     }
@@ -921,6 +990,9 @@ impl Lp<'_, '_> {
                 _ => return self.err(format!("`{n}`: no rule or token")),
             },
             Gram::Seq(gs) => {
+                if self.split && self.takes(gs)? && gs.iter().filter(|g| self.g.first(g).is_ok_and(|f| !f.1)).count() > 1 {
+                    return self.err("a record at a time: a sequence of tokens with no level's call in it is not written yet");
+                }
                 let (mut out, none) = (String::new(), Key::default());
                 for (k, g) in gs.iter().enumerate() {
                     let follows = self.takes(&gs[k + 1..])?;
@@ -929,6 +1001,7 @@ impl Lp<'_, '_> {
                 out
             }
             Gram::Opt(a) => self.decide(&self.plain_arms(a, key)?, "")?,
+            Gram::Star(_) | Gram::Plus(_) if self.split => return self.err("a record at a time: a repetition with no level's call in it is not written yet"),
             Gram::Star(a) => format!("loop {{\n{}}}\n", self.decide(&self.plain_arms(a, key)?, "break;\n")?),
             Gram::Plus(a) => {
                 let one = self.plain(a, key, t)?;
@@ -985,7 +1058,7 @@ impl Lp<'_, '_> {
                     let empty_end = if falls { String::new() } else { Self::go(ret) };
                     let number = self.number(kind, key)?;
                     let mut out = String::new();
-                    let depth_test = if self.at_root.get() { "" } else { "if depth == DEPTH {\nreturn Err(at(src, starts, i));\n}\n" };
+                    let depth_test = if self.at_root.get() && !self.split { "" } else { "if depth == DEPTH {\nreturn Err(at(src, starts, i));\n}\n" };
                     if let Some((_, close)) = self.brackets(n)? {
                         // The level the root's value: the file's last record its closer, checked before the walk, as
                         // the lean parser's `last != '}'`.
@@ -993,12 +1066,19 @@ impl Lp<'_, '_> {
                             let _ = write!(out, "if src[starts[count - 1] as usize] != {close:#04x} {{\nreturn Err(at(src, starts, i));\n}}\n");
                         }
                         // Empty: one leaf from its opener (its decision's) to its closer, as the lean parser's `empty!`;
-                        // its depth tested as a level's.
-                        let _ = write!(
-                            out,
-                            "{}if peek(src, starts, i + 1) == {close:#04x} {{\n// `{kind}`, empty.\nlet s = starts[i] as usize;\ne = starts[i + 1] as usize + 1;\ni += 2;\nleaf(d, {number}, s as u64, e as u64);\n{}}} else {{\n",
-                            depth_test, empty_end
-                        );
+                        // its depth tested as a level's. A record at a time, the opener and the closer each a step:
+                        // the leaf written at its closer, from the record before.
+                        if self.split {
+                            let closer = format!("// `{kind}`, empty: its closer (tested again: a step is taken from every place).\nif i == 0 || peek(src, starts, i) != {close:#04x} {{\nreturn Err(at(src, starts, i));\n}}\nlet s = starts[i - 1] as usize;\ne = starts[i] as usize + 1;\ni += 1;\nleaf(d, {number}, s as u64, e as u64);\n{}", Self::go(ret));
+                            let at = self.to_place(K::Code(closer));
+                            let _ = write!(out, "{}if peek(src, starts, i + 1) == {close:#04x} {{\n// `{kind}`, empty: its opener.\ni += 1;\n{}}} else {{\n", depth_test, Self::go(at));
+                        } else {
+                            let _ = write!(
+                                out,
+                                "{}if peek(src, starts, i + 1) == {close:#04x} {{\n// `{kind}`, empty.\nlet s = starts[i] as usize;\ne = starts[i + 1] as usize + 1;\ni += 2;\nleaf(d, {number}, s as u64, e as u64);\n{}}} else {{\n",
+                                depth_test, empty_end
+                            );
+                        }
                     } else {
                         out.push_str(depth_test);
                     }
@@ -1037,6 +1117,10 @@ impl Lp<'_, '_> {
                 };
                 for (j, g) in gs.iter().enumerate().rev() {
                     let follows = list.is_some() || self.takes(&gs[j + 1..])?;
+                    // A record at a time: what follows each element is a place.
+                    if self.split {
+                        k = K::Go(self.to_place(k));
+                    }
                     k = K::Code(self.unread(g, follows, || self.walk(g, if j == 0 { key } else { &none }, k, if j == 0 { t } else { T::No }))?);
                 }
                 Self::jump(&k)
@@ -1118,8 +1202,10 @@ impl Lp<'_, '_> {
     }
 
     /// A `check K = G` as a function of the token's bytes (`bitlex_check_rust`), the source padded.
-    fn check_fn(&self, kind: &str, body: &Gram) -> Result<String, String> {
-        self.checks().check_fn(&ident(kind), kind, body, true)
+    fn check_fn(&self, kind: &str, body: &Gram) -> Result<(String, usize), String> {
+        let checks = self.checks();
+        let (auto, states) = checks.automaton(&ident(kind), kind, body)?;
+        Ok((checks.check_fn(&ident(kind), kind, body, true)? + &auto, states))
     }
 
     /// The bytes a check's grammar may start with, and whether it may match none.
@@ -1260,6 +1346,67 @@ pub fn tier2_loop_reads(x: &Input<'_>) -> Result<(String, Option<u32>), String> 
         // Tokens tier 1 decides (their marks, the comments, the flags, the readings): the records form.
         return records::tier2(x).map(|(out, reads)| (out, Some(reads)));
     }
+    let out = loop_text(x, false)?;
+    let split = loop_text(x, true)?;
+    // The walk from a place and a chunk's write are the phases' a record at a time (`step_of`, from the split loop's):
+    // the whole loop's are no one's.
+    let mut out = out;
+    for head in ["pub unsafe fn run_range<D: Out>(", "pub unsafe fn write_range("] {
+        let (f, doc) = fn_text(&out, head).ok_or_else(|| format!("tier 2: no `{head}`"))?;
+        out = out.replacen(&format!("{doc}{f}"), "", 1);
+    }
+    Ok((out + &step_of(&split)?, None))
+}
+
+/// The walk a record at a time (`split`'s `run_range`) as `run_step`, with its places' constants: its return places
+/// (`STEP_RETS`), its lists' cycle places (`STEP_CYCLES`), each level kind's return place and cycle place
+/// (`STEP_CONT`, `STEP_CYCLE`), and its places' count (`STEP_PLACES`).
+fn step_of(split: &str) -> Result<String, String> {
+    let why = |w: &str| format!("tier 2 a record at a time: {w}");
+    let (run, doc_run) = fn_text(split, "pub unsafe fn run_range<D: Out>(").ok_or_else(|| why("no run_range"))?;
+    let (write, _) = fn_text(split, "pub unsafe fn write_range(").ok_or_else(|| why("no write_range"))?;
+    let body = format!("{doc_run}{}", run.replacen("pub unsafe fn run_range<", "pub unsafe fn run_step<", 1));
+    let write = format!(
+        "/// `write_range` a record at a time: the nodes of the records from `at` to `stop`, through `run_step`'s places.\n{}",
+        write.replacen("pub unsafe fn write_range(", "pub unsafe fn write_step(", 1).replace("run_range(", "run_step(")
+    );
+    let konst = |name: &str| -> Result<String, String> {
+        let at = split.find(&format!("pub const {name}: &[u8] = &[")).ok_or_else(|| why(name))?;
+        let line = &split[at..at + split[at..].find('\n').unwrap_or(0)];
+        Ok(line.replacen(&format!("pub const {name}:"), &format!("pub const STEP_{name}:"), 1))
+    };
+    let places = body.lines().filter_map(|l| l.split(" => ").next()).flat_map(|p| p.split(" | ")).filter_map(|n| n.trim().parse::<usize>().ok()).max().map_or(0, |m| m + 1);
+    Ok(format!(
+        "\n// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a\n// place, so the walk from a place to the first place past record `i` is record `i`'s step.\n\n/// The places of `run_step`'s loop.\npub const STEP_PLACES: usize = {places};\n\n/// The levels the walk opens at most (`run_step`'s levels' places).\npub const STEP_DEPTH: usize = DEPTH;\n\n/// `run_step`'s places a level returns to.\n{}\n\n/// `run_step`'s lists' cycle places.\n{}\n\n/// `run_step`'s return place of each level kind (the root's last).\n{}\n\n/// `run_step`'s cycle place of each level kind.\n{}\n\n{body}\n{write}",
+        konst("RETS")?,
+        konst("CYCLES")?,
+        konst("CONT")?,
+        konst("CYCLE")?
+    ))
+}
+
+/// A function of `text` by its head: its text to its braces' close, and the doc comment above it.
+fn fn_text<'t>(text: &'t str, head: &str) -> Option<(&'t str, &'t str)> {
+    let f = text.find(head)?;
+    let open = f + text[f..].find('{')?;
+    let mut depth = 0i32;
+    for (k, c) in text[open..].char_indices() {
+        depth += match c {
+            '{' => 1,
+            '}' => -1,
+            _ => 0,
+        };
+        if depth == 0 {
+            let doc = text[..f].rfind("\n\n").map_or(f, |d| d + 2);
+            return Some((&text[f..open + k + 2], &text[doc..f]));
+        }
+    }
+    None
+}
+
+/// The one loop's text and its chunked form; with `split`, the loop a record at a time.
+fn loop_text(x: &Input<'_>, split: bool) -> Result<String, String> {
+    let g = G::new(x);
     let readers = crate::bitlex_lex_rust::readers(x.lexer);
     let mut ends = BTreeMap::new();
     let mut row_of: [Option<u8>; 256] = [None; 256];
@@ -1322,7 +1469,7 @@ matches!(ROWS[usize::from(b)], {pat})
 
 ")))
     });
-    let lp = Lp { g: &g, places: RefCell::new(Vec::new()), entries: RefCell::new(Vec::new()), levels: RefCell::new(BTreeMap::new()), ends, readers, checked, row_of, root_end: String::new(), root_place: std::cell::Cell::new(None), methods: RefCell::new(BTreeMap::new()), method_code: RefCell::new(Vec::new()), making: RefCell::new(Vec::new()), placed: RefCell::new(BTreeMap::new()), end_unread: std::cell::Cell::new(false), check_of: checks.iter().cloned().collect(), at_root: std::cell::Cell::new(false), run_ends, deciding: RefCell::new(std::collections::BTreeSet::new()) };
+    let lp = Lp { g: &g, places: RefCell::new(Vec::new()), entries: RefCell::new(Vec::new()), levels: RefCell::new(BTreeMap::new()), ends, readers, checked, row_of, root_end: String::new(), root_place: std::cell::Cell::new(None), methods: RefCell::new(BTreeMap::new()), method_code: RefCell::new(Vec::new()), making: RefCell::new(Vec::new()), placed: RefCell::new(BTreeMap::new()), end_unread: std::cell::Cell::new(false), check_of: checks.iter().cloned().collect(), at_root: std::cell::Cell::new(false), run_ends, deciding: RefCell::new(std::collections::BTreeSet::new()), split };
     // The root: its node, its body, then the stream's end. It ends at the file's end, as tree-sitter's root does.
     let root = *g.order.first().ok_or("tier 2 as one loop: no rule")?;
     let (kind, body) = match g.rules[root] {
@@ -1356,8 +1503,12 @@ matches!(ROWS[usize::from(b)], {pat})
         let _ = write!(words, "/// A `{name}` token's word: its keyword's, 0 for none.\n#[inline(always)]\nfn word_{}(b: &[u8]) -> u32 {{\nmatch b {{\n{arms}_ => 0,\n}}\n}}\n\n", ident(name));
     }
     let mut check_fns = lp.run_ends.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
+    // The long pass's summary of a piece (`<ukl/long.h>`): a region's 6 words, a check's a word a state.
+    let mut sum_words = 6usize;
     for (k, b) in &checks {
-        check_fns.push_str(&lp.check_fn(k, b)?);
+        let (code, states) = lp.check_fn(k, b)?;
+        sum_words = sum_words.max(states);
+        check_fns.push_str(&code);
         // A run's end, its check's (the lean parser's `number_end`): written once, read at each place.
         if let Ok((rk, End::Run)) = lp.token(k) {
             let after = match &lp.run_ends {
@@ -1450,6 +1601,7 @@ matches!(ROWS[usize::from(b)], {pat})
     out.push('\n');
     out.push_str(&words);
     out.push_str(&check_fns);
+    let _ = write!(out, "/// A piece's summary's words in the long pass (`<ukl/long.h>`'s `UKL_LONG_SUM_WORDS`): a region's 6, a check's a\n/// word a state of its automaton.\npub const LONG_SUM_WORDS: usize = {sum_words};\n\n");
     for m in lp.method_code.borrow().iter() {
         out.push_str(m);
     }
@@ -1468,7 +1620,7 @@ matches!(ROWS[usize::from(b)], {pat})
     }
     // Each level's opener and closer: what the depth's prefix sum counts.
     let brackets: Vec<(u8, u8)> = lp.levels.borrow().keys().filter_map(|r| lp.brackets(r).ok().flatten()).collect();
-    Ok((chunked::with_chunks(drop_uncalled(out, &parts), &brackets)?, None))
+    chunked::with_chunks(drop_uncalled(out, &parts), &brackets)
 }
 
 /// Whether `code` names `id` (not as part of a longer name, a field or a method).
