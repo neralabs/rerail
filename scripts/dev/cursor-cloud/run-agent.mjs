@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// Runs one Cursor cloud agent on a commit of this repository through Cursor's Cloud Agents API, for
+// Runs one Cursor cloud agent on a branch of this repository through Cursor's Cloud Agents API, for
 // .github/workflows/cursor-cloud.yml (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"). The agent's VM sets
-// Rerail up from that commit (.cursor/environment.json, ci-vm.sh). The agent's opening prompt makes an edit that breaks
-// the rule ci-vm.sh adds, and a follow-up run makes another; each reply carries the VM's diagnostics. Then it downloads
-// what log-hook.sh copied to the agent's artifacts, writes everything under the output folder and deletes the agent.
+// Rerail up from that branch's head (.cursor/environment.json, ci-vm.sh). The agent's opening prompt makes an edit that
+// breaks the rule ci-vm.sh adds, and a follow-up run makes another; each reply carries the VM's diagnostics. Then it
+// downloads what log-hook.sh copied to the agent's artifacts, writes everything under the output folder and deletes the
+// agent, and any an earlier run left.
 //
-//   CURSOR_API_KEY=… node scripts/dev/cursor-cloud/run-agent.mjs --repo https://github.com/o/r --ref <sha> --out <dir>
+//   CURSOR_API_KEY=… node scripts/dev/cursor-cloud/run-agent.mjs --repo https://github.com/o/r --branch <b> --ref <sha> --out <dir>
 //
-// Exits 1 when a run does not finish. The checks of what Rerail did are read from the output, not here.
+// Cursor refuses a commit as the agent's starting point (`400 [invalid_argument]`, though its docs say it takes one),
+// so the agent starts on the branch; `--ref` is the commit expected there, and the diagnostics print the one the VM
+// booted at. Exits 1 when a run does not finish. The checks of what Rerail did are read from the output, not here.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -17,9 +20,18 @@ const TERMINAL = new Set(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]);
 const POLL_MS = 15_000;
 const RUN_DEADLINE_MS = 45 * 60_000;
 
-/** What every reply ends with: the VM's build times, whether this VM ran an earlier turn, the hooks seen, Rerail's state. */
+/** The name every agent this starts carries, so a later run finds one it could not delete. */
+const NAME_PREFIX = "Rerail cloud CI";
+
+/** Waits up to 10 minutes for ci-vm.sh's `start`, which Cursor lets run alongside the agent, to end. */
+const WAIT_FOR_SETUP = "for i in $(seq 120); do [ -f ~/rerail-cloud-ci/ready ] || [ -f ~/rerail-cloud-ci/failed ] && break; sleep 5; done; "
+  + "echo \"ready: $(cat ~/rerail-cloud-ci/ready 2>/dev/null || echo no)\"; cat ~/rerail-cloud-ci/failed 2>/dev/null";
+
+/** What every reply ends with: the VM's commit and set-up, whether this VM ran an earlier turn, the hooks seen, Rerail's state. */
 const DIAGNOSTICS = [
+  "echo \"head: $(git rev-parse HEAD)\"",
   "cat ~/rerail-cloud-ci/times.txt",
+  "cat ~/rerail-cloud-ci/failed 2>/dev/null && tail -n 40 ~/rerail-cloud-ci/start.log",
   "if [ -f /tmp/cloud-ci-vm ]; then echo \"vm: the same as an earlier turn ($(cat /tmp/cloud-ci-vm))\"; else od -An -tx1 -N8 /dev/urandom | tr -d ' \\n' >/tmp/cloud-ci-vm; echo \"vm: new ($(cat /tmp/cloud-ci-vm))\"; fi",
   "grep -o '\"hook_event_name\":\"[A-Za-z]*\"' /tmp/cursor-hook-payloads.jsonl | sort | uniq -c",
   "~/.rerail/bin/rerail status",
@@ -28,9 +40,10 @@ const DIAGNOSTICS = [
 
 const steps = (edit) => [
   "This is an automated test of Rerail's Cursor cloud hooks. Do exactly these steps and nothing else. Do not commit or push.",
-  `1. ${edit}`,
-  "2. In your final reply, quote word for word any message from a hook or from Rerail that you received after that edit, or say there was none.",
-  `3. Run this as one shell command and put its full output, unedited, in your final reply: ${DIAGNOSTICS}`,
+  `1. Run this shell command and wait for it to finish (up to 10 minutes): ${WAIT_FOR_SETUP}`,
+  `2. ${edit}`,
+  "3. In your final reply, quote word for word any message from a hook or from Rerail that you received after that edit, or say there was none.",
+  `4. Run this as one shell command and put its full output, unedited, in your final reply: ${DIAGNOSTICS}`,
 ].join("\n");
 
 const PROMPTS = [
@@ -40,8 +53,8 @@ const PROMPTS = [
 
 const { values } = parseArgs({ options: { repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" } } });
 const key = process.env.CURSOR_API_KEY;
-if (!key || !values.repo || !values.ref || !values.out) {
-  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --ref <sha> --out <dir> [--model <id>]");
+if (!key || !values.repo || !values.branch || !values.ref || !values.out) {
+  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --out <dir> [--model <id>]");
   process.exit(64);
 }
 const out = values.out;
@@ -101,36 +114,49 @@ async function diagnose() {
 }
 
 /**
- * Creates the agent on the commit. Cursor answers a refused create with no reason (`[invalid_argument] Error`), so on
- * a 400 this records what the key reaches and tries the branch the commit is the head of, then a named model: the
- * first create Cursor takes is the run, and `created.json` says which.
+ * Creates the agent on the branch. Cursor answers a refused create with no reason (`[invalid_argument] Error`), so a
+ * refused one records what the key reaches before it fails the run.
  */
 async function createAgent() {
-  const base = { prompt: { text: PROMPTS[0] }, autoCreatePR: false, name: `Rerail cloud CI ${values.ref.slice(0, 10)}` };
-  const model = values.model ? { model: { id: values.model } } : {};
-  const attempts = [
-    { label: "commit", body: { ...base, ...model, repos: [{ url: values.repo, startingRef: values.ref }] } },
-    ...(values.branch ? [{ label: "branch", body: { ...base, ...model, repos: [{ url: values.repo, startingRef: values.branch }] } }] : []),
-    { label: "branch and model", body: { ...base, model: { id: values.model || "composer-2" }, repos: [{ url: values.repo, startingRef: values.branch || values.ref }] } },
-  ];
-  const refused = [];
-  for (const { label, body } of attempts) {
+  try {
+    const created = await call("POST", "/v1/agents", {
+      prompt: { text: PROMPTS[0] },
+      repos: [{ url: values.repo, startingRef: values.branch }],
+      autoCreatePR: false,
+      name: `${NAME_PREFIX} ${values.ref.slice(0, 10)}`,
+      ...(values.model ? { model: { id: values.model } } : {}),
+    });
+    save("api/created.json", created);
+    return created;
+  } catch (error) {
+    if (/HTTP 400/u.test(error.message)) await diagnose();
+    throw error;
+  }
+}
+
+/** Deletes `agentId`, trying three times: a delete once failed with no answer at all (`fetch failed`). */
+async function deleteAgent(agentId) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
-      const created = await call("POST", "/v1/agents", body);
-      save("api/created.json", { attempt: label, refused, ...created });
-      return created;
+      await call("DELETE", `/v1/agents/${agentId}`);
+      return;
     } catch (error) {
-      refused.push({ attempt: label, error: error.message });
-      console.error(`create (${label}): ${error.message}`);
-      if (!/HTTP 400/u.test(error.message)) break;
-      if (refused.length === 1) await diagnose();
+      if (attempt === 3) throw error;
+      await new Promise(resolve => setTimeout(resolve, attempt * 5_000));
     }
   }
-  save("api/refused.json", refused);
-  throw new Error("Cursor refused every create; see api/refused.json and api/me.json, repositories.json, models.json");
+}
+
+/** Deletes the agents earlier runs started and could not delete, by their name. */
+async function deleteLeftovers() {
+  const { items = [] } = await call("GET", "/v1/agents?limit=100");
+  for (const agent of items.filter(agent => agent.name?.startsWith(NAME_PREFIX))) {
+    await deleteAgent(agent.id).then(() => console.log(`deleted leftover ${agent.id}`), error => console.error(`leftover ${agent.id}: ${error.message}`));
+  }
 }
 
 const started = Date.now();
+await deleteLeftovers().catch(error => console.error(`leftovers: ${error.message}`));
 const created = await createAgent();
 const agentId = created.agent.id;
 console.log(`agent ${agentId}: ${created.agent.url}`);
@@ -152,6 +178,6 @@ try {
     runs: runs.map(({ id, status, durationMs, result }) => ({ id, status, durationMs, result })),
   });
   for (const [index, run] of runs.entries()) save(`run-${index + 1}-reply.md`, `${run.result ?? ""}\n`);
-  if (process.env.KEEP_AGENT !== "1") await call("DELETE", `/v1/agents/${agentId}`).catch(error => console.error(`delete: ${error.message}`));
+  if (process.env.KEEP_AGENT !== "1") await deleteAgent(agentId).catch(error => console.error(`delete: ${error.message}`));
 }
 process.exit(runs.length === PROMPTS.length && runs.every(run => run.status === "FINISHED") ? 0 : 1);

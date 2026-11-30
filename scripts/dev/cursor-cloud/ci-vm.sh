@@ -8,7 +8,9 @@
 # `start` builds Rerail from the checkout the agent starts on, packs it as a release would (core and this machine's
 # engine package; the engine is the last release's, from `npm run engine:pull`), and sets it up through install.sh's
 # local registry, so the agent runs exactly that commit. It also adds a hook that logs every payload Cursor sends
-# (log-hook.sh) and a rule the test's prompt breaks on purpose. How long each step took goes to times.txt.
+# (log-hook.sh) and a rule the test's prompt breaks on purpose. How long each step took goes to times.txt, each mode's
+# whole output to <mode>.log. Cursor lets the agent run while `start` still runs, so `start` ends by writing `ready`,
+# or `failed` with the step that failed, and the test's prompt waits for one of them.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -18,11 +20,18 @@ mkdir -p "$STATE"
 cd "$REPO"
 
 step() { # <name> <command>...
-  local name="$1" began=$SECONDS
+  local name="$1" began=$SECONDS status=0 outcome=""
   shift
   echo "==> $name"
-  "$@"
-  echo "$(date -u +%H:%M:%S) ${name}: $((SECONDS - began)) s" >>"$TIMES"
+  # As a job, so `set -e` still stops the step at its first failing command; inside `||` bash would ignore it.
+  "$@" &
+  wait "$!" || status=$?
+  [ "$status" -eq 0 ] || outcome=", failed with exit $status"
+  echo "$(date -u +%H:%M:%S) ${name}: $((SECONDS - began)) s$outcome" >>"$TIMES"
+  if [ "$status" -ne 0 ]; then
+    echo "$name (exit $status)" >"$STATE/failed"
+    exit "$status"
+  fi
 }
 
 # Set-up needs Node 24, and the cloud image's is older: Node 24 over the Node on PATH (or into /usr/local).
@@ -92,25 +101,31 @@ EOF
   grep -qxF 'artifacts/' "$exclude" 2>/dev/null || printf 'artifacts/\n' >>"$exclude"
 }
 
-case "${1:-}" in
-  install)
-    : >"$TIMES"
-    step "node 24" node24
-    step "npm ci" dependencies
-    ;;
-  start)
-    echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
-    step "node 24" node24
-    step "model" lfs_model
-    step "npm ci" dependencies
-    step "build:js" npm run build:js
-    step "engine:pull" npm run engine:pull
-    step "pack" pack
-    step "logger and rule" logger_and_rule
-    step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
-    ;;
+mode="${1:-}"
+case "$mode" in
+  install | start) exec > >(tee -a "$STATE/$mode.log") 2>&1 ;;
   *)
     echo "usage: $0 install|start" >&2
     exit 64
     ;;
 esac
+
+if [ "$mode" = install ]; then
+  : >"$TIMES"
+  echo "--- install $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
+  step "node 24" node24
+  step "npm ci" dependencies
+  exit 0
+fi
+
+rm -f "$STATE/ready" "$STATE/failed"
+echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
+step "node 24" node24
+step "model" lfs_model
+step "npm ci" dependencies
+step "build:js" npm run build:js
+step "engine:pull" npm run engine:pull
+step "pack" pack
+step "logger and rule" logger_and_rule
+step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
+date -u +%FT%TZ >"$STATE/ready"
