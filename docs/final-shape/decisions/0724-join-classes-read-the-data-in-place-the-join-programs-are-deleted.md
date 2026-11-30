@@ -68,3 +68,6 @@ the CPU (8.7 s against 10.3 s process CPU).
   wait) less those the head's relation holds already (its index of every column probed where it lies), and writes
   them into the head's block. So the head's relation is distinct and new, as `Fresh::place` takes a lot. Test: `Scan,
   Map` of 5,000 rows, 35 distinct, 4 held: 31 written.
+- Step 4, `Agg` (2026-11-30): the device's aggregate folds a binding's matches (a count, a sum, the least, the most)
+  as the CPU's does, bound or tested; a sum past 64 bits sets the run's `over`. 128 of the catalogue's chains have a
+  kernel. Test: each fold bound and a count tested, each the CPU class's rows.

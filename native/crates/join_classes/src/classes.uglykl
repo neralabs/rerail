@@ -87,6 +87,43 @@ DEFINE_KERNEL2(classes, class_3,
 }
 #endif
 
+#ifdef CLASS_4
+// Scan, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_4,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[3]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
+        cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
 #ifdef CLASS_5
 // Scan, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_5,
@@ -2304,6 +2341,129 @@ DEFINE_KERNEL2(classes, class_78,
 }
 #endif
 
+#ifdef CLASS_79
+// Scan, Filter, Pass, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_79,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_80
+// Scan, Filter, Agg, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_80,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_81
+// Scan, Agg, Filter, Map, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_81,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        if (live) cp_map(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
 #ifdef CLASS_82
 // Scan, Filter, Filter, Probe, Pass, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_82,
@@ -2343,6 +2503,87 @@ DEFINE_KERNEL2(classes, class_82,
         live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
         cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_83
+// Scan, Filter, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_83,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_84
+// Scan, Probe, Agg, Emit: 3 phases.
+DEFINE_KERNEL2(classes, class_84,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 3u, l);
 }
@@ -2388,6 +2629,172 @@ DEFINE_KERNEL2(classes, class_85,
 }
 #endif
 
+#ifdef CLASS_86
+// Scan, Filter, Agg, Filter, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_86,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_87
+// Scan, Agg, Filter, Anti, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_87,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && !cp_exists(&parts[3], (CPB)b3, s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_88
+// Scan, Anti, Agg, Filter, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_88,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && !cp_exists(&parts[1], (CPB)b1, s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_89
+// Scan, Filter, Filter, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_89,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
 #ifdef CLASS_90
 // Scan, Filter, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_90,
@@ -2425,6 +2832,135 @@ DEFINE_KERNEL2(classes, class_90,
 }
 #endif
 
+#ifdef CLASS_91
+// Scan, Agg, Filter, Filter, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_91,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_92
+// Scan, Map, Agg, Probe, Filter, Emit: 3 phases.
+DEFINE_KERNEL2(classes, class_92,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[6]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        if (live) cp_map(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_filter(&parts[4], s);
+        cp_count(ctl, 4u, live, lane);
+        cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
+        cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_93
+// Scan, Agg, Probe, Emit: 3 phases.
+DEFINE_KERNEL2(classes, class_93,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
 #ifdef CLASS_94
 // Scan, Pass, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_94,
@@ -2459,6 +2995,46 @@ DEFINE_KERNEL2(classes, class_94,
         live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
         cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_95
+// Scan, Agg, Semi, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_95,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_exists(&parts[2], (CPB)b2, s);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 2u, l);
 }
@@ -2723,6 +3299,46 @@ DEFINE_KERNEL2(classes, class_106,
 }
 #endif
 
+#ifdef CLASS_107
+// Scan, Anti, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_107,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && !cp_exists(&parts[1], (CPB)b1, s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
 #ifdef CLASS_108
 // Scan, Filter, Pass, Probe, Filter, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_108,
@@ -2766,6 +3382,49 @@ DEFINE_KERNEL2(classes, class_108,
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_109
+// Scan, Filter, Filter, Filter, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_109,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[6]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl);
+        cp_count(ctl, 4u, live, lane);
+        cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
+        cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
@@ -2850,6 +3509,52 @@ DEFINE_KERNEL2(classes, class_112,
 }
 #endif
 
+#ifdef CLASS_114
+// Scan, Probe, Filter, Agg, Filter, Emit: 3 phases.
+DEFINE_KERNEL2(classes, class_114,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[6]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_filter(&parts[4], s);
+        cp_count(ctl, 4u, live, lane);
+        cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
+        cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
 #ifdef CLASS_115
 // Scan, Anti, Semi, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_115,
@@ -2885,6 +3590,100 @@ DEFINE_KERNEL2(classes, class_115,
         live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
         cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_116
+// Scan, Agg, Filter, Probe, Filter, Filter, Emit: 3 phases.
+DEFINE_KERNEL2(classes, class_116,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[7]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_filter(&parts[4], s);
+        cp_count(ctl, 4u, live, lane);
+        live = live && cp_filter(&parts[5], s);
+        cp_count(ctl, 5u, live, lane);
+        cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
+        cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_117
+// Scan, Anti, Map, Filter, Agg, Filter, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_117,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[7]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && !cp_exists(&parts[1], (CPB)b1, s);
+        cp_count(ctl, 1u, live, lane);
+        if (live) cp_map(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl);
+        cp_count(ctl, 4u, live, lane);
+        live = live && cp_filter(&parts[5], s);
+        cp_count(ctl, 5u, live, lane);
+        cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
+        cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 2u, l);
 }
@@ -2935,6 +3734,91 @@ DEFINE_KERNEL2(classes, class_118,
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_121
+// Scan, Filter, Agg, Filter, Filter, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_121,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[6]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_filter(&parts[4], s);
+        cp_count(ctl, 4u, live, lane);
+        cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
+        cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_122
+// Scan, Agg, Filter, Filter, Pass, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_122,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[6]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
+        cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
@@ -3109,6 +3993,89 @@ DEFINE_KERNEL2(classes, class_127,
 }
 #endif
 
+#ifdef CLASS_128
+// Scan, Agg, Anti, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_128,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && !cp_exists(&parts[2], (CPB)b2, s);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
+#ifdef CLASS_130
+// Scan, Filter, Map, Filter, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_130,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[6]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_filter(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        if (live) cp_map(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_filter(&parts[3], s);
+        cp_count(ctl, 3u, live, lane);
+        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl);
+        cp_count(ctl, 4u, live, lane);
+        cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
+        cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
+}
+#endif
+
 #ifdef CLASS_131
 // Scan, Filter, Filter, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_131,
@@ -3226,6 +4193,51 @@ DEFINE_KERNEL2(classes, class_133,
 }
 #endif
 
+#ifdef CLASS_134
+// Scan, Probe, Anti, Agg, Emit: 3 phases.
+DEFINE_KERNEL2(classes, class_134,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && !cp_exists(&parts[2], (CPB)b2, s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
 #ifdef CLASS_135
 // Scan, Filter, Probe, Filter, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_135,
@@ -3268,6 +4280,48 @@ DEFINE_KERNEL2(classes, class_135,
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_136
+// Scan, Map, Anti, Agg, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_136,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        if (live) cp_map(&parts[1], s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && !cp_exists(&parts[2], (CPB)b2, s);
+        cp_count(ctl, 2u, live, lane);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
@@ -3771,6 +4825,53 @@ DEFINE_KERNEL2(classes, class_180,
         live = cp_distinct(&parts[5], (CPB)held, q, ctl, 3u, t, tab, s);
         cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 4u, l);
+}
+#endif
+
+#ifdef CLASS_183
+// Scan, Probe, Agg, Probe, Emit: 4 phases.
+DEFINE_KERNEL2(classes, class_183,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[5]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl);
+        cp_count(ctl, 2u, live, lane);
+        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s);
+        cp_count(ctl, 3u, live, lane);
+        cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
+        cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 4u, l);
 }
@@ -4411,6 +5512,45 @@ DEFINE_KERNEL2(classes, class_278,
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base);
     }
     cp_finish(ctl, phase, 8u, l);
+}
+#endif
+
+#ifdef CLASS_284
+// Scan, Agg, Filter, Emit: 2 phases.
+DEFINE_KERNEL2(classes, class_284,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[4]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s);
+        cp_count(ctl, 0u, live, lane);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl);
+        cp_count(ctl, 1u, live, lane);
+        live = live && cp_filter(&parts[2], s);
+        cp_count(ctl, 2u, live, lane);
+        cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
+        cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
+    }
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 

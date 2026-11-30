@@ -36,6 +36,8 @@
 #define CTL_PHASES 50u
 // The distinct phase's table's mask (its slots less one).
 #define CTL_TMASK 51u
+// Set where a sum ran past 64 bits (the CPU's `AggSetup::over`: the stratum's rows are then the host's).
+#define CTL_OVER 52u
 #define CTL_GRID 64u
 #define CTL_WORDS 96u
 
@@ -44,6 +46,9 @@ typedef struct ClassPart {
     int64_t consts[32];
     uint64_t rel;
     uint32_t index, nkeys, ncols, ntests, nops, narith, nbinds, last, nslots, hindex;
+    // An aggregate's (`AggSetup`): its fold (0 a count, 1 a sum, 2 the least, 3 the most), the column folded, whether it
+    // binds its slot (else tests it), and the slot.
+    uint32_t agg_kind, agg_col, agg_bind, agg_slot;
     // An emit's: the relation the head holds already (its offset in the block `held` binds) and its index of every
     // column, in order (`CP_NONE`: none, every row new).
     uint64_t held;
@@ -58,7 +63,7 @@ typedef struct ClassPart {
     uint32_t bind_slot[16];
     uint32_t slots[16];
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 1976, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 1992, "ClassPart: size");
 
 typedef UKL_GLOBAL const ClassPart* CPP;
 typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
@@ -226,6 +231,42 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
         if (row != CP_NONE && cp_tested(p, b, row)) return true;
     }
     return false;
+}
+
+// `Agg`: the binding's matches (its keys held, its tests passed) folded, as `Agg` folds them: their count, sum,
+// least or most of a column. Bound into its slot, or its slot tested equal to it; a least or most of none, or a sum
+// past 64 bits (`CTL_OVER` set), no row.
+UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl) {
+    uint64_t g = cp_bucket(p, b, s);
+    uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+    int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
+    bool any = false, over = false;
+    for (uint32_t k = 0u; k < n; k++) {
+        uint32_t row = cp_holds(p, b, at + k, s);
+        if (row == CP_NONE || !cp_tested(p, b, row)) continue;
+        cnt++;
+        if (p->agg_kind != 0u) {
+            int64_t x = cp_col(p, b, row, p->agg_col);
+            int64_t y = (int64_t)((uint64_t)sum + (uint64_t)x);
+            over = over || ((sum ^ y) & (x ^ y)) < 0;
+            sum = y;
+            mn = any && mn < x ? mn : x;
+            mx = any && mx > x ? mx : x;
+            any = true;
+        }
+    }
+    int64_t v;
+    if (p->agg_kind == 1u && over) {
+        ukl_atomic_store(&ctl[CTL_OVER], 1u);
+        return false;
+    }
+    if ((p->agg_kind == 2u || p->agg_kind == 3u) && !any) return false;
+    v = p->agg_kind == 0u ? cnt : p->agg_kind == 1u ? sum : p->agg_kind == 2u ? mn : mx;
+    if (p->agg_bind != 0u) {
+        s[p->agg_slot] = v;
+        return true;
+    }
+    return s[p->agg_slot] == v;
 }
 
 // `Probe`'s fan-out, ending its phase: each live lane's candidates (its bucket's places) claimed in queue `k` (a

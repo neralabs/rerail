@@ -28,6 +28,12 @@ pub struct ClassPart {
     /// An emit's: the head's relation's index of every column, in order (`NONE`: no rows held), and that relation's
     /// offset in its block (`run`'s `held`).
     pub hindex: u32,
+    /// An aggregate's: its fold (0 a count, 1 a sum, 2 the least, 3 the most), its column folded, whether it binds
+    /// its slot (else tests it), and the slot (`AggSetup`'s).
+    pub agg_kind: u32,
+    pub agg_col: u32,
+    pub agg_bind: u32,
+    pub agg_slot: u32,
     pub held: u64,
     /// Each key's value (a read: a slot or a constant), matched to the part's column of its place.
     pub key: [u32; 8],
@@ -43,7 +49,7 @@ pub struct ClassPart {
     /// An emit's slots, a column each.
     pub slots: [u32; 16],
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 1976);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 1992);
 
 const NONE: u32 = u32::MAX;
 const COL: u32 = 0;
@@ -57,6 +63,7 @@ const CTL_PHASE: usize = 0;
 const CTL_QCAP: usize = 1;
 const CTL_QLEN: usize = 2;
 const CTL_TMASK: usize = 51;
+const CTL_OVER: usize = 52;
 const CTL_COUNT: usize = 18;
 const CTL_GRID: usize = 64;
 const CTL_WORDS: usize = 96;
@@ -177,6 +184,18 @@ impl ClassPart {
         Ok(p)
     }
 
+    /// `Agg`'s: a probe's (`probe`), folding its matches by `kind` (0 a count, 1 a sum, 2 the least, 3 the most) of its
+    /// column `col` (none for a count), bound into slot `slot` where `bind`, else tested equal to it (`AggSetup`'s).
+    #[allow(clippy::too_many_arguments)]
+    pub fn agg(rel: u64, index: usize, keys: &[(Val, usize)], cols: &[usize], prog: &RowProg, kind: u32, col: Option<usize>, bind: bool, slot: usize) -> Result<ClassPart, &'static str> {
+        if kind > 3 || (kind != 0 && col.is_none()) {
+            return Err("an aggregate of no fold the device has");
+        }
+        let mut p = ClassPart::probe(rel, index, keys, cols, prog)?;
+        (p.agg_kind, p.agg_col, p.agg_bind, p.agg_slot) = (kind, col.unwrap_or(0) as u32, u32::from(bind), slot as u32);
+        Ok(p)
+    }
+
     /// `Filter`'s: its row program over the binding's slots (`FilterSetup::new`'s).
     pub fn filter(prog: &RowProg) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
@@ -230,7 +249,7 @@ impl ClassPart {
 
 /// Whether part `name` reads a relation in its block (its kernel binds the block, in the chain's order).
 pub fn reads_block(name: &str) -> bool {
-    matches!(name, "Scan" | "Probe" | "Semi" | "Anti")
+    matches!(name, "Scan" | "Probe" | "Semi" | "Anti" | "Agg")
 }
 
 /// The device's kernel of chain `i` (`BUILT[i]`) alone: the joins' common part, the relation's reads written once,
@@ -250,6 +269,8 @@ pub fn source(i: usize) -> String {
 #[derive(Debug, Default)]
 pub struct Ran {
     pub rows: u32,
+    /// A sum ran past 64 bits (`AggSetup::over`'s): the rows are the host's to make.
+    pub over: bool,
     pub counts: Vec<u32>,
     pub launches: u32,
     pub seconds: f64,
@@ -317,6 +338,7 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
         let short = claimed > head.rows.reserved();
         if wanted <= cap && !short {
             ran.rows = claimed;
+            ran.over = w[CTL_OVER] != 0;
             ran.counts = w[CTL_COUNT..CTL_COUNT + chain.len() + 2].to_vec();
             return Ok(ran);
         }
@@ -534,6 +556,42 @@ mod tests {
         let kept = (0..3_000).filter(|i| [3, 5].contains(&(i % 7))).count() as u32;
         let n = want.len() as u32;
         assert_eq!(ran.counts, vec![3_000, kept, n, n, n]);
+    }
+
+    /// `Scan, Agg` on the device: each fold (a count, a sum, the least, the most) bound, and a count tested, over
+    /// keys of no match to six: the CPU class's rows, and its aggregate's rows out.
+    #[test]
+    fn an_aggregate_on_the_device_is_the_cpus() {
+        if !gpu() {
+            return;
+        }
+        let ab = Block::anon(kind::FACTS, 16 << 20);
+        let a = base(&ab, 2_000);
+        // Key k has k rows, `(k, 10 k + r)`: key 0 none.
+        let eb = Block::anon(kind::FACTS, 16 << 20);
+        let e = relation(&eb, 2, &(0..7).flat_map(|k| (0..k).flat_map(move |r| [k, 10 * k + r])).collect::<Vec<_>>(), true);
+        let binds = RowProg { binds: (0..3).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
+        for (kind, bind, slot) in [(0, true, 3), (1, true, 3), (2, true, 3), (3, true, 3), (0, false, 2)] {
+            let col = (kind != 0).then_some(1);
+            let out = Out::new(2, 16);
+            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default() };
+            Join::<(Scan, crate::parts::Agg, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
+            let want = cpu_rows(&out);
+            assert!(!want.is_empty(), "fold {kind}");
+            let hb = Block::anon(kind::FACTS, 16 << 20);
+            let h = head(&hb, 2);
+            let parts = [
+                ClassPart::scan(offset(&ab, a), &[0, 1, 2], &binds).unwrap(),
+                ClassPart::agg(offset(&eb, e), 0, &[(Val::Slot(1), 0)], &[1], &RowProg::default(), kind, col, bind, slot).unwrap(),
+                ClassPart::emit(offset(&hb, h), &[0, slot]).unwrap(),
+            ];
+            let ran = run(&["Scan", "Agg"], &parts, &[&ab, &eb], &hb, h, None).expect("runs");
+            eprintln!("Scan, Agg (fold {kind}, bind {bind}): {ran:?}");
+            assert_eq!(device_rows(h, 2), want, "fold {kind}, bind {bind}");
+            let n = want.len() as u32;
+            assert_eq!(ran.counts, vec![2_000, n, n, n], "fold {kind}, bind {bind}");
+            assert!(!ran.over);
+        }
     }
 
     /// `Scan, Map` on the device, its rows repeating: the head's rows distinct, and none of those the head holds

@@ -142,11 +142,11 @@ pub fn parts_of(e: &Entry) -> Result<Vec<&'static str>, String> {
 
 /// The parts a chain's kernel is made of on the device (`join_classes/src/parts.uglykl`): a chain of these alone, from a
 /// scan, has a kernel (`kernels`).
-pub const DEVICE_PARTS: &[&str] = &["Scan", "Filter", "Map", "Pass", "Probe", "Semi", "Anti"];
+pub const DEVICE_PARTS: &[&str] = &["Scan", "Filter", "Map", "Pass", "Probe", "Semi", "Anti", "Agg"];
 
 /// The parts that read a relation in its block: a kernel binds each one's block, in the chain's order.
 fn reads_block(n: &str) -> bool {
-    matches!(n, "Scan" | "Probe" | "Semi" | "Anti")
+    matches!(n, "Scan" | "Probe" | "Semi" | "Anti" | "Agg")
 }
 
 /// The device's kernels of `chains` (each `class_<i>`, `i` its place among them: `BUILT`'s), those of the device's
@@ -196,6 +196,7 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
                 "Pass" => {}
                 "Semi" => f.push_str(&format!("        live = live && cp_exists(&parts[{j}], {b}, s);\n")),
                 "Anti" => f.push_str(&format!("        live = live && !cp_exists(&parts[{j}], {b}, s);\n")),
+                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl);\n")),
                 "Probe" => {
                     phase += 1;
                     f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live, s, q, ctl, {phase}u, l, lane, part, base);\n"));
