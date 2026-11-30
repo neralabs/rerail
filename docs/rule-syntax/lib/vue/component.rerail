@@ -160,7 +160,7 @@ vcomputed_getter(p, f) :- kind(p, "pair"), field(p, "value", w), vskip_as(w, v),
     deparen(u, f), vfn_expression(f)).
 .decl vfn_expression(f: node)  // an ESTree FunctionExpression: no arrow
 vfn_expression(f) :- kind(f, "function_expression") ; kind(f, "generator_function").
-// vgetter(p, f): property p's getter for computed(): a method, a function value, or the `get` of an object value.
+// vgetter(p, f): property p's getter for computed(): a method or a function value (an object's `get`: vcomputed_fn).
 .decl vgetter(p: node, f: node)
 vgetter(p, p) :- kind(p, "method_definition"), !op(p, "get"), !op(p, "set").
 vgetter(p, f) :- kind(p, "pair"), field(p, "value", w), vunwrap(w, f), function_node(f).
