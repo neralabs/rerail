@@ -1,6 +1,7 @@
 // The rules the release-prep run decides by (docs/release.md, "Release-prep pull request"): the watermark in the prep
 // pull request's description, the merged pull requests since it, whether a run has work, and the paths and package.json
 // keys the agent may edit. Pure and without dependencies, so the plan and push steps call it before `npm ci`.
+import { SHIPPED_FROM_NOT_SHIPPED } from "../core-paths.mjs";
 
 /** The branch the draft release-prep pull request is kept on. */
 export const PREP_BRANCH = "release-prep/main";
@@ -16,7 +17,7 @@ export const readWatermark = (body) => body.match(WATERMARK)?.[1] ?? null;
 /** `body` with its watermark marker set to `sha`: replaced where it is, appended where it is not. */
 export function withWatermark(body, sha) {
   const marker = `<!-- release-prep-through: ${sha} -->`;
-  return WATERMARK.test(body) ? body.replace(WATERMARK, marker) : `${body}\n\n${marker}`;
+  return WATERMARK.test(body) ? body.replace(WATERMARK, () => marker) : `${body}\n\n${marker}`;
 }
 
 /**
@@ -44,18 +45,24 @@ export function runKind({ merged, full, stableMoved }) {
 const EDITABLE_PATHS = [
   /(?:^|\/)package\.json$/u,
   /^(?:CHANGELOG\.md|README\.md|context7\.json)$/u,
-  /^(?:\.changelog|\.changeset|docs)\//u,
+  /^(?:\.changelog|\.changeset)\/[^/]+\.md$/u,
+  /^docs\/.*\.md$/u,
   /^packs\/[^/]+\/(?:CHANGELOG|README)\.md$/u,
   /^skills\/.*\.md$/u,
   /^plugins\/[^/]+\/skills\/.*\.md$/u,
 ];
 
+/** Whether `path` leaves its folder (a `..` segment, or an absolute path), so its shape says nothing of where it lands. */
+const escapes = (path) => path.startsWith("/") || path.split("/").includes("..");
+
 /**
  * Why release prep may not edit `path`, or null. It edits prose and release data only: changelogs and their entries,
- * the README, docs, context7.json and Markdown under the skills.
+ * the README, docs, context7.json and Markdown under the skills; never what core ships (`SHIPPED_FROM_NOT_SHIPPED`).
  */
 export const prepPathRefusal = (path) =>
-  EDITABLE_PATHS.some((editable) => editable.test(path)) ? null : `\`${path}\` is not a path release prep edits (docs/release.md, "Release-prep pull request")`;
+  !escapes(path) && !SHIPPED_FROM_NOT_SHIPPED.some((shipped) => path.startsWith(shipped)) && EDITABLE_PATHS.some((editable) => editable.test(path))
+    ? null
+    : `\`${path}\` is not a path release prep edits (docs/release.md, "Release-prep pull request")`;
 
 /** The package.json keys release prep may change. */
 const EDITABLE_KEYS = ["keywords", "repository"];
