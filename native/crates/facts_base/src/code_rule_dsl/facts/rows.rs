@@ -1181,9 +1181,6 @@ pub struct Held {
     /// rows and dead rows measured over, and the answer. Every holder's, so a relation probed again at each chunk's
     /// open is measured once a key (dlp's 8,159 scans of 87 M rows for 1,717 keys, 2026-11-30).
     keys_one: Mutex<Vec<(usize, u32, u32, bool)>>,
-    /// Whether a key names at most one row of its rows grown past an index measured so (`InBlock::grown_keys_one`):
-    /// by the key's columns and the rows, the answer.
-    keys_grown: Mutex<Vec<(Vec<u16>, u32, bool)>>,
 }
 
 /// The span a part is made in, for the width census only.
@@ -1760,7 +1757,7 @@ impl Part {
                 }
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
                 let rel = std::ptr::from_ref(rel);
-                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_grown: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
+                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
@@ -2197,7 +2194,7 @@ impl Part {
         let rel = Relation::try_continue(&base.facts.block, &spec(k), base.rel(), base.reads())?;
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let held = Held { facts: base.facts.clone(), life: base.life, rel: std::ptr::from_ref(rel), cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_grown: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2212,7 +2209,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let held = Held { facts: home, life: rows_of.life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_grown: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2411,66 +2408,6 @@ impl InBlock {
             k.push((i, n, ndead, d));
         }
         d
-    }
-
-    /// Whether the key `cols` names at most one row of its relation's rows, from an index of `cols` over fewer of them
-    /// measured so with no dead rows (`keys_one`), where the rows added since are no more than it holds: each added
-    /// row's key looked up in it and among the others added, no index built. The index is the relation's own or one of
-    /// a relation it continues (decision 0384 steps 7 and 8: a kept relation grown at each chunk is a continuation of
-    /// the one before, its own descriptor, with the same rows by id from 0). `pn_dl_path_module`, some 200 rows a
-    /// chunk on 320,000, was indexed whole again at each chunk only to be measured (51 builds of 320,000 rows on all).
-    /// Kept with the relation (`Held::keys_grown`). `None` where none was measured, or more rows were added: then an
-    /// index is built.
-    pub fn grown_keys_one(&self, cols: &[u16]) -> Option<bool> {
-        let part = self.part.as_ref()?;
-        let r = self.relation();
-        if self.dead != 0 || (r.base_rows != 0 && !r.continues()) || self.far().is_some() || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY {
-            return None;
-        }
-        let n = self.rows;
-        {
-            let g = part.held.keys_grown.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(e) = g.iter().find(|e| e.1 == n && e.0 == cols) {
-                return Some(e.2);
-            }
-        }
-        // The nearest index measured one a key, down the chain of relations this one continues: its relation, the
-        // index and its rows (ids from 0, as this relation's).
-        let mut best: Option<(Part, usize, u32)> = None;
-        let mut at = Some(part.clone());
-        while let Some(p) = at {
-            let measured = {
-                let k = p.held.keys_one.lock().unwrap_or_else(|e| e.into_inner());
-                k.iter().filter(|e| e.3 && e.2 == 0 && e.1 < n && p.rel().find_index(cols, e.1) == Some(e.0)).map(|e| (e.0, e.1)).max_by_key(|e| e.1)
-            };
-            if let Some((i, m)) = measured
-                && best.as_ref().is_none_or(|b| m > b.2)
-            {
-                best = Some((p.clone(), i, m));
-            }
-            at = p.held.base.clone();
-        }
-        let (of, i, m) = best?;
-        if n - m > m {
-            return None;
-        }
-        // As the index's build hashes and compares its rows' keys (`Relation::build_index`), read by id.
-        let hash = |id: u32| cols.iter().fold(rerail_blocks::SEED, |h, &c| rerail_blocks::mix(h, r.get(id, c as usize)));
-        let same = |a: u32, b: u32| cols.iter().all(|&c| r.get(a, c as usize) == r.get(b, c as usize));
-        let ix = of.rel();
-        let mut added: std::collections::HashMap<u64, Vec<u32>> = std::collections::HashMap::with_capacity((n - m) as usize);
-        let d = (m..n).all(|id| {
-            let h = hash(id);
-            let ours = added.entry(h).or_default();
-            let one = !ix.group(i, h).iter().any(|&b| same(id, b)) && !ours.iter().any(|&b| same(id, b));
-            ours.push(id);
-            one
-        });
-        let mut g = part.held.keys_grown.lock().unwrap_or_else(|e| e.into_inner());
-        if !g.iter().any(|e| e.1 == n && e.0 == cols) {
-            g.push((cols.to_vec(), n, d));
-        }
-        Some(d)
     }
 
     /// The relation it binds, where it lies.
@@ -4170,49 +4107,6 @@ mod tests {
             let room = unsafe { part.rel().try_reserve_index(&part.facts().block, key, n) };
             assert!(room.is_some(), "room for an index on {key:?} of {n} rows");
         }
-    }
-
-    /// A relation grown a little past an index measured one row a key (`keys_one`) is measured by its rows added alone
-    /// (`InBlock::grown_keys_one`): each added key looked up in the index and among the others added, no index built.
-    /// Its rows grown past twice the index's are measured by an index again.
-    #[test]
-    fn a_grown_relations_keys_are_measured_by_the_rows_added() {
-        let rows = |a: i64, b: i64, v: i64| (a..b).flat_map(|k| [k, v]).collect::<Vec<i64>>();
-        // 2,000 rows of keys 0.., indexed on the key and measured one row a key, then `more` added.
-        let grown = |more: &[i64]| {
-            let mut r = Rows::with_index_room(2, Life::Run, 8192);
-            // copy: not block data (a test's literal rows)
-            r.extend_from_slice(&rows(0, 2000, 7));
-            let ib = r.in_one_block().expect("one block");
-            assert_eq!(ib.grown_keys_one(&[0]), None, "no index measured");
-            let i = ib.own_index(&[0]).expect("an index");
-            assert!(ib.keys_one(i, ib.rows, 0, || true));
-            // copy: not block data (a test's literal rows)
-            r.extend_from_slice(more);
-            let ib = r.in_one_block().expect("one block");
-            (ib.grown_keys_one(&[0]), ib.grown_keys_one(&[1]), ib.found_index(&[0]), r)
-        };
-        let (one, other, built, r) = grown(&rows(2000, 2500, 7));
-        assert_eq!(r.rows(), 2500);
-        assert_eq!(one, Some(true), "new keys, each once");
-        assert_eq!(other, None, "another key: none measured");
-        assert_eq!(built, None, "no index built for the rows grown");
-        assert_eq!(grown(&[17, 8]).0, Some(false), "a key of the indexed rows");
-        assert_eq!(grown(&[3000, 1, 3000, 2]).0, Some(false), "a key twice among those added");
-        assert_eq!(grown(&rows(4000, 6100, 7)).0, None, "grown past twice its index's rows: an index again");
-        // A copy grown past them is a continuation (`Rows::clone`), a relation of its own continuing the measured one,
-        // as a kept relation grows at each chunk: measured by its index, down its chain, and again a continuation on.
-        let (_, _, _, r) = grown(&rows(2000, 2500, 7));
-        let mut c = r.clone();
-        // copy: not block data (a test's literal rows)
-        c.extend_from_slice(&rows(2500, 2600, 7));
-        let ib = c.in_one_block().expect("one relation");
-        assert!(ib.relation().continues(), "a continuation");
-        assert_eq!((ib.rows, ib.grown_keys_one(&[0])), (2600, Some(true)));
-        let mut c2 = c.clone();
-        // copy: not block data (a test's literal rows)
-        c2.extend_from_slice(&[2100, 9]);
-        assert_eq!(c2.in_one_block().expect("one relation").grown_keys_one(&[0]), Some(false), "a key of the rows the first continuation added");
     }
 
     /// What a chunk wrote (decision 0435 R6) is its blocks' bytes, whatever was given back before it ended, and the
