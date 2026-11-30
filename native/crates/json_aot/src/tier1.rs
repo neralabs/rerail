@@ -454,7 +454,7 @@ pub const BEARS: [bool; TYPES] = [true, false, true];
 pub const SLOTS: usize = 8;
 /// The size from which a record's token is long (`long N`, the grammar's or the compiler's): its next record more
 /// than this many bytes after it, or the file's end where none follows. A long token is walked in pieces, apart.
-pub const LONG: u32 = 1024;
+pub const LONG: u32 = 256;
 
 /// Block bits `bits` from `base` as indexes at `si[*count..]`, one write a bit: no write past the chunk's records.
 ///

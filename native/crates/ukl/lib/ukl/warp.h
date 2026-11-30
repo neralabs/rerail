@@ -257,8 +257,9 @@ UKL_INLINE void ukl_g_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t b
     uint32_t big = blk[st + 2u];
     if (big == 0u || has == 0u)
         return;
-    // A lane's long record (at most one: its last record's within the step, or the step's first record's end of the
-    // chunk's last so far), appended at one place.
+    // A lane's long records: its last record's within the step, and (the step's first lane with records) the chunk's
+    // last so far, ended by the step's first record. One lane can have both (a record long within the step, after
+    // its first record that ends the one before the step: 128-byte strings at a size of 128), so each is put alone.
     uint32_t s = 0u, e = 0u;
     if (big < UKL_SIMD_WIDTH * UKL_LANE_BYTES) {
         uint32_t f = base + ukl_ctz32(r), l = base + 31u - ukl_clz32(r);
@@ -275,7 +276,7 @@ UKL_INLINE void ukl_g_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t b
         if (pend == 0xffffffffu)
             blk[st + 1u] = f;
         else if (f - pend > big)
-            s = pend, e = f;
+            ukl_long_put(blk, blk[st + 3u], pend, f);
     }
     if (lane == 63u - ukl_clz64(has))
         blk[st] = base + 31u - ukl_clz32(r);

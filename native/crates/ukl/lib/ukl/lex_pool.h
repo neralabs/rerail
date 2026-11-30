@@ -53,9 +53,11 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #define UKL_LONG_L 0u          // the size past which a record is long (the grammar's `long N`; 0: none is)
 #define UKL_LONG_OFF 1u        // the file's first byte past its prefix (a byte order mark's 3, else 0)
 #define UKL_LONG_COUNT 2u      // the long records found
+#define UKL_LONG_SHARED 3u     // those of more than `UKL_LONG_ALONE` pieces, the long pass's threads' to share
 #define UKL_LONG_ROOM 4u       // the room for them
+#define UKL_LONG_LIST 5u       // where the shared ones' list is (words from the header): a record's place a word
 #define UKL_LONG_CHUNK 6u      // a chunk's bytes: a piece's
-#define UKL_LONG_CLAIM 8u      // the long pass's claims of the records
+#define UKL_LONG_CLAIM 8u      // the long pass's claims of the shared records
 #define UKL_LONG_LEN 9u        // the file's length
 #define UKL_LONG_WORK 10u      // where the long records' work is (words from the header): `UKL_LONG_WORK_WORDS` each
 #define UKL_LONG_SUMS 12u      // the pieces' summaries: two places a chunk (the long pass's, the grammar's words each)
@@ -68,7 +70,10 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #define UKL_LONG_C_LANE 4u
 #define UKL_LONG_C_FIRST 5u    // the long pass's count of a record's first block's pieces done (the record starting in it)
 #define UKL_LONG_C_ON 6u       // and of the block going on through it, of a record started before
-#define UKL_LONG_WORK_WORDS 4u // a long record's start, its next record's (its bound), its pieces claimed, and done
+#define UKL_LONG_WORK_WORDS 4u
+// A long record of this many pieces at most is walked by one thread: the threads take the records a thread each,
+// and share the pieces of the longer ones alone (claimed in turn, by `UKL_LONG_CLAIM`).
+#define UKL_LONG_ALONE 4u // a long record's start, its next record's (its bound), its pieces claimed, and done
 
 // Long record `s` (its next record at `e`) into the long records' work of the state at `lg` (words in `blk`). Past
 // the room nothing is written: the host runs the file again with room for them all.
@@ -83,6 +88,10 @@ UKL_INLINE void ukl_long_put(UKL_GLOBAL uint32_t* blk, uint32_t lg, uint32_t s, 
     wk[1] = e;
     wk[2] = 0u;
     wk[3] = 0u;
+    // A record of a few pieces is one thread's (its place's, `<ukl/long.h>`); a longer one's pieces are shared.
+    uint32_t cb = h[UKL_LONG_CHUNK], off = h[UKL_LONG_OFF];
+    if ((e - 1u - off) / cb - (s - off) / cb + 1u > UKL_LONG_ALONE)
+        h[h[UKL_LONG_LIST] + ukl_atomic_add(&h[UKL_LONG_SHARED], 1u)] = slot;
 }
 
 // Whether the record at bit `p` of a lane block (its record mask at `mk[0]`, the blocks after it at `mk[slots * d]`,

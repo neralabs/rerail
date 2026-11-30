@@ -3907,8 +3907,11 @@ impl P {
 pub fn long_of(stmts: &[Stmt]) -> u32 {
     stmts.iter().rev().find_map(|s| if let Stmt::Long(n) = s { Some(*n) } else { None }).unwrap_or(DEFAULT_LONG)
 }
-/// The size from which a token is long where a program says none (`long_of`).
-pub const DEFAULT_LONG: u32 = 1024;
+/// The size from which a token is long where a program says none (`long_of`). The token pass walks a token a thread,
+/// the long pass in pieces of a chunk, its records a thread each where they are short: 20 MB of 512-byte strings left
+/// to the token pass took it 0.49 ms on the GB10, 0.81 on the M3, 1.09 on the M1 Max, against 0.16-0.21 in the long
+/// pass; 128-byte strings took both alike (0.27-0.32 ms), ordinary JSON neither more.
+pub const DEFAULT_LONG: u32 = 256;
 
 /// The prefix a program declares (`Stmt::Prefix`), if any; and an error where it has two, or a
 /// construct whose meaning reads bytes or positions past the stream's cleaning: a machine,

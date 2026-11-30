@@ -233,7 +233,7 @@ UKL_INLINE void ukl_long_token(UKL_GLOBAL const uint8_t* src, uint32_t arm, uint
 // `tokens`, its source `src`, its pool `lx`, its masks `mk`, `slots` 16-bit words a lane block): pieces claimed until
 // none is left; each record's token written by its last piece's thread. Its nodes, summed into the pool.
 UKL_INLINE uint32_t ukl_long_run(UKL_GLOBAL const uint8_t* src, UklLexPool lx, UKL_GLOBAL const uint16_t* mk, UKL_GLOBAL uint32_t* tokens,
-                                 UKL_GLOBAL uint32_t* h)
+                                 UKL_GLOBAL uint32_t* h, uint32_t g, uint32_t threads)
 {
     uint32_t big = h[UKL_LONG_L], off = h[UKL_LONG_OFF], cb = h[UKL_LONG_CHUNK], count = h[UKL_LONG_COUNT], nodes = 0u;
     if (big == 0u || count == 0u || count > h[UKL_LONG_ROOM])
@@ -241,15 +241,32 @@ UKL_INLINE uint32_t ukl_long_run(UKL_GLOBAL const uint8_t* src, UklLexPool lx, U
     uint32_t lb = lx[7] & 255u, slots = (lx[7] >> 8) & 255u, nt = (lx[7] >> 16) & 255u, bears = lx[7] >> 24;
     UKL_GLOBAL uint32_t* work = h + h[UKL_LONG_WORK];
     UKL_COHERENT uint32_t* sums = (UKL_COHERENT uint32_t*)(h + h[UKL_LONG_SUMS]);
+    // First the records of a few pieces, thread `g`'s from its place on (one claim of a record a thread, so many short
+    // ones never wait on each other); then the shared records' pieces, the records claimed in turn.
+    uint32_t own = g, shared = h[UKL_LONG_SHARED];
+    UKL_GLOBAL const uint32_t* list = h + h[UKL_LONG_LIST];
     for (;;) {
-        uint32_t k = ukl_atomic_poll(&h[UKL_LONG_CLAIM]);
-        if (k >= count)
-            break;
+        uint32_t k, at = 0u;
+        if (own < count) {
+            k = own;
+        } else {
+            at = ukl_atomic_poll(&h[UKL_LONG_CLAIM]);
+            if (at >= shared)
+                break;
+            k = list[at];
+        }
         UKL_GLOBAL uint32_t* wk = work + UKL_LONG_WORK_WORDS * k;
         uint32_t s = wk[0], e = wk[1], np = ukl_long_pieces(s, e, off, cb);
+        if (own < count && np > UKL_LONG_ALONE) {
+            own += threads;
+            continue;
+        }
         uint32_t i = ukl_atomic_add(&wk[2], 1u);
         if (i >= np) {
-            ukl_atomic_max(&h[UKL_LONG_CLAIM], k + 1u);
+            if (own < count)
+                own += threads;
+            else
+                ukl_atomic_max(&h[UKL_LONG_CLAIM], at + 1u);
             continue;
         }
         // Its token's place: a record of a token-bearing type has one (the token pass's: its chunk's first, its

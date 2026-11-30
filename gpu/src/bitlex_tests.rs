@@ -637,6 +637,9 @@ fn json_tier1_pathological() {
         ("one_string", format!("\"{}\"", letters(n, 0)).into_bytes()),
         ("strings_1mb", fill("[", "]", ",", &|k| format!("\"{}\"", letters(mib, k)))),
         ("strings_64kb", fill("[", "]", ",", &|k| format!("\"{}\"", letters(64 << 10, k)))),
+        ("strings_4kb", fill("[", "]", ",", &|k| format!("\"{}\"", letters(4 << 10, k)))),
+        ("strings_512b", fill("[", "]", ",", &|k| format!("\"{}\"", letters(512, k)))),
+        ("strings_128b", fill("[", "]", ",", &|k| format!("\"{}\"", letters(128, k)))),
         ("escapes_1mb", fill("[", "]", ",", &|k| format!("\"{}\"", "ab\\n".repeat((mib / 4) + k % 2)))),
         ("unicode_1mb", fill("[", "]", ",", &|_| format!("\"{}\"", "\\u00e9x".repeat(mib / 7)))),
         ("one_number", format!("-1.{}e+5", digits(n)).into_bytes()),
@@ -709,8 +712,11 @@ fn json_tier1_long_records() {
     all.push(format!("[-1.{digits}x5, 2]").into_bytes());
     all.push(format!("[\"{}\\ud800{}\"]", "a".repeat(280_001), "c".repeat(30_000)).into_bytes());
     all.push(format!("[\"{}\", {digits}e+7]", "\\n\\u00e9".repeat(30_000)).into_bytes());
+    // Records of 130 bytes, at a size of 128: a step's first lane with records ends the one before the step and has its
+    // own long record too (WRITE_G kept one of them).
+    all.push(format!("[{}]", vec![format!("\"{}\"", "s".repeat(128)); 300].join(",")).into_bytes());
     let (mut checked, mut longs) = (0, 0);
-    for big in [16u32, 40, 600, rerail_json_aot::LONG, 4000] {
+    for big in [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000] {
         T1_LONG.store(big, std::sync::atomic::Ordering::Relaxed);
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
@@ -1445,7 +1451,9 @@ impl Lexes {
                 let per = sw * blocks * 64 / lane_bytes();
                 let off = if n >= 3 && buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
                 let work = 16 + 8 * chunks;
-                h.copy_from_slice(&[long_size(), off, 0, 0, lr as u32, 0, (per * lane_bytes()) as u32, 0, 0, n as u32, work as u32, 0, (work + LONG_WORK_WORDS * lr) as u32, rerail_json_aot::LANE_ESCAPED, rerail_json_aot::LANE_INSIDE, 0]);
+                let sums = work + LONG_WORK_WORDS * lr;
+                let list = sums + 2 * rerail_json_aot::LONG_SUM_WORDS * chunks;
+                h.copy_from_slice(&[long_size(), off, 0, 0, lr as u32, list as u32, (per * lane_bytes()) as u32, 0, 0, n as u32, work as u32, 0, sums as u32, rerail_json_aot::LANE_ESCAPED, rerail_json_aot::LANE_INSIDE, 0]);
             }
             // Its row: the source's place in the block in bytes, the rest in words (the arrivals' in theirs).
             rows[6 * f] = a[0] as u32;
@@ -1513,20 +1521,20 @@ impl Lexes {
 /// claimed, its pieces done.
 const LONG_WORK_WORDS: usize = 4;
 
-/// The size past which a record is long (the pool's `UKL_LEX_LONG_L`): the grammar's (`rerail_json_aot::LONG`), or
-/// a test's (`T1_LONG`, where not 0).
+/// The size past which a record is long (the pool's `UKL_LEX_LONG_L`): the grammar's (`rerail_json_aot::LONG`), a
+/// measurement's (`RERAIL_T1_LONG`), or a test's (`T1_LONG`, where not 0).
 static T1_LONG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn long_size() -> u32 {
     match T1_LONG.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => rerail_json_aot::LONG,
+        0 => std::env::var("RERAIL_T1_LONG").ok().and_then(|v| v.parse().ok()).unwrap_or(rerail_json_aot::LONG),
         l => l,
     }
 }
 
 /// The long records' state's words (`<ukl/lex_pool.h>`): its header, each chunk's eight, each long record's work, the
-/// pieces' summaries (two places a chunk).
+/// pieces' summaries (two places a chunk), the shared records' list (a word a record at most).
 fn long_state_words(chunks: usize, longs: usize) -> usize {
-    16 + 8 * chunks + LONG_WORK_WORDS * longs + 2 * rerail_json_aot::LONG_SUM_WORDS * chunks
+    16 + 8 * chunks + (LONG_WORK_WORDS + 1) * longs + 2 * rerail_json_aot::LONG_SUM_WORDS * chunks
 }
 
 /// A file's room for long tokens (`<ukl/token.h>`): a record in 64 of its room, at least 64, at least what a file
