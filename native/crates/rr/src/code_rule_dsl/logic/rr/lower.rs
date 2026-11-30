@@ -98,6 +98,12 @@ pub(super) fn test_of(rel: &str) -> Option<&'static str> {
 /// walks, the dotted-name split.
 pub(super) const BUILT_INS: &[&str] = &["match_all", "match_group", "nearest", "nearest_in_field", "inside", "has", "within", "within_stop", "precedes_stop", "split_dot", "ast", "unset"];
 
+/// Whether `rel` is one of the engine's built-ins (`BUILT_INS`): a function of strings or an axis, evaluated where it
+/// is read, no relation of rows the run holds.
+pub fn built_in(rel: &str) -> bool {
+    BUILT_INS.contains(&rel)
+}
+
 pub(super) const RELATION_ARG: [(&str, &[usize]); 14] = [
     ("within_stop", &[2]),
     ("nearest", &[2]),
@@ -156,6 +162,8 @@ struct Violation {
     columns: Vec<(String, String)>,
     message: String,
     tag: Option<usize>,
+    /// Declared `cross_file`: its findings and their rows are the cross part's (decision 0729 rule 3).
+    cross: bool,
 }
 
 impl Violation {
@@ -195,7 +203,7 @@ enum Logged {
     Skip(usize),
     /// An outlined literal's alternatives (`outline_put`): those kept in the rule, those of the helper relation, and
     /// the variables it shares with the rule, its columns.
-    Kept(Vector<usize>, Vector<usize>, Vec<String>),
+    Kept(Box<(Vector<usize>, Vector<usize>, Vec<String>)>),
 }
 
 /// What the literals a helper's rules are written with say of their variables, in the order written (decision 0276
@@ -936,6 +944,7 @@ struct Given {
     kindsets: BTreeMap<String, Vec<String>>,
     lattice: BTreeMap<String, LatticeDecl>,
     tapes: BTreeMap<String, BTreeSet<usize>>,
+    docs: BTreeMap<String, BTreeSet<usize>>,
     qualifiers: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -957,7 +966,7 @@ impl Given {
         // qualifiers `unseed` would take for the include's (`misc-seen`'s `rr_cover4` lost its `no_inline` to
         // `version`'s).
         let qualifiers = F::qualifiers(p).into_iter().filter(|(r, _)| !helpers.contains(r)).collect();
-        Given { decls, inputs, natives: F::natives(p), kindsets: F::kindsets(p), lattice: F::lattice(p), tapes: F::tapes(p), qualifiers }
+        Given { decls, inputs, natives: F::natives(p), kindsets: F::kindsets(p), lattice: F::lattice(p), tapes: F::tapes(p), docs: F::docs(p), qualifiers }
     }
 }
 
@@ -1009,6 +1018,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         .collect();
     super::tape_type::check_in(&statements, &seeds.given)?;
     super::place_type::check_in(&statements, &seeds.given)?;
+    super::document_rules::check_in(&statements, &seeds.given, &seeds.l.prog.qualifiers())?;
     drop(typing);
     let reading = crate::code_rule_dsl::logic::profile::span(|| "read the statements".to_owned());
     let declares_docof = statements.iter().any(|s| s.what() == Some(S::Decl("docof")));
@@ -1322,14 +1332,17 @@ impl Module {
     /// The module its image's parts are, its program `version`.
     pub fn of_parts(p: ModuleParts, version: std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Module, Error> {
         let mut l = Lowerer { three: p.three, sets: p.sets, named: p.helpers, stated: p.stated, printed_demands: p.printed, docof_of_locs: p.docof.unwrap_or(false), ..Lowerer::default() };
+        // A finding declared `cross_file` is so in its program's qualifiers, which the image keeps (`decl`).
+        let qualifiers = version.qualifiers();
         for v in p.violations {
+            let cross = qualifiers.get(&v.name).is_some_and(|q| q.contains("cross_file"));
             let code = match v.code.0.as_str() {
                 "name" => FindingCode::Name,
                 "column" => FindingCode::Column(v.code.1),
                 "constant" => FindingCode::Constant(v.code.2),
                 other => return Err(Error::Syntax(format!("a module image's violation code {other:?}"))),
             };
-            l.violations.push(Violation { name: v.name, arity: v.arity, code, node: v.node, places: v.places, columns: v.columns, message: v.message, tag: v.tag });
+            l.violations.push(Violation { name: v.name, arity: v.arity, code, node: v.node, places: v.places, columns: v.columns, message: v.message, tag: v.tag, cross });
         }
         l.modal = p.modal.into_iter().collect();
         l.lattices = p.lattices.into_iter().map(|(n, b, f)| (n, (b, f))).collect();
@@ -1351,6 +1364,7 @@ struct Seeded {
     kindsets: BTreeSet<String>,
     lattice: BTreeSet<String>,
     tapes: BTreeSet<String>,
+    docs: BTreeSet<String>,
     qualifiers: BTreeSet<String>,
     lattices: BTreeSet<String>,
     three: BTreeSet<String>,
@@ -1408,11 +1422,12 @@ impl Lowerer {
     /// Each module's header was read once (`Given`); the scope's natives, kind sets, lattice, tapes and qualifiers are
     /// gathered over its modules, in order, and each field stated once.
     fn seed(&mut self, scope: &[&Module]) -> Seeded {
-        let mut seeded = Seeded { decls: BTreeSet::new(), inputs: BTreeSet::new(), natives: BTreeSet::new(), kindsets: BTreeSet::new(), lattice: BTreeSet::new(), tapes: BTreeSet::new(), qualifiers: BTreeSet::new(), lattices: BTreeSet::new(), three: BTreeSet::new(), violations: Vec::new() };
+        let mut seeded = Seeded { decls: BTreeSet::new(), inputs: BTreeSet::new(), natives: BTreeSet::new(), kindsets: BTreeSet::new(), lattice: BTreeSet::new(), tapes: BTreeSet::new(), docs: BTreeSet::new(), qualifiers: BTreeSet::new(), lattices: BTreeSet::new(), three: BTreeSet::new(), violations: Vec::new() };
         let mut natives = BTreeMap::new();
         let mut kindsets = BTreeMap::new();
         let mut lattice = BTreeMap::new();
         let mut tapes: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut docs: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         let mut qualifiers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for m in scope {
             let g = &m.given;
@@ -1434,6 +1449,10 @@ impl Lowerer {
             seeded.tapes.extend(g.tapes.keys().cloned());
             for (rel, cols) in &g.tapes {
                 tapes.entry(rel.clone()).or_default().extend(cols.iter().copied());
+            }
+            seeded.docs.extend(g.docs.keys().cloned());
+            for (rel, cols) in &g.docs {
+                docs.entry(rel.clone()).or_default().extend(cols.iter().copied());
             }
             seeded.qualifiers.extend(g.qualifiers.keys().cloned());
             for (rel, qs) in &g.qualifiers {
@@ -1470,6 +1489,9 @@ impl Lowerer {
         if !tapes.is_empty() {
             self.prog.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| tapes.into_iter().for_each(|(rel, cols)| t.entry(rel).or_default().extend(cols)));
         }
+        if !docs.is_empty() {
+            self.prog.edit(|b| b.docs(), |t| Field::Docs(t), |t| docs.into_iter().for_each(|(rel, cols)| t.entry(rel).or_default().extend(cols)));
+        }
         if !qualifiers.is_empty() {
             self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| qualifiers.into_iter().for_each(|(rel, qs)| q.entry(rel).or_default().extend(qs)));
         }
@@ -1491,6 +1513,7 @@ impl Lowerer {
         p.edit(|b| b.kindsets(), |k| Field::Kindsets(k), |k| k.retain(|r, _| !seeded.kindsets.contains(r) || uses.contains(r)));
         p.edit(|b| b.lattice(), |d| Field::Lattice(d), |d| d.retain(|r, _| !seeded.lattice.contains(r)));
         p.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| t.retain(|r, _| !seeded.tapes.contains(r)));
+        p.edit(|b| b.docs(), |t| Field::Docs(t), |t| t.retain(|r, _| !seeded.docs.contains(r)));
         p.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| q.retain(|r, _| !seeded.qualifiers.contains(r)));
         self.lattices.retain(|r, _| !seeded.lattices.contains(r));
         self.three.retain(|r| !seeded.three.contains(r));
@@ -1983,6 +2006,14 @@ pub fn append_fields(a: &mut (impl crate::code_rule_dsl::logic::program_image::f
         }
         a.set_field(Field::Tapes(&all));
     }
+    let more = b.docs();
+    if !more.is_empty() {
+        let mut all = a.docs();
+        for (rel, cols) in more {
+            all.entry(rel).or_default().extend(cols);
+        }
+        a.set_field(Field::Docs(&all));
+    }
     let more = b.shapes();
     if !more.is_empty() {
         let mut all = a.shapes();
@@ -2044,6 +2075,7 @@ fn renamed_fields(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
     b.fields().set_field(Field::Kindsets(&keyed(F::kindsets(v), &to)));
     b.fields().set_field(Field::Qualifiers(&keyed(F::qualifiers(v), &to)));
     b.fields().set_field(Field::Tapes(&keyed(F::tapes(v), &to)));
+    b.fields().set_field(Field::Docs(&keyed(F::docs(v), &to)));
     let natives: BTreeMap<String, _> = F::natives(v).into_iter().map(|(k, mut n)| {
         n.rename_reads(to);
         (to(&k), n)
@@ -3360,6 +3392,11 @@ impl Lowerer {
                     t.entry(name.clone()).or_default().insert(i);
                 });
             }
+            if t == "doc" {
+                self.prog.edit(|b| b.docs(), |t| Field::Docs(t), |t| {
+                    t.entry(name.clone()).or_default().insert(i);
+                });
+            }
             let Some(lattice) = t.strip_suffix("<>") else {
                 out.push((c.clone(), ty(t)));
                 continue;
@@ -3423,8 +3460,11 @@ impl Lowerer {
         if let Some(re) = code_in {
             self.prog.push_setting("code_in".to_owned(), format!("{name} {}", quote(&re)));
         }
-        self.violations.push(Violation { name: name.clone(), arity: cols.len(), code, node, places: false, columns: cols.clone(), message, tag });
-        self.decl(name.clone(), cols, &[])?;
+        // `cross_file` (decision 0729 rule 3): the finding is the run's, its rows the cross part's, as a `.decl`'s.
+        let cross = t.all(s, F::Modifier).any(|m| t.text(m) == "cross_file");
+        self.violations.push(Violation { name: name.clone(), arity: cols.len(), code, node, places: false, columns: cols.clone(), message, tag, cross });
+        let qualifiers = if cross { vec!["cross_file".to_owned()] } else { Vec::new() };
+        self.decl(name.clone(), cols, &qualifiers)?;
         self.prog.fields().add_output(&name);
         Ok(())
     }
@@ -3537,6 +3577,10 @@ impl Lowerer {
                     let mut cols = vec![("path".to_owned(), "sym".to_owned()), ("line".to_owned(), "int".to_owned())];
                     cols.extend(self.prog.columns_of(&head.rel).expect("a `.violation` is declared").into_iter().skip(1));
                     self.prog.declare_cols(&place_relation(&head.rel), cols);
+                    // A finding declared `cross_file`: its places are the run's too (decision 0729 rule 3).
+                    if self.violations[k].cross {
+                        self.prog.fields().add_qualifiers(&[(place_relation(&head.rel).as_str(), "cross_file")]);
+                    }
                 }
                 rel = place_relation(&head.rel);
                 written = [path.clone(), line.clone()].into_iter().chain(head.args.iter().skip(1).cloned()).collect();
@@ -4028,12 +4072,14 @@ impl Lowerer {
         self.uses.insert(demand.to_owned());
         self.prog.declare_cols(demand, [("k", "sym")]);
         let s = match self.tv(key) {
-            // A constant key is a fact, as the reader takes a bodiless clause: printed and read back, it is the same.
+            // A constant key is a rule binding it (`rr_dir_req(k) :- k = "sub"`), as a computed key's is: the request
+            // is derived, so the cone of requests holds it and the load part asks it (decision 0065 §2a). Stated as a
+            // fact, no rule derived it, and every part's check of what derives a request (the cone, a part's answers
+            // and its asked record) left it out: the cross part read `dir_entry` unbound.
             T::Str(k) => {
-                let row: crate::code_rule_dsl::logic::front::List<Value> = [Value::Str(k.into())].into();
-                if !self.prog.fact_rows(demand).contains(&row) {
-                    self.prog.fields().add_facts(demand, &[row]);
-                }
+                let head = [self.var_tm("k")];
+                let (l, r) = (self.var_tm("k"), self.str_tm(&k));
+                self.fixed_rule_with(demand, &head, true, |me| me.emit_cmp(l, "=", r));
                 return Ok(());
             }
             T::Var(s) => s,
@@ -4086,9 +4132,9 @@ impl Lowerer {
         let (keep, out, shared) = match self.replay {
             Some(at) => {
                 debug_assert_eq!(at, end);
-                let Some(Logged::Kept(keep, out, shared)) = self.log.get(at).cloned() else { panic!("a replayed outline reads its alternatives") };
+                let Some(Logged::Kept(kept)) = self.log.get(at).cloned() else { panic!("a replayed outline reads its alternatives") };
                 self.replay = Some(at + 1);
-                (keep, out, shared)
+                *kept
             }
             None => {
                 let scans = (0..n).map(|p| self.scan_alternative(start, |me| f(me, p))).collect::<Result<Vec<_>, _>>()?;
@@ -4097,7 +4143,7 @@ impl Lowerer {
                 // `unset(x)` is lowered in a rule's own body only (`emit_atom`).
                 let (out, keep): (Vector<usize>, Vector<usize>) = (0..n).partition(|&p| !scans[p].unset && scans[p].grounds(&shared));
                 let (keep, out) = if out.len() < 2 { (keep.into_iter().chain(out).collect(), Vector::new()) } else { (keep, out) };
-                self.log.push(Logged::Kept(keep.clone(), out.clone(), shared.clone()));
+                self.log.push(Logged::Kept(Box::new((keep.clone(), out.clone(), shared.clone()))));
                 (keep, out, shared)
             }
         };
@@ -6111,6 +6157,27 @@ impl Lowerer {
                 // `@concat(a, b, c)` is `@concat(@concat(a, b), c)`, as Soufflé's `cat` is.
                 if name == "concat" && terms.len() > 2 {
                     return Ok(concat(self, terms));
+                }
+                // t17's catalogue: `@sub(a, b, c)` is `a − b − c`, `@sub(@sub(a, b), c)`; `@join_nonempty(s, a, b, c)` is
+                // `@join_nonempty(s, @join_nonempty(s, a, b), c)`, which drops empty parts as each join does.
+                if name == "sub" && terms.len() > 2 {
+                    let mut terms = terms.into_iter();
+                    let first = terms.next().expect("three or more");
+                    return Ok(terms.fold(first, |acc, t| call(self, "sub", vec![acc, t])));
+                }
+                if name == "join_nonempty" && terms.len() > 3 {
+                    let mut terms = terms.into_iter();
+                    let sep = terms.next().expect("four or more");
+                    let first = terms.next().expect("four or more");
+                    return Ok(terms.fold(first, |acc, t| call(self, "join_nonempty", vec![sep.clone(), acc, t])));
+                }
+                // Arithmetic takes two arguments (`@sub` more, above): a call of another count is refused, not read.
+                if matches!(name.as_str(), "add" | "sub" | "mul" | "div" | "max" | "min") && terms.len() != 2 {
+                    return Err(Error::Syntax(format!("@{name} takes two arguments, not {}", terms.len())));
+                }
+                // `.rerail`'s `@substr` is `(s, start, length)`, its start counted from 0: SQL's `substr(s, y)` is not it.
+                if name == "substr" && terms.len() != 3 {
+                    return Err(Error::Syntax(format!("@substr takes three arguments (a text, a start counted from 0, a length), not {}", terms.len())));
                 }
                 call(self, if name == "dot" { "cat" } else { &name }, terms)
             }

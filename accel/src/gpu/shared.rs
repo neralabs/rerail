@@ -41,6 +41,45 @@ use std::sync::{Mutex, OnceLock};
 const SMALLEST: usize = 16 << 10;
 /// The smallest buffer counted as a slab: kept idle under the slab allowance.
 pub const SLAB_MIN: usize = 16 << 20;
+
+/// A CPU device's largest class kept idle for its next lease: a program's descriptors, items, phases, scans, sorts,
+/// segments and size script, each a lease of a few KB at each of the join program's launches. Made and given back,
+/// each lease was a zeroed allocation (the CPU backend zeroes new buffers, as Metal does) and its pages' commit:
+/// `Held::new`'s leases 1.08 s of the head's 66.8 s on CPU on m3's `all`. A larger one is made and given back
+/// (`lease`): kept, those held 1.4 GB idle.
+const CPU_POOLED_MAX: usize = 1 << 20;
+
+/// The most a CPU device's idle leases hold (all of them under `CPU_POOLED_MAX`), over all its shards.
+const CPU_IDLE_MAX: usize = 64 << 20;
+
+/// The shards of a CPU device's idle small leases (`Small`): a thread takes and gives back in its own, so the join
+/// program's workers leasing at each launch meet at no one lock (the pool's was 0.37 s of lock and wake on m3's `all`).
+const SMALL_SHARDS: usize = 16;
+
+/// A shard of a CPU device's idle small leases, by class, and the bytes they hold.
+#[derive(Default)]
+struct Small {
+    idle: HashMap<usize, Vec<DeviceBuffer>>,
+    held: usize,
+}
+
+thread_local! {
+    /// This thread's shard of the small leases (`Small`), given out in turn.
+    static SMALL_SHARD: usize = {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SMALL_SHARDS
+    };
+}
+
+/// The shard of the calling thread (its first, where its thread-locals are gone).
+fn small_shard() -> usize {
+    SMALL_SHARD.try_with(|s| *s).unwrap_or(0)
+}
+
+/// Whether `b` is a CPU device's small lease (`CPU_POOLED_MAX`), kept in the shards (`Small`), not the pool.
+fn small(b: &DeviceBuffer) -> bool {
+    matches!(b, DeviceBuffer::Cpu(_)) && b.length() as usize <= CPU_POOLED_MAX
+}
 /// The device's memory and pipelines on this machine (decision 0442: the machine's): the cap on idle slabs, the
 /// bytes leased, the pipelines made, the buffer pool.
 #[derive(Default)]
@@ -52,6 +91,8 @@ pub(crate) struct Memory {
     #[cfg(target_os = "macos")]
     pipelines: Mutex<HashMap<String, Slot>>,
     pool: Mutex<Pool>,
+    /// A CPU device's idle small leases (`Small`), by shard.
+    small: [Mutex<Small>; SMALL_SHARDS],
     /// The admissions' bytes reserved and not yet leased (`reserve`, Q203): counted with the leases.
     reserved: std::sync::atomic::AtomicUsize,
     /// What threads keep on the device between strata (`Kept`), now and at most, for the profile and a refusal.
@@ -169,11 +210,17 @@ pub fn room_for(need: usize, what: &str) -> Result<(), String> {
     // What this thread's admission reserved and left it (none: no admission, or one spent), and what others reserve.
     let (left, admitted) = (RESERVE_LEFT.with(|r| r.get()), ADMITTED.with(|a| a.get()));
     let budget = crate::budget::metal();
-    let wanted = (other() + live + reserved() + need).div_ceil(256 << 20) * 256;
+    let wanted = metal_mb_holding(other() + live + reserved() + need);
     Err(format!(
         "{what} of {} MB past the Metal budget of {} MB ({} MB leased, {} MB idle, {} MB reserved by the buffer pool; this thread's admission {} MB, {} MB of it left, {} MB reserved in all; threads keep {} MB of join scratch): give it at least --metal-mb {wanted}",
         need >> 20, budget >> 20, live >> 20, idle >> 20, other() >> 20, admitted >> 20, left >> 20, reserved() >> 20, kept()[0].0 >> 20
     ))
+}
+
+/// The `--metal-mb` that holds `total` bytes in use: rounded up to 256 MB, and past the budget set (the hub's
+/// `more_device_memory`, 2ffa3996f3, which named it as the run died; under decision 0728 the warning names it).
+pub fn metal_mb_holding(total: usize) -> usize {
+    total.div_ceil(1 << 20).next_multiple_of(256).max((crate::budget::metal() >> 20) + 256)
 }
 
 /// The times the Metal budget was passed (`past_budget`), and the most bytes past it: a warning, never a refusal
@@ -293,7 +340,9 @@ pub fn on_host() -> rerail_context::Bound {
 
 /// Whether the device's join programs run on the host here.
 pub fn is_on_host() -> bool {
-    rerail_context::bound::<OnHost>().0
+    // Read where the context holds it (`read_bound`): `bound`'s clone of the run's chain, which every thread shares,
+    // was a count written at every lease of the join program's launches.
+    rerail_context::read_bound::<OnHost, _>(|h| h.0)
 }
 
 /// The device the join programs run on here: the host's (`on_host`), else the process's.
@@ -545,6 +594,15 @@ impl Drop for Back {
     fn drop(&mut self) {
         let b = self.buffer.clone();
         let class = b.length() as usize;
+        if small(&b) {
+            // To this thread's shard, while it has room; else let go.
+            let mut s = self.on.small[small_shard()].lock().expect("a small shard");
+            if s.held + class <= CPU_IDLE_MAX / SMALL_SHARDS {
+                s.held += class;
+                s.idle.entry(class).or_default().push(b);
+            }
+            return;
+        }
         let mut p = self.on.pool.lock().expect("the pool");
         p.returned += 1;
         let at = p.returned;
@@ -780,6 +838,18 @@ fn traced_new(bytes: usize) {
     }
 }
 
+/// An idle buffer of `class` bytes from the calling thread's shard (`Small`): a CPU device's small lease given back.
+fn take_small(class: usize) -> Option<DeviceBuffer> {
+    if class > CPU_POOLED_MAX {
+        return None;
+    }
+    let on = dev();
+    let mut s = on.small[small_shard()].lock().expect("a small shard");
+    let b = s.idle.get_mut(&class).and_then(Vec::pop)?;
+    s.held -= class;
+    Some(b)
+}
+
 /// A buffer of at least `bytes`. Its contents are a previous lease's: every reader writes it first.
 pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // The process's device's memory, which the host's work reads in place too; the host's where it has none.
@@ -802,12 +872,18 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // what is given back for its next request and returns its pages to the system once they sit unused
     // (`dirty_decay_ms`): a lease of it is made and given back, never kept idle here. Kept, the pool held the freed
     // leases to the budget, their pages written and resident, on top of the allocator's: 1.4 GB of a 4.8 GB peak on
-    // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device).
+    // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device). A small one
+    // (`CPU_POOLED_MAX`) is kept, to `CPU_IDLE_MAX`, in the calling thread's shard (`Small`): the join program's
+    // launches each lease several.
     if shared.device.is_cpu() {
+        if let Some(b) = take_small(class) {
+            leased(&b);
+            return Ok(Pooled::of(b, true, false));
+        }
         traced_new(class);
         let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
         leased(&b);
-        return Ok(Pooled::of(b, false, true));
+        return Ok(Pooled::of(b, class <= CPU_POOLED_MAX, true));
     }
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
@@ -884,6 +960,18 @@ pub fn lease_within(bytes: usize) -> Result<Pooled, String> {
         RESERVE_LEFT.with(|r| r.set(r.get() - need));
         dev().reserved.fetch_sub(need, std::sync::atomic::Ordering::Relaxed);
         return lease(bytes);
+    }
+    // A small CPU lease the calling thread's shard holds idle, where the budget holds it: taken without making room.
+    // `make_room` trims the pool under its one lock, which every join worker met at each lease (0.11 s of the head's
+    // on-CPU 55.9 s on m3's `all`, 2026-11-29); an idle small buffer adds no memory, and one past the budget makes
+    // room (and warns) as before.
+    if need <= CPU_POOLED_MAX
+        && layer().or_else(|| is_on_host().then(host_layer)).is_some_and(|l| l.device.is_cpu())
+        && other() + dev().live.load(std::sync::atomic::Ordering::Relaxed) + reserved() + need <= crate::budget::metal()
+        && let Some(b) = take_small(need)
+    {
+        leased(&b);
+        return Ok(Pooled::of(b, true, false));
     }
     if let Err(why) = room_for(need, "a lease") {
         past_budget(&why, past_by(need));
@@ -984,8 +1072,8 @@ thread_local! {
 }
 
 /// Runs `f` with this thread's device-join leases (`crate::gpu::join::Held`) bounded by the Metal budget
-/// (`lease_within`): the logic engine's device joins, whose run ends when one does not fit. Elsewhere (the executor's
-/// GPU lane) a lease is not bounded.
+/// (`lease_within`): the logic engine's device joins, whose leases past it are taken with a warning (decision 0728),
+/// never refused to the CPU. Elsewhere (the executor's GPU lane) a lease is not bounded.
 pub fn within_budget<R>(f: impl FnOnce() -> R) -> R {
     let was = BOUNDED.with(|b| b.replace(true));
     let out = f();
@@ -1011,7 +1099,7 @@ pub fn lease_zeroed_within(bytes: usize) -> Result<Pooled, String> {
     Ok(b)
 }
 
-/// A buffer of at least `bytes`, its first `bytes` zero (a new buffer is zero already).
+/// A buffer of at least `bytes`, its first `bytes` zero (written here: a new buffer is not zeroed).
 pub fn lease_zeroed(bytes: usize) -> Result<Pooled, String> {
     let b = lease(bytes)?;
     // SAFETY: the lease is this caller's alone, its buffer at least `bytes` long and not in use by any command.
@@ -1035,6 +1123,9 @@ pub fn drop_idle() {
     p.held = 0;
     p.held_slabs = 0;
     drop(p);
+    for shard in &st_.small {
+        *shard.lock().expect("a small shard") = Small::default();
+    }
     #[cfg(target_os = "macos")]
     dev().pipelines.lock().expect("the pipelines").clear();
 }
@@ -1109,6 +1200,16 @@ mod tests {
         drop(first);
         drop(past);
         assert!(room_for(64 << 20, "a lease").is_ok(), "room again once the first is dropped");
+        crate::budget::METAL_TEST.with(|m| m.set(0));
+    }
+
+    /// The `--metal-mb` a pass of the budget names holds what is in use with the work past it, rounded up to 256 MB
+    /// and past the budget set (the hub's `a_refusal_names_the_metal_budget_that_holds_it`, 2ffa3996f3).
+    #[test]
+    fn a_pass_names_the_metal_budget_that_holds_it() {
+        crate::budget::METAL_TEST.with(|m| m.set(1 << 30));
+        assert_eq!(metal_mb_holding((1 << 30) + (300 << 20)), 1536);
+        assert_eq!(metal_mb_holding(10 << 20), 1280, "never below the budget set");
         crate::budget::METAL_TEST.with(|m| m.set(0));
     }
 

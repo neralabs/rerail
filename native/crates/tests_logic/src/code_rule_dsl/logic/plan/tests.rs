@@ -1671,16 +1671,17 @@ not_split2(s) :- q(s), !split_dot(s, "os", "path.join").
         ("has_k", vec![vec!["b"], vec!["skip"]]),
         ("has_s", vec![vec!["b", "inner"], vec!["skip", "deep"]]),
         ("stmts_in", vec![vec!["b", "f"], vec!["b", "g"], vec!["skip", "k"]]),
-        ("not_near_b", vec![vec!["g"], vec!["h"], vec!["k"], vec!["z"]]),
-        ("not_near_b_d", vec![vec!["h"], vec!["k"], vec!["z"]]),
-        ("not_own_b", vec![vec!["g"], vec!["h"], vec!["k"], vec!["z"]]),
-        ("not_own_b_d", vec![vec!["h"], vec!["k"], vec!["z"]]),
+        // Each a pair of one file's nodes (decision 0729 rule 2): b.py's z is in no file with a.py's b.
+        ("not_near_b", vec![vec!["g"], vec!["h"], vec!["k"]]),
+        ("not_near_b_d", vec![vec!["h"], vec!["k"]]),
+        ("not_own_b", vec![vec!["g"], vec!["h"], vec!["k"]]),
+        ("not_own_b_d", vec![vec!["h"], vec!["k"]]),
         ("after_a", vec![vec!["b"]]),
         ("after_a_skip", vec![vec!["b"], vec!["skip"]]),
         ("after_b", vec![vec!["h"], vec!["skip"]]),
-        ("not_after_a", vec![vec!["a"], vec!["deep"], vec!["f"], vec!["g"], vec!["h"], vec!["inner"], vec!["k"], vec!["skip"], vec!["z"]]),
+        ("not_after_a", vec![vec!["a"], vec!["deep"], vec!["f"], vec!["g"], vec!["h"], vec!["inner"], vec!["k"], vec!["skip"]]),
         ("nxt", vec![vec!["a", "b"], vec!["b", "skip"], vec!["inner", "f"], vec!["skip", "h"]]),
-        ("not_before", vec![vec!["f", "f"], vec!["f", "g"], vec!["f", "z"], vec!["g", "g"], vec!["g", "z"], vec!["h", "f"], vec!["h", "g"], vec!["h", "h"], vec!["h", "k"], vec!["h", "z"], vec!["k", "f"], vec!["k", "g"], vec!["k", "k"], vec!["k", "z"], vec!["z", "f"], vec!["z", "g"], vec!["z", "h"], vec!["z", "k"], vec!["z", "z"]]),
+        ("not_before", vec![vec!["f", "f"], vec!["f", "g"], vec!["g", "g"], vec!["h", "f"], vec!["h", "g"], vec!["h", "h"], vec!["h", "k"], vec!["k", "f"], vec!["k", "g"], vec!["k", "k"], vec!["z", "z"]]),
         ("parts", vec![vec!["os", "path"], vec!["os.path", "join"]]),
         ("in_os", vec![vec!["path"]]),
         ("of_join", vec![vec!["os.path"]]),
@@ -4955,4 +4956,26 @@ fn issued_ahead_child() {
         o.sort();
         assert_eq!(o.len(), 2, "{rel}: {o:?}");
     }
+}
+
+/// Decision 0209 §6 on the CPU: a relation's heavy values, counted from rows read a row at a time
+/// (`Source::row_at_memo`), are the counts of each column's values read one at a time (`Source::value`), for every
+/// view of a batch's documents, every column, together.
+#[test]
+fn heavy_values_counted_by_rows_are_those_of_each_value() {
+    use crate::code_rule_dsl::facts::vtab::syntax;
+    let path = crate::code_rule_dsl::fixtures::temp();
+    let store = ContentStore::open(&path).unwrap();
+    let sources = syntax::sources(&store, syntax::fixtures::documents()).unwrap();
+    let reqs: Vec<table::HeavyReq> = sources.iter().filter(|(_, s)| s.len() > 0).map(|(_, s)| (Some(Arc::clone(s)), None, (0..s.columns().len()).collect())).collect();
+    assert!(reqs.len() > 3, "{}", reqs.len());
+    let want: Vec<Option<Vec<table::HeavyCol>>> = reqs.iter().map(|(s, _, cols)| {
+        let s = s.as_ref().unwrap();
+        Some(cols.iter().map(|&c| {
+            let mut counts: HashMap<i64, u64> = HashMap::new();
+            (0..s.len()).for_each(|r| *counts.entry(s.value(r, c)).or_default() += 1);
+            table::HeavyCol::of_counts(counts)
+        }).collect())
+    }).collect();
+    assert_eq!(table::heavy_batch(reqs), want);
 }

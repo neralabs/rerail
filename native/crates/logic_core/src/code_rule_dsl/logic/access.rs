@@ -104,7 +104,7 @@ impl Use {
 /// An exact membership probe of a computed relation, in ns (t57's `probe2-exists` on `all`, 100 to 230 a test).
 pub const PROBE_NS: f64 = 100.0;
 /// A view's row read by a bound node for a test (its document found, its local id, its row's value read), in ns (0706
-/// E1's node reads: `node_hint`, `granule_of_low` and the read, about 150 a row on `all`).
+/// E1's node reads: `node_hint`, `granule_of_low_near` and the read, about 150 a row on `all`).
 pub const VIEW_READ_NS: f64 = 150.0;
 /// A filter's test (a key's hash, one load, one compare), in ns.
 pub const FILTER_TEST_NS: f64 = 4.0;

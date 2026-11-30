@@ -70,11 +70,18 @@ vmi_caller(c, cat(f, ":", s), p) :- vmi_ctor(c), mf_up(c, o), vmi_scope(o, s), d
 vmi_caller(c, cat(f, ":"), p) :- vmi_ctor(c), !mf_up(c, _), docof(c, d), doc(d, p, _), file_name(d, f).
 // vmi_report_path(s, p): the plugin reports every finding of caller s at the last path recorded for it. The files
 // come in PRODUCTION_ROOTS order, steps first, so a caller also found under l9700_sql_graph_query lands there.
-.decl vmi_report_path(s: symbol, p: symbol)
-vmi_report_path(s, p) :- vmi_caller(_, s, p), glob("impl/common/l9700_sql_graph_query/**", p).
-vmi_report_path(s, p) :- vmi_caller(_, s, p), !vmi_in_graph(s).
-.decl vmi_in_graph(s: symbol) staged
-vmi_in_graph(s) :- vmi_caller(_, s, p), glob("impl/common/l9700_sql_graph_query/**", p).
+// It is another file's path for a caller of this one: a relation of names over every file's callers, each file's
+// read by its document, made by a stage before the program (decision 0729 rules 3 and 4). The path's test is each
+// file's own (the cross part reads no base relation, decision 0727).
+.decl vmi_caller_at(d: doc, s: symbol, p: symbol)
+vmi_caller_at(d, s, p) :- vmi_caller(c, s, p), docof(c, d).
+.decl vmi_graph_at(d: doc, s: symbol, p: symbol)
+vmi_graph_at(d, s, p) :- vmi_caller_at(d, s, p), glob("impl/common/l9700_sql_graph_query/**", p).
+.decl vmi_report_path(s: symbol, p: symbol) cross_file staged
+vmi_report_path(s, p) :- vmi_graph_at(_, s, p).
+vmi_report_path(s, p) :- vmi_caller_at(_, s, p), !vmi_in_graph(s).
+.decl vmi_in_graph(s: symbol) cross_file staged
+vmi_in_graph(s) :- vmi_graph_at(_, s, _).
 
 // Assignments as the linter keeps them: one map per def (a class body inside a def writes the def's map), written
 // when the statement ends, last write wins. `x = v` maps x to v; `a, b = f()` maps a and b to the call.
@@ -101,10 +108,12 @@ vmi_projection(c, e) :- vmi_ctor(c), field(c, "arguments", al), child(al, k, _),
 .violation VMI001(at: node, caller: symbol) "Expected merged constructor is absent. Caller: {caller}."
 // The linter reports it at line 0 of the steps directory; the recording puts it at line 1.
 VMI001(@place("impl/common/l2070_server_plan/steps", 1), s) :- vmi_expected(s), !vmi_seen(s).
-// vmi_seen(s): some file has a constructor of caller s. By name: each file's callers, relayed, so the test of an
-// expected caller absent from every file reads no file's nodes (decision 0677).
-.decl vmi_seen(s: symbol)
-vmi_seen(s) :- vmi_caller(_, s, _).
+// vmi_seen(s): some file has a constructor of caller s. By name, so the test of an expected caller absent from every
+// file reads no file's nodes (decision 0677); declared `cross_file staged`, a relation of names over every file made
+// before the program (decision 0729 rule 4): the finding binds no document, and reads every file's callers, not its
+// own file's.
+.decl vmi_seen(s: symbol) cross_file staged
+vmi_seen(s) :- vmi_caller_at(_, s, _).
 // vmi_finding(c, k, s): constructor c, of caller s, is found by VMI00k, in its own file. vmi_found(s, k, l, d): its
 // caller and line, given by its file d. Only where the plugin reports it (vmi_report_path, a path of another file
 // where two files' callers are one) is across files: a caller's name joined to a path, no position (decision 0695).

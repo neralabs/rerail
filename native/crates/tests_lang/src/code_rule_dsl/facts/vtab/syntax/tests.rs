@@ -1064,6 +1064,39 @@ fn a_node_read_answers_the_row_the_walk_makes() {
     assert!(checked > 100, "every node of both documents, {checked} reads");
 }
 
+/// `@rr_node_value` (`value`'s answer, decision 0174) reads its document's values in the one run its view entry points
+/// at (`tape_rows::values`, `ViewDoc::values`, which the device reads too): for every node, W's plain reading of it
+/// (`core::value_reader`, its last where it reads one twice), and none where it reads none.
+#[test]
+fn a_nodes_value_is_ws_plain_reading() {
+    let src = "s = \"abc\"\nn = 42\nt = ('x', 1.5)\nu = s\nv = -7\nw = f\"q{n}\"\n";
+    let store = ContentStore::open(&temp("node-values")).unwrap();
+    let projection = Projection { derived: [VALUE_REQ.to_owned()].into_iter().collect(), ..Projection::core() };
+    let docs = vec![document(1, "m.py", "python", src)];
+    let sources = shaped(&store, docs, &projection).unwrap();
+    let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
+    let (nodes, long) = (source("node"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    // W's reading, of a tape of its own: by tape node, its last plain value.
+    let mut want: HashMap<u32, String> = HashMap::new();
+    let Some((tape, file)) = document(1, "m.py", "python", src).tape else { panic!("a tape") };
+    core::value_reader().expect("the boot's value reader").values(&tape, file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
+        if !followed && let Some(v) = v {
+            want.insert(ordinal, v);
+        }
+    });
+    assert!(want.values().any(|v| v.contains("abc")) && want.values().any(|v| v == "42"), "W reads the literals: {want:?}");
+    let mut got: HashMap<u32, String> = HashMap::new();
+    for r in 0..nodes.len() {
+        let n = nodes.value(r, 1);
+        if let Some(v) = read_text(long.node_read("rr_node_value", n, &[])) {
+            got.insert(n as u32, v);
+        }
+    }
+    let want: HashMap<u32, String> = want.into_iter().filter(|(x, _)| (0..nodes.len()).any(|r| nodes.value(r, 1) as u32 == *x)).collect();
+    assert!(!want.is_empty(), "W's values are of numbered nodes");
+    assert_eq!(got, want, "every node's value is W's reading");
+}
+
 /// The shape follows the program: one that includes `core.rerail` reads `core.rerail`'s, one that declares its base
 /// relations itself (T's, the converter's) T's.
 #[test]
@@ -1860,17 +1893,20 @@ fn text_of_a_bound_node_is_read_in_place() {
         ("out(t) :- kind(n, \"call\"), text(n, t).", 1),
         ("out(t) :- field(_, \"attribute\", n), text(n, t), text(n, \"x\").", 2),
         (".decl t_call(n: node)\nt_call(n) :- kind(n, \"call\").\nout(t) :- t_call(n), text(n, t).", 1),
-        (".decl t_name(x: symbol)\nt_name(x) :- kind(n, \"identifier\"), text(n, x).\n.decl t_used(n: node)\nt_used(n) :- kind(n, \"call\"), field(n, \"function\", f), text(f, x), t_name(x).\nout(t) :- t_used(n), text(n, t).", 2),
+        // `t_used` joins one file's names (decision 0729 rule 2): each of the three reads is of a bound node.
+        (".decl t_name(x: symbol)\nt_name(x) :- kind(n, \"identifier\"), text(n, x).\n.decl t_used(n: node)\nt_used(n) :- kind(n, \"call\"), field(n, \"function\", f), text(f, x), t_name(x).\nout(t) :- t_used(n), text(n, t).", 3),
         ("out(\"x\") :- text(n, \"x\"), kind(n, \"identifier\").", 1),
         // A column a rule fills with the empty value (FAST002's `fast_param` of an unannotated parameter).
         (".decl t_ann(p: node, a: loc)\nt_ann(p, a) :- kind(p, \"typed_parameter\"), field(p, \"type\", a).\nt_ann(p, a) :- kind(p, \"identifier\"), unset(a).\nout(t) :- t_ann(_, a), text(a, t).", 1),
         ("out(t) :- text(n, t).", 0),
-        // A line's text, and its document's source's, is its own relation's (`line_text`, made where it is read:
-        // decision 0724 step 3, 7622dea3e2), no node read's; nor is a match's.
-        ("out(t) :- document_line(_, s), line_text(s, t).", 0),
-        ("out(t) :- document_source(_, s), line_text(s, t).", 0),
-        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 0),
-        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), place_text(m, t).", 0),
+        // A document's source and its lines are read off the source too (row 7); a match's span is not. Written as a
+        // program writes them (decision 0724 §4): `line_text` is read as `text`'s counterpart, and `document_line` is
+        // lowered to `src_line` in its rule. A line is a type of its own (0724 §3, 7622dea3e2), its id its number with
+        // the line slot's kind, so the read reads it by its id.
+        ("out(t) :- document_line(_, s), line_text(s, t).", 1),
+        ("out(t) :- document_source(_, s), line_text(s, t).", 1),
+        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 1),
+        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), match_text(m, t).", 0),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let (program, made) = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_by_node(program, Default::default()).unwrap();
@@ -1946,42 +1982,33 @@ fn t_shape_node_reads_answer_the_rows_node_rows_makes() {
     }
 }
 
-/// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text is read off the source, as their
-/// `line_text` rows hold it (a line is a type of its own, decision 0724 §3): every line, an empty one, a CRLF one and
-/// a last one with no terminator among them.
+/// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text, read off the source
+/// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their rows with: every line, an
+/// empty one, a CRLF one and a last one with no terminator among them. A line is a type of its own (decision 0724 §3):
+/// its rows are its own reads' (`line_text`), and its id, its number with the line slot's kind, is what the read
+/// reads. (With the line's bare number as its id the read took it for a node and answered none, as no `text` row
+/// gave, so the comparison held of nothing.)
 #[test]
 fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
     let store = ContentStore::open(&temp("line-span-text")).unwrap();
-    // A line is a type of its own (decision 0724 §3), its id its number (`Located::of(key, l)`, 0 the whole source),
-    // which a located node's can be too: only its column's type says it is a line, so a line's text is `line_text`'s,
-    // never a node read's.
-    let reads: BTreeSet<String> = ["source", "src_line", "line_text"].map(str::to_owned).into_iter().collect();
+    let reads: BTreeSet<String> = ["source", "src_line", "line_text", crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
     use crate::code_rule_dsl::logic::front::ast::SpanIn;
     let projection = Projection { reads: Some(reads), text_spans: Some([SpanIn::Source, SpanIn::Line].into_iter().collect()), ..Projection::core() };
     let texts = [(1u32, "m.py", "import os\n\nx = 1\r\ny = 'z'"), (2, "e.py", ""), (3, "n.py", "a\n")];
     let docs = texts.iter().map(|&(k, path, s)| document(k, path, "python", s)).collect();
     let sources = shaped(&store, docs, &projection).unwrap();
     let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
-    let lines_text = source("line_text");
-    let rows: HashMap<i64, String> = (0..lines_text.len()).map(|r| (lines_text.value(r, 0), store.atom_value(lines_text.value(r, 1) as u32).unwrap().unwrap())).collect();
+    let (text, long) = (source("line_text"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    let rows: HashMap<i64, String> = (0..text.len()).map(|r| (text.value(r, 0), store.atom_value(text.value(r, 1) as u32).unwrap().unwrap())).collect();
     let mut spans: Vec<i64> = Vec::new();
     let (src, lines) = (source("source"), source("src_line"));
     spans.extend((0..src.len()).map(|r| src.value(r, 1)));
     spans.extend((0..lines.len()).map(|r| lines.value(r, 2)));
     assert!(spans.len() >= 9, "{} spans", spans.len());
-    // Each document's source, then its lines from 1, each without its terminator (`\n`, or `\r\n`).
-    let want: HashMap<i64, String> = texts
-        .iter()
-        .flat_map(|&(k, _, s)| {
-            std::iter::once(s.to_owned()).chain(s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())).enumerate().map(move |(l, t)| (rerail_blocks::located::Located::of(i64::from(k), l as u32).0, t))
-        })
-        .collect();
-    assert_eq!(rows, want, "every line's text, the whole source's among them");
-    let mut sorted = spans.clone();
-    sorted.sort_unstable();
-    let mut ids: Vec<i64> = want.keys().copied().collect();
-    ids.sort_unstable();
-    assert_eq!(sorted, ids, "a span for every line and source");
+    assert_eq!(rows.len(), spans.len(), "a row a line");
+    for sp in spans {
+        assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
+    }
 }
 
 /// Decision 0353 step 3: an atom of another per-node relation of `core.rerail` (`name`, `comment`, `strprefix`) of a
@@ -2015,7 +2042,8 @@ fn per_node_values_of_a_bound_node_are_read_in_place() {
 }
 
 /// A `text` atom left as rows says why its node is not known to be one (`text_rows_kept`, the decision's line): the
-/// atoms that bind it, each with the reason its column holds no node alone, a cross-file one with its root cause.
+/// atoms that bind it, each with the reason its column holds no node alone. No cross-file relation holds a node
+/// (decision 0729, RR321): a program with one is refused at load.
 #[test]
 fn a_text_read_left_as_rows_says_why_its_node_is_not_known() {
     let prelude = std::fs::read_to_string(crate::code_rule_dsl::logic::rr::library().join("core.rerail")).unwrap();
@@ -2025,11 +2053,6 @@ fn a_text_read_left_as_rows_says_why_its_node_is_not_known() {
         ("out(s) :- kind(n, k), text(k, s).", "kind[1]: not every rule of it fills column 1 with a node"),
         // A union of one file's rows is per-file (decision 0680): its second rule fills the column with a kind.
         (".decl d(x: node)\nd(x) :- kind(x, \"call\").\nd(x) :- kind(_, x).\nout(s) :- d(n), text(n, s).", "d[0]: not every rule of it fills column 0 with a node"),
-        (".decl d(x: node)\nd(x) :- kind(x, \"call\"), name(x, s), kind(y, \"def\"), name(y, s).\nout(s) :- d(n), text(n, s).", "d[0]: cross-file: d: joins 2 documents"),
-        (
-            ".decl def(s: symbol)\ndef(s) :- kind(d, \"function_definition\"), name(d, s).\n.decl call(c: node) cross_file\ncall(c) :- kind(c, \"call\"), name(c, s), def(s).\nout(s) :- call(n), text(n, s).",
-            "call[0]: cross-file: call",
-        ),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let kept = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_rows_kept(program, Default::default()).unwrap();
@@ -2050,6 +2073,7 @@ fn a_node_test_and_an_alias_are_read_in_place() {
     for (rules, read, has, lacks) in [
         (format!("{test}out(\"x\") :- kind(n, \"call\"), c(n)."), 1, vec!["@rr_node_text_any(", "< 100"], vec!["c(n)", "text(n"]),
         ("out(t) :- kind(a, \"call\"), n = a, text(n, t).".to_owned(), 1, vec!["@rr_node_text_any("], vec!["text(n", "text(a"]),
+        // A node's text is `place_text` once read as rows (decision 0724 step 2).
         (format!("{test}out(\"x\") :- kind(n, \"call\"), !c(n)."), 0, vec!["c(e) :- place_text(e, _)", "!c(n)"], vec!["@rr_node_"]),
         (format!("{test}out(\"x\") :- name(n, \"y\"), c(n)."), 0, vec!["text(n, _)", "n < 100"], vec!["c(n)", "@rr_node_"]),
     ] {
@@ -2257,10 +2281,10 @@ fn node_text_answered_on_request() {
     // Decision 0291. A reader that pairs nodes by kind, read only with its first node bound: the request for that node
     // also joins what its reader binds it by (`rr_node_text_req_by_pair_0`). The request for the other loses the
     // witness `v` and the atoms the rest already holds (`node(_, _, k, _, _)` beside `node(_, e, k, _, _)`): it was
-    // every same-kind pair.
-    one(".decl pair(v: node, e: node)\npair(v, e) :- node(_, e, \"string\", _, _), node(_, v, k, _, _), node(_, e, k, _, _), node_text(v, s), node_text(e, s).\nout(t) :- field(_, \"right\", v), pair(v, _), t = \"x\".", &[
+    // every same-kind pair. Its nodes are one document's (decision 0729 rule 2, RR303).
+    one(".decl pair(v: node, e: node)\npair(v, e) :- node(d, e, \"string\", _, _), node(d, v, k, _, _), node(d, e, k, _, _), node_text(v, s), node_text(e, s).\nout(t) :- field(_, \"right\", v), pair(v, _), t = \"x\".", &[
         "rr_node_text_req(e) :- node(_, e, \"string\", _, _).",
-        "rr_node_text_req(v) :- node(_, e, \"string\", _, _), node(_, v, k, _, _), node(_, e, k, _, _), rr_node_text_req_by_pair_0(v).",
+        "rr_node_text_req(v) :- node(d, e, \"string\", _, _), node(d, v, k, _, _), node(d, e, k, _, _), rr_node_text_req_by_pair_0(v).",
         "rr_node_text_req_by_pair_0(rr_dn) :- field(_, \"right\", rr_dn).",
     ]);
     // A node bound by a relation that reads node_text: through its widened copy, on the columns it binds without it.
@@ -2385,12 +2409,88 @@ fn granule_kinds_are_a_table_by_kind_code() {
         let mut seen = 0;
         for code in 0..dialect.catalog.kind_count() {
             let name = dialect.catalog.kind_name(code as u16).unwrap_or("");
+            // A kind's flags to the granules, and to `name` (`core_rr::name_flags`, by its language's family).
             let want = granules::kind_flags(name);
             seen += usize::from(want != 0);
-            assert_eq!(dialect.granule_kind(code as u16), want, "{label}: {name}");
+            assert_eq!(dialect.granule_kind(code as u16), want | core_rr::name_flags(dialect.family(), name), "{label}: {name}");
         }
         assert!(seen > 0, "{label}: no kind starts or holds a granule");
     }
+}
+
+/// A node's definition unit (`def_unit`, `units`) walked in order (`units::UnitWalk`) is the one climbed on the tree,
+/// for every node, in each format and shape, whole and narrowed to anchors; a unit's nodes (`each_of_unit`) are
+/// exactly those whose unit it is, and so are those its walk's steps (`units::unit_next`, the kernels') find. The cases
+/// hold decorated functions and classes at module level, in a class body and in a function's body (where a wrapper
+/// claims its definition too), a decorator's lambda, classes between defs, and a long document.
+#[test]
+fn units_walked_are_the_climb() {
+    use crate::code_rule_dsl::lines::LineTable;
+    use crate::code_rule_dsl::tape::{Grammar, TapeImage, formats::Format};
+    let many: String = (0..17_000).map(|i| format!("@d{i}\ndef f{i}():\n    return {i}\n")).collect();
+    let cases: &[(&str, &str)] = &[
+        ("python", "@top(lambda q: q)\ndef f(a=lambda: 1):\n    class B:\n        x = 1\n        @staticmethod\n        def m(self):\n            def g():\n                return h(1)\n            return g\n        @deco(arg(2))\n        class Inner:\n            y = 2\n    return B\n@cls_deco(z)\nclass C:\n    def n(self):\n        @wrap(w)\n        class D:\n            @d2(v)\n            class E:\n                pass\n        return D\nu = 3\ndef outer():\n    @wrap2(p)\n    def inner():\n        return p2\n    if p:\n        @a\n        @b(c)\n        def k(): pass\n    return inner\n"),
+        ("python", &many),
+        ("typescript", "export function A() { class K { m() { return 1; } } return K; }\nexport class Z { @dec() f() {} }\n"),
+        ("rust", "impl S { fn a(&self) { fn b() {} } }\nmod m { pub fn g() -> u32 { 1 } }\n"),
+    ];
+    let mut walked = 0;
+    for &(label, source) in cases {
+        let lang = dialect_by_label(label).unwrap_or_else(|| panic!("no dialect {label}"));
+        let grammar = Grammar::new(lang).unwrap();
+        let source = Arc::new(crate::code_rule_dsl::tape::Text::from(source));
+        for format in Format::ALL {
+            let image = crate::code_rule_dsl::tape::formats::as_run(format, || TapeImage::parse(&grammar, &source, &|| false).unwrap().unwrap().primary);
+            let lines = Arc::new(LineTable::new(&source, crate::code_rule_dsl::lines::terminators(lang)));
+            let facts = Arc::new(core::from_image(Arc::clone(&source), &grammar, image, lines).unwrap());
+            let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+            let anchors: BTreeSet<String> = ["call", "function_definition", "class_definition", "decorator", "function_item"].iter().map(|s| (*s).to_owned()).collect();
+            for (shape, narrowed) in [(Shape::Core, false), (Shape::T, false), (Shape::Core, true)] {
+                let p = if narrowed {
+                    Projected::anchored(1, Arc::clone(&facts), Some(&dialect), shape, &anchors)
+                } else {
+                    Projected::new(1, Arc::clone(&facts), Some(&dialect), shape, false, None)
+                };
+                let mut of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+                for l in 1..p.len() {
+                    let u = p.unit_of(&dialect, l).expect("a unit below the root");
+                    of.entry(u).or_default().push(l);
+                }
+                assert_eq!(p.unit_of(&dialect, 0), None, "the root has no unit");
+                // The walk (`units::UnitWalk`, the views' read in order) gives each node the climb's unit: every
+                // node in order, from each node on in order (a first read past the walk's open nodes), and a
+                // stride's jumps forward and back.
+                let n = p.len() as u32;
+                let climbed: Vec<u32> = (0..n).map(|l| if l == 0 { 0 } else { p.unit_on_tree(&dialect, l) }).collect();
+                let mut walk = p.unit_walk(&dialect);
+                let starts: Vec<u32> = if n < 400 { (1..n).collect() } else { (1..n).step_by(997).collect() };
+                for &s in &starts {
+                    let end = if n < 400 { n } else { n.min(s + 300) };
+                    for l in s..end {
+                        assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: walked from {s}, local {l}'s unit");
+                    }
+                }
+                for k in 0..n.min(2000) {
+                    let l = 1 + (k * 7919 + 13) % (n - 1).max(1);
+                    if l < n {
+                        assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: jumped to local {l}'s unit");
+                    }
+                }
+                for l in 1..n {
+                    assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: walked whole, local {l}'s unit");
+                }
+                walked += n as usize;
+                for (&u, want) in &of {
+                    let mut got = Vec::new();
+                    p.each_of_unit(&dialect, u, |l| got.push(l));
+                    assert_eq!(&got, want, "{label} {format:?} {shape:?} narrowed {narrowed}: unit {u}'s nodes");
+                    // The kernels' walk of it, a step from each node alone (`units::unit_next`): the same nodes.
+                    assert_eq!(&p.unit_steps(&dialect, u), want, "{label} {format:?} {shape:?} narrowed {narrowed}: unit {u}'s nodes by its steps");
+                }
+            }
+        }
+    }
+    assert!(walked > 100_000, "too few nodes walked: {walked}");
 }
 
 /// An axis's row count is counted from the tree, without its batch's solve: a guest round digests each input by its
@@ -2467,6 +2567,27 @@ fn a_solved_axis_reads_a_nodes_rows_as_it_finds_them() {
             read_rows += got.len();
         }
         assert!(read_rows > 0, "{name}: some node has a member ancestor");
+        // The nearest axis's rows by `n` read a chunk at once (`read_own_batch`): each node's row as `lookup` gives
+        // it, or none, every node in chunks of 200. Another axis has a row an ancestor: no such read.
+        let ids: Vec<i64> = (0..nodes).map(|r| batch.id(r, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO })).collect();
+        for values in ids.chunks(200) {
+            let k = values.len();
+            let (mut out, mut found) = (vec![0i64; 2 * k], vec![9u8; k]);
+            let read = source.read_own_batch(0, values, &[1, 0], &mut out, &mut found, &mut crate::code_rule_dsl::facts::vtab::ProbeCursor::default());
+            if axis != within::Axis::Nearest {
+                assert!(!read, "{name}: a row an ancestor, no read by `n`");
+                break;
+            }
+            assert!(read, "{name}");
+            for (r, &n) in values.iter().enumerate() {
+                let want: Vec<[i64; 2]> = source.lookup(0, &[n]).unwrap().into_iter().map(|row| [source.value(row, 1), source.value(row, 0)]).collect();
+                assert!(want.len() <= 1, "{name}: at most one nearest ancestor");
+                assert_eq!(found[r], u8::from(!want.is_empty()), "{name}: node {n}");
+                if let Some(&one) = want.first() {
+                    assert_eq!([out[2 * r], out[2 * r + 1]], one, "{name}: node {n}");
+                }
+            }
+        }
         assert!(!source.lookup_read(1, id, &[0], &mut |_, _| ()), "{name}: by `a`, the solve's rows are searched as before");
     }
 }
@@ -4429,7 +4550,8 @@ fn the_directorys_searches_are_the_jits() {
 /// document found from its directory's row where it lies (`rerail_ukl_rust::join_program::reads`: its tape, lines,
 /// source, 16z cache and codes at their homes), answer what their CLIF answers by the JIT, in each format a tape is made
 /// in (16z's read through the directory's shared cache, by both): every column of every row of every view of each
-/// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`) from every node. The documents
+/// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`, `loc_number`, `unit_wrapped`,
+/// `unit_step`, `unit_root`) and node read (`kind_flags`, `op_at`, `value`: W's values derived) from every node. The documents
 /// include a docstring alone (no rows in some views), a broken one and a TypeScript one; the last document's rows are
 /// not bounded by a next one's, so a small one comes last and is not read.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -4444,13 +4566,17 @@ fn the_join_programs_view_reads_are_the_jits() {
     let jit = rerail_clif::jit::Reads::new();
     // SAFETY: each read's signature: the entry, the tape's base, its view, the lines' base, the codes' directory, then
     // its arguments.
-    // A token's `Loc` views (`view_tok_*`) are read by the node `Loc` reads: a row of either is its position (since
-    // 75ab7f315a), so no read of their own.
-    let read_of = |name: &str| name.strip_prefix("view_tok_").map_or_else(|| name.to_owned(), |p| format!("view_loc_{p}"));
-    let rows: Vec<Row> = VIEWS.iter().map(|name| unsafe { std::mem::transmute::<*const u8, Row>(jit.function(&read_of(name))) }).collect();
-    let walks: [Walk; 6] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
+    // A token's `Loc` views (`view_tok_*`, slots 13 to 16) are read by the node's (`view_loc_*`): a row is its position
+    // (decision 0724 §3), so the JIT has no reads of their own.
+    let rows: Vec<Row> = VIEWS.iter().map(|name| unsafe { std::mem::transmute::<*const u8, Row>(jit.function(&name.replace("view_tok_", "view_loc_"))) }).collect();
+    type Walk2 = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> u32;
+    // SAFETY: as `walks`', of two arguments.
+    let op_at = unsafe { std::mem::transmute::<*const u8, Walk2>(jit.function("view_op_at")) };
+    let walks: [Walk; 11] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root", "view_kind_flags", "view_value"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
     let python = |k: u32| format!("import os\n@dec\ndef f{k}(a, b=2):\n    '''doc'''\n    return [x for x in a if g(x, {k})]\n\nclass C(B):\n    def m(self):\n        return self.x\n");
-    let mut tried = 0usize;
+    let (mut tried, mut valued) = (0usize, 0usize);
+    // W's values derived (`rr_value_req`): each document's values run (`ViewDoc::values`), which `view_value` reads.
+    let projection = Projection { derived: [VALUE_REQ.to_owned()].into_iter().collect(), ..Projection::core() };
     for format in Format::ALL {
         as_run(format, || {
             let store = ContentStore::open(&temp(&format!("join-reads-{}", format.name()))).unwrap();
@@ -4459,7 +4585,7 @@ fn the_join_programs_view_reads_are_the_jits() {
             docs.push(document(21, "broken.py", "python", "def f(a, b:\n    return [a for\n"));
             docs.push(document(22, "k.ts", "typescript", "import { a } from 'b';\nexport const App = () => 1;\nclass K { x = 1; m(): number { return this.x; } }\n"));
             docs.push(document(40, "last.py", "python", "x = 1\n"));
-            let batch = Batch::new(&store, docs, &Projection::core(), &[], &[], false, None, &HashMap::new()).unwrap();
+            let batch = Batch::new(&store, docs, &projection, &[], &[], false, None, &HashMap::new()).unwrap();
             let views = device_chunk::views_in_place(&batch).expect("a directory");
             let d = batch.block().ptr::<ViewDir>(views.at).cast_const();
             // SAFETY: the directory in the batch's block, which the batch holds; its documents' tapes and lines.
@@ -4493,10 +4619,10 @@ fn the_join_programs_view_reads_are_the_jits() {
                     // walk's next, `Numbering::nodes_at`), from each first row the walk may start at: each as a
                     // document's reads made for it alone find it.
                     for from in [0, n / 3, n.saturating_sub(1)].into_iter().filter(|&f| f < n) {
-                        let walked = doc.clone();
+                        let (walked, mut units) = (doc.clone(), rerail_clif::units::UnitWalk::new());
                         for r in from..n {
                             for c in 0..cols {
-                                assert_eq!(col(&walked, k as u32, r, c), at(doc.clone(), k as u32, r).col(c), "{place}: {} row {r} column {c}, walked from {from}", VIEWS[k]);
+                                assert_eq!(col(&walked, &mut units, k as u32, r, c), at(doc.clone(), k as u32, r).col(c), "{place}: {} row {r} column {c}, walked from {from}", VIEWS[k]);
                                 tried += 1;
                             }
                         }
@@ -4524,6 +4650,19 @@ fn the_join_programs_view_reads_are_the_jits() {
                     }
                     assert_eq!(doc.up(x), walks[2](e, t, v, l, c, x), "{place}: up {x}");
                     assert_eq!(doc.end(x), walks[3](e, t, v, l, c, x), "{place}: end {x}");
+                    // A unit's walk's steps (`by_unit`; the documents hold decorated definitions).
+                    assert_eq!(doc.unit_wrapped(x), walks[6](e, t, v, l, c, x), "{place}: unit_wrapped {x}");
+                    assert_eq!(doc.unit_step(x), walks[7](e, t, v, l, c, x), "{place}: unit_step {x}");
+                    assert_eq!(doc.unit_root(x), walks[8](e, t, v, l, c, x), "{place}: unit_root {x}");
+                    // Its kind's flags (`@rr_node_name`'s test of its kind on the device).
+                    assert_eq!(doc.kind_flags(x), walks[9](e, t, v, l, c, x), "{place}: kind_flags {x}");
+                    // Its operators at each place and past them (`@rr_node_op_at`'s on the device).
+                    for i in 0..3 {
+                        assert_eq!(doc.op_at(x, i), op_at(e, t, v, l, c, x, i), "{place}: op_at {x} {i}");
+                    }
+                    // Its value's atom (`@rr_node_value`'s on the device).
+                    assert_eq!(doc.value(x), walks[10](e, t, v, l, c, x), "{place}: value {x}");
+                    valued += usize::from(doc.value(x) < rerail_clif::view_reads::VALUE_UNHELD);
                     let low = doc.node_id(x) as u32;
                     for q in [low, low ^ 1, low.wrapping_add(nodes), u32::MAX - 1] {
                         assert_eq!(doc.number(q), walks[4](e, t, v, l, c, q), "{place}: number {q:#x}");
@@ -4534,6 +4673,7 @@ fn the_join_programs_view_reads_are_the_jits() {
         });
     }
     assert!(tried > 1000, "{tried} reads");
+    assert!(valued > 0, "the documents' values are read");
 }
 
 /// Plan "Chunk node numbers", step 1: a growth's ids. Each document takes whole pages of 32-bit ids when it is first
@@ -5223,4 +5363,57 @@ fn a_dialect_whose_embeddings_are_the_parse_s_has_its_derived_documents_as_its_p
     let programs = facts.programs.as_ref().expect("the facts know their programs");
     assert!(!parsed.derived.is_empty(), "the page's script and style are programs");
     assert_eq!(programs.len(), parsed.derived.len(), "the facts' programs are the parse's derived documents");
+}
+
+/// How far the numbering's `select` walks over real documents (every Python file under `WALK_DIRS`, `:`-separated):
+/// for each node and token number, the groups it steps past its sample's (`select_walk`). Each number once: the walks
+/// are the layout's. A measurement. (Its walk of `number_of`'s slot table went with the definition numbering,
+/// d51f7862d0.)
+#[test]
+#[ignore]
+fn how_far_the_numberings_select_walks() {
+    let dirs = std::env::var("WALK_DIRS").expect("WALK_DIRS");
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in dirs.split(':') {
+        let mut stack = vec![PathBuf::from(dir)];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "py") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "no Python file under {dirs}");
+    let mut walks = [[0u64; 10]; 2];
+    let (mut docs, mut positions) = (0usize, 0u64);
+    for path in &files {
+        let Ok(src) = std::fs::read_to_string(path) else { continue };
+        let Ok(file) = FileInput::new(path.display().to_string(), "python".to_owned(), Arc::new(src.into()), None, None, "core") else { continue };
+        let Ok(Built::Facts(facts)) = core::build(&file) else { continue };
+        let facts = Arc::new(facts);
+        let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+        let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+        let d = p.ranks().numbering();
+        docs += 1;
+        positions += u64::from(d.groups.len as u32) * 64;
+        // SAFETY: the projection's live descriptor; every number below its item's count.
+        unsafe {
+            for item in 0..2u32 {
+                for r in 0..d.count[item as usize] {
+                    walks[item as usize][(d.select_walk(item, r) as usize).min(9)] += 1;
+                }
+            }
+        }
+    }
+    let share = |h: &[u64; 10]| { let t: u64 = h.iter().sum(); h.iter().map(|&c| format!("{:.1}%", 100.0 * c as f64 / t.max(1) as f64)).collect::<Vec<_>>().join(" ") };
+    let mean = |h: &[u64; 10]| { let t: u64 = h.iter().sum(); h.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum::<f64>() / t.max(1) as f64 };
+    eprintln!("{docs} documents, {positions} tape positions; nodes {}, tokens {}", walks[0].iter().sum::<u64>(), walks[1].iter().sum::<u64>());
+    eprintln!("select's groups past the sample's, 0..=8 and 9+ (nodes):  {} (mean {:.2})", share(&walks[0]), mean(&walks[0]));
+    eprintln!("select's groups past the sample's, 0..=8 and 9+ (tokens): {} (mean {:.2})", share(&walks[1]), mean(&walks[1]));
 }

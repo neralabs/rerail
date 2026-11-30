@@ -3360,7 +3360,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         let mut outs = Some(crate::code_rule_dsl::logic::lanes::wave::take(&tickets).map_err(|e| err(format!("{name}: {e}")))?);
         let mut guard = comp.store.write().unwrap();
         form_name = cl.name();
-        closure_ran = Some(forms::framed(form_name, &name, &mut || cl.finish(outs.take().expect("one finish"), &mut guard)));
+        closure_ran = Some(forms::framed(form_name, name, &mut || cl.finish(outs.take().expect("one finish"), &mut guard)));
         drop(guard);
         comp.form = Some(cl);
     } else if !seeded && let Some(mut cl) = comp.form.take() {
@@ -3422,7 +3422,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
             cl.take_seeds(std::mem::take(&mut folded));
         }
         form_name = cl.name();
-        let prep = forms::framed(form_name, &name, &mut || cl.prepare(store, syms));
+        let prep = forms::framed(form_name, name, &mut || cl.prepare(store, syms));
         match prep {
             None => closure_ran = Some(None),
             Some(launches) if !launches.is_empty() && crate::code_rule_dsl::logic::lanes::wave::can_wait() => {
@@ -3442,7 +3442,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                     let (done, _) = crate::code_rule_dsl::logic::lanes::prof::run("closure", batch).map_err(|e| err(format!("{name}: {e}")))?;
                     done.into_iter().map(|d| d.out).collect()
                 });
-                closure_ran = Some(forms::framed(form_name, &name, &mut || cl.finish(outs.take().expect("one finish"), store)));
+                closure_ran = Some(forms::framed(form_name, name, &mut || cl.finish(outs.take().expect("one finish"), store)));
             }
         }
         drop(guard);
@@ -3866,7 +3866,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     let solve = t0.elapsed();
     // The rows the form made, each return; the generic joins' are counted where their step counts are taken
     // (`step_counts`), once each.
-    forms::account(form_name, &name, form_rows, form_visits, 0);
+    forms::account(form_name, name, form_rows, form_visits, 0);
     let per: Vec<String> = per.iter().map(|(t, n, c)| format!("{:.1}:{n}:{:.3}", t * 1e3, c * 1e3)).collect();
     if was_cut {
         return Ok(format!("0 {waves} {visits} {runs} {skips} {:.1} {:.1} {} 5", solve.as_secs_f64() * 1e3, t0.elapsed().as_secs_f64() * 1e3, per.join(",")));
@@ -4115,7 +4115,8 @@ pub fn scans(conn: &Connection, name: &str) -> Result<Vec<ScanCase>> {
     for (label, j) in rules {
         for i in 0..j.steps.len() {
             let Some(f) = j.fused_at(i) else { continue };
-            if !f.tests.is_empty() { continue; }
+            // A device runs a scan's program alone: no input asked, no call.
+            if !f.tests.is_empty() || !f.calls.is_empty() { continue; }
             let Step::Atom { src: src @ Src::In(..), keys, tests, .. } = &j.steps[i] else { continue };
             if keys.iter().any(|(_, k)| matches!(k, Key::Slot(_))) || f.params.iter().any(|p| matches!(p.key, Key::Slot(_))) { continue; }
             let key: Vector<i64> = keys.iter().map(|&(_, k)| match k { Key::Const(c) => c, Key::Slot(_) => unreachable!("constants") }).collect();
@@ -4243,6 +4244,14 @@ fn back_at_extreme(j: &JoinRule, i: usize) -> bool {
     same && k2.iter().any(|(kc, k)| kc == c && matches!(k, Key::Slot(o) if o == out))
         && keys.iter().all(|(kc, k)| k2.iter().any(|(c2, k2)| c2 == kc && key_eq(k, k2)))
         && tests.iter().all(|t| t2.iter().any(|u| u == t))
+}
+
+/// Per probe, per plan step, whether it is walked as no step of its own (`JoinRule::plan_unwalked`): its plan's, not a
+/// run's, so read as often as asked.
+pub fn unwalked_steps(conn: impl Scoped, name: &str) -> Result<Vec<Vec<bool>>> {
+    let comp = component(conn.db(), name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body { Body::Join(j) => j.plan_unwalked(), Body::Sql(_) | Body::Unplanned => Vec::new() }).collect())
 }
 
 pub fn step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>> {
@@ -5379,6 +5388,13 @@ impl View {
     fn identity(&self) -> bool {
         self.cols.len() == self.src.columns().len() && self.cols.iter().enumerate().all(|(i, &c)| i == c)
     }
+    /// Whether a node's row may be read by its own id (`Source::read_own_batch`), its filters (`eqs`) checked on the row
+    /// read: a whole view, or one its constants filter of a source whose rows are all there while it is read (not made
+    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record).
+    /// `rr_near_child_fdef WHERE f = body`, `rf_in`'s read of a site's function, walked 1,168 sites a step of its own.
+    fn read_by_own(&self) -> bool {
+        self.ids.is_none() || (self.by_constants() && !self.src.made_on_lookup())
+    }
     /// Whether constants chose its rows (a statement's `WHERE c = v`), not a version's or a pick's ids.
     pub fn by_constants(&self) -> bool {
         !self.eqs.is_empty()
@@ -5798,7 +5814,7 @@ impl Csr {
                 let _kind = rerail_prof::work::doing(rerail_prof::work::BUILD);
                 let bits = if cands::node_bits_on() && self.looks_again(rel, 0) { rel.node_bits(self.cols[0]) } else { None };
                 run_counts().node_bits[usize::from(bits.is_none())].fetch_add(1, AtomicOrdering::Relaxed);
-                let Some(bits) = bits else { return None };
+                let bits = bits?;
                 let _ = self.bits.set(bits);
                 self.bits.get()?
             }
@@ -7487,7 +7503,7 @@ impl InRel {
                 let rows = v.src.sorted_rows(c, k).unwrap_or(&[]);
                 run(rows.len(), &|i| Some(RowRef::Source(v, rows[i] as usize).read()))
             }
-        } else if let Some(v) = self.view.as_ref().filter(|_| ix.composite || ix.source) {
+        } else if (ix.composite || ix.source) && let Some(v) = &self.view {
             // A source's lookup: its candidates, as `probe_each` finds them, drawn by position where the source holds
             // them (`View::find_seq`) as an index's are. Read whole, each match read and kept by the walk, one search at
             // a run's end took 36 s and 14 GB (t50 step 9).
@@ -8690,32 +8706,68 @@ fn stored_table(conn: &Connection, schema: &str, name: &str, need: &[&str]) -> O
 
 pub use steps::{ArchivedMulti as Multi, ArchivedPlan as Plan, ArchivedSrc as Src, ArchivedStep as Step, Edit, Key};
 
-/// t50 step 7: a split whose second part a later step requires to hold no "." (`split_dot`'s `!contains(x, ".")`),
-/// and which nothing else reads, is the split at the last "." (`Step::Split::last`): one split a row in place of one
-/// at every ".", and the test, true by construction, is unused. Where the part is read nowhere else it is not interned
-/// either, so a walk up a dotted name's prefixes makes no symbol a step but the prefix its row holds. The edits, on
-/// the plan's view (`steps::Edit`).
-fn last_splits(steps: &[Step], head: &[Term], is_dot: impl Fn(i64) -> bool) -> Vec<Edit> {
-    let in_head = |s: usize| head.iter().any(|t| matches!(t, Term::Slot(x) if *x == s) || matches!(t, Term::Cat(a, b) if *a == s || *b == s));
+/// t50 step 7: a split whose second part a later step requires to hold no "." (`split_dot`'s `!contains(x, ".")`) is
+/// the split at the last "." (`Step::Split::last`): one split a row in place of one at every ".", and the test, true
+/// by construction, is unused. The rows that go on are the same whoever else reads the part (`rf_via_import`'s
+/// `$q = @cat($m, $x), @contains($x, ".") = 0, rf_imported($m, $x, $t)`: 76 splits of 22 names, 22 passing) or holds
+/// it (the head). Where the part is read nowhere else it is not interned either (`probes`), so a walk up a dotted
+/// name's prefixes makes no symbol a step but the prefix its row holds. The edits, on the plan's view (`steps::Edit`).
+fn last_splits(steps: &[Step], is_dot: impl Fn(i64) -> bool) -> Vec<Edit> {
     let mut edits = Vec::new();
     for (i, st) in steps.iter().enumerate() {
         let Step::Split { b: Some(sb), last: false, .. } = st else { continue };
         let sb = *sb;
-        if in_head(sb) {
-            continue;
-        }
-        let readers: Vec<usize> = (i + 1..steps.len()).filter(|&j| steps[j].observes(sb)).collect();
-        let [j] = readers[..] else { continue };
-        let Step::Test { op, s: Key::Slot(s), p: Key::Const(dot), want: false, .. } = &steps[j] else { continue };
-        if op.as_str() != "contains" || *s != sb || !is_dot(*dot) {
-            continue;
-        }
+        let test = (i + 1..steps.len()).find(|&j| matches!(&steps[j], Step::Test { op, s: Key::Slot(s), p: Key::Const(dot), want: false, .. }
+            if op.as_str() == "contains" && *s == sb && is_dot(*dot)));
+        let Some(j) = test else { continue };
         edits.push(Edit::Last(i));
         edits.push(Edit::Unused(j, crate::code_rule_dsl::logic::analysis::Decision::new(true, "a split at its last \".\" leaves none in its second part")));
     }
     edits
 }
 
+/// A concatenation's inverse (`concat_inverses`: `$x = @str_between($v, before, after)` beside `$v = cat(.., $x, ..)`)
+/// where the plan made `$v` from its parts: `$v`'s text is `before`, `$x`, `after`, so stripping `before` and `after`
+/// leaves `$x`, true by construction; unused. `rf_method`'s `$q = @concat(@concat($b, "."), $f)` tested both its parts
+/// back out of `$q` (32 rows each). A part is a slot, or a constant other than `""` (`is_empty`), a concatenation
+/// made by an earlier step read as its own parts; the test is held only where the parts are the same, in order.
+fn held_inverses(steps: &[Step], is_empty: impl Fn(i64) -> bool) -> Vec<Edit> {
+    let mut made: std::collections::HashMap<usize, [Key; 2]> = std::collections::HashMap::new();
+    let parts = |k: Key, made: &std::collections::HashMap<usize, [Key; 2]>| {
+        let (mut out, mut todo) = (Vec::new(), vec![k]);
+        while let Some(k) = todo.pop() {
+            match k {
+                Key::Slot(s) if let Some(&[a, b]) = made.get(&s) => todo.extend([b, a]),
+                Key::Const(c) if is_empty(c) => {}
+                k => out.push(k),
+            }
+        }
+        out
+    };
+    let mut edits = Vec::new();
+    for (i, st) in steps.iter().enumerate() {
+        if let Step::Cat { a, b, out, bind: true } = st {
+            made.insert(*out, [*a, *b]);
+            continue;
+        }
+        let Step::Func { name, args, out, bind, .. } = st else { continue };
+        match (name.as_str(), *bind, args.as_slice()) {
+            ("str_concat", true, &[a, b]) => {
+                made.insert(*out, [a, b]);
+            }
+            ("str_between", false, &[Key::Slot(v), before, after]) if made.contains_key(&v) => {
+                let mut want = parts(before, &made);
+                want.push(Key::Slot(*out));
+                want.extend(parts(after, &made));
+                if parts(Key::Slot(v), &made) == want {
+                    edits.push(Edit::Unused(i, crate::code_rule_dsl::logic::analysis::Decision::new(true, "a concatenation's inverse holds of the parts it was made from")));
+                }
+            }
+            _ => {}
+        }
+    }
+    edits
+}
 
 /// A native join: its plan, in a section (`steps::Plan`), and what its walks count and keep as they run.
 /// `counts`: per step, the bindings that entered it and those it passed on, since `set_fixpoint_steps` last read
@@ -8742,6 +8794,12 @@ pub struct JoinRule {
     /// The node cells of the chunk the rule is made in (`vtab::cells_of`, decision 0724 §9): what its document
     /// tests and `docof` read a cell's document by (`document`).
     pub cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
+    /// Nonzero once a device has run it (`setfix::device`'s counts): its steps are then walked as the device's
+    /// stages walk them (`in_stage`), not as the CPU's row programs fuse them.
+    pub on_device: Count,
+    /// Per step, nonzero where a device's stage runs it after the stage's first step: its rows enter no step of their
+    /// own (a call or filter the stage computes, `rowcode::fused_calling`).
+    pub in_stage: Vector<Count>,
 }
 
 impl std::ops::Deref for JoinRule {
@@ -8763,6 +8821,8 @@ impl JoinRule {
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             work_id: OnceLock::new(),
             est: Vector::new(),
+            on_device: Count::default(),
+            in_stage: (0..n).map(|_| Default::default()).collect(),
             plan,
             cells: None,
         }
@@ -8868,6 +8928,17 @@ impl JoinRule {
     /// The step made first for plan step `p`.
     pub fn step_of(&self, p: usize) -> Option<usize> {
         self.from.iter().position(|&f| f == p)
+    }
+    /// Per plan step, whether it is walked as no step of its own, so no step of the join's work (`plan_work`): its first
+    /// step runs inside an earlier atom's row program (`fused_at`, `rowcode`), one pass over the atom's rows with it,
+    /// or it made no step (a test of a relation proven empty, folded away: `nameref`'s `!kwpat_key($n), !pat_tail($n)`,
+    /// charged 1,620 rows each it never read), its counts the rows it passes on (`plan_counts`), or its step is unused
+    /// (`Step::Unused`: a test true by construction, as after a last split; the walk passes its rows on). Run by a
+    /// device, its stages' fusion (`in_stage`) in the row programs' place.
+    pub fn plan_unwalked(&self) -> Vec<bool> {
+        let device = self.on_device.get() > 0;
+        let fused = |i: usize| if device { self.in_stage.get(i).is_some_and(|c| c.get() > 0) } else { (0..i).any(|k| self.fused_at(k).is_some_and(|f| i <= k + f.steps)) };
+        (0..self.plan_steps).map(|p| self.step_of(p).is_none_or(|i| matches!(self.steps[i], Step::Unused { .. }) || fused(i))).collect()
     }
 }
 
@@ -9549,17 +9620,23 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     };
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
-    Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".")))
+    Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".", |c| syms.name(c).is_empty())))
 }
 
 /// `plan`'s section, its analyses made on its view and their edits on its steps (`steps::Edit`): the splits at the
-/// last "." (`last_splits`, a constant `is_dot`), the sums and copies no one reads elided (`liveness`), the scalars'
+/// last "." (`last_splits`, a constant `is_dot`), the inverses of a concatenation made from its parts (`held_inverses`,
+/// a constant `is_empty`), the sums, copies and concatenations no one reads elided (`liveness`), the scalars'
 /// bags (`scalars`), the ranged probes' orders (`ranges`), and then what is read by step: the texts only probed (`probes`) and, where `fuse`, the row programs (`rowcode`).
-fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool) -> Section<steps::Plan> {
+fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_empty: impl Fn(i64) -> bool) -> Section<steps::Plan> {
     let mut s = plan.encode();
-    let last = last_splits(&s.steps, &s.out, is_dot);
+    let last = last_splits(&s.steps, is_dot);
     if !last.is_empty() {
         plan.edit(last);
+        s = plan.encode();
+    }
+    let held = held_inverses(&s.steps, is_empty);
+    if !held.is_empty() {
+        plan.edit(held);
         s = plan.encode();
     }
     let unused = liveness::sums(&s.steps, &s.out);
@@ -9573,6 +9650,14 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool) -> 
         s = plan.encode();
     }
     plan.ranges = ranges(&s.steps);
+    // A key that names at most one row (`at_most_one`) has no candidates a range narrows: its step is a lookup
+    // (`lookups`), its comparisons the row program's. Ranged, `rf_same_qn`'s `rf_qn($g, $q), $g > $f` was a probe of
+    // 96 rows of its own, not one read a name in the seed's row program.
+    for (i, r) in plan.ranges.iter_mut().enumerate() {
+        if r.is_some() && at_most_one(&s, i).is_some() {
+            *r = None;
+        }
+    }
     // A ranged probe of a derived input reads the order on its key then the range's column (`index_then`).
     let ordered: Vec<Edit> = s.steps.iter().zip(&plan.ranges).enumerate().filter_map(|(i, (st, r))| match (st, r) {
         (Step::Atom { src: Src::In(rel, ix), .. }, Some(r)) => {
@@ -9602,12 +9687,13 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool) -> 
 /// sources are bound.
 fn fused_tail(mut plan: steps::Plan, fuse: bool) -> Section<steps::Plan> {
     let s = plan.encode();
-    // A fused test by a derived input's view (t57 E6) reads a whole view's source, of an input with no dead rows.
-    let view = |src: &Src| -> Option<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>)> {
+    // A fused test by a derived input's view (t57 E6) reads a whole view's source, of an input with no dead rows, or a
+    // view its constants filter whose rows the read checks them against (`View::read_by_own`).
+    let view = |src: &Src| -> Option<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>, Vec<(usize, i64)>)> {
         let Src::In(rel, _) = src else { return None };
         let rel = s.bound(rel);
         let v = rel.view.as_ref()?;
-        (v.ids.is_none() && v.eqs.is_empty() && rel.ndead == 0 && view_tests_on()).then(|| (Arc::clone(&v.src), v.cols.clone()))
+        (v.read_by_own() && rel.ndead == 0 && view_tests_on()).then(|| (Arc::clone(&v.src), v.cols.clone(), v.eqs.clone()))
     };
     plan.one = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
     let s = plan.encode();
@@ -9638,10 +9724,20 @@ fn reads_own(v: &View, c: usize) -> bool {
     v.src.read_own_batch(v.cols[c], &[], &[], &mut [], &mut [], &mut crate::code_rule_dsl::facts::vtab::ProbeCursor::default())
 }
 
+/// Whether a view's source states that `keys` (its step's) name at most one row together (`Source::names_one_row`):
+/// each keyed column of the source, with its constant.
+fn names_one_row(v: &View, keys: &[(usize, Key)]) -> bool {
+    // A view's filters (`eqs`: the place, the field) key its probe too.
+    let keyed: Vec<(usize, Option<i64>)> = keys.iter().filter_map(|&(c, k)| Some((*v.cols.get(c)?, match k { Key::Const(x) => Some(x), Key::Slot(_) => None })))
+        .chain(v.eqs.iter().map(|&(c, x)| (c, Some(x)))).collect();
+    v.src.names_one_row(&keyed) != crate::code_rule_dsl::facts::vtab::OneRow::No
+}
+
 /// Why step `i` of `s`'s key names at most one row, or `None` (a component's relation, or no such key known):
 /// - every column bound, or none bound in a negation (a test: one answer, whether its row is there);
 /// - a view's column whose rows the source reads by their own id (`reads_own`), or that it states has at most one row
-///   a value (`Source::keys_rows`: `docof(n, d)` by `n`), bound;
+///   a value (`Source::keys_rows`: `docof(n, d)` by `n`), bound; or columns it states name one row together
+///   (`names_one_row`: `child(p, c, 0)` by `p` and the place);
 /// - a derived input's key whose every value has at most one live row, measured (`Csr::at_most_one`).
 fn at_most_one(s: &Section<steps::Plan>, i: usize) -> Option<&'static str> {
     let Some(Step::Atom { src: Src::In(rel, ix), keys, binds, neg, .. }) = s.steps.get(i) else { return None };
@@ -9650,8 +9746,9 @@ fn at_most_one(s: &Section<steps::Plan>, i: usize) -> Option<&'static str> {
     }
     let rel = s.bound(rel);
     match &rel.view {
-        Some(v) => (v.eqs.is_empty() && v.ids.is_none()
+        Some(v) => ((v.eqs.is_empty() && v.ids.is_none()
             && keys.iter().any(|&(c, k)| matches!(k, Key::Slot(_)) && (reads_own(v, c) || v.src.keys_rows(v.cols[c]))))
+            || (keys.iter().any(|&(_, k)| matches!(k, Key::Slot(_))) && names_one_row(v, keys)))
             .then_some("a view's key"),
         None => s.bound(ix).at_most_one(rel).then_some("measured"),
     }
@@ -9662,6 +9759,9 @@ fn at_most_one(s: &Section<steps::Plan>, i: usize) -> Option<&'static str> {
 /// starts a fused scan. `RERAIL_LOOKUPS=off` (a measurement aid, the run's setting) makes none. Two kinds:
 /// - an atom of a view whose source reads its rows by their own id in a column the step's keys bind (`reads_own`): a
 ///   chunk reads them as one batch (`rowcode::ViewTest`), and the walk batches it as any node read (`kinds::OwnRead`);
+/// - an atom of a view whose keys name at most one row together (`Source::names_one_row`: `child(p, c, 0)` by its
+///   parent and place), one bound, that binds columns: a chunk asks it a row at a time (`cands::look`), the walk probes
+///   it;
 /// - an atom of a derived input whose key names at most one row (`Plan::one`, measured) and that binds columns: a
 ///   chunk asks it at once by the key's value-keyed index (`cands::ask_chunk`), and the walk probes it.
 fn lookups(s: &Section<steps::Plan>, ranges: &[Option<Ranged>]) -> Vec<bool> {
@@ -9669,8 +9769,9 @@ fn lookups(s: &Section<steps::Plan>, ranges: &[Option<Ranged>]) -> Vec<bool> {
     s.steps.iter().enumerate().map(|(i, st)| {
         let Step::Atom { src: Src::In(rel, _), keys, binds, neg, .. } = st else { return false };
         on && ranges.get(i).is_none_or(Option::is_none) && match &s.bound(rel).view {
-            Some(v) => v.eqs.is_empty() && v.ids.is_none() && v.cols.len() <= READ
-                && keys.iter().any(|&(c, k)| matches!(k, Key::Slot(_)) && reads_own(v, c)),
+            Some(v) => (v.read_by_own() && v.cols.len() + v.eqs.len() <= READ
+                && keys.iter().any(|&(c, k)| matches!(k, Key::Slot(_)) && reads_own(v, c)))
+                || (!binds.is_empty() && !*neg && keys.iter().any(|&(_, k)| matches!(k, Key::Slot(_))) && names_one_row(v, keys)),
             None => !binds.is_empty() && !*neg && s.one.get(i).copied().unwrap_or(false),
         }
     }).collect()
@@ -10191,6 +10292,124 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         }
         cx.extreme[i] = Some(ids);
     }
+    /// Step `i`'s call (`Step::Func`) of the arguments in `slots`: its value, `None` where it has none (no row holds
+    /// it). The walk's step, and a fused chunk's (`rowcode::Word::Call`), evaluate it here.
+    fn func_value(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<i64> {
+        let j = cx.j;
+        let Step::Func { name, kinds, args, bind, texts, kept, .. } = &j.steps[i] else { unreachable!("a call") };
+        let _kind = rerail_prof::work::doing(rerail_prof::work::TEXT);
+        use crate::code_rule_dsl::logic::strings::functions::{eval, Kind};
+        use crate::code_rule_dsl::facts::vtab::NodeRead;
+        use rusqlite::types::Value;
+        // A text kept for its symbol (decision 0478 step 2e), the CPU's or the device's.
+        let keep = kept.and_then(|f| u32::try_from(val(slots, args[0])).ok().filter(|_| !matches!(args[0], Key::Const(_))).map(|s| (f, s)));
+        let found = keep.and_then(|(f, s)| cx.syms.atoms.kept().text(f, s));
+        // A text is read where it lies (a node's, on its tape) and given its value (`text_value`).
+        let probe = j.probes[i];
+        let text_v = |cx: &mut Ctx<'_, '_>, t: &str| match text_value(cx, probe, *bind, t) {
+            // Looked up and no atom: no row holds it.
+            -1 if probe & PROBE_OUT != 0 => None,
+            v => Some(v),
+        };
+        let at_nodes;
+        if let Some(t) = found {
+            text_v(cx, &t)
+        } else if let Some(nodes) = texts.as_ref().map(|h| &**j.bound(h)) {
+            // A node read's further arguments (`op_at`'s place).
+            let more: Vec<i64> = args[1..].iter().map(|a| val(slots, *a)).collect();
+            let nodes: Option<&dyn crate::code_rule_dsl::facts::vtab::Source> = match nodes {
+                NodeTexts::Held(nodes) => Some(&**nodes),
+                NodeTexts::At(at) => {
+                    at_nodes = at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES));
+                    at_nodes.as_deref()
+                }
+            };
+            // A node's text as its value, read where it lies (decision 0706 E1, `Source::node_atom`), for every way
+            // of reading the text out but a scratch text's or an unread one's: as `held` gives it (its atom, or the
+            // value this walk deferred it as, as `Interner::id` takes them), else, bound, its atom made where `id`
+            // would make it or defer it (the `text` view's reads make it so). A probe takes an atom alone: a value
+            // deferred it reads as before (`before_walk` drops it).
+            let atom = if probe & (TEXT_OUT | UNREAD_OUT) == 0 {
+                let make = probe & PROBE_OUT == 0;
+                let syms = &cx.syms;
+                let existing = |s: &str| syms.held(s).filter(|&v| make || u32::try_from(v).is_ok());
+                // The run's atom table, which the source's atoms must be (a batch shaped in another store numbers its
+                // atoms apart).
+                let table = (Arc::as_ptr(syms.atoms()).cast(), syms.atoms().database());
+                nodes.and_then(|s| s.node_atom(name, val(slots, args[0]), make, &existing, table))
+            } else { None };
+            if let Some(a) = atom {
+                kinds::count_term_atom_for_tests();
+                Some(a)
+            } else if nodes.is_none() && crate::code_rule_dsl::facts::vtab::syntax::PATH_ATOM_READS.contains(&name.as_str()) {
+                // A node path's base text read off its atom, with no batch bound (the cross part, decision 0727): the
+                // path's high 32 bits are the base's atom in the run's table.
+                use crate::code_rule_dsl::facts::vtab::syntax::paths;
+                let base = cx.syms.name(i64::from(rerail_blocks::located::path_atom(val(slots, args[0]))));
+                match name.as_str() {
+                    "path_file" => paths::file_of_text(&format!("{base}\t/1")).map(str::to_owned).and_then(|t| text_v(cx, &t)),
+                    _ => paths::unit_of(&base).filter(|u| !u.is_empty()).map(str::to_owned).and_then(|u| text_v(cx, &u)).filter(|&a| a >= 0).map(|a| rerail_blocks::located::path(a, 1)),
+                }
+            } else { match nodes.and_then(|s| s.node_read_ref(name, val(slots, args[0]), &more)) {
+                Some(NodeRead::Text(t)) => text_v(cx, t),
+                Some(NodeRead::Value(Value::Text(t))) => text_v(cx, &t),
+                Some(NodeRead::Value(Value::Integer(n))) => Some(n),
+                _ => None,
+            } }
+        } else {
+            // The arguments' texts read into one buffer, the interner's, and their places, numbers and
+            // slices in arrays: a string an argument and two lists a call were 3.7 M on cold PostHog.
+            const ARGS: usize = 8;
+            let v = if args.len() <= ARGS {
+                let mut buf = std::mem::take(&mut cx.syms.buf);
+                buf.clear();
+                let (mut ends, mut numbers) = ([0usize; ARGS], [0i64; ARGS]);
+                let (mut nt, mut nn) = (0, 0);
+                for (k, a) in kinds.iter().zip(args) {
+                    let x = val(slots, *a);
+                    match k {
+                        Kind::Text => {
+                            match scratch(cx, x) {
+                                Some(t) => buf.push_str(t),
+                                None => cx.syms.with_name(x, |t| buf.push_str(t)),
+                            }
+                            ends[nt] = buf.len();
+                            nt += 1;
+                        }
+                        Kind::Number => {
+                            numbers[nn] = x;
+                            nn += 1;
+                        }
+                    }
+                }
+                let mut strs = [""; ARGS];
+                let mut from = 0;
+                for (s, &end) in strs.iter_mut().zip(&ends[..nt]) {
+                    *s = &buf[from..end];
+                    from = end;
+                }
+                let v = eval(name, &strs[..nt], &numbers[..nn]);
+                cx.syms.buf = buf;
+                v
+            } else {
+                let mut strs = Vec::new();
+                let mut numbers = Vec::new();
+                for (k, a) in kinds.iter().zip(args) {
+                    match k { Kind::Text => strs.push(text(cx, val(slots, *a))), Kind::Number => numbers.push(val(slots, *a)) }
+                }
+                let strs: Vec<&str> = strs.iter().map(String::as_str).collect();
+                eval(name, &strs, &numbers)
+            };
+            if let (Some((f, s)), Value::Text(t)) = (keep, &v) {
+                cx.syms.atoms.kept().keep_text(f, s, t);
+            }
+            match v {
+                Value::Integer(n) => Some(n),
+                Value::Text(t) => text_v(cx, &t),
+                _ => None,
+            }
+        }
+    }
     fn go<'a>(cx: &mut Ctx<'a, '_>, i: usize, slots: &mut [i64]) {
         let Some(clock) = cx.clock.as_mut() else { return walk_step(cx, i, slots) };
         let was = clock.to(i);
@@ -10404,7 +10623,6 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         cx.budget = budget;
         cx.stop |= stop || cx.work > budget;
         // The read back, with the buffer's room for the step's next rows.
-        let mut rows = rows;
         rows.clear();
         cx.batch[i] = Some((t, rows));
     }
@@ -10427,10 +10645,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let from = std::mem::take(&mut s.from);
         let (j, store) = (cx.j, cx.store);
         let asked = std::cell::RefCell::new(asked);
+        let profiled = cx.clock.is_some();
         // A test of a derived input asked of the chunk at once where it reads so (`cands::ask_chunk`), as `flush`'s.
         let ask = |mut a: rowcode::Ask<'_>| {
             let t = a.test;
-            cands::ask_chunk(j, &j.steps[i + 1 + f.tests[t].at], &f.tests[t], &mut a, &mut asked.borrow_mut()[t]).is_some()
+            let at = i + 1 + f.tests[t].at;
+            let Some((none, one)) = cands::ask_chunk(j, &j.steps[at], &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else { return false };
+            if profiled { count_asks(j, at, none, one); }
+            true
         };
         let held = |t: usize, r: usize, columns: &[rerail_blocks::vector::Vector<i64>], params: &[i64], vals: &mut [i64]| {
             let test = &f.tests[t];
@@ -10445,7 +10667,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             cands::holds(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t])
         };
         let words: rerail_blocks::frame::InlineVec<u64, { rowcode::CHUNK / 64 }> =
-            f.run(s, |m, n| if m + 1 < f.steps { bump(m + 1, n); added.set(added.get() + n) }, ask, held).iter().copied().collect();
+            { let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK); f.run(s, |m, n| if m + 1 < f.steps { bump(m + 1, n); added.set(added.get() + n) }, ask, held) }.iter().copied().collect();
         s.asked = asked.into_inner();
         'rows: for (k, &word) in words.iter().enumerate() {
             let mut m = word;
@@ -10685,13 +10907,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let cut = i >= cx.cut_from;
                     let mut limit = if cut { 8 } else { rowcode::CHUNK };
                     fn flush(cx: &mut Ctx<'_, '_>, i: usize, f: &rowcode::Fused, s: &mut rowcode::Scratch, slots: &mut [i64], cut: Option<u64>) {
-                        let counts = &cx.counts;
                         // Each fused step's entries and its passes, as `go` counts them step by step.
-                        let bump = |m: usize, n: u64| {
+                        let bump = |counts: &[[std::cell::Cell<u64>; 2]], m: usize, n: u64| {
                             let c = &counts[i + m][1]; c.set(c.get() + n);
                             let c = &counts[i + 1 + m][0]; c.set(c.get() + n);
                         };
-                        bump(0, s.rows as u64);
+                        bump(&cx.counts, 0, s.rows as u64);
                         let added = std::cell::Cell::new(s.rows as u64);
                         // On the stack (decision 0687): a chunk's words, `CHUNK / 64` at most.
                         if f.tests.iter().any(|t| t.view.is_some()) {
@@ -10738,9 +10959,24 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             if profiled { count_match(j, at, u64::from(found), true); }
                             found
                         };
+                        let mark = cx.texts.len();
                         let words: rerail_blocks::frame::InlineVec<u64, { rowcode::CHUNK / 64 }> =
-                            { let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK); f.run(s, |m, n| if m + 1 < f.steps { bump(m + 1, n); added.set(added.get() + n) }, ask, held) }.iter().copied().collect();
-                        s.asked = asked.into_inner();
+                            {
+                                let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK);
+                                f.tests(s, ask, held);
+                                s.asked = asked.into_inner();
+                                // The fused calls (`rowcode::Word::Call`), each row's as the walk's step evaluates it:
+                                // its texts kept until the chunk's rows have run (`mark`).
+                                f.calls(s, |c, r, columns, params| {
+                                    let call = &f.calls[c];
+                                    for &(slot, b) in &call.args {
+                                        slots[slot] = match b { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] };
+                                    }
+                                    func_value(cx, i + 1 + call.at, slots)
+                                });
+                                let counts = &cx.counts;
+                                f.program(s, |m, n| if m + 1 < f.steps { bump(counts, m + 1, n); added.set(added.get() + n) })
+                            }.iter().copied().collect();
                         // The chunk's filter work is charged after its rows run (below): charged first, a chunk
                         // whose filters alone spend the budget cut before its first row, every run (no progress).
                         'rows: for (w, &word) in words.iter().enumerate() {
@@ -10763,6 +10999,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                 if cut.is_some_and(|made| cx.n > made) { break 'rows; }
                             }
                         }
+                        cx.texts.truncate(mark);
                         cx.work += added.get();
                         if cx.work > cx.budget { cx.stop = true; }
                         s.rows = 0;
@@ -11100,120 +11337,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             }
             Step::Eq { a, b } => if val(slots, *a) == val(slots, *b) { go(cx, i + 1, slots) },
             Step::Ne { a, b } => if val(slots, *a) != val(slots, *b) { go(cx, i + 1, slots) },
-            Step::Func { name, kinds, args, out, bind, texts, kept } => {
-                let _kind = rerail_prof::work::doing(rerail_prof::work::TEXT);
-                use crate::code_rule_dsl::logic::strings::functions::{eval, Kind};
-                use crate::code_rule_dsl::facts::vtab::NodeRead;
-                use rusqlite::types::Value;
-                // A text kept for its symbol (decision 0478 step 2e), the CPU's or the device's.
-                let keep = kept.and_then(|f| u32::try_from(val(slots, args[0])).ok().filter(|_| !matches!(args[0], Key::Const(_))).map(|s| (f, s)));
-                let found = keep.and_then(|(f, s)| cx.syms.atoms.kept().text(f, s));
+            Step::Func { out, bind, .. } => {
                 let mark = cx.texts.len();
-                // A text is read where it lies (a node's, on its tape) and given its value (`text_value`).
-                let probe = j.probes[i];
-                let text_v = |cx: &mut Ctx<'_, '_>, t: &str| match text_value(cx, probe, *bind, t) {
-                    // Looked up and no atom: no row holds it.
-                    -1 if probe & PROBE_OUT != 0 => None,
-                    v => Some(v),
-                };
-                let at_nodes;
-                let v = if let Some(t) = found {
-                    text_v(cx, &t)
-                } else if let Some(nodes) = texts.as_ref().map(|h| &**j.bound(h)) {
-                    // A node read's further arguments (`op_at`'s place).
-                    let more: Vec<i64> = args[1..].iter().map(|a| val(slots, *a)).collect();
-                    let nodes: Option<&dyn crate::code_rule_dsl::facts::vtab::Source> = match nodes {
-                        NodeTexts::Held(nodes) => Some(&**nodes),
-                        NodeTexts::At(at) => {
-                            at_nodes = at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES));
-                            at_nodes.as_deref()
-                        }
-                    };
-                    // A node's text as its value, read where it lies (decision 0706 E1, `Source::node_atom`), for every way
-                    // of reading the text out but a scratch text's or an unread one's: as `held` gives it (its atom, or the
-                    // value this walk deferred it as, as `Interner::id` takes them), else, bound, its atom made where `id`
-                    // would make it or defer it (the `text` view's reads make it so). A probe takes an atom alone: a value
-                    // deferred it reads as before (`before_walk` drops it).
-                    let atom = if probe & (TEXT_OUT | UNREAD_OUT) == 0 {
-                        let make = probe & PROBE_OUT == 0;
-                        let syms = &cx.syms;
-                        let existing = |s: &str| syms.held(s).filter(|&v| make || u32::try_from(v).is_ok());
-                        // Only where the batch's atoms are the run's symbols' table (`Interner::atoms`) or of its database.
-                        let table = (Arc::as_ptr(&syms.atoms).cast::<()>(), syms.atoms.database());
-                        nodes.and_then(|s| s.node_atom(name, val(slots, args[0]), make, &existing, table))
-                    } else { None };
-                    if let Some(a) = atom {
-                        kinds::count_term_atom_for_tests();
-                        Some(a)
-                    } else if nodes.is_none() && crate::code_rule_dsl::facts::vtab::syntax::PATH_ATOM_READS.contains(&name.as_str()) {
-                        // A node path's base text read off its atom, with no batch bound (the cross part, decision
-                        // 0727): the path's high 32 bits are the base's atom in the run's table.
-                        use crate::code_rule_dsl::facts::vtab::syntax::paths;
-                        let base = cx.syms.name((val(slots, args[0]) as u64 >> 32) as i64);
-                        match name.as_str() {
-                            "path_file" => paths::file_of_text(&format!("{base}\t/1")).map(str::to_owned).and_then(|t| text_v(cx, &t)),
-                            _ => paths::unit_of(&base).filter(|u| !u.is_empty()).map(str::to_owned).and_then(|u| text_v(cx, &u)).filter(|&a| a >= 0).map(|a| (a << 32) | 1),
-                        }
-                    } else { match nodes.and_then(|s| s.node_read_ref(name, val(slots, args[0]), &more)) {
-                        Some(NodeRead::Text(t)) => text_v(cx, t),
-                        Some(NodeRead::Value(Value::Text(t))) => text_v(cx, &t),
-                        Some(NodeRead::Value(Value::Integer(n))) => Some(n),
-                        _ => None,
-                    } }
-                } else {
-                    // The arguments' texts read into one buffer, the interner's, and their places, numbers and
-                    // slices in arrays: a string an argument and two lists a call were 3.7 M on cold PostHog.
-                    const ARGS: usize = 8;
-                    let v = if args.len() <= ARGS {
-                        let mut buf = std::mem::take(&mut cx.syms.buf);
-                        buf.clear();
-                        let (mut ends, mut numbers) = ([0usize; ARGS], [0i64; ARGS]);
-                        let (mut nt, mut nn) = (0, 0);
-                        for (k, a) in kinds.iter().zip(args) {
-                            let x = val(slots, *a);
-                            match k {
-                                Kind::Text => {
-                                    match scratch(cx, x) {
-                                        Some(t) => buf.push_str(t),
-                                        None => cx.syms.with_name(x, |t| buf.push_str(t)),
-                                    }
-                                    ends[nt] = buf.len();
-                                    nt += 1;
-                                }
-                                Kind::Number => {
-                                    numbers[nn] = x;
-                                    nn += 1;
-                                }
-                            }
-                        }
-                        let mut strs = [""; ARGS];
-                        let mut from = 0;
-                        for (s, &end) in strs.iter_mut().zip(&ends[..nt]) {
-                            *s = &buf[from..end];
-                            from = end;
-                        }
-                        let v = eval(name, &strs[..nt], &numbers[..nn]);
-                        cx.syms.buf = buf;
-                        v
-                    } else {
-                        let mut strs = Vec::new();
-                        let mut numbers = Vec::new();
-                        for (k, a) in kinds.iter().zip(args) {
-                            match k { Kind::Text => strs.push(text(cx, val(slots, *a))), Kind::Number => numbers.push(val(slots, *a)) }
-                        }
-                        let strs: Vec<&str> = strs.iter().map(String::as_str).collect();
-                        eval(name, &strs, &numbers)
-                    };
-                    if let (Some((f, s)), Value::Text(t)) = (keep, &v) {
-                        cx.syms.atoms.kept().keep_text(f, s, t);
-                    }
-                    match v {
-                        Value::Integer(n) => Some(n),
-                        Value::Text(t) => text_v(cx, &t),
-                        _ => None,
-                    }
-                };
-                let Some(v) = v else { return };
+                let Some(v) = func_value(cx, i, slots) else { return };
                 if *bind { slots[*out] = v } else if slots[*out] != v { return }
                 go(cx, i + 1, slots);
                 cx.texts.truncate(mark);
@@ -11353,7 +11479,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                       factor, screen, batch: kinds::batches(j, share == u64::MAX || !collecting, screen.map(|f| f.step), None), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0, work: 0, budget: share, stop: false,
                                       only_step: usize::MAX, only: None, list0: None, cut_from,
                                       counts: j.counts.iter().map(|_| Default::default()).collect(), first: Some((rows_of_first(j, src, store), first)),
-                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j) };
+                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| r.table.as_str())), extreme: extremes(j) };
                     let mut slots = slots.to_vec();
                     go(&mut w, 0, &mut slots);
                     flush_batches(&mut w);
@@ -11558,7 +11684,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,
                        only_step: limit.as_ref().and_then(|l| l.only.as_ref()).map_or(usize::MAX, |o| o.0), only: limit.and_then(|l| l.only).map(|o| o.1), list0: None,
                        cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, left0: None,
-                       clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j) };
+                       clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| r.table.as_str())), extreme: extremes(j) };
     if cx.collect.is_none() { cx.cut_from = tail(j); }
     let t_setup = t_call.map(|t| t.elapsed());
     let mut slots = vec![0i64; j.nslots];
@@ -12564,7 +12690,7 @@ pub mod probe_tests {
         let plan = |steps: Vec<Made>, out: Vec<Term>| {
             let mut plan = steps::Plan { steps, out, nslots: 4, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
             let s = plan.encode();
-            plan.edit(last_splits(&s.steps, &s.out, |c| c == DOT));
+            plan.edit(last_splits(&s.steps, |c| c == DOT));
             plan.encode()
         };
         let split = || Made::Split { whole: Key::Slot(0), a: Some(1), b: Some(2), ka: Key::Slot(1), kb: Key::Slot(2), last: false };
@@ -12573,15 +12699,52 @@ pub mod probe_tests {
         let s = plan(vec![split(), test(DOT)], vec![Term::Slot(0), Term::Slot(1)]);
         assert!(last(&s.steps) && matches!(s.steps[1], Step::Unused { .. }));
         assert_eq!(probes(&s.steps, &s.out)[0] & UNREAD_B, UNREAD_B, "the second part is unread");
-        // Held by the head.
+        // Held by the head: the same split, the part made.
         let s = plan(vec![split(), test(DOT)], vec![Term::Slot(2)]);
-        assert!(!last(&s.steps) && matches!(s.steps[1], Step::Test { .. }));
-        // Read again by another step.
-        let s = plan(vec![split(), test(DOT), Made::Eq { a: Key::Slot(2), b: Key::Slot(1) }], Vec::new());
-        assert!(!last(&s.steps));
+        assert!(last(&s.steps) && matches!(s.steps[1], Step::Unused { .. }));
+        assert_eq!(probes(&s.steps, &s.out)[0] & UNREAD_B, 0, "the head reads the second part");
+        // Read again by another step, the test after it: the same split.
+        let s = plan(vec![split(), Made::Eq { a: Key::Slot(2), b: Key::Slot(1) }, test(DOT)], Vec::new());
+        assert!(last(&s.steps) && matches!(s.steps[2], Step::Unused { .. }));
+        assert_eq!(probes(&s.steps, &s.out)[0] & UNREAD_B, 0, "the equality reads the second part");
         // A test of another text.
         let s = plan(vec![split(), test(8)], Vec::new());
         assert!(!last(&s.steps));
+    }
+
+    /// `rf_method`'s `$q = @concat(@concat($b, "."), $f)` with its inverses (`concat_inverses`) after it: `$b` and `$f`
+    /// tested back out of the `$q` made from them hold by construction, unused, and the concatenations only they read
+    /// are elided (`liveness`); `$q`'s, which the head reads, stays. An inverse of a `$q` the plan did not make, or one
+    /// whose parts are not `$q`'s, is a test still.
+    #[test]
+    fn a_concatenations_inverse_after_it_is_unused() {
+        use steps::Step as Made;
+        const DOT: i64 = 7;
+        const EMPTY: i64 = 0;
+        let plan = |steps: Vec<Made>| {
+            let mut plan = steps::Plan { steps, out: vec![Term::Slot(0), Term::Slot(1), Term::Slot(3)], nslots: 6, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+            let s = plan.encode();
+            plan.edit(held_inverses(&s.steps, |c| c == EMPTY));
+            let s = plan.encode();
+            plan.edit(liveness::sums(&s.steps, &s.out));
+            plan.encode()
+        };
+        let cat = |a, b, out| Made::Func { name: "str_concat", kinds: &[Kind::Text, Kind::Text], args: vec![a, b], out, bind: true, texts: None, kept: None };
+        let between = |v, before, after, out| Made::Func { name: "str_between", kinds: &[Kind::Text, Kind::Text, Kind::Text], args: vec![Key::Slot(v), before, after], out, bind: false, texts: None, kept: None };
+        let unused = |s: &Section<steps::Plan>| s.steps.iter().map(|st| matches!(st, Step::Unused { .. })).collect::<Vec<_>>();
+        let made = || vec![cat(Key::Slot(0), Key::Const(DOT), 2), cat(Key::Slot(2), Key::Slot(1), 3)];
+        let inverses = |after_b: i64| {
+            let mut steps = made();
+            steps.extend([cat(Key::Const(after_b), Key::Slot(1), 4), between(3, Key::Const(EMPTY), Key::Slot(4), 0), cat(Key::Slot(0), Key::Const(DOT), 5), between(3, Key::Slot(5), Key::Const(EMPTY), 1)]);
+            steps
+        };
+        assert_eq!(unused(&plan(inverses(DOT))), [false, false, true, true, true, true]);
+        // `$b`'s inverse strips `"," + $f`, not `"." + $f`: not `$q`'s parts, a test (its `@concat` read by it).
+        assert_eq!(unused(&plan(inverses(8))), [false, false, false, false, true, true]);
+        // `$q` not made by the plan (an atom's, here the head's slot 3 taken as given): both tests stay.
+        let mut given = inverses(DOT);
+        given.drain(..2);
+        assert_eq!(unused(&plan(given)), [false, false, false, false]);
     }
 }
 
@@ -12693,6 +12856,11 @@ pub struct SetfixCounts {
     /// Rows of chunks whose row program read a lookup's values with the chunk's others (`setfix::lookups`,
     /// `rowcode::ViewTest::looks`).
     pub view_looks: std::sync::atomic::AtomicU64,
+    /// Rows of chunks whose row program computed calls (`rowcode::Word::Call`).
+    pub chunk_calls: std::sync::atomic::AtomicU64,
+    /// A fused chunk's rows that looked up a view's one row by keys that name it together (`Source::names_one_row`,
+    /// `cands::look`).
+    pub keyed_looks: std::sync::atomic::AtomicU64,
     /// A fused chunk's tests of derived inputs asked of it at once (`cands::ask_chunk`): by a node-keyed bit, by value,
     /// by the whole key's hash (`cands::ask_derived_chunk`).
     pub chunk_asks: [std::sync::atomic::AtomicU64; 3],

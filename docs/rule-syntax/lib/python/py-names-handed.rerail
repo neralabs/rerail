@@ -20,11 +20,11 @@
 
 .decl exports_of(m: symbol, x: symbol, q: symbol) extensible
 .decl handed_sym(q: symbol) extensible
-.decl handed_obj(q: symbol) extensible
-.decl handed_attr(q: symbol) extensible
+.decl handed_obj(q: symbol) extensible staged
+.decl handed_attr(q: symbol) extensible staged
 // py_module_path(m, p): the file at path p is module m, each file's own row (py_names'): what a cross-file relation
 // keyed by module is named by its path through, the cross part reading no base relation (decision 0727).
-.decl py_module_path(m: symbol, p: symbol) extensible
+.decl py_module_path(m: symbol, p: symbol) extensible staged
 
 // ---- a file's asks ----------------------------------------------------------------------------------------------------
 // lsym(n, q): a symbol node n may denote, from its own file: what python/scopes gives it (its file's definitions,

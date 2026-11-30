@@ -567,8 +567,10 @@ allow_entry("plp", e) :- plp_entry(e, _, _, _, _, _).
 allow_entry("plp_ceiling", e) :- plp_ceiling_line(_, t), match("\\s*(?<e>[^\\t]+\\t[^\\t]+\\t[^\\t]+?)\\s*", t).
 .decl plp_approved(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, a: number) staged
 plp_approved(p, c, q, s, m, a) :- plp_entry(_, p, c, q, s, m), a = count : { plp_entry(_, p, c, q, s, m) }.
-// plp_found(p, c, q, s, m, l): one finding per line (the linter dedupes on code, file, line and message).
-.decl plp_found(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, l: number) staged
+// plp_found(p, c, q, s, m, l): one finding per line (the linter dedupes on code, file, line and message). Per file: p
+// is its finding's own path, and l a line, a position no cross part reads (decision 0727). The list reads each
+// payload's count, `plp_found_n`, made by a stage.
+.decl plp_found(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, l: number)
 plp_found(p, c, q, s, m, l) :- plp_payload(n, p, c, q, s, m), node_line_number(n, l).
 .decl plp_found_n(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, k: number) staged
 plp_found_n(p, c, q, s, m, k) :- plp_found(p, c, q, s, m, _), k = count : { plp_found(p, c, q, s, m, _) }.
@@ -581,7 +583,7 @@ plp_report(n) :- plp_payload(n, p, c, q, s, m), plp_plugin(), plp_approved(p, c,
 // The list's own errors: the whole list against every file's findings, a crossing meant (decision 0693).
 .decl plp_list_error(m: symbol) cross_file staged
 plp_list_error(cat("spurious allowlist entry: ", e)) :- plp_entry(e, p, c, q, s, m), plp_approved(p, c, q, s, m, a),
-    !plp_found(p, c, q, s, m, _).
+    !plp_found_n(p, c, q, s, m, _).
 plp_list_error(cat("spurious allowlist entry: ", e)) :- plp_entry(e, p, c, q, s, m), plp_approved(p, c, q, s, m, a),
     plp_found_n(p, c, q, s, m, k), a > k.
 plp_list_error(cat(file, ":", to_string(n), ": expected 6 non-empty tab-separated fields")) :- plp_grand_line(file, n, t),

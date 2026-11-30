@@ -230,6 +230,37 @@ fn a_rule_about_rules_runs_over_rule_files() {
     assert!(found[0].0.ends_with("a.rerail") && found[1].0.ends_with("c.rerail"), "{found:?}");
 }
 
+/// `packs/rr/rr-substr-sql-numbering.rerail` flags an `@substr` written with SQL's numbering: a start of 1 (RR102), a
+/// start of `@length(h) + 1` or `@add(@length(h), 1)` (RR103), two arguments (RR104); a start of 0 or of `@length(h)`
+/// is fine.
+#[test]
+fn a_substr_with_sql_numbering_is_found() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-substr");
+    std::fs::create_dir_all(&root).unwrap();
+    let lines = [
+        "a(n) :- b(n), @substr(n, 1, 1) != \"_\".",
+        "a(n) :- b(n), @substr(n, 0, 1) != \"_\".",
+        "c(t, q) :- d(t, h), q = @substr(t, @length(h) + 1, @length(t)).",
+        "c(t, q) :- d(t, h), q = @substr(t, @add(@length(h), 1), @length(t)).",
+        "c(t, q) :- d(t, h), q = @substr(t, @length(h), @length(t)).",
+        "e(p, q) :- f(p), q = @substr(p, 5).",
+    ];
+    let src = format!(".decl a(n: symbol)\n.decl b(n: symbol)\n.decl c(t: symbol, q: symbol)\n.decl d(t: symbol, h: symbol)\n.decl e(p: symbol, q: symbol)\n.decl f(p: symbol)\n{}\n", lines.join("\n"));
+    std::fs::write(root.join("a.rerail"), &src).unwrap();
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-substr-sql-numbering.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join("out"), &serde_json::Value::Null).unwrap();
+    let mut found: Vec<(i64, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1), d["code"].as_str().or(d["rule"].as_str()).unwrap_or("").to_owned()))
+        .collect();
+    found.sort();
+    let _ = std::fs::remove_dir_all(&root);
+    let want: Vec<(i64, String)> = [(7, "RR102"), (9, "RR103"), (10, "RR103"), (12, "RR104")].iter().map(|(l, c)| (*l, (*c).to_owned())).collect();
+    assert_eq!(found, want, "{report:#}");
+}
+
 /// A rule's performance is checked with rules over its file (`packs/rr/rr-strlen-of-a-text.rerail`): a text made only
 /// for `strlen` is `@text_len`'s. A clause whose text another literal or its head reads too is not reported.
 #[test]
@@ -908,7 +939,8 @@ fn document_findings(root: &std::path::Path, out: &std::path::Path) -> Vec<Strin
 
 /// Each break of 0729's rules is found, and none in the same program written to them: a cross-file relation reading a
 /// per-file one that names no document (RR320), one holding a node (RR321), a per-file rule reading a cross-file
-/// relation not staged (RR322), a staged relation's rule that reads a cross-file one (the stage's cross part) reading
+/// relation not staged (RR322), one reading the run's relation of no document (RR323, `file_line`), one naming two
+/// documents no place ties (RR303), one binding no document that negates a document's relation (RR324), a staged relation's rule that reads a cross-file one (the stage's cross part) reading
 /// a per-file one that names no document (RR320). An input (`py_names__reads_at`, derived by no rule) and a run
 /// constant are read anywhere; a staged relation, a stage's cross part's too, is a route into a file.
 #[test]
@@ -927,6 +959,16 @@ defs(d, n, m) :- kind(n, "def"), text(n, m), docof(n, d).
 late(m) :- dep(_, m).
 .decl wide(m: symbol) cross_file staged
 wide(m) :- dep(_, m), imp(m).
+.decl ln(t: symbol)
+ln(t) :- file_line(p, _, t), doc(_, p, _).
+.decl imp2(d: doc, m: symbol)
+imp2(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
+.decl key(q: symbol)
+key(q) :- imp2(_, q), defs(_, _, q).
+.decl want_m(m: symbol)
+want_m("a").
+.decl gone(m: symbol)
+gone(m) :- want_m(m), !imp2(_, m).
 "#;
     let good = r#".decl imp(d: doc, m: symbol)
 imp(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
@@ -947,6 +989,21 @@ UNUSED(i) :- kind(i, "import"), text(i, m), !named(m), py_names__reads_at(_, m).
 reached(m) :- dep(a, _), mod_doc(a, m).
 .violation FAR(at: node) code "F" "x"
 FAR(i) :- kind(i, "import"), text(i, m), reached(m).
+.decl sg(m: symbol)
+.callable sg f
+sg(m) :- kind(n, "x"), text(n, m).
+.decl ask(m: symbol) cross_file
+ask(m) :- sg(m).
+.decl pair(a: node, b: node)
+pair(a, b) :- kind(a, "def"), kind(b, "def").
+.decl seen2(m: symbol) cross_file staged
+seen2(m) :- imp(_, m).
+.decl gone(m: symbol)
+gone(m) :- sides(m), !seen2(m).
+.decl lines(t: symbol) cross_file
+lines(t) :- file_line("a.txt", _, t).
+.decl tied(q: symbol)
+tied(q) :- imp(d, q), mod_doc(d, q).
 "#;
     // A library file's relations as the program that includes it declares them (`py-names-handed` in `py_names`):
     // `res`, `cross_file staged`, is read per file; the library's cross-file `h_cls` reads the program's staged `cls`.
@@ -962,12 +1019,21 @@ h_cls(q) :- cls(q).
 cls(q) :- kind(n, "class"), text(n, q).
 .decl handed(q: symbol)
 handed(q) :- res(_, q).
+#include "env.rerail"
+unit(t) :- kind(n, "unit"), text(n, t).
+.decl req(t: symbol) cross_file
+req(t) :- unit(t).
 "#;
-    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good), ("lib/handed.rerail", handed), ("names.rerail", names)]);
+    // A library's relation another file derives from its own facts (`c_tu` of `c/env`, derived in
+    // `compile-commands`): its rows are a document's, as the library declares the relation.
+    let env = ".decl unit(t: symbol) extensible\n";
+    // A program in T's shape declares the engine's facts as its own inputs: they are a document's still.
+    let own = ".decl text(n: node, s: symbol)\n.input text\n.decl tn(s: symbol)\ntn(s) :- text(_, s).\n.decl tw(s: symbol) cross_file\ntw(s) :- tn(s).\n";
+    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good), ("lib/handed.rerail", handed), ("lib/env.rerail", env), ("names.rerail", names), ("own.rerail", own)]);
     let found = document_findings(&root, &root.with_extension("out"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(root.with_extension("out"));
-    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node"]);
+    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:16 RR323 ln file_line", "bad.rerail:20 RR303 key defs", "bad.rerail:20 RR303 key imp2", "bad.rerail:24 RR324 gone imp2", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node", "names.rerail:9 RR320 req unit", "own.rerail:6 RR320 tw tn"]);
 }
 
 /// The rule files of the repository against 0729's rules: every finding, by rule, as the size of the rewrite. Each
@@ -1078,8 +1144,13 @@ fn test_program_findings(name: &str, rule: fn(&std::path::Path, &std::path::Path
 const NOT_RUN: &[(&str, &str, &str)] = &[
     ("crates/json_rules/src/code_rule_dsl/logic/json_rules/engine_dialect.rs", "h_eq", "the input of `host_reads_by_text`, whose output declares no crossing"),
     ("crates/json_rules/src/code_rule_dsl/logic/json_rules/engine_dialect.rs", "F", "the input of `host_reads_by_text`, whose output declares no crossing"),
-    ("crates/tests_lang/src/code_rule_dsl/facts/vtab/syntax/tests.rs", "call", "`text_rows_kept`'s input: the reason a cross-file node's text is rows"),
-    ("crates/tests_lang/src/code_rule_dsl/facts/vtab/syntax/tests.rs", "out", "`text_rows_kept`'s input: the reason a cross-file node's text is rows"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr301_kinds", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR301 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr321_at", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR321 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr320_dep", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR320 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr322_seen", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR322 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr323_ls", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR323 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr303_key", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR303 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr324_gone", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR324 case: refused at load"),
 ];
 
 /// The string literals of Rust source `src`: raw (`r#"…"#`) as written, plain ones with `\n`, `\"` and `\\` read.

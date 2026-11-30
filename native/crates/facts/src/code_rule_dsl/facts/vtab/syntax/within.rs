@@ -1309,7 +1309,7 @@ impl Source for Within {
             let held = match last {
                 Some((x, h)) if x == a => h,
                 _ => {
-                    let h = self.batch.node(a, &mut memo).map(|(d, l)| (d, l, self.batch.docs[d].size(l as usize) as u32));
+                    let h = self.batch.node(a, &mut memo).map(|(d, l)| (d, l, self.batch.docs[d].size(l as usize)));
                     last = Some((a, h));
                     h
                 }
@@ -1483,7 +1483,7 @@ impl NearestChild {
                     }
                 }),
                 None => {
-                    for l in 0..p.len() as u32 {
+                    for l in 0..p.len() {
                         let (mut below, mut q) = (l, p.parent(l as usize));
                         while q != NONE && !w.member(doc, q) {
                             (below, q) = (q, p.parent(q as usize));
@@ -1619,6 +1619,29 @@ impl Source for NearestChild {
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
         Some(values.iter().filter_map(|&v| self.row_of(v, &mut memo)).collect())
     }
+    /// A batch of nodes by `n`, each one's row (at most one, solved for the batch) read: `rf_in`'s
+    /// `rr_near_child_fdef(n, g, _, body)` of each site read inside `rf_site`'s scan program, not a step of its own.
+    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
+        let _ = cursor;
+        if column != 0 {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let (k, rows) = (reads.len(), &self.solved().rows);
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        for (i, &v) in values.iter().enumerate() {
+            match self.row_of(v, &mut memo) {
+                Some(row) => {
+                    found[i] = 1;
+                    for (o, &c) in out[i * k..(i + 1) * k].iter_mut().zip(reads) {
+                        *o = rows.get(row as u32, c);
+                    }
+                }
+                None => found[i] = 0,
+            }
+        }
+        true
+    }
     fn value(&self, row: usize, column: usize) -> i64 {
         self.solved().rows.get(row as u32, column)
     }
@@ -1627,30 +1650,5 @@ impl Source for NearestChild {
         for (o, &c) in out.iter_mut().zip(columns) {
             *o = rows.get(row as u32, c);
         }
-    }
-    /// Its rows by `n` (decision A's one read of a row by its own id): a node has one row at most, each value's node
-    /// found with the search's hint carried from value to value.
-    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], _cursor: &mut super::super::ProbeCursor) -> bool {
-        if column != 0 {
-            return false;
-        }
-        if values.is_empty() {
-            return true;
-        }
-        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        let rows = &self.solved().rows;
-        let (k, mut memo) = (reads.len(), crate::code_rule_dsl::facts::vtab::NO_MEMO);
-        for (r, &v) in values.iter().enumerate() {
-            found[r] = match self.row_of(v, &mut memo) {
-                Some(at) => {
-                    for (o, &c) in out[r * k..(r + 1) * k].iter_mut().zip(reads) {
-                        *o = rows.get(at as u32, c);
-                    }
-                    1
-                }
-                None => 0,
-            };
-        }
-        true
     }
 }

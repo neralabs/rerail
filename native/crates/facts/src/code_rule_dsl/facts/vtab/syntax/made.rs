@@ -96,10 +96,15 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     assert_eq!(k, n, "a key for every document");
     // SAFETY: the `n` keys just written in `block`.
     debug_assert!(unsafe { std::slice::from_raw_parts(keys, n) }.windows(2).all(|w| w[0] < w[1]), "a batch's documents in key order");
+    // The codes' directory, the binary's. With no process device the join programs run on the host, which reads every
+    // home where it lies: its device address its host address (`ViewsInPlace::read_on_host`); with one, the device's
+    // wrap writes it (`Docs::codes_device`).
+    let codes = rerail_tape_format::codes_dir::bytes().as_ptr() as u64;
+    let codes_gpu = if crate::code_rule_dsl::tape::placed::device().is_none() { codes } else { 0 };
     // SAFETY: the cache's and the codes' homes, just allocated.
     unsafe {
         homes.add(HOMES * n).write(ViewHome::default());
-        homes.add(HOMES * n + 1).write(ViewHome { host: rerail_tape_format::codes_dir::bytes().as_ptr() as u64, gpu: 0 });
+        homes.add(HOMES * n + 1).write(ViewHome { host: codes, gpu: codes_gpu });
     }
     let at = block.offset_of(dir);
     // SAFETY: the directory just allocated in `block`.
@@ -1434,7 +1439,9 @@ impl ByDocument {
     fn document(self, value: i64, docs: &Docs) -> Option<u32> {
         match self {
             Self::Key(_) => u32::try_from(value).ok(),
-            Self::Id(_) | Self::Host(_) if rerail_blocks::located::is_based_cell(value) => docs.of_cell(value as u32).map(|(i, _)| docs.key(i)),
+            // A based cell's document is its page's (decision 0724 §9); a value below `1 << 32` no taken page holds is
+            // a keyed id of a document keyed 0 (a span's: `rerail_blocks::located`'s rule), whose located ids lie there.
+            Self::Id(_) | Self::Host(_) if rerail_blocks::located::is_based_cell(value) && let Some((i, _)) = docs.of_cell(value as u32) => Some(docs.key(i)),
             Self::Id(_) | Self::Host(_) => rerail_blocks::located::Located::key_of(value),
             Self::No => None,
         }
@@ -2797,7 +2804,7 @@ impl Source for MadeRows {
     }
     /// A batch of rows by their own id (decision 0706 E1; a fused row program's tests of the nodes it bound, t57
     /// E6): the relation's once made, else its template's (a view of the tape reads a node's document in place, makes
-    /// no document's rows). No key is claimed before the rows are made (`keys_rows`): this read is by own id alone.
+    /// no document's rows). A read, not a key column named (`keys_rows` names none before the rows are made).
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
         match self.done() {
             Some(t) => t.read_own_batch(column, values, reads, out, found, cursor),

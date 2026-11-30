@@ -265,9 +265,9 @@ impl RulePass for GateRules<'_> {
                 // An earlier negation that names a variable those literals do not bind is left out of the ask: it asks
                 // more keys, never fewer (`!kwpat_key_rr_kd($rr_kd, $n)` in `pat_tail`'s ask by `$n`, `$rr_kd`
                 // bound only after both).
-                let unbound = |j: usize| matches!(lits[j].view(), Lit::Atom(x) if x.neg() && x.args().any(|t| matches!(t, TermRef::Var(s) if !at_bound.contains(&s))));
+                let names_unbound = |j: usize| matches!(lits[j].view(), Lit::Atom(x) if x.neg() && x.args().any(|t| matches!(t, TermRef::Var(s) if !at_bound.contains(&s))));
                 for o in outs.iter().chain(&late) {
-                    if matches!(o, Out::Copy(j) | Out::Gated(j) if unbound(*j)) {
+                    if matches!(o, Out::Copy(j) | Out::Gated(j) if names_unbound(*j)) {
                         continue;
                     }
                     rb = write(v, r, &lits, rb, o);

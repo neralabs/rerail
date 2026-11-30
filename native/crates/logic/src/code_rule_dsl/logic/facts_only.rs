@@ -199,8 +199,8 @@ const STATE: &[(&str, &str)] = &[
     // The SQL lane's executor, and the work a thread's device wave runs when flushed (`lanes::wave`).
     ("code_rule_dsl/logic/lanes.rs", "DEFERRED"),
     // The device's waves on this thread (decision 0113 §3; the open one is the job's, `lanes::OPEN`): the waves
-    // flushed, the strata waiting for theirs; and the rule being compiled's arena-text slots. State of the run, not a
-    // result kept.
+    // flushed, the strata waiting for theirs; and the rule being compiled's arena-text slots and its own relation's
+    // symbol slots (`OWN_SYMS`). State of the run, not a result kept.
     ("code_rule_dsl/logic/native/setfix/device.rs", "FLUSHED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "SUSPENDED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "ARENA"),
@@ -227,6 +227,10 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/rr/lower/core.rs", "DECLS"),
     // core.rerail's declarations' column types (`place_type::core_decls`), read once from the library text: not a result kept.
     ("code_rule_dsl/logic/rr/place_type.rs", "DECLS"),
+    // core.rerail's `.keyed` relations and a document's own facts (the document rules' lints, decision 0729), read once
+    // from the library text: not a result kept.
+    ("code_rule_dsl/logic/rr/document_rules.rs", "KEYED"),
+    ("code_rule_dsl/logic/rr/document_rules.rs", "BASE"),
     // This thread's zstd decompression context (decision 0161): an open thing, not a result.
     ("content_store/compression.rs", "DECODER"),
     // The store handles open in this process, by path (decision 0161): a registry of open things.

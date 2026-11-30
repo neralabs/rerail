@@ -232,14 +232,17 @@ fn a_message_spells_a_node_path_of_another_file() {
     std::fs::write(&rule, r#"
 .policy "contract:paths" revision 1
 .language python
-.decl def_at(s: symbol, p: node_path)
-def_at(s, @node_path(n)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s).
-.decl ret_at(s: symbol, p: node_path)
-ret_at(s, @node_path(r)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement").
+.decl def_at(d: doc, s: symbol, p: node_path)
+def_at(d, s, @node_path(n)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), docof(n, d).
+.decl ret_at(d: doc, s: symbol, p: node_path)
+ret_at(d, s, @node_path(r)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement"), docof(n, d).
 .decl callee(c: node, s: symbol)
 callee(c, s) :- kind(c, "call"), field(c, "function", f), text(f, s).
-.decl target(s: symbol, p: node_path, r: node_path)
-target(s, p, r) :- def_at(s, p), ret_at(s, r), callee(_, s).
+.decl called(d: doc, s: symbol)
+called(d, s) :- callee(c, s), docof(c, d).
+// A call in one file of a function in another: across files, staged (decisions 0709, 0729 rule 3).
+.decl target(s: symbol, p: node_path, r: node_path) cross_file staged
+target(s, p, r) :- def_at(_, s, p), ret_at(_, s, r), called(_, s).
 .violation Calls(at: node, p: node_path, r: node_path) "calls {p} in {p.file} at line {p.line}, returning at {r} (line {r.line})"
 Calls(c, p, r) :- callee(c, s), target(s, p, r).
 "#).unwrap();
@@ -828,6 +831,18 @@ empty(r,k) :- selected(r,k), !member(r,k,_).
     }
 }
 
+/// `.rerail`'s arithmetic takes two arguments, but t17's `@sub` any number (`a − b − c`, folded); another count is
+/// refused by name.
+#[test]
+fn arithmetic_of_another_count_is_refused() {
+    let e = parse(".decl a(x: number)\n.output a\na(x) :- x = @add(3, 2, 1).").unwrap_err().to_string();
+    assert!(e.contains("@add takes two arguments, not 3"), "{e}");
+    parse(".decl a(x: number)\n.output a\na(x) :- x = @sub(3, 2, 1).").unwrap();
+    // SQL's `substr(s, y)` is not `.rerail`'s `@substr(s, start, length)`.
+    let e = parse(".decl a(x: symbol)\n.output a\na(x) :- x = @substr(\"abc\", 2).").unwrap_err().to_string();
+    assert!(e.contains("@substr takes three arguments"), "{e}");
+}
+
 /// What is not lowered yet says so by name. A `must` head needs its relation declared `must, may`; a `.violation`
 /// at a span or loc whose values can be spans the engine does not make lowers (such a row has no `docof`, and so no
 /// finding).
@@ -1020,8 +1035,13 @@ out_of_loop(c) :- callee(n, c), !inside(n, _, stop).
 fn_with_call(f) :- fname(a, f), has(a, n, stop), node(_, n, "block", _, _).
 .decl own(c: symbol, f: symbol)
 own(c, f) :- callee(n, c), fname(a, f), within_stop(n, a, stop).
+// The names called and defined, each file's (decision 0729: the cross part reads no file's nodes).
+.decl called(s: symbol) staged
+called(s) :- callee(_, s).
+.decl defined_fn(s: symbol) staged
+defined_fn(s) :- fname(_, s).
 .decl lonely(c: symbol) cross_file   // a name called in one file, defined in none (decision 0652)
-lonely(c) :- callee(_, c), !(callee(m, c), fname(f, c)), !(c = "h", callee(_, "f")).
+lonely(c) :- called(c), !(called(c), defined_fn(c)), !(c = "h", called("f")).
 .output near, out_of_loop, fn_with_call, own, lonely
 "#;
     let out = dir.join("out");
@@ -1104,10 +1124,55 @@ fn without_requests(p: &Version) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
+/// Decision 0729's rules 2, 3 and 4, refused at load (`rr::document_rules`), as its lints find them in a rule file:
+/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads (a finding's too:
+/// `.violation … cross_file`, the run's findings, decision 0729 rule 3; undeclared, the split refuses its rule, RR323). A printed program keeps its `doc` columns, so it loads
+/// again (the round trip a handed or combined program takes).
+#[test]
+fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
+    const FACTS: &str = ".decl node(d: doc, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n\
+        .decl imp(d: doc, m: symbol)\nimp(d, m) :- node(d, n, \"import\", _, _), text(n, m).\n";
+    let refused = [
+        // RR320: a cross-file rule reads a per-file relation that names no document.
+        (".decl bare(m: symbol)\nbare(m) :- node(_, n, \"import\", _, _), text(n, m).\n.decl rr320_dep(m: symbol) cross_file\nrr320_dep(m) :- bare(m).\n.output rr320_dep\n", "RR320: `rr320_dep`"),
+        // RR301: a cross-file rule reads a base relation.
+        (".decl rr301_kinds(k: symbol) cross_file\nrr301_kinds(k) :- node(_, _, k, _, _).\n.output rr301_kinds\n", "RR301: `rr301_kinds`"),
+        // RR321: a cross-file relation holds a place.
+        (".decl rr321_at(n: node) cross_file\nrr321_at(n) :- imp(_, _), text(n, \"x\").\n.output rr321_at\n", "RR321: `rr321_at`"),
+        // RR322: a per-file rule reads a cross-file relation that is not staged.
+        (".decl named(m: symbol) cross_file\nnamed(m) :- imp(_, m).\n.decl rr322_seen(n: node)\nrr322_seen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n.output rr322_seen\n", "RR322: `rr322_seen`"),
+        // RR323: a per-file rule reads the run's relation of no document (a load's answer).
+        (".decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl rr323_ls(m: symbol)\nrr323_ls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n.output rr323_ls\n", "RR323: `rr323_ls`"),
+        // RR303: a per-file rule names two documents no place ties.
+        (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
+        // RR324: a per-file rule binds no document and negates a document's relation.
+        (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
+    ];
+    for (rules, code) in refused {
+        let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains(code) && err.contains("decision 0729"), "{code}: {err}");
+    }
+    // The rewrites: a relation that names its document, and a relation of names a stage makes.
+    let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(m: symbol) cross_file staged\nnamed(m) :- imp(_, m).\n\
+        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
+        .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
+        .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n\
+        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n");
+    let v = parse(&good).unwrap();
+    let printed = print_version(&v).unwrap();
+    assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
+    parse(&printed).unwrap();
+}
+
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
 /// that no node is in their cross-file part (decision 0677). Their `.rdl` is T's still, and is translated, lowered and
 /// printed back as the others are.
 const REWRITTEN: [&str; 2] = ["typing/programs/calls_rust.rdl", "typing/programs/workload.rdl"];
+
+/// The `.rdl` programs whose T form crosses files by nodes and is refused at load (decision 0729): `REWRITTEN`'s, and
+/// `calls.rdl`, whose `.rerail` is the typing pack's `calls.rerail` (rewritten there).
+const REFUSED: [&str; 3] = ["typing/programs/calls_rust.rdl", "typing/programs/workload.rdl", "typing/programs/calls.rdl"];
 
 /// Each copied `.rdl` program (T's, until step 31 removes them) translates to `.rerail` that lowers, its `.rerail` beside it
 /// is that translation (but `REWRITTEN`'s), and the lowered program prints back as itself. (The `.rdl` was also read by the front end's
@@ -1130,6 +1195,15 @@ fn rdl_programs_translate_to_the_same_program() {
         // The program's own statements: an `#include` passes through the translation as it is (checked above), and
         // what it names is read with the file (`parse_file`), not here.
         let own: String = rr.lines().map(|l| if l.starts_with("#include") { "" } else { l }).collect::<Vec<_>>().join("\n");
+        // A rewritten one's T form crosses files by nodes: the engine refuses it at load (decision 0729).
+        if REFUSED.contains(&name.as_str()) {
+            match parse(&own) {
+                Err(e) if e.to_string().contains("decision 0729's rules") => {}
+                Err(e) => failures.push(format!("{name}: refused, but not by decision 0729's rules: {e}")),
+                Ok(_) => failures.push(format!("{name}: T's form crosses files by nodes, and loads")),
+            }
+            continue;
+        }
         // Printed, the program reads back as itself.
         match parse(&own) {
             Ok(b) => match print_version(&b).and_then(|text| parse(&text)) {
@@ -2450,11 +2524,12 @@ e(10, 20, 1). e(20, 30, 5). e(10, 40, 0). e(40, 10, 2). e(50, 60, 0).
 t(30).
 .decl roots(r: number, k: number)
 roots(40, 1). roots(10, 2). roots(50, 3).
-.decl hit(r: number, h: number, f: number)
+// Searches of the program's own graph, of no document: the run's rows (decision 0729 rule 3).
+.decl hit(r: number, h: number, f: number) cross_file
 hit(r, h, f) :- dfs_first(r, h, f, e, t).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
-.decl none(r: number)
+.decl none(r: number) cross_file
 none(r) :- e(r, _, _), !dfs_first(r, _, _, e, t).
 .output hit, hm, none
 "#;
@@ -2749,6 +2824,26 @@ ids(x, e, d) :- kind(e, "element"), text(e, x), docof(e, d).
     assert_eq!(kept(&before).len(), 3, "{before:?}");
     assert_eq!(kept(&before), kept(&after), "the second script's and the file's ids stay");
     assert!(before.iter().all(|r| r[2] == before[0][2]), "every node is a.html's: {before:?}");
+}
+
+/// Decision 0729 step 5: a program a file holds is keyed by its host's path and its host node's path (0722), not
+/// the node's id. Statements of other kinds added above a `Markup` string, in its function, renumber the function's
+/// nodes but not the string's path: the program's nodes, whose ids hold its key, stay.
+#[test]
+fn an_edit_above_a_program_keeps_its_key() {
+    let py = |above: &str| format!("from markupsafe import Markup\n\ndef f():\n{above}    x = Markup(\"<p><b>a</b></p>\")\n    return x\n");
+    let rule = r#"
+.decl ids(t: symbol, n: node)
+ids(t, e) :- kind(s, "string"), parsed(s, "html", p), within(e, p), kind(e, "tag_name"), text(e, t).
+.decl host(n: node)
+host(s) :- kind(s, "string"), parsed(s, "html", _).
+.output ids, host
+"#;
+    let [before, host_before] = <[Vec<Vec<String>>; 2]>::try_from(guests_run("above-program-a", &[("a.py", &py(""))], rule, &["ids", "host"])).unwrap();
+    let [after, host_after] = <[Vec<Vec<String>>; 2]>::try_from(guests_run("above-program-b", &[("a.py", &py("    pass\n    global g\n"))], rule, &["ids", "host"])).unwrap();
+    assert_eq!(before.len(), 4, "{before:?}");
+    assert_ne!(host_before, host_after, "the edit renumbers the string, the program's host node");
+    assert_eq!(before, after, "the program's nodes keep their ids: its key is its host node's path's");
 }
 
 /// Decision 0431 R2: `guest_of(n, s)` names the string node a guest node was parsed from (it replaces
@@ -3242,7 +3337,7 @@ fn native_regex_inputs_follow_program_namespaces_and_shared_contexts() {
 .decl sample(s: symbol)
 sample("{sample}").
 .violation Found(at: place, ordinal: number) code "{code}" "found"
-Found(@place("a.py", 1), i) :- sample(s), match_all("{pattern}", s, i, _, _).
+Found(@place(p, 1), i) :- doc(_, p, _), sample(s), match_all("{pattern}", s, i, _, _).
 "#);
     let a = complete_rule(&rule("A", "xx xx", "xx"));
     let b = complete_rule(&rule("B", "yy yy", "yy"));
@@ -3511,6 +3606,37 @@ Call(c) :- node(_, c, "call", _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A finding of the run (`@place` of a stated path, binding no document) under `.scope report dirs`: its rule writes
+/// the finding itself, once, reading the scope's drop at any document (`doc_key`'s run-level rule, decision 0729 rule
+/// 2), its head the finding's own relation. Each document's copy read the drop of `p` at that document, which only
+/// `p`'s holds: every other kept the finding outside the scope (`file-length`'s, the data layer's FILE_LENGTH).
+#[test]
+fn a_finding_of_the_run_is_written_once_and_dropped_outside_its_scope() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("scope-run-level");
+    for p in ["impl/a.py", "impl/c.py", "other/b.py"] {
+        std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(p), "f()\n").unwrap();
+    }
+    let program = r#"
+.policy "t:scope-run-level" revision 1
+.language python
+.scope report dirs "impl"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl line(n: node, l: number)
+.decl doc(d: number, path: symbol, module: symbol)
+.input node, line, doc
+.decl want(p: symbol)
+want("impl/a.py"). want("other/b.py").
+.violation Fixed(at: place) "fixed"
+Fixed(@place(p, 1)) :- want(p).
+"#;
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().iter().map(|r| r[3].clone()).collect();
+    assert_eq!(got, ["impl/a.py"], "once, inside the scope alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The other `.scope` forms (O117): `dirs option("…")` takes its directories from the run's options, `text` reads
 /// documents of no grammar as text only (lines, no tree), `report dirs` drops findings outside its directories while
 /// facts still come from the whole scope, and `embedded false` is `.guests off`.
@@ -3748,7 +3874,8 @@ fn a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file(
         crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
     };
     let s = policy("s", "#include \"python/ast.rerail\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
-    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
+    // `M` reads the run's `file` and binds no document: the run's finding, declared `cross_file` (decision 0729 rule 3).
+    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) cross_file \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
     let run = |programs: &[&str], out: &str| -> Vec<String> {
         let out = dir.join(out);
         crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3899,9 +4026,9 @@ fn ordering_nodes_follows_preorder_across_granules() {
 xs(n) :- node(_, n, "identifier", _, _), text(n, "x").
 .decl before(a: number, b: number)
 before(la, lb) :- xs(a), xs(b), a < b, node_line_number(a, la), node_line_number(b, lb).
-.decl last(l: number) cross_file
+.decl last(l: number)   // the file's: its nodes are ordered in it alone (decision 0652)
 last(l) :- m = max k : { xs(k) }, node_line_number(m, l).
-.decl first(l: number) cross_file
+.decl first(l: number)
 first(l) :- m = min k : { xs(k) }, node_line_number(m, l).
 .output before, last, first
 "#;
@@ -5310,15 +5437,16 @@ taken(at, t) :- c_pp_cond_taken(_, _, "a.c", at, t).
     assert_eq!(taken, ["0\t1"]);
 }
 
-/// A cone that loads nothing reads the exports its requests are keyed by: `f` (located as `f_at`, each row its
-/// document) asks for each document's lines. It was left unbound, and the planner had no statistics for it.
+/// A cone that loads nothing reads the exports its requests are keyed by: `f` (each row its document) asks for each
+/// document's lines, in the cross part, where the run's `file_line` lies (decision 0729 rule 3). It was left unbound,
+/// and the planner had no statistics for it.
 #[test]
 fn a_request_keyed_by_an_export_needs_no_load() {
     let rule = r#"
-.decl f(p: symbol)
-f(p) :- kind(n, "module"), docof(n, d), doc(d, p, _).
-.decl lines(p: symbol, i: number)
-lines(p, i) :- f(p), file_line(p, i, _), i < 2.
+.decl f(d: doc, p: symbol)
+f(d, p) :- kind(n, "module"), docof(n, d), doc(d, p, _).
+.decl lines(p: symbol, i: number) cross_file
+lines(p, i) :- f(_, p), file_line(p, i, _), i < 2.
 .output lines
 "#;
     let [lines] = <[Vec<Vec<String>>; 1]>::try_from(guests_run("exportkeyed", &[("a.py", "x = 1\ny = 2\n")], rule, &["lines"])).unwrap();

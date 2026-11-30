@@ -156,7 +156,7 @@ impl Docs {
         let dir = self.dir().cast_mut();
         // SAFETY: row `i`'s entry field, in the batch's block: the reads layer's, written only here (once, in the row's
         // `OnceLock`); the entry is the projection's, in the same block.
-        unsafe { (&raw mut (*ViewDir::block_rows(dir).add(i)).entry).write(b.offset_of(p.entry().0.as_ptr()) as u64) };
+        unsafe { (&raw mut (*ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize)).entry).write(b.offset_of(p.entry().0.as_ptr()) as u64) };
         let nodes = p.len() > 0;
         // The `Loc` rows are the reads' where the positions are a file's own tree's or a placement in the block.
         let locs = p.extra.is_some() && (p.locs() == 0 || ViewEntry::locs(p).is_some());
@@ -239,7 +239,7 @@ impl Docs {
             homes.add(1).write(ViewHome { host: lines_home.host, gpu: lines_gpu });
             homes.add(2).write(ViewHome { host: source_home.host, gpu: source_gpu });
             let at = ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize);
-            (&raw mut (*at).entry).write(b.offset_of(entry.desc()) as u64);
+            debug_assert_eq!((*at).entry, b.offset_of(entry.desc()) as u64, "a projection's entry is the one written above");
             (&raw mut (*at).tape).write(tape_home.at);
             (&raw mut (*at).lines).write(lines_home.at);
             (&raw mut (*at).source).write(source_home.at);

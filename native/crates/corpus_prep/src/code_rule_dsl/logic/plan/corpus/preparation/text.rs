@@ -328,12 +328,29 @@ fn relation(k: usize, m: usize) -> String {
     if m == 0 { format!("{PREFIX}{k}") } else { format!("{PREFIX}{k}_{m}") }
 }
 
-/// The names an `ast` literal's matcher text makes in its `transform`: they bind text, not nodes.
-fn transformed(text: &str) -> BTreeSet<String> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|v| v.get("transform")?.as_object().map(|t| t.keys().cloned().collect()))
-        .unwrap_or_default()
+/// The names an `ast` literal's matcher text binds to text, not nodes: the names its `transform` makes, and the named
+/// groups of its regexes that no pattern binds as a metavariable (a group binds its text, as the data layer's
+/// `capture.NAME` reads it; a metavariable of the same name wins). The matcher wave binds them so (`ast_wave`).
+pub fn transformed(text: &str) -> BTreeSet<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return BTreeSet::new() };
+    let mut made: BTreeSet<String> = v.get("transform").and_then(|t| t.as_object()).map(|t| t.keys().cloned().collect()).unwrap_or_default();
+    fn strings<'v>(v: &'v serde_json::Value, key: Option<&'v str>, out: &mut Vec<(Option<&'v str>, &'v str)>) {
+        match v {
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| strings(x, Some(k), out)),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, key, out)),
+            serde_json::Value::String(s) => out.push((key, s)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    strings(&v, None, &mut all);
+    let metavariable = |name: &str| all.iter().any(|(key, s)| *key != Some("regex") && regex::Regex::new(&format!(r"\$(?:\$\$)?{name}\b")).is_ok_and(|r| r.is_match(s)));
+    for (_, s) in all.iter().filter(|(key, _)| *key == Some("regex")) {
+        if let Ok(regex) = regex::Regex::new(s) {
+            made.extend(regex.capture_names().flatten().filter(|name| !metavariable(name)).map(str::to_owned));
+        }
+    }
+    made
 }
 
 impl RulePass for MatcherRelations {
@@ -900,10 +917,13 @@ impl RulePass for NodeReads {
         let spans_bound = node_bound(v, r, &self.spans);
         // Each body atom of a per-node relation, or of a node test (`h(v)`, read as `r(v, _)`): its relation, its read,
         // and whether its node is bound.
+        // A typed read (`line_text`, `match_text`, decision 0724 step 3) is read as its node read's counterpart
+        // (`text`): a line's text off the source, as `text` of a line was (0353 row 7). Matched by its own name, a
+        // program's `line_text` was no per-node read, and its lines' text was made as rows.
         let of = |l: &LitRef<'_>| match l.view() {
             Lit::Atom(a) if !a.neg() => {
                 let written = v.rel_name(a.rel());
-                let name = read_name(written);
+                let name = read_name(crate::code_rule_dsl::facts::core::counterpart(written));
                 let rel = self.tests.get(written).map(|t| t.0).or_else(|| self.of.iter().find(|(rel, _)| name == *rel).map(|&(rel, _)| rel))?;
                 let read = self.of.iter().find(|(x, _)| *x == rel).expect("a per-node relation").1;
                 let a = args(a);

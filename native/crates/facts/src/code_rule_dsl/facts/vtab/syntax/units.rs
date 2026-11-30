@@ -1,107 +1,84 @@
-//! A node's definition unit (`def_unit(n, u)`, core.rerail): the innermost definition holding it, read off the
-//! granule table where ids are by definition (`granules`), else climbed on the tree. No row is made: the view's rows
-//! are the nodes', and a unit's nodes are walked on the tape.
-//!
-//! A **unit** is a definition (`granules::DEF`: a function, a class, …) with the wrapper that claims it (`WRAPPER`: a
-//! Python decorator's `decorated_definition`), which is the unit's root. A node's unit is the innermost unit whose root
-//! is a strict ancestor of it, a wrapper's own children (its decorators, its definition) left to the unit around it:
-//! a node inside a decorator is its definition's, the decorator and the definition themselves are not. A node no unit
-//! holds is the document root's; the root has none.
-//!
-//! Those are a granule's own nodes: a definition starts a granule with its wrapper (`granules::cut`), so a node's
-//! unit is its granule's definition, the granules of statements climbed past. A document whose granules are all
-//! folded into its root (`Table::whole`), or numbered in preorder (no table), is climbed on the tree instead, which
-//! gives the same unit (`units_on_granules_are_the_climb`).
+//! A node's definition unit (`def_unit(n, u)`, core.rerail) on a projection: the read written once in Rust
+//! (`rerail_clif::units`, which the views' reads share), over the projection's tree and its dialect's granule flags
+//! (`OnTree`). No row is made: the view's rows are the nodes', and a unit's nodes are walked on the tape.
 
-use super::granules::{DEF, WRAPPER};
-use super::{Dialect, NONE, Projected};
+use super::{Dialect, Projected};
+use rerail_clif::units::{self, UnitSpans, UnitSubtrees, UnitTree};
+
+/// A projection's tree as `def_unit` reads it: its local ids, its tape's parents and children, each node's granule
+/// flags by its dialect (`Dialect::granule_kind` of its code).
+struct OnTree<'a> {
+    p: &'a Projected,
+    d: &'a Dialect,
+}
+
+impl UnitTree for OnTree<'_> {
+    fn parent(&self, l: u32) -> u32 {
+        self.p.parent(l as usize)
+    }
+    fn flags(&self, l: u32) -> u8 {
+        self.d.granule_kind(self.d.code(self.p.f(), self.p.node(l)))
+    }
+    fn first_child(&self, l: u32, mut f: impl FnMut(u32) -> bool) -> u32 {
+        self.p.children(l).find(|&c| f(c)).unwrap_or(super::NONE)
+    }
+}
+
+impl UnitSubtrees for OnTree<'_> {
+    fn size(&self, l: u32) -> u32 {
+        self.p.size(l as usize)
+    }
+    fn each_child(&self, l: u32, f: impl FnMut(u32)) {
+        self.p.each_child(l, f);
+    }
+}
+
+/// Its local ids are in preorder, its parents the projection's: a node's subtree is the ids after it.
+impl UnitSpans for OnTree<'_> {
+    fn span(&self, l: u32) -> (u32, u32) {
+        (l, l + 1 + self.p.size(l as usize))
+    }
+    fn parented(&self) -> bool {
+        true
+    }
+    /// The unit's local id, the walk's answer `unit_of`'s.
+    fn id_low(&self, u: u32, _: u32) -> u32 {
+        u
+    }
+}
 
 impl Projected {
-    fn unit_flags(&self, d: &Dialect, local: u32) -> u8 {
-        d.granule_kind(d.code(self.f(), self.node(local)))
-    }
-    /// The definition wrapper `local` claims (its first definition child), if it is a wrapper that claims one.
-    fn claimed(&self, d: &Dialect, local: u32) -> Option<u32> {
-        if self.unit_flags(d, local) & WRAPPER == 0 {
-            return None;
-        }
-        self.children(local).find(|&c| self.unit_flags(d, c) & DEF != 0)
-    }
-    /// The definition of the unit rooted at `local`, if a unit's root is there: a definition no wrapper claims, or a
-    /// wrapper's claimed definition.
-    fn unit_at(&self, d: &Dialect, local: u32) -> Option<u32> {
-        if self.unit_flags(d, local) & DEF != 0 {
-            let up = self.parent(local as usize);
-            return (up == NONE || self.claimed(d, up) != Some(local)).then_some(local);
-        }
-        self.claimed(d, local)
-    }
-
-    /// Node `local`'s unit (its definition's local id), the root (0) where no unit holds it; `None` for the root.
-    pub fn unit_of(&self, d: &Dialect, local: u32) -> Option<u32> {
-        if local == 0 {
-            return None;
-        }
-        Some(self.unit_on_tree(d, local))
-    }
-
-
-    /// `unit_of` climbed on the tree: the first strict ancestor that roots a unit, past a wrapper whose own child the
-    /// node is.
-    pub fn unit_on_tree(&self, d: &Dialect, local: u32) -> u32 {
-        let mut a = self.parent(local as usize);
-        while a != NONE && a != 0 {
-            if let Some(u) = self.unit_at(d, a) {
-                // A wrapper's own children are the unit around it's.
-                if !(self.unit_flags(d, a) & WRAPPER != 0 && self.parent(local as usize) == a) {
-                    return u;
-                }
-            }
-            a = self.parent(a as usize);
-        }
-        0
-    }
-
-    /// The nodes whose unit is `u` (`unit_of`'s inverse), in preorder: `u`'s root's subtree, less the root and a
-    /// wrapper root's own children, each nested unit's root (and a wrapper's children) kept and the rest of it
-    /// skipped. Nothing where `u` is no unit.
-    pub fn each_of_unit(&self, d: &Dialect, u: u32, mut f: impl FnMut(u32)) {
-        let root = if u == 0 {
-            0
-        } else {
-            if self.unit_at(d, u) != Some(u) {
-                // A claimed definition's root is its wrapper.
-                let up = self.parent(u as usize);
-                if up == NONE || self.unit_flags(d, u) & DEF == 0 || self.claimed(d, up) != Some(u) {
-                    return;
-                }
-                up
-            } else {
-                u
-            }
-        };
-        // A wrapper root's own children are the unit around it's: its children's subtrees are walked, not they.
-        if root != 0 && self.unit_flags(d, root) & WRAPPER != 0 {
-            self.each_child(root, |c| self.walk_unit(d, c + 1, c + 1 + self.size(c as usize), &mut f));
-        } else {
-            self.walk_unit(d, root + 1, root + 1 + self.size(root as usize), &mut f);
-        }
-    }
-
-    /// The nodes `lo..end` (a subtree's, in preorder) of the unit around them: each nested unit's root and a wrapper
-    /// root's children, the rest of the nested unit skipped.
-    fn walk_unit(&self, d: &Dialect, lo: u32, end: u32, f: &mut impl FnMut(u32)) {
-        let mut l = lo;
+    /// Unit `u`'s nodes as the kernels' walk steps through them (`units::unit_next`, `unit_skipped`): from its root's
+    /// next while below its root's end. Empty where `u` is no unit.
+    pub fn unit_steps(&self, d: &Dialect, u: u32) -> Vec<u32> {
+        let t = OnTree { p: self, d };
+        let Some(root) = units::unit_root(&t, u) else { return Vec::new() };
+        let end = root + 1 + self.size(root as usize);
+        let (mut l, mut out) = (root + 1, Vec::new());
         while l < end {
-            f(l);
-            if self.unit_at(d, l).is_some() {
-                if self.unit_flags(d, l) & WRAPPER != 0 {
-                    self.each_child(l, &mut *f);
-                }
-                l += 1 + self.size(l as usize);
-            } else {
-                l += 1;
+            if !units::unit_skipped(&t, l, u) {
+                out.push(l);
             }
+            l = units::unit_next(&t, l, u);
         }
+        out
+    }
+    /// A walk of its units (`units::UnitWalk`): each node's unit, `unit_of`'s, read on from the last read.
+    pub fn unit_walk<'a>(&'a self, d: &'a Dialect) -> impl FnMut(u32) -> u32 + 'a {
+        let mut w = units::UnitWalk::default();
+        move |l| w.unit_of(&OnTree { p: self, d }, l)
+    }
+    /// Node `local`'s unit (its definition's local id), the root (0) where no unit holds it; `None` for the root
+    /// (`units::unit_of`).
+    pub fn unit_of(&self, d: &Dialect, local: u32) -> Option<u32> {
+        units::unit_of(&OnTree { p: self, d }, local)
+    }
+    /// `unit_of` climbed on the tree (`units::unit_on_tree`): the answer the walks are held to.
+    pub fn unit_on_tree(&self, d: &Dialect, local: u32) -> u32 {
+        units::unit_on_tree(&OnTree { p: self, d }, local)
+    }
+    /// The nodes whose unit is `u` (`unit_of`'s inverse), in preorder (`units::each_of_unit`).
+    pub fn each_of_unit(&self, d: &Dialect, u: u32, f: impl FnMut(u32)) {
+        units::each_of_unit(&OnTree { p: self, d }, u, f);
     }
 }

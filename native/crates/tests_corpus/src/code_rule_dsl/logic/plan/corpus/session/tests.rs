@@ -154,7 +154,8 @@ fn a_session_keeps_its_cross_part_across_a_file_local_edit() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("a.py"), "def helper(x):\n    assert x\n    return x\n\ndef other(y):\n    while y:\n        assert y\n    return helper(y)\n").unwrap();
     std::fs::write(src.join("b.py"), "from a import helper, other\n\ndef main():\n    assert True\n    helper(1)\n    other(2)\n").unwrap();
-    // `at` is the cross-file part; `flagged`, file-local, is the rule edited.
+    // `at` is the cross-file part, of symbols and numbers alone (0727: no node crosses; each file's nodes read in its
+    // own `called_at` and `defined_name`); `flagged`, file-local, is the rule edited.
     let program = |kind: &str| format!(
         "#include \"core.rerail\"\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"call\"), field(c, \"function\", f), text(f, x).\n.decl defined(d: node, x: symbol)\ndefined(d, x) :- kind(d, \"function_definition\"), field(d, \"name\", n), text(n, x).\n.decl call_col(d: doc, x: symbol, k: number)\ncall_col(d, x, k) :- called(c, x), node_start_column(c, k), docof(c, d).\n.decl def_name(d: doc, x: symbol)\ndef_name(d, x) :- defined(n, x), docof(n, d).\n.decl at(x: symbol, k: number) cross_file\nat(x, k) :- call_col(_, x, k), def_name(_, x).\n.decl flagged(n: node)\nflagged(n) :- kind(n, \"assert_statement\"), !kind(n, \"{kind}\").\n.decl flag_line(l: number)\nflag_line(l) :- flagged(n), node_line_number(n, l).\n.output at, flag_line\n"
     );
@@ -763,7 +764,7 @@ fn wave0_session(tag: &str, rules: &str, files: &[(&str, &str)], edits: &[(&str,
 fn wave0_an_aggregate_inside_recursion() {
     wave0_case(
         "agg",
-        ".decl reach(a: number, b: number)\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c), n = count : { dep(_, b) }, n >= 2.\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol)\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl reach(a: number, b: number) cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c), n = count : { dep(_, b) }, n >= 2.\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &[("a.py", "from b import x\n"), ("b.py", "from c import y\n"), ("c.py", "from d import z\n"), ("d.py", "x = 1\n"), ("e.py", "x = 1\n")],
         &[("e.py", "from b import q\n"), ("e.py", "x = 2\n"), ("e.py", "from b import q\n")],
     );
@@ -775,7 +776,7 @@ fn wave0_an_aggregate_inside_recursion() {
 fn wave0_a_negation_gain_inside_recursion() {
     wave0_case(
         "neg",
-        ".decl blocked(b: number)\nblocked(b) :- dep(b, s), mod_doc(s, \"stop\").\n.decl reach(a: number, b: number)\nreach(a, b) :- dep(a, b), !blocked(b).\nreach(a, c) :- reach(a, b), dep(b, c), !blocked(c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol)\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl blocked(b: number) cross_file\nblocked(b) :- dep(b, s), mod_doc(s, \"stop\").\n.decl reach(a: number, b: number) cross_file\nreach(a, b) :- dep(a, b), !blocked(b).\nreach(a, c) :- reach(a, b), dep(b, c), !blocked(c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &[("a.py", "from b import x\n"), ("b.py", "from c import y\n"), ("c.py", "from stop import q\nfrom d import z\n"), ("d.py", "from e import w\n"), ("e.py", "x = 1\n"), ("stop.py", "q = 1\n")],
         &[("c.py", "from d import z\n"), ("c.py", "from stop import q\nfrom d import z\n"), ("c.py", "from d import z\n")],
     );
@@ -787,7 +788,7 @@ fn wave0_a_negation_gain_inside_recursion() {
 fn wave0_a_row_derived_again_from_survivors() {
     wave0_case(
         "diamond",
-        ".decl reach(a: number, b: number) no_reach\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol)\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl reach(a: number, b: number) no_reach cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &[("a.py", "from b import x\nfrom c import y\n"), ("b.py", "from d import z\n"), ("c.py", "from d import z\n"), ("d.py", "from e import w\n"), ("e.py", "x = 1\n")],
         &[("a.py", "from c import y\n"), ("c.py", "x = 2\n"), ("c.py", "from d import z\n"), ("a.py", "from b import x\nfrom c import y\n")],
     );
@@ -801,7 +802,7 @@ fn wave0_a_compacted_start() {
     let files: Vec<(&str, &str)> = chain.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     wave0_case(
         "compact",
-        ".decl reach(a: number, b: number) no_reach\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol)\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl reach(a: number, b: number) no_reach cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &files,
         &[("m2.py", "x = 2\n"), ("m2.py", "from m3 import x\n")],
     );
@@ -1134,22 +1135,37 @@ fn cache_boundary_edits_explain_the_current_snapshot() {
 /// 0597 rung 2.11: a pass runs only on what changed in its inputs (rule 7, 0563 B). In a session, an edit that changes
 /// no root and no relation the context reads `.from` (b.py's own line) changes no input of the context, so none of its
 /// cross strata runs. Renaming the class the annotation names (a.py's `Foo`, the annotation's text unchanged) changes
-/// what the context reads `.from` its host (`defined`, a relation of every file's names, staged before the program,
-/// decision 0709: its export changes), and the row goes. Each run's rows are a full run's.
+/// what the context reads `.from` its host (`defined`, a.py's classes: a per-file relation, one document's, decision
+/// 0729 rule 2), so a.py's entry is made again, and the row goes: the cross part sees the context's located rows
+/// change. Each run's rows are a full run's.
 #[test]
 fn a_contexts_strata_run_only_on_changes_to_its_roots_and_reads() {
-    let base = crate::code_rule_dsl::fixtures::temp().with_extension("session-context");
+    contexts_strata_run_only_on_changes("defined(x: symbol)", "session-context");
+}
+
+/// The same with the context's read of its host a staged relation (`defined` `cross_file staged`, decision 0729 rule
+/// 4): every file's classes, made by its stage before the program. Renaming the class makes the stage's rows again,
+/// and the row goes, in the session and in a full run on the same store.
+#[test]
+fn a_contexts_staged_read_is_made_again_on_an_edit() {
+    contexts_strata_run_only_on_changes("defined(x: symbol) cross_file staged", "session-context-staged");
+}
+
+/// `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads` with `defined` declared as `decl`.
+fn contexts_strata_run_only_on_changes(decl: &str, name: &str) {
+    let base = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let (src, out) = (base.join("src"), base.join("out"));
     std::fs::create_dir_all(&src).unwrap();
     let rule = base.join("context.rerail");
     std::fs::write(
         &rule,
-        r#".policy "test-context" revision 1
+        format!(
+            r#".policy "test-context" revision 1
 .language python
 .mode steer
 .scope include "**/*.py"
 #include "python/ast.rerail"
-.decl defined(x: symbol)
+.decl {decl}
 defined(x) :- kind(c, "class_definition"), field(c, "name", n), text(n, x).
 .decl quoted_root(r: node)
 quoted_root(r) :- string_annotation(s), parsed(s, "annotation", r).
@@ -1161,7 +1177,8 @@ quoted_resolved(x) :- res(x).
 .context quoted of python roots quoted_root exports resolved
 .from python defined for quoted
 .from quoted resolved as res
-"#,
+"#
+        ),
     )
     .unwrap();
     std::fs::write(src.join("a.py"), "class Foo: ...\nx: \"Foo\" = 1\n").unwrap();
@@ -1189,7 +1206,7 @@ quoted_resolved(x) :- res(x).
     let report = run();
     assert_eq!(rows(), full(), "the session's rows are a full run's");
     assert!(rows().is_empty(), "Foo names no class now: {:?}", rows());
-    assert!(report.cross_changed.iter().any(|c| defined(c)), "what the context reads .from changed: {:?}", report.cross_changed);
+    assert!(report.cross_changed.iter().any(|c| c == "quoted_resolved_at"), "the context's rows changed: {:?}", report.cross_changed);
     drop(session);
     let _ = std::fs::remove_dir_all(&base);
 }

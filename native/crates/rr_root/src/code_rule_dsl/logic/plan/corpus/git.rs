@@ -519,7 +519,7 @@ pub fn metadata_only(program: &Version) -> bool {
             || super::source_languages::is_input(rel)
             // A declared relation with no producers is empty, unless a phase can supply it.
             || (program.declares(rel) && !rel.contains("__") && !program.has_input(rel))
-            || matches!(rel.as_str(), "git_view_revision_of" | "git_revision_of" | "git_object_of" | "git_inventory_child_of")
+            || crate::code_rule_dsl::logic::plan::phased::git::ANSWERS.contains(&rel.as_str())
     })
 }
 

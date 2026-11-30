@@ -71,7 +71,7 @@ ratchet_sig("lint_noqa_sec_ratchet", "UNSIGNED") :- file(".ratchet-baselines/lin
 // check_ratchet's outcomes, in its order. A missing baseline passes (require_baseline is False): the ceiling
 // is then the current count. An unreadable baseline, or one unsigned or wrongly signed, fails before any
 // comparison: a gate. Unsigned fails because --check requires a signature unless --skip-signature-check.
-.violation invalid_baseline(at: node, why: symbol) "Baseline .ratchet-baselines/lint_noqa_sec_ratchet.json: {why}"
+.violation invalid_baseline(at: node, why: symbol) cross_file "Baseline .ratchet-baselines/lint_noqa_sec_ratchet.json: {why}"
 invalid_baseline(@place(".ratchet-baselines/lint_noqa_sec_ratchet.json", 1), "unreadable") :-
     input_error(".ratchet-baselines/lint_noqa_sec_ratchet.json", k, _), k != "missing".
 invalid_baseline(@place(".ratchet-baselines/lint_noqa_sec_ratchet.json", 1), s) :-
@@ -79,14 +79,14 @@ invalid_baseline(@place(".ratchet-baselines/lint_noqa_sec_ratchet.json", 1), s) 
 .gate invalid_baseline
 
 // The ceilings. A key absent from the baseline has ceiling 0.
-.decl base(k: symbol, n: number)
+.decl base(k: symbol, n: number) cross_file
 base(k, n) :- ratchet_status("lint_noqa_sec_ratchet", "valid"), base_count(k, n).
 base(k, n) :- !file(".ratchet-baselines/lint_noqa_sec_ratchet.json"), annotations(k, n).
 
 // The ratchet. The script prints and exits 1 with no finding code; over_budget is this port's name for it.
 // It counts annotations, not finding keys: two SEC1 on one line are two annotations but one SEC1 key, which
 // is why this is a rule over the metric and not a `.budget` over SEC.
-.violation over_budget(at: node, k: symbol, n: number, max: number) "{k}: {n} exceeds the baseline's {max}"
+.violation over_budget(at: node, k: symbol, n: number, max: number) cross_file "{k}: {n} exceeds the baseline's {max}"
 over_budget(@place(".ratchet-baselines/lint_noqa_sec_ratchet.json", 1), k, n, m) :- annotations(k, n),
     base(k, m), n > m.
 over_budget(@place(".ratchet-baselines/lint_noqa_sec_ratchet.json", 1), k, n, 0) :- annotations(k, n), n > 0,

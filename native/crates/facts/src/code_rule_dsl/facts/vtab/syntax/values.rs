@@ -1038,7 +1038,18 @@ impl Source for Layered {
         let p = parts.get(self.name.as_str())?;
         self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_read(name, n, more)).map(super::super::NodeRead::Value)
     }
-    /// The base's (a part's node is read as text).
+    /// As `node_read`: the base, then each part that holds `n`'s key, each answering only a run of its atoms (the run's
+    /// `table`, decision 0706 E1). Not forwarded to the parts, every node text of a value a chunk's join read was made
+    /// as a string (7.6 M reads of an idc run, 227 ns each).
+    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: rerail_facts_base::code_rule_dsl::facts::vtab::AtomTableOf<'_>) -> Option<i64> {
+        if let Some(v) = self.base.node_atom(name, n, make, held, table) {
+            return Some(v);
+        }
+        let parts = self.values.parts.load();
+        let p = parts.get(self.name.as_str())?;
+        // The part by the node's key: its cell's document's where cells are based (`key_of`), not its high word.
+        self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_atom(name, n, make, held, table))
+    }
     /// Every node's text where it lies (`LongTexts::node_texts_in_place`), the chunk's documents' and its values': a
     /// node is found through the directory over the chunk's batch and its values (`views_over`), each document's
     /// source where it lies, as `node_read` finds it through the batch that holds its document.
@@ -1060,16 +1071,6 @@ impl Source for Layered {
         let read = dir.views.read_of(super::device_chunk::VIEW_NODE, Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>);
         why(if read.is_some() { "read in place (a layered binding)" } else { "refused: the layered directory on no device" });
         read
-    }
-    /// As `node_read`: the base, then each part that holds `n`'s key. Not forwarded, every node text a chunk's join
-    /// read took the trait's `None` and was made as a string (7.6 M reads of an idc run, 227 ns each).
-    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: (*const (), Option<&std::path::Path>)) -> Option<i64> {
-        if let Some(v) = self.base.node_atom(name, n, make, held, table) {
-            return Some(v);
-        }
-        let parts = self.values.parts.load();
-        let p = parts.get(self.name.as_str())?;
-        self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_atom(name, n, make, held, table))
     }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -1409,6 +1410,15 @@ impl Source for Layered {
     /// value's node: a value's nodes are its part's, never the batch's. Unforwarded, a chunk's every `within` test was
     /// a lookup of the node's rows (`def_outside`: 1.56 M tests at 1.6 µs on 1,000 files).
     /// The base's; a pair it does not hold may be a part's, where the relation has parts: asked as one row.
+    /// The base's claim where it holds by the source's shape: the values admitted later are rows of the same shape
+    /// (their own documents, their parents theirs), but not of the base's rows.
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> crate::code_rule_dsl::facts::vtab::OneRow {
+        use crate::code_rule_dsl::facts::vtab::OneRow;
+        match self.base.names_one_row(keyed) {
+            OneRow::Shape => OneRow::Shape,
+            OneRow::Rows | OneRow::No => OneRow::No,
+        }
+    }
     fn holds_batch(&self, cols: [usize; 2], pairs: &[i64], out: &mut [u8]) -> bool {
         if !self.base.holds_batch(cols, pairs, out) {
             return false;

@@ -172,7 +172,8 @@ pub struct Proof {
     pub(super) read: usize,
     own: bool,
     pub(super) parts: Vec<Part>,
-    /// Pairs of the read's columns its demand ties to one document (`same_document_ties`): `@doc(x) = @doc(y)`.
+    /// Pairs of the read's columns its demand ties to one document (`same_document_ties`): `@doc(x) = @doc(y)`, or
+    /// `d = @doc(y)` where one is a document column.
     ties: Vec<(usize, usize)>,
 }
 
@@ -334,7 +335,15 @@ fn derive_plans(program: &Program<'_>, plans: &[Plan]) -> Result<std::sync::Arc<
                     } else {
                         Vec::new()
                     };
-                    let ties: Vec<(T<'_>, T<'_>)> = proof.ties.iter().map(|&(x, y)| (t_of(r, read.args().nth(x).expect("a location column")), t_of(r, read.args().nth(y).expect("a location column")))).collect();
+                    // A location column is a node's (its document `@doc` of it) or a document's (decision 0729 rule 2's
+                    // `R_rr_dk` key, a `doc` column): the document itself, as the tie reads it.
+                    let all = program.columns(&plan.rel).unwrap_or_default();
+                    let document = |c: usize| crate::code_rule_dsl::typing::file_local::document_column(&plan.rel) == Some(c) || all.get(c).is_some_and(|(_, t)| t == "doc");
+                    let side = |c: usize| {
+                        let t = t_of(r, read.args().nth(c).expect("a location column"));
+                        if document(c) { t } else { T::Call("doc", vec![t]) }
+                    };
+                    let ties: Vec<(T<'_>, T<'_>)> = proof.ties.iter().map(|&(x, y)| (side(x), side(y))).collect();
                     write_demand(v, r, b, &plan.name, &head, (&plan.name, &guard), &proof.parts, &ties)?;
                 }
             }

@@ -68,10 +68,12 @@ fn ours_at(dir: &std::path::Path, out: &std::path::Path, setting: &str) -> Graph
 .language python
 .scope include \"**/*.py\", \"**/*.pyi\"
 #include \"python/references.rerail\"
-.decl edge(sp: symbol, ss: number, se: number, tp: symbol, ts: number, te: number, via: symbol)
-// The graph is by symbol (decision 0677): each definition placed on its node by reference_def.
-edge(sp, ss, se, tp, ts, te, v) :- reference_edge(s, t, v), reference_def(sn, s), node(d, sn, _, ss, se), doc(d, sp, _),
-    reference_def(tn, t), node(e, tn, _, ts, te), doc(e, tp, _).
+// The graph is by symbol (decision 0677): each definition placed on its node by reference_def, in its file's rows; an
+// edge joins two files' definitions, so it is the cross part's (decision 0729 rule 3).
+.decl def_at(d: doc, s: symbol, p: symbol, ss: number, se: number)
+def_at(d, s, p, ss, se) :- reference_def(sn, s), node(d, sn, _, ss, se), doc(d, p, _).
+.decl edge(sp: symbol, ss: number, se: number, tp: symbol, ts: number, te: number, via: symbol) cross_file
+edge(sp, ss, se, tp, ts, te, v) :- reference_edge(s, t, v), def_at(_, s, sp, ss, se), def_at(_, t, tp, ts, te).
 .decl open(p: symbol, s: number, e: number)
 open(p, s, e) :- reference_open(k), reference_def(n, k), node(d, n, _, s, e), doc(d, p, _).
 .output edge, open

@@ -589,8 +589,8 @@ impl Run {
         }
     }
 
-    /// Runs of rows in place that meet in order (`Index::joined_in_place`) as one: rows `lo..hi`, their prints
-    /// joined (prints where each has them), its fences made once; the run `merge` makes of them two at a time.
+    /// Runs of rows in place that meet in order (`Index::joined_in_place`) as one: rows `lo..hi`, their prints joined
+    /// (where each has them), its fences made once; the run `merge` makes of them two at a time.
     fn rows_joined<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], runs: &[Arc<Run>]) -> Run {
         let lo = match runs[0].ids { Ids::Rows(lo, _) => lo, Ids::List(_) => unreachable!("runs of rows in place") };
         let hi = match runs[runs.len() - 1].ids { Ids::Rows(_, hi) => hi, Ids::List(_) => unreachable!("runs of rows in place") };
@@ -1398,8 +1398,8 @@ impl Index {
     }
 
     /// `parts` (in row order) with each chain of runs of rows in place that meet in order joined into one run of rows
-    /// in place, as `Run::merge` joins two (the first's last row not past the second's first), built once: its
-    /// prints joined once and its fences made once over its rows. Joined two at a time, a run a round of a device
+    /// in place, as `Run::merge` joins two (the first's last row not past the second's first), built once: its prints
+    /// joined once and its fences made once over its rows. Joined two at a time, a run a round of a device
     /// fixpoint was built again at each join, its rows' every round over.
     fn joined_in_place<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], parts: Vec<Arc<Run>>) -> Vec<Arc<Run>> {
         let meets = |a: &Run, b: &Run| match (&a.ids, &b.ids) {
@@ -1437,8 +1437,8 @@ impl Index {
     }
 
     /// `parts` merged into one, as `merged` merges them (runs of rows in place that meet joined first, then by the
-    /// order on `cols`, then id), each id's key read once: its values on `cols`,
-    /// into arrays the merges compare, smallest runs first. No row is read while they merge.
+    /// order on `cols`, then id), each id's key read once: its values on `cols` (an order is by value, decision
+    /// 0187 P1), into arrays the merges compare, smallest runs first. No row is read while they merge.
     fn merged_keyed<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], parts: Vec<Arc<Run>>) -> Run {
         let mut joined = Self::joined_in_place(data, k, cols, parts);
         if joined.len() == 1 {

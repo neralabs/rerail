@@ -1900,6 +1900,11 @@ fn kept_identities(store: &ContentStore, what: &str, key: [u8; 32], named: &mut 
         return Ok(k);
     }
     let made = make()?;
+    // None (a program with no strata): nothing to read back, and kept facts without a row read as none kept, so
+    // keeping them would write them again in every warm run.
+    if made.is_empty() {
+        return Ok(made);
+    }
     let mut facts = crate::code_rule_dsl::logic::program_facts::Facts::new();
     facts.insert("frame_ident".to_owned(), made.iter().map(|(name, ident)| vec![str(name), str(&hex(ident))].into()).collect());
     keep_facts(store, &key, &facts);

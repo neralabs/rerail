@@ -162,6 +162,7 @@ fn shared_of(v: &Version, made_by_parts: &BTreeSet<&str>) -> BTreeSet<String> {
         .chain(v.fact_names())
         .chain(v.qualifiers().into_keys())
         .chain(v.tapes().into_keys())
+        .chain(v.docs().into_keys())
         .chain(v.demand())
         .collect();
     shared.extend(named.into_iter().filter(|r| !made_by_parts.contains(r.as_str())));
@@ -249,6 +250,9 @@ impl ProgramFields for Selected<'_> {
     fn tapes(&self) -> BTreeMap<String, BTreeSet<usize>> {
         self.v.tapes().into_iter().filter(|(r, _)| self.has(r)).collect()
     }
+    fn docs(&self) -> BTreeMap<String, BTreeSet<usize>> {
+        self.v.docs().into_iter().filter(|(r, _)| self.has(r)).collect()
+    }
     fn lattice(&self) -> BTreeMap<String, front::ast::LatticeDecl> {
         self.v.lattice().into_iter().filter(|(r, _)| self.has(r)).collect()
     }
@@ -302,8 +306,9 @@ fn per_relation(p: &dyn ProgramFields, pick: &dyn Fn(&str) -> bool) -> String {
     }).collect();
     let qualifiers: Vec<_> = p.qualifiers().into_iter().filter(|(r, _)| pick(r)).collect();
     let tapes: Vec<_> = p.tapes().into_iter().filter(|(r, _)| pick(r)).collect();
+    let docs: Vec<_> = p.docs().into_iter().filter(|(r, _)| pick(r)).collect();
     let demand: Vec<_> = p.demand().into_iter().filter(|r| pick(r)).collect();
-    format!("{:?}", (decls, nullary, lattice, facts, qualifiers, tapes, demand))
+    format!("{:?}", (decls, nullary, lattice, facts, qualifiers, tapes, docs, demand))
 }
 
 /// `common` with what every part's header holds of the program's relations: the shared ones' fields (`shared_of`)
@@ -344,6 +349,7 @@ struct RelFields {
     facts: Option<Vec<front::List<Value>>>,
     qualifiers: Option<BTreeSet<String>>,
     tapes: Option<BTreeSet<usize>>,
+    docs: Option<BTreeSet<usize>>,
     /// Its places in the demand list.
     demand: Vector<usize>,
 }
@@ -376,6 +382,9 @@ impl ByRelation {
         }
         for (r, t) in v.tapes() {
             m.entry(r).or_default().tapes = Some(t);
+        }
+        for (r, t) in v.docs() {
+            m.entry(r).or_default().docs = Some(t);
         }
         for (i, r) in v.demand().into_iter().enumerate() {
             m.entry(r).or_default().demand.push(i);
@@ -434,6 +443,7 @@ fn state_fields(b: &mut Builder<'_>, own: &dyn ProgramFields, shared: &dyn Progr
     b.fields().set_field(Field::Lattice(&own.lattice()));
     b.fields().set_field(Field::Qualifiers(&own.qualifiers()));
     b.fields().set_field(Field::Tapes(&own.tapes()));
+    b.fields().set_field(Field::Docs(&own.docs()));
     b.fields().set_field(Field::Demand(&own.demand()));
     // A shared field as `shared` holds it, or none where `whole` holds it alike.
     macro_rules! shared {
@@ -574,7 +584,7 @@ impl Prepared {
 }
 
 pub fn hex(bytes: &[u8]) -> String {
-    rerail_prof::code_rule_dsl::prof::lower_hex(&bytes[..])
+    rerail_prof::code_rule_dsl::prof::lower_hex(bytes)
 }
 
 pub fn unhex(text: &str) -> Option<[u8; 32]> {
@@ -810,6 +820,7 @@ fn merge_header(all: &mut Builder<'_>, before: &Selected<'_>, after: &dyn Progra
     map!(lattice, Lattice, |v| v);
     map!(qualifiers, Qualifiers, |v| v);
     map!(tapes, Tapes, |v| v);
+    map!(docs, Docs, |v| v);
     map!(natives, Natives, |mut n: front::ast::Native| {
         n.rename_reads(rename);
         n
@@ -1530,13 +1541,6 @@ pub fn run(version: Arc<Version>, factorize: bool, dialect: crate::code_rule_dsl
                 }
                 if let Some(cols) = split.locations.get(r) {
                     word(r, format!("part:loc={}", cols.iter().map(usize::to_string).collect::<Vec<_>>().join(",")));
-                }
-                // Its path keys (decision 0665): a part places by them as by its locations.
-                if let Some(cols) = split.path_keys.get(r) {
-                    word(r, format!("part:key={}", cols.iter().map(usize::to_string).collect::<Vec<_>>().join(",")));
-                }
-                if let Some(cols) = split.paths.get(r) {
-                    word(r, format!("part:path={}", cols.iter().map(usize::to_string).collect::<Vec<_>>().join(",")));
                 }
             }
             for r in &read_elsewhere {

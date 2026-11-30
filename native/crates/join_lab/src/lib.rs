@@ -113,7 +113,7 @@ impl Wave {
                 "unresolved" => w.unresolved = num(rest)?,
                 "unbound" => w.unbound = num(rest)?,
                 // Where they lie, and a few of them: what a capture's reader looks into.
-                "unresolved_in" => {}
+                "unresolved_in" | "unbound_in" => {}
                 // `label <shape> rule_<key> <work> [<stratum>]`: a shape's name may hold spaces, its rule's never.
                 "label" => {
                     let words: Vec<&str> = rest.split(' ').collect();

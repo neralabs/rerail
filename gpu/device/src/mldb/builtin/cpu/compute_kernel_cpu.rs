@@ -195,12 +195,17 @@ impl CpuSharedEvent {
     }
 }
 
-/// `allocUninitializedArraySync`: memory for `length` elements (at least 16 bytes, as on Metal), zeroed.
+/// `allocUninitializedArraySync`: memory for `length` elements (at least 16 bytes, as on Metal), its bytes whatever
+/// the allocator gives.
 pub fn alloc_uninitialized_array_sync<T>(_device: &CpuDevice, length: usize) -> CpuBuffer {
     let len = (length * std::mem::size_of::<T>()).max(16);
     let layout = std::alloc::Layout::from_size_align(len, 64).unwrap();
+    // Not zeroed: what reads a buffer writes it first, and one that needs zeros writes them (`lease_zeroed`). Zeroed,
+    // every new lease's pages were written once more (`alloc_zeroed`'s memset), part of the 0.14 s its allocation took
+    // of the head's on-CPU time on m3's `all`. Checked (2026-11-29): each new buffer filled with 0xA5, the device,
+    // accel, blocks, setfix and calls tests and the head's findings on `all` were unchanged.
     // SAFETY: a non-zero size.
-    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+    let ptr = unsafe { std::alloc::alloc(layout) };
     assert!(!ptr.is_null(), "out of memory for a {len}-byte buffer");
     CpuBuffer(Arc::new(Allocation { ptr, len: len as u64, layout: Some(layout) }))
 }

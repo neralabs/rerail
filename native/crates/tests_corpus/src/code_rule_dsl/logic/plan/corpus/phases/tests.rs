@@ -49,7 +49,7 @@
         std::fs::write(lib.join("c.pyi"), "def fc() -> None: ...\n").unwrap();
         let out = dir.join("out");
         crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-        let reader = "#include \"core.rerail\"\n.decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)\n.decl lib(m: symbol)\nlib(m) :- sources__library(_, m, _, _).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output lib, defs\n";
+        let reader = "#include \"core.rerail\"\n.decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)\n.decl lib(m: symbol) cross_file\nlib(m) :- sources__library(_, m, _, _).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output lib, defs\n";
         let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(reader).unwrap()).unwrap();
         let run = || crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::Value::Null).unwrap();
         let rows = |rel: &str| {
@@ -91,7 +91,7 @@
         std::fs::write(site.join("__init__.py"), "def fu():\n    return 1\n").unwrap();
         let out = dir.join("out");
         crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-        let reader = "#include \"core.rerail\"\n.decl sources__source_library(p: symbol)\n.decl srclib(p: symbol)\nsrclib(p) :- sources__source_library(p).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output srclib, defs\n";
+        let reader = "#include \"core.rerail\"\n.decl sources__source_library(p: symbol)\n.decl srclib(p: symbol) cross_file\nsrclib(p) :- sources__source_library(p).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output srclib, defs\n";
         let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(reader).unwrap()).unwrap();
         let report = crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::Value::Null).unwrap();
         let rows = |rel: &str| {
@@ -251,7 +251,8 @@ base(x, b) :- kind(n, "class_definition"), field(n, "name", i), text(i, x), fiel
 .export anc
 .decl p1__def(s: symbol, k: symbol)
 .decl p1__base(s: symbol, b: symbol)
-.decl anc(s: symbol, a: symbol)
+// Of p1's exports alone, no document's: the run's (decision 0729 rule 3).
+.decl anc(s: symbol, a: symbol) cross_file
 anc(s, a) :- p1__base(s, a), p1__def(a, _).
 anc(s, a) :- anc(s, b), p1__base(b, a).
 "#;
@@ -327,14 +328,15 @@ anc(s, a) :- anc(s, b), p1__base(b, a).
         std::fs::write(phases.join("s.rerail"), r#"#include "core.rerail"
 .phase s
 .export hit
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q).
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q), docof(i, d).
 .decl stub_dir(b: symbol)
 stub_dir(b) :- dir_entry("stubs", w, 1), b = cat("stubs/", w).
-.decl hit(q: symbol, l: symbol, b: symbol)
-hit(q, "declarations", "") :- want(q).
-hit(q, "stubs", b) :- want(q), dir_entry(b, q, 1), stub_dir(b).
-.decl listed(d: symbol)
+// A listing joined with a file's imports is the cross part's (decision 0729, RR323).
+.decl hit(q: symbol, l: symbol, b: symbol) cross_file
+hit(q, "declarations", "") :- want(_, q).
+hit(q, "stubs", b) :- want(_, q), dir_entry(b, q, 1), stub_dir(b).
+.decl listed(d: symbol) cross_file
 listed(d) :- hit(_, "stubs", d), dir_entry(d, _, _).
 "#).unwrap();
         let out = dir.join("out");
@@ -359,14 +361,15 @@ listed(d) :- hit(_, "stubs", d), dir_entry(d, _, _).
         std::fs::write(src.join("main.py"), "import gamma\n").unwrap();
         std::fs::write(src.join("rerail.env"), "python.typeshed = stubs\n").unwrap();
         let program = r#"#include "core.rerail"
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), q = "gamma".
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), q = "gamma", docof(i, d).
 .decl sd(b: symbol)
 sd("stubs/types-gamma").
-.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol)
-dbg_try(q, "stubs", b, q) :- want(q), dir_entry(b, q, 1), sd(b).
-dbg_try(q, "decl", "", q) :- want(q).
-.decl listed(d: symbol)
+// A listing joined with a file's rows is the cross part's, as the request it makes (decision 0729, RR323).
+.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol) cross_file
+dbg_try(q, "stubs", b, q) :- want(_, q), dir_entry(b, q, 1), sd(b).
+dbg_try(q, "decl", "", q) :- want(_, q).
+.decl listed(d: symbol) cross_file
 listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 .output dbg_try
 "#;
@@ -393,14 +396,15 @@ listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
         std::fs::create_dir_all(src.join("stubs/types-gamma/gamma")).unwrap();
         std::fs::write(src.join("main.py"), "import gamma\n").unwrap();
         let program = r#"#include "core.rerail"
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), q = "gamma".
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), q = "gamma", docof(i, d).
 .decl sd(b: symbol)
 sd("stubs/types-gamma").
-.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol)
-dbg_try(q, "stubs", b, q) :- want(q), dir_entry(b, q, 1), sd(b).
-dbg_try(q, "decl", "", q) :- want(q).
-.decl listed(d: symbol)
+// A listing joined with a file's rows is the cross part's, as the request it makes (decision 0729, RR323).
+.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol) cross_file
+dbg_try(q, "stubs", b, q) :- want(_, q), dir_entry(b, q, 1), sd(b).
+dbg_try(q, "decl", "", q) :- want(_, q).
+.decl listed(d: symbol) cross_file
 listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 .output dbg_try
 "#;
@@ -427,14 +431,15 @@ listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
         std::fs::write(phases.join("s2.rerail"), r#"#include "core.rerail"
 .phase s2
 .export dbg_try
-.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol)
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q).
+// A listing joined with a file's imports is the cross part's (decision 0729, RR323).
+.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol) cross_file
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q), docof(i, d).
 .decl sd(b: symbol)
 sd(b) :- r = "stubs", dir_entry(r, w, 1), b = cat(r, "/", w).
-dbg_try(q, "declarations", "", q) :- want(q), q = "gamma".
-dbg_try(q, "stubs", b, q) :- want(q), dir_entry(b, q, 1), sd(b).
-.decl listed(d: symbol)
+dbg_try(q, "declarations", "", q) :- want(_, q), q = "gamma".
+dbg_try(q, "stubs", b, q) :- want(_, q), dir_entry(b, q, 1), sd(b).
+.decl listed(d: symbol) cross_file
 listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 "#).unwrap();
         let out = dir.join("out");
@@ -457,23 +462,24 @@ listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 .export asked_at by_path 1, ask_in by_path, answer by_key, resolved by_key
 .decl asked_at(p: symbol, k: symbol)
 asked_at(p, @cat(m, x)) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
-.decl imp(m: symbol, x: symbol)
-imp(m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x).
-.decl asked(m: symbol, x: symbol)
-asked(m, x) :- imp(m, x).
-asked(m2, y) :- asked(m, x), k = @cat(m, x), forward(k, m2, y).
-.decl ask_in(p: symbol, x: symbol)
-.decl module_path(m: symbol, p: symbol)
-module_path(m, p) :- doc(_, p, m).
-ask_in(p, x) :- asked(m, x), module_path(m, p).
+.decl imp(d: doc, m: symbol, x: symbol)
+imp(d, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d).
+// The asks, followed across files: each to the file of the module it names (decision 0729 rule 3).
+.decl asked(m: symbol, x: symbol) cross_file
+asked(m, x) :- imp(_, m, x).
+asked(m2, y) :- asked(m, x), k = @cat(m, x), forward(_, k, m2, y).
+.decl ask_in(p: symbol, x: symbol) cross_file
+.decl module_path(d: doc, m: symbol, p: symbol)
+module_path(d, m, p) :- doc(d, p, m).
+ask_in(p, x) :- asked(m, x), module_path(_, m, p).
 .decl q__ask_in(p: symbol, x: symbol)
-.decl answer(k: symbol, q: symbol)
-answer(@cat(m, x), @cat(m, t)) :- doc(d, p, m), q__ask_in(p, x), kind(f, "function_definition"), docof(f, d), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
-.decl forward(k: symbol, m2: symbol, y: symbol)
-forward(@cat(m, x), m2, x) :- doc(d, p, m), q__ask_in(p, x), kind(s, "import_from_statement"), docof(s, d), field(s, "module_name", mn), text(mn, m2), child(s, w, _), kind(w, "wildcard_import").
-.decl resolved(k: symbol, q: symbol)
-resolved(k, q) :- answer(k, q).
-resolved(k, q) :- forward(k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
+.decl answer(k: symbol, q: symbol, d: doc)
+answer(@cat(m, x), @cat(m, t), d) :- doc(d, p, m), q__ask_in(p, x), kind(f, "function_definition"), docof(f, d), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
+.decl forward(d: doc, k: symbol, m2: symbol, y: symbol)
+forward(d, @cat(m, x), m2, x) :- doc(d, p, m), q__ask_in(p, x), kind(s, "import_from_statement"), docof(s, d), field(s, "module_name", mn), text(mn, m2), child(s, w, _), kind(w, "wildcard_import").
+.decl resolved(k: symbol, q: symbol) cross_file
+resolved(k, q) :- answer(k, q, _).
+resolved(k, q) :- forward(_, k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
 "#;
 
     /// `q`'s reader: each file's names resolved through its own asks, the asks no round answered (negated: read once
@@ -482,15 +488,16 @@ resolved(k, q) :- forward(k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
 #include "core.rerail"
 .decl q__asked_at(p: symbol, k: symbol)
 .decl q__resolved(k: symbol, q: symbol)
-.decl q__answer(k: symbol, q: symbol)
+.decl q__answer(k: symbol, q: symbol, d: doc)
 .decl q__ask_in(p: symbol, x: symbol)
 .decl r(p: symbol, q: symbol)
 r(p, q) :- doc(_, p, _), q__asked_at(p, k), q__resolved(k, q).
 .decl unresolved(p: symbol, k: symbol)
 unresolved(p, k) :- doc(_, p, _), q__asked_at(p, k), !q__resolved(k, _).
-.decl answered(k: symbol, q: symbol)
-answered(k, q) :- q__answer(k, q).
-.decl asks(p: symbol, x: symbol)
+// The phase's answers and asks, read by no document: the run's rows (decision 0729 rule 3).
+.decl answered(k: symbol, q: symbol) cross_file
+answered(k, q) :- q__answer(k, q, _).
+.decl asks(p: symbol, x: symbol) cross_file
 asks(p, x) :- q__ask_in(p, x).
 .output r, unresolved, answered, asks
 "#;
@@ -663,19 +670,20 @@ ask_in(p, y) :- doc(_, p, _), g__ask_in(p, x), y = @cat(x, "x").
 #include "core.rerail"
 .phase s
 .export asked_at by_path 1, resolved by_key 1, params by_key
-.decl imp(p: symbol, m: symbol, x: symbol)
-imp(p, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
+.decl imp(d: doc, p: symbol, m: symbol, x: symbol)
+imp(d, p, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
 .decl asked_at(p: symbol, k: symbol)
-asked_at(p, @cat(m, x)) :- imp(p, m, x).
-.decl defn(m: symbol, x: symbol, t: symbol)
-defn(m, x, t) :- kind(f, "function_definition"), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t), docof(f, d), doc(d, _, m).
-.decl resolved(k: symbol, q: symbol)
-.decl module_path(m: symbol, p: symbol)
-module_path(m, p) :- doc(_, p, m).
-resolved(k, q) :- asked_at(_, k), split_dot(k, m, x), imp(p2, m2, x), module_path(m, p2), q = @cat(m2, x).
-resolved(k, k) :- asked_at(_, k), split_dot(k, m, x), defn(m, x, _).
+asked_at(p, @cat(m, x)) :- imp(_, p, m, x).
+.decl defn(d: doc, m: symbol, x: symbol, t: symbol)
+defn(d, m, x, t) :- kind(f, "function_definition"), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t), docof(f, d), doc(d, _, m).
+// An ask resolved across files: by a re-export in another module, or a definition there (decision 0729 rule 3).
+.decl resolved(k: symbol, q: symbol) cross_file
+.decl module_path(d: doc, m: symbol, p: symbol)
+module_path(d, m, p) :- doc(d, p, m).
+resolved(k, q) :- imp(_, _, m, x), k = @cat(m, x), imp(_, p2, m2, x), module_path(_, m, p2), q = @cat(m2, x).
+resolved(k, k) :- imp(_, _, m, x), k = @cat(m, x), defn(_, m, x, _).
 .decl params(q: symbol, t: symbol)
-params(@cat(m, x), t) :- defn(m, x, t).
+params(@cat(m, x), t) :- defn(_, m, x, t).
 "#;
         const READER: &str = r#"
 #include "core.rerail"
@@ -736,12 +744,13 @@ r(p, t) :- doc(_, p, _), s__asked_at(p, k), s__resolved(k, q), s__params(q, t).
 .export asked_at by_path 1, ask_in by_path, answer by_key, resolved by_key
 .decl asked_at(p: symbol, k: symbol)
 asked_at(p, @cat(m, x)) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
-.decl asked(m: symbol, x: symbol)
-asked(m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x).
-.decl ask_in(p: symbol, x: symbol)
-.decl module_path(m: symbol, p: symbol)
-module_path(m, p) :- doc(_, p, m).
-ask_in(p, x) :- asked(m, x), module_path(m, p).
+.decl asked(d: doc, m: symbol, x: symbol)
+asked(d, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d).
+// Each ask sent to the file of the module it names (decision 0729 rule 3).
+.decl ask_in(p: symbol, x: symbol) cross_file
+.decl module_path(d: doc, m: symbol, p: symbol)
+module_path(d, m, p) :- doc(d, p, m).
+ask_in(p, x) :- asked(_, m, x), module_path(_, m, p).
 .decl q__ask_in(p: symbol, x: symbol)
 .decl defn(f: node, x: symbol)
 defn(f, x) :- kind(f, "function_definition"), field(f, "name", i), text(i, x).
@@ -749,15 +758,16 @@ defn(f, x) :- kind(f, "function_definition"), field(f, "name", i), text(i, x).
 sig(f, x, t) :- defn(f, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
 .decl named(f: node, x: symbol, t: symbol)
 named(f, x, t) :- sig(f, x, t), docof(f, _).
-.decl answer(k: symbol, q: symbol)
-answer(@cat(m, x), @cat(m, t)) :- doc(d, p, m), q__ask_in(p, x), named(f, x, t), docof(f, d).
+.decl answer(k: symbol, q: symbol, d: doc)
+answer(@cat(m, x), @cat(m, t), d) :- doc(d, p, m), q__ask_in(p, x), named(f, x, t), docof(f, d).
 .decl resolved(k: symbol, q: symbol)
-resolved(k, q) :- answer(k, q).
+resolved(k, q) :- answer(k, q, _).
 "#;
 
     /// A later round's partial hits derive the rules that read the asks alone (decision 0705): the relations those
     /// read without reading an ask (`named`, a per-file relation made by three rules) are held in the file's entry
-    /// from round 1, so round 2's chunk of `m.py` runs `answer`'s rule and its copy `resolved`'s, not `named`'s, `sig`'s
+    /// from round 1, so round 2's chunk of `m.py` runs `answer`'s rule and its copy `resolved`'s (keyed by its document,
+    /// and located), not `named`'s, `sig`'s
     /// and `defn`'s. Where the split relays `named` into `answer`'s located form, the cone stops at the export it
     /// reads (`sig`), an entry's rows as well. Its
     /// constants are round 1's, not measured again (`phases::RoundsMeasured`).
@@ -770,9 +780,10 @@ resolved(k, q) :- answer(k, q).
         let q = report.phase_runs.iter().find(|r| r.name == "q").expect("q ran");
         assert_eq!(q.rounds.iter().map(|r| (r.asks, r.files - r.memo.0)).collect::<Vec<_>>(), [(1, 2), (1, 1)], "round 2 builds m.py alone");
         assert_eq!(q.rounds[0].partial_rules, 0, "round 1 has no partial hit");
-        // The rules that read the ask: `answer`'s and `resolved`'s (its copy), each at its located form (the split's
-        // `answer_at`, `resolved_at`); `named`, `sig` and `defn` are not among them.
-        assert_eq!(q.rounds[1].partial_rules, 2, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved's), named read from its entry");
+        // The rules that read the ask: `answer`'s, and `resolved`'s (its copy) keyed by the document it reads (decision
+        // 0729 rule 2: `resolved_rr_dk`) and that form's located one (`resolved_at`); `named`, `sig` and `defn` are not
+        // among them.
+        assert_eq!(q.rounds[1].partial_rules, 3, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved's), named read from its entry");
         assert_eq!((q.rounds[0].constants_measured, q.rounds[1].constants_measured), (1, 0), "round 2 reads its chunk's constants as round 1 measured them");
     }
 

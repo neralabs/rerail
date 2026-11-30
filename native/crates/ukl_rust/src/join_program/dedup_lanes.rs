@@ -225,6 +225,7 @@ where
             continue;
         }
         let doc = doc(d, e);
+        let mut units = rerail_reads::units::UnitWalk::new();
         while t < stop {
             let n = (stop - t).min(N as u32);
             // Each key column's values of the lanes' rows (0 past them, their keys not written).
@@ -232,7 +233,7 @@ where
             for j in 0..n as usize {
                 let r = t - first + j as u32;
                 for (c, &col) in v[..nk].iter_mut().zip(&p.cols) {
-                    c[j] = reads::col(&doc, k.min(reads::LAST_VIEW), r, col);
+                    c[j] = reads::col(&doc, &mut units, k.min(reads::LAST_VIEW), r, col);
                 }
             }
             let mut h = U::<N>::splat(KEY_SEED);

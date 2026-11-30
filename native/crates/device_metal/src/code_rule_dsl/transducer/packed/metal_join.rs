@@ -180,6 +180,26 @@ pub(in crate::code_rule_dsl) const TEXTFN_LTRIM_SET: u32 = 20;
 pub(in crate::code_rule_dsl) const TEXTFN_RTRIM_SET: u32 = 21;
 // `row_text_one`'s bound for `TEXTFN_NODE_TEXT` (its `256u`) is `text`'s inline bound.
 const _: () = assert!(crate::code_rule_dsl::facts::vtab::syntax::core_rr::TEXT_INLINE == 256);
+/// `join_nonempty(s, y, z)`: Y (key 2) and Z (key 4) joined by X, the separator; the other alone where one is empty.
+pub(in crate::code_rule_dsl) const TEXTFN_JOIN_NONEMPTY: u32 = 22;
+/// `nfkc(x)`: X whole where it is ASCII (NFKC's own form of it); past ASCII the host's (`TEXTFN_HOST`), as `lower`'s.
+pub(in crate::code_rule_dsl) const TEXTFN_NFKC: u32 = 23;
+/// `rr_node_name(n)`: key 5's node's name (`core_rr::node_name`), its kind's flags read in its entry (`view_kind_flags`):
+/// a `KIND_VARIABLE` kind's text whole, a `KIND_NAME` kind's less its spaces where it holds only a name's bytes; no row
+/// for another kind, a line, or a text of other bytes; past ASCII the host's (`TEXTFN_HOST`), entries with no flags too
+/// (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_NAME: u32 = 24;
+/// `rr_node_op_at(n, i)`: key 5's node's operator at place key 6 (`tree::node_operators`), its name atom read in its
+/// entry (`view_op_at`: its tape children by their codes' `KIND_OPERATOR`) and its bytes in the atoms directory; empty
+/// past its last; no row for a line; the host's where the entry holds no flags or names (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_OP_AT: u32 = 25;
+/// `rr_node_value(n)`: key 5's node's value as W reads it, its atom read in its entry (`view_value`: `ViewDoc::values`)
+/// and its bytes in the atoms directory; no row for a node with no value or a line; the host's where the entry holds no
+/// values (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_VALUE: u32 = 26;
+const _: () = assert!(rerail_reads::views::OP_UNHELD == 0xffff_fffe && rerail_reads::views::VALUE_UNHELD == 0xffff_fffe && rerail_reads::views::NO_ROW == u32::MAX);
+// `join_stages.uglykl`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`.
+const _: () = assert!(rerail_reads::views::KIND_NAME == 64 && rerail_reads::views::KIND_VARIABLE == 128 && rerail_reads::views::KIND_UNHELD == 0x10000 && rerail_reads::views::KIND_OPERATOR == 256);
 pub(in crate::code_rule_dsl) const TEXTFN_HOST: u32 = 2;
 /// A `ROW_VERDICT` stage met a symbol the atoms directory does not hold: the stratum runs on the host.
 pub(in crate::code_rule_dsl) const TEXTFN_UNHELD: u32 = 4;
@@ -206,10 +226,12 @@ pub(in crate::code_rule_dsl) fn reads_cell_documents(stage: &Stage) -> bool {
     stage.r_view == 0 && stage.v_dir == 0 && (stage.col_doc.iter().any(|&d| d != 0) || stage.par_doc.iter().any(|&d| d != 0) || stage.rng & RNG_DOC != 0)
 }
 
-/// Whether filter `stage` binds a node's preorder key (`ARITH_NODE_ORDER`), read through its `v_dir`.
+/// Whether `stage` reads a node's preorder key (`ARITH_NODE_ORDER`) through its `v_dir`: a filter's bind, or a call
+/// its row program reads (`CALL`, a stage of any mode).
 pub(in crate::code_rule_dsl) fn reads_node_orders(stage: &Stage) -> bool {
-    stage.mode == FILTER
-        && (0..(stage.nbinds as usize).min(stage.bind_kind.len())).any(|b| stage.bind_kind[b] == BIND_ARITH && stage.arith.get(stage.bind_idx[b] as usize).is_some_and(|a| a[0] == ARITH_NODE_ORDER))
+    let order = |j: u32| stage.arith.get(j as usize).is_some_and(|a| a[0] == ARITH_NODE_ORDER);
+    let bound = stage.mode == FILTER && (0..(stage.nbinds as usize).min(stage.bind_kind.len())).any(|b| stage.bind_kind[b] == BIND_ARITH && order(stage.bind_idx[b]));
+    bound || (0..(stage.ncols as usize).min(stage.col_kind.len())).any(|k| matches!(stage.col_kind[k], CALL | CALLED) && order(stage.col_idx[k]))
 }
 
 /// A held text's form (`setfix::device`'s `deferred`, beside `CAT_DOT` and `CAT_PLAIN`): a node's text (`OPND_NODE`).
@@ -220,6 +242,11 @@ pub(in crate::code_rule_dsl) const ARENA_TEXT: i64 = i64::MIN;
 /// A program column's or a bind's source: a candidate's column, or the binding's slot.
 pub(in crate::code_rule_dsl) const RIGHT: u32 = 0;
 pub(in crate::code_rule_dsl) const LEFT: u32 = 1;
+/// A program column computed per row: arithmetic entry `col_idx` (`Stage::arith`), a fused call's
+/// (`rowcode::Word::Call`); 0 where it has none (an overflow, a node the view does not number).
+pub(in crate::code_rule_dsl) const CALL: u32 = 2;
+/// Whether arithmetic entry `col_idx` has a value for the row, 1 or 0 (`rowcode::Word::Has`), which the program tests.
+pub(in crate::code_rule_dsl) const CALLED: u32 = 3;
 /// A bind's value: a program column, a parameter, or a candidate's column as it is.
 pub(in crate::code_rule_dsl) const BIND_COLUMN: u32 = 0;
 pub(in crate::code_rule_dsl) const BIND_PARAM: u32 = 1;
@@ -812,9 +839,10 @@ impl DevRel {
 
     /// `words` 64-bit words a raw mode reads (not a relation), given by `fill`.
     pub(in crate::code_rule_dsl) fn words(words: usize, fill: impl FnOnce(&mut [i64])) -> Result<DevRel, Error> {
-        let buffer = Held::new(8 * words.max(1))?;
+        let mut buffer = Held::new(8 * words.max(1))?;
         // SAFETY: the buffer holds at least `words` values, and nothing else refers to it yet.
         fill(unsafe { std::slice::from_raw_parts_mut(buffer.buffer.contents().cast::<i64>(), words) });
+        buffer.wrote(8 * words);
         Ok(DevRel::raw(buffer, words))
     }
 
@@ -1156,6 +1184,11 @@ pub(in crate::code_rule_dsl) struct Screen {
     pub(in crate::code_rule_dsl) key: u32,
 }
 
+/// `def_unit`'s slot in a document's first rows (`views::UNIT_VIEW`, the last), which `join_stages.uglykl`'s
+/// `UNIT_VIEW` (20) names and the join program's Rust reads (`join_program::UNIT_VIEW`).
+const UNIT_VIEW: usize = rerail_reads::views::UNIT_VIEW;
+const _: () = assert!(UNIT_VIEW == 20 && matches!(rerail_reads::views::VIEWS[UNIT_VIEW].as_bytes(), b"view_unit"));
+
 /// Where a walked axis's stage holds its axis (`HasWalk::axis`): its set size's (`Stage::v_nset`) top two bits, as
 /// the join programs read it (`HAS_AXIS`).
 pub(in crate::code_rule_dsl) const HAS_AXIS: u32 = 30;
@@ -1177,10 +1210,12 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
         // row by its id (4).
         // The `node` view by its kind (5): its batches' lists, by its table (`KindTable`, in the directory's block).
+        // `def_unit` by its unit (6): the unit's nodes.
         stage.v_parent = match ix.walk {
             1 => 1,
             4 => 2,
             5 => 3,
+            6 => 4,
             _ => 0,
         };
         if ix.walk == 5 {
@@ -1466,6 +1501,7 @@ impl Table {
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<u8>().add(t.at as usize).cast::<i64>(), slots.max(1)) };
         out.fill(0);
         out[..values.len()].copy_from_slice(values);
+        // Its bytes are written already in its slab's: a slab's words are all the host's (`Words::zeroed`'s `wrote`).
         Ok(t)
     }
 
@@ -1473,7 +1509,8 @@ impl Table {
     #[cfg(test)]
     pub(in crate::code_rule_dsl) fn of_rows(slots: usize, rows: &[i64]) -> Result<Table, Error> {
         let n = rows.len() / slots;
-        let t = Table::new(slots, n)?;
+        let mut t = Table::new(slots, n)?;
+        std::sync::Arc::get_mut(&mut t.buffer).expect("a new table's own buffer").wrote(8 * slots * t.cap);
         // SAFETY: the buffer holds `slots * cap` values, and nothing else refers to it yet.
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots * t.cap) };
         for (i, row) in rows.chunks(slots).enumerate() {
@@ -1564,8 +1601,10 @@ impl WordsSlab {
 
 impl Words {
     pub(in crate::code_rule_dsl) fn zeroed(len: usize) -> Result<Words, Error> {
-        let held = std::sync::Arc::new(Held::new((4 * len).max(4))?);
-        let w = Words { held, at: 0, len };
+        let mut held = Held::new((4 * len).max(4))?;
+        // Zeroed below, by the host: every byte its holder wrote (a capture reads a buffer's words in those alone).
+        held.wrote(4 * len);
+        let w = Words { held: std::sync::Arc::new(held), at: 0, len };
         if len > 0 {
             // SAFETY: the buffer's `len` words, new: no command buffer uses them yet.
             unsafe { std::ptr::write_bytes(w.word(0), 0, len) };
@@ -1582,6 +1621,12 @@ impl Words {
     fn whole(&self) -> &Buffer {
         assert_eq!(self.at, 0, "a slab's words bound as a buffer of their own");
         &self.held.buffer
+    }
+
+    /// Its held buffer, words of their own as `whole`'s: what a capture reads of them (its bytes written).
+    fn held(&self) -> &Held {
+        assert_eq!(self.at, 0, "a slab's words read as a buffer of their own");
+        &self.held
     }
 
     /// Its byte `off`'s place in its buffer.
@@ -1720,15 +1765,87 @@ fn text_arena_max() -> usize {
 /// found at its host address (`rerail_blocks::ledger::Tracked`). A submission that binds it holds it, so what drops it
 /// while queued work reads it (an arena, a room, a sort's) lets it go only once that work completes; and a job's
 /// buffers in it are ones the ledger knows (`Pass::hold_for_later`'s check), as a block's and a lease's are.
-type Reservation = rerail_blocks::ledger::Tracked<rerail_device::device::Reserved>;
+type Reservation = rerail_blocks::ledger::Tracked<Recycled>;
+
+/// A reservation that, let go (once the work that read it completed: `Tracked`), waits for the next of its size
+/// (`IDLE_RESERVED`) instead of being unmapped: a batch's arena was 4 GB of address space reserved, mapped and
+/// unmapped each batch, about 0.36 s of the head's on-CPU 52.5 s on m3's `all` (2026-11-28). Its pages hold what
+/// its last user wrote: nothing reads a reservation's bytes before it writes them (a header, a claim's counts and
+/// tables, a canonical table, a sort's histogram: each written or cleared by its own setup or kernels). Checked so
+/// (2026-11-29): each reused one's mapped bytes filled with 0xA5, this crate's tests passed and the head's findings on
+/// m3's `all` were the same rows.
+pub(in crate::code_rule_dsl) struct Recycled {
+    reserved: Option<rerail_device::device::Reserved>,
+    key: IdleKey,
+}
+
+/// What an idle reservation is taken for: its address space's bytes, whether the host reads it, and its device's
+/// backend. A test's join device may be Metal for one batch and the CPU for the next: a Metal reservation's address is
+/// a GPU address, which the CPU's kernels cannot follow (one was taken by a CPU batch, whose scan wrote at it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IdleKey {
+    bytes: usize,
+    host_reads: bool,
+    device: std::mem::Discriminant<rerail_device::device::Device>,
+}
+
+impl std::ops::Deref for Recycled {
+    type Target = rerail_device::device::Reserved;
+    fn deref(&self) -> &rerail_device::device::Reserved {
+        self.reserved.as_ref().expect("a reservation until dropped")
+    }
+}
+
+impl Drop for Recycled {
+    fn drop(&mut self) {
+        let Some(r) = self.reserved.take() else { return };
+        let mut idle = IDLE_RESERVED.lock().expect("the idle reservations");
+        let held: usize = idle.iter().map(|(_, r)| r.mapped()).sum();
+        if idle.len() < IDLE_RESERVED_MAX && held + r.mapped() <= IDLE_RESERVED_BYTES {
+            idle.push((self.key, r));
+        }
+    }
+}
+
+/// Reservations let go, the last let go last: the next `reserve` of the same (`IdleKey`) takes one (a batch's arena, a
+/// text arena, a sort's room).
+// state: bookkeeping (address space the process keeps mapped between batches, as a device pool's idle buffers)
+static IDLE_RESERVED: std::sync::Mutex<Vec<(IdleKey, rerail_device::device::Reserved)>> = std::sync::Mutex::new(Vec::new());
+/// At most this many idle reservations, and this many of their mapped bytes.
+const IDLE_RESERVED_MAX: usize = 16;
+const IDLE_RESERVED_BYTES: usize = 256 << 20;
+
+/// Unmaps the idle reservation let go first (`rerail_accel::gpu::shared::set_evictor`): whether there was one. Never
+/// waits for the lock (an evictor is called from inside allocations).
+fn evict_idle_reserved() -> bool {
+    let Ok(mut idle) = IDLE_RESERVED.try_lock() else { return false };
+    if idle.is_empty() {
+        return false;
+    }
+    let gone = idle.remove(0);
+    drop(idle);
+    drop(gone);
+    true
+}
 
 /// `rerail_device::device::reserve`, its `bytes` of address space tracked from its first byte (a buffer the host
-/// cannot read is found by no address: nothing binds it by one).
+/// cannot read is found by no address: nothing binds it by one): an idle one of the same (`Recycled`), mapped to
+/// `mapped` at least, where there is one.
 fn reserve(device: &rerail_device::device::Device, bytes: usize, mapped: usize, host_reads: bool) -> Result<Reservation, Error> {
-    let r = rerail_device::device::reserve(device, bytes, mapped, host_reads).map_err(|_| Error::BackendCapacity)?;
+    static EVICTOR: std::sync::Once = std::sync::Once::new();
+    EVICTOR.call_once(|| rerail_accel::gpu::shared::set_evictor(evict_idle_reserved));
+    let key = IdleKey { bytes, host_reads, device: std::mem::discriminant(device) };
+    let idle = {
+        let mut idle = IDLE_RESERVED.lock().expect("the idle reservations");
+        idle.iter().rposition(|(k, _)| *k == key).map(|i| idle.remove(i).1)
+    };
+    let r = match idle {
+        Some(r) if r.map(mapped).map_err(|_| Error::BackendCapacity)? => r,
+        _ => rerail_device::device::reserve(device, bytes, mapped, host_reads).map_err(|_| Error::BackendCapacity)?,
+    };
     let base = r.buffer().contents().cast::<u8>();
     let len = if base.is_null() { 1 } else { bytes };
-    Ok(rerail_blocks::ledger::Tracked::new(r, base, len))
+    Ok(rerail_blocks::ledger::Tracked::new(Recycled { reserved: Some(r), key }, base, len))
 }
 
 impl Arena {
@@ -2530,22 +2647,37 @@ impl Batch {
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 1, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
-    /// `rel`, the `node` or `child` view read in place, probed by its id (column 1, with any others): no index of it is
+    /// `rel`, the `node`, `child` or `def_unit` view read in place, probed by its id (column 1, `def_unit`'s 0, with any
+    /// others): no index of it is
     /// built, as a stage finds the id's document and node (`view_number`) and its one row there, the others checked on
     /// it, as the host's probe by a node's own id (`Batch::node_hint`). A `Loc` view (`line`, `end_line`, `col`,
     /// `docof`) by its id (column 0): the id's position (`view_loc_number`), its one row (decision 0706 step 0: `docof`
     /// by `n`, or by `n` and `d`, is `d = file(n)`, read). `None` for any other relation or key.
     pub(in crate::code_rule_dsl) fn by_own(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
-        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE};
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE, VIEW_UNIT, read_kind};
         let Some(v) = &rel.view else { return Ok(None) };
         let loc = (1 + VIEW_LOC_LINE..=1 + VIEW_LOC_DOCOF).contains(&v.kind);
         // A `field` row's own id is its child's (column 2): its one row (`view_field_row`).
-        let own = if loc { 0 } else if v.kind == 1 + VIEW_FIELD { 2 } else { 1 };
-        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD || v.kind == 1 + VIEW_FIELD || loc) || !cols.contains(&own) || rel.is_has() {
+        let unit = v.kind == read_kind(VIEW_UNIT);
+        let own = if loc || unit { 0 } else if v.kind == 1 + VIEW_FIELD { 2 } else { 1 };
+        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD || v.kind == 1 + VIEW_FIELD || loc || unit) || !cols.contains(&own) || rel.is_has() {
             return Ok(None);
         }
         let home = rel.home.clone().expect("a view's relation of no columns");
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 4, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
+    }
+
+    /// `rel`, the `def_unit` view read in place, probed by its unit (column 1) alone: no index of it is built, as a
+    /// stage walks the unit's nodes on the tape (the kernels' `by_unit`, `join_program::St::by_unit`), as the host's
+    /// probe by a unit (`units::each_of_unit`). `None` for any other relation or key.
+    pub(in crate::code_rule_dsl) fn by_unit(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_UNIT, read_kind};
+        let Some(v) = &rel.view else { return Ok(None) };
+        if v.kind != read_kind(VIEW_UNIT) || cols != [1] || rel.is_has() {
+            return Ok(None);
+        }
+        let home = rel.home.clone().expect("a view's relation of no columns");
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 6, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
     /// `rel`, the `node` view read in place, probed by its kind (column 2, with any others but its id: `by_own`'s): no
@@ -4433,9 +4565,9 @@ impl Batch {
                 let reached = super::join_capture::Reached {
                     typed,
                     reached: &kit.reached,
-                    binds: [("descs", &kit.descs.buffer), ("items", &kit.items.buffer), ("phases", &kit.phases.buffer), ("segs", &kit.segs.buffer), ("scans", &kit.scans.buffer), ("sorts", &kit.sorts.buffer), ("script", &kit.script.buffer), ("ctl", r.ctl.whole()), ("counts", &kit.counts.buffer)],
-                    top: kit.top.as_ref().map(|t| t.whole()),
-                    holds: kit.hold.iter().map(|h| &h.buffer).collect(),
+                    binds: [("descs", &kit.descs), ("items", &kit.items), ("phases", &kit.phases), ("segs", &kit.segs), ("scans", &kit.scans), ("sorts", &kit.sorts), ("script", &kit.script), ("ctl", r.ctl.held()), ("counts", &*kit.counts)],
+                    top: kit.top.as_ref().map(|t| t.held()),
+                    holds: kit.hold.iter().collect(),
                     text: text.as_ref(),
                     table: table.as_ref(),
                     uses,
@@ -6163,9 +6295,9 @@ struct Job {
     format: u32,
     desc: JobDesc,
     /// Its parameter blocks: its stage, its scatter's (a witness's write), its probes, its dedup's, its row's words.
-    stage: Stage,
-    /// Boxed: a stage is 2.4 KB, and a job was 12.8 KB with them in place, moved whole at each step of its queueing
-    /// (a wave of a chunk's units queues hundreds of thousands, decision 0724 §9).
+    /// The stages boxed: a stage is 2,368 bytes, and a job holding up to five by value was 12 KB moved at each
+    /// `queue` (its `memmove` and its level's growth, 0.09 s of the head's on-CPU 55.9 s on m3's `all`).
+    stage: Box<Stage>,
     write: Option<Box<Stage>>,
     probes: Option<Box<[Stage; WITNESS_PROBES]>>,
     dedup: Option<[u32; 32]>,
@@ -6293,7 +6425,7 @@ impl Job {
             kind,
             format,
             desc: JobDesc::default(),
-            stage,
+            stage: Box::new(stage),
             write: None,
             probes: None,
             dedup: None,

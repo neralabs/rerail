@@ -100,9 +100,9 @@ impl<'a> Slice<'a> {
 }
 
 /// A probe of other processes' runs on a store: the store's path, when the probe last looked, and whether another
-/// process held the lock then. The lock file is opened for each look and closed after it: held open between looks, a
-/// probe kept every store it ever looked at open for the process's life (a test's store, removed with its test, still
-/// held: `a_tests_store_is_a_copy_of_the_template_and_goes_with_its_test`).
+/// process held its runs lock then. The lock file is opened for each look and closed after it: held open between
+/// looks, a probe kept every store it ever looked at open for the process's life (a test's store, removed with its
+/// test, still held: `a_tests_store_is_a_copy_of_the_template_and_goes_with_its_test`).
 type ProbeHeld = (std::path::PathBuf, Instant, bool);
 
 /// The machine's upkeep (decision 0442): its jobs and their scheduler, the runs under way on it, the probes of other

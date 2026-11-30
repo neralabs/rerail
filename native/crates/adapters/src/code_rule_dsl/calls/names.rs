@@ -31,20 +31,11 @@ pub struct Name(Arc<Entry>);
 
 impl Name {
     /// Interns `text` in `family`'s namespace, along with its dotted prefixes.
+    ///
+    /// The table is read through `with_shared`, not `shared`: a clone of its `Arc` a name (and a prefix) was one
+    /// shared reference count that every worker linking references wrote, among the run's most sampled frames.
     pub fn new(family: Family, text: &str) -> Self {
-        let names = crate::code_rule_dsl::logic::profile::shared::<Names>();
-        let shard = names.shard(family, text);
-        if let Some(name) = shard.read().get(family, text) {
-            return name;
-        }
-        // The parent first, in its own shard, with no lock held here.
-        let parent = text.rfind('.').map(|dot| Name::new(family, &text[..dot]));
-        let mut table = shard.write();
-        let name = table.insert(family, text, parent);
-        if table.len() > 2 * table.swept.max(SWEEP_AT) {
-            table.sweep();
-        }
-        name
+        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| names.intern(family, text))
     }
 
     /// Interns each of `texts` in `family`'s namespace, with their dotted prefixes, as `new` does one: a file's
@@ -53,12 +44,16 @@ impl Name {
     /// each took a write lock, and the parse workers summarizing their files at once waited on each other's
     /// (0465, Q334). The names come back in `texts`' order.
     pub fn new_all<'t>(family: Family, texts: impl IntoIterator<Item = &'t str>) -> Vec<Self> {
-        let names = crate::code_rule_dsl::logic::profile::shared::<Names>();
         let texts = texts.into_iter().collect::<Vec<_>>();
+        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| Self::new_all_in(names, family, &texts))
+    }
+
+    /// `new_all` in the shared object's table `names`.
+    fn new_all_in(names: &Names, family: Family, texts: &[&str]) -> Vec<Self> {
         // Every text and dotted prefix, once, by depth (its dots): a prefix's name is made before the names under it.
         let mut wanted: HashMap<&str, Option<Name>> = HashMap::default();
         let mut depths: Vec<Vec<&str>> = Vec::new();
-        for &text in &texts {
+        for &text in texts {
             let mut end = text.len();
             loop {
                 let prefix = &text[..end];
@@ -263,6 +258,22 @@ impl Names {
     /// The shard of `text` in `family`.
     fn shard(&self, family: Family, text: &str) -> &RwLock<Table> {
         &self.0[shard_index(family, text)]
+    }
+
+    /// `Name::new` in this table: `text` and its dotted prefixes.
+    fn intern(&self, family: Family, text: &str) -> Name {
+        let shard = self.shard(family, text);
+        if let Some(name) = shard.read().get(family, text) {
+            return name;
+        }
+        // The parent first, in its own shard, with no lock held here.
+        let parent = text.rfind('.').map(|dot| self.intern(family, &text[..dot]));
+        let mut table = shard.write();
+        let name = table.insert(family, text, parent);
+        if table.len() > 2 * table.swept.max(SWEEP_AT) {
+            table.sweep();
+        }
+        name
     }
 }
 

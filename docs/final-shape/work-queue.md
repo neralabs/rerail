@@ -12429,3 +12429,147 @@ Conflicts, resolved by invariant:
 
 Checked under Relax: tests-rr callable (4; the 9 measurements ignored, as on the feeder) and tests-corpus
 phases::tests (23). No Metal or farm runs.
+
+### Q600. Roll-up 172 (django-bugs 94df767cae onto Pulling-it-all-together): what the merge chose
+
+django-bugs' SIMD work (the uglykl join program and its Rust, decision 0567; t58 A's sorted rounds; the host's
+program, `device host`; 0706 E1's atom table check; the reads crate, rerail-reads), taken at the user's word, with
+the scalar joins kept the CPU's default.
+
+The CPU's joins: scalar by default. The join program runs on the CPU only where a run asks for it
+(`RERAIL_CPU_JOINS=program`, `placement::host_joins`); the user's choice, 2026-11-27.
+
+Reconciled with the hub's later shape:
+- The paged directory (Chunk node numbers step 1): the join stages' and the Rust's next-document reads
+  (`view_rows(d)[a+1]`) go through `view_rows_end`, the m-th row's next in order (`ViewDir::row_at`, `first_of`);
+  the made reads index the block's rows by `row_at`.
+- Decision 0697's codes directory: every view read in join_stages.uglykl takes `view_codes(d)`; the Rust reads a
+  node's kind and field from the codes home (`Doc::codes`, `code_item` by the tape's `CodesLang`); the codes home's
+  device address is its host address with no process device. view.h regenerated from the merged CLIF.
+- 0187 P1, no order tags: django's runs joined in place (`rows_joined`, `merged_keyed`) and its tests carry no tags;
+  the device's set keys and HeadKeyP are the hub's, tag-free; FINDS_WALK (17fd16d862) kept.
+- 0706 E1 moves into `Source::node_atom`, which takes the run's atom table (`AtomTableOf`): a batch's atoms answer
+  only a run whose table they are (the same table, or the same database); `node_text_atom` is gone.
+- The join program's digests (`JOIN_PROGRAM`) are the merged source's.
+
+Fixes the merge needed: git kept both sides' copy of moved items (HeadKey/run_key/head_bounds, node_txt,
+`col_bounds` twice, `Looped::bounds` twice, the chunk-ids test's closing brace); `Shared::host` gets `statics`; two
+setfix hunks (the lot's sorted runs; the Component's `device_host`) brought to django's side. field_reads' atom tests
+pass the store's table, and check another store's run gets none. `Atoms::share`'s doc back on it.
+
+Checked under Relax: rerail-reads, rerail-ukl-rust, rerail-clif (19), rerail-setfix (150), tests-lang syntax (113:
+the_join_programs_view_reads_are_the_jits, an_ids_document_and_local_id..., the_kernels_directory_searches...),
+tests-corpus base_tests (54) and phases (23), tests-logic native (20) and plan (113, one thread), tests-rr
+program_image (54), device crate's join_rust digests. No Metal, farm or clippy runs.
+
+### Q601. Roll-up 173 (final-rerail-shape 0a6b97fc04 onto Pulling-it-all-together): what the merge chose
+
+final-rerail-shape's own merge of django-bugs (as roll-up 172 took it), and its new work: `nearest(n, a, set, c)`
+(a node's nearest member and the member's child that holds it, one sweep of the tape, `within::NearestChild`) and
+`nearest_in_field`, read by the Python and tsx libraries; a job started inside another's evaluation launches in
+its own (decision 0386, the launch ledger per job); a layered source's filter its base's scan.
+
+Conflicts, resolved by invariant:
+- Decision A: the one-row reads stay removed. The feeder's `row_column`, `read_one_at`, `read_many_at` (Layered,
+  the within axis, the new NearestChild), the walk's `read_lookup`/`cands::read_one`, `part_row` and `PART_ROW`
+  (their helpers), and the chunk-read tests are not taken. `filter_eq` and its test are the hub's already.
+- The unframed chunk's ask keeps the hub's `rowcode::Ask` form and takes the feeder's additions as `flush` has
+  them: its asks counted (`count_asks`) and the run marked CHUNK.
+- python/names.rerail is the hub's (decision 0677 split it); the feeder's `def_outside` by `nearest_in_field` goes
+  to python/scopes.rerail, where the rule lives.
+- Csr literals and the tally: field order only.
+
+Fix the merge needed: cut_tests' chunk-ask check reads the hub's hash ask (kind 2, `cands::ask_derived_chunk`),
+not the feeder's kind 3.
+
+Checked under Relax: check of rerail-facts, rerail-setfix, rerail-tests-lang; rerail-setfix (150), tests-lang
+syntax (113), tests-corpus base_tests (55) and phases (23), tests-logic native (20), tests-rr tape_tests (21, two
+threads: four passed too but its peak passed the 12 GB cap), tape-format tape (17). No Metal, farm or clippy runs.
+
+### Q602. Roll-up 174 (django-bugs 0168f1c171 onto Pulling-it-all-together): what the merge chose
+
+django-bugs' two: decision 0706 step 0 (a stage probing the `node` view by its kind reads its batches' lists
+through a table in the directory's block, `KindTable`, no index of the view built; layered too, one table a
+directory), and a measurement aid (seed_specs counts each rule offered to the build ahead or left out, and why).
+
+Reconciled with the hub's decision 0700 (the node view's rows by kind made per kind, at its first lookup, 4 bytes a
+match) and the paged directory, by invariant:
+- The table's segments are the batches' per-kind lists themselves (`Batch::by_kind`, made once a batch and shared
+  with the CPU's lookups), every kind of the batches' dialects, as a stage may probe any. A segment holds the rows
+  of the directory's batches before its own (`KindSeg::row_base`, was `doc_base`): `views_over` numbers a batch's
+  rows past them, so a candidate's row is `row_base + list[q - v]`, in the uglykl and its Rust (join_program) alike.
+  The feeder's `view_rows(d)[doc_base + document].rows[0] + local` indexed the directory by document order, which
+  the paged directory no longer is, and needed the 12-byte `[document, local, node]` lists 0700 removed.
+- The join program's digests (`JOIN_PROGRAM`) are the merged source's.
+
+Checked under Relax: rerail-reads, rerail-ukl-rust, rerail-setfix (150), tests-lang syntax (113), the device
+crate's join_rust digests. Not run: node_probed_by_kind_reads_its_batches_lists, which runs on Metal (no local
+Metal, no farm). No clippy runs.
+
+### Q603. Roll-up 175 (sync-integration-hub-tape 4c4a176b97 onto Pulling-it-all-together): what the merge chose
+
+sync-integration-hub-tape's five: decision 0725's spike measured further. Callable candidates give their keys'
+distinct values; the asks of the exported relations are recorded (RERAIL_ASKS: each reader's shape, keys, rows
+used, and the files answering a keyed ask), each exported relation's disposition from its asks, and probes read a
+relation's own document or node column, so every keyed ask names its file (0725: 97.6% before).
+
+No conflicts. Checked under Relax: tests-rr callable_tests (5; 9 ignored, as the feeder has them). No Metal,
+farm or clippy runs.
+
+### Q604. Roll-up 176 (Typing-support-final-shape c021b6de24 onto Pulling-it-all-together): what the merge chose
+
+Typing-support-final-shape's six: a chunk's layered source reads a node's text atom through its base and parts; a
+scalar fold's miss takes one write lock; a view's index hashes its rows' keys in one walk of its source; a
+relation's heavy values counted from rows read a row at a time; a document's sorted lows numbered in one pass; a
+word's set bit found within its byte by a table.
+
+Conflicts, resolved by invariant:
+- `Layered::node_atom`: one, the base then each part holding the node's key (Typing's), each asked with the run's
+  atom table (decision 0706 E1, the hub's) through the hub's parts API.
+- The view index's one walk is the hub's already (`v.whole()`): the hub's kept.
+- The scalar fold: the hub's hit counted only when profiling, with Typing's miss under one write lock.
+
+Fixed on the way: under Typing's miss path the shared tail is a stale memo's only reset, and it reset its groups
+but not `whole` (the hub's 0706 E3 build-ahead mark, which Typing's file predates): a memo built whole in an earlier
+epoch would have answered every key of the new one with an empty summary. It resets `whole` too.
+
+Typing's text-atom test passes the store's atom table and reads `node_read` with no further keys, as the hub's
+signatures are.
+
+Checked under Relax: check of rerail-reads, rerail-setfix, tests-lang, tests-logic; rerail-reads (2), rerail-setfix
+(150), tests-lang syntax (115), tests-logic plan (114, one thread). No Metal, farm or clippy runs.
+
+### Q605. Roll-up 177 (django-bugs b54a2a5a65 onto Pulling-it-all-together): what the merge chose
+
+django-bugs' index-aware step 1 (decision 0707): a seed over a bound source (a view of the tape, an axis) has its
+indexes built ahead of its stratum, a view filtered by its constants and read in place among them; an axis its
+stage walks on the tape is skipped before the build ahead asks where its rows lie. Test hooks count the indexes
+built ahead and by strata.
+
+No conflicts. One red, fixed in the next roll-up: a_seed_over_a_view_has_its_indexes_built_ahead runs bound to the
+CPU and expects the join program's build ahead, which django runs by default. The hub's default is the scalar joins
+(roll-up 172, the user's choice), so `indexes_first` does not run there (0 built ahead). The test asks for the join
+program by `placement::set_host_joins`, which final-rerail-shape brings (roll-up 178).
+
+Checked under Relax: check of the device crate and rerail-planner; rerail-planner (9); tests-corpus base_tests (55,
+the one above red). The device tests run on Metal and were not run. No farm or clippy runs.
+
+### Q606. Roll-up 178 (final-rerail-shape 0f7547a259 onto Pulling-it-all-together): what the merge chose
+
+final-rerail-shape's two: the CPU binding runs the scalar joins by default, the join program on the host with
+RERAIL_CPU_JOINS=program or a caller's `placement::set_host_joins` (the user's decision, as roll-up 172 has it);
+and the Python reference graph is W's Rust's by default again, the rules' with RERAIL_REFERENCES=rules
+(`rr::set_references_rules` in the tests that name the rules).
+
+Conflicts, resolved by invariant:
+- placement's `host_joins`: the feeder's, the same default as the hub's plus the caller's choice over the
+  environment.
+- reference_tests' bare graph: the hub's outputs (with `reference_def`) and the feeder's guard naming the rules.
+
+Fix for roll-up 177's red: a_seed_over_a_view_has_its_indexes_built_ahead binds the join program
+(`set_host_joins(true)`), whose strata the build ahead serves; bound to the CPU by default the scalar joins build no
+index ahead.
+
+Checked under Relax: tests-corpus base_tests (56), plan-base placement (1), boot reference (3 pass; 1 red as on the
+hub before: the_reference_graphs_joins_are_bounded_a_name_read, one of cost_shape's 15, 119 units against 118). No
+Metal, farm or clippy runs.

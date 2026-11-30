@@ -314,8 +314,29 @@ where
 }
 
 impl Lanes<'_> {
+    /// Program column `k`'s values: a candidate's column, a slot, or a fused call's (`CALL`, as `St::colval`).
     #[inline(always)]
     fn colval<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, k: u32) -> I<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        match s.col_kind[k as usize] {
+            2 => {
+                let (v, ok) = self.arith(b, row, s.col_idx[k as usize]);
+                ok.select(v, si(0))
+            }
+            3 => {
+                let (_, ok) = self.arith(b, row, s.col_idx[k as usize]);
+                ok.select(si(1), si(0))
+            }
+            _ => self.colval0(b, row, k),
+        }
+    }
+
+    /// A column a call reads (`arith`): a candidate's or a slot, never another call's.
+    #[inline(always)]
+    fn colval0<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, k: u32) -> I<N>
     where
         LaneCount<N>: SupportedLaneCount,
     {
@@ -390,8 +411,8 @@ impl Lanes<'_> {
         LaneCount<N>: SupportedLaneCount,
     {
         let a = &self.st.s.arith[j as usize];
-        let x = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval(b, row, a[1]) };
-        let y = if a[3] & 2 != 0 { self.parval(b, a[2]) } else { self.colval(b, row, a[2]) };
+        let x = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) };
+        let y = if a[3] & 2 != 0 { self.parval(b, a[2]) } else { self.colval0(b, row, a[2]) };
         let each = |f: fn(i64, i64) -> Option<i64>| {
             let (xs, ys) = (x.to_array(), y.to_array());
             let r: [Option<i64>; N] = core::array::from_fn(|i| f(xs[i], ys[i]));

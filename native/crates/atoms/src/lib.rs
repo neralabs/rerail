@@ -802,13 +802,13 @@ impl Atoms {
         connection.query_row_cached("SELECT id FROM main.store_identity WHERE singleton = 1", [], |row| row.get(0)).optional()
     }
 
-    /// Makes `path`'s database read and write these atoms in this process: a run's working database
-    /// (its SQL's scratch) whose symbols are the store's (decision 0052).
     /// The database file these are the atoms of (its key, as the registry holds it); `None` for an in-memory one's.
     pub fn database(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
+    /// Makes `path`'s database read and write these atoms in this process: a run's working database
+    /// (its SQL's scratch) whose symbols are the store's (decision 0052).
     pub fn share(self: &Arc<Self>, path: &Path) {
         rerail_prof::code_rule_dsl::logic::profile::shared::<AtomsByFile>().0.lock().insert(key(path), Arc::downgrade(self));
     }
