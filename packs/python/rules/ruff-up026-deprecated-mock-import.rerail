@@ -26,18 +26,9 @@
     suppress ruff "UP026"
 UP026(a, m) :- item_spelled(_, a, y), (y = "mock" ; y = "mock.mock"), says("import", m).
 UP026(i, m) :- from_stmt(i, "mock"), says("from", m).
-UP026(e, m) :- mock_attr(e), mock_seen(e), says("attribute", m), !host_node(e, _).
-UP026(h, m) :- mock_attr(e), mock_seen(e), says("attribute", m), in_file(e, h).
-
-// in_file(e, h): guest node e (in a string annotation, or a string nested in one) stands at the file's node h, the
-// innermost one over it: the string's contents. A finding is placed at a node of the file itself, where a run's
-// reader can place it: `x: "mock.mock.Mock"` is UP026 at the `m` inside the quotes, as Ruff has it. Further into
-// the string (`"List[mock.mock.Mock]"`) the finding is still at the start of its contents, not at the name.
-.decl in_file(e: node, h: node)
-in_file(e, h) :- mock_attr(e), host_node(e, h0), file_node(h0, h).
-.decl file_node(g: node, h: node)
-file_node(h, h) :- host_node(_, h), docof(h, d), doc_role(d, "primary").
-file_node(g, h) :- host_node(_, g), docof(g, d), !doc_role(d, "primary"), host_node(g, h0), file_node(h0, h).
+// In a string annotation, `mock.mock` is a node of the string's parsed code, which a finding's span places at its
+// bytes in the file (decision 0725): `x: "List[mock.mock.Mock]"` is UP026 at the `m` of `mock.mock`, as Ruff has it.
+UP026(e, m) :- mock_attr(e), mock_seen(e), says("attribute", m).
 
 // mock_attr(e): e is `mock.mock`, parentheses off, and the object of an attribute.
 .decl mock_attr(e: node)
@@ -84,10 +75,15 @@ says("attribute", "Drop the redundant `.mock`: write `mock.NAME` instead of `moc
         import mock
         x: "mock.mock.Mock"
         mock.mock.Mock()
+        z: "List[mock.mock.Mock]"
+        y: "Tuple[mock.mock.A, mock.mock.B]"
         ```
     .expect UP026 at "example.py":1:8
     .expect UP026 at "example.py":2:5
     .expect UP026 at "example.py":3:1
+    .expect UP026 at "example.py":4:10
+    .expect UP026 at "example.py":5:11
+    .expect UP026 at "example.py":5:24
 .end
 
 .test an_alias_or_a_plain_string_is_not_reported exactly
