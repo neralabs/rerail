@@ -92,6 +92,9 @@ PLIST
   launchctl bootout "gui/$(id -u)/$agent" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$plist" && echo "guests: the watcher runs (stops each guest once idle)"
 fi
+# Each host's own compile cache (README, "A host's compile cache"): the patched sccache, sent where
+# it is missing or older (a Linux architecture's built once, on a host of it).
+"$here/host-sccache" || true
 # Keeps the farm's files on the hosts out of their backups (and reports Spotlight's indexing of them).
 "$here/host-privacy" || true
 "$share/status" || true

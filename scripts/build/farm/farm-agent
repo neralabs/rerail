@@ -589,6 +589,66 @@ TARGETS = os.path.join(FARM, "targets.noindex")
 # tree (`--tree tmp/old`, `cd ../tmp/old/native && cargo test`) left its rerail-ukl-rust in the
 # checkout's target, and the checkout's next run linked the old crate's constant (2026-11-29).
 CARGO_BIN = os.path.join(FARM, "bin")
+# The host's compile cache (farm 68; farm.py, `host_wrapper`): the farm's patched sccache, installed by
+# `host-sccache` from the build machine, its cache and the basedirs its server was started with.
+SCCACHE_BIN = os.path.join(CARGO_BIN, "sccache")
+SCCACHE_CACHE = os.path.join(FARM, "sccache-cache")
+SCCACHE_DIRS = os.path.join(FARM, "sccache.basedirs")
+
+
+def host_cache(job, env):
+    """Turns the host's compile cache on for a command (`job["host_tool"]`, its wrapper's text, and
+    `basedirs`, the build machine's worktrees): the wrapper written, and the server restarted when a
+    worktree is new to it (a server reads its basedirs once, as it starts). Nothing without the
+    installed sccache: the command then builds as before, without a cache."""
+    if not job.get("host_tool") or not os.access(SCCACHE_BIN, os.X_OK):
+        return
+    tool = os.path.join(CARGO_BIN, "rustc-wrapper")
+    try:
+        same = open(tool).read() == job["host_tool"]
+    except OSError:
+        same = False
+    if not same:
+        tmp = f"{tool}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            f.write(job["host_tool"])
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, tool)
+    port = str(job.get("cache_port", "4229"))
+    # At most a tenth of the host's disk (the mini's is 228 GB, a small guest's 20): sccache removes
+    # its least recently used entries past it.
+    st = os.statvfs(FARM)
+    gb = max(1, min(int(job.get("cache_gb", 30)), st.f_blocks * st.f_frsize // 10 // 1024 ** 3))
+    cache = {"SCCACHE_DIR": SCCACHE_CACHE, "SCCACHE_CACHE_SIZE": f"{gb}G",
+             "SCCACHE_SERVER_PORT": port, "SCCACHE_BASEDIRS_REMAP_PATHS": "1",
+             "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS": job.get("verbatim", ""), "SCCACHE_CACHE_LINKED": "1",
+             "SCCACHE_IGNORE_SERVER_IO_ERROR": "1", "SCCACHE_CONF": os.path.join(FARM, "sccache.toml")}
+    want = {ROOT + os.path.normpath(d) for d in job.get("basedirs", []) if d.startswith("/")}
+    import fcntl
+    with open(SCCACHE_DIRS + ".lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            have = set(json.load(open(SCCACHE_DIRS)))
+        except (OSError, ValueError):
+            have = set()
+        dirs = sorted(have | want)
+        if not want <= have:
+            with open(SCCACHE_DIRS + ".tmp", "w") as f:
+                json.dump(dirs, f)
+            os.replace(SCCACHE_DIRS + ".tmp", SCCACHE_DIRS)
+            # Its next client starts it again, with every basedir (one compiling meanwhile runs rustc
+            # itself: SCCACHE_IGNORE_SERVER_IO_ERROR).
+            subprocess.run([SCCACHE_BIN, "--stop-server"], env=dict(os.environ, **cache), capture_output=True, timeout=60)
+    if not os.path.exists(cache["SCCACHE_CONF"]):
+        open(cache["SCCACHE_CONF"], "w").close()  # none of this user's own sccache configuration
+    cache["SCCACHE_BASEDIRS"] = ":".join(dirs)
+    # The server is started here, in a session of its own: one a compile of the command started
+    # would be in the command's process group, which ends with the command (`os.killpg`), under the
+    # compiles of every other command using it (on a Ryzen PC's Linux, a crate's compile exited 1, with no
+    # message). Started already, it says so and is kept.
+    subprocess.run([SCCACHE_BIN, "--start-server"], env=dict(os.environ, **cache), stdin=subprocess.DEVNULL,
+                   capture_output=True, start_new_session=True, timeout=60)
+    env.update(cache, RUSTC_WRAPPER=tool, RERAIL_FARM_HOST_DIR=FARM)
 CARGO_SHIM = r'''#!/usr/bin/python3
 """farm-agent's `cargo` for a command it runs (farm-agent, CARGO_SHIM)."""
 import hashlib, os, re, sys
@@ -1026,6 +1086,10 @@ def run_command(job):
             if main:
                 env.update(RERAIL_FARM_TARGET=target, RERAIL_FARM_WORKSPACE=main,
                            PATH=CARGO_BIN + ":" + env["PATH"])
+            try:
+                host_cache(job, env)
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"farm-agent: no compile cache for this command: {e}", file=sys.stderr, flush=True)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     want = job.get("nofile") or soft
     try:
@@ -1593,8 +1657,18 @@ def clean(target, source, relax_home):
 # The root is the farm's: made here, never a mount (a mounted root would write through to whatever
 # is mounted).
 os.makedirs(ROOT, exist_ok=True)
+def unpacked(job):
+    """The job with its large texts (`farm.agent_exec`: the cleaner, the GPU guard, the cache's tool)
+    decompressed: a host's shell takes the command as one argument, at most 128 KB on Linux."""
+    import base64, zlib
+    for k, v in list(job.items()):
+        if isinstance(v, str) and v.startswith("z:"):
+            job[k] = zlib.decompress(base64.b64decode(v[2:])).decode()
+    return job
+
+
 if sys.argv[1:2] == ["exec"]:
-    run_command(json.loads(sys.argv[2]))
+    run_command(unpacked(json.loads(sys.argv[2])))
 if sys.argv[1:2] == ["fetch"]:
     # One file of a test-remote command's target directory, to stdout (`--fetch`): a program the
     # host built, for this Mac to run. Only a file inside that target directory.
