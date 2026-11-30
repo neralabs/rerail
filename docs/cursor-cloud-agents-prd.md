@@ -63,6 +63,15 @@ Rerail registers `preToolUse`, `postToolUse`, `postToolUseFailure`, `beforeSubmi
 - `/proc/sys/kernel/random/boot_id` is the host's, not the VM's: two agents printed the same one. A wiped `/tmp` says a
   VM is new.
 - Hooks start once the VM is writable: a continuing chat's first hook came about 40 s after the kernel started.
+- **`.cursor/hooks.json` is read once, as the VM boots.** A file written after that was never read, in that turn or
+  the next (2026-11-30). So the hooks have to be in the Build, written by `install`.
+- **Cursor builds `install` from the default branch only.** Another branch can only be built as a draft, which no
+  agent starts from. A repository whose `.cursor/environment.json` isn't on its default branch gets no Build.
+- **Booted from a Build, the VM didn't run `start` in the agent's branch:** a script only that branch had never ran,
+  where it ran at every boot without a Build. `rerail start --cursor-cloud` lives in the home folder, so it doesn't
+  depend on the branch.
+- **An agent's `Write` fires `preToolUse`, `afterFileEdit` and `postToolUse`**, in a new agent's turn and in a
+  follow-up turn alike; `postToolUse`'s `tool_output` is `{"file_path":…,"success":true}`, without the file's text.
 
 ### What Rerail does today without `sessionStart` and `sessionEnd`
 
@@ -323,11 +332,12 @@ who follows it (docs/release.md).
 5. Ship behind an internal-testing gate (`RERAIL_EXPERIMENTAL_…`, as [headless scan](headless-scan.md) does) until
    acceptance criterion 8 passes?
 6. ~~Can set-up and `rerail start --cursor-cloud` be one command?~~ No: they run in different steps (open question 3).
-   Still open: should the hooks file be written in `install` (with set-up) rather than in `start` (risk above)?
-7. Does Cursor act on the `followup_message` of Rerail's `stop` answer in the cloud? Rerail hands steers still held
-   at a turn's end to Cursor that way, and Cursor sends it as the person's next message. In a continuing chat that is
-   the next turn on the same VM. After a new agent's opening prompt it would boot a new VM, whose Rerail holds none of
-   that turn's steers: dropped there, they are lost.
+   ~~Should the hooks file be written in `install` rather than in `start`?~~ In `install`: a VM reads it only as it
+   boots (see "What Cursor cloud agents do and don't run").
+7. Should a cloud session's `stop` carry the steers still held at a turn's end? Today it can't: Cursor's `stop` answer
+   carries steers only with the missed-steer digest experiment on (`cursorAnswer`), so a held steer waits for the
+   session's next `postToolUse`. After a new agent's opening prompt, the next turn boots a new VM whose Rerail holds
+   none of them, so they're lost (CC-8).
 
 ## Issue log
 
@@ -342,5 +352,5 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-5 | Hook entries hold machine-specific absolute paths, so they can't be committed for both cloud and local use | R1.2, R1.3 (VM-only file) | Open |
 | CC-6 | A new cloud agent's opening prompt never reaches the VM: `beforeSubmitPrompt` doesn't fire for it. Prompts in a continuing chat do | Open question 2; R2: a placeholder prompt stands in for it on the dashboard | Confirmed; the prompt's text can't be recovered (`transcript_path` is `null`), so Rerail records a placeholder in its place |
 | CC-7 | Set-up in a script needs several `npx` runs: session agreement uses up the one `--answer`, and every run stops at the next question | R6 | Open |
-| CC-8 | No steer reached the agent for a planted violation (runs A and E: `// TODO: localize` in `notes.ts`, rule `scan-test-no-todo`, each a new agent's opening prompt) | Cause unknown. A new agent's opening prompt fires `afterFileEdit`, which Rerail doesn't register, and whether it fires `postToolUse` for the edit, which carries steers, is not known. Rerun with the edit and the checks in one turn, in a new agent and in a continuing chat | Open, test pending |
+| CC-8 | No steer reached the agent for a planted violation (runs A and E on 2026-11-27, and the CI runs of 2026-11-30) | Two causes. (1) The test's rule: a rule in `.rerail/rules` runs in Log until a person approves it (`rerail rules approve`), so every planted rule was recorded and never steered; the test now approves its rule. (2) A cold start in a large repository: a new VM's code-rule checker is still opening at the agent's first edits, Rerail doesn't wait for it, so those edits are checked later and their steers held for a later `postToolUse`, which a turn may not have, and `stop` can't carry them (open question 7). In a small repository the same cloud hooks steer in the edit's own `postToolUse` (container run, 2026-11-30). Fixes to decide: open the checker in `install`, so a VM boots with it open; or let `stop` carry held steers in cloud mode | Open: (1) fixed in the test, (2) needs a decision |
 | CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each `preToolUse`'s id by its tool and input, and such a failure takes the latest match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |

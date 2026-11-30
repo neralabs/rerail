@@ -68,10 +68,11 @@ if (!key || !values.repo || !values.branch || !values.ref || !values.out || !val
 const out = values.out;
 mkdirSync(join(out, "api"), { recursive: true });
 
+/** Writes `value` under the output folder: text and bytes (a downloaded artifact) as they are, anything else as JSON. */
 function save(name, value) {
   const path = join(out, name);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`);
+  writeFileSync(path, typeof value === "string" || value instanceof Uint8Array ? value : `${JSON.stringify(value, null, 2)}\n`);
 }
 
 /** How long one request may take; a follow-up's POST once got no answer at all for 5 minutes. */

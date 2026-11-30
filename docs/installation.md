@@ -155,6 +155,10 @@ nothing there. Set Rerail up in `install`, and run `rerail start --cursor-cloud`
 }
 ```
 
+Commit this file on the repository's **default branch**: Cursor runs `install` only from there, into a Build that
+every agent's VM boots from. The hooks have to be written in `install`, as above: a cloud agent reads
+`.cursor/hooks.json` once, as its VM boots, and doesn't read a hooks file written after that.
+
 `rerail start --cursor-cloud` writes Rerail's hooks into the repository's `.cursor/hooks.json` on that VM only, and
 keeps the file out of Git there, so an agent's pull request never carries it. It then starts the daemon, before the
 agent's first hook. The agent's session is recorded from its first hook, and the note a session's start gives comes
