@@ -226,12 +226,12 @@ function checkSetup(vm) {
     + `${missing.length === 0 ? "" : ` (not: ${missing.join(", ")})`}${failed.length === 0 ? "" : `; ${failed.join("; ")}`}; ready: ${ready ? "yes" : "no"}`);
 }
 
-/** `git status --short` as ci-vm.sh left it after set-up (must be empty), and at the last turn's end (only the test's file). */
+/** `git status --short` as ci-vm.sh left it after set-up (must be empty), and at the last turn's end (only the test's folder). */
 function checkGitStatus(vm) {
   const lines = name => readText(join(vm ?? "", name))?.split("\n").filter(line => line.trim() !== "");
   const setUp = lines("git-status.txt");
   const turnEnd = lines("git-status-turn-end.txt");
-  const foreign = (turnEnd ?? []).filter(line => !line.slice(3).startsWith(dirname(EDITED)));
+  const foreign = (turnEnd ?? []).filter(line => !line.slice(3).startsWith(`${dirname(EDITED)}/`));
   const show = list => (list === undefined ? "not recorded" : list.length === 0 ? "clean" : list.join(", "));
   check("git status", setUp !== undefined && setUp.length === 0 && turnEnd !== undefined && foreign.length === 0,
     `after set-up: ${show(setUp)}; at the last turn's end: ${show(turnEnd)}${foreign.length === 0 ? "" : ` (not the test's: ${foreign.join(", ")})`}`);
