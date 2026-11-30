@@ -2,10 +2,11 @@
 // of one pack over every file of one corpus directory that a repository walk reads (none under the engine's
 // IGNORED_DIRECTORIES). The rules dir's JSON documents (`<id>.json`) are compiled together into one production
 // workspace (conformance/languages/runner.ts evaluateWorkspace: the repository audit's batching and paging); its
-// `.rerail` rules (`<id>.rerail`, with the parts `<id>.<part>.rerail` the engine reads as the same `.policy`) are read
-// as the catalog reads a pack's (`describeRerailPolicies`) and run as an audit runs them (`runRerailPolicies`: one
-// child process over the corpus, with the runner's budgets), each rule with no option set, as a pack's rules start.
-// The library their includes read is the checkout's (RERAIL_RR_LIB, unless set). The checkout is chosen at run time, so
+// `.rerail` rules (`<id>.rerail`, with the parts `<id>.<part>.rerail` the engine reads as the same `.policy`; a file
+// without a `.policy` line is a table they include, no rule) are read as the catalog reads a pack's
+// (`describeRerailPolicies`) and run as an audit runs them (`runRerailPolicies`: one child process over the corpus, with
+// the runner's budgets), each rule with no option set, as a pack's rules start. The library their includes read is the
+// checkout's (RERAIL_RR_LIB, unless set). The checkout is chosen at run time, so
 // main and a candidate run through their own engine and modules; this file imports nothing of either until then.
 //
 //   node --import tsx scripts/ship/product-run.ts <checkout> <corpus dir> <out.json> <rules dir> [--options <file>] [--details]
@@ -209,7 +210,7 @@ async function runRerail(names: readonly string[]): Promise<Side> {
 console.error("shipbar: phase compile");
 const listed = readdirSync(rulesDirectory).sort();
 const jsonNames = listed.filter((name) => name.endsWith(".json"));
-const rerailNames = listed.filter((name) => name.endsWith(".rerail"));
+const rerailNames = listed.filter((name) => name.endsWith(".rerail") && /^\.policy\s+"[^"]+"/m.test(readFileSync(join(rulesDirectory, name), "utf8")));
 // A rules dir of `.rerail` rules alone evaluates no workspace; an empty one still does: the shippability bar's start-up
 // run (T0) is the product path with no rule.
 const sides: Side[] = [];

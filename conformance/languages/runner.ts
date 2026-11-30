@@ -239,24 +239,14 @@ function isParseIncomplete(failure: Page["failures"][number]): boolean {
 }
 
 /**
- * The first syntax error the grammar reports in each of `files` that skipped a clause with `SYNTAX_ERROR_FAILURE`.
- * A probe clause sound under errors (it matches `ERROR` nodes, which are never witnesses, so it reports nothing) is
- * evaluated over those files through the same workspace path; its `source-partial` failure confirms the syntax error
- * and locates it. A language whose files embed a program probes each document (`ast.embedded`): each has its own
- * syntax errors.
+ * Probe rules that locate the grammar's syntax errors in files of `families` and report nothing: a clause sound under
+ * errors (it matches `ERROR` nodes, which are never witnesses) per AST language, and per document a file of it embeds
+ * (`ast.embedded`). Evaluated over a file, a probe's `source-partial` failure confirms a syntax error and locates it.
  */
-async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, files: readonly SourceFile[]): Promise<Map<string, SyntaxErrorLocation>> {
-  const failed = new Set(
-    evaluation.failures.flatMap(failure =>
-      failure.code === SYNTAX_ERROR_FAILURE.code && failure.message === SYNTAX_ERROR_FAILURE.message && failure.path !== undefined ? [failure.path] : [],
-    ),
-  );
-  const locations = new Map<string, SyntaxErrorLocation>();
-  if (failed.size === 0) return locations;
+export function syntaxProbes(families: readonly string[]): NativeCompiledCodeRuleDsl[] {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   const violation = { anchor: "witness.span", code: "SYNTAX-PROBE", message: "syntax probe" };
-  const families: readonly string[] = packFamilies(loaded.pack);
-  const probes = CODE_RULE_AST_LANGUAGES.filter(language => families.includes(codeRuleLanguageFamily(language))).map(language =>
+  return CODE_RULE_AST_LANGUAGES.filter(language => families.includes(codeRuleLanguageFamily(language))).map(language =>
     runtime.compile(
       JSON.stringify({
         format: "rerail.policy/v1",
@@ -278,12 +268,31 @@ async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, 
       capabilitiesJson(),
     ),
   );
-  const probed = await evaluateWorkspace(probes, files.filter(file => failed.has(file.path)));
+}
+
+/** The first syntax error the probes (`syntaxProbes`) find in each of `files` that has one, by path. */
+export async function syntaxErrors(families: readonly string[], files: readonly SourceFile[]): Promise<Map<string, SyntaxErrorLocation>> {
+  const locations = new Map<string, SyntaxErrorLocation>();
+  if (files.length === 0) return locations;
+  const probed = await evaluateWorkspace(syntaxProbes(families), files);
   for (const failure of probed.failures) {
     const match = failure.code === "source-partial" && failure.path !== undefined ? FIRST_SYNTAX_ERROR.exec(failure.message) : null;
     if (match !== null && !locations.has(failure.path!)) locations.set(failure.path!, { path: failure.path!, line: Number(match[1]), column: Number(match[2]) });
   }
   return locations;
+}
+
+/**
+ * The first syntax error the grammar reports in each of `files` that skipped a clause with `SYNTAX_ERROR_FAILURE`,
+ * located by the syntax probes (`syntaxErrors`) evaluated over those files through the same workspace path.
+ */
+async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, files: readonly SourceFile[]): Promise<Map<string, SyntaxErrorLocation>> {
+  const failed = new Set(
+    evaluation.failures.flatMap(failure =>
+      failure.code === SYNTAX_ERROR_FAILURE.code && failure.message === SYNTAX_ERROR_FAILURE.message && failure.path !== undefined ? [failure.path] : [],
+    ),
+  );
+  return syntaxErrors(packFamilies(loaded.pack), files.filter(file => failed.has(file.path)));
 }
 
 /** A rule written in `.rerail` as the runner runs it: its documents, and the files its first document's scope selects. */
