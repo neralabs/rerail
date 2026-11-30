@@ -117,6 +117,31 @@ fn describe_gives_the_scope_the_run_selects_files_by() {
     assert_eq!(rows[1]["scope"], json!({"include": [], "exclude": ["vendor/**"], "text": [], "toolCalls": false}), "{:#}", rows[1]);
 }
 
+/// Decision 0724: a file's description is kept as an image under a key of the files its program reads, and read again
+/// while each is as it was: an edit to an included file, or to the file itself, is another key, described afresh; the
+/// bytes put back find the first again. A file that does not describe is not kept.
+#[test]
+fn a_description_is_kept_while_the_files_it_read_hold() {
+    let coded = ".policy \"coded\" revision 1\n.language python\n.mode steer\n.violation Coded(at: node, c: symbol) code {c} \"x\"\nCoded(n, \"A1\") :- kind(n, \"call\").\n";
+    let root = folder("rr-host-describe-kept", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT), ("coded.rerail", coded)]);
+    let (shout, calls) = (root.join("shout.rerail"), root.join("lib/calls.rerail"));
+    assert_eq!(describe::kept(&shout), None, "nothing kept before the first describe");
+    let first = describe::describe(&[shout.clone(), root.join("coded.rerail")]);
+    assert_eq!(describe::kept(&shout).as_ref(), Some(&first[0]), "kept as described");
+    assert_eq!(describe::describe(std::slice::from_ref(&shout))[0], first[0], "read again as kept");
+    assert_eq!((&first[1]["ok"], describe::kept(&root.join("coded.rerail"))), (&json!(false), None), "a file that does not describe is not kept");
+    std::fs::write(&calls, CALLS.replace("text(f, \"shout\")", "text(f, \"shout\"), !option(\"quiet\", \"true\")")).unwrap();
+    assert_eq!(describe::kept(&shout), None, "an included file edited: another key");
+    let edited = describe::describe(std::slice::from_ref(&shout));
+    assert_eq!(edited[0]["options"], json!(["quiet"]), "described afresh: {:#}", edited[0]);
+    std::fs::write(&calls, CALLS).unwrap();
+    assert_eq!(describe::kept(&shout).as_ref(), Some(&first[0]), "its bytes put back: the first kept again");
+    std::fs::write(&shout, SHOUT.replace("Calls of shout().", "Each call of shout().")).unwrap();
+    assert_eq!(describe::kept(&shout), None, "the file edited: another key");
+    assert_eq!(describe::describe(std::slice::from_ref(&shout))[0]["description"], json!("Each call of shout()."));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
     let root = folder("rr-host-run", &[("src/text.py", MULTI_BYTE), ("src/call.py", MULTI_LINE)]);

@@ -699,8 +699,14 @@ fn image_lease() -> i64 {
 /// the run (decisions 0104, 0240 §1), and dropped where its queue is full, as a tape is (the next run lowers it
 /// again). Whether it was queued.
 fn keep_image(store: Option<&crate::content_store::ContentStore>, what: &'static str, key: crate::content_store::HashKey, bytes: Vec<u8>) -> bool {
-    use crate::content_store::write_back::{Key, Syms};
     images::export(key, &bytes);
+    keep_image_here(store, what, key, bytes)
+}
+
+/// `keep_image`, not exported to a bundle (`images::export`): an image that names this machine's files, such as a
+/// rule file's description (`images::Descriptions`), which names its absolute path.
+fn keep_image_here(store: Option<&crate::content_store::ContentStore>, what: &'static str, key: crate::content_store::HashKey, bytes: Vec<u8>) -> bool {
+    use crate::content_store::write_back::Syms;
     let Some(store) = store else { return false };
     // A record of its own (decision 0306), dropped where the queue is full: the image in its byte area.
     fn apply(cx: &crate::content_store::record::Apply<'_>, body: crate::content_store::record::codec::Body) -> crate::content_store::StoreResult<()> {
@@ -708,8 +714,12 @@ fn keep_image(store: Option<&crate::content_store::ContentStore>, what: &'static
         let id = cx.store.put_source(cx.bytes, &[key])?;
         cx.store.pin_source(id, IMAGE_OWNER, image_lease())
     }
-    let queued = Key::of(&[what.as_bytes(), &key.sha256_bytes().unwrap_or_default()]);
-    store.queue_record(Syms::None, what, vec![queued], &key, Some(bytes), apply, true)
+    store.queue_record(Syms::None, what, vec![image_write(what, key)], &key, Some(bytes), apply, true)
+}
+
+/// The writer's key of the image `keep_image_here` keeps as `what` under `key`.
+fn image_write(what: &str, key: crate::content_store::HashKey) -> crate::content_store::write_back::Key {
+    crate::content_store::write_back::Key::of(&[what.as_bytes(), &key.sha256_bytes().unwrap_or_default()])
 }
 
 /// The text tests' compiled groups of automata as images (decisions 0075, 0264): each under its key, read from the
@@ -747,10 +757,10 @@ impl crate::code_rule_dsl::text::vocabulary::DfaCache for ImageDfas {
     }
 }
 
-/// Phase 0's graph of a seed as an image (decision 0246): read from the shipped bundle, else `store` (the engine
-/// build's, `image_store`, opened once by the caller for all its seeds), its lease renewed; `phase0::graphs` checks it
-/// holds before it takes it.
-pub(in crate::code_rule_dsl) fn graph_image(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Vec<u8>> {
+/// An image kept under `key` (phase 0's graph of a seed, decision 0246; a rule file's description): read from the
+/// shipped bundle, else `store` (the engine build's, `image_store`, opened once by the caller for all its keys), its
+/// lease renewed. `phase0::graphs` checks a graph holds before it takes it.
+pub(in crate::code_rule_dsl) fn read_image(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Vec<u8>> {
     let (bytes, id) = images::read(store, key)?;
     if let (Some(store), Some(id)) = (store, id) {
         renew_image(store, id);
@@ -758,7 +768,7 @@ pub(in crate::code_rule_dsl) fn graph_image(store: Option<&crate::content_store:
     Some(bytes.into_owned())
 }
 
-/// Keeps a graph's image (`graph_image`) where none is kept under its key yet. A seed's key names the seed, not the
+/// Keeps a graph's image (`read_image`) where none is kept under its key yet. A seed's key names the seed, not the
 /// files its graph reached, so an edited library gives the same key another graph: the store's alias holds one
 /// image, and the first stays. A run then finds it does not hold (`Graph::holds`) and derives the graph, as without
 /// images. The shipped bundle's graphs are its library's; exported, the last derived is the one written.

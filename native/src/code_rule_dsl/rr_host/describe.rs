@@ -1,34 +1,94 @@
 //! `describeRr`: what a `.rerail` rule file states, as the engine reads it (its settings, its findings' codes, its
-//! tests and the files it read), once it reads and checks as a run would (`tools::check_rr`).
+//! tests and the files it read), once it reads and checks as a run would (`tools::check_rr`). A description is kept as
+//! an image (`rr::images::Descriptions`): a process that describes an unchanged file again reads it there.
 
 use crate::code_rule_dsl::logic::front::{OPTION_GLOB, Program};
 use crate::code_rule_dsl::logic::front::ast::{Atom, Literal, Rule, Term, Value as FactValue};
 use crate::code_rule_dsl::logic::json_rules::is_policy_path;
 use crate::code_rule_dsl::logic::plan::corpus::phase0;
 use crate::code_rule_dsl::logic::rr;
+use crate::code_rule_dsl::logic::rr::images::Descriptions;
 use rerail_rr_syntax::syntax::{Item, Tok, tokens};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// One row per path, in order: the file described, or why it is not.
+/// One row per path, in order: the file described, or why it is not. The files are described on the one pool, as many
+/// at once as it has threads (a pack's 538 files took 14 s one after another).
 pub fn describe(paths: &[PathBuf]) -> Vec<Value> {
-    derive_graphs(paths);
-    paths.iter().map(|path| described(path).unwrap_or_else(|error| json!({"path": path, "ok": false, "error": error}))).collect()
+    use rayon::prelude::*;
+    let graphs = graphs(paths);
+    let images = Descriptions::open();
+    // A job a wait inside phase 0 runs on its thread would be read as phase 0's own file (`rr::read_file` reads with the
+    // builtin reader there): it is left, and described here, after the others.
+    let rows: Vec<Option<Value>> = paths
+        .par_iter()
+        .zip(&graphs)
+        .map(|(path, graph)| rerail_accel::exec::as_job("a rule file's description", || (!phase0::active()).then(|| row(&images, path, graph.clone()))))
+        .collect();
+    rows.into_iter().zip(paths).zip(graphs).map(|((done, path), graph)| done.unwrap_or_else(|| row(&images, path, graph))).collect()
 }
 
-/// Phase 0's include graphs of the files of `paths`, derived by one run of `bootstrap.rerail` for all of them, as a
-/// pack's run derives its programs' (`settings::program_texts`): each file's read (`rr::read_file`) then finds its
-/// graph kept, where it ran `bootstrap.rerail` once a file (0.4 s each; the Python pack's 538 files took 4 minutes).
-/// Where the run for all fails, each file's read derives its own graph and says what failed.
-fn derive_graphs(paths: &[PathBuf]) {
-    if phase0::active() {
-        return;
+/// The file `path` names as phase 0 seeds a program file (`rr::read_file`): canonical, and none for a JSON policy (read
+/// as its translation, without phase 0) or a file that is not there.
+fn seed(path: &Path) -> Option<phase0::Seed> {
+    if is_policy_path(path) {
+        return None;
     }
-    let seeds: Vec<phase0::Seed> = paths.iter().filter(|path| !is_policy_path(path)).filter_map(|path| dunce::canonicalize(path).ok()).map(phase0::Seed::File).collect();
-    if seeds.len() > 1 {
-        let _ = phase0::graphs(&seeds);
+    dunce::canonicalize(path).ok().map(phase0::Seed::File)
+}
+
+/// Phase 0's include graph of each file of `paths` (none for a file `seed` takes none of), derived by one run of
+/// `bootstrap.rerail` for all of them, as a pack's run derives its programs' (`settings::program_texts`), and kept:
+/// each file's read (`rr::read_file`) finds its graph there. One run each took 0.4 s a file, and the Python pack's 538
+/// files 4 minutes. Where the run for all fails, each file's graph is derived alone, as its read would.
+fn graphs(paths: &[PathBuf]) -> Vec<Option<Arc<phase0::Graph>>> {
+    let seeds: Vec<Option<phase0::Seed>> = paths.iter().map(|path| seed(path)).collect();
+    let wanted: Vec<phase0::Seed> = seeds.iter().flatten().cloned().collect();
+    if phase0::active() || wanted.is_empty() {
+        return vec![None; paths.len()];
     }
+    let mut derived = match phase0::graphs(&wanted) {
+        Ok(graphs) => graphs.into_iter().map(Some).collect::<Vec<_>>().into_iter(),
+        Err(_) => wanted.iter().map(|seed| phase0::graph(seed).ok()).collect::<Vec<_>>().into_iter(),
+    };
+    seeds.iter().map(|seed| seed.as_ref().and_then(|_| derived.next().flatten())).collect()
+}
+
+/// The description kept for the file at `path`, as `describe` would read it, once its write is done: for the tests of
+/// decision 0724.
+#[cfg(test)]
+pub fn kept(path: &Path) -> Option<Value> {
+    let graph = graphs(&[path.to_path_buf()]).pop().flatten()?;
+    let kept = Descriptions::open();
+    let key = kept.key(path, &graph);
+    kept.settle(key);
+    serde_json::from_slice(&kept.read(key)?).ok()
+}
+
+/// `path`'s row: the description `kept` holds under its key, else the file described, and kept where it describes
+/// (`ok`) and its graph held throughout. A file with no graph (`seed`) is described, and not kept.
+fn row(kept: &Descriptions, path: &Path, graph: Option<Arc<phase0::Graph>>) -> Value {
+    let key = graph.as_deref().map(|graph| kept.key(path, graph));
+    if let Some(row) = key.and_then(|key| serde_json::from_slice(&kept.read(key)?).ok()) {
+        return row;
+    }
+    let row = described(path).unwrap_or_else(|error| json!({"path": path, "ok": false, "error": error}));
+    if let (Some(key), Some(graph)) = (key, graph)
+        && row["ok"] == true
+        && held(path, &graph)
+        && let Ok(bytes) = serde_json::to_vec(&row)
+    {
+        kept.keep(key, bytes);
+    }
+    row
+}
+
+/// Whether `graph` is still the graph of the file at `path` (phase 0 keeps it while every file it names is as it was):
+/// the file's read, after the key was made of it, read what the key names.
+fn held(path: &Path, graph: &Arc<phase0::Graph>) -> bool {
+    seed(path).and_then(|seed| phase0::graph(&seed).ok()).is_some_and(|now| Arc::ptr_eq(&now, graph))
 }
 
 fn described(path: &Path) -> Result<Value, String> {
