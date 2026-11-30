@@ -148,7 +148,7 @@ A draft is the rule plus the cases it must catch and pass; test it before adding
 ```sh
 rerail rules test draft.json            # validate, run the cases, list the matches in the repo; writes nothing
 rerail rules test draft.json --json     # the same, listing every match and every file the rule could not check
-rerail rules test rule.rerail           # a .rerail rule file: run the tests it carries (.test ... .end); none is an error
+rerail rules test rule.rerail           # a .rerail rule file: run its .test blocks and list its matches in the repo
 rerail rules add draft.json             # store it in your library and add it, on, to this repo
 rerail rules add rule.rerail            # the same for a .rerail rule file: its tests must pass
 rerail rules approve <id>               # after reading it: it steers instead of running in Log
@@ -156,7 +156,8 @@ rerail rules export --output rules.json # your rules, to read or edit one
 rerail rules show <id> > draft.json     # one rule as a draft, a By Rerail one too; adding it back stores your copy
 ```
 
-A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install.
+A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install, and checks
+the repo as it does a draft ([what the report shows](#what-the-report-shows-and-skips)).
 
 <details>
 <summary>Adding a rule written in .rerail</summary>
@@ -168,7 +169,8 @@ approves it, added to the whole repository, or where it is added already. Its `.
 - **Includes.** `#include` finds core's `.rerail` library, then files beside the rule (`lib/<name>.rerail`). Those
   files are stored with the rule.
 - **Tests.** Its `.test` blocks run where the file is, so fixtures beside it are found. One that fails refuses the
-  rule. Where a fixture file they read is not there, they are not run, and `rules add` says so.
+  rule. Where a fixture file they read is not there, they are not run, and `rules add` says so. `rules test` runs
+  them first, then counts the rule's matches in the repo; a file with no `.test` blocks is never a pass there.
 - **Limits.** Those of a pack's `.rerail` rule ([what it cannot do yet](pack-format.md#rules-written-in-rerail)):
   no Block, no `.scope tool_calls`, no `fix`, no options.
 - **Editing.** `rerail rules show <id>` prints the file. Save it, edit it, and add it again. A pack's `.rerail` rule
@@ -200,6 +202,18 @@ Where `rules add` would refuse a code rule's draft as it is, the report says why
 your copy here, or your copy made for another repo where the original runs. The cases alone still decide the exit
 code. Where Rerail cannot read where the rule is added, the report says so (`repository.notNarrowed`), and the count
 covers the draft's `folder`, else the whole repo.
+
+A `.rerail` file's report has the same fields, with its `.test` blocks in `tests` in place of `cases`. Its repo pass
+reads the files a draft's would, those its `.language` and `.scope` take, and runs them through the `.rerail` runner,
+which has a deadline and a memory budget (`RERAIL_RR_DEADLINE_MS`, `RERAIL_RR_MEMORY_MB`). Two things differ from a
+draft:
+
+- **What could not be checked** is reported for the rule as a whole (`repository.unchecked.unattributed`), never for
+  one file: the runner does not name the file.
+- **A run that stops** past its deadline or its memory budget, or that fails, lists no match. The report says the repo
+  was not checked, and why (`repository.notCompleted`), and it is no pass: never a rule that matched nothing.
+
+The exit code is 1 when a `.test` block fails, when the run stopped, or when the file has no `.test` blocks.
 
 The repo pass skips, and counts without naming:
 
@@ -287,7 +301,8 @@ read-back.
 
 `rerail rules test .rerail/rules/<name>.json` validates a hand-written file and counts its repo matches, as it does a
 draft. It has no cases to run, so a draft with cases is still how you prove a rule. `rerail rules test
-.rerail/rules/<name>.rerail` runs a `.rerail` file's own tests, and `rerail rules show <id>` prints the file.
+.rerail/rules/<name>.rerail` runs a `.rerail` file's own tests and counts its repo matches the same way, and `rerail
+rules show <id>` prints the file.
 
 `rerail packs list` in the worktree shows what Rerail loaded, whether it runs, and why a file was left out (invalid, an id
 another rule already has, a rule the engine cannot run):
