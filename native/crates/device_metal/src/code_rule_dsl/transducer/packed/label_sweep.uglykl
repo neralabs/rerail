@@ -78,8 +78,9 @@ DEFINE_KERNEL2(batch_runtime, label_sweep,
  bool changed=false,failed=false;
  for(uint32_t file=tid;file<header->fileCount;file+=lanesCount){
   DocView doc=files[file];
-  if(!reverse){for(uint32_t here=0u;here<doc.nodes;here++)SWEEP_NODE(here)}
-  else{for(uint32_t here=doc.nodes;here>0u;here--)SWEEP_NODE(here-1u)}
+  // One walk, either way: each `SWEEP_NODE` inlines the interpreter (`run_task`), and the back end's register
+  // allocation grows faster than the function: two walks compiled in 30 s on the M3 Max, one in 10 s.
+  for(uint32_t step=0u;step<doc.nodes;step++)SWEEP_NODE(reverse?doc.nodes-1u-step:step)
  }
  if(failed)ukl_atomic_or(&sweepFlags[1],1u);
  if(changed)ukl_atomic_or(&changes[round%2u],1u);
