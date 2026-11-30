@@ -6,7 +6,7 @@
 stages:
   - id: issue
     title: Issue
-    note: The work is asked for and assigned.
+    note: The work is asked for, and assigned or claimed.
     lenses: [purpose]
   - id: build
     title: Branch and proof
@@ -40,11 +40,11 @@ anatomy:
   - part: "Intent, and the gap: a row per change"
     predicates: [opening.3]
     where: first screen
-  - part: "Fixes #n"
+  - part: "Fixes #n, or Part of #n"
     predicates: [agreed.1, opening.1]
     where: template
   - part: What and why
-    predicates: [opening.1, one_purpose.1]
+    predicates: [opening.1, one_purpose.1, one_purpose.2]
     where: template
   - part: How it fits
     predicates: [opening.4, with_main.2, with_main.3, one_purpose.5]
@@ -62,39 +62,65 @@ anatomy:
     predicates: [body.3]
     where: template checklist
   - part: How you tested it
-    predicates: [tests.1, tests.4, runs.2, runs.3, runs.4, runs.5]
+    predicates: [tests.1, tests.4, tests.5, runs.1, runs.2, runs.3, runs.4, runs.5]
     where: template
   - part: Checklist
     predicates: [repository_floor.1]
     where: template
+  - part: Labels
+    predicates: [opening.6, repository_floor.4]
+    where: beside the description
 
 sources:
   purpose:
-    - CONTRIBUTING.md, "Start with an issue", "Large changes"
-    - "A maintainer's review: a whole feature is the unit, and size is a signal, never a limit"
+    - CONTRIBUTING.md, "Start with an issue", "Claiming an issue", "Contribution flow", "Large changes"
+    - docs/GOVERNANCE.md, "How decisions are made" (issue first)
+    - "A maintainer on a plan of pull requests: review and test whole features; a hard line limit leads to artificial interfaces"
     - "A maintainer's review: a bug fix carries only what stops the bug"
+    - "The maintainers' reviews of eleven pull requests: logic written twice, a thing told apart by its message, a hand-off by timing"
+    - "Practices the rubric's author keeps on its own pull requests: a refactor's issue agreed first (agreed.2); a refactor a fix needs opens first unless a maintainer allows the two together (one_purpose.3); a bug fix says what stays as it was until its follow-up (one_purpose.2)"
   proof:
-    - CONTRIBUTING.md, "Before you open a pull request"
-    - REVIEW.md, "Engine behaviour without a Rust test"
+    - CONTRIBUTING.md, "Before you open a pull request", "Developing on Windows"
+    - REVIEW.md, "What blocks a merge here" (engine behaviour without a Rust test)
+    - docs/windows.md, "Where Windows is tested"
+    - "AGENTS.md, 'Other Macs: remote tests and the build farm' (a benchmark notes the machine's load)"
+    - .github/workflows/ci.yml, job `select-tests` (the unit jobs run only the test files a change can affect)
     - "The maintainers' reviews of eleven pull requests: tests that prove less than they say, macOS not run, the worst case not measured, sentences stronger than the evidence"
+    - "Practices the rubric's author keeps on its own pull requests: 30 runs of each changed test file on Linux and on Windows beside its CI shard's neighbours (tests.4); a refactor's tests pass before and after (tests.5); each run's versions and counts (runs.2)"
   description:
     - .github/pull_request_template.md
-    - "A maintainer's closing note: how it fits with the others and whether it is worth landing belong to the author, before review"
-    - "A maintainer on the intent table: at a glance it gives the pull request's delta"
+    - "A maintainer's note on a set of closed pull requests: how it fits with the others and whether it is worth landing belong to the author, before review"
+    - "A maintainer on the intent table of a decision report: at a glance it gives the pull request's delta"
+    - "A maintainer's review: a ruling on intent belongs in the issue"
+    - "A maintainer's review: what the code and the release history settle, the author decides and writes in the pull request"
+    - "The maintainers' request: a pull request carries performance or bug for its kind"
+    - "Practices the rubric's author keeps on its own pull requests: a map of at most three files per area (body.1); a decision block only for a choice a maintainer could have made otherwise (body.2); what a person gets from main kept (body.3); the order to merge, the cheaper way and the cost (opening.4, opening.5)"
   currency:
+    - AGENTS.md, "Merging branches", and docs/merging.md
+    - "The team-wide review bar REVIEW.md names (neralabs/reviewer): a description written for an earlier head is a finding"
     - "The maintainers' reviews: every 'changes requested' met a head behind main"
     - "A maintainer's review: a design a decision record had ruled out"
+    - "Practices the rubric's author keeps on its own pull requests: a head that holds today's main (with_main.1); no two open at once that edit one function (with_main.3)"
   outside_reader:
     - CONTRIBUTING.md, "Keeping private context out"
+    - SECURITY.md (a security problem is reported privately, and nothing of it is disclosed before the fix)
     - REVIEW.md, "What rerail is" (terms as CONTEXT.md defines them)
-    - "The maintainers' feedback: write for a reader outside the author's session"
+    - docs/release.md, "Release notes"; .changelog/README.md; .changeset/README.md
+    - "Main's history: 188 of its last 200 commit subjects that are not merges, on 30 November 2026, read `Area: outcome`"
+    - "The maintainers' feedback: write for a reader outside the author's session, and keep each word Rerail defines in Rerail's meaning"
   review:
-    - CONTRIBUTING.md, "Contribution flow", "AI tools and automated accounts"
-    - "A maintainer's request: resolve follow-ups in the pull request that drew them, while it is a draft"
-    - "A maintainer's request: open early as a draft, so the team can look and contribute"
+    - CONTRIBUTING.md, "Contribution flow", "AI tools and automated accounts", "Proposing a change from your fork"
+    - docs/GOVERNANCE.md, "How decisions are made" (disagreement)
+    - "A maintainer's request: resolve follow-ups in the pull request that drew them"
+    - "The team: open pull requests early, so it can look and contribute"
+    - "The maintainers: after an approval, a merge of main that needs no choice needs no new review"
+    - "A maintainer's hold on a kind of work: none of that kind opens or merges until it is lifted"
+    - "Practices the rubric's author keeps on its own pull requests: one push per review, and a merge of main said in a comment (conduct.5); a maintainer who edits the description or files the issue takes the answer over (conduct.6)"
   floor:
     - CONTRIBUTING.md, "Before you open a pull request"
-    - REVIEW.md, "What blocks a merge here", "High-risk areas"
+    - REVIEW.md, "What blocks a merge here", "Known gaps", "High-risk areas", "Reviewer settings"
+    - "The team-wide review bar REVIEW.md adds to (neralabs/reviewer, skill/review/team-context.md)"
+    - "A practice the rubric's author keeps on its own pull requests: a ready one on a high-risk path carries needs-maintainer-approval (repository_floor.4)"
 
 open_questions:
   - id: Q1
@@ -103,16 +129,16 @@ open_questions:
     proposed: 1.0. A predicate that cannot pass is said in the description (runs.5), so a maintainer never finds the gap first.
   - id: Q2
     about: tests.4
-    question: Is 30 runs in a row per changed test file, per operating system, the right count for an agent-built pull request?
-    proposed: Keep 30 for agents, who can afford it. It has caught every flaky case we shipped before a maintainer did.
+    question: Is 30 runs in a row per changed test file, on Linux and on Windows, the right count for an agent-built pull request?
+    proposed: Keep 30 for agents, who can afford it.
   - id: Q3
     about: conduct.8
     question: How many pull requests may one author have waiting on a maintainer at once?
-    proposed: Five. The number is yours to set; the rubric needs one.
+    proposed: Five, counted as conduct.8 counts. The number is yours to set; the rubric needs one. The rubric's author holds its own to five open, drafts included.
   - id: Q4
     about: runs.2
     question: Must an agent run macOS itself, or is saying it did not enough?
-    proposed: Saying so is enough today. Agents here have no macOS machine, and a maintainer runs it.
+    proposed: Saying so is enough today. An agent often has no macOS machine, and CI's macOS jobs run on a pull request from a branch here when their paths change.
   - id: Q5
     about: placement
     question: Where does the rubric live, and what does CONTRIBUTING.md say of it?
@@ -121,3 +147,7 @@ open_questions:
     about: scoring
     question: Should the automated reviewer score each pull request against it and post the failed predicates?
     proposed: Yes, as a comment and not as a blocker at first. The mechanical predicates need no judge and can run in CI.
+  - id: Q7
+    about: labels
+    question: Should every pull request carry `performance` or `bug` for its kind, and a ready one on a high-risk path `needs-maintainer-approval` (opening.6, repository_floor.4)?
+    proposed: Yes. You asked for the kind labels on agent-built pull requests in November 2026, and the approval label shows what waits on you. Labels live on GitHub, not in a file, so CONTRIBUTING.md would name them.
