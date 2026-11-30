@@ -15,17 +15,52 @@
 // that does nothing else is reported: a name, a literal, a member read, an operator other than `void` and `delete`,
 // a function or class expression, `a ? b : c`, `a && b`. Calls, `new`, assignments, `++`, `await`, `yield` and
 // directives ("use strict", also at the head of a namespace) are fine. TypeScript's wrappers are looked through: `a as T`, `<T>a`, `a!` and `f<T>`
-// are judged by what they wrap; `a satisfies T` is never reported.
-//   a;   a.b;   a == b;   a!;   x as any;   f<string>;   a?.b;          → reported
-//   f();   a = 1;   delete a.b;   void 0;   a?.b();   (f as any)();       fine
+// are judged by what they wrap; `a satisfies T` is never reported. tree-sitter reads `e as A.B.C` (and `satisfies`)
+// as a member access `.C` on `e as A.B`: that access is judged as the `as` (or `satisfies`) it is.
+//   a;   a.b;   a == b;   a!;   x as any;   f<string>;   a?.b;   x as A.B.C;      → reported
+//   f();   a = 1;   delete a.b;   void 0;   a?.b();   (f as any)();   x() as A.B.C;   fine
+// A short-circuit statement whose right side runs something (`!seen && start(delay);`) is reported with a steer
+// that keeps its condition, as an `if`; other statements get upstream's message.
 // Options (all false by default):
 //   allowShortCircuit      `a && f()`: judge the right side only          allowTernary  `a ? f() : g()`: each branch
 //   allowTaggedTemplates   tag`x` is fine                                  enforceForJSX `<A />;` is reported
 //   ignoreDirectives       with ecmaVersion 3, where there are no directives, still allow "use strict";
-.violation no_unused_expressions(at: node) code "@typescript-eslint/no-unused-expressions" "Expected an assignment or function call and instead saw an expression."
+.violation no_unused_expressions(at: node, msg: symbol) code "@typescript-eslint/no-unused-expressions" "{msg}"
     suppress eslint "@typescript-eslint/no-unused-expressions"
     suppress oxlint "no-unused-expressions"
-no_unused_expressions(s) :- kind(s, "expression_statement"), child(s, e, 0), bare(e, x), idle(x), !kept_directive(s).
+no_unused_expressions(s, "Expected an assignment or function call and instead saw an expression.") :- unused(s),
+    !short_circuit(s, _).
+no_unused_expressions(s, m) :- unused(s), short_circuit(s, x), field(x, "left", a), field(x, "right", b),
+    shown(a, sa), shown(b, sb), op(x, w), sc_says(w, when, eg),
+    m = cat("Rewrite this as an `if` that keeps the condition: `", cat(sb, cat("` runs only when `", cat(sa,
+        cat("` is ", cat(when, cat(", so ", cat(eg, ".")))))))).
+.decl unused(s: node)
+unused(s) :- kind(s, "expression_statement"), child(s, e, 0), bare(e, x), idle(x), !kept_directive(s).
+
+// short_circuit(s, x): statement s is the logical x (no parentheses around it) whose right side runs something: a
+// call, assignment, `await`, … or a logical, parenthesized or not, whose own right side does.
+.decl short_circuit(s: node, x: node)
+short_circuit(s, x) :- unused(s), child(s, x, 0), logical(x), field(x, "right", r), runs_under(r).
+.decl sc_right(r: node)  // a right side the steer judges: a statement's logical's, and the logicals' within it
+sc_right(r) :- kind(s, "expression_statement"), child(s, x, 0), logical(x), field(x, "right", r).
+sc_right(r2) :- sc_right(r), deparen(r, z), logical(z), field(z, "right", r2).
+.decl sc_idle(r: node)
+sc_idle(r) :- sc_right(r), bare(r, y), idle(y).
+.decl runs_under(r: node)
+runs_under(r) :- sc_right(r), !sc_idle(r).
+runs_under(r) :- sc_right(r), deparen(r, z), logical(z), field(z, "right", r2), runs_under(r2).
+.decl sc_says(w: symbol, when: symbol, eg: symbol)
+sc_says("&&", "truthy", "`a && f()` becomes `if (a) { f(); }`").
+sc_says("||", "falsy", "`a || f()` becomes `if (!(a)) { f(); }`").
+sc_says("??", "null or undefined", "`a ?? f()` becomes `if (a === null || a === undefined) { f(); }`").
+// shown(n, y): n's text as a message shows an operand: one that runs past a line or 80 characters is cut to its
+// first line's first 79, trailing blanks dropped, and `…`.
+.decl sc_operand(n: node)
+sc_operand(n) :- short_circuit(_, x), (field(x, "left", n) ; field(x, "right", n)).
+.decl shown(n: node, y: symbol)
+shown(n, x) :- sc_operand(n), text(n, x), strlen(x) <= 80, !match("(?s).*\\n.*", x).
+shown(n, cat(@rx_replace(@rx_extract(x, "^[^\\n]{0,79}", 0), " +$", ""), "…")) :- sc_operand(n), text(n, x),
+    (strlen(x) > 80 ; match("(?s).*\\n.*", x)).
 
 // bare(e, x): x is e without parentheses and TypeScript's type wrappers, which ESTree keeps but the rule sees through.
 .decl bare(e: node, x: node)
@@ -48,11 +83,17 @@ idle(x) :- kind(x, "ternary_expression"), option("allowTernary", "true"),
 idle(x) :- kind(x, "call_expression"), field(x, "arguments", t), kind(t, "template_string"),
     !option("allowTaggedTemplates", "true").
 idle(x) :- (kind(x, "jsx_element") ; kind(x, "jsx_self_closing_element")), option("enforceForJSX", "true").
+// A member access on an `as` or `satisfies` (not parenthesized) is tree-sitter's reading of a dotted type's last
+// name: `e as A.B.C` is judged by e, `e satisfies A.B.C` never.
+idle(x) :- kind(x, "member_expression"), field(x, "object", o), !kind(o, "as_expression"),
+    !kind(o, "satisfies_expression").
+idle(x) :- kind(x, "member_expression"), field(x, "object", o), kind(o, "as_expression"), child(o, z, 0), bare(z, y),
+    idle(y).
 .decl idle_kind(k: symbol)
 idle_kind("array"). idle_kind("arrow_function"). idle_kind("class"). idle_kind("function_expression").
 idle_kind("generator_function"). idle_kind("identifier"). idle_kind("undefined"). idle_kind("string").
 idle_kind("number"). idle_kind("regex"). idle_kind("true"). idle_kind("false"). idle_kind("null").
-idle_kind("member_expression"). idle_kind("subscript_expression"). idle_kind("meta_property"). idle_kind("object").
+idle_kind("subscript_expression"). idle_kind("meta_property"). idle_kind("object").
 idle_kind("sequence_expression"). idle_kind("template_string"). idle_kind("this").
 .decl logical(x: node)  // ESTree's LogicalExpression: tree-sitter writes it as a binary_expression
 logical(x) :- kind(x, "binary_expression"), (op(x, "&&") ; op(x, "||") ; op(x, "??")).
@@ -62,3 +103,69 @@ logical(x) :- kind(x, "binary_expression"), (op(x, "&&") ; op(x, "||") ; op(x, "
 kept_directive(s) :- directive(_, s, _), !option("ecmaVersion", "3").
 kept_directive(s) :- module_directive(s).
 kept_directive(s) :- directive(_, s, _), option("ecmaVersion", "3"), option("ignoreDirectives", "true").
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// A dotted type's last name is no member access: `satisfies` is never reported, `as` is judged by what it wraps.
+.test a_dotted_type_is_judged_as_its_wrapper exactly
+    .fixture "quiet.ts" ```
+        z.currencyCode() satisfies z.core.$ZodStringFormatTypes;
+        x() as A.B.C;
+        x satisfies A.B.C;
+        x() satisfies A.B;
+        x() satisfies A.B.C.D;
+        x() as A.B.C.D;
+        (a = b) as A.B.C;
+        (x as A.B.C).run();
+        ```
+    .fixture "loud.ts" ```
+        x as A.B.C;
+        x as A.B;
+        x as A.B.C.D;
+        a.b as A.B.C;
+        a.b.c;
+        (x as A.B).c;
+        (x satisfies A.B).c;
+        ```
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":1
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":2
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":3
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":4
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":5
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":6
+    .expect "@typescript-eslint/no-unused-expressions" at "loud.ts":7
+.end
+
+// A short-circuit that runs something is steered to an `if` that keeps its condition; the rest keep upstream's text.
+.test a_short_circuit_call_keeps_its_condition exactly
+    .fixture "a.ts" ```
+        !seen && startTimer(delay);
+        cache.has(key) || load(key);
+        handler ?? fallback();
+        a || b && f();
+        a && (b || f());
+        ok && /* once */ f();
+        ok && f(
+          a,
+        );
+        a && (b && c);
+        (a && f());
+        ```
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":1
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":2
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":3
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":4
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":5
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":6
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":7
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":10
+    .expect "@typescript-eslint/no-unused-expressions" at "a.ts":11
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `startTimer(delay)` runs only when `!seen` is truthy, so `a && f()` becomes `if (a) { f(); }`.")
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `load(key)` runs only when `cache.has(key)` is falsy, so `a || f()` becomes `if (!(a)) { f(); }`.")
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `fallback()` runs only when `handler` is null or undefined, so `a ?? f()` becomes `if (a === null || a === undefined) { f(); }`.")
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `b && f()` runs only when `a` is falsy, so `a || f()` becomes `if (!(a)) { f(); }`.")
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `(b || f())` runs only when `a` is truthy, so `a && f()` becomes `if (a) { f(); }`.")
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `f()` runs only when `ok` is truthy, so `a && f()` becomes `if (a) { f(); }`.")
+    .expect no_unused_expressions(_, "Rewrite this as an `if` that keeps the condition: `f(…` runs only when `ok` is truthy, so `a && f()` becomes `if (a) { f(); }`.")
+    .expect count no_unused_expressions = 9
+.end
