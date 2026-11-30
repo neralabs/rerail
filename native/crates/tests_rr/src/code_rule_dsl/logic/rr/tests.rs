@@ -1125,7 +1125,8 @@ fn without_requests(p: &Version) -> Arc<Version> {
 }
 
 /// Decision 0729's rules 2, 3 and 4, refused at load (`rr::document_rules`), as its lints find them in a rule file:
-/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads. A printed program keeps its `doc` columns, so it loads
+/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads (a finding's too:
+/// `.violation … cross_file`, the run's findings, decision 0729 rule 3; undeclared, the split refuses its rule, RR323). A printed program keeps its `doc` columns, so it loads
 /// again (the round trip a handed or combined program takes).
 #[test]
 fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
@@ -1156,7 +1157,8 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
         .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
         .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
-        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n");
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n\
+        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n");
     let v = parse(&good).unwrap();
     let printed = print_version(&v).unwrap();
     assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
@@ -3604,6 +3606,37 @@ Call(c) :- node(_, c, "call", _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A finding of the run (`@place` of a stated path, binding no document) under `.scope report dirs`: its rule writes
+/// the finding itself, once, reading the scope's drop at any document (`doc_key`'s run-level rule, decision 0729 rule
+/// 2), its head the finding's own relation. Each document's copy read the drop of `p` at that document, which only
+/// `p`'s holds: every other kept the finding outside the scope (`file-length`'s, the data layer's FILE_LENGTH).
+#[test]
+fn a_finding_of_the_run_is_written_once_and_dropped_outside_its_scope() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("scope-run-level");
+    for p in ["impl/a.py", "impl/c.py", "other/b.py"] {
+        std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(p), "f()\n").unwrap();
+    }
+    let program = r#"
+.policy "t:scope-run-level" revision 1
+.language python
+.scope report dirs "impl"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl line(n: node, l: number)
+.decl doc(d: number, path: symbol, module: symbol)
+.input node, line, doc
+.decl want(p: symbol)
+want("impl/a.py"). want("other/b.py").
+.violation Fixed(at: place) "fixed"
+Fixed(@place(p, 1)) :- want(p).
+"#;
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().iter().map(|r| r[3].clone()).collect();
+    assert_eq!(got, ["impl/a.py"], "once, inside the scope alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The other `.scope` forms (O117): `dirs option("…")` takes its directories from the run's options, `text` reads
 /// documents of no grammar as text only (lines, no tree), `report dirs` drops findings outside its directories while
 /// facts still come from the whole scope, and `embedded false` is `.guests off`.
@@ -3841,7 +3874,8 @@ fn a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file(
         crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
     };
     let s = policy("s", "#include \"python/ast.rerail\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
-    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
+    // `M` reads the run's `file` and binds no document: the run's finding, declared `cross_file` (decision 0729 rule 3).
+    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) cross_file \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
     let run = |programs: &[&str], out: &str| -> Vec<String> {
         let out = dir.join(out);
         crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();

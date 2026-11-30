@@ -237,7 +237,7 @@ token bad_char   = start char_first run cont
 # `_`, only where a term can be a wildcard; `must` and `may`, only at a head's start; the
 # aggregates' words, `by` and `sep`, only where an aggregate can be; a `.violation`'s words
 # only in one; `true`, `false` and `null`, only in JSON.
-keywords identifier { } soft { "test" "fixtures" "exactly" "uses" "end" "decl" "violation" "policy" "edit" "functor" "type" "input" "output" "lattice" "pragma" "true" "false" "null" "_" "must" "may" "count" "min" "max" "sum" "product" "mean" "join" "by" "at" "sep" "code" "in" "tag" "fix" "safe" "suppress" "over" "options" }
+keywords identifier { } soft { "test" "fixtures" "exactly" "uses" "end" "decl" "violation" "policy" "edit" "functor" "type" "input" "output" "lattice" "pragma" "true" "false" "null" "_" "must" "may" "count" "min" "max" "sum" "product" "mean" "join" "by" "at" "sep" "code" "in" "tag" "fix" "safe" "suppress" "over" "options" "cross_file" }
 keywords punct { "(" ")" "," "." ";" ":" "=" "<" ">" "!" "|" "@" "*" "[" "]" "-" "+" "/" "%" "~" "^" "&" "{" "}" ":-" "=>" "!=" "<=" ">=" "<:" "->" } required
 
 skip ws
@@ -370,7 +370,7 @@ tree rr {
   node pragma           = '.' 'pragma' (argument: string)*
   node lattice_declaration = '.' 'lattice' name: identifier '<' [base: identifier] '>' '{' [operation: lattice_operation (',' operation: lattice_operation)*] '}'
   node policy_document  = '.' 'policy' document: leaf json_object json_document
-  node violation_declaration = '.' 'violation' name: identifier columns: column_list (code_part | tag: tag_column)* message: string (fix_on fix: fix_line | suppress_on suppress: suppress_line | options_on 'options' options: json)*
+  node violation_declaration = '.' 'violation' name: identifier columns: column_list [modifier: ('cross_file' as identifier)] (code_part | tag: tag_column)* message: string (fix_on fix: fix_line | suppress_on suppress: suppress_line | options_on 'options' options: json)*
   # `.type`'s definition: the rest of the line, one leaf; none, and the name takes its field.
   choice raw_line       = any as raw_text (merge raw_text any)* line
   node io_relation      = name: identifier [empty_parens parameters: '(' ')' | implied '(' parameters: leaf raw_text io_parameters implied ')']

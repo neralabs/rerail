@@ -296,8 +296,8 @@ pub fn crossing_chain(rel: &str, causes: &BTreeMap<String, String>) -> Vec<Strin
     out
 }
 
-/// Each relation's readers' heads, once, for the helpers' sources (`lowering_source`).
-fn readers_of(program: &Version) -> HashMap<&str, BTreeSet<&str>> {
+/// Each relation's readers' heads, once, for the helpers' sources (`lowering_source_in`).
+pub(super) fn readers_of(program: &Version) -> HashMap<&str, BTreeSet<&str>> {
     let mut readers: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for r in program.rules() {
         let head = program.rel_name(r.head().rel());

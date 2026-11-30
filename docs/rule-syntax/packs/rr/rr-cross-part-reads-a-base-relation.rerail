@@ -134,11 +134,13 @@ xb_seen(k, r) :- xb_head(k, r), xb_sees(k, o), xb_declared(o, r).
 
 // ---- the finding -----------------------------------------------------------------------------------------------
 
-// xb_base_read(c, a, k, h, r): atom a, of base relation r, is in the body of clause c of program k, with head h.
+// xb_base_read(c, a, k, h, r): atom a, of base relation r, is in the body of clause c of program k, with head h. A
+// relation of core's name the program derives or states itself (`name("impl/x_async").`) is its own, no base relation,
+// as the engine reads it (`rr::document_rules`: a base relation the program does not derive).
 .decl xb_base_read(c: node, a: node, k: symbol, h: symbol, r: symbol)
 xb_base_read(c, a, k, h, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h),
     field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", an), text(an, r), docof(c, d),
-    xb_key(d, k), xb_base(r), !xb_tested(c).
+    xb_key(d, k), xb_base(r), !xb_head(k, r), !xb_tested(c).
 
 .violation cross_base_read(at: node, h: symbol, r: symbol) code "RR301"
     "A cross-file relation's rule reads this base relation: the cross part reads none (decision 0727). Read the document's facts in its file's own rules and join what they derive (a relation of names or of document keys)"

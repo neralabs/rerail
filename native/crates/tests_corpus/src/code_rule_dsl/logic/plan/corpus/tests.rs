@@ -2928,6 +2928,115 @@ called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_nam
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Decision 0729 rule 4 in a stage: a relation declared `cross_file staged` whose rule reads one document's facts and
+/// no cross-file relation (`reported(p, x) :- site(d, x), doc(d, p, _)`, eager-resolve's `er_reported_payload`) runs
+/// per document in its stage, as a `staged` one's rule does (`rr::document_rules`), its export every file's rows. Its
+/// stage keeping the declaration put the rule in the stage's cross part, refused for its read of `doc` (0727).
+#[test]
+fn a_cross_file_staged_relation_over_one_documents_facts_runs_per_document_in_its_stage() {
+    const PROGRAM: &str = r#"
+.decl site(d: doc, x: symbol)
+site(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d).
+.decl reported(p: symbol, x: symbol) cross_file staged
+reported(p, x) :- site(d, x), doc(d, p, _).
+.decl unreported(n: node, p: symbol, x: symbol)
+unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !reported(_, x), docof(n, d), doc(d, p, _).
+.output unreported
+"#;
+    let files = [("a.py", "def f():\n    pass\n"), ("b.py", "f()\n"), ("c.py", "def g():\n    pass\n")];
+    let (report, rows) = staged_rows("cross-staged-per-document", PROGRAM, &files, "unreported");
+    assert_eq!(rows, [vec!["c.py".to_owned(), "g".to_owned()]], "{rows:?}");
+    assert!(staged(&report, "reported", 1), "`reported` is staged: {:?}", stages(&report));
+}
+
+/// Stages in layers: a staged relation whose cone holds a per-file relation reading another staged one (`called`
+/// over `call_of`, which reads `defined`; the data layer's `la_over` over `la_hit`) is made by a stage after the one
+/// making `defined`, each file's `call_of` reading the first stage's rows, and the program reads both stages' exports.
+/// One stage could not make it: a file's `call_of` would read rows that stage holds only once every file's are made.
+#[test]
+fn a_staged_relation_over_a_files_reads_of_another_is_made_by_a_later_stage() {
+    const PROGRAM: &str = r#"
+.decl defined(x: symbol) cross_file staged
+defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl call_of(d: doc, x: symbol)
+call_of(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d).
+.decl called(x: symbol) cross_file staged
+called(x) :- call_of(_, x).
+.decl dead(n: node, p: symbol, x: symbol)
+dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !called(x), docof(n, d), doc(d, p, _).
+.output dead
+"#;
+    let files = [("a.py", "def f():\n    pass\n\ndef g():\n    pass\n"), ("b.py", "f()\nh()\n")];
+    let (report, rows) = staged_rows("staged-layers", PROGRAM, &files, "dead");
+    assert_eq!(rows, [vec!["a.py".to_owned(), "g".to_owned()]], "{rows:?}");
+    let stage_of = |e: &str| report.phase_runs.iter().position(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(x, _)| x == e));
+    let (first, second) = (stage_of("defined"), stage_of("called"));
+    assert!(first.is_some() && second.is_some() && first != second, "two stages: {:?}", stages(&report));
+    assert!(staged(&report, "defined", 2) && staged(&report, "called", 1), "{:?}", stages(&report));
+}
+
+/// A native operator inside a stage (`dfs_first_memo`, the data layer's `la_line` over `la_edge`): the stage holds the
+/// relations it reads by name (its edges, targets and roots), and keyed by their documents (decision 0729 rule 2) each
+/// keeps the projection the native reads (`doc_key`'s `named_outside`): its own rule reads them by name. Read keyed,
+/// no rule read the projections, and the native met input relations nothing made (a strict run stopped there).
+#[test]
+fn a_native_operator_in_a_stage_reads_its_inputs_by_name() {
+    const PROGRAM: &str = r#"
+.decl e(a: symbol, b: symbol, o: number)
+e(x, y, 0) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), within(c, n), kind(c, "call"), field(c, "function", f), text(f, y).
+.decl t(x: symbol)
+t(x) :- e(_, x, _), x = "io".
+.decl roots(r: symbol, k: number)
+roots(r, 1) :- e(r, _, _), r = "main".
+.decl hit(r: symbol, h: symbol, f: symbol)
+hit(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
+.decl reaches(r: symbol) cross_file staged
+reaches(r) :- hit(r, _, _).
+.decl tainted(n: node, p: symbol, x: symbol)
+tainted(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), reaches(x), docof(n, d), doc(d, p, _).
+.output tainted
+"#;
+    let files = [("a.py", "def main():\n    step()\n"), ("b.py", "def step():\n    io()\n")];
+    let (report, rows) = staged_rows("staged-native", PROGRAM, &files, "tainted");
+    assert_eq!(rows, [vec!["a.py".to_owned(), "main".to_owned()]], "{rows:?}");
+    assert!(staged(&report, "reaches", 1), "`reaches` is staged: {:?}", stages(&report));
+}
+
+/// A run of `program` over `files`, no stratum declined by the native engine (a strict run's stop): its report and
+/// `output`'s rows but their node.
+fn staged_rows(name: &str, program: &str, files: &[(&str, &str)], output: &str) -> (super::Report, Vec<Vec<String>>) {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let to = dir.join("ws").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    use crate::code_rule_dsl::logic::profile;
+    profile::set(true);
+    let ran = super::run(program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
+    let declined = profile::declined();
+    profile::set(false);
+    let report = ran.unwrap();
+    assert!(declined.is_empty(), "no stratum the native engine declined: {declined:?}");
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get(output).map(|r| r.shown()).unwrap_or_default().into_iter().map(|r| r[1..].to_vec()).collect();
+    rows.sort();
+    let _ = std::fs::remove_dir_all(&dir);
+    (report, rows)
+}
+
+/// Whether a stage of `report` exports `rel` with `rows` rows.
+fn staged(report: &super::Report, rel: &str, rows: usize) -> bool {
+    report.phase_runs.iter().any(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(e, n)| e == rel && *n == rows))
+}
+
+/// Each stage of `report` by its exports, for a failure's message.
+fn stages(report: &super::Report) -> Vec<(&String, &Vec<(String, usize)>)> {
+    report.phase_runs.iter().map(|r| (&r.name, &r.exports)).collect()
+}
+
 /// Decision 0686 under 0727: a flag over every file that only gates per-file work is a relation of names, staged
 /// before the program (decision 0709), and each file reads it. `docin(p)` holds the files defining a name another file
 /// defines too, else, when there is none, every file (pure-lazy-runtime-purity's `plp_docin`). Each file derives

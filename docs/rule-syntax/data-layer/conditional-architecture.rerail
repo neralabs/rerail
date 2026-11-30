@@ -274,8 +274,9 @@ ca_present(r) :- ca_owner(r, _, _, _, _), count : { ca_role_found(_, r) } > 0.
 ca_role_found(d, r) :- ca_owner(r, q, _, _, _), ca_row(k, q), docof(k, d).
 ca_role_found(d, r) :- ca_owner(r, q, _, _, _), ca_function(f, q), docof(f, d).
 // ca_valid(role): the owner keeps its typed contract. Each owner's tests are found in its file (ca_kept); the
-// physical class's are keyed by its name, joined with the bases of every file (ca_conditional) by name (0677).
-.decl ca_valid(role: symbol)
+// physical class's are keyed by its name, joined with the bases of every file (ca_conditional) by name (0677). Roles
+// over every file, staged before the program and read by each file's CONDA005 in that file (decision 0729 rule 4).
+.decl ca_valid(role: symbol) cross_file staged
 ca_valid(r) :- ca_kept(r).
 ca_valid("physical") :- ca_physical_ok(q), ca_conditional(q).
 .decl ca_kept(role: symbol)

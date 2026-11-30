@@ -382,9 +382,11 @@ pub const POSITIONS: &[&str] = &["visit_index", "node_order", "line", "col", "en
 /// (`violation_at`, `fl…_violation_at`).
 fn position_reads(cross: &crate::code_rule_dsl::logic::program_image::Version, outputs: &std::collections::BTreeSet<&str>) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let readers = node_crossings::readers_of(cross);
+    let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
     let placing = |h: &str| {
         let h = h.strip_suffix("_at").filter(|r| cross.rel(r).is_some()).unwrap_or(h);
-        outputs.contains(h) || lowering_source(cross, h).is_some_and(|s| outputs.contains(s.as_str()))
+        outputs.contains(h) || lowering_source_in(cross, h, &readers).is_some_and(|s| outputs.contains(s.as_str()))
     };
     for r in cross.rules() {
         let head = cross.rel_name(r.head().rel());
@@ -585,12 +587,8 @@ fn pass_names(v: &crate::code_rule_dsl::logic::program_image::Version) -> Vec<St
 }
 
 /// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
-/// did not make; `None` for a relation of the source.
-fn lowering_source(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str) -> Option<String> {
-    lowering_source_in(v, rel, &|r: &str| v.rules().filter(|x| x.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == r)).map(|x| v.rel_name(x.head().rel()).to_owned()).collect())
-}
-
-/// `lowering_source`, each relation's readers' heads given by `readers` (an index made once, for many relations).
+/// did not make; `None` for a relation of the source. Each relation's readers' heads are given by `readers`, an index
+/// made once for many relations (`node_crossings::readers_of`): scanned per relation, the rules were read once for each.
 fn lowering_source_in(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, readers: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
     // `rr_…` under a program's prefix (`p3_rr_…`), and the passes' helpers by their hashed prefixes (`helper_name`):
     // a factor `fz…_`, its key `fzk…_`, a pushed join's `fl…_`, an export's `xd_`.

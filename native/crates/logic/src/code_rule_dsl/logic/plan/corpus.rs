@@ -2121,14 +2121,14 @@ fn run_observed_within(
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
-    let _stage = match phases::stage(&v, options)? {
-        Some((left, held)) => {
-            v = left;
-            shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-            Some(held)
-        }
-        None => None,
-    };
+    // A stage's layers (decision 0729 rule 4): a staged relation over a per-file relation that reads another staged one
+    // is the next stage's, cut from the program the first left, which reads the first's exports as inputs.
+    let mut _stages = Layers(Vec::new());
+    while let Some((left, held)) = phases::stage(&v, options, !_stages.0.is_empty())? {
+        v = left;
+        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
+        _stages.0.push(held);
+    }
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
     // one. Run here, a phase took the constants' option for its own, and wrote none of its exports.
@@ -12530,4 +12530,14 @@ fn row_hash(s: &dyn crate::code_rule_dsl::facts::vtab::Source, r: u32, width: us
         h.write_i64(s.value(r as usize, c));
     }
     h.finish()
+}
+
+/// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the
+/// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
+struct Layers(Vec<phases::Staged>);
+
+impl Drop for Layers {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
 }

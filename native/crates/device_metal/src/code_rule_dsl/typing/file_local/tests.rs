@@ -295,9 +295,10 @@ bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
 /// A cross-file relation of names a per-file rule reads is staged before the program (decision 0709): `exported(m, x)`,
 /// each module's defined names, is made from every file's rows, and `uses` reads it at its own import's module and
 /// name. Staged, it is placeless to the split and `uses` is per-file. One holding a node (`exported_at`) or a value
-/// that may be a position (`exported_line`, a line) is not staged; one of names found through a position (`first`, the
-/// names defined on a module's first line, as Python's `qn` binds a name by where it is) is. One reading its own reader
-/// (`reexported`, through `uses`) is refused, a cycle, and stays cross-file.
+/// that may be a position (`exported_line`, a line: a column a position relation's column flows into) is not staged;
+/// one of names found through a position (`first`, the names defined on a module's first line, as Python's `qn` binds a
+/// name by where it is) is, and so is one of a number that holds no position (`ndefs`, a module's count of names).
+/// One reading its own reader (`reexported`, through `uses`) is refused, a cycle, and stays cross-file.
 #[test]
 fn a_relation_of_names_read_per_file_is_staged() {
     let text = r##"
@@ -336,6 +337,11 @@ reexported(m, x) :- ruses(n, m), node(d, n, _, _, _), doc(d, _, m2), text(n, x),
 .decl ruses(n: node, m: symbol)
 ruses(n, m) :- imports(n, m, x), reexported(m, x).
 .output ruses
+.decl ndefs(m: symbol, k: number)
+ndefs(m, k) :- exported(m, _), k = count : { exported(m, _) }.
+.decl many(n: node)
+many(n) :- imports(n, m, _), ndefs(m, k), k > 1.
+.output many
 .decl fstr(c: node, v: symbol)
 fstr(c, v) :- node(_, c, "#k20", _, _), text(c, v).
 .decl mixed(v: symbol)
@@ -344,9 +350,11 @@ mixed(v) :- fstr(_, v), v != "#n0".
 up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
 .output up
 "##;
-    let staging = FileLocal::staging(&branded(qualified(read(text), &[("exported", CROSS_FILE), ("exported", STAGED), ("first", CROSS_FILE), ("first", STAGED), ("reexported", CROSS_FILE), ("reexported", STAGED), ("exported_at", CROSS_FILE), ("exported_line", CROSS_FILE)])), &Default::default(), &Default::default()).unwrap();
+    let staging = FileLocal::staging(&branded(qualified(read(text), &[("exported", CROSS_FILE), ("exported", STAGED), ("first", CROSS_FILE), ("first", STAGED), ("reexported", CROSS_FILE), ("reexported", STAGED), ("exported_at", CROSS_FILE), ("exported_line", CROSS_FILE), ("exported_line", STAGED), ("ndefs", CROSS_FILE), ("ndefs", STAGED)])), &Default::default(), &Default::default()).unwrap();
     let split = &staging.split;
-    assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned()].into_iter().collect(), "causes: {:?}", split.causes);
+    assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned(), "ndefs".to_owned()].into_iter().collect(), "causes: {:?} refused: {:?}", split.causes, staging.refused);
+    assert!(staging.refused.get("exported_line").is_some_and(|c| c.contains("may hold a position")), "{:?}", staging.refused);
+    assert!(split.local.contains("many"), "{:?}", split.causes);
     assert!(split.local.contains("uses") && split.local.contains("at_first"), "{:?}", split.causes);
     assert!(!split.local.contains("reexported"), "{:?}", split.causes);
     for rel in ["at_def", "at_line", "ruses"] {

@@ -162,6 +162,8 @@ struct Violation {
     columns: Vec<(String, String)>,
     message: String,
     tag: Option<usize>,
+    /// Declared `cross_file`: its findings and their rows are the cross part's (decision 0729 rule 3).
+    cross: bool,
 }
 
 impl Violation {
@@ -1330,14 +1332,17 @@ impl Module {
     /// The module its image's parts are, its program `version`.
     pub fn of_parts(p: ModuleParts, version: std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Module, Error> {
         let mut l = Lowerer { three: p.three, sets: p.sets, named: p.helpers, stated: p.stated, printed_demands: p.printed, docof_of_locs: p.docof.unwrap_or(false), ..Lowerer::default() };
+        // A finding declared `cross_file` is so in its program's qualifiers, which the image keeps (`decl`).
+        let qualifiers = version.qualifiers();
         for v in p.violations {
+            let cross = qualifiers.get(&v.name).is_some_and(|q| q.contains("cross_file"));
             let code = match v.code.0.as_str() {
                 "name" => FindingCode::Name,
                 "column" => FindingCode::Column(v.code.1),
                 "constant" => FindingCode::Constant(v.code.2),
                 other => return Err(Error::Syntax(format!("a module image's violation code {other:?}"))),
             };
-            l.violations.push(Violation { name: v.name, arity: v.arity, code, node: v.node, places: v.places, columns: v.columns, message: v.message, tag: v.tag });
+            l.violations.push(Violation { name: v.name, arity: v.arity, code, node: v.node, places: v.places, columns: v.columns, message: v.message, tag: v.tag, cross });
         }
         l.modal = p.modal.into_iter().collect();
         l.lattices = p.lattices.into_iter().map(|(n, b, f)| (n, (b, f))).collect();
@@ -3455,8 +3460,11 @@ impl Lowerer {
         if let Some(re) = code_in {
             self.prog.push_setting("code_in".to_owned(), format!("{name} {}", quote(&re)));
         }
-        self.violations.push(Violation { name: name.clone(), arity: cols.len(), code, node, places: false, columns: cols.clone(), message, tag });
-        self.decl(name.clone(), cols, &[])?;
+        // `cross_file` (decision 0729 rule 3): the finding is the run's, its rows the cross part's, as a `.decl`'s.
+        let cross = t.all(s, F::Modifier).any(|m| t.text(m) == "cross_file");
+        self.violations.push(Violation { name: name.clone(), arity: cols.len(), code, node, places: false, columns: cols.clone(), message, tag, cross });
+        let qualifiers = if cross { vec!["cross_file".to_owned()] } else { Vec::new() };
+        self.decl(name.clone(), cols, &qualifiers)?;
         self.prog.fields().add_output(&name);
         Ok(())
     }
@@ -3569,6 +3577,10 @@ impl Lowerer {
                     let mut cols = vec![("path".to_owned(), "sym".to_owned()), ("line".to_owned(), "int".to_owned())];
                     cols.extend(self.prog.columns_of(&head.rel).expect("a `.violation` is declared").into_iter().skip(1));
                     self.prog.declare_cols(&place_relation(&head.rel), cols);
+                    // A finding declared `cross_file`: its places are the run's too (decision 0729 rule 3).
+                    if self.violations[k].cross {
+                        self.prog.fields().add_qualifiers(&[(place_relation(&head.rel).as_str(), "cross_file")]);
+                    }
                 }
                 rel = place_relation(&head.rel);
                 written = [path.clone(), line.clone()].into_iter().chain(head.args.iter().skip(1).cloned()).collect();

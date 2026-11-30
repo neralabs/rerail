@@ -93,14 +93,19 @@ bcgp_field_at(p, x, f, l) :- bcgp_in(p, x, _, l), bcgp_line(p, l, sp),
 bcgp_field(p, x, f, l) :- bcgp_field_at(p, x, f, _), l = min l2 : { bcgp_field_at(p, x, f, l2) }.
 
 // ---- BCGP001, BCGP011, BCGP013: files ------------------------------------------------------------------------
-.violation BCGP(at: node, c: symbol, what: symbol) code {c} "{what}"
-BCGP(@place(p, 1), "BCGP001", "required architecture file is missing") :- bcgp_required(p), !file(p).
-BCGP(@place(p, 1), "BCGP011", "required architecture document is missing") :- !file(p),
+// The files missing, by the check that requires each: of the tree (`file`, the run's), made by a stage, which the
+// findings below read in each file (decision 0729 rule 4: a staged relation of names their route).
+.decl bcgp_missing(c: symbol, p: symbol) cross_file staged
+bcgp_missing("BCGP001", p) :- bcgp_required(p), !file(p).
+bcgp_missing("BCGP011", p) :- !file(p),
     (p = "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_DESIGN.rst" ;
      p = "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_IMPLEMENTATION_PLAN.rst" ;
      p = "docs/design/architecture_linter_rules/serverplan/bounded_composed_graph_paths.md").
-BCGP(@place(p, 1), "BCGP013", "maintained-backend composed recursion contract is missing") :-
-    p = "conform/l9700_graph_query/test_bounded_composed_paths.py", !file(p).
+bcgp_missing("BCGP013", p) :- p = "conform/l9700_graph_query/test_bounded_composed_paths.py", !file(p).
+.violation BCGP(at: node, c: symbol, what: symbol) code {c} "{what}"
+BCGP(@place(p, 1), "BCGP001", "required architecture file is missing") :- bcgp_missing("BCGP001", p).
+BCGP(@place(p, 1), "BCGP011", "required architecture document is missing") :- bcgp_missing("BCGP011", p).
+BCGP(@place(p, 1), "BCGP013", "maintained-backend composed recursion contract is missing") :- bcgp_missing("BCGP013", p).
 
 // ---- BCGP002, BCGP014: names that must stay gone -------------------------------------------------------------
 // BCGP002: `def name(` at any indentation in the two transaction files. The linter's `^\s*` also runs over blank

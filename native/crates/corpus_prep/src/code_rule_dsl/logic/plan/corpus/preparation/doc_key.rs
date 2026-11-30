@@ -167,6 +167,8 @@ struct Each<'k> {
     /// The place columns left `_` that a tie names (body literal, column, the variable's name).
     named: BTreeMap<(u32, usize), &'static str>,
     names: &'k dyn Fn(AtomRef<'_>) -> String,
+    /// A run-level rule's head (`run_level`): a keyed relation's, written by its name, with no document column.
+    kept_head: Option<u32>,
 }
 
 impl Rewrite for Each<'_> {
@@ -180,7 +182,7 @@ impl Rewrite for Each<'_> {
     }
     fn prefix(&mut self, a: AtomRef<'_>, out: &mut Vec<T<'static>>) {
         let rel = (self.names)(a);
-        if self.keyed.contains(&rel) && !self.own.contains_key(&rel) {
+        if self.keyed.contains(&rel) && !self.own.contains_key(&rel) && self.kept_head != Some(a.node()) {
             out.push(if self.inside && !self.apart.contains(&a.node()) { T::Var(DOC) } else { T::Wild });
         }
     }
@@ -470,12 +472,15 @@ impl ProgramPass for DocKey {
             }
         }
         let mut ties_of: BTreeMap<u32, &Ties> = made.iter().map(|(r, t)| (r.id().0, t)).collect();
-        // A rule of an output no rule reads that binds no document and reads no keyed relation (a finding of the
-        // run's facts alone): it writes the output itself, not each document's copy of its rows.
+        // A rule of an output no rule reads that binds no document and reads no keyed relation but negated (a finding of
+        // the run's facts alone, `violation :- rr_place_FILE_LENGTH(p, …), !rr_scope_drop(p)`): it writes the output
+        // itself, not each document's copy of its rows, and reads a negated keyed relation at any document, as it is
+        // written. Each document's copy read the drop of `p` at that document, which only `p`'s holds: every other kept
+        // the finding, and the rule was the cross part's in each (a `cross_file` finding's places).
         let read_by_rules: BTreeSet<&str> = v.rules().flat_map(|r| r.reads().map(|a| v.rel_name(a.rel())).collect::<Vec<_>>()).collect();
         let run_level = |r: RuleRef<'_>, t: &Ties| {
             let h = v.rel_name(r.head().rel());
-            t.every && named_outside(&f, h) && !read_by_rules.contains(h) && !r.reads().any(|a| keyed.contains(v.rel_name(a.rel())))
+            t.every && named_outside(&f, h) && !read_by_rules.contains(h) && !r.reads().any(|a| keyed.contains(v.rel_name(a.rel())) && !a.neg())
         };
         let by_id: BTreeMap<u32, RuleRef<'_>> = made.iter().map(|(r, _)| (r.id().0, *r)).collect();
         ties_of.retain(|id, t| !run_level(by_id[id], t));
@@ -483,7 +488,7 @@ impl ProgramPass for DocKey {
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             if let Some(t) = ties_of.remove(&r.id().0) {
-                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names };
+                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names, kept_head: None };
                 let mut rb = b.rewrite(v, r, &mut each);
                 for x in &t.equal {
                     rb = rb.cmp(T::Var(DOC), CmpOp::Eq, T::Var(x.as_str()));
@@ -498,12 +503,16 @@ impl ProgramPass for DocKey {
                 rb.finish()?;
                 continue;
             }
-            let _ = head;
-            if !r.reads().any(|a| keyed.contains(v.rel_name(a.rel()))) {
+            // A native's rule (`dfs_first_memo`'s) is its reads as it reads them: by name (`named_outside`), each its
+            // projection of the keyed form. Read keyed, at any document, no rule read the projection, and the native met
+            // input relations nothing made.
+            if !r.reads().any(|a| keyed.contains(v.rel_name(a.rel()))) || f.native(head).is_some() {
                 b.keep(v, r);
                 continue;
             }
-            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names };
+            // A run-level rule's head is its keyed relation's own name (`run_level`).
+            let kept_head = keyed.contains(head).then(|| r.head().node());
+            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head };
             b.rewrite(v, r, &mut each).finish()?;
         }
         for rel in keyed.iter().filter(|r| !own.contains_key(*r)) {

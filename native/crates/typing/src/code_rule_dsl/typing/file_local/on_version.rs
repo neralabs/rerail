@@ -143,6 +143,12 @@ impl FileLocal {
         // stage does not take, reading another the stage makes (`runs` reads `loads`, which reads `workspace_module`),
         // would have that file's rule read rows the stage holds only once every file's are made. It is refused, and is
         // the union of each file's rows (`split`).
+        //
+        // A relation the lowering made of a staged relation's rule (an aggregate's or a match's context, `rr_h_…`) is
+        // that rule's: each relation's source, once (`lowering_source_in`, over the readers indexed once).
+        let readers = super::node_crossings::readers_of(p.v);
+        let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
+        let source: Vec<Option<u32>> = (0..p.rels.n as u32).map(|x| super::lowering_source_in(p.v, p.name(x), &readers).and_then(|s| p.v.rel(&s)).map(|s| s.0)).collect();
         let local_cone = |r: u32, taken: &BTreeSet<u32>| -> Option<(u32, u32)> {
             let mut seen: BTreeSet<u32> = BTreeSet::new();
             let mut todo = vec![r];
@@ -159,7 +165,8 @@ impl FileLocal {
                         // A constant the run folds before the program (`py_version`, decision 0094 §6) is a fact before
                         // any stage runs: a file's rule reading it reads no row the stage makes late.
                         if y != r && taken.contains(&y) && !constants.contains(p.name(y)) {
-                            if local {
+                            // A helper of a staged relation's rule is as staged as it, made in its stage's cross part.
+                            if local && !source[x as usize].is_some_and(|s| taken.contains(&s)) {
                                 return Some((x, y));
                             }
                         } else if p.rels.is_derived(y) && !taken.contains(&y) {
@@ -425,27 +432,104 @@ impl<'v> Program<'v> {
         Program { v, f, rules, rels, holds: Default::default() }
     }
 
-    /// The relations declared `staged` a stage may take (decision 0709 §1, 0729 rule 4): each of no nullable column,
-    /// node column or covered view, neither an output, native, a lattice, a test, nor read back located, whose rules and
-    /// the rules below them read no position, and that no request is derived from. Each one declared and not taken,
-    /// with why.
-    fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
-        let rels = &self.rels;
-        let n = rels.n;
-        // Whether a relation's rules, or those below them, read a position: to their fixed point.
-        let mut positional: Vec<bool> = (0..n).map(|r| super::POSITIONS.contains(&self.name(r as u32))).collect();
+    /// Each relation's columns that may hold a position (`POSITIONS`' values, decision 0649), to their fixed point: a
+    /// head column written from a variable read at such a column, bound equal to one, or made of one (an arithmetic or a
+    /// call over it), or a min, max, sum or product of one. A count is no position, nor a constant, a document, or a row
+    /// chosen by one (`x = max w : { …, visit_index(f2, w) }` picks the last def; its name moves only with its file).
+    fn position_columns(&self) -> Vec<Vec<bool>> {
+        fn vars_of(t: TermRef<'_>, out: &mut Vec<Slot>) {
+            match t {
+                TermRef::Var(s) => out.push(s),
+                TermRef::Call(_, xs) => xs.for_each(|x| vars_of(x, out)),
+                _ => {}
+            }
+        }
+        let n = self.rels.n;
+        let mut cols: Vec<Vec<bool>> = (0..n)
+            .map(|r| {
+                let rel = self.name(r as u32);
+                let seed = super::POSITIONS.contains(&rel);
+                self.f.columns(rel).map_or_else(Vec::new, |c| c.iter().map(|(_, t)| seed && *t != "node").collect())
+            })
+            .collect();
+        let at = |cols: &[Vec<bool>], r: u32, c: usize| cols[r as usize].get(c).copied().unwrap_or(false);
         loop {
             let mut changed = false;
-            for r in 0..n {
-                if !positional[r] && rels.is_derived(r as u32) && rels.rules[r].iter().any(|&k| self.rules[k].reads().any(|a| positional[a.rel().0 as usize])) {
-                    positional[r] = true;
-                    changed = true;
+            for r in &self.rules {
+                let mut held: BTreeSet<Slot> = BTreeSet::new();
+                loop {
+                    let before = held.len();
+                    for l in r.body() {
+                        match l.view() {
+                            L::Atom(a) if !a.neg() => {
+                                for (c, t) in a.args().enumerate() {
+                                    if at(&cols, a.rel().0, c) {
+                                        let mut vs = Vec::new();
+                                        vars_of(t, &mut vs);
+                                        held.extend(vs);
+                                    }
+                                }
+                            }
+                            L::Agg { var, op, over, atom } => {
+                                for (c, t) in atom.args().enumerate() {
+                                    if at(&cols, atom.rel().0, c) {
+                                        let mut vs = Vec::new();
+                                        vars_of(t, &mut vs);
+                                        held.extend(vs);
+                                    }
+                                }
+                                let of_value = !matches!(op, crate::code_rule_dsl::logic::program_image::AggRef::Count);
+                                if of_value && over.is_some_and(|o| held.contains(&o)) {
+                                    held.insert(var);
+                                }
+                            }
+                            L::Cmp { l: x, op: CmpOp::Eq, r: y } => {
+                                let mut vs = Vec::new();
+                                vars_of(x, &mut vs);
+                                vars_of(y, &mut vs);
+                                if vs.iter().any(|s| held.contains(s)) {
+                                    held.extend(vs);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if held.len() == before {
+                        break;
+                    }
+                }
+                if held.is_empty() {
+                    continue;
+                }
+                let h = r.head().rel().0 as usize;
+                for (c, t) in r.head().args().enumerate() {
+                    let mut vs = Vec::new();
+                    vars_of(t, &mut vs);
+                    if vs.iter().any(|s| held.contains(s)) {
+                        if cols[h].len() <= c {
+                            cols[h].resize(c + 1, false);
+                        }
+                        if !cols[h][c] {
+                            cols[h][c] = true;
+                            changed = true;
+                        }
+                    }
                 }
             }
             if !changed {
-                break;
+                return cols;
             }
         }
+    }
+
+    /// The relations declared `staged` a stage may take (decision 0709 §1, 0729 rule 4): each of no nullable column,
+    /// node column or covered view, neither an output, native, a lattice, a test, nor read back located, no column of
+    /// which but a name may hold a position (`position_columns`), and that no request is derived from. Each one declared
+    /// and not taken, with why.
+    fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
+        let rels = &self.rels;
+        let n = rels.n;
+        let positions = self.position_columns();
         let moved = |rel: &str| self.f.qualified(rel, super::CROSS_FILE) || self.f.qualified(rel, super::READ_LOCATED);
         // A request's cone and what a load answers (decision 0065 §2a) are the program's fixpoint's own: the documents a
         // load brings are read there, after any stage ran. A relation a request is derived from, or one derived from an
@@ -530,12 +614,12 @@ impl<'v> Program<'v> {
             let declared = self.f.qualified(rel, super::STAGED) && self.f.qualified(rel, super::CROSS_FILE);
             let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || (moved(rel) && !declared) {
                 Some("an output, a test, a function, native or lattice, or declared cross-file")
-            } else if positional[i] && self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| !matches!(*t, "sym" | "symbol" | "node_path"))) {
+            } else if self.f.columns(rel).is_some_and(|c| c.iter().zip(&positions[i]).any(|((_, t), &p)| p && !matches!(*t, "sym" | "symbol" | "node_path"))) {
                 // A name found through positions (`qn`: a name's binding by where it is, in its own file) changes only
                 // with its file, as any per-file fact. A value that may be one (a number) would move with every edit
                 // above it. A node path is a name too: its node's steps by field, kind and ordinal (decision 0722),
                 // not a place in the text; the writer spells its line when it writes.
-                Some("it reads positions, and a column may hold one")
+                Some("a column may hold a position")
             } else if crate::code_rule_dsl::logic::rr::lower::made_on_request(rel) {
                 Some("the on-request rewrite's (decision 0174)")
             } else if requested[i] {
@@ -1007,7 +1091,7 @@ impl<'v> Program<'v> {
             })
         };
         // Placement is declared (decision 0729): a relation declared `cross_file` is the cross part's, derived once over
-        // every file, and so is what the lowering made of one (`rr_…` under it, `lowering_source`). One the cross part
+        // every file, and so is what the lowering made of one (`rr_…` under it, `lowering_source_in`). One the cross part
         // reads back from its located form (`READ_LOCATED`, decision 0665) is a union of the chunks' rows. Nothing else
         // is placed by what its rules join: a per-file rule that joins two documents is a break of rule 3, which the
         // document rules' lints refuse at load (RR320–RR322).
@@ -1021,7 +1105,9 @@ impl<'v> Program<'v> {
         // context pass's relation (its guests' documents, its host's file), not made of the reader it is found through:
         // a staged relation reading a context's export leaves them per file.
         let passes = super::pass_names(self.v);
-        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && !super::of_a_pass(&passes, rel) && super::lowering_source(self.v, rel).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
+        let readers = super::node_crossings::readers_of(self.v);
+        let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
+        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && !super::of_a_pass(&passes, rel) && super::lowering_source_in(self.v, rel, &readers).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
         // A derived relation of values with stated facts besides its rules (`py_want("builtins")`): those rows are no
         // document's, so it is no union of one file's rows each (decision 0680).
         let stated = |r: usize| locs[r].is_empty() && self.fact(self.name(r as u32)) && !self.name(r as u32).starts_with(crate::code_rule_dsl::logic::plan::body::READER_DEMAND);
@@ -1033,7 +1119,9 @@ impl<'v> Program<'v> {
         // where it is read.
         let run_read = |k: usize| {
             forms.get(k).lits.iter().find_map(|l| match l {
-                Lit::Read { rel: x, .. } if !rels.is_derived(*x) && !placeless[*x as usize] && rels.base_locs[*x as usize].is_empty() && !self.run_constant(self.name(*x)) && !crate::code_rule_dsl::logic::plan::phased::is_phased(self.name(*x)) && !self.evaluated(self.name(*x)) => Some(*x),
+                // A relation declared `cross_file` whose rules this run left none (an artifact missing) is still the cross
+                // part's, empty, never the run's base relation.
+                Lit::Read { rel: x, .. } if !rels.is_derived(*x) && !placeless[*x as usize] && rels.base_locs[*x as usize].is_empty() && !self.run_constant(self.name(*x)) && !crate::code_rule_dsl::logic::plan::phased::is_phased(self.name(*x)) && !self.evaluated(self.name(*x)) && !self.f.qualified(self.name(*x), super::CROSS_FILE) => Some(*x),
                 _ => None,
             })
         };
