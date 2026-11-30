@@ -283,12 +283,11 @@ pub mod t {
     pub const SIMPLE_IDENTIFIER: u32 = 16;
     pub const ESC_QD: u32 = 17;
     pub const ESC_Q: u32 = 18;
-    pub const INTERPOLATION_EXPRESSION_END_CLOSE: u32 = 19;
-    pub const UNI_DIGITS: u32 = 20;
-    pub const CHARACTER_ESCAPE_SEQ: u32 = 21;
-    pub const CHAR_CONTENT: u32 = 22;
-    pub const BACKSLASH_U: u32 = 23;
-    pub const TICK__CLOSE: u32 = 24;
+    pub const UNI_DIGITS: u32 = 19;
+    pub const CHARACTER_ESCAPE_SEQ: u32 = 20;
+    pub const CHAR_CONTENT: u32 = 21;
+    pub const BACKSLASH_U: u32 = 22;
+    pub const TICK__CLOSE: u32 = 23;
 }
 
 /// The words, as a record's code names them.
@@ -448,7 +447,7 @@ fn word_in(kind: u32, src: &[u8], s: usize, l: usize) -> u32 {
 }
 
 /// Each byte's record kind, as a token's first byte (`Records::kinds`).
-const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 24, 20, 21, 22, 23, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
+const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 19, 20, 21, 22, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
 
 /// An extra's node kind: a later extra kind's by its bit, else the first's.
 fn extra_kind(code: u32) -> u16 {
@@ -3848,7 +3847,7 @@ impl<L: Layout> P<'_, L> {
                 self.r_expression()?;
                 self.asks = asks;
                 self.close()?;
-                self.tk_as(matches!(self.kind(), t::INTERPOLATION_EXPRESSION_END | t::INTERPOLATION_EXPRESSION_END_CLOSE), k::INTERPOLATION_EXPRESSION_END, 0)?;
+                self.tk_as(self.kind() == t::INTERPOLATION_EXPRESSION_END, k::INTERPOLATION_EXPRESSION_END, 0)?;
             } else {
                 break;
             }
@@ -5791,14 +5790,14 @@ impl<L: Layout> P<'_, L> {
             }
             let to = part.map_or(c, |q| q.0);
             if to > at {
-                self.piece(at, to - 1, 22);
+                self.piece(at, to - 1, 21);
             }
             match part {
                 Some((e, _, i)) => {
                     let (l, kind) = match i {
-                        0 => (e + 1, 23),
-                        1 => (e + 3, 20),
-                        2 => (e + 1, 21),
+                        0 => (e + 1, 22),
+                        1 => (e + 3, 19),
+                        2 => (e + 1, 20),
                         _ => unreachable!(),
                     };
                     self.piece(e, l, kind);
@@ -5806,7 +5805,7 @@ impl<L: Layout> P<'_, L> {
                 }
                 None => {
                     let (l, kind) = {
-                        (c + 0, 24)
+                        (c + 0, 23)
                     };
                     self.piece(c, l, kind);
                     return Ok(());

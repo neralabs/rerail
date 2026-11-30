@@ -133,10 +133,11 @@ mask block_end  = slash & prev(star) & ~prev(block_open, 2)
 mask sq_close   = sq & ~escaped(backslash)
 mask name_first = alpha | high
 mask name_byte  = word | high
-# A template's code nests: its braces, and its strings' templates, as the lean lexer's
-# `interpolation_end` counts them (decision 0621). A tail opens at the `}` that closes its
-# template, not a brace's.
-regions hidden nests lbrace .. rbrace depth 4 else t_deep {
+# A template's code nests by the level (decision 0713): its braces, and its strings' templates, as
+# the lean lexer's `interpolation_end` counts them. A tail opens at the `}` that closes its
+# template, not a brace's. Four frames, braces and templates together (`max 4`), four templates
+# deep (`nest 4`): the template's depth bits `t_d0`, `t_d1`; past them, `t_deep`.
+regions hidden {
   line  = line_open .. lf outside
   block = block_open .. block_end nests 3 else c_deep
   chr   = sq .. sq_close
@@ -151,7 +152,7 @@ regions hidden nests lbrace .. rbrace depth 4 else t_deep {
     lead '""'
     name interpolation_identifier_start = name_first .. interpolated_identifier = name_byte
     quote escape esc_q else esc_qd
-    interpolation interpolation_expression_start = lbrace .. interpolation_expression_end = rbrace
+    interpolation interpolation_expression_start = lbrace .. interpolation_expression_end = rbrace level lbrace to rbrace max 4 nest 4 depth t_d0 t_d1 else t_deep
   }
 }
 # Where a token in a region starts: a string's, a tail's, a character's or a backtick name's opener.

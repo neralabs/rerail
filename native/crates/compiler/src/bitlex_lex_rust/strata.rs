@@ -29,10 +29,16 @@ pub(super) fn with_strata(out: String, x: &super::Input<'_>) -> String {
     }
 }
 
-/// The regions the strata read: those with a string reader and a level.
+/// The regions the strata read: those with a string reader and a level, whose kinds the strata walk (no kind
+/// with an `else`, `nests` or `open`: Kotlin's block comments nest, decisions 0625 and 0713, and its lexer stays the
+/// token loop's).
 fn regions(stmts: &[Stmt]) -> Option<&Regions> {
     stmts.iter().find_map(|s| match s {
-        Stmt::Rounds { regions: Some(r), .. } if r.level.is_some() && !r.readers.is_empty() => Some(r),
+        Stmt::Rounds { regions: Some(r), .. }
+            if r.level.is_some() && !r.readers.is_empty() && !r.kinds.iter().any(|k| k.empty.is_some() || k.nests.is_some() || k.open.is_some()) =>
+        {
+            Some(r)
+        }
         _ => None,
     })
 }
