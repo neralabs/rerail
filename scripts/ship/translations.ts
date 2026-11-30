@@ -1,23 +1,25 @@
-// The translation suite: for each pack with `.rerail` translations, whether each rule's translation reports the same
-// findings as its original JSON rule, rule by rule, and whether that matches what the pack declares
-// (docs/rule-syntax/packs/<pack>/equivalence.json). The decisions are translations-model.ts's; this runs the engines.
+// The translation suite: for each pack with JSON originals of its `.rerail` rules, whether each rule's shipped
+// translation reports the same findings as its original JSON rule, rule by rule, and whether that matches what the
+// pack declares (docs/rule-syntax/packs/<pack>/equivalence.json). The decisions are translations-model.ts's; this runs
+// the engines.
 //
 //   node --import tsx scripts/ship/translations.ts [check] (--pack <pack> | --packs a,b | --all) [--rules a,b]
 //       [--corpora <dir>] [--engine <rerail-engine>] [--out <dir>] [--jobs 8] [--timeout 3600] [--write-differences]
 //       (npm run translations:check -- …)
 //   node --import tsx scripts/ship/translations.ts pin <corpus> [--corpora <dir>]
 //
-// The original of a rule is packs/<pack>/rules/<id>.json, through the product's path (product-run.ts: the pack's rules
-// compiled together over a corpus in one production workspace). Its translation is every `.rerail` file of
-// docs/rule-syntax/packs/<pack>/ whose `.policy` line names the rule's id (a rule whose clauses span languages is one
-// policy per language; a file without a `.policy` line is a table others include), checked by `rerail-engine
-// check-rr` and run by `rerail-engine run-policies <corpus> <out> <rule.rerail>...`: every translation of the pack in
-// one run, and when that run fails, each rule's files alone (--jobs at once), a rule failing alone reported with the
-// engine's message. Findings are compared per rule as sets of (rule, path, line, code), and column where both sides
-// give one; messages are not compared. The engine reads the library translations include from this checkout's
-// docs/rule-syntax/lib (RERAIL_RR_LIB). A rule is `failed` when check-rr refuses it, a side's run fails, or its
-// original does not compile; the original's failures on single files (syntax errors, a spent work budget) are
-// recorded beside the comparison, as the product reports them and carries on.
+// The original of a rule is docs/rule-syntax/packs/<pack>/originals/<id>.json, through the product's path
+// (product-run.ts: the pack's rules compiled together over a corpus in one production workspace). Its translation is
+// every `.rerail` file of packs/<pack>/rules/ whose `.policy` line names the rule's id: the rule's document and its
+// parts (a rule whose clauses span languages is one policy per language, `<id>.<part>.rerail`), run where they ship so
+// each `#include "lib/<file>.rerail"` reads the pack's table beside them (packs/<pack>/rules/lib/, files without a
+// `.policy` line). They are checked by `rerail-engine check-rr` and run by `rerail-engine run-policies <corpus> <out>
+// <rule.rerail>...`: every translation of the pack in one run, and when that run fails, each rule's files alone (--jobs
+// at once), a rule failing alone reported with the engine's message. Findings are compared per rule as sets of (rule,
+// path, line, code), and column where both sides give one; messages are not compared. The engine reads the library
+// translations include from this checkout's docs/rule-syntax/lib (RERAIL_RR_LIB). A rule is `failed` when check-rr
+// refuses it, a side's run fails, or its original does not compile; the original's failures on single files (syntax
+// errors, a spent work budget) are recorded beside the comparison, as the product reports them and carries on.
 //
 // A tool-call rule (`sample.boundary: "tool-call"`) matches a coding agent's tool call, not files: it is compared on
 // the tool-calls corpus only: the rule's pack.json examples and every call its translation's tests make (`.tool_call`),
@@ -82,7 +84,15 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SELF = resolve(HERE, "..", "..");
-const TRANSLATIONS = join(SELF, "docs", "rule-syntax", "packs");
+/** docs/rule-syntax/packs: each pack's JSON originals (`<pack>/originals/`) and its declaration (`<pack>/equivalence.json`). */
+const PACK_DOCS = join(SELF, "docs", "rule-syntax", "packs");
+
+/** A pack's JSON originals: docs/rule-syntax/packs/<pack>/originals, one `<id>.json` per rule its `.rerail` rules translate. */
+const originalsDir = (pack: string): string => join(PACK_DOCS, pack, "originals");
+
+/** A rule's JSON original. */
+const originalPath = (pack: string, rule: string): string => join(originalsDir(pack), `${rule}.json`);
+
 /**
  * The engine's environment: the `.rerail` library its translations include is this checkout's (RERAIL_RR_LIB), not
  * the one the engine binary was built from.
@@ -207,7 +217,7 @@ function loadCallRules(pack: string, rules: readonly string[], failures: Map<str
   }
   for (const rule of rules) {
     try {
-      registry.upsert(readJson(join(SELF, "packs", pack, "rules", `${rule}.json`)));
+      registry.upsert(readJson(originalPath(pack, rule)));
     } catch (error) {
       failures.set(rule, `the original does not compile: ${message(error)}`);
     }
@@ -302,21 +312,29 @@ interface Options {
   writeDifferences: boolean;
 }
 
-/** The packs with translations: each packs/<id>/ with a pack.json whose docs/rule-syntax/packs/<id>/ has `.rerail` files or an equivalence.json. */
+/**
+ * The packs with translations: each packs/<id>/ with a pack.json whose docs/rule-syntax/packs/<id>/ has an originals/
+ * directory, the JSON rules its shipped `.rerail` rules translate. A pack without originals (its rules were written in
+ * `.rerail`) has nothing to compare and is not one; a directory of docs/rule-syntax/packs with originals, `.rerail`
+ * files or an equivalence.json that is not one is reported as not checked.
+ */
 function translatedPacks(): { packs: string[]; notPacks: string[] } {
   const packs: string[] = [];
   const notPacks: string[] = [];
-  for (const entry of readdirSync(TRANSLATIONS, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !readdirSync(join(TRANSLATIONS, entry.name)).some((name) => name.endsWith(".rerail") || name === "equivalence.json")) continue;
-    (existsSync(join(SELF, "packs", entry.name, "pack.json")) ? packs : notPacks).push(entry.name);
+  for (const entry of readdirSync(PACK_DOCS, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !readdirSync(join(PACK_DOCS, entry.name)).some((name) => name.endsWith(".rerail") || name === "equivalence.json" || name === "originals")) continue;
+    (existsSync(join(SELF, "packs", entry.name, "pack.json")) && existsSync(originalsDir(entry.name)) ? packs : notPacks).push(entry.name);
   }
   return { packs: packs.sort(), notPacks: notPacks.sort() };
 }
 
-/** Each policy's `.rerail` files of a pack's translations directory, by the name its `.policy` line gives. */
+/**
+ * Each policy's `.rerail` files of a pack's shipped rules (packs/<pack>/rules: a rule's document and its parts), by the
+ * name its `.policy` line gives; the tables they include (rules/lib/) name no policy and are read through them.
+ */
 function policyFiles(pack: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const dir = join(TRANSLATIONS, pack);
+  const dir = join(SELF, "packs", pack, "rules");
   if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".rerail")).sort()) {
     const policy = /^\.policy\s+"([^"]+)"/m.exec(readFileSync(join(dir, name), "utf8"))?.[1];
@@ -383,11 +401,11 @@ function translatedRules(pack: string, shipped: readonly string[], ruleIds: read
   return new Map(ruleIds.flatMap((rule) => (files.has(rule) ? [[rule, files.get(rule)!] as const] : [])));
 }
 
-/** The chosen rules' JSON documents copied into `<work>/rules`, the directory product-run.ts compiles; that directory. */
+/** The chosen rules' JSON originals copied into `<work>/rules`, the directory product-run.ts compiles; that directory. */
 function writeOriginals(pack: string, ruleIds: readonly string[], work: string): string {
   const rulesDir = join(work, "rules");
   mkdirSync(rulesDir);
-  for (const rule of ruleIds) writeFileSync(join(rulesDir, `${rule}.json`), readFileSync(join(SELF, "packs", pack, "rules", `${rule}.json`)));
+  for (const rule of ruleIds) writeFileSync(join(rulesDir, `${rule}.json`), readFileSync(originalPath(pack, rule)));
   return rulesDir;
 }
 
@@ -459,7 +477,7 @@ function addCorpusInputs(inputs: ReadonlyMap<string, RuleInput>, runnable: Reado
 function toolCallRules(pack: string, ruleIds: readonly string[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const rule of ruleIds) {
-    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(join(SELF, "packs", pack, "rules", `${rule}.json`)).sample;
+    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(originalPath(pack, rule)).sample;
     if (sample?.boundary === "tool-call" && sample.source !== undefined) out.set(rule, sample.source);
   }
   return out;
@@ -546,9 +564,10 @@ function packProblems(declaration: Declaration, outcome: PackOutcome, shipped: r
 /** One pack: its chosen rules run on its corpora both ways, compared, and checked against its declaration; its report written to --out. */
 async function checkPack(pack: string, o: Options): Promise<PackReport> {
   const started = performance.now();
-  const shipped = readdirSync(join(SELF, "packs", pack, "rules")).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).sort();
+  // The pack's rules are those its originals hold: its shipped `.rerail` rules are their translations.
+  const shipped = readdirSync(originalsDir(pack)).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).sort();
   const ruleIds = chosenRules(pack, shipped, o.rules);
-  const declarationPath = join(TRANSLATIONS, pack, "equivalence.json");
+  const declarationPath = join(PACK_DOCS, pack, "equivalence.json");
   const declaration = readDeclaration(pack, declarationPath);
   const notes: string[] = [];
   if (!existsSync(declarationPath)) notes.push(`${declarationPath} is missing: read as equivalent: false`);
@@ -646,7 +665,7 @@ function chosenPacks(values: Values): string[] {
   const packs = namedPacks(values, available);
   const unknown = packs.find((pack) => !available.includes(pack));
   if (unknown !== undefined) refuse(`${unknown} is not a pack with translations (those: ${available.join(", ")})`);
-  if (values.all && notPacks.length > 0) console.log(`translations: not packs (no packs/<id>/pack.json), not checked: ${notPacks.join(", ")}`);
+  if (values.all && notPacks.length > 0) console.log(`translations: not packs with originals (no packs/<id>/pack.json or no originals/), not checked: ${notPacks.join(", ")}`);
   return packs;
 }
 
