@@ -2,7 +2,7 @@
 .description "Don't compare a value with itself; the result is always the same, except for NaN, which Number.isNaN() tests directly."
 .language typescript
 .mode steer
-.scope include "**/*"
+.scope include "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
 #include "tsx/eslint-b-literals.rerail"
 //   compare_op; binop (tsx/eslint-a-expressions), token_text (tsx/eslint-a-common)
 

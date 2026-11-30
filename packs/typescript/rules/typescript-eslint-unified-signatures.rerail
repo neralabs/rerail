@@ -2,7 +2,7 @@
 .description "Combine TypeScript overloads that differ only in one parameter type or one extra parameter into a single signature with a union or optional parameter."
 .language typescript
 .mode steer
-.scope include "**/*"
+.scope include "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"
 
 #include "tsx/eslint-a-functions.rerail"
 #include "tsx/ts-a.rerail"
