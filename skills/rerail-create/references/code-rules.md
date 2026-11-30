@@ -2,8 +2,9 @@
 
 A code rule is a `.rerail` file: a few settings, then rules in Datalog over the repository's files and their syntax trees.
 After the agent writes files, once the checkout has had no write for 10 seconds or the agent's turn ends, Rerail runs the
-rule over every file in its scope, so a rule can compare one file with another. The file carries its own tests, which
-`rerail rules test <rule>.rerail` runs and `rerail rules add` runs again before it stores the rule.
+rule over every file in its scope, so a rule can compare one file with another. The file carries its own tests:
+`rerail rules test <rule>.rerail --json` runs them and then the rule over the repository, and `rerail rules add` runs them
+again before it stores the rule.
 
 Every `rerail draft` block on this page is a complete rule, and Rerail's test suite runs each one's tests. Write JSON only
 for what a `.rerail` rule cannot do yet: [When to write JSON](#when-to-write-json).
@@ -118,7 +119,8 @@ A rule reads every file in its scope at once, so it can require something of one
 - **A dependency** ("shared imports nothing above it") is a rule over one file's imports; it needs no other file.
 
 The scope must hold both sides: a pairing rule's scope names the modules and their tests. Its test must too: one test with
-both a module that has its pair and one that lacks it. That test, not the repository, is the proof the pairing works.
+both a module that has its pair and one that lacks it. That test proves the pairing works; the repo pass then shows where
+the repository lacks it.
 
 ## Writing the description
 

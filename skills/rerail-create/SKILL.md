@@ -96,7 +96,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
         Where it runs    When I edit a file under <folder>
         Tells the agent  "<its message, quoted exactly>"
         Once approved    Steer: I'm told in the session and fix it | Log: Rerail keeps a record. I'm not told.
-        Tested           <the Tested row, as Write step 6 says>
+        Tested           Would have caught <N> places in this repo (<path:line>, …)
 
      2. …
 
@@ -107,8 +107,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    ```
 
    - Each block opens with the rule's `.description` word for word, so the person approves the name they will find in
-     Created by you. The rows follow Write step 6's card: name the excludes that matter in Where it runs. A row you are
-     unsure of reads `Not sure`, and that rule's Once approved is Log.
+     Created by you. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders
+     in Tested where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Once
+     approved is Log.
    - **Tells the agent** is every message the rule can steer with, quoted exactly: the person approves what it says. Put
      `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.
    - Leave out the Left out line when nothing was left out. Where `rules add` printed no link (the daemon is not running),
@@ -141,8 +142,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      evidence), write the sentence they would put in a list of house rules.
      [Writing the description](references/code-rules.md#writing-the-description) says how. A JSON rule carries the same
      words as its `title`.
-   - Set its mode (`.mode`). Use `steer` when you are sure of the rule. Use `log` when the search for what it catches or the
-     meaning leaves doubt. Never use `block`.
+   - Set its mode (`.mode`). Use `steer` when you are sure of the rule. Use `log` when the repo pass or the meaning leaves
+     doubt. Never use `block`.
 3. **Write the tests before the rule.** A code rule's cases are its `.test` blocks
    ([Tests](references/code-rules.md#tests)); a JSON rule's are its `cases`. You need at least two places the rule must
    report and at least two it must let through.
@@ -156,25 +157,28 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 4. **Test, and fix the draft until it passes:**
 
    ```sh
-   rerail rules test <tmp>/<name>.rerail
+   rerail rules test <tmp>/<name>.rerail --json
    ```
 
-   It runs the file's tests and prints `pass` or `FAIL` for each, with what was reported where a test fails. It does not
-   run the rule over the repository. Then apply the gates in
-   [references/rule-quality.md](references/rule-quality.md#gates):
-   - Every test passes.
-   - **Search for what it would catch.** Search the repo, within the rule's scope, for the construct the rule reports (`git
-     grep -n` for the call, import or name), and read each hit: decide whether the rule would report it, and whether that
-     is a real violation. Add a hit it must not report as a near miss in a test. A search finds text, not what the rule
-     matches, so its count is an estimate: the card says so.
-   - A construct found in hundreds of places fights the repo's convention.
+   It runs the file's tests, then the rule over the repository (a JSON draft: its cases, then the same repo pass). Then
+   apply the gates in [references/rule-quality.md](references/rule-quality.md#gates):
+   - Every test passes (a JSON draft: every case comes out right; one marked not checked, `notChecked`, is not right).
+   - Read every match in `repository.matches`, and decide whether each is a real violation. A match with no `line` is the
+     file's path. A rule across files reports one side: check the other side is there for each match.
+   - `repository.folders` are the folders the repo pass covered: where `rules add` would have the rule run (`""` is the
+     whole repo). A match outside them is not counted, since the added rule would not catch it.
+   - `refusal`, when the report has one, is why `rules add` would refuse the draft as it is. Fix the draft and test it
+     again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
+     say so on the card.
+   - **A run that did not complete** (past its deadline or memory budget) found nothing you can count on: it is never a
+     pass. The rule costs too much: make it cheaper ([Cost](references/rule-quality.md#cost)) and test again.
+   - `repository.unchecked` names what the rule could not check: for a `.rerail` rule, it counts for the whole rule, not
+     per file. `repository.leftOut` counts files and folders the repo pass did not read: hidden, secret-named, or ignored
+     by Git. Its matches say nothing about those. `repository.binary` counts files in scope it skipped as binary.
+   - A rule that matches hundreds of places fights the repo's convention.
    - The message passes the harmful-steering check.
    - An architecture rule passes [Proving it against history](references/architecture-rules.md#check-it-against-history):
      it reports the first draft the maintainers sent back, and nothing in the merge or in recent merged work.
-
-   A JSON draft (`rerail rules test <tmp>/draft.json --json`) also runs over the repo: read every match in
-   `repository.matches`, and its `refusal`, `repository.folders`, `repository.leftOut` and `repository.unchecked` as
-   [the JSON gates](references/rule-quality.md#gates) say.
 
    After about five rounds without passing, stop and tell the person what does not work.
 5. **Get it reviewed.** If you can start a fresh subagent, give it the draft, the test report and
@@ -193,7 +197,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      Applies to       All of <this repo's name> | This worktree only (<its folder name>)
      What happens     Steer: Rerail tells me as I work, and I fix it. I'm not stopped.
      How often        Every time | The first time only
-     Tested           Its tests: reported <N> places, let <M> through. A search finds <K> places like it in this repo
+     Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
 
    Add this rule?
      1. Yes, add it
@@ -208,12 +212,13 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      name `rules test` and `rules add` use (the checkout's folder name). Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)". How often is "Every time" for a code
      rule; for a command rule it follows `repeat.mode` (`always`: Every time, `once`: The first time only).
-   - **Tested.** First the tests: "Its tests: reported 3 places, let 4 through". Then the search, naming what you searched
-     for and the places: "A search for console.log finds 2 places like it in src/ (src/api/refunds.ts:2, …)"; with none,
-     "A search finds none in this repo today: the code already follows it". A rule across files names both sides: "3
-     modules in src/cli have no test in test/cli (…)". A JSON code rule's row gives its repo pass instead: "Would have
-     caught 2 places in this repo (…)", naming `repository.folders` where they are not `[""]`. A command rule gets no
-     repo pass: "Caught 4 of 4 cases, let 5 of 5 through". Tests alone are no reason for `Not sure`.
+   - **Tested.** Names the places: "Would have caught 2 places in this repo (src/api/refunds.ts:2, …)"; with none,
+     "Matches nothing in this repo today: the code already follows it". Where `repository.folders` is not `[""]`, the
+     count covers only those folders, so name them in place of "in this repo": "Would have caught 2 places under src/,
+     web/ (…)". A rule across files names what is missing: "3 modules in src/cli have no test in test/cli (…)". A run
+     that did not complete makes the row `Not sure: its run over this repo did not complete`, and the rule Log. A command
+     rule gets no repo pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is
+     no reason for `Not sure`.
    - **Log rules.** The What happens row reads "Log: Rerail only records it, for you to review. I'm not told."
    - **Rows you are unsure of.** Mark the row `Not sure`. Below the card, show one line from this repo that the rule catches and
      one that it misses, and set the rule to Log.
@@ -261,8 +266,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - Never run a command a command rule forbids to demonstrate it.
 
 A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `rerail rules test
-.rerail/rules/<name>.rerail` runs its tests (it must have some), and `rerail rules test .rerail/rules/<name>.json --json`
-validates a JSON one and runs the repo pass, with no cases. To prove or tune a JSON one, build a draft with cases around it.
+.rerail/rules/<name>.rerail --json` runs its tests and the repo pass, and `rerail rules test .rerail/rules/<name>.json
+--json` validates a JSON one and runs the repo pass, with no cases. To prove or tune a JSON one, build a draft with cases
+around it.
 
 ## Tune
 
@@ -323,13 +329,13 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    one question. If the scope already does what they ask, say so with the globs that do it, and stop. Raise the revision
    by one for the person's own rule; keep it for a rule that ships with Rerail.
 3. **Check the paths.** For each path the change keeps or leaves out, one file at that path with the same content, a
-   line the rule catches (take it from the rule's description or its tests). In a `.rerail` rule, add one `exactly` test
-   holding them all, with an `.expect` for each path still in scope and none for a path left out; run `rerail rules test
-   <tmp>/<name>.rerail` once, and every test must pass. In a JSON draft, add them as `cases` (a path still in scope is
-   `caught`, a path left out `passed`) and run `rerail rules test <tmp>/draft.json --json` once: every case must come out
-   right, a left-out path reading "(outside the files this rule covers)", and `repository.matches` is the count for the
-   card (where `repository.folders` is not `[""]`, name them: "Would catch 2 places under src/, web/"). For a `.rerail`
-   rule, the Tested row is the test: "Its test: reported 2 paths, let 2 through".
+   line the rule catches (take it from the rule's description, its tests or one of its matches). In a `.rerail` rule,
+   add one `exactly` test holding them all, with an `.expect` for each path still in scope and none for a path left out.
+   In a JSON draft, add them as `cases`: a path still in scope is `caught`, a path left out `passed`, and reads "(outside
+   the files this rule covers)". Run `rerail rules test <tmp>/<name>.rerail --json` (or `<tmp>/draft.json`) once. Every
+   test or case must come out right. Count `repository.matches` for the card; do not review them. The repo pass covers
+   only the folders the rule runs in (`repository.folders`), so the count is what the saved rule will catch. Where they
+   are not `[""]`, the Tested row names them in place of "in this repo": "Would catch 2 places under src/, web/".
 4. **Show the change, in this form, and ask once:**
 
    ```text
@@ -340,7 +346,7 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
 
      Still checked  src/app/models.py, scripts/sync.py
      Left out now   tests/test_api.py, conftest.py
-     Tested         Its test: reported <N> paths, let <M> through | Would catch <N> places in this repo
+     Tested         Would catch <N> places in this repo | Would catch <N> places under <folder>/
      Unchanged      What it checks, its message, <Steer|Log>
      Saved as       Your copy of <id>; the original turns off where the copy is added once you approve it
                     | <id>, revision <n>, here (and in <other repositories>)

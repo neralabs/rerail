@@ -250,7 +250,7 @@ describe("/rerail-create", () => {
     expect(sent[0]).toContain("\"use design tokens, not hex colours\"");
     // The session's own launcher, as one POSIX shell word: OMP and Pi run Git Bash on Windows.
     const cli = shellWord("posix", join(resolve("."), "dist", "cli", "cli.js"));
-    expect(sent[0]).toContain(`${cli} rules test <rule.rerail>`);
+    expect(sent[0]).toContain(`${cli} rules test <rule.rerail> --json`);
     expect(sent[0]).toContain("Add this rule?");
     expect(sent[0]).toContain(`${cli} rules add <rule.rerail>`);
     expect(sent[0]).toContain(`${cli} rules evidence --json`);

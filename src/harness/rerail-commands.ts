@@ -110,7 +110,7 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `${cli} rules evidence --json`,
     `${cli} rules export --output <tmp>/rules.json`,
     `${cli} rules show <id>`,
-    `${cli} rules test <rule.rerail>`,
+    `${cli} rules test <rule.rerail> --json`,
     `${cli} rules add <rule.rerail>`,
     `${cli} rules approve`,
     "```",
