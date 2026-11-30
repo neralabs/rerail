@@ -43,13 +43,26 @@ Also from the same page:
 - Self-hosted pool workers are different: they run user hooks from the worker's home, and fire `sessionStart` and
   `sessionEnd` when a session claims and releases the worker.
 
-Seen on real cloud agents (2026-11-27 to 2026-11-30, stage 2), against the docs:
+Seen on real cloud agents (2026-11-27 to 2026-11-30, stage 2), against the docs. Cloud agents come in two kinds, and
+they run different hooks:
 
-- **Every prompt runs on its own VM.** Cursor accepts a follow-up only once the turn has ended ("Sub-agent is currently
-  running" before that, not queued), and by then the VM is gone: the next prompt boots a new one from the Build, with
-  a new boot id and nothing left in `/tmp` or `~/.rerail`. So `start`, the daemon's start and everything Rerail keeps
-  on disk last one prompt.
-- **`beforeSubmitPrompt` never fires**, although the docs list it as supported (CC-6).
+| | A continuing chat | A new agent's opening prompt |
+|---|---|---|
+| VM | Lives across turns: `/tmp`, the home folder, the daemon and its database stay | Gone once the turn ends; a follow-up, accepted only then, boots a new VM with an empty home |
+| `beforeSubmitPrompt` | Fires at each turn's start, with the prompt's text | Doesn't fire: that prompt's text never reaches the VM (CC-6) |
+| Tool hooks | `preToolUse`, `postToolUse` for every tool; `postToolUseFailure` | `preToolUse`; `beforeShellExecution`, `beforeReadFile`, `afterFileEdit`, `afterAgentThought` |
+| Turn hooks | `afterAgentResponse` (the final text), `stop` (`status`, `loop_count`, token counts) | Not seen yet |
+
+Rerail registers `preToolUse`, `postToolUse`, `postToolUseFailure`, `beforeSubmitPrompt`, `afterAgentResponse` and
+`stop`, so it gets every hook a continuing chat fires. Also seen:
+
+- `subagentStart` and `subagentStop` didn't fire. A subagent's hooks come under its own `conversation_id`, so one VM's
+  hooks can belong to several sessions.
+- MCP tools arrive as `preToolUse` and `postToolUse` with `tool_name` `MCP:<name>`, and `tool_output` is
+  `{"redacted":true,…}`.
+- `/proc/sys/kernel/random/boot_id` is the host's, not the VM's: two agents printed the same one. A wiped `/tmp` says a
+  VM is new.
+- Hooks start once the VM is writable: a continuing chat's first hook came about 40 s after the kernel started.
 
 ### What Rerail does today without `sessionStart` and `sessionEnd`
 
@@ -257,8 +270,8 @@ and engine tarballs have to come from the same run.
 | Run | Do | Check |
 |---|---|---|
 | A. First prompt | First prompt asks for an edit with the planted violation | Session recorded under the agent's id; events > 0 (the customer had 0); the steer is relayed in the chat; the session note is in the first `postToolUse` answer. Whether a `user-prompt` event exists for this prompt answers open question 2. |
-| B. Follow-up | Second prompt in the same agent. It runs on a new VM, so the checks run in the same prompt | The same session id as run A; the new VM's daemon records this prompt's events, and its first `postToolUse` answer carries the note again |
-| C. Daemon down | In one prompt, since the next runs on a new VM: the agent runs `rerail daemon stop`, makes an edit, then runs the checks | The edit's event is recorded once the daemon is back, not logged as lost (R2) |
+| B. Follow-up | Second prompt in the same chat | Same session; new events in the same database; a `user-prompt` event with the prompt's text; no second note. After a new agent's opening prompt the follow-up boots a new VM instead: there, check that the new daemon records the prompt's events |
+| C. Daemon down | In one turn: the agent runs `rerail daemon stop`, then makes an edit | The edit's event is recorded once the daemon is back, not logged as lost (R2) |
 | D. PR | The agent opens a PR | The diff has no Rerail hook entries and no `.cursor/hooks.json` change; `git status` was clean before the PR |
 | E. Second agent | A new agent from the same Build | Works without the install step running again (`start` runs on every boot) |
 | F. Customer's script | `install` with exactly the command we'll send the customer | Same as run A |
@@ -291,10 +304,8 @@ who follows it (docs/release.md).
 1. ~~When does Cursor read the project `.cursor/hooks.json` relative to the environment script?~~ A file written in
    `install` is in the Build and loaded: on 2026-11-27 both the payload logger and Rerail's entries ran on every agent.
    Whether a file written only in `start` would be loaded was not tested; the test kit writes it in `install` too.
-2. ~~Does `beforeSubmitPrompt` fire on the VM?~~ No, for any prompt (2026-11-27 to 2026-11-30, logger). Every prompt
-   runs on a VM booted for it (see "What Cursor cloud agents do and don't run"), and none fired it, while
-   `preToolUse`, `postToolUse`, `beforeShellExecution`, `beforeReadFile` and `afterAgentThought` did. No prompt's text
-   reaches the VM (CC-6).
+2. ~~Does `beforeSubmitPrompt` fire on the VM?~~ In a continuing chat, yes: at each turn's start, with `prompt` (the
+   full text), `attachments` and `composer_mode`. For a new agent's opening prompt, no (CC-6).
 3. ~~Which environment step runs on every container start?~~ Answered by
    [Cursor's environment docs](https://cursor.com/docs/cloud-agent/setup): `install` runs when Cursor creates a Build,
    which keeps disk state only, with no running processes or exported variables. `start` runs after every agent boots
@@ -308,9 +319,10 @@ who follows it (docs/release.md).
    acceptance criterion 8 passes?
 6. ~~Can set-up and `rerail start --cursor-cloud` be one command?~~ No: they run in different steps (open question 3).
    Still open: should the hooks file be written in `install` (with set-up) rather than in `start` (risk above)?
-7. Does Rerail's `stop` answer reach the agent in the cloud? It hands steers still held at the turn's end to Cursor as
-   a `followup_message`, which Cursor sends as the person's next message. That message would start a new turn on a
-   new VM. If Cursor drops it, those steers are lost with the VM, since steers held on disk last one prompt.
+7. Does Cursor act on the `followup_message` of Rerail's `stop` answer in the cloud? Rerail hands steers still held
+   at a turn's end to Cursor that way, and Cursor sends it as the person's next message. In a continuing chat that is
+   the next turn on the same VM. After a new agent's opening prompt it would boot a new VM, whose Rerail holds none of
+   that turn's steers: dropped there, they are lost.
 
 ## Issue log
 
@@ -323,6 +335,7 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-3 | Without `sessionStart`, the first hooks find no daemon and their events are dropped while it boots | R1.4, R2 | Open |
 | CC-4 | The session note is only sent at `sessionStart`, so a cloud agent never gets it | R3 | Open |
 | CC-5 | Hook entries hold machine-specific absolute paths, so they can't be committed for both cloud and local use | R1.2, R1.3 (VM-only file) | Open |
-| CC-6 | No prompt's text reaches the VM: `beforeSubmitPrompt` never fires there, and every prompt is the first on its VM | Open question 2 | Confirmed, no fix in Rerail: `transcript_path` is `null` too, so the transcript can't stand in. Conversation rules on what the person writes see nothing in the cloud |
+| CC-6 | A new cloud agent's opening prompt never reaches the VM: `beforeSubmitPrompt` doesn't fire for it. Prompts in a continuing chat do | Open question 2 | Confirmed, no fix in Rerail: `transcript_path` is `null`, so the transcript can't stand in |
 | CC-7 | Set-up in a script needs several `npx` runs: session agreement uses up the one `--answer`, and every run stops at the next question | R6 | Open |
-| CC-8 | No steer reached the agent for a planted violation (runs A and E: `// TODO: localize` in `notes.ts`, rule `scan-test-no-todo`) | Cause unknown. Either the edit fired no hook (the log showed none, and the database held only the diagnostic's shell calls), or the edit ran on a VM that was shut down before the diagnostic prompt, whose VM then held none of it. Rerun with the edit and the diagnostics in one prompt | Open, test pending |
+| CC-8 | No steer reached the agent for a planted violation (runs A and E: `// TODO: localize` in `notes.ts`, rule `scan-test-no-todo`, each a new agent's opening prompt) | Cause unknown. A new agent's opening prompt fires `afterFileEdit`, which Rerail doesn't register, and whether it fires `postToolUse` for the edit, which carries steers, is not known. Rerun with the edit and the checks in one turn, in a new agent and in a continuing chat | Open, test pending |
+| CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each `preToolUse`'s id by its tool and input, and such a failure takes the latest match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |
