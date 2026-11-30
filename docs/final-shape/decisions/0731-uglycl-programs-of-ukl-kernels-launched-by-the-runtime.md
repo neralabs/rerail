@@ -781,8 +781,19 @@ on the Radeon, 3,000 the 192 it holds; the GB10's re-dispatcher launches its 1,5
 | leveled reach | 45.3 ms | 325.3 ms |
 | leveled dist (min) | 34.0 ms | 219.1 ms |
 
-Open: on the GB10's OpenCL the program's `join_phase` faults (`-9999`, after which the context is lost), in each
-of the join's tests. NVIDIA's OpenCL keeps its own image of a buffer over host pages (`synced`), so two buffers over
-the same pages (a slab's and a block's, or a block's wrap remade when it outgrows it) are two images, where on the
-Radeon, CUDA and Metal they are the same memory: an address read from one image and data written through another.
-Not yet shown to be the cause.
+Open: on the GB10's OpenCL the program's `join_phase` faults (`-9999`, after which the context is lost) at its first
+launch, in each of the join's tests; the fused joins' tests (`rerail-accel-gpu`, 22) pass there, following addresses
+through their tables. Ruled out on the way, each by a temporary check in one run of
+`stages_on_the_device_are_the_nested_loops_rows`:
+
+- Two wraps of the same host pages (NVIDIA's OpenCL keeps its own image of each, `synced`): none overlapped.
+- A buffer reached by address and never made current: with every live buffer made current at each submission, the
+  same fault.
+- A bad address in what the host wrote: every word of every live buffer's host pages, and of the launch's arguments,
+  that lies near this device's addresses is in a live buffer, and none is a host address.
+- A read or write past an allocation's end: every allocation 1 MiB longer, the same fault.
+
+Its buffers' addresses are 1 KiB past a page (`0x32b000400`, ...), where the Radeon's are its pages'. The GB10's
+OpenCL emulates SIMD groups (OpenCL C 1.2, no sub-groups), where the Radeon has AMD's waves: the program has run
+emulated nowhere before (`RERAIL_OPENCL_SIMD_WIDTH=1` does not build it: `agg_group`'s static assert).
+compute-sanitizer does not instrument OpenCL.
