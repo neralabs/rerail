@@ -11,48 +11,11 @@
  *
  * Each case below is one source; the test asserts exactly which lines the rule reports.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { readRuleDocument } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, runPackRule, startOf } from "../../../support/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "phpcs-generic-php-no-silenced-errors";
-const RULE_PATH = repositoryPath("packs", "php", "rules", `${RULE_ID}.json`);
-
-const evaluationSchema = z.object({
-  violations: z
-    .array(z.object({ clauseId: z.string(), path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) }))
-    .default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = readRuleDocument(RULE_PATH);
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
-
-/** What the rule reports in `source`: each finding's 1-based line, the clause that reported it, and its message. */
-function findings(compiled: NativeCompiledCodeRuleDsl, source: string): { line: number; clauseId: string; message: string }[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "php", path: "src/silenced.php", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations
-    .map(violation => ({ line: violation.span.startLine + 1, clauseId: violation.clauseId, message: violation.message }))
-    .sort((a, b) => a.line - b.line);
-}
+const FILE = "src/silenced.php";
 
 const php = (...lines: string[]) => ["<?php", ...lines, ""].join("\n");
 
@@ -62,8 +25,25 @@ const FILESYSTEM_CALL_MESSAGE =
   "Recheck the outcome right after this silenced call, as in `!@mkdir($dir) && !is_dir($dir)`, or drop the @ and check the result.";
 
 /**
- * An @ whose failure nothing checks: the rule reports it on line 2, from the clause named. A silenced mkdir(), rmdir()
- * or unlink() with a first argument is the `filesystem-call` clause's; every other @ is the `upstream` clause's.
+ * Which of the rule's two findings a message is: `upstream`, PHP_CodeSniffer's advice for any @, or `filesystem-call`,
+ * the advice for a silenced mkdir(), rmdir() or unlink() that nothing re-checks. Any other message is itself.
+ */
+function adviceOf(message: string): string {
+  if (message === UPSTREAM_MESSAGE) return "upstream";
+  return message === FILESYSTEM_CALL_MESSAGE ? "filesystem-call" : message;
+}
+
+/** What the rule reports in `source`: each finding's 1-based line, which advice it gives (`adviceOf`), and its message. */
+async function findings(source: string): Promise<{ line: number; advice: string; message: string }[]> {
+  const reported = await packRuleFindings("php", RULE_ID, [{ path: FILE, source }]);
+  return reported
+    .map(finding => ({ line: startOf(finding)[0], advice: adviceOf(finding.message), message: finding.message }))
+    .sort((a, b) => a.line - b.line);
+}
+
+/**
+ * An @ whose failure nothing checks: the rule reports it on line 2, with the advice named. A silenced mkdir(), rmdir()
+ * or unlink() with a first argument gets the `filesystem-call` advice; every other @ the `upstream` advice.
  */
 const REPORTED: ReadonlyArray<[string, string, string]> = [
   ["a silenced file read", php("$data = @file_get_contents($path);"), "upstream"],
@@ -115,43 +95,30 @@ const SILENT: ReadonlyArray<[string, string]> = [
   ["a user_error deprecation notice", php("@user_error('X is deprecated', E_USER_DEPRECATED);")],
 ];
 
-describe(RULE_ID, () => {
-  it.each(REPORTED)("reports %s", (_name, source, clauseId) => {
-    expect(findings(compile(), source).map(finding => [finding.clauseId, finding.line])).toEqual([[clauseId, 2]]);
+describe(RULE_ID, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(REPORTED)("reports %s", async (_name, source, advice) => {
+    expect((await findings(source)).map(finding => [finding.advice, finding.line])).toEqual([[advice, 2]]);
   });
 
-  it.each(SILENT)("stays silent on %s", (_name, source) => {
-    expect(findings(compile(), source)).toEqual([]);
+  it.each(SILENT)("stays silent on %s", async (_name, source) => {
+    expect(await findings(source)).toEqual([]);
   });
 
-  it("still reports an unrelated @ inside the re-check idiom's condition", () => {
+  it("still reports an unrelated @ inside the re-check idiom's condition", async () => {
     const source = php("if (!@mkdir($d) && !is_dir($d)", "    && !@chmod($d, 0o755)) {", "    throw new RuntimeException();", "}");
-    expect(findings(compile(), source).map(finding => [finding.clauseId, finding.line])).toEqual([["upstream", 3]]);
+    expect((await findings(source)).map(finding => [finding.advice, finding.line])).toEqual([["upstream", 3]]);
   });
 
-  it("still reports other @ operators in a file with an unrelated syntax error", () => {
+  it("still reports other @ operators in a file with an unrelated syntax error", async () => {
     // Only the re-check exemption reads past the @ expression, so only @mkdir, @rmdir and @unlink go unchecked there.
-    const input = JSON.stringify({
-      format: "rerail.repository-snapshot/v1",
-      revision: 0,
-      facts: [],
-      files: [{ language: "php", path: "src/silenced.php", source: php("$data = @file_get_contents($path);", "@mkdir($d);", "function ( {") }],
-    });
-    const result = z
-      .object({
-        violations: z.array(z.object({ clauseId: z.string(), span: z.object({ startLine: z.number() }) })),
-        failures: z.array(z.object({ clauseId: z.string(), code: z.string() })),
-      })
-      .parse(JSON.parse(compile().evaluate(input, "report")));
-    expect(result.violations.map(violation => [violation.clauseId, violation.span.startLine + 1])).toEqual([["upstream", 2]]);
-    expect(result.failures.map(failure => [failure.clauseId, failure.code]).sort()).toEqual([
-      ["filesystem-call", "source-incomplete"],
-      ["upstream", "source-partial"],
-    ]);
+    const source = php("$data = @file_get_contents($path);", "@mkdir($d);", "function ( {");
+    const run = await runPackRule("php", RULE_ID, { files: [{ path: FILE, source }] });
+    expect(run.findings.map(finding => [adviceOf(finding.message), startOf(finding)[0]])).toEqual([["upstream", 2]]);
+    expect(run.failures).toEqual([]);
   });
 
-  it("names the alternatives to removing @ in its message, from either clause", () => {
-    expect(findings(compile(), php("$data = @file_get_contents($path);"))).toEqual([{ line: 2, clauseId: "upstream", message: UPSTREAM_MESSAGE }]);
-    expect(findings(compile(), php("@unlink($file);"))).toEqual([{ line: 2, clauseId: "filesystem-call", message: FILESYSTEM_CALL_MESSAGE }]);
+  it("names the alternatives to removing @ in its message, from either advice", async () => {
+    expect(await findings(php("$data = @file_get_contents($path);"))).toEqual([{ line: 2, advice: "upstream", message: UPSTREAM_MESSAGE }]);
+    expect(await findings(php("@unlink($file);"))).toEqual([{ line: 2, advice: "filesystem-call", message: FILESYSTEM_CALL_MESSAGE }]);
   });
 });

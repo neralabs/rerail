@@ -65,25 +65,49 @@ describe.each(packs)("pack %s", id => {
   });
 });
 
-/** Every rule document in `packs/<id>/`, shipped or candidate (any `rules/` directory outside `upstream/`), by pack-relative path. */
+/**
+ * Every rule document in `packs/<id>/`, shipped or candidate (any `rules/` directory outside `upstream/`), JSON or
+ * `.rerail`, by pack-relative path. A `.rerail` table a pack's rules include sits in `rules/lib/`, outside them.
+ */
 function ruleDocuments(id: string): string[] {
   const directory = join(PACKS, id);
   return readdirSync(directory, { recursive: true, encoding: "utf8" })
     .map(file => file.split(sep).join("/"))
-    .filter(file => file.endsWith(".json") && !file.startsWith("upstream/") && file.split("/").at(-2) === "rules")
+    .filter(file => (file.endsWith(".json") || file.endsWith(".rerail")) && !file.startsWith("upstream/") && file.split("/").at(-2) === "rules")
     .sort(compareDeterministicStrings);
+}
+
+/**
+ * The id of the rule document `file` of pack `id` and the rule it belongs to: a JSON document's `id`; a `.rerail`
+ * file's `.policy` name, whose rule is that name in the file's directory, so a rule's parts (`<id>.<part>.rerail`,
+ * the same `.policy` name) are one rule with its document.
+ */
+function ruleOf(id: string, file: string): { ruleId: string; rule: string } {
+  const text = readFileSync(join(PACKS, id, file), "utf8");
+  if (file.endsWith(".json")) return { ruleId: z.object({ id: z.string() }).parse(JSON.parse(text)).id, rule: `packs/${id}/${file}` };
+  const ruleId = /^\.policy "([^"]+)"/mu.exec(text)?.[1];
+  if (ruleId === undefined) throw new Error(`packs/${id}/${file} has no .policy line`);
+  return { ruleId, rule: `packs/${id}/${dirname(file)}/${ruleId}.rerail` };
 }
 
 describe("rule ids across packs", () => {
   it("gives every rule, shipped or candidate, an id no other document in any pack has", () => {
-    const owners = new Map<string, string[]>();
+    const owners = new Map<string, Set<string>>();
     for (const id of packs) {
       for (const file of ruleDocuments(id)) {
-        const ruleId = z.object({ id: z.string() }).parse(JSON.parse(readFileSync(join(PACKS, id, file), "utf8"))).id;
-        owners.set(ruleId, [...(owners.get(ruleId) ?? []), `packs/${id}/${file}`]);
+        const { ruleId, rule } = ruleOf(id, file);
+        owners.set(ruleId, (owners.get(ruleId) ?? new Set()).add(rule));
       }
     }
-    expect([...owners].filter(([, files]) => files.length > 1)).toEqual([]);
+    expect([...owners].filter(([, rules]) => rules.size > 1).map(([ruleId, rules]) => [ruleId, [...rules]])).toEqual([]);
+  });
+
+  it("reads the document of every rule a pack.json lists", () => {
+    const unread = packs.flatMap(id => {
+      const read = new Set(ruleDocuments(id).map(file => ruleOf(id, file).ruleId));
+      return listedRules(id).filter(ruleId => !read.has(ruleId)).map(ruleId => `packs/${id}: ${ruleId}`);
+    });
+    expect(unread).toEqual([]);
   });
 });
 

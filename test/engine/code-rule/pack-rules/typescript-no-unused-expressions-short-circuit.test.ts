@@ -8,51 +8,30 @@
  *
  * Each case is one statement starting on line 1.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
 import { readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { configureBundledCodeRule } from "../../../../src/engine/catalog/rule-config.js";
 import type { RuleConfig } from "../../../../src/engine/catalog/repository-model.js";
 import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const catalog = readRuleCatalog([repositoryPath("packs", "typescript")]);
 const RULE_ID = "typescript-eslint-no-unused-expressions";
 const CODE = "@typescript-eslint/no-unused-expressions";
 const UPSTREAM = "Expected an assignment or function call and instead saw an expression.";
 
-const evaluationSchema = z.object({
-  status: z.string(),
-  violations: z.array(z.object({ code: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(config: RuleConfig = {}): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
+/** `config`, once the catalog takes it as a repository's setting for the rule. */
+function checked(config: RuleConfig): RuleConfig {
   const configured = configureBundledCodeRule(catalog, RULE_ID, config);
   if (!configured.ok) throw new Error(configured.reason);
-  return runtime.compile(JSON.stringify(configured.rule), "json", capabilities);
+  return config;
 }
 
-/** What the rule reports in `source`: line (1-based), code and message. */
-function reported(compiled: NativeCompiledCodeRuleDsl, source: string): { line: number; code: string; message: string }[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "typescript", path: "src/timer.ts", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.status).toBe("completed");
-  expect(result.failures).toEqual([]);
-  return result.violations
-    .map(violation => ({ line: violation.span.startLine + 1, code: violation.code, message: violation.message }))
+/** What the rule reports in `source` with option values `config` (none: its defaults): line (1-based), code and message. */
+async function reported(source: string, config?: RuleConfig): Promise<{ line: number; code: string; message: string }[]> {
+  const findings = await packRuleFindings("typescript", RULE_ID, [{ path: "src/timer.ts", source }], config === undefined ? undefined : checked(config));
+  return findings
+    .map(finding => ({ line: startOf(finding)[0], code: finding.code, message: finding.message }))
     .sort((a, b) => a.line - b.line);
 }
 
@@ -85,31 +64,29 @@ const PLAIN: ReadonlyArray<[string, string]> = [
   ["a comparison with a call", "f() === g();"],
 ];
 
-describe(`${RULE_ID} on short-circuit calls`, () => {
-  const compiled = compile();
-
-  it.each(SHORT_CIRCUIT)("tells the agent to keep the condition of %s", (_name, source, message) => {
-    expect(reported(compiled, `${source}\n`)).toEqual([{ line: 1, code: CODE, message }]);
+describe(`${RULE_ID} on short-circuit calls`, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(SHORT_CIRCUIT)("tells the agent to keep the condition of %s", async (_name, source, message) => {
+    expect(await reported(`${source}\n`)).toEqual([{ line: 1, code: CODE, message }]);
   });
 
-  it.each(PLAIN)("keeps upstream's message for %s", (_name, source) => {
-    expect(reported(compiled, `${source}\n`)).toEqual([{ line: 1, code: CODE, message: UPSTREAM }]);
+  it.each(PLAIN)("keeps upstream's message for %s", async (_name, source) => {
+    expect(await reported(`${source}\n`)).toEqual([{ line: 1, code: CODE, message: UPSTREAM }]);
   });
 
-  it("honours an eslint-disable comment for a short-circuit call", () => {
+  it("honours an eslint-disable comment for a short-circuit call", async () => {
     const source = "// eslint-disable-next-line @typescript-eslint/no-unused-expressions\n!seen && startTimer(delay);\nok && f();\n";
-    expect(reported(compiled, source).map(violation => violation.line)).toEqual([3]);
+    expect((await reported(source)).map(violation => violation.line)).toEqual([3]);
   });
 
   describe("with allowShortCircuit", () => {
-    const allowed = compile({ allowShortCircuit: true });
+    const allowed: RuleConfig = { allowShortCircuit: true };
 
-    it.each(SHORT_CIRCUIT)("does not report %s", (_name, source) => {
-      expect(reported(allowed, `${source}\n`)).toEqual([]);
+    it.each(SHORT_CIRCUIT)("does not report %s", async (_name, source) => {
+      expect(await reported(`${source}\n`, allowed)).toEqual([]);
     });
 
-    it("still reports a short-circuit with no call, and a ternary", () => {
-      expect(reported(allowed, "a && b;\na ? f() : g();\n")).toEqual([
+    it("still reports a short-circuit with no call, and a ternary", async () => {
+      expect(await reported("a && b;\na ? f() : g();\n", allowed)).toEqual([
         { line: 1, code: CODE, message: UPSTREAM },
         { line: 2, code: CODE, message: UPSTREAM },
       ]);

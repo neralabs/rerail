@@ -5,48 +5,21 @@
  * (`export const s = new Map<string, X>();`) fails tsc with TS9010. typescript-eslint skips this report when the
  * `isolatedDeclarations` parser option is set; Rerail has no such fact yet, so the steer says when not to follow it.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-const DOCUMENT = repositoryPath("packs", "typescript", "rules", "typescript-eslint-consistent-generic-constructors.json");
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-async function compile(): Promise<NativeCompiledCodeRuleDsl> {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  return runtime.compile(await readFile(DOCUMENT, "utf8"), "json", capabilities);
+async function findings(source: string): Promise<{ line: number; message: string }[]> {
+  const reported = await packRuleFindings("typescript", "typescript-eslint-consistent-generic-constructors", [{ path: "src/state.ts", source }]);
+  return reported.map(finding => ({ line: startOf(finding)[0], message: finding.message }));
 }
 
-function findings(compiled: NativeCompiledCodeRuleDsl, source: string): { line: number; message: string }[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "typescript", path: "src/state.ts", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => ({ line: violation.span.startLine + 1, message: violation.message }));
-}
-
-describe("typescript-eslint-consistent-generic-constructors and isolatedDeclarations", () => {
+describe("typescript-eslint-consistent-generic-constructors and isolatedDeclarations", { timeout: PACK_RULE_TIMEOUT }, () => {
   it.each([
     ["an exported const with arguments", "export const state: Map<string, Set<Chunk>> = new Map(entries);"],
     ["an exported const without arguments", "export const state: Map<string, Set<Chunk>> = new Map;"],
     ["an exported const with empty arguments", "export const state: Map<string, Set<Chunk>> = new Map();"],
   ])("still reports %s, and tells the agent to keep the annotation under isolatedDeclarations", async (_name, source) => {
-    const reported = findings(await compile(), source);
+    const reported = await findings(source);
     expect(reported).toHaveLength(1);
     expect(reported[0]?.line).toBe(1);
     expect(reported[0]?.message).toMatch(/^Move the type arguments from the annotation onto the `new` call/);

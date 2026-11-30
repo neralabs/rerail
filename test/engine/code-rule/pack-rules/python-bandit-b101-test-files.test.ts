@@ -7,39 +7,15 @@
  *
  * Each case is one path holding the same assert on line 2; the test asserts whether the shipped rule reports it.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding } from "../../../../src/engine/native/native.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "bandit-b101-assert-used";
-const document = await readFile(repositoryPath("packs", "python", "rules", `${RULE_ID}.json`), "utf8");
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-const rule = runtime.compile(document, "json", capabilities);
 
 /** The sorted 1-based lines the rule reports in a file at `path` holding one assert on line 2. */
-function reportedLines(path: string): number[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "python", path, source: "def check(user):\n    assert user.is_admin\n" }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(rule.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
+async function reportedLines(path: string): Promise<number[]> {
+  const findings = await packRuleFindings("python", RULE_ID, [{ path, source: "def check(user):\n    assert user.is_admin\n" }]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 /** Test code, where `assert` is the idiom: not reported. */
@@ -73,12 +49,12 @@ const REPORTED: readonly string[] = [
   "src/protests/views.py",
 ];
 
-describe(RULE_ID, () => {
-  it.each(SKIPPED)("skips %s", path => {
-    expect(reportedLines(path)).toEqual([]);
+describe(RULE_ID, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(SKIPPED)("skips %s", async path => {
+    expect(await reportedLines(path)).toEqual([]);
   });
 
-  it.each(REPORTED)("reports %s", path => {
-    expect(reportedLines(path)).toEqual([2]);
+  it.each(REPORTED)("reports %s", async path => {
+    expect(await reportedLines(path)).toEqual([2]);
   });
 });

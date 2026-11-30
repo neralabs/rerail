@@ -4,52 +4,21 @@
  * no longer holds the module's directory, so `__dirname + '/x'` is not reported. A write to one name leaves the other
  * traced, and a write to a local variable of the same name leaves the global traced.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../../src/engine/native/native.js";
-import { loadPackRuleDocuments } from "../../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../../support/oracles.js";
-
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = loadPackRuleDocuments([repositoryPath("packs", "node")]).find(candidate => candidate.rule.id === "n-no-path-concat");
-  if (document === undefined) throw new Error("n-no-path-concat is not in packs/node/rules");
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
-
-const rule = compile();
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/pack-rerail-rule.js";
 
 /** The 1-based lines the rule reports in `source`, a `.js` file of a CommonJS package, where Node defines `__dirname`. */
-function reportedLines(source: string): number[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [
-      { language: "json", path: "package.json", source: '{ "type": "commonjs" }\n' },
-      { language: "typescript", path: "test/test1276.js", source },
-    ],
-  });
-  const result = evaluationSchema.parse(JSON.parse(rule.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
+async function reportedLines(source: string): Promise<number[]> {
+  const findings = await packRuleFindings("node", "n-no-path-concat", [
+    { path: "package.json", source: '{ "type": "commonjs" }\n' },
+    { path: "test/test1276.js", source },
+  ]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 const js = (...lines: string[]) => [...lines, ""].join("\n");
 
-describe("n-no-path-concat on a file that writes __dirname or __filename", () => {
+describe("n-no-path-concat on a file that writes __dirname or __filename", { timeout: PACK_RULE_TIMEOUT }, () => {
   it.each([
     ["assigned before the read (AlaSQL test/test1276.js)", js("__dirname = '.';", "const csv = __dirname + '/test134.csv';")],
     ["assigned after the read", js("const csv = __dirname + '/test134.csv';", "__dirname = '.';")],
@@ -60,23 +29,23 @@ describe("n-no-path-concat on a file that writes __dirname or __filename", () =>
     ["destructured into by shorthand", js("({ __dirname } = config);", "const csv = __dirname + '/test134.csv';")],
     ["a for-in target", js("for (__dirname in roots) {}", "const csv = __dirname + '/test134.csv';")],
     ["a for-of target", js("for (__dirname of roots) {}", "const csv = __dirname + '/test134.csv';")],
-  ])("stays silent when the global is %s", (_name, source) => {
-    expect(reportedLines(source)).toEqual([]);
+  ])("stays silent when the global is %s", async (_name, source) => {
+    expect(await reportedLines(source)).toEqual([]);
   });
 
-  it("still reports a global the file only reads", () => {
-    expect(reportedLines(js("const csv = __dirname + '/test134.csv';", "const tpl = `${__filename}/x`;"))).toEqual([1, 2]);
+  it("still reports a global the file only reads", async () => {
+    expect(await reportedLines(js("const csv = __dirname + '/test134.csv';", "const tpl = `${__filename}/x`;"))).toEqual([1, 2]);
   });
 
-  it("still reports the other name when only one is written", () => {
-    expect(reportedLines(js("__dirname = '.';", "const a = __dirname + '/a';", "const b = __filename + '/b';"))).toEqual([3]);
+  it("still reports the other name when only one is written", async () => {
+    expect(await reportedLines(js("__dirname = '.';", "const a = __dirname + '/a';", "const b = __filename + '/b';"))).toEqual([3]);
   });
 
-  it("still reports the global when the write is to a local of the same name", () => {
-    expect(reportedLines(js("function f() { let __dirname; __dirname = '.'; return __dirname + '/a'; }", "const csv = __dirname + '/test134.csv';"))).toEqual([2]);
+  it("still reports the global when the write is to a local of the same name", async () => {
+    expect(await reportedLines(js("function f() { let __dirname; __dirname = '.'; return __dirname + '/a'; }", "const csv = __dirname + '/test134.csv';"))).toEqual([2]);
   });
 
-  it("stays silent on a local declaration of the name, as before", () => {
-    expect(reportedLines(js("let __dirname = '.';", "const csv = __dirname + '/test134.csv';"))).toEqual([]);
+  it("stays silent on a local declaration of the name, as before", async () => {
+    expect(await reportedLines(js("let __dirname = '.';", "const csv = __dirname + '/test134.csv';"))).toEqual([]);
   });
 });

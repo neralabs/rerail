@@ -1,14 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AuditInput, AuditRecorder, AuditResult } from "../../../../src/engine/audit/audit.js";
-import { bundledCodeRuleDslDirectory } from "../../../../src/engine/code-rule/code-rule-compile.js";
-import { NativeCodeRuleEnforcer } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
-import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
-import { repositoryPath } from "../../../support/oracles.js";
-import { testCodeRuleCatalog } from "../../../support/repository-rules.js";
+import { runRerailPolicies } from "../../../../src/engine/rr/rr-runner.js";
+import { PACK_RULE_TIMEOUT, packRulePolicies } from "../../../support/pack-rerail-rule.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 // The JavaScript and TypeScript packs split ECMA files by type (their READMEs): a core ESLint port that
@@ -24,20 +20,18 @@ async function directory(prefix: string): Promise<string> {
 }
 
 /**
- * The packs' own documents: ESLint's no-redeclare, default-param-last and max-params with their typescript-eslint twins,
+ * The packs' own rules: ESLint's no-redeclare, default-param-last and max-params with their typescript-eslint twins,
  * and no-require-imports.
  */
-const CODE_RULES = await Promise.all(
-  [
-    ["javascript", "", "eslint-no-redeclare.json"],
-    ["typescript", "", "typescript-eslint-no-redeclare.json"],
-    ["typescript", "", "typescript-eslint-no-require-imports.json"],
-    ["javascript", "", "eslint-default-param-last.json"],
-    ["typescript", "", "typescript-eslint-default-param-last.json"],
-    ["javascript", "", "eslint-max-params.json"],
-    ["typescript", "", "typescript-eslint-max-params.json"],
-  ].map(async ([pack, tier, file]) => codeRuleSchema.parse(JSON.parse(await readFile(repositoryPath("packs", pack!, tier!, "rules", file!), "utf8")))),
-);
+const POLICIES = [
+  ["javascript", "eslint-no-redeclare"],
+  ["typescript", "typescript-eslint-no-redeclare"],
+  ["typescript", "typescript-eslint-no-require-imports"],
+  ["javascript", "eslint-default-param-last"],
+  ["typescript", "typescript-eslint-default-param-last"],
+  ["javascript", "eslint-max-params"],
+  ["typescript", "typescript-eslint-max-params"],
+].flatMap(([pack, id]) => packRulePolicies(pack!, id!));
 
 /**
  * TS overloads redeclare nothing. A value sharing an interface's name is no redeclaration to TypeScript, but
@@ -71,50 +65,32 @@ async function repository(git: boolean): Promise<string> {
   return root;
 }
 
-/** One log-only repository audit of `workspaceRoot`: each file's violations as `rule/clause:line`, and the failures. */
-async function audit(workspaceRoot: string) {
-  const home = await directory("rerail-ecma-scope-catalog-");
-  const capabilitiesPath = join(home, "capabilities.json");
-  await writeFile(capabilitiesPath, await readFile(join(bundledCodeRuleDslDirectory(), "capabilities.json")));
-  const audits = new Map<string, AuditInput & { result?: AuditResult }>();
-  const recorder: AuditRecorder = {
-    start(input) { const auditId = `run-${audits.size + 1}`; audits.set(auditId, { ...input }); return auditId; },
-    finish(auditId, result) { audits.get(auditId)!.result = result; },
-    progress(auditId, result) { audits.get(auditId)!.result = { status: "completed", ...result }; },
-    interrupt() {},
-  };
-  const enforcer = new NativeCodeRuleEnforcer(testCodeRuleCatalog(CODE_RULES, capabilitiesPath), {
-    workspaceRoot, steerDelivery: { requestSteer: async () => undefined }, audits: recorder,
-  });
-  try {
-    await enforcer.openWorkspace("ecma");
-    const [auditId] = await enforcer.audit("ecma", { scope: "repository", mode: "log" });
-    const result = audits.get(auditId!)?.result;
-    const reported: Record<string, string[]> = {};
-    for (const violation of result?.violations ?? []) {
-      (reported[violation.path ?? ""] ??= []).push(`${violation.ruleId}/${violation.clauseId}:${(violation.span?.startLine ?? -1) + 1}`);
-    }
-    for (const path of Object.keys(reported)) reported[path]!.sort();
-    return { status: result?.status, reported, failures: (result?.failures ?? []).map(failure => `${failure.path ?? ""} ${failure.code}`) };
-  } finally {
-    await enforcer.close();
+/** The rules run over `root` as the product runs them: each file's findings as `rule/violation:line`, and the failures. */
+async function run(root: string) {
+  const outcome = await runRerailPolicies({ root, policies: POLICIES });
+  if (outcome.status !== "completed") throw new Error(`the run did not complete: ${JSON.stringify(outcome)}`);
+  const reported: Record<string, string[]> = {};
+  for (const finding of outcome.findings) {
+    (reported[finding.path] ??= []).push(`${finding.policy}/${finding.clause}:${(finding.span?.startLine ?? -1) + 1}`);
   }
+  for (const path of Object.keys(reported)) reported[path]!.sort();
+  return { status: outcome.status, reported, failures: outcome.failures.map(failure => `${failure.policy ?? ""} ${failure.message}`) };
 }
 
-describe("the JavaScript and TypeScript packs on one repository", () => {
+describe("the JavaScript and TypeScript packs on one repository", { timeout: PACK_RULE_TIMEOUT }, () => {
   it.each([
-    ["the native repository index (Git checkout)", true],
-    ["the host's directory walk", false],
-  ])("report each file only through the port for its type, through %s", async (_name, git) => {
-    expect(await audit(await repository(git))).toEqual({
+    ["a Git checkout", true],
+    ["a directory that is no Git checkout", false],
+  ])("report each file only through the port for its type, in %s", async (_name, git) => {
+    expect(await run(await repository(git))).toEqual({
       status: "completed",
       failures: [],
       reported: {
-        "src/plain.js": ["eslint-no-redeclare/redeclared:2"],
-        "src/params.js": ["eslint-default-param-last/default-param-not-last:1", "eslint-max-params/function:2"],
-        "src/params.ts": ["typescript-eslint-default-param-last/default-param-not-last:1", "typescript-eslint-max-params/function-declaration:2"],
-        "src/queries.ts": ["typescript-eslint-no-redeclare/redeclared:6"],
-        "src/a.ts": ["typescript-eslint-no-require-imports/require-call:1"],
+        "src/plain.js": ["eslint-no-redeclare/no_redeclare:2"],
+        "src/params.js": ["eslint-default-param-last/default_param_last:1", "eslint-max-params/max_params:2"],
+        "src/params.ts": ["typescript-eslint-default-param-last/default_param_last:1", "typescript-eslint-max-params/max_params:2"],
+        "src/queries.ts": ["typescript-eslint-no-redeclare/no_redeclare:6"],
+        "src/a.ts": ["typescript-eslint-no-require-imports/no_require_imports:1"],
       },
     });
   });

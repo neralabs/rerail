@@ -8,32 +8,13 @@
  * Each case is one function; the expected lines are what Ruff 0.16.9 reports on it (`ruff check --isolated
  * --select SIM113`).
  */
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding } from "../../../../../src/engine/native/native.js";
-
-const capabilities = readFileSync(new URL("../../../../../native/src/code_rule_dsl/capabilities.json", import.meta.url), "utf8");
-const rule = readFileSync(
-  new URL("../../../../../packs/python/rules/ruff-sim113-enumerate-for-loop.json", import.meta.url),
-  "utf8",
-);
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-if (runtime === undefined) throw new Error("CodeRuleDslRuntime unavailable");
-const compiled = runtime.compile(rule, "json", capabilities);
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/pack-rerail-rule.js";
 
 /** The sorted 1-based lines SIM113 reports in `source`. */
-function reportedLines(source: string): number[] {
-  const result = JSON.parse(compiled.evaluate(JSON.stringify({
-    format: "rerail.repository-snapshot/v1", revision: 0, facts: [],
-    files: [{ language: "python", path: "example.py", source }],
-  }), "report")) as {
-    status: string;
-    failures: unknown[];
-    violations: { code: string; span: { startLine: number } }[];
-  };
-  expect(result.status).toBe("completed");
-  expect(result.failures).toEqual([]);
-  return result.violations.map(v => v.span.startLine + 1).sort((a, b) => a - b);
+async function reportedLines(source: string): Promise<number[]> {
+  const findings = await packRuleFindings("python", "ruff-sim113-enumerate-for-loop", [{ path: "example.py", source }]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 /** The counter is read after the loop, outside the block that holds it: Ruff reports nothing. */
@@ -145,13 +126,13 @@ const REPORTED: readonly (readonly [string, string, number])[] = [
 `, 6],
 ];
 
-describe("ruff-sim113-enumerate-for-loop: a read in an enclosing block", () => {
-  it.each(SILENT)("is silent when the counter is %s", (_name, source) => {
-    expect(reportedLines(source)).toEqual([]);
+describe("ruff-sim113-enumerate-for-loop: a read in an enclosing block", { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(SILENT)("is silent when the counter is %s", async (_name, source) => {
+    expect(await reportedLines(source)).toEqual([]);
   });
 
-  it.each(REPORTED)("reports the increment with %s", (_name, source, line) => {
-    expect(reportedLines(source)).toEqual([line]);
+  it.each(REPORTED)("reports the increment with %s", async (_name, source, line) => {
+    expect(await reportedLines(source)).toEqual([line]);
   });
 });
 
@@ -159,29 +140,29 @@ describe("ruff-sim113-enumerate-for-loop: a read in an enclosing block", () => {
  * The search for a later read walks the read's ancestors and, before each, the earlier statements and the blocks and
  * clauses inside them, never into expressions; long files stay in budget.
  */
-describe("ruff-sim113-enumerate-for-loop: a read in an enclosing block, in a long file", () => {
+describe("ruff-sim113-enumerate-for-loop: a read in an enclosing block, in a long file", { timeout: PACK_RULE_TIMEOUT }, () => {
   const reported = REPORTED[0]![1];
   const silent = SILENT[0]![1];
 
-  it("keeps its answers after 5,000 statements", () => {
+  it("keeps its answers after 5,000 statements", async () => {
     const prefix = "row.get('title')\n".repeat(5_000);
-    expect(reportedLines(prefix + reported + silent)).toEqual([5_006]);
+    expect(await reportedLines(prefix + reported + silent)).toEqual([5_006]);
   });
 
-  it("keeps its answers after 500 earlier uses of the counter's name in the function", () => {
+  it("keeps its answers after 500 earlier uses of the counter's name in the function", async () => {
     const uses = "    print(seen)\n    seen = None\n".repeat(250);
     const withUses = (source: string) => source.replace("\n    if ready:", `\n${uses}    if ready:`);
-    expect(reportedLines(withUses(reported) + withUses(silent))).toEqual([506]);
+    expect(await reportedLines(withUses(reported) + withUses(silent))).toEqual([506]);
   });
 
-  it("checks 300 loops, each with its own counter", () => {
+  it("checks 300 loops, each with its own counter", async () => {
     const loop = (index: number) => `    seen${index} = 0\n    for row in rows:\n        seen${index} += 1\n`;
     const body = Array.from({ length: 300 }, (_, index) => loop(index)).join("");
-    expect(reportedLines(`def run(rows):\n${body}`)).toEqual(Array.from({ length: 300 }, (_, index) => 4 + 3 * index));
+    expect(await reportedLines(`def run(rows):\n${body}`)).toEqual(Array.from({ length: 300 }, (_, index) => 4 + 3 * index));
   });
 
-  it("checks 100 loops that reuse one counter name, each read after an enclosing if", () => {
+  it("checks 100 loops that reuse one counter name, each read after an enclosing if", async () => {
     const loop = "if ready:\n    seen = 0\n    for row in rows:\n        print(row)\n        seen += 1\nprint(seen)\n";
-    expect(reportedLines(loop.repeat(100))).toEqual([]);
+    expect(await reportedLines(loop.repeat(100))).toEqual([]);
   });
 });

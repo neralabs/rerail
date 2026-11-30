@@ -24,13 +24,13 @@ import {
   type PublishedRulePacks,
   type RulePack,
 } from "../../../src/engine/catalog/rule-packs.js";
-import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
+import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { CALLER_CWD_HEADER } from "../../../src/engine/catalog/repository-model.js";
 import { MOCK_CONVERSATION_RULES } from "../../../src/cli/index.js";
 import { installPack, removeInstalledPacks } from "../../support/installed-packs.js";
-import { repositoryPath } from "../../support/oracles.js";
+import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -53,8 +53,8 @@ function writeFiles(root: string, files: Record<string, string>): void {
 }
 
 const complexityDirectory = repositoryPath("packs", "complexity");
-/** A code rule of this repository's complexity pack, which the synthetic packs below reuse under their own ids. */
-const typescriptRule = loadPackRuleDocuments([complexityDirectory]).find(document => document.rule.id === "complexity-cyclomatic-typescript")!;
+/** A JSON code rule (the complexity pack's TypeScript rule as it was written in JSON), which the synthetic packs below reuse under their own ids. */
+const typescriptRule = readRuleDocument(fixturesPath("host", "code-rule-dsl", "complexity-cyclomatic-typescript.json"));
 
 /**
  * A pack directory (`<root>/<id>/pack.json`, documents in `<id>/rules/`) written from a definition and its documents.

@@ -8,44 +8,13 @@
  * checks that an `eslint-disable-next-line` with a reason, the way to keep `<img>` for images from arbitrary hosts,
  * suppresses it.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { loadPackRuleDocuments } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
-
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = loadPackRuleDocuments([repositoryPath("packs", "next")]).find(candidate => candidate.rule.id === "next-no-img-element");
-  if (document === undefined) throw new Error("next-no-img-element is not in packs/next");
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
-
-const compiled = compile();
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
 
 /** The 1-based lines the rule reports in `source`, each with its message. */
-function findings(source: string): { line: number; message: string }[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "tsx", path: "components/avatar.tsx", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => ({ line: violation.span.startLine + 1, message: violation.message })).sort((a, b) => a.line - b.line);
+async function findings(source: string): Promise<{ line: number; message: string }[]> {
+  const reported = await packRuleFindings("next", "next-no-img-element", [{ path: "components/avatar.tsx", source }]);
+  return reported.map(finding => ({ line: startOf(finding)[0], message: finding.message })).sort((a, b) => a.line - b.line);
 }
 
 const tsx = (...lines: string[]) => [...lines, ""].join("\n");
@@ -60,13 +29,13 @@ const AVATAR = tsx(
   "}",
 );
 
-describe("next-no-img-element", () => {
-  it("still reports a remote <img>, as upstream does", () => {
-    expect(findings(AVATAR).map(finding => finding.line)).toEqual([4]);
+describe("next-no-img-element", { timeout: PACK_RULE_TIMEOUT }, () => {
+  it("still reports a remote <img>, as upstream does", async () => {
+    expect((await findings(AVATAR)).map(finding => finding.line)).toEqual([4]);
   });
 
-  it("says what next/image needs", () => {
-    const [finding] = findings(AVATAR);
+  it("says what next/image needs", async () => {
+    const [finding] = await findings(AVATAR);
     expect(finding?.message).toBe(
       "Replace this img with Image from next/image, giving it width and height or fill unless src is a static import.",
     );
@@ -95,7 +64,7 @@ describe("next-no-img-element", () => {
         "}",
       ),
     ],
-  ])("is suppressed by an eslint-disable-next-line comment: %s", (_name, source) => {
-    expect(findings(source)).toEqual([]);
+  ])("is suppressed by an eslint-disable-next-line comment: %s", async (_name, source) => {
+    expect(await findings(source)).toEqual([]);
   });
 });

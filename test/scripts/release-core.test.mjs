@@ -25,7 +25,7 @@ describe("shipsWithCore", () => {
     for (const path of ["src/cli/cli.ts", "native/src/lib.rs", "languages/python.json", "ui/src/App.tsx", "package.json", "Cargo.lock", "scripts/build/copy-ui.mjs", "skills/rerail/SKILL.md", "README.md"]) {
       expect(shipsWithCore(path), path).toBe(true);
     }
-    for (const path of ["packs/python/rules/x.json", "docs/pack-format.md", "scripts/build/docs-site.mjs", ".github/workflows/ci.yml", ".changeset/a.md", ".changelog/a.md", "test/scripts/x.test.mjs", "integration/x.test.ts", "e2e/smoke.spec.ts", "scripts/release/core.mjs", "scripts/dev/rerail-dev.mjs", "scripts/pack-data/derive.ts", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".cursor-plugin/marketplace.json"]) {
+    for (const path of ["packs/python/rules/x.rerail", "packs/python/rules/lib/x.rerail", "packs/python/candidates/rules/x.json", "docs/pack-format.md", "scripts/build/docs-site.mjs", ".github/workflows/ci.yml", ".changeset/a.md", ".changelog/a.md", "test/scripts/x.test.mjs", "integration/x.test.ts", "e2e/smoke.spec.ts", "scripts/release/core.mjs", "scripts/dev/rerail-dev.mjs", "scripts/pack-data/derive.ts", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".cursor-plugin/marketplace.json"]) {
       expect(shipsWithCore(path), path).toBe(false);
     }
   });
@@ -34,7 +34,7 @@ describe("shipsWithCore", () => {
     for (const path of ["docs/rule-syntax/lib/core.rerail", "docs/rule-syntax/lib/python/calls.rerail", "native/src/code_rule_dsl/typing/programs/sources.rerail"]) {
       expect(shipsWithCore(path), path).toBe(true);
     }
-    for (const path of ["docs/rule-syntax/packs/python/bandit-b308-mark-safe.rerail", "docs/rule-syntax/README.md", "docs/rule-syntax/library.md", "docs/rule-syntax/lib-notes.md"]) {
+    for (const path of ["docs/rule-syntax/packs/rr/rr-input-outside-repository.rerail", "docs/rule-syntax/packs/python/originals/bandit-b308-mark-safe.json", "docs/rule-syntax/README.md", "docs/rule-syntax/library.md", "docs/rule-syntax/lib-notes.md"]) {
       expect(shipsWithCore(path), path).toBe(false);
     }
   });

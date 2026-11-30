@@ -36,6 +36,7 @@ import { startTestRepository } from "../../support/started-repository.js";
 import { validateCodeRule } from "../../../src/engine/rules.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { installPack } from "../../support/installed-packs.js";
+import { fixturesPath } from "../../support/oracles.js";
 import { resolveCloneId } from "../../../src/engine/catalog/repository-identity.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 
@@ -1923,7 +1924,7 @@ describe("rules whose finding in one file can depend on another", () => {
       document("test:budget", { budget: { query: evidence, count: { lte: 1 } } }),
       document("test:pairs", { require_each: { subject: evidence, evidence } }),
       document("test:calls", { forbid: { ast: { language: "python", rule: callsSleep } } }),
-      codeRuleSchema.parse(JSON.parse(readFileSync(join("packs", "node", "rules", "n-no-missing-import.json"), "utf8"))),
+      codeRuleSchema.parse(JSON.parse(readFileSync(fixturesPath("host", "code-rule-dsl", "n-no-missing-import.json"), "utf8"))),
     ];
     const catalog = testCodeRuleCatalog(rules, writeCapabilities(temporaryRoot()));
     expect(catalog.quarantined()).toEqual([]);

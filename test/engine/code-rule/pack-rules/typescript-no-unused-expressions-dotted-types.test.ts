@@ -8,45 +8,15 @@
  *
  * Each case is one statement on line 1; the test asserts exactly which lines the shipped rule reports.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { loadPackRuleDocuments } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "typescript-eslint-no-unused-expressions";
 
-const evaluationSchema = z.object({
-  status: z.string(),
-  violations: z.array(z.object({ path: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = loadPackRuleDocuments([repositoryPath("packs", "typescript")]).find(candidate => candidate.rule.id === RULE_ID);
-  if (document === undefined) throw new Error(`${RULE_ID} is not in packs/typescript`);
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
-
 /** The 1-based lines the rule reports in `source`. */
-function reportedLines(compiled: NativeCompiledCodeRuleDsl, source: string): number[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "typescript", path: "src/types.test.ts", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.status).toBe("completed");
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
+async function reportedLines(source: string): Promise<number[]> {
+  const findings = await packRuleFindings("typescript", RULE_ID, [{ path: "src/types.test.ts", source }]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 /** Type tests upstream does not report: a `satisfies` statement, or an `as` around a call. */
@@ -72,18 +42,16 @@ const REPORTED: ReadonlyArray<[string, string]> = [
   ["a member access on a parenthesized `satisfies`", "(x satisfies A.B).c;"],
 ];
 
-describe(`${RULE_ID} with dotted type names`, () => {
-  const compiled = compile();
-
-  it.each(NOT_REPORTED)("does not report %s", (_name, source) => {
-    expect(reportedLines(compiled, `${source}\n`)).toEqual([]);
+describe(`${RULE_ID} with dotted type names`, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(NOT_REPORTED)("does not report %s", async (_name, source) => {
+    expect(await reportedLines(`${source}\n`)).toEqual([]);
   });
 
-  it.each(REPORTED)("reports %s", (_name, source) => {
-    expect(reportedLines(compiled, `${source}\n`)).toEqual([1]);
+  it.each(REPORTED)("reports %s", async (_name, source) => {
+    expect(await reportedLines(`${source}\n`)).toEqual([1]);
   });
 
-  it("reports only the unused expressions in a mixed zod-style file", () => {
+  it("reports only the unused expressions in a mixed zod-style file", async () => {
     const source = [
       "z.string() satisfies z.core.$ZodType;",
       "value as z.core.$ZodType;",
@@ -92,6 +60,6 @@ describe(`${RULE_ID} with dotted type names`, () => {
       "z.email() satisfies z.core.$ZodStringFormatTypes;",
       "",
     ].join("\n");
-    expect(reportedLines(compiled, source)).toEqual([2, 4]);
+    expect(await reportedLines(source)).toEqual([2, 4]);
   });
 });

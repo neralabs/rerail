@@ -1,53 +1,19 @@
 /**
  * eslint-id-length (packs/javascript/rules/) under options other than its defaults, which the conformance fixtures
- * never set (ESLint's expected findings are recorded at the defaults). `min` and `max` fill the length regexes and
+ * never set (ESLint's expected findings are recorded at the defaults). `min` and `max` set the length limits and
  * `exceptions` and `exceptionPatterns` build the exemptions, for any value, so each case uses values none of ESLint's
  * own tests use. A private name is measured and named without its `#`, as `PrivateIdentifier.name` is (ESLint's
  * `tooLongPrivate` message puts the `#` outside the quotes).
  *
  * Each case asserts exactly which names the rule reports, as ESLint 10.11.0 does with those options, in a JavaScript
- * file and a TypeScript one (each language has its own clauses).
+ * file and a TypeScript one.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings } from "../../../support/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-const RULE_PATH = repositoryPath("packs", "javascript", "rules", "eslint-id-length.json");
-
-const documentSchema = z.object({ clauses: z.array(z.object({ id: z.string(), define: z.record(z.string(), z.unknown()).optional() }).passthrough()) }).passthrough();
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ message: z.string() })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-/** The rule compiled with `config` as its options' values. */
-async function compile(config: Record<string, unknown>): Promise<NativeCompiledCodeRuleDsl> {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = documentSchema.parse(JSON.parse(await readFile(RULE_PATH, "utf8")));
-  const options = document.clauses.find(clause => clause.id === "options");
-  if (options?.define === undefined) throw new Error("eslint-id-length has no options define");
-  options.define.config = config;
-  return runtime.compile(JSON.stringify(document), "json", capabilities);
-}
-
-/** The messages the rule reports in `source` as `path`, sorted. */
-function reported(compiled: NativeCompiledCodeRuleDsl, path: string, source: string): string[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: path.endsWith(".ts") ? "typescript" : "javascript", path, source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.message).sort();
+/** The messages the rule reports in `source` as `path` with `config` as its options' values, sorted. */
+async function reported(config: Record<string, unknown>, path: string, source: string): Promise<string[]> {
+  return (await packRuleFindings("javascript", "eslint-id-length", [{ path, source }], config)).map(finding => finding.message).sort();
 }
 
 const CASES: ReadonlyArray<[string, Record<string, unknown>, string, string[]]> = [
@@ -83,10 +49,9 @@ const CASES: ReadonlyArray<[string, Record<string, unknown>, string, string[]]> 
   ],
 ];
 
-describe("eslint-id-length options", () => {
+describe("eslint-id-length options", { timeout: PACK_RULE_TIMEOUT }, () => {
   it.each(CASES)("%s", async (_name, config, source, expected) => {
-    const compiled = await compile(config);
-    expect(reported(compiled, "src/names.js", source)).toEqual(expected);
-    expect(reported(compiled, "src/names.ts", source)).toEqual(expected);
+    expect(await reported(config, "src/names.js", source)).toEqual(expected);
+    expect(await reported(config, "src/names.ts", source)).toEqual(expected);
   });
 });
