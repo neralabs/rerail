@@ -18,6 +18,9 @@ name: Release prep
 # the lead of a version being promoted checked too. CI fails the Release pull request until this workflow's commit is on
 # top (scripts/release/prep/guard.mjs), so a failed run holds the release until it is re-run.
 #
+# Every run works from main: a dispatch runs only on main, and a `release` event checks out main's head, not the tag's
+# commit, so the push job never runs push.mjs with the app's token from a ref its caller picked.
+#
 # One run at a time, never cancelled: a rebuild during a run makes the push's lease fail, and the rebuild's own run
 # redoes the work.
 
@@ -51,8 +54,9 @@ jobs:
   agent:
     name: Check and edit the release notes
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -68,7 +72,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event_name == 'release' && 'main' || github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -86,8 +90,8 @@ jobs:
             echo "::notice::release prep: there is no changeset-release/main branch"
           fi
 
-      # The newest successful run that kept an edit set. plan.mjs uses it only when its digest is the status
-      # comment's; with none, both outputs stay empty and the run is a full pass.
+      # The newest successful run on main that kept an edit set (a run on another branch never counts). plan.mjs uses
+      # it only when its digest is the status comment's; with none, both outputs stay empty and the run is a full pass.
       - id: previous
         name: Download the previous run's edit set
         env:
@@ -95,7 +99,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          for run in $(gh run list --workflow release-prep.yml --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+          # Assigned first, so a failed listing fails the step rather than reading as no previous run.
+          runs="$(gh run list --workflow release-prep.yml --branch main --status success --limit 20 --json databaseId --jq '.[].databaseId')"
+          for run in $runs; do
             kept="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/artifacts" --jq '[.artifacts[] | select(.name == "release-prep-edits" and (.expired | not))] | length')"
             if [ "$kept" -gt 0 ]; then
               gh run download "$run" --name release-prep-edits --dir "$RUNNER_TEMP/previous"
@@ -188,7 +194,7 @@ jobs:
   push:
     name: Push the release-prep commit
     needs: agent
-    if: needs.agent.outputs.kind != 'skip'
+    if: needs.agent.outputs.kind != 'skip' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -197,7 +203,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event_name == 'release' && 'main' || github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 

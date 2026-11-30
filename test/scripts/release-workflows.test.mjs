@@ -300,6 +300,12 @@ describe("release-prep.yml", () => {
     expect(push.needs).toBe("agent");
   });
 
+  it("runs a dispatch only on main, so the push job never runs push.mjs with the app's token from a branch its caller picked", () => {
+    const onMain = "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')";
+    expect(agent.if).toContain(onMain);
+    expect(push.if).toContain(onMain);
+  });
+
   it("never runs two at once and never cancels one that started, so a push's lease is the only race", () => {
     expect(prep.concurrency).toEqual({ group: "release-prep", "cancel-in-progress": false });
   });
@@ -316,16 +322,22 @@ describe("release-prep.yml", () => {
     expect(push.steps.indexOf(token)).toBeGreaterThan(push.steps.findIndex((candidate) => candidate.uses === "./.github/actions/node-deps"));
   });
 
-  it("checks out the rebuilt commit in both jobs, with full history and no credentials left in the checkout", () => {
+  it("checks out main in both jobs: the rebuilt commit, main's head for a Release (never its tag), with full history and no credentials", () => {
     for (const job of [agent, push]) {
       const checkout = job.steps.find((candidate) => String(candidate.uses ?? "").startsWith("actions/checkout@"));
-      expect(checkout.with).toEqual({ ref: "${{ github.event.workflow_run.head_sha || github.sha }}", "fetch-depth": 0, "persist-credentials": false });
+      expect(checkout.with).toEqual({
+        ref: "${{ github.event_name == 'release' && 'main' || github.event.workflow_run.head_sha || github.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": false,
+      });
     }
   });
 
   it("plans with the previous run's edit set, when the lookup found one, and hands the plan's outputs to the push job", () => {
     const previous = step(agent, "previous");
-    expect(previous.run).toContain("--workflow release-prep.yml --status success --limit 20");
+    expect(previous.run).toContain("--workflow release-prep.yml --branch main --status success --limit 20");
+    // Listed before the loop, so a failed listing fails the step instead of reading as no previous run.
+    expect(previous.run).toContain('runs="$(gh run list ');
     expect(previous.run).toContain('select(.name == "release-prep-edits"');
     const plan = step(agent, "plan");
     expect(plan.run).toBe('node scripts/release/prep/plan.mjs "$RUNNER_TEMP/release-prep"');
@@ -380,7 +392,7 @@ describe("release-prep.yml", () => {
   });
 
   it("pushes from a fresh checkout with the agent job's head and stable, and the token only in the shell's remote", () => {
-    expect(push.if).toBe("needs.agent.outputs.kind != 'skip'");
+    expect(push.if).toMatch(/^needs\.agent\.outputs\.kind != 'skip' && /u);
     const [download] = downloads(push);
     expect(download.if).toBe("needs.agent.outputs.kind != 'foreign'");
     expect(download.with).toEqual({ name: "release-prep-agent", path: "${{ runner.temp }}/agent" });
@@ -404,6 +416,12 @@ describe("release-prep.yml", () => {
     expect(upload.if).toBe("always() && steps.applied.outputs.found == 'true'");
     expect(upload.with).toMatchObject({ name: "release-prep-edits", "retention-days": 90, "if-no-files-found": "error" });
     expect(upload.with.path.trim().split("\n")).toEqual(["${{ runner.temp }}/out/edits.json", "${{ runner.temp }}/out/status.md"]);
+  });
+
+  it("pushes only through push.mjs, whose lease is on the head it read: no script pushes, plainly or by force", () => {
+    for (const job of Object.values(jobs)) {
+      for (const candidate of job.steps) expect(String(candidate.run ?? "")).not.toMatch(/git push|--force/u);
+    }
   });
 
   it("interpolates nothing into a script: every value reaches the shell through env", () => {
