@@ -150,14 +150,39 @@ rerail rules test draft.json            # validate, run the cases, list the matc
 rerail rules test draft.json --json     # the same, listing every match and every file the rule could not check
 rerail rules test rule.rerail           # a .rerail rule file: run the tests it carries (.test ... .end); none is an error
 rerail rules add draft.json             # store it in your library and add it, on, to this repo
+rerail rules add rule.rerail            # the same for a .rerail rule file: its tests must pass
 rerail rules approve <id>               # after reading it: it steers instead of running in Log
 rerail rules export --output rules.json # your rules, to read or edit one
 rerail rules show <id> > draft.json     # one rule as a draft, a By Rerail one too; adding it back stores your copy
 ```
 
-A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install. Rule packs can
-ship `.rerail` rules ([rules written in .rerail](pack-format.md#rules-written-in-rerail)), but `rules add` takes only a
-JSON draft, and a worktree's `.rerail/rules/` loads only JSON.
+A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install.
+
+<details>
+<summary>Adding a rule written in .rerail</summary>
+
+`rerail rules add <rule>.rerail` stores the file as your rule, as `rules add` stores a draft: in Log until a person
+approves it, added to the whole repository, or where it is added already. Its `.policy` id is its id, and its
+`.description` is how the dashboard lists it, so `rules add` refuses a file without one.
+
+- **Includes.** `#include` finds core's `.rerail` library, then files beside the rule (`lib/<name>.rerail`). Those
+  files are stored with the rule.
+- **Tests.** Its `.test` blocks run where the file is, so fixtures beside it are found. One that fails refuses the
+  rule. Where a fixture file they read is not there, they are not run, and `rules add` says so.
+- **Limits.** Those of a pack's `.rerail` rule ([what it cannot do yet](pack-format.md#rules-written-in-rerail)):
+  no Block, no `.scope tool_calls`, no `fix`, no options.
+- **Editing.** `rerail rules show <id>` prints the file. Save it, edit it, and add it again. A pack's `.rerail` rule
+  is stored as your copy (`<id>-copy`, its `.policy` changed to match), added where the original is. It keeps the files
+  the original includes from beside it, unless the edited file has its own beside it.
+- **Approval.** A person approves its text and the files stored with it. Unlike a pack's `.rerail` rule, a Rerail
+  update that changes core's library does not ask for its approval again, as it does not for a JSON rule of yours.
+- **Where it is kept.** The library holds its text; Rerail writes it out under `created-rules/` beside the database
+  for the `.rerail` runner, one folder for each version, and never removes one. A file there edited or removed by
+  hand fails the rule's runs until Rerail reads the rule again (the daemon's next start, or a change to the rule).
+- **Rules dump.** `rerail rules export` writes it as the library stores it (`"written": "rerail"`), and `rerail
+  rules import` reads it back the same way. A Rerail older than this one refuses such a dump.
+
+</details>
 
 <details>
 <summary>What the report shows and skips</summary>
@@ -224,10 +249,11 @@ Every coding agent in the repository acts on a steer, so a person reads it first
 
 ## A rule for one worktree only
 
-A JSON file in the worktree's `.rerail/rules/` folder is a rule that runs in that worktree only.
+A JSON or `.rerail` file in the worktree's `.rerail/rules/` folder is a rule that runs in that worktree only.
 
-Use it for a branch experiment, a migration in progress, or a convention on trial. Each file holds one rule document
-(the draft's `rule`, without the cases).
+Use it for a branch experiment, a migration in progress, or a convention on trial. Each JSON file holds one rule
+document (the draft's `rule`, without the cases). A `.rerail` file is the rule, with the limits a pack's `.rerail` rule
+has; the files it includes from beside it go in a folder below, such as `.rerail/rules/lib/`.
 
 ```text
 feature/                  a linked worktree of the repository
@@ -244,7 +270,8 @@ feature/                  a linked worktree of the repository
 
 - **Scope.** Each rule is on, in its own mode, for every folder in the worktree. The main checkout and other worktrees
   never see it.
-- **Edits.** A changed file applies at the agent's next edit, with nothing else to do.
+- **Edits.** A changed file applies at the agent's next edit, with nothing else to do. So does a changed file a
+  `.rerail` rule includes.
 - **Setup.** Nothing to install or add, but the worktree must be started and its repository set up, as for any rule.
 - **Approval.** Each rule runs in Log until you run `rerail rules approve <id>` in the worktree, and again after each edit.
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch with Rerail started, and its messages reach
@@ -259,7 +286,8 @@ read-back.
 <summary>Checking what Rerail loaded</summary>
 
 `rerail rules test .rerail/rules/<name>.json` validates a hand-written file and counts its repo matches, as it does a
-draft. It has no cases to run, so a draft with cases is still how you prove a rule.
+draft. It has no cases to run, so a draft with cases is still how you prove a rule. `rerail rules test
+.rerail/rules/<name>.rerail` runs a `.rerail` file's own tests, and `rerail rules show <id>` prints the file.
 
 `rerail packs list` in the worktree shows what Rerail loaded, whether it runs, and why a file was left out (invalid, an id
 another rule already has, a rule the engine cannot run):
