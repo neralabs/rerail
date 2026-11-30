@@ -301,7 +301,9 @@ around it.
    [references/rule-quality.md](references/rule-quality.md#the-fix-ladder). Add the misfire to an `exactly` test as a file it
    must let through (a `passed` case in a JSON draft), and show it was wrong before: run it against the current rule and see
    it reported. Keep every earlier test; a JSON rule's cases come from its draft file or, without it, are rebuilt from the
-   rule's description and the repo. Raise the revision by one. A JSON rule from before titles has none: add one, as Write
+   rule's description and the repo. A change to what the rule checks may need its scope too (a rule across files reads
+   both sides): change both here, not in Scope. Where what it catches changes, rewrite its description and message to
+   match, and name a new description in the Changed line. Raise the revision by one. A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
 4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit waits for
    the person's approval on its page. An edit of an approved rule of theirs is saved as a copy (`<id>-copy`, which
