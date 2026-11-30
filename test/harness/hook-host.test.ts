@@ -741,7 +741,8 @@ describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where
       const output = await runCursorHook(toolResult(root), daemonPath);
       expect(lookups.daemonEngineEndpoint).toHaveBeenCalledTimes(1);
       expect(lookups.daemonEngineEndpoint.mock.calls[0]![0]).toBe(true);
-      expect(engine.received).toEqual(["s:session-start", "s:tool-result:t1:Read:success"]);
+      // The session's start, the placeholder for the opening prompt no hook carried (CC-6), then the hook's own event.
+      expect(engine.received).toEqual(["s:session-start", "s:prompt:not-captured", "s:tool-result:t1:Read:success"]);
       // The first postToolUse carries the note the session's start owes.
       expect(String(output.additional_context)).toContain("Rerail is on");
       expect(lookups.autostartDaemon).not.toHaveBeenCalled();
