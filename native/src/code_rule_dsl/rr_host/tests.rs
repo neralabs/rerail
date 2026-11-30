@@ -712,6 +712,26 @@ fn a_policy_given_a_run_settings_name_as_an_option_does_not_run() {
     assert_eq!(policies, [&json!("rr-host-shout")], "{result:#}");
 }
 
+/// A policy given, for an option it builds a regex's pattern from, text that is no regex the engine reads does not
+/// run, saying so: its test would match nothing, as if the option were unset. A pattern that reads runs.
+#[test]
+fn a_policy_given_no_regex_for_a_pattern_option_does_not_run() {
+    let rule = ".policy \"rr-host-pattern\" revision 1\n.language python\n.mode log\n.scope include \"**/*.py\"\n.violation Named(at: node) \"named\"\nNamed(c) :- kind(c, \"identifier\"), text(c, x), option(\"allowPattern\", p), match(cat(\"^(?:\", cat(p, \")\")), x).\n";
+    let root = folder("rr-host-pattern", &[("a.py", "ab = 1\n")]);
+    let rules = folder("rr-host-pattern-rules", &[("pattern.rerail", rule)]);
+    let given = |pattern: &str| {
+        let mut values = serde_json::Map::new();
+        values.insert(rules.join("pattern.rerail").display().to_string(), json!({"allowPattern": pattern}));
+        run_with(&root, &[rules.join("pattern.rerail")], Value::Object(values))
+    };
+    let (refused, read) = (given("(?<=a)b"), given("a."));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let message = refused["failures"][0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("its option allowPattern is given \"(?<=a)b\", which is no regex the engine reads (look-around"), "{refused:#}");
+    assert_eq!(refused["findings"], json!([]), "{refused:#}");
+    assert_eq!((read["failures"].clone(), read["findings"].as_array().map(Vec::len)), (json!([]), Some(1)), "{read:#}");
+}
+
 /// Decision 0721: a request's tool calls reach every run of it, and a `.scope tool_calls` policy's finding is at its
 /// call: in no file, with no span, whatever files the root holds. A policy given option values runs apart and is given
 /// the calls too.

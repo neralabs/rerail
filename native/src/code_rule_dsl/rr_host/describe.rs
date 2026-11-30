@@ -258,6 +258,68 @@ fn fact_texts(program: &Program, atom: &Atom, variable: &str) -> Option<Vec<Stri
     texts.collect()
 }
 
+/// The options policy `path` reads as a regex's pattern: an `option(name, p)` whose `p` its rule's regex test
+/// (`match`, lowered to `rx`) builds its pattern from. A value that is no regex would make the test match nothing,
+/// so a run refuses one (`run::refused`). None where the file does not read.
+pub(super) fn pattern_options(path: &Path) -> Vec<String> {
+    let Ok((program, _)) = rr::read_file(path) else { return Vec::new() };
+    let mut names = std::collections::BTreeSet::new();
+    for rule in &program.rules {
+        let patterns = pattern_vars(rule);
+        let reads = rule.body.iter().filter_map(Literal::atom).filter(|atom| !atom.neg && atom.rel.as_str() == "option");
+        for atom in reads.filter(|atom| matches!(atom.args.get(1), Some(Term::Var(p)) if patterns.contains(p.as_str()))) {
+            names.extend(names_of(&program, rule, atom).unwrap_or_default());
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// The variables `rule`'s regex tests build their patterns from: those in an `rx` test's pattern, and those a
+/// variable among them is computed from (`q = cat(p, ")")`).
+fn pattern_vars(rule: &Rule) -> std::collections::BTreeSet<String> {
+    let mut vars = std::collections::BTreeSet::new();
+    for literal in &rule.body {
+        if let Literal::Cmp { l, r, .. } = literal {
+            rx_pattern_vars(l, &mut vars);
+            rx_pattern_vars(r, &mut vars);
+        }
+    }
+    loop {
+        let known = vars.len();
+        for literal in &rule.body {
+            let Literal::Cmp { l, op: "=", r } = literal else { continue };
+            match (l, r) {
+                (Term::Var(v), other) | (other, Term::Var(v)) if vars.contains(v.as_str()) => term_vars(other, &mut vars),
+                _ => {}
+            }
+        }
+        if vars.len() == known {
+            return vars;
+        }
+    }
+}
+
+/// The variables of the pattern of each `rx` test in `term`.
+fn rx_pattern_vars(term: &Term, vars: &mut std::collections::BTreeSet<String>) {
+    if let Term::Call(name, args) = term {
+        match args.get(1) {
+            Some(pattern) if name.as_str() == "rx" => term_vars(pattern, vars),
+            _ => args.iter().for_each(|arg| rx_pattern_vars(arg, vars)),
+        }
+    }
+}
+
+/// The variables of `term`.
+fn term_vars(term: &Term, vars: &mut std::collections::BTreeSet<String>) {
+    match term {
+        Term::Var(v) => {
+            vars.insert(v.as_str().to_owned());
+        }
+        Term::Call(_, args) => args.iter().for_each(|arg| term_vars(arg, vars)),
+        _ => {}
+    }
+}
+
 /// The file read and checked as `check-rr` checks it (its reader, then its types, `tools::check_rr`), with what it
 /// read: the error otherwise, naming the file once (the reader's errors name it already, the type check's do not).
 fn checked(path: &Path) -> Result<(Program, Vec<rr::LibraryFile>), String> {
