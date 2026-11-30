@@ -1071,7 +1071,10 @@ stands on:
   (2026-11-29: it is the runtime's last kernel, `batch_runtime.uglykl` under `RERAIL_SWEEP`, which also reads the
   labels it marks atomically; the loader wrote that read in by a text edit, and the sweep's file stood only after
   the runtime's text. It walks its nodes once, either way: two walks inlined the interpreter twice, 30 s of the
-  M3's compile against 10 s.)
+  M3's compile against 10 s. 2026-11-30: the runtime declares the build, `UKL_BUILD(sweep, "RERAIL_SWEEP")`
+  (decision 0731's declarations, `rerail_ukl::declared`); the loader takes its defines from there
+  (`declared::source_for`), the UglyKL reader embeds the build's expansion at that line, and
+  `packs/ukl/ukl-sweep-one-walk.rerail` (UKL104) holds the sweep to one interpreter site in it.)
 - **The JIT's text** (`jit_support`) is C: a step function for each opcode the programs use (a template's
   instantiation chose them before), and the context passed by pointer. A step works on copies of the task's
   state under the names the opcode bodies use, and writes them back when it finishes. A step that stops the task
