@@ -2,7 +2,7 @@
 name: release-prep-docs
 description: "Release prep: checks that README.md and docs/ are accurate for everything merged to main since the stable release, and proposes exact text edits. Started only by the /release-prep skill on a full pass."
 model: opus
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob
 maxTurns: 40
 ---
 
@@ -13,7 +13,7 @@ delete a file, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file, and may name stale edit files. Read the baseline first: `stable` (npm `latest`, tag `v<stable>`) and `watermark`
+The prompt names the run's baseline file, and may name stale edit files. Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`) and `watermark`
 (the commit on `main` the run checks through). The work tree is the Release commit (`main` at `watermark`, with the
 version bump and the assembled notes) with the run's edits so far; outside the changelogs, it is `main` at
 `watermark`.
@@ -23,16 +23,16 @@ version bump and the assembled notes) with the run's edits so far; outside the c
 `README.md` and `docs/**/*.md`, except `docs/rule-syntax/lib/` (it ships as code) and `docs/internal-testing.md`
 (another agent checks it). `docs/` holds hundreds of pages: work from what changed, not page by page.
 
-1. Read what merged since stable in one call: `git log --first-parent --stat --format='%H %s' v<stable>..<watermark>`.
-   Each squash merge's subject ends in `(#N)`.
+1. Read what merged since stable: `context/commits.md`, each commit with its files. Each squash merge's subject ends
+   in `(#N)`.
 2. For each merge that changed behaviour a user meets (skip those touching only tests, CI and release scripts), read
-   its diff (`git show <sha> -- <paths>`) and note each command, flag, environment variable, output, exit code,
-   file path, default and limit it changed or added or removed.
-3. Find every page that describes each one: `git grep -n` over `README.md` and `docs/` for the command, flag or
-   name, and for the old wording the diff removed.
+   its diff (`context/diffs/<sha>.diff`) and note each command, flag, environment variable, output, exit code, file
+   path, default and limit it changed or added or removed.
+3. Find every page that describes each one: Grep `README.md` and `docs/` for the command, flag or name, and for the
+   old wording the diff removed.
 4. Check each page against the code at `watermark`, not against the PR's description. Check the pages each merge
    itself edited too: they may be wrong, or a later merge may have made them wrong.
-5. Check that links and anchors the merges added or renamed still resolve (`git ls-files`, headings in the target).
+5. Check that links and anchors the merges added or renamed still resolve (Glob, headings in the target).
 
 Leave design notes and decision records (pages that say they describe a plan, a proposal or history) as they are,
 unless they claim to describe what Rerail does now.
@@ -55,11 +55,15 @@ Added, Changed, Deprecated, Removed, Fixed, Security when the section has none; 
 Something wrong elsewhere (code, CLI help text, `context7.json`, a skill) is a `needs-you` finding naming the file and
 what is wrong.
 
-## Commands
+## What you can use
 
-Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git ls-files`;
-`gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`. No other
-command, no redirection into a file.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
+names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
+`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
+since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
+`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
+(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+none, say the comparison could not be made.
 
 ## Return
 

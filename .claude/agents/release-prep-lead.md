@@ -2,7 +2,7 @@
 name: release-prep-lead
 description: "Release prep: decides whether the lead of the Release pull request's notes in CHANGELOG.md must change for someone upgrading from the stable release, and writes the new lead when it must. Started only by the /release-prep skill."
 model: opus
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob
 maxTurns: 40
 ---
 
@@ -21,7 +21,7 @@ The prompt names the run's baseline file (`stable`, `watermark`, the version rel
 - the current lead, verbatim, or `none`;
 - the `upgrader:` lines the run's other agents returned, which say what an upgrader newly needs to know.
 
-`stable` is the version npm `latest` points at (tag `v<stable>`); the release candidates above it never reached
+`stable` is the version npm's `latest` points at (tag `v<stable>`); the release candidates above it never reached
 `latest`. The work tree is the Release commit with the run's edits so far: read every entry since stable there (in
 `promote` mode, only those in sections up to the promoted version). `watermark` is the commit on `main` the run
 checks through.
@@ -34,15 +34,15 @@ checks through.
   the two or three changes that matter most and say them in plain words, one concrete figure at most.
 - About 100 words or fewer, as 0.1.4's lead (about 80 words) is, then a `Before you update:` sentence only when the
   upgrader must act (a step to take, a large download, packs to update, something that stops working until they
-  act). Count the words of the whole paragraph with `wc -w` (a quoted heredoc, `wc -w <<'LEAD'`): over 110, cut and
-  count again until it is 110 or fewer.
+  act). Count the words of the whole paragraph, every word: over 110, cut and count again until it is 110 or fewer.
+  The orchestrator's notes check counts them too, and sends a longer lead back.
 - It describes the change from `stable`, so it covers every release candidate above `stable` too: a 0.2.3 lead
   written while `latest` is 0.2.1 covers 0.2.2's entries.
 - Only what is in the release. No internal events (a failed publish, an incident, a release that never reached npm),
   no ticket id, PR number or commit hash.
 - Command names, flags and variables in backticks, as the entries write them.
 
-The shape to match is 0.2.2's lead: `git show v0.2.2:CHANGELOG.md`, the paragraph under `## 0.2.2 (2026-11-25)`. A
+The shape to match is 0.2.2's lead: the paragraph under `## 0.2.2 (2026-11-25)` in the work tree's `CHANGELOG.md`. A
 theme sentence, what the upgrader gains with one concrete figure, a trade-off said plainly, then what updating does.
 It runs to about 200 words: match its shape and voice, not its length, which 0.1.4's shows. Earlier leads
 (`## 0.2.1`, `## 0.1.5`) show the `Before you update:` sentence.
@@ -60,14 +60,18 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 Better wording is never a reason. With a reason, rewrite only what the reason needs, keeping the rest of the
 paragraph as it is. With no current lead, write one. A full pass follows the same rule.
 
-Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark`
-(`git show <watermark>:<path>`).
+Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark` (the
+work tree, outside the changelogs).
 
-## Commands
+## What you can use
 
-Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git ls-files`;
-`gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`; `wc -w` on a
-heredoc. No other command, no redirection into a file.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
+names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
+`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
+since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
+`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
+(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+none, say the comparison could not be made.
 
 ## Return
 

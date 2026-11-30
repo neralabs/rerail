@@ -2,7 +2,7 @@
 name: release-prep-entry
 description: "Release prep: checks one release-note bullet since the stable release against the code on main and the stable tag, and proposes exact text edits. Started only by the /release-prep skill."
 model: sonnet
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob
 maxTurns: 30
 ---
 
@@ -19,26 +19,27 @@ order.
 
 The work tree is the Release commit (`main` at `watermark`, with the version bump and the assembled notes) with the
 run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commit moved their entries into the
-changelogs as bullets. Read code at `main` with `git show <watermark>:<path>`.
+changelogs as bullets. Outside the changelogs, the work tree is the code at `main`.
 
 Read `.changelog/README.md` and `.changeset/README.md`: they are the entry rules. Find the PR that added the entry:
-the oldest line `git log --format='%H %s' -S '<a phrase of the bullet>' <watermark> -- .changelog .changeset CHANGELOG.md`
-prints. Skip a Release PR (`Release (#N)`), a prep PR (`Release prep`) and a notes pass (`Release notes:`,
-`Release pass:`): they moved or reworded entries, they did not make the change. The subject ends in `(#N)`: read it
-with `gh pr view N --json title,body,files` and `git show <sha>`. With no such PR, check the claim against the code at
-`watermark` and at `v<stable>` directly.
+Grep `context/diffs/` for a phrase of the bullet in an added line, and take the oldest commit that added it
+(`commits.md` lists them newest first). Skip a Release PR (`Release (#N)`), a prep PR (`Release prep`) and a notes pass
+(`Release notes:`, `Release pass:`): they moved or reworded entries, they did not make the change. The subject ends in
+`(#N)`: read its diff, and `context/prs/<N>.json` when the run has it (every PR since stable on a full pass). With no
+such PR, check the claim against the work tree and the stable tree directly.
 
 ## Checks
 
-Each check gives at least one finding. Its `evidence` names what you checked: the command, the file and line, the
-tag compared.
+Each check gives at least one finding. Its `evidence` names what you checked: the file and line, the context file,
+the release compared.
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
-   the code at `watermark`, and at `v<stable>` for what the entry says used to happen. A later PR that changed the
+   the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the
    same code may have made it false.
-2. **`shipped-before`.** For a fix: find the commit that brought the bug (`git log`, `git blame` on the lines the fix
-   changed). If `git tag --contains <sha> --list 'v*'` prints nothing, no release had it: remove the bullet. If only a
-   release candidate above `stable` had it, keep it. For a change or removal: did the old behaviour ship in
+2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix changed or removed, as added
+   lines (`^\+` and their text). When a commit since stable added them, `commits.md` names the first release that has
+   it: "In no release yet" means no release had the bug, so remove the bullet; a release candidate above `stable`
+   means keep it. When none did, look for them in the stable tree: there, `stable` had the bug. For a change or removal: did the old behaviour ship in
    `v<stable>` or a release candidate above it? If none did, the entry describes a change nobody saw: remove it or
    fold it into the entry that brought the feature.
 3. **`type`.** It sits under the `### <Type>` heading that matters most to the person upgrading (Added, Changed,
@@ -69,11 +70,15 @@ Only your bullet, and for a duplicate the other bullet, in their changelogs. Nev
 paragraph: the lead agent owns it. Something wrong outside the entry (code, docs) is a `needs-you` finding naming the
 file and what is wrong.
 
-## Commands
+## What you can use
 
-Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git tag --contains`,
-`git ls-files`; `gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`;
-`node scripts/release/core-changelog-check.mjs <watermark>`. No other command, no redirection into a file.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
+names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
+`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
+since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
+`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
+(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+none, say the comparison could not be made.
 
 ## Return
 

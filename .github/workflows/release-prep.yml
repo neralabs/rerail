@@ -18,8 +18,16 @@ name: Release prep
 # the lead of a version being promoted checked too. CI fails the Release pull request until this workflow's commit is on
 # top (scripts/release/prep/guard.mjs), so a failed run holds the release until it is re-run.
 #
-# Every run works from main: a dispatch runs only on main, and a `release` event checks out main's head, not the tag's
-# commit, so the push job never runs push.mjs with the app's token from a ref its caller picked.
+# Every run works from main: a rebuild counts only when release-pr.yml itself ran on a push to main in this repository
+# (a fork's pull request from a branch named main does not), a dispatch runs only on main, and a `release` event checks
+# out main's head, not the tag's commit. The push job checks out the commit the agent job did, so it never runs
+# push.mjs with the app's token from a ref its caller picked.
+#
+# The model has no shell and no network (docs/release.md, "Release pull request"). The plan step, before it, writes
+# what it would fetch to the run's folder (scripts/release/prep/context.mjs). The model runs three scripts only, from a
+# trusted copy of this commit, and every one of its tool calls passes scripts/release/prep/tool-guard.mjs first: Claude
+# Code runs read-only commands such as `echo` without asking in any mode, so its permission rules alone would let the
+# Bedrock key out into the public status comment.
 #
 # One run at a time, never cancelled: a rebuild during a run makes the push's lease fail, and the rebuild's own run
 # redoes the work.
@@ -49,13 +57,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Holds a read-only token and the Bedrock key, nothing that can write. The model's tools are an allowlist under
-  # dontAsk, so anything not on it is denied; the deny rules catch what an allowed prefix would let through.
+  # Holds a read-only token and the Bedrock key, nothing that can write.
   agent:
     name: Check and edit the release notes
     if: >-
       (github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')) &&
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -64,6 +73,7 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
+      commit: ${{ steps.source.outputs.commit }}
       kind: ${{ steps.plan.outputs.kind }}
       head: ${{ steps.plan.outputs.head }}
       release: ${{ steps.plan.outputs.release }}
@@ -76,7 +86,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Read before the plan step checks the Release commit out: the push job checks out this same commit.
+      - id: source
+        name: Name the commit this run works from
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # No npm cache: nothing this job saves may reach the push job.
       - uses: ./.github/actions/node-deps
+        with:
+          npm-cache: "false"
 
       # With no Release pull request open, the branch may not exist, and plan.mjs says so ("skip").
       - name: Fetch the Release branch
@@ -90,9 +108,9 @@ jobs:
             echo "::notice::release prep: there is no changeset-release/main branch"
           fi
 
-      # The newest successful run on main that kept an edit set (a run on another branch never counts). plan.mjs uses
-      # its two files only when their digest is the status comment's; with none, both outputs stay empty and the run is
-      # a full pass.
+      # The newest successful run of this workflow on main, started by a rebuild or a dispatch in this repository, that
+      # kept an edit set. plan.mjs uses its two files only when their digest is the status comment's; with none, both
+      # outputs stay empty and the run is a full pass.
       - id: previous
         name: Download the previous run's edit set
         env:
@@ -101,7 +119,8 @@ jobs:
         run: |
           set -euo pipefail
           # Assigned first, so a failed listing fails the step rather than reading as no previous run.
-          runs="$(gh run list --workflow release-prep.yml --branch main --status success --limit 20 --json databaseId --jq '.[].databaseId')"
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release-prep.yml/runs?branch=main&status=success&per_page=20" \
+            --jq '.workflow_runs[] | select((.event == "workflow_run" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY) | .id')"
           for run in $runs; do
             kept="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/artifacts" --jq '[.artifacts[] | select(.name == "release-prep-edits" and (.expired | not))] | length')"
             if [ "$kept" -gt 0 ]; then
@@ -114,7 +133,16 @@ jobs:
           done
           echo "::notice::release prep: none of the last 20 successful runs kept an edit set"
 
-      # Checks the Release commit out, detached, with the previous edit set applied.
+      # The three scripts the model runs, and its tool guard, from this commit, outside the work tree the model reads and
+      # apply.mjs writes. The dependencies are the job's own install.
+      - name: Keep a trusted copy of the model's scripts
+        run: |
+          set -euo pipefail
+          git worktree add --quiet --detach "$RUNNER_TEMP/trusted" HEAD
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/trusted/node_modules"
+
+      # Checks the Release commit out, detached, with the previous edit set applied; for a model run, writes the context
+      # and checks the stable release out inside the run's folder, where its .claude/ loads nothing.
       - id: plan
         name: Plan the run
         env:
@@ -123,13 +151,21 @@ jobs:
           RELEASE_PREP_PREVIOUS: ${{ steps.previous.outputs.edits }}
           RELEASE_PREP_PREVIOUS_STATUS: ${{ steps.previous.outputs.status }}
           RELEASE_PREP_FULL: ${{ inputs.full }}
+          RELEASE_PREP_PROMOTE: ${{ inputs.promote }}
+          RELEASE_PREP_STABLE_TREE: ${{ runner.temp }}/release-prep/stable
+          RELEASE_PREP_TRUSTED: ${{ runner.temp }}/trusted
         run: node scripts/release/prep/plan.mjs "$RUNNER_TEMP/release-prep"
 
       # base-action, not the top-level action: the top-level one reads the triggering event and refuses a `release`
       # event, refuses a bot actor (a rebuild after the app's own push to main), and starts in auto mode unless told
       # otherwise. base-action runs the CLI with these inputs and nothing else, and sets up Node.js itself, at
-      # NODE_VERSION. Its GitHub reads use GH_TOKEN, the workflow's read-only token.
+      # NODE_VERSION. The model gets no GitHub token: the plan step fetched what it reads.
       # The repository variable RELEASE_PREP_MODEL holds the Bedrock model id or inference profile.
+      # Permissions: dontAsk denies what no allow rule covers. The allow rules name the run's files to write and the
+      # three scripts; Read, Glob and Grep need none in the working directories (the work tree and the run's folder),
+      # and the block settings refuse them outside. The guard hook (tool-guard.mjs) runs first on every call and fails
+      # closed. Settings sources stay the default: the skill and its agents load through the project source, and the
+      # repository has no .claude/settings.json or .mcp.json (test/scripts/release-workflows.test.mjs).
       - name: Check and edit the Release pull request's notes
         if: steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'full'
         uses: anthropics/claude-code-action/base-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
@@ -137,45 +173,44 @@ jobs:
           NODE_VERSION: "24"
           AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.RELEASE_PREP_BEDROCK_API_KEY }}
           AWS_REGION: us-east-1
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          RELEASE_PREP_WORKSPACE: ${{ github.workspace }}
           RELEASE_PREP_OUT: ${{ runner.temp }}/release-prep
-          PROMOTE: ${{ inputs.promote }}
+          RELEASE_PREP_STABLE_TREE: ${{ runner.temp }}/release-prep/stable
+          RELEASE_PREP_TRUSTED: ${{ runner.temp }}/trusted
         with:
           use_bedrock: "true"
-          prompt: /release-prep
+          prompt: /release-prep ${{ runner.temp }}/release-prep
           claude_args: >-
             --model ${{ vars.RELEASE_PREP_MODEL }}
             --max-turns 200
             --permission-mode dontAsk
             --add-dir ${{ runner.temp }}/release-prep
-            --allowedTools "Read,Glob,Grep,Write,Edit,Agent,SendMessage,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git ls-files:*),Bash(git tag:*),Bash(git blame:*),Bash(git grep:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh api:*),Bash(npm view:*),Bash(node scripts/release/prep/apply.mjs:*),Bash(node scripts/release/core-changelog-check.mjs:*),Bash(node --input-type=module -e:*),Bash(wc:*),Bash(grep:*),Bash(mkdir -p:*)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/release-prep/**),Edit(/${{ runner.temp }}/release-prep/findings/**),Edit(/${{ runner.temp }}/release-prep/edits/**),Edit(/${{ runner.temp }}/release-prep/undo/**),Edit(/${{ runner.temp }}/release-prep/stale/**),Edit(/${{ runner.temp }}/release-prep/status.md),Edit(/${{ runner.temp }}/release-prep/baseline.md),Agent,SendMessage,Bash(node ${{ runner.temp }}/trusted/scripts/release/prep/apply.mjs:*),Bash(node ${{ runner.temp }}/trusted/scripts/release/prep/notes-check.mjs:*),Bash(node ${{ runner.temp }}/trusted/scripts/release/core-changelog-check.mjs:*)"
           settings: |
             {
               "permissions": {
-                "deny": [
-                  "Bash(git push:*)",
-                  "Bash(git commit:*)",
-                  "Bash(git checkout:*)",
-                  "Bash(git switch:*)",
-                  "Bash(git reset:*)",
-                  "Bash(gh pr create:*)",
-                  "Bash(gh pr edit:*)",
-                  "Bash(gh pr comment:*)",
-                  "Bash(gh pr merge:*)",
-                  "Bash(gh api -X:*)",
-                  "Bash(gh api --method:*)",
-                  "Bash(gh api -f:*)",
-                  "Bash(gh api -F:*)",
-                  "Bash(gh api --input:*)"
+                "deny": ["WebFetch", "WebSearch", "Read(//proc/**)", "Read(~/.*)", "Read(~/.*/**)"],
+                "blockReadsOutsideWorkingDirectories": true,
+                "blockWritesOutsideWorkingDirectories": true
+              },
+              "hooks": {
+                "PreToolUse": [
+                  {
+                    "matcher": "*",
+                    "hooks": [{ "type": "command", "command": "node ${{ runner.temp }}/trusted/scripts/release/prep/tool-guard.mjs || exit 2" }]
+                  }
                 ]
               }
             }
 
       # A "reproduce" run has no model step: export.mjs writes its status.md from the previous run's, as plan.mjs
-      # verified it.
+      # verified it. The kind and the Release commit come from the plan step's outputs, never from the folder the model
+      # wrote in.
       - name: Export the edit set
         if: steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'
+        env:
+          RELEASE_PREP_KIND: ${{ steps.plan.outputs.kind }}
+          RELEASE_PREP_RELEASE: ${{ steps.plan.outputs.release }}
         run: node scripts/release/prep/export.mjs "$RUNNER_TEMP/release-prep"
 
       - name: Keep the edit set for the push job
@@ -194,16 +229,23 @@ jobs:
   push:
     name: Push the release-prep commit
     needs: agent
-    if: needs.agent.outputs.kind != 'skip' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: >-
+      needs.agent.outputs.kind != 'skip' &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
+      # The commit the agent job worked from, read there before anything else ran.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'release' && 'main' || github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ needs.agent.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -249,8 +291,10 @@ jobs:
           export RELEASE_PREP_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           node scripts/release/prep/push.mjs "$RUNNER_TEMP/out" "$RUNNER_TEMP/agent"
 
-      # push.mjs writes out/edits.json only once the branch holds the commit, before it writes the comment: kept even
-      # when the comment failed, never after a failed lease, which would leave the next run a status without an edit set.
+      # push.mjs writes out/edits.json only once the branch holds the commit, before it writes the comment, so the set is
+      # kept even when the comment failed; after a failed lease there is none, and no status is kept without it. A failed
+      # run's artifact is never read: the next run looks only at successful runs, so it starts from the last successful
+      # one's, whose digest the comment still records (the failed write left it as it was). That is safe: it pushes again.
       - id: applied
         name: Find the applied edit set
         if: always()

@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
+import { exportInputs } from "../../scripts/release/prep/export.mjs";
 import { capped, commitList, firstParentCommits, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { LEAD_WORDS, leadWords, notesCheck, notesRefusals } from "../../scripts/release/prep/notes-check.mjs";
 import { toolRefusal, within } from "../../scripts/release/prep/tool-guard.mjs";
@@ -112,6 +113,9 @@ describe("toolRefusal", () => {
       "node /t/trusted/scripts/release/prep/apply.mjs /w/repo/a.json",
       "node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.txt",
       "node /t/trusted/scripts/release/prep/apply.mjs /t/out/a.json /t/out/b.json /t/out/c.json",
+      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/context/a.json",
+      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.json /t/out/plan.json",
+      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.json /t/out/edits/b.json",
       "node /t/trusted/scripts/release/prep/apply.mjs /t/out/a.json; echo x",
       "node /t/trusted/scripts/release/prep/apply.mjs /t/out/a.json > /t/out/b.json",
       "node /t/trusted/scripts/release/prep/apply.mjs  /t/out/a.json",
@@ -140,9 +144,15 @@ describe("toolRefusal", () => {
     expect(refusal("Glob", { pattern: "../../**" })).not.toBeNull();
   });
 
-  it("lets the file tools write only in the run's folder: the tree is changed only through apply.mjs", () => {
-    expect(refusal("Write", { file_path: "/t/out/edits/pr-12.json" })).toBeNull();
+  it("lets the file tools write only the model's own files in the run's folder: the tree is changed only through apply.mjs", () => {
+    for (const path of ["edits/pr-12.json", "findings/pr-12.json", "undo/pr-12.json", "stale/1.json", "status.md", "baseline.md"]) {
+      expect(refusal("Write", { file_path: `/t/out/${path}` }), path).toBeNull();
+    }
     expect(refusal("Edit", { file_path: "/t/out/status.md" })).toBeNull();
+    // What the plan step wrote, which the steps after the model read, stays as it wrote it.
+    for (const path of ["plan.json", "context/x", "context/prs/12.json", "previous-status.md", "edits", "findingsx/a.json"]) {
+      expect(refusal("Write", { file_path: `/t/out/${path}` }), path).not.toBeNull();
+    }
     expect(refusal("Write", { file_path: "/w/repo/CHANGELOG.md" })).not.toBeNull();
     expect(refusal("Edit", { file_path: "/t/trusted/scripts/release/prep/apply.mjs" })).not.toBeNull();
     expect(refusal("NotebookEdit", { notebook_path: "/w/repo/a.ipynb" })).not.toBeNull();
@@ -173,5 +183,18 @@ describe("outsideRunFolder", () => {
     expect(outsideRunFolder(["/t/out/edits/a.json", "/t/out/undo/a.json"], "/t/out")).toBeUndefined();
     expect(outsideRunFolder(["/t/out/edits/a.json", "/t/out/../env"], "/t/out")).toBe("/t/out/../env");
     expect(outsideRunFolder(["/anywhere.json"], undefined)).toBeUndefined();
+  });
+});
+
+describe("exportInputs", () => {
+  const release = "a".repeat(40);
+  it("takes the kind and the Release commit from the plan step's outputs", () => {
+    expect(exportInputs({ RELEASE_PREP_KIND: "incremental", RELEASE_PREP_RELEASE: release })).toEqual({ kind: "incremental", release });
+  });
+  it("refuses a Release commit that is not a full sha, so nothing the model wrote reaches git as an option, and a kind with no edit set", () => {
+    expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "--output=/tmp/x" })).toThrow(/not a full commit sha/u);
+    expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "abc" })).toThrow(/not a full commit sha/u);
+    expect(() => exportInputs({ RELEASE_PREP_KIND: "full" })).toThrow(/not a full commit sha/u);
+    expect(() => exportInputs({ RELEASE_PREP_KIND: "foreign", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
   });
 });

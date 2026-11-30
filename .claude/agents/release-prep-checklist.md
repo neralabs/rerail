@@ -2,7 +2,7 @@
 name: release-prep-checklist
 description: "Release prep: checks one Release pull request checklist item (not Documentation) over the whole tree on main, and proposes exact text edits. Started only by the /release-prep skill on a full pass."
 model: sonnet
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob
 maxTurns: 30
 ---
 
@@ -12,15 +12,15 @@ delete a file, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file and your item's text, as `BEFORE_MERGING` in
-`scripts/release/release-version.mjs` words it (or "Skills and slash commands" when that list has no such item yet).
+The prompt names the run's baseline file and your item's text, as `context/checklist.md` words it (or "Skills and
+slash commands" when that list has no such item yet).
 For Release notes and Scrub it also names your range: lines of the run's `shipping-prs.md`, one pull request merged
 since stable each, with its number, commit, title and the paths it ships (core paths, `pack <id>`, or "ships
-nothing"), or, for Scrub only, "tracked files". It may name stale edit files. Read the baseline first: `stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
+nothing"), or, for Scrub only, "tracked files". It may name stale edit files. Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
 through), the version released and the entries since stable. The work tree is the Release commit (`main` at
 `watermark`, with the version bump and the assembled notes) with the run's edits so far. `.changelog/` and
 `.changeset/` are empty: their entries are bullets in `CHANGELOG.md` and `packs/*/CHANGELOG.md` now. "Since stable"
-means `git log --first-parent v<stable>..<watermark>`; each squash merge's subject ends in `(#N)`.
+means the commits `context/commits.md` lists; each squash merge's subject ends in `(#N)`.
 
 ## Checks, by item
 
@@ -28,11 +28,11 @@ Check only your item. Do what its text asks; for the items known today:
 
 - **Release notes.** Complete for your range: each pull request in it that ships something has an entry since
   stable that says its change, or is covered by one; repository-internal maintenance needs none. Read each one's
-  diff (`git show <sha> --stat`, then the paths it ships) and compare with the baseline's entries. Each entry's
+  diff (`context/diffs/<sha>.diff`, the paths it ships) and compare with the baseline's entries. Each entry's
   accuracy and the lead are other agents' work. A missing core entry you can write from the diff is a new bullet under
   its `### <Type>` heading in `CHANGELOG.md`'s first section. A pack change whose pack has no new section on this
   branch needs a changeset through a pull request to `main`: report it as `needs-you`.
-- **`context7.json`.** Every folder, excluded folder and excluded file it names exists (`git ls-files`). Every rule
+- **`context7.json`.** Every folder, excluded folder and excluded file it names exists (Glob). Every rule
   names only commands, flags, slash commands and behaviour that exist at `watermark` (`src/cli/`,
   `src/harness/rerail-commands.ts`, `README.md`, `docs/`). Folders added under `docs/`, `skills/` or `packs/` since
   stable that hold internal design notes rather than user docs are excluded, as the existing exclusions are.
@@ -46,21 +46,20 @@ Check only your item. Do what its text asks; for the items known today:
   `README.md`). Check every command and flag they name. Fix the Markdown; `rerail-commands.ts` is code: report it.
 - **npm package pages.** For core (the repository root) and every pack under `packs/` without `"private": true`: its
   `README.md` says what the package does at `watermark`, and `keywords` and `repository` in its `package.json` are
-  current (`repository.directory` is the pack's folder; keywords match what it covers). Compare with what npm shows
-  (`npm view <name> keywords repository readme`) where it helps.
-- **Scrub.** Covers only internal ticket ids (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`: use its
-  source with `git grep -n -I -i -P` and `grep -i -P`) and the old product name "Tempo" (case-sensitive, a whole
-  word). For a range of pull requests: each one's commit message (`git log -1 --format=%B <sha>`) and its title and
-  body (`gh pr view N --json title,body`, looped in one command). For "tracked files": the tracked files at
-  `watermark` and the work tree's changelogs. A line that names "Tempo" as the example of a name to keep out
+  current (`repository.directory` is the pack's folder; keywords match what it covers). Compare with what npm's registry shows
+  (`context/npm.json`) where it helps.
+- **Scrub.** Covers only internal ticket ids (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`: Grep
+  with its source, case-insensitive) and the old product name "Tempo" (case-sensitive, a whole word). For a range of
+  pull requests: each one's commit message (the top of `context/diffs/<sha>.diff`) and its title and body
+  (`context/prs/<N>.json`). For "tracked files": the work tree, changelogs included. A line that names "Tempo" as the example of a name to keep out
   (`CONTRIBUTING.md`, the pull request template, `release-version.mjs`, these agent files) is not a hit. Fix hits in
   files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
   Never quote the matched text. Customer names, internal names and internal URLs are outside your scope: say so in
   the evidence.
 - **Any other item.** Do what its text asks over the whole tree, the same way.
 
-Each finding names one thing you checked, and its `evidence` what you checked it with: the command, the file and
-line, the count compared. A finding without evidence is not a check. If your turns run short, stop checking and
+Each finding names one thing you checked, and its `evidence` what you checked it with: the file and line, the
+context file, the count compared. A finding without evidence is not a check. If your turns run short, stop checking and
 return what you have, with one `needs-you` finding, item `not reached`, naming each pull request or file you did not
 check.
 
@@ -80,11 +79,15 @@ that changes what an upgrader sees also adds a bullet under `### Fixed` in the f
 or of the pack's changelog, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed, Security when
 the section has none.
 
-## Commands
+## What you can use
 
-Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git ls-files`; `grep`
-over command output; `gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`);
-`npm view`; `node scripts/release/core-changelog-check.mjs <watermark>`. No other command, no redirection into a file.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
+names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
+`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
+since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
+`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
+(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+none, say the comparison could not be made.
 
 ## Return
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // The export step of a release-prep run (docs/release.md, "Release pull request"), in the agent job after the model
 // step (or after plan.mjs alone, for a "reproduce" run): it derives the run's edit set from the work tree against the
-// Release commit (deriveEdits) and writes it to <out-dir>/edits.json, for the push job to apply. It reads plan.json
-// from <out-dir>. Every path the work tree differs from the Release commit in counts, untracked files included (less
-// what .gitignore leaves out), each read as it is: a path that is not a regular file stops the export.
+// Release commit (deriveEdits) and writes it to <out-dir>/edits.json, for the push job to apply. It takes the run's
+// kind and the Release commit from the plan step's outputs (RELEASE_PREP_KIND and RELEASE_PREP_RELEASE, exportInputs),
+// never from plan.json, which sits in the folder the model writes in. Every path the work tree differs from the Release
+// commit in counts, untracked files included (less what .gitignore leaves out), each read as it is: a path that is not
+// a regular file stops the export.
 //
 // The model writes <out-dir>/status.md. A "reproduce" run has no model step: the export writes status.md from the
 // previous run's status (<out-dir>/previous-status.md, which plan.mjs leaves only when its digest checked out with the
@@ -21,6 +23,17 @@ export const REPRODUCED_STATUS = "Reproduced the previous run's edits on the reb
 
 /** The kinds of run that have a Release commit to export against. */
 const EXPORTED = ["reproduce", "incremental", "full"];
+
+/**
+ * The run's `kind` and `release` from `env`, as the workflow sets them from the plan step's outputs: a kind with an
+ * edit set to export, and the Release commit's full sha, which reaches git as an argument.
+ */
+export function exportInputs(env) {
+  const { RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release } = env;
+  if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
+  if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
+  return { kind, release };
+}
 
 /* v8 ignore start: the CLI shell over deriveEdits, exercised by running it against a throwaway repository. */
 /** The most a file read from git may hold, in bytes. */
@@ -73,12 +86,11 @@ function leaveStatus(outDir, kind) {
 }
 
 function main(outDir) {
-  const plan = JSON.parse(readFileSync(join(outDir, "plan.json"), "utf8"));
-  if (!EXPORTED.includes(plan.kind)) throw new Error(`a ${plan.kind} run has no edit set to export`);
+  const { kind, release } = exportInputs(process.env);
   process.chdir(output(["rev-parse", "--show-toplevel"]).trim());
-  const edits = deriveEdits(textIn(plan.release), workTreeText, changedPaths(plan.release));
+  const edits = deriveEdits(textIn(release), workTreeText, changedPaths(release));
   writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(edits, null, 2)}\n`);
-  leaveStatus(outDir, plan.kind);
+  leaveStatus(outDir, kind);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

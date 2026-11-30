@@ -7,7 +7,9 @@
 //   - Bash: exactly the three scripts the skill runs, from the trusted copy, each argument a plain path or sha:
 //     apply.mjs on files in the run's folder, notes-check.mjs, and core-changelog-check.mjs on the work tree;
 //   - Read, Grep and Glob: the work tree, the run's folder and the stable release's tree;
-//   - Write, Edit and NotebookEdit: the run's folder only (the work tree changes only through apply.mjs);
+//   - Write, Edit and NotebookEdit: only the model's own files in the run's folder (WRITABLE): never plan.json, the
+//     context or the previous status, which the steps after the model read, and never the work tree, which changes
+//     only through apply.mjs;
 //   - no WebFetch or WebSearch;
 // and leaves every other tool to the permission rules. The roots come from the step's environment: RELEASE_PREP_WORKSPACE,
 // RELEASE_PREP_OUT, RELEASE_PREP_STABLE_TREE and RELEASE_PREP_TRUSTED. A refusal exits 2, which blocks the call; the
@@ -21,6 +23,16 @@ import { fileURLToPath } from "node:url";
 /** Whether `path` is `root` or under it. An empty root holds nothing. */
 export const within = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
 
+/** The files the model writes in the run's folder: its baseline, status and subagent files, nothing the plan step wrote. */
+const WRITABLE = { files: ["baseline.md", "status.md"], folders: ["findings", "edits", "undo", "stale"] };
+
+/** Whether `path` is one of the model's own files in the run's folder `out`; with `folders`, only under those. */
+function writable(path, out, folders = WRITABLE.folders, files = WRITABLE.files) {
+  if (!within(path, out) || path === out) return false;
+  const rest = path.slice(out.length + 1);
+  return files.includes(rest) || folders.some((folder) => rest.startsWith(`${folder}/`) && rest.length > folder.length + 1);
+}
+
 const SHA = /^[0-9a-f]{40}$/u;
 /** An argument the guard lets a script take: path characters only, so nothing in it is shell syntax. */
 const PLAIN = /^[A-Za-z0-9._/-]+$/u;
@@ -30,9 +42,10 @@ function bashRefusal(command, { workspace, out, trusted }, real) {
   const words = String(command ?? "").split(" ");
   if (words.some((word) => !PLAIN.test(word))) return "the command holds something other than a script and plain arguments";
   const [node, script, ...args] = words;
-  const inOut = (path) => path.endsWith(".json") && within(real(path), out);
+  // apply.mjs reads a set from edits/ (or undo/, to revert one) and writes its undo set only in undo/.
+  const set = (path, folders) => path.endsWith(".json") && writable(real(path), out, folders, []);
   const forms = {
-    [`${trusted}/scripts/release/prep/apply.mjs`]: () => (args.length === 1 || args.length === 2) && args.every(inOut),
+    [`${trusted}/scripts/release/prep/apply.mjs`]: () => (args.length === 1 || args.length === 2) && set(args[0], ["edits", "undo"]) && (args.length === 1 || set(args[1], ["undo"])),
     [`${trusted}/scripts/release/prep/notes-check.mjs`]: () => args.length === 1 && SHA.test(args[0]),
     [`${trusted}/scripts/release/core-changelog-check.mjs`]: () => args.length === 2 && SHA.test(args[0]) && real(args[1]) === workspace,
   };
@@ -56,7 +69,8 @@ function searchRefusal(tool, input, roots, real) {
 }
 
 /** Why a file-writing call with `input` is refused, or null. */
-const writeRefusal = (input, roots, real) => (within(real(input.file_path ?? input.notebook_path ?? ""), roots.out) ? null : "writes only in the run's folder; the work tree changes only through apply.mjs");
+const writeRefusal = (input, roots, real) =>
+  writable(real(input.file_path ?? input.notebook_path ?? ""), roots.out) ? null : "writes only the run's baseline.md, status.md, findings/, edits/, undo/ and stale/; the work tree changes only through apply.mjs";
 
 const NO_NETWORK = () => "the release-prep run has no network";
 

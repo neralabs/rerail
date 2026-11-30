@@ -22,8 +22,9 @@
 // RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous run's edit set and status.md as the workflow
 // downloaded them (absent or unreadable: none). Neither is used unless the digest of both is the status comment's: then
 // the edit set is applied and the status is copied to <out-dir>/previous-status.md, which the model and export.mjs read.
-// RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`). It needs the history of main back to the
-// last watermark (no shallow clone), origin/main fetched, and gh and npm.
+// RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`), and RELEASE_PREP_PROMOTE names a version
+// being promoted whose lead the model checks too (workflow_dispatch's `promote`; plan.json's `promote`). It needs the
+// history of main back to the last watermark (no shallow clone), origin/main and the core tags fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -240,13 +241,20 @@ function writeOutputs(plan) {
   else appendFileSync(process.env.GITHUB_OUTPUT, outputs);
 }
 
+/** The version RELEASE_PREP_PROMOTE names, or "" with none; anything but a version stops the run. */
+function promoted() {
+  const version = process.env.RELEASE_PREP_PROMOTE ?? "";
+  if (version !== "" && !/^\d+\.\d+\.\d+$/u.test(version)) throw new Error(`RELEASE_PREP_PROMOTE is not a version: ${JSON.stringify(version)}`);
+  return version;
+}
+
 function main(outDir) {
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   const commits = pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid);
   mkdirSync(outDir, { recursive: true });
   const planned = commits?.kind === "release" ? releasePlan(outDir, pull, commits) : planRun({ commits });
-  const plan = { ...planned, paths: planPaths(planned.kind, outDir) };
+  const plan = { ...planned, promote: promoted(), paths: planPaths(planned.kind, outDir) };
   if (MODEL_RUNS.has(plan.kind)) writeContext(outDir, plan, plan.paths.stable);
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
   writeOutputs(plan);

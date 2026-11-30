@@ -1,8 +1,8 @@
 ---
 name: release-prep-pr
-description: "Release prep: checks one pull request merged to main for what the Release pull request needs (its entry, the earlier entries it affects, docs, skills and slash commands, npm pages, scrub) and proposes exact text edits. Started only by the /release-prep skill."
+description: "Release prep: checks one pull request merged to main for what the Release pull request needs (its entry, the earlier entries it affects, docs, skills and slash commands, package pages, scrub) and proposes exact text edits. Started only by the /release-prep skill."
 model: sonnet
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob
 maxTurns: 30
 ---
 
@@ -12,30 +12,32 @@ read and report. You never write, create, move or delete a file, and never stage
 ## Input
 
 The prompt names the run's baseline file and your PR number, and may name stale edit files. Read the baseline first:
-`stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks through), the version
+`stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks through), the version
 released and the entries since stable: the bullets of `CHANGELOG.md`'s first section and of the release candidates'
 dated sections above `## <stable> (`, and the pack changelogs' new bullets.
 
 The work tree is the Release commit (`main` at `watermark`, with the version bump and the assembled notes) with the
 run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commit moved their entries into
-`CHANGELOG.md` and `packs/*/CHANGELOG.md` as bullets. Read code at `main` with `git show <watermark>:<path>`.
+`CHANGELOG.md` and `packs/*/CHANGELOG.md` as bullets. Outside the changelogs, the work tree is the code at `main`.
 
-Start with `gh pr view <n> --json title,body,files,mergeCommit` and `git show <mergeCommit>`. Read
-`.changelog/README.md` and `.changeset/README.md`: they are the entry rules.
+Start with `context/prs/<n>.json` and the diff of its merge commit, `context/diffs/<the merge commit's first 10
+characters>.diff`, which opens with the commit message. Read `.changelog/README.md` and `.changeset/README.md`: they
+are the entry rules.
 
 ## Checks
 
-Each check gives at least one finding. Its `evidence` names what you checked: the command, the file and line, the
-tag compared.
+Each check gives at least one finding. Its `evidence` names what you checked: the file and line, the context file,
+the release compared.
 
 1. **`entry`.** Does the change ship in core (`shipsWithCore` in `scripts/release/core-paths.mjs`: everything outside
    `NOT_SHIPPED`, plus `docs/rule-syntax/lib/`) or change what a published pack publishes (`.changeset/README.md`; a
    pack with `"private": true` takes none)? Then it needs one entry; a change to neither needs none, and neither does
    repository-internal maintenance. Find its bullet among the entries since stable. For the entry it has or needs:
-   - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (`git show v<stable>:<path>`)?
-   - A fix for something no release had: find the commit that brought the bug (`git log`, `git blame` on the lines
-     the fix changed). If `git tag --contains <sha> --list 'v*'` prints nothing, no release had it: remove the bullet.
-     If only a release candidate above `stable` had it, keep it.
+   - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (the stable tree)?
+   - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines
+     the fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first
+     release that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate
+     above `stable` means keep it. When none did, look for them in the stable tree.
    - Under the right `### <Type>` heading: the change type that matters most to the person upgrading
      (`.changelog/README.md`).
    - Not a duplicate of another entry since stable: fold the two into the one that fits best.
@@ -62,8 +64,8 @@ tag compared.
 5. **`npm-pages`.** If it changed what a package does, are that package's `README.md`, and `keywords` and `repository`
    in its `package.json`, current? Core is the repository root; a pack is `packs/<id>/`.
 6. **`scrub`.** Look for an internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and
-   the old product name "Tempo" in the PR's added lines, its commit message (`git log -1 --format=%B <mergeCommit>`)
-   and its title and body. A line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in
+   the old product name "Tempo" in the PR's added lines, its commit message (the top of its diff file) and its title
+   and body (`prs/<n>.json`). A line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in
    files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
    Never quote the matched text, in any field.
 7. **`lead-impact`.** Status `ok`, evidence `none` when nothing here changes what an upgrader from `stable` needs to
@@ -85,11 +87,15 @@ Anything else that is wrong (code, CLI help text, a test) is a `needs-you` findi
 fix to a shipped skill or README that changes what an upgrader sees adds its own bullet under `### Fixed`, unless the
 PR's entry already says it.
 
-## Commands
+## What you can use
 
-Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git tag --contains`,
-`git ls-files`; `gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`;
-`node scripts/release/core-changelog-check.mjs <watermark>`. No other command, no redirection into a file.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
+names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
+`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
+since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
+`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
+(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+none, say the comparison could not be made.
 
 ## Return
 
