@@ -658,3 +658,46 @@ With all three (`measure_one_program_against_a_launch_a_level`, 5 runs; device t
 The fold's cost to the programs without one, the shader before it and after it, interleaved on one GB10 (10 runs,
 two each, the hold in both): closure 24.9, 23.4 -> 25.4, 25.2; leveled reach 19.2, 19.0 -> 19.6, 19.6; leveled dist
 18.3, 18.2 -> 18.6, 18.6: 1-4%, with the same registers and stack. Single runs of closure vary ±3 ms.
+
+### 0641's hang, reproduced (2026-11-29)
+
+0641's tree (27e6a52042) with its program's calls left in (`UKL_COLD` and `UKL_ONCE` not inlined), on the M3, fails
+0641's test (`a_strata_seeds_on_the_device_are_the_cpus_rows_and_counts`) with `kIOGPUCommandBufferCallbackErrorHang`
+in under 2 s, every run. The macOS has not changed since May (15.7.7), so the code had. The program's pipeline
+compiled in the run (no kernel store, `RERAIL_METAL_KERNELS=off`), at each `maxCallStackDepth` (a temporary override):
+
+| Library | Depth 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 |
+|---|---|---|---|---|---|---|---|---|---|
+| split (decision 0571, which sets 4) | ran | ran | ran | **hung** | ran | ran | ran | ran | ran |
+| whole (`RERAIL_METAL_UNITS=off`) | ran | ran | | ran | | | | | ran |
+
+So the hang was the split library's pipeline at its own depth of 4, not calls under an indirect dispatch: 0641's
+inlined program had no call depth to set. The same program today splits at a depth of 7 (0731's reached code), and
+runs split or whole at 3, 4 and 5 and its own 7. Below the split's depth it runs too, where 0571 found a split
+library's calls page-fault past Metal's default of 1: Metal's compiler may size the stack itself where the
+descriptor's depth is less than the calls'. Which property of that one pipeline at depth 4 the driver hangs on is
+not visible from outside it.
+
+Two traps on the way, both in how the trees ran: a `--tree` run of the old tree from inside this checkout built into
+the checkout's target directory on the host, and each tree's next build then took the other's `bitlex`
+(`rerail-compiler` refused to compile, `Gram` variants missing) until its sources were touched. The first runs of the
+current tree that seemed to hang ran the old tree's binary (`ls -t` of the deps); a test run's own binary is the one
+its build names (`Executable ...`).
+
+### Windows: `rerail-tape-format`'s crash and the probe's links (2026-11-29)
+
+`rustc` exited `STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format` for `x86_64-pc-windows-msvc` at every opt
+level, and `cargo check` passed. `-C llvm-args=-debug-pass=Executions` (one codegen unit) showed every function
+through the assembly printer, then the crash at the module's end, where its globals are written. The codes'
+directory (`codes_dir::DIR`, decision 0697) is a 16 KiB-aligned static, and Windows' objects (COFF) align a section
+to 8 KiB at most. On Windows it is aligned to its 4 KiB pages now, its length still a multiple of 16 KiB. Past it,
+`rerail-vector`'s probe called `pthread_self` and `dladdr`, which Windows has not: its thread's id
+(`GetCurrentThreadId`) and its module's base (`GetModuleHandleExW`) there.
+
+### OpenCL's device-side enqueue: the AMD GPU offers it (2026-11-29)
+
+The probe (`opencl_devices_device_enqueue`) had read the wrong 2.0 constants (0x1052 is the most events on a device,
+0x1054 a global variables' size); it reads the on-device queue's properties, largest size and number now (0x104E,
+0x1050, 0x1051). The AMD PC's GPU, a Radeon 680M (`gfx1035`, OpenCL 2.0 AMD-APP 3652.0, OpenCL C 2.0): an on-device
+queue (properties 0x3: out of order, profiling), up to 8 MiB, one. The 3.0 capabilities query reads 0 there, as a
+2.0 driver answers none. The Intel PC lists no OpenCL GPU; the GB10's OpenCL is C 1.2 with none.

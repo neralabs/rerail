@@ -1686,13 +1686,16 @@ mod tests {
             unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, nd, ds.as_mut_ptr(), std::ptr::null_mut()) };
             for d in ds {
                 eprintln!(
-                    "OPENCL {} | {} | C {} | enqueue caps {:#x} | queue on device max {} | device queues max {}",
+                    "OPENCL {} | {} | C {} | enqueue caps {:#x} | on-device queue properties {:#x}, max size {}, max queues {}",
                     device_info_string(a, d, CL_DEVICE_NAME),
                     device_info_string(a, d, CL_DEVICE_VERSION),
                     device_info_string(a, d, 0x103D),
+                    // CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES (3.0; a 2.x driver answers nothing: 0).
                     word(device_info_bytes(a, d, 0x1070)),
-                    word(device_info_bytes(a, d, 0x1052)),
-                    word(device_info_bytes(a, d, 0x1054)),
+                    // CL_DEVICE_QUEUE_ON_DEVICE_PROPERTIES, _MAX_SIZE and CL_DEVICE_MAX_ON_DEVICE_QUEUES (2.0).
+                    word(device_info_bytes(a, d, 0x104E)),
+                    word(device_info_bytes(a, d, 0x1050)) as u32,
+                    word(device_info_bytes(a, d, 0x1051)) as u32,
                 );
             }
         }

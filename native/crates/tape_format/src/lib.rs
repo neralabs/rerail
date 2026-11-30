@@ -37,9 +37,14 @@ const _: () = assert!(KIND_LIMIT == codes::KIND_STRIDE as usize, "a kind atom's 
 /// CodesDir`). Page-aligned and a whole number of pages, as a device's wrap of it in place takes it.
 pub mod codes_dir {
     const LEN: usize = include!(concat!(env!("OUT_DIR"), "/codes_len.rs"));
-    #[repr(C, align(16384))]
+    // Windows' objects (COFF) align a section to 8 KiB at most: there LLVM fails a 16 KiB static at the module's end
+    // (rustc exited `STATUS_ILLEGAL_INSTRUCTION` at every opt level). Windows' pages are 4 KiB.
+    #[cfg_attr(not(windows), repr(C, align(16384)))]
+    #[cfg_attr(windows, repr(C, align(4096)))]
     struct Aligned<T>(T);
-    const _: () = assert!(align_of::<Aligned<u8>>() == super::codes::ALIGN && LEN.is_multiple_of(super::codes::ALIGN));
+    const _: () = assert!(LEN.is_multiple_of(super::codes::ALIGN) && super::codes::ALIGN.is_multiple_of(align_of::<Aligned<u8>>()));
+    #[cfg(not(windows))]
+    const _: () = assert!(align_of::<Aligned<u8>>() == super::codes::ALIGN);
     const _: () = assert!(cfg!(target_endian = "little"), "the directory's image is little-endian");
     const _: () = assert!(size_of::<rerail_clif::view_reads::CodesLang>() == super::codes::LANG_BYTES, "a language's place, as the reads read it");
     static DIR: Aligned<[u8; LEN]> = Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/codes.bin")));
