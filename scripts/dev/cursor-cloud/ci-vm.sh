@@ -27,7 +27,7 @@ step() { # <name> <command>...
 
 # Set-up needs Node 24, and the cloud image's is older: Node 24 over the Node on PATH (or into /usr/local).
 node24() {
-  node -e 'process.exit(+process.versions.node.split(".")[0] < 24)' 2>/dev/null ||
+  node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null ||
     curl -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.xz" |
     sudo tar -xJ -C "$(dirname "$(dirname "$(command -v node || echo /usr/local/bin/node)")")" --strip-components=1
   hash -r
