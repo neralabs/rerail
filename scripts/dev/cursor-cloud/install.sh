@@ -109,6 +109,8 @@ EOF
 
 if [ -n "${RERAIL_PR_BUNDLE:-}" ]; then serve_bundle "$(cd "$RERAIL_PR_BUNDLE" && pwd)"; fi
 
-npx -y @neralabs/rerail@latest setup --agents "${RERAIL_AGENTS:-cursor}" --repo "$REPO" --allow-sessions \
-  --answer pick-myself --packs "$RERAIL_PACKS"
+# From the scratch folder: in a repository whose own package is @neralabs/rerail (the Rerail checkout), npx would take
+# that one, and the repository's .npmrc would apply. --repo names the repository either way.
+(cd "$WORK" && npx -y @neralabs/rerail@latest setup --agents "${RERAIL_AGENTS:-cursor}" --repo "$REPO" --allow-sessions \
+  --answer pick-myself --packs "$RERAIL_PACKS")
 "$HOME/.rerail/bin/rerail" start --cursor-cloud --repo "$REPO"
