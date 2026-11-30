@@ -21,7 +21,12 @@
 .violation unused_var(at: node, x: symbol) code "vue/no-unused-vars" "'{x}' is defined but never used."
     suppress eslint "vue/no-unused-vars"
 unused_var(n, x) :- docof(n, g), (guest(g, _, _, "javascript") ; guest(g, _, _, "typescript") ; guest(g, _, _, "tsx")),
-    vv_param(n, x, _), !used(n), !attr_read(n, x), !tag_named(n, x), (vv_destructured(n) ; !used_after(n)).
+    vv_param(n, x, _), !hole(n), !used(n), !attr_read(n, x), !tag_named(n, x), (vv_destructured(n) ; !used_after(n)).
+
+// hole(n): the view's placeholder `_` for an empty alias slot (`(,a) in xs`), which declares nothing: its span in the
+// file is empty, where a written `_` has its character.
+.decl hole(n: node)
+hole(n) :- vv_param(n, _, _), line(n, l), col(n, c), end_point(n, e), line(e, l), col(e, c).
 
 .decl used(n: node)
 used(n) :- vv_read(r, n), (kind(r, "identifier") ; kind(r, "shorthand_property_identifier")), !tag_read(r),
@@ -162,4 +167,20 @@ filter_top(x) :- child(e, x, _), kind(e, "expression_statement"), host_node(x, h
         </template>
         ```
     .expect "vue/no-unused-vars" at "x03-shadow-order.vue":10
+.end
+
+// An empty alias slot declares no variable (the view's placeholder `_` is none); a written `_` is one.
+.test an_empty_alias_slot_declares_nothing exactly
+    .fixture "h01-holes.vue" ```
+        <template>
+          <div>
+            <div v-for="(,a) in list"></div>
+            <div v-for="(_, i) in list">{{ i }}</div>
+            <div v-for="(_, j) in list">{{ _ }}</div>
+            <div v-for="(k,,) in list">{{ k }}</div>
+          </div>
+        </template>
+        ```
+    .expect "vue/no-unused-vars" at "h01-holes.vue":3
+    .expect "vue/no-unused-vars" at "h01-holes.vue":5
 .end
