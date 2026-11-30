@@ -3452,6 +3452,10 @@ pub struct Report {
     /// Why the device refused the stratum (at open, or at run time: a table past its budget), which then ran on the
     /// CPU; `None` when it ran here.
     pub refused: Option<String>,
+    /// Rules the device's join classes ran (decision 0724 step 4), each its class's one chain of launches.
+    pub classes: u32,
+    /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
+    pub classes_refused: Option<&'static str>,
 }
 
 /// A count in three significant figures, with k, M or G.

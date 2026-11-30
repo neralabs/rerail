@@ -116,6 +116,79 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// Decision 0724 step 4: strata the device's join classes have forms of (a scan and a filter; a scan and a
+    /// probe; a scan, a probe and a negation; a scan and a map) run as their classes (`Report::classes`, each its
+    /// class's one chain of launches), their rows the CPU's: with the head empty, and holding rows before the run
+    /// (some derived again, some not), less those.
+    #[test]
+    fn strata_the_join_classes_run_are_the_cpus_rows() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x0724_u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
+        for _ in 0..3000 {
+            db.execute("INSERT INTO a VALUES (?1, ?2)", [next(900), next(200)]).unwrap();
+        }
+        for _ in 0..4000 {
+            db.execute("INSERT INTO b VALUES (?1, ?2)", [next(200), next(900)]).unwrap();
+        }
+        for _ in 0..300 {
+            db.execute("INSERT INTO c VALUES (?1)", [next(900)]).unwrap();
+        }
+        let src = |t: &str, cols: &str, types: &str| format!("t:x:{}:{}:{types}", hex(&format!("temp.{t}")), hex(cols));
+        let (a, b, c) = (src("a", "c0, c1", "ii"), src("b", "c0, c1", "ii"), src("c", "c0", "i"));
+        let rules = [
+            format!("pos {a} v0 v1\nlt v1 i:100\nhead v0 v1"),
+            format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"),
+            format!("pos {a} v0 v1\npos {b} v1 v2\nneg {c} v2\nhead v0 v2"),
+            format!("pos {a} v0 v1\neq v2 v1\nhead v2 v0"),
+        ];
+        for (r, rule) in rules.iter().enumerate() {
+            for held in [false, true] {
+                let mut got = Vec::new();
+                for device in [false, true] {
+                    db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                    if held {
+                        db.execute_batch("INSERT INTO temp.h0 SELECT c0, c1 FROM temp.a LIMIT 500;").unwrap();
+                        for v in 0..300 {
+                            db.execute("INSERT INTO temp.h0 VALUES (?1, ?2)", [-1 - v, v]).unwrap();
+                        }
+                    }
+                    let mut spec = vec!["name classes_test".to_owned()];
+                    if device {
+                        spec.push("device".into());
+                    }
+                    spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
+                    spec.push(format!("seed 0 {}", hex(rule)));
+                    super::super::open(&db, &spec.join("\n")).unwrap();
+                    super::super::run(&db, "classes_test", 0).unwrap();
+                    let report = super::take_report();
+                    if device {
+                        let rep = report.expect("a device report");
+                        eprintln!("rule {r} held {held}: {rep:?}");
+                        assert!(rep.refused.is_none() && rep.classes == 1, "rule {r} (held: {held}) ran as its class: {:?}", rep.classes_refused);
+                    }
+                    super::super::close(&db, "classes_test").unwrap();
+                    let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                    rows.sort_unstable();
+                    got.push(rows);
+                }
+                assert!(got[0].len() > 300, "rule {r}: {} rows", got[0].len());
+                assert_eq!(got[0], got[1], "rule {r}: the classes' rows are the CPU's (held: {held})");
+            }
+        }
+    }
+
     /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
     /// are one shape, a join with a negation after them another, and each shape's rows per stage are the program's.
     #[test]

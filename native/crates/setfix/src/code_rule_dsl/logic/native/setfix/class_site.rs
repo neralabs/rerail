@@ -2932,9 +2932,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
             Kind::Pass => ClassPart::pass(),
             Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti => {
                 let Step::Atom { src: Src::In(rel, _), keys, binds, tests, .. } = step else { return Err("an atom over a component's rows (the device reads inputs in blocks)") };
-                if j.ranges.get(i).copied().flatten().is_some() {
-                    return Err("an atom a range narrows");
-                }
+                // A range a later comparison makes of its rows (`Ranged`) only narrows what the CPU reads: the comparison
+                // is a step of its own, which the class's filter applies to every row the part reads.
                 let rel = j.bound(rel);
                 if rel.ndead > 0 {
                     return Err("an input of dead rows");

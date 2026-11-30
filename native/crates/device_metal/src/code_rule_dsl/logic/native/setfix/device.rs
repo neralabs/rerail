@@ -2418,7 +2418,103 @@ pub(in crate::code_rule_dsl) fn run(rules: &[(&Plan, &JoinRule, usize)], store: 
 }
 
 fn run_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
-    on_lane("stratum joins", rules.len(), || run_here(rules, store, names, fresh))
+    let why = match classes(rules, store) {
+        Ok(cs) => return on_lane("stratum join classes", rules.len(), || run_classes(rules, cs, store, fresh)),
+        Err(why) => why,
+    };
+    let rows = on_lane("stratum joins", rules.len(), || run_here(rules, store, names, fresh))?;
+    LAST.with_borrow_mut(|l| {
+        if let Some(r) = l {
+            r.classes_refused = Some(why);
+        }
+    });
+    Ok(rows)
+}
+
+/// Decision 0724 step 4: the stratum's live rules (`live`) as the device's join classes run them, each its class's
+/// one chain of phases (`rerail_join_classes::device::run`) reading its inputs where their blocks hold them, with the
+/// head's rows it holds already, where it holds some, in their block: or why one has none, counted (the stratum is
+/// then the join program's).
+fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, &'static str> {
+    let refuse = |why: &'static str| {
+        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", why, 1);
+        Err(why)
+    };
+    let mut out = Vec::new();
+    let mut heads: Vec<usize> = Vec::new();
+    for k in live(rules) {
+        let (_, j, h) = rules[k];
+        // Each lot a head takes is distinct from the others (`Fresh::placed`): one rule a head.
+        if heads.contains(&h) {
+            return refuse("strata of two rules of one head");
+        }
+        heads.push(h);
+        let c = match super::device_class(j, &[]) {
+            Ok(c) => c,
+            Err(why) => return refuse(why),
+        };
+        let rel = &store.rels[h];
+        let held = if rel.n == 0 {
+            None
+        } else {
+            let Some(b) = rel.in_block() else { return refuse("a head whose rows are in no one block") };
+            Some(b)
+        };
+        out.push((k, c, held));
+    }
+    Ok(out)
+}
+
+/// The rows a head holds (`held`, `k` columns) indexed by every column in order, as the join program indexes them
+/// (`Batch::index`): found where it was built before, else built now on the device, in a batch of its own.
+fn held_index(held: &crate::code_rule_dsl::facts::rows::InBlock, k: usize) -> Result<usize, String> {
+    let all: Vec<usize> = (0..k).collect();
+    let mut batch = direct_batch(None)?;
+    let dev = mj::DevRel::in_block(held, k).map_err(|e| format!("{e:?}: a head's rows in their block"))?;
+    let ix = batch.index(&dev, &all).map_err(|e| format!("{e:?}: an index of a head's {} rows", dev.rows))?;
+    let index = ix.index as usize;
+    batch.finish().map_err(|e| format!("{e:?}"))?;
+    drop((ix, dev));
+    Ok(index)
+}
+
+/// The rules `classes` ran on the device: each its head's rows written into a relation of their own
+/// (`Part::for_writes`), distinct and none its head holds, the lot `fresh` takes. Rows per rule.
+fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
+    let _in = in_device();
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes".into());
+    let mut out = rerail_blocks::vector![0; rules.len()];
+    let mut rep = Report { rules: rules.len() as u32, classes: cs.len() as u32, ..Report::default() };
+    for (k, mut c, held) in cs {
+        let h = rules[k].2;
+        let part = Part::for_writes(store.rels[h].k, 1024);
+        let hb = part.in_block(0);
+        let emit = c.parts.last_mut().expect("an emit's record");
+        emit.rel = hb.at as u64;
+        if let Some(b) = &held {
+            *emit = emit.holding(b.at as u64, held_index(b, store.rels[h].k)?);
+        }
+        let blocks: Vec<&rerail_blocks::block::Block> = c.blocks.iter().map(|b| &*b.facts.block).collect();
+        let ran = rerail_join_classes::device::run(&c.chain, &c.parts, &blocks, &hb.facts.block, hb.relation(), held.as_ref().map(|b| &*b.facts.block))?;
+        if ran.over {
+            return Err("a sum past 64 bits in a join class".into());
+        }
+        rep.gpu_seconds += ran.seconds;
+        rep.programs += ran.launches;
+        rep.rows += u64::from(ran.rows);
+        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", "rules run as their classes", 1);
+        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", "launches", u64::from(ran.launches));
+        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", "head rows written", u64::from(ran.rows));
+        // The rows the run claimed, the part's own (`written` takes them from none).
+        hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
+        drop(hb);
+        // SAFETY: the run is done, and wrote every value of its `rows` rows, within the rows reserved.
+        unsafe { part.written(ran.rows) };
+        fresh[h].place(super::Placed::Part(part), None);
+        out[k] = u64::from(ran.rows);
+    }
+    LAST.with_borrow_mut(|l| *l = Some(rep));
+    Ok(out)
 }
 
 /// `f`, a stratum's work on the device, as one job of the Metal binding's GPU lane (`Executor::inline`): its
@@ -2617,6 +2713,10 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 }
 
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
+    // A stratum the join classes run is run apart (`run`), its launches its own.
+    if classes(rules, store).is_ok() {
+        return Ok(None);
+    }
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
     // A wave holds its strata's buffers to the level's end: with the budget's headroom gone (the wave's own leases
