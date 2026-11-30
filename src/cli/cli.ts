@@ -900,19 +900,14 @@ function isVersionIndependentCommand(args: readonly string[]): boolean {
  */
 function refuseUnsupportedNode(args: readonly string[]): number | undefined {
   if (takeOption(args, "--profile").args[0] === "setup") return undefined;
-  const lane = refusalLane(args);
+  const json = args.includes(JSON_FLAG);
+  const terminal = !args.includes(SETUP_FLAGS.relay) && process.stdin.isTTY && process.stdout.isTTY;
   const origin = { execPath: process.execPath, env: process.env, launcherHome: defaultRerailHome() };
-  const node = checkNodeVersion(process.versions.node, lane, REQUIRED_NODE_MAJOR, origin);
+  const node = checkNodeVersion(process.versions.node, json ? "json" : terminal ? "terminal" : "agent", REQUIRED_NODE_MAJOR, origin);
   if (node.ok) return undefined;
-  if (lane === "json") process.stdout.write(`${JSON.stringify(errorStep(node.message.replace(/\n$/u, "")))}\n`);
+  if (json) process.stdout.write(`${JSON.stringify(errorStep(node.message.replace(/\n$/u, "")))}\n`);
   else process.stderr.write(node.message);
   return 1;
-}
-
-/** How the refusal is written: one set-up step under `--json`, coloured at a terminal, plain for an agent or `--relay`. */
-function refusalLane(args: readonly string[]): "json" | "terminal" | "agent" {
-  if (args.includes(JSON_FLAG)) return "json";
-  return !args.includes(SETUP_FLAGS.relay) && process.stdin.isTTY && process.stdout.isTTY ? "terminal" : "agent";
 }
 
 async function main(): Promise<number> {
