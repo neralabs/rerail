@@ -1,43 +1,57 @@
-// ukl/part1_run.h: tier 2's Part 1 on the device (decision 0726's four functions, version 4): each span of tier 1's
-// walked by the grammar's walk a record at a time (`UKL_P1_STEP`, the printer's `run_step` over `<ukl/part1.h>`'s
-// kept things) from every place at once, a place a lane; the lanes' records composed, a chunk's spans in threadgroup
-// memory, the chunks in a tree. Its sum resolves each chunk's place from the file's start, and each span's.
+// ukl/part1_run.h: tier 2's Part 1 on the device (decision 0726's four functions, version 4): each span (B's: a run
+// of `UKL_B_RUN` records) walked from every place at once by the grammar's step as a table (`UKL_P1_TABLE`, the
+// generator's, read off `run_step`: a place's entry by its record's class and the next one's), a lane a span; the
+// spans' records composed, a chunk's in threadgroup memory, the chunks in a tree. Its sum resolves each chunk's place
+// from the file's start, and each span's. Where the file's walk is refused, the span it is refused in is walked again
+// by the walk itself (`UKL_P1_STEP`, the printer's `run_step`), for the byte.
 //
-// A lane's record (`UKL_P1_W` words): where the walk from its place ends (a place, `UKL_P1_REFUSED` or `UKL_P1_ENDS`);
-// its nodes; its frame summary (the change in frame depth, its low point, the children at the low point and the last
-// of them, a node's number from the start); the last node's start; the byte it is refused at. Records compose per
-// lane: lane `l` of `a` then `b` is `a`'s then `b`'s lane where `a`'s ends,
+// A place's record (`UKL_P1_W` words): where the walk from it ends (a place, `UKL_P1_REFUSED` or `UKL_P1_ENDS`); its
+// nodes; its frame summary (the change in frame depth, its low point, the children at the low point and the last of
+// them, a node's number from the start); the last node's start; a word unused. Records compose per place: place `l` of
+// `a` then `b` is `a`'s then `b`'s place where `a`'s ends,
 //
 //     m'' = min(m, d + m'),  n'' = (m == m'' ? n : 0) + (d + m' == m'' ? n' : 0),
 //     last'' = d + m' == m'' and last' is some ? last' : (m == m'' ? last : none)
 //
 // (the frame summary's merge), the counts added.
 //
-// Two phases (`UKL_P1_PH_*`), a launch each, a threadgroup a chunk (`ukl_p1_thread`):
-//   WALK  each span from each place, a lane a place (its levels below its start read from B's kinds: `ukl_b_open`);
-//         each span's end place a byte for each place; the chunk's lanes composed a leaf of the tree (`<ukl/lex_run.h>`'s
-//         form).
-//   SUM   each chunk's sum from the file's start (place 0 through the tree's prefix) and each span's place from it.
+// The levels a step closes into are the text's (a level's kind is its opener's bracket's): the same for every place,
+// one stack a lane, its levels below the span's start B's (`ukl_b_open`). An empty pair (an opener its closer next) is
+// no level: the walk takes it as one leaf.
 //
-// Part 1's area in the pool (`<ukl/lex_pool.h>`'s `UKL_LEX_P1`, the host's): the tree (`UKL_P1_PLACES` records a node,
-// twice the chunks and 64 nodes), each chunk's sum (a record: its place, then what is before it) and the file's after
-// them, each span's place
-// (a word), each span's end places (a byte a place, `UKL_P1_MAP_W` words a span). The tree's arrivals after B's.
-// The printer defines `UKL_P1_STEP` (the walk) before this is included.
+// Two phases (`UKL_P1_PH_*`), a launch each, a threadgroup a chunk (`ukl_p1_thread`, one SIMD group):
+//   WALK  each lane its span from every place, its records into threadgroup memory and its end places (a byte a place);
+//         then a lane a place, the chunk's spans composed in order, the chunk's leaf of the tree (`<ukl/lex_run.h>`'s
+//         form).
+//   SUM   each chunk's sum from the file's start (place 0 through the tree's prefix) and each span's place from it; the
+//         span the file's walk is refused in walked again from its place, the byte into the file's word.
+//
+// Part 1's area in the pool (`<ukl/lex_pool.h>`'s `UKL_LEX_P1`, the host's, laid out by B's spans of the records'
+// room): the tree (`UKL_P1_PLACES` records a node), each chunk's sum (a record: its place, then what is before it) and
+// the file's after them, each span's place (a word), each span's end places (a byte a place, `UKL_P1_MAP_W` words a
+// span), the byte the file is refused at. The tree's arrivals after B's.
+//
+// The printer defines, before this is included: `UKL_P1_STEP` (the walk), `UKL_P1_CLASS(b)` (a byte's class),
+// `UKL_P1_CLASSES`, `UKL_P1_TABLE(k)` (the table's word `k`) and its encoding (`UKL_P1_T_*`).
 
 #pragma once
 #include <ukl/part1.h>
 
+// A measurement's probe (the host's `RERAIL_P1_PROBE`): 1 no places walked, 2 no tokens read, 3 no levels read from B,
+// 4 no runs composed, 5 no records walked.
+#ifndef UKL_P1_PROBE
+#define UKL_P1_PROBE 0
+#endif
 #define UKL_P1_PH_WALK 0u
 #define UKL_P1_PH_SUM 1u
 #define UKL_P1_W 8u
 #define UKL_P1_REFUSED UKL_P1_PLACES
 #define UKL_P1_ENDS (UKL_P1_PLACES + 1u)
 #define UKL_P1_MAP_W ((UKL_P1_PLACES + 3u) / 4u)
-// WALK's SIMD groups a chunk, each one's spans, its threadgroup memory's words (a record a SIMD group and place).
-#define UKL_P1_WARPS 4u
-#define UKL_P1_SPANS (UKL_SIMD_WIDTH / UKL_P1_WARPS)
-#define UKL_P1_SHARED (UKL_P1_WARPS * UKL_P1_PLACES * UKL_P1_W)
+// The table's words (a place's row by its record's class and the next one's), and WALK's threadgroup memory's: a
+// record a span and place, then the table (read at each lane's own entry: a constant buffer serializes those reads).
+#define UKL_P1_TABLE_W (UKL_P1_PLACES * UKL_P1_CLASSES * UKL_P1_CLASSES)
+#define UKL_P1_SHARED (UKL_SIMD_WIDTH * UKL_P1_PLACES * UKL_P1_W + UKL_P1_TABLE_W)
 
 UKL_INLINE UklBWords ukl_p1_area(UKL_PRIVATE const UklB* b)
 {
@@ -58,11 +72,16 @@ UKL_INLINE UklBWords ukl_p1_sum(UKL_PRIVATE const UklB* b, uint32_t c)
 }
 UKL_INLINE UklBWords ukl_p1_span_place(UKL_PRIVATE const UklB* b)
 {
-    return ukl_p1_area(b) + UKL_P1_W * UKL_P1_PLACES * b->tree + UKL_P1_W * (b->chunks + 1u);
+    return ukl_p1_area(b) + UKL_P1_W * UKL_P1_PLACES * b->tree + UKL_P1_W * (b->lspans / UKL_SIMD_WIDTH + 1u);
 }
 UKL_INLINE UklBWords ukl_p1_map(UKL_PRIVATE const UklB* b, uint32_t s)
 {
-    return ukl_p1_span_place(b) + b->spans + UKL_P1_MAP_W * s;
+    return ukl_p1_span_place(b) + b->lspans + UKL_P1_MAP_W * s;
+}
+// The byte the file's walk is refused at (`NONE`: none, or not yet found).
+UKL_INLINE UklBWords ukl_p1_err(UKL_PRIVATE const UklB* b)
+{
+    return ukl_p1_map(b, b->lspans);
 }
 
 // Lane `l`'s record with nothing walked.
@@ -94,19 +113,17 @@ UKL_INLINE void ukl_p1_unit(UKL_PRIVATE uint32_t* x, uint32_t l)
         x[7] = y[7];                                                                                                   \
     }
 
-// Span `j`'s walk from place `l` into `x` (the token pass's answers `tokens`, the file's): from its first record to the next span's, its parser depth B's less the
-// level of an empty pair it starts inside (its first record the closer, the record before the opener: every bracket
-// level has an empty form); a level below its start read from B (its kind's return place), the walk then going on.
+// Span `j`'s walk from place `l` by the walk itself (`UKL_P1_STEP`) into `x` (the token pass's answers `tokens`, the
+// file's): from its first record to the next span's, its parser depth B's less the level of an empty pair it starts
+// inside (its first record the closer, the record before the opener: every bracket level has an empty form); a level
+// below its start read from B (its kind's return place), the walk then going on. Its byte refused at in `x[7]`.
 UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, uint32_t l, UKL_PRIVATE uint32_t* x)
 {
-    UklBWords m = UKL_B_M(b);
-    uint32_t count = m[UKL_LEX_COUNT], a = ukl_b_first(b, j);
-    uint32_t stop = j + 1u < b->spans && (j + 1u) * b->per < b->nw ? ukl_b_first(b, j + 1u) : count;
-    if (j * b->per >= b->nw)
-        a = count;
+    uint32_t count = b->count, a = ukl_b_first(b, j);
+    uint32_t stop = a + UKL_B_RUN < count ? a + UKL_B_RUN : count;
     int32_t dc = (int32_t)ukl_b_span(b, j)[0];
     UklP1Recs recs;
-    ukl_p1_recs(&recs, b, count, a, a < stop ? ukl_p1_from(b, j * b->per, 0u) : b->n);
+    ukl_p1_recs(&recs, b, count, a, a < stop ? ukl_b_span(b, j)[5] : b->n);
     if (a > 0u && a < stop) {
         uint32_t c1 = UKL_B_BRACKET(b->src[UklP1Recs_get(&recs, a)]), c0 = UKL_B_BRACKET(b->src[UklP1Recs_get(&recs, a - 1u)]);
         if (c1 != 0u && c0 == c1 + 1u && ((c1 - 1u) & 1u) == 0u)
@@ -219,14 +236,200 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
     return (v >> ((p & 3u) * 8u)) & 255u;
 }
 
-// Thread `lid` of chunk `c`'s threadgroup in phase `ph` (lane `sg` of its SIMD group), its records in threadgroup memory
-// `sh` (`UKL_P1_SHARED` words). Every thread of a group reaches its barrier and its shuffles: what a group skips, it
-// skips whole (a file refused, a chunk past the file's).
-//   WALK  `UKL_P1_WARPS` SIMD groups a chunk, SIMD group `w` its spans `UKL_P1_SPANS * w` on, in turn: lane `l` walks
-//         each from place `l` (all the lanes at the same record: one path where their walks agree), the span's end
-//         places stored, its map composed onto the group's by shuffles; the groups' maps then the chunk's leaf.
-//   SUM   one SIMD group a chunk: lane 0 the chunk's sum from the file's start, the spans' places from it, lane `s`
-//         span `s`'s, through the spans' end places by shuffles.
+// A place's record's counts: a node started at `start` (a child of the frame open: at the low point, counted there).
+#define UKL_P1_CHILD(p, start)                                                                                         \
+    {                                                                                                                  \
+        if (fd[p] == fm[p]) {                                                                                          \
+            fn_[p]++;                                                                                                  \
+            fl[p] = nodes[p];                                                                                          \
+        }                                                                                                              \
+        nodes[p]++;                                                                                                    \
+        ls[p] = (start);                                                                                               \
+    }
+
+// Span `j`'s walk from every place at once by the table (the token pass's answers `tokens`), its records into `out`
+// (`UKL_P1_PLACES` of them), its end places into `mw` (`UKL_P1_MAP_W` words). The levels are the text's: its depth B's
+// at its start (less an empty pair's it starts inside), the kinds of those it opens on a stack, those below its start
+// B's; a level a closer closes returns every place to its enclosing level's kind's place.
+// The kind of level `l` below run `j`'s start (B's: its opener's), out of line: the tree search inlined would hold its
+// registers through every record's step.
+UKL_ONCE uint32_t ukl_p1_below(UKL_PRIVATE const UklB* b, uint32_t j, int32_t dc, int32_t l)
+{
+    uint32_t at = ukl_b_open(b, j, dc, l);
+    return at == UKL_B_NONE ? UKL_P1_ROOT : (uint32_t)ukl_b_kinds(b)[at];
+}
+
+UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_LOCAL const uint32_t* tab, UKL_LOCAL uint32_t* out,
+                           UKL_PRIVATE uint32_t* mw)
+{
+    UklBWords m = UKL_B_M(b);
+    uint32_t count = b->count, a = ukl_b_first(b, j);
+    uint32_t stop = a + UKL_B_RUN < count ? a + UKL_B_RUN : count;
+    uint32_t cur[UKL_P1_PLACES], nodes[UKL_P1_PLACES], ls[UKL_P1_PLACES], fn_[UKL_P1_PLACES], fl[UKL_P1_PLACES];
+    int32_t fd[UKL_P1_PLACES], fm[UKL_P1_PLACES];
+    UKL_UNROLL
+    for (uint32_t p = 0u; p < UKL_P1_PLACES; p++) {
+        cur[p] = p;
+        nodes[p] = 0u;
+        ls[p] = UKL_P1_NONE;
+        fn_[p] = 0u;
+        fl[p] = UKL_P1_NONE;
+        fd[p] = 0;
+        fm[p] = 0;
+    }
+    if (a < stop) {
+        UklBWords w = ukl_b_span(b, j);
+        int32_t dcb = (int32_t)w[0], depth = dcb;
+        UklP1Recs recs;
+        ukl_p1_recs(&recs, b, count, a, w[5]);
+        uint32_t pos = w[5], ppos = a > 0u ? UklP1Recs_get(&recs, a - 1u) : UKL_P1_NONE;
+        // An empty pair it starts inside: its opener no level.
+        bool pe = false;
+        if (a > 0u) {
+            uint32_t c1 = UKL_B_BRACKET(b->src[pos]), c0 = UKL_B_BRACKET(b->src[ppos]);
+            pe = c1 != 0u && c0 == c1 + 1u && ((c1 - 1u) & 1u) == 0u;
+            if (pe)
+                depth--;
+        }
+        // The floor of the run's own levels (`st` holds those above it): its start's depth, lowered as it closes
+        // levels below; those at the floor and under it the text's before the run.
+        int32_t base = depth, start = depth;
+        // The kinds of the levels below the run's start (B's, `ukl_b_open`), 8 bits each, the start's level lowest. B
+        // counted the levels the run closes below its start (its anti-opens): those are searched here, before the walk,
+        // a SIMD group's lanes together (searched at their records, lanes would take turns); any past them, at theirs.
+        uint64_t below = 0u;
+        uint32_t nbelow = 0u, want = w[2] + 1u < 8u ? w[2] + 1u : 8u;
+        while (nbelow < want && start - (int32_t)nbelow > 0) {
+            below |= (uint64_t)ukl_p1_below(b, j, dcb, start - (int32_t)nbelow) << (8u * nbelow);
+            nbelow++;
+        }
+        UklBStack st;
+        st.lo = 0u;
+        st.hi = 0u;
+        st.sp = 0u;
+        uint32_t room = m[UKL_LEX_ROOM], lastc = UKL_P1_CLASS(b->src[m[UKL_LEX_LAST] - 1u]);
+        for (uint32_t i = a; i < (UKL_P1_PROBE == 5 ? a : stop); i++) {
+            pos = UklP1Recs_get(&recs, i);
+            uint32_t byte = b->src[pos], tn = 0u, tl = 0u, te = 0u;
+#if UKL_P1_PROBE == 2
+            uint32_t tk = 1u;
+#else
+            uint32_t tk = ukl_p1_token(&recs, tokens, room, pos, &tn, &tl, &te);
+#endif
+            // The next record past the token (its bytes hold none).
+            if (tk == 1u)
+                recs.skip = te;
+            uint32_t nbyte = b->src[UklP1Recs_get(&recs, i + 1u)];
+            uint32_t col = UKL_P1_CLASS(byte) * UKL_P1_CLASSES + UKL_P1_CLASS(nbyte);
+            uint32_t code = UKL_B_BRACKET(byte), ncode = UKL_B_BRACKET(nbyte);
+            bool opener = code != 0u && ((code - 1u) & 1u) != 0u, closer = code != 0u && !opener;
+            bool eo = opener && ncode + 1u == code, ec = closer && pe;
+            // A level closed here: the place its enclosing level's kind returns to.
+            uint32_t popc = UKL_P1_REFUSED;
+            if (closer && !ec && depth > 0) {
+                int32_t d2 = depth - 1;
+                uint32_t kind = UKL_P1_ROOT;
+                if (d2 > base)
+                    kind = ukl_b_at(&st, (uint32_t)(d2 - base - 1));
+#if UKL_P1_PROBE != 3
+                else if (d2 > 0) {
+                    uint32_t k = (uint32_t)(start - d2);
+                    if (k < nbelow)
+                        kind = (uint32_t)(below >> (8u * k)) & 255u;
+                    else {
+                        kind = ukl_p1_below(b, j, dcb, d2);
+                        // The next one down (a walk reaches no level below one it has not reached).
+                        if (k == nbelow && k < 8u) {
+                            below |= (uint64_t)kind << (8u * k);
+                            nbelow++;
+                        }
+                    }
+                }
+#endif
+                popc = UKL_P1_CONT(kind);
+            }
+            bool last = i + 1u == count, top = depth == (int32_t)UKL_B_DEPTH, bottom = depth == 0;
+            // Every place, the loop unrolled (its arrays registers).
+#if UKL_P1_PROBE == 1
+            cur[0] ^= col + popc + tk;
+#else
+            UKL_UNROLL
+            for (uint32_t p = 0u; p < UKL_P1_PLACES; p++) {
+                uint32_t c = cur[p];
+                if (c >= UKL_P1_PLACES)
+                    continue;
+                uint32_t e0 = tab[c * UKL_P1_CLASSES * UKL_P1_CLASSES + col], e1 = (e0 >> 6) & 15u, nx = e0 & 63u;
+                bool dead = nx == UKL_P1_PLACES || ((e1 & UKL_P1_T_CHECK_DEPTH_MAX) != 0u && top) || ((e1 & UKL_P1_T_CHECK_DEPTH_POS) != 0u && bottom) ||
+                            ((e1 & UKL_P1_T_CHECK_END) != 0u && !last) || ((e1 & UKL_P1_T_CHECK_LAST) != 0u && ((e0 >> 10) & 63u) != lastc);
+                for (uint32_t o = e0 >> 16; o != 0u && !dead; o >>= 4) {
+                    uint32_t op = o & 15u;
+                    if (op == UKL_P1_T_OP_CHILD)
+                        UKL_P1_CHILD(p, pos)
+                    else if (op == UKL_P1_T_OP_CHILD_PREV)
+                        UKL_P1_CHILD(p, ppos)
+                    else if (op == UKL_P1_T_OP_OPEN) {
+                        UKL_P1_CHILD(p, pos)
+                        fd[p]++;
+                    } else if (op == UKL_P1_T_OP_CLOSE) {
+                        fd[p]--;
+                        if (fd[p] < fm[p]) {
+                            fm[p] = fd[p];
+                            fn_[p] = 0u;
+                            fl[p] = UKL_P1_NONE;
+                        }
+                    } else if (tk != 1u)
+                        dead = true;
+                    else if (tn > 0u) {
+                        UKL_P1_CHILD(p, pos)
+                        nodes[p] += tn - 1u;
+                        ls[p] = tl;
+                    }
+                }
+                cur[p] = dead ? UKL_P1_REFUSED : nx == UKL_P1_T_POP ? popc : nx;
+            }
+#endif
+            // The text's levels after the record.
+            if (opener && !eo) {
+                ukl_b_push(&st, (code - 1u) >> 1);
+                depth++;
+            } else if (closer && !ec && depth > 0) {
+                if (depth > base)
+                    ukl_b_pop(&st);
+                else
+                    base = depth - 1;
+                depth--;
+            }
+            pe = eo;
+            ppos = pos;
+        }
+    }
+    UKL_UNROLL
+    for (uint32_t p = 0u; p < UKL_P1_PLACES; p++) {
+        UKL_LOCAL uint32_t* x = out + UKL_P1_W * p;
+        x[0] = cur[p];
+        x[1] = nodes[p];
+        x[2] = (uint32_t)fd[p];
+        x[3] = (uint32_t)fm[p];
+        x[4] = fn_[p];
+        x[5] = fl[p];
+        x[6] = ls[p];
+        x[7] = UKL_P1_NONE;
+    }
+    for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++) {
+        uint32_t v = 0u;
+        for (uint32_t q = 0u; q < 4u && 4u * k + q < UKL_P1_PLACES; q++)
+            v |= (cur[4u * k + q] & 255u) << (8u * q);
+        mw[k] = v;
+    }
+}
+
+// Thread `lid` of chunk `c`'s threadgroup (one SIMD group) in phase `ph` (lane `sg`), its records in threadgroup memory
+// `sh` (`UKL_P1_SHARED` words). Every lane reaches the group's barriers and shuffles: what a group skips, it skips
+// whole (a file refused, a chunk past the file's).
+//   WALK  lane `s` the chunk's span `s` from every place (`ukl_p1_run`), its records into `sh`, its end places stored;
+//         then lane `l` place `l` through the spans' records in order, the chunk's leaf.
+//   SUM   lane 0 the chunk's sum from the file's start (and the file's, after the last chunk), lane `s` span `s`'s place
+//         from it through the spans' end places by shuffles; the span the walk is refused in walked again.
 UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet, UKL_GLOBAL const uint32_t* at, uint32_t ph, uint32_t c, uint32_t lid,
                               uint32_t sg, UKL_LOCAL uint32_t* sh __UKL_PARAMS)
 {
@@ -235,41 +438,29 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
     UklBWords m = UKL_B_M(&b);
     if (c >= b.chunks || m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE)
         return;
+    UKL_GLOBAL const uint32_t* tokens = blk + at[4];
     if (ph == UKL_P1_PH_WALK) {
-        uint32_t w = lid / UKL_SIMD_WIDTH, acc[UKL_P1_W], x[UKL_P1_W], y[UKL_P1_W];
-        ukl_p1_unit(acc, sg);
-        for (uint32_t k = 0u; k < UKL_P1_SPANS; k++) {
-            uint32_t j = c * UKL_SIMD_WIDTH + w * UKL_P1_SPANS + k;
-            ukl_p1_unit(x, sg);
-            if (sg < UKL_P1_PLACES)
-                ukl_p1_lane(&b, blk + at[4], j, sg, x);
-            // The span's end places, a byte a place: word `q` from lanes `4q` to `4q + 3`.
-            uint32_t e0 = ukl_sg_shuffle(x[0], (4u * sg) & (UKL_SIMD_WIDTH - 1u) __UKL_ARGS);
-            uint32_t e1 = ukl_sg_shuffle(x[0], (4u * sg + 1u) & (UKL_SIMD_WIDTH - 1u) __UKL_ARGS);
-            uint32_t e2 = ukl_sg_shuffle(x[0], (4u * sg + 2u) & (UKL_SIMD_WIDTH - 1u) __UKL_ARGS);
-            uint32_t e3 = ukl_sg_shuffle(x[0], (4u * sg + 3u) & (UKL_SIMD_WIDTH - 1u) __UKL_ARGS);
-            if (sg < UKL_P1_MAP_W)
-                ukl_p1_map(&b, j)[sg] = (e0 & 255u) | (e1 & 255u) << 8 | (e2 & 255u) << 16 | (e3 & 255u) << 24;
-            // The group's map then the span's: lane `l`'s, then the span's lane where it ends.
-            uint32_t from = acc[0] < UKL_P1_PLACES ? acc[0] : 0u;
-            for (uint32_t q = 0u; q < UKL_P1_W; q++)
-                y[q] = ukl_sg_shuffle(x[q], from __UKL_ARGS);
-            if (sg < UKL_P1_PLACES && acc[0] < UKL_P1_PLACES)
-                UKL_P1_THEN(acc, y);
-        }
-        if (sg < UKL_P1_PLACES)
-            for (uint32_t q = 0u; q < UKL_P1_W; q++)
-                sh[(w * UKL_P1_PLACES + sg) * UKL_P1_W + q] = acc[q];
+        uint32_t j = c * UKL_SIMD_WIDTH + sg, mw[UKL_P1_MAP_W], x[UKL_P1_W], y[UKL_P1_W];
+        // No refusal found yet (SUM's).
+        if (c == 0u && sg == 0u)
+            ukl_p1_err(&b)[0] = UKL_P1_NONE;
+        // The table into threadgroup memory.
+        UKL_LOCAL uint32_t* tab = sh + UKL_SIMD_WIDTH * UKL_P1_PLACES * UKL_P1_W;
+        for (uint32_t k = sg; k < UKL_P1_TABLE_W; k += UKL_SIMD_WIDTH)
+            tab[k] = UKL_P1_TABLE(k);
         ukl_tg_barrier();
-        if (w != 0u)
-            return;
-        // The chunk's map: SIMD group 0, lane `l` place `l` through the groups' maps in order.
+        ukl_p1_run(&b, tokens, j, tab, sh + UKL_P1_W * UKL_P1_PLACES * sg, mw);
+        UklBWords mp = ukl_p1_map(&b, j);
+        for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++)
+            mp[k] = mw[k];
+        ukl_tg_barrier();
+        // The chunk's map: lane `l` place `l` through the spans' records in order.
         if (sg < UKL_P1_PLACES) {
             for (uint32_t q = 0u; q < UKL_P1_W; q++)
-                x[q] = sh[sg * UKL_P1_W + q];
-            for (uint32_t g = 1u; g < UKL_P1_WARPS && x[0] < UKL_P1_PLACES; g++) {
+                x[q] = sh[UKL_P1_W * sg + q];
+            for (uint32_t s = 1u; s < (UKL_P1_PROBE == 4 ? 1u : UKL_SIMD_WIDTH) && x[0] < UKL_P1_PLACES; s++) {
                 for (uint32_t q = 0u; q < UKL_P1_W; q++)
-                    y[q] = sh[(g * UKL_P1_PLACES + x[0]) * UKL_P1_W + q];
+                    y[q] = sh[UKL_P1_W * (UKL_P1_PLACES * s + x[0]) + q];
                 UKL_P1_THEN(x, y);
             }
             UklLexPool leaf = ukl_p1_node(&b, c) + UKL_P1_W * sg;
@@ -314,4 +505,10 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
         place = ukl_sg_shuffle(next, s __UKL_ARGS);
     }
     ukl_p1_span_place(&b)[span] = mine;
+    // The span the file's walk is refused in: walked again from its place, by the walk itself, for the byte.
+    if (mine < UKL_P1_PLACES && ukl_p1_byte(mw[0], mw[1], mw[2], mw[3], mw[4], mine) == UKL_P1_REFUSED) {
+        uint32_t z[UKL_P1_W];
+        ukl_p1_lane(&b, tokens, span, mine, z);
+        ukl_p1_err(&b)[0] = z[7];
+    }
 }

@@ -727,23 +727,20 @@ DEFINE_KERNEL2(tier2, json_t2_test_levels,
 "#;
 
 /// The serial bracket walk over a file's records (`starts`, `n` bytes), by the grammar's table (`BRACKET`): the stack
-/// of open levels' kinds at each of `spans` spans' starts (`first` the first span's byte, `size` a span's bytes), each
-/// span's first record and its own word's kinds (its anti-opens', then its opens': the closers it cannot match in
+/// of open levels' kinds at each of `spans` spans' starts (`run` records a span), each span's first record and its own
+/// word's kinds (its anti-opens', then its opens': the closers it cannot match in
 /// itself, the opens it leaves open), and the first byte a bracket refuses the file at: a closer of another kind than the open it meets,
 /// one with none open, an open past `depth` levels, or the end with a level open.
-fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>) {
+fn brackets_serial(src: &[u8], starts: &[u32], n: usize, run: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>) {
     let code = |r: usize| rerail_json_aot::BRACKET[src[starts[r] as usize] as usize];
     let (mut stack, mut at, mut words, mut bad) = (Vec::new(), Vec::new(), vec![(0, Vec::new(), Vec::new()); spans], None);
     let mut r = 0;
     for s in 0..spans {
-        let (lo, hi) = (first + s * size, first + (s + 1) * size);
-        while r < starts.len() && (starts[r] as usize) < lo {
-            r += 1;
-        }
+        let hi = ((s + 1) * run).min(starts.len());
         at.push(stack.clone());
         words[s].0 = r;
         let mut own: Vec<u8> = Vec::new();
-        while r < starts.len() && (starts[r] as usize) < hi {
+        while r < hi {
             let (c, pos) = (code(r), starts[r]);
             r += 1;
             if c == 0 {
@@ -777,8 +774,8 @@ fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usi
 
 /// B on the device (`<ukl/brackets.h>`): each span's start depth, every level open at its start (by the walk on B's
 /// tree, `ukl_b_open`) and the kinds every span pushed are the serial walk's, up to the file's first refusal; and the
-/// refusal is the serial one's byte. Spans of 1, 3 and 16 blocks, the test files, nested files, mismatched, unclosed
-/// and over-closed brackets, nests past the levels' bound and across many spans.
+/// refusal is the serial one's byte. Spans of 32, 3 and 7 records (tier 1's of 2, 1 and 16 blocks), the test files,
+/// nested files, mismatched, unclosed and over-closed brackets, nests past the levels' bound and across many spans.
 #[test]
 fn json_tier2_brackets() {
     let Some(shared) = crate::shared::get() else { return };
@@ -800,22 +797,26 @@ fn json_tier2_brackets() {
     all.push(format!("{}1{}", "[".repeat(900), "]".repeat(899)).into_bytes());
     all.push(format!("{}1{}}}{}", "[".repeat(700), "]".repeat(400), "]".repeat(299)).into_bytes());
     all.push(json_of(300_000, 3));
-    let p = crate::kernels::program("json_tier2_b_levels.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let (mut runs, mut levels, mut refused) = (0, 0usize, 0);
-    for blocks in [1usize, 3, 16] {
-        let lx = lexer(Options { span: blocks, ..Options::from_env() });
+    for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
+        let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
+        // The queries' kernel laid out as the lexer's: its spans' records.
+        let o = Options::from_env();
+        let defs = [("UKL_T1_SHAPE", o.shape.to_string()), ("UKL_LANE_BITS", o.lane_bytes.to_string()), ("UKL_B_RUN", format!("{run}u"))];
+        let defs: Vec<(&str, &str)> = defs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let p = crate::kernels::program_with(&format!("json_tier2_b_levels_{run}.uglykl"), &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL), &defs).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
-            let at = |what: &str| format!("{}: file {k}, spans of {blocks} blocks: {what}", crate::device::backend());
+            let at = |what: &str| format!("{}: file {k}, spans of {run} records: {what}", crate::device::backend());
             let (buf, n) = (rerail_json_aot::padded(f), f.len());
             let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
             let lex = lx.lex(&mut q, &mut kept, &buf, n);
             if typed.lexed.refused {
                 continue;
             }
-            let off = if f.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-            let spans = lex.b_spans(sw);
-            let (stacks, words, bad) = brackets_serial(&buf, &typed.lexed.starts[..typed.lexed.count], n, off, 64 * blocks, spans, depth);
+            let count = typed.lexed.count;
+            let spans = count.div_ceil(run).div_ceil(sw).max(1) * sw;
+            let (stacks, words, bad) = brackets_serial(&buf, &typed.lexed.starts[..count], n, run, spans, depth);
             assert_eq!(lex.b_refusal(), bad, "{}", at("the refusal"));
             refused += usize::from(bad.is_some());
             // The kinds pushed: from each span's first record's place, its anti-opens', then its opens'.
@@ -830,7 +831,7 @@ fn json_tier2_brackets() {
             let mut qs = vec![0u32];
             let mut want = Vec::new();
             for (s, st) in stacks.iter().enumerate() {
-                if bad.is_some_and(|b| (b as usize) < off + s * 64 * blocks) {
+                if bad.is_some_and(|b| s * run >= count || b < typed.lexed.starts[s * run]) {
                     break;
                 }
                 assert_eq!(lex.b_span(s)[0] as usize, st.len(), "{}", at(&format!("span {s}'s start depth")));
@@ -906,21 +907,18 @@ impl rerail_json_aot::middle::Out for P1Count {
     }
 }
 
-/// The serial walk of the file (`run_step` from its start), stopped before each span's first record (the first at or
-/// past `first + s * size`) and at the file's end: at each, its place (`places` refused, `places + 1` ended) and what it
-/// counted, and the byte refused at; `spans + 1` of them.
-fn part1_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, first: usize, size: usize, spans: usize, places: u32) -> Vec<([u32; 7], u32)> {
+/// The serial walk of the file (`run_step` from its start), stopped before each span's first record (`run` records a
+/// span) and at the file's end: at each, its place (`places` refused, `places + 1` ended) and what it counted, and the
+/// byte refused at; `spans + 1` of them.
+fn part1_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: usize, places: u32) -> Vec<([u32; 7], u32)> {
     use rerail_json_aot::middle::{Entry, STEP_DEPTH, Stop, run_step};
     let starts = &lexed.starts[..lexed.count];
     let mut d = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
     let mut ret = [0u8; STEP_DEPTH];
     let (mut en, mut place, mut err) = (Entry::default(), 0u32, u32::MAX);
-    let (mut out, mut r) = (Vec::new(), 0);
+    let mut out = Vec::new();
     for s in 0..=spans {
-        while s < spans && r < starts.len() && (starts[r] as usize) < first + s * size {
-            r += 1;
-        }
-        let stop = if s == spans { lexed.count } else { r };
+        let stop = if s == spans { lexed.count } else { (s * run).min(starts.len()) };
         if place < places {
             // SAFETY: the file is padded (`padded`); the walk's levels' places are `ret`'s.
             match unsafe { run_step(src, lexed, &mut d, en, &mut ret, 0, stop) } {
@@ -943,8 +941,8 @@ fn table_step(src: &[u8], lexed: &rerail_json_aot::Lexed, place: u32, i: usize, 
     let (starts, count) = (&lexed.starts, lexed.count);
     let class = |r: usize| STEP_CLASS[src[starts[r] as usize] as usize] as usize;
     let next_class = if i + 1 < count { class(i + 1) } else { STEP_CLASS[src[lexed.len] as usize] as usize };
-    let k = 2 * ((place as usize * STEP_CLASSES + class(i)) * STEP_CLASSES + next_class);
-    let (w, c) = (STEP_TABLE[k], STEP_TABLE[k + 1]);
+    let w = STEP_TABLE[(place as usize * STEP_CLASSES + class(i)) * STEP_CLASSES + next_class];
+    let c = (w >> 6) & 15;
     let next = w & 63;
     if next == places {
         return places;
@@ -953,7 +951,7 @@ fn table_step(src: &[u8], lexed: &rerail_json_aot::Lexed, place: u32, i: usize, 
     if (c & STEP_CHECK_DEPTH_MAX != 0 && depth == STEP_DEPTH)
         || (c & STEP_CHECK_DEPTH_POS != 0 && depth == 0)
         || (c & STEP_CHECK_END != 0 && i + 1 != count)
-        || (c & STEP_CHECK_LAST != 0 && class(count - 1) as u32 != (c >> 8) & 255)
+        || (c & STEP_CHECK_LAST != 0 && class(count - 1) as u32 != (w >> 10) & 63)
     {
         return places;
     }
@@ -980,9 +978,10 @@ fn table_step(src: &[u8], lexed: &rerail_json_aot::Lexed, place: u32, i: usize, 
             }
         }
     }
-    // A level opened: its kind its opener's bracket's (the text's; B's kinds); the entry names the level it is in.
-    if (w >> 8) & 255 != 0 {
-        kinds.push((rerail_json_aot::BRACKET[src[starts[i] as usize] as usize] - 1) >> 1);
+    // A level opened (the text's: an opener not of an empty pair), its kind its opener's bracket's (B's kinds).
+    let (code, ncode) = (rerail_json_aot::BRACKET[src[starts[i] as usize] as usize], if i + 1 < count { rerail_json_aot::BRACKET[src[starts[i + 1] as usize] as usize] } else { 0 });
+    if code != 0 && (code - 1) & 1 == 1 && ncode + 1 != code {
+        kinds.push((code - 1) >> 1);
     }
     if next == STEP_POP {
         kinds.pop();
@@ -1065,7 +1064,8 @@ fn json_step_table_is_run_step() {
 
 /// Part 1 (`<ukl/part1_run.h>`): every span walked from every place, a lane each, composed in its chunk and through the
 /// chunks' tree: each span's place and each chunk's sum (its place, the nodes before it, the frame summary, the last
-/// node's start) are the serial walk's there, and the file's after its last chunk, at spans of 1, 3 and 16 blocks.
+/// node's start) are the serial walk's there, and the file's after its last chunk; where the file is refused, the byte
+/// is the serial walk's. Spans of 32, 3 and 7 records.
 #[test]
 fn json_tier2_part1() {
     let Some(shared) = crate::shared::get() else { return };
@@ -1088,20 +1088,20 @@ fn json_tier2_part1() {
     all.push(format!("[{}]", vec!["{}"; 2000].join(",")).into_bytes());
     all.push(json_of(300_000, 3));
     let (mut runs, mut spans_seen, mut refused) = (0, 0usize, 0);
-    for blocks in [1usize, 3, 16] {
-        let lx = lexer(Options { span: blocks, ..Options::from_env() });
+    for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
+        let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
-            let at = |what: &str| format!("{}: file {k}, spans of {blocks} blocks: {what}", crate::device::backend());
+            let at = |what: &str| format!("{}: file {k}, spans of {run} records: {what}", crate::device::backend());
             let (buf, n) = (rerail_json_aot::padded(f), f.len());
             let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
             let lex = lx.lex(&mut q, &mut kept, &buf, n);
             if typed.lexed.refused || lex.b_refusal().is_some() {
                 continue;
             }
-            let off = if f.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-            let spans = lex.b_spans(sw);
-            let serial = part1_serial(&buf, &typed.lexed, off, 64 * blocks, spans, places);
+            let chunks = typed.lexed.count.div_ceil(run).div_ceil(sw).max(1);
+            let spans = chunks * sw;
+            let serial = part1_serial(&buf, &typed.lexed, run, spans, places);
             let total = serial[spans];
             let got = lex.p1_places(spans, places as usize);
             for s in 0..spans {
@@ -1110,14 +1110,14 @@ fn json_tier2_part1() {
             let check = |c: usize, want: &([u32; 7], u32)| {
                 let x = lex.p1_sum(c, places as usize);
                 assert_eq!(x[..7], want.0[..], "{}", at(&format!("the sum before chunk {c} (place, nodes, frame depth, low point, children, last child, last start)")));
-                if want.0[0] == places {
-                    assert_eq!(x[7], want.1, "{}", at(&format!("the sum before chunk {c}: the byte refused at")));
-                }
             };
-            for c in 0..lex.chunks {
+            for c in 0..chunks {
                 check(c, &serial[c * sw]);
             }
-            check(lex.chunks, &total);
+            check(chunks, &total);
+            if total.0[0] == places {
+                assert_eq!(lex.p1_err(sw, places as usize), Some(total.1), "{}", at("the byte refused at"));
+            }
             refused += usize::from(total.0[0] == places);
             runs += 1;
             spans_seen += spans;

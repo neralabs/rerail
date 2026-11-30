@@ -865,3 +865,9 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 #define ukl_clock_ns() ((uint64_t)0)
 #endif
 #endif
+
+// A loop of a constant count unrolled whole (its arrays indexed by constants: registers, not a stack): every backend's
+// compiler is clang's or nvcc's, which both take the pragma.
+#ifndef UKL_UNROLL
+#define UKL_UNROLL _Pragma("unroll")
+#endif

@@ -2522,9 +2522,13 @@ DEFINE_KERNEL2(tier2, {p}b,
         let bits = (cont.len() as u32).next_power_of_two().trailing_zeros().max(1).next_power_of_two();
         let of_kind = (0..root).map(|k| format!("k == {k}u ? {}u : ", cont[k])).collect::<String>();
         let of_place = (0..root).map(|k| format!("v == {}u ? {k}u : ", cont[k])).collect::<String>();
+        let mut table = format!("#define UKL_P1_CLASS(b) {p}STEP_CLASS[b]\n#define UKL_P1_CLASSES {}u\n#define UKL_P1_TABLE(k) {p}STEP_TABLE[k]\n", konst("STEP_CLASSES")?);
+        for c in ["POP", "OP_CHILD", "OP_CHILD_PREV", "OP_OPEN", "OP_CLOSE", "OP_TOKEN", "CHECK_DEPTH_MAX", "CHECK_DEPTH_POS", "CHECK_END", "CHECK_LAST"] {
+            let _ = writeln!(table, "#define UKL_P1_T_{c} {}u", konst(&format!("STEP_{c}"))?);
+        }
         let _ = write!(
             out,
-            "\n// Part 1, the lanes (`<ukl/part1.h>`): the walk's places, a level kind's bits and its return place (the root's\n// last), the kind of a return place.\n#define UKL_P1_PLACES {places}u\n#define UKL_P1_ROOT {root}u\n#define UKL_P1_KIND_BITS {bits}u\nUKL_INLINE uint32_t {p}p1_cont(uint32_t k) {{ return {of_kind}{}u; }}\nUKL_INLINE uint32_t {p}p1_kind_of(uint32_t v) {{ return {of_place}{root}u; }}\n#define UKL_P1_CONT(k) {p}p1_cont(k)\n#define UKL_P1_KIND_OF(v) {p}p1_kind_of(v)\n#include <ukl/part1.h>\n\n",
+            "\n// Part 1, the lanes (`<ukl/part1.h>`): the walk's places, a level kind's bits and its return place (the root's\n// last), the kind of a return place; the walk's step as a table (`STEP_TABLE`, `STEP_CLASS`) and its encoding.\n{table}#define UKL_P1_PLACES {places}u\n#define UKL_P1_ROOT {root}u\n#define UKL_P1_KIND_BITS {bits}u\nUKL_INLINE uint32_t {p}p1_cont(uint32_t k) {{ return {of_kind}{}u; }}\nUKL_INLINE uint32_t {p}p1_kind_of(uint32_t v) {{ return {of_place}{root}u; }}\n#define UKL_P1_CONT(k) {p}p1_cont(k)\n#define UKL_P1_KIND_OF(v) {p}p1_kind_of(v)\n#include <ukl/part1.h>\n\n",
             cont[root]
         );
         let mut names = names.clone();
@@ -2546,8 +2550,9 @@ DEFINE_KERNEL2(tier2, {p}b,
         let _ = write!(
             out,
             r#"
-// Part 1's run (`<ukl/part1_run.h>`): a threadgroup a chunk, a lane a place; its phases (`UKL_P1_PH_*`) a launch
-// each, the grid the widest file's chunks by the files.
+// Part 1's run (`<ukl/part1_run.h>`): a SIMD group a chunk, a lane a run of records walked from every place by the
+// step's table, then a lane a place composing the chunk's runs; its phases (`UKL_P1_PH_*`) a launch each, the grid
+// the widest file's chunks by the files. `run_step` refinds the byte where a run is refused.
 #define UKL_P1_STEP(src, lx, d, en, ret, low, stop) {p}run_step_P1(src, lx, d, en, ret, low, stop)
 #include <ukl/part1_run.h>
 

@@ -150,8 +150,9 @@ UKL_INLINE uint32_t UklP1Recs_get(UKL_PRIVATE UklP1Recs* r, uint32_t i)
     if (i == r->cur)
         return r->pos;
     if (i + 1u == r->cur) {
+        // By the ranks (`ukl_b_locate`): a scan back would cross a long token's blocks.
         if (r->prev == UKL_P1_NONE)
-            r->prev = ukl_p1_before(b, r->pos);
+            r->prev = ukl_b_locate(b, i);
         return r->prev;
     }
     if (i == r->cur + 1u) {
@@ -291,14 +292,12 @@ UKL_ONCE void ukl_p1_tokens(UKL_PRIVATE UklP1Recs* r)
     r->rq = r->tbase + b->mk[b->slots * q + nt + 4u];
 }
 
-// The token pass's answer at record `*ip` (`known`, then `skip`): 0 where the record bears no token (the walk reads
-// it); else the record past, its nodes counted (a child, its first), and 1 with its end in `*v`, or 2 with the byte it
-// is refused at. A token's place among the dense tokens: its chunk's first (its chunk's first span's words, BASES's,
-// the token-bearing types' counts), its lane block's rank, the bearing records before it in the block.
-UKL_INLINE uint32_t UklP1_known(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE uint32_t* v)
+// The token pass's answer at the record starting at `pos` (the cursor's file's): 0 none, 1 a token (its nodes, its last
+// node's start, its end), 2 refused (the byte, into `*end`).
+UKL_INLINE uint32_t ukl_p1_token(UKL_PRIVATE UklP1Recs* starts, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t pos, UKL_PRIVATE uint32_t* nodes,
+                                 UKL_PRIVATE uint32_t* last, UKL_PRIVATE uint32_t* end)
 {
-    UKL_PRIVATE const UklB* b = d->b;
-    uint32_t i = *ip, pos = UklP1Recs_get(starts, i);
+    UKL_PRIVATE const UklB* b = starts->b;
     if (pos >= b->n)
         return 0u;
     // The record's block (the file's last record is read apart from the cursor's walk: its block loaded here; any
@@ -310,29 +309,43 @@ UKL_INLINE uint32_t UklP1_known(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* sta
     uint32_t bm = starts->bq;
     if (((bm >> p) & 1u) == 0u)
         return 0u;
-    uint32_t w = d->tokens[starts->rq + ukl_popcount32(bm & ((1u << p) - 1u))];
-    uint32_t tag = w & 15u, nodes, last, end;
+    uint32_t w = tokens[starts->rq + ukl_popcount32(bm & ((1u << p) - 1u))];
+    uint32_t tag = w & 15u;
     if (tag == UKL_TOKEN_NONE)
         return 0u;
-    *ip = i + 1u;
     if (tag == UKL_TOKEN_REFUSED) {
-        *v = pos + (w >> 4);
+        *end = pos + (w >> 4);
         return 2u;
     }
     if (tag == UKL_TOKEN_LONG) {
-        UKL_GLOBAL const uint32_t* t = d->tokens + d->room + UKL_TOKEN_LONG_WORDS * (w >> 4);
+        UKL_GLOBAL const uint32_t* t = tokens + room + UKL_TOKEN_LONG_WORDS * (w >> 4);
         if (t[6] != UKL_P1_NONE) {
-            *v = t[6];
+            *end = t[6];
             return 2u;
         }
-        end = t[2];
-        nodes = t[4];
-        last = t[5];
+        *end = t[2];
+        *nodes = t[4];
+        *last = t[5];
     } else {
-        nodes = (w >> 4) & 15u;
-        last = pos + ((w >> 8) & 255u);
-        end = pos + (w >> 16);
+        *nodes = (w >> 4) & 15u;
+        *last = pos + ((w >> 8) & 255u);
+        *end = pos + (w >> 16);
     }
+    return 1u;
+}
+
+// The token pass's answer at record `*ip` (the walk's `known`): 0 none, 1 its token counted (its end into `*v`, the
+// walk past it), 2 refused (its byte into `*v`).
+UKL_INLINE uint32_t UklP1_known(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE uint32_t* v)
+{
+    uint32_t i = *ip, pos = UklP1Recs_get(starts, i), nodes = 0u, last = 0u, end = 0u;
+    uint32_t k = ukl_p1_token(starts, d->tokens, d->room, pos, &nodes, &last, &end);
+    if (k == 0u)
+        return 0u;
+    *ip = i + 1u;
+    *v = end;
+    if (k == 2u)
+        return 2u;
     if (nodes > 0u) {
         ukl_p1_child(d, pos);
         d->nodes += nodes - 1u;
@@ -340,6 +353,5 @@ UKL_INLINE uint32_t UklP1_known(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* sta
     }
     // The next record starts past the token (its bytes hold none: the cursor reads from its end).
     starts->skip = end;
-    *v = end;
     return 1u;
 }

@@ -13,9 +13,10 @@
 use crate::bitlex_lex_rust::ukl::{E, parse};
 use std::collections::{BTreeSet, HashMap};
 
-/// An entry's word 0: its next place (6 bits; `POP`: the step closed its level and returns to the place its
-/// enclosing level's kind returns to; `DEAD`, `END` past the places), the kind it opens plus 1 (8 bits), its nodes'
-/// ops (4 bits each, from bit 16, the first lowest).
+/// An entry, one word: its next place (6 bits; `POP`: the step closed its level and returns to the place its enclosing
+/// level's kind returns to; `DEAD`, `END` past the places), its tests (4 bits from bit 6), the file's last record's
+/// class its test wants (6 bits from bit 10), its nodes' ops (4 bits each, from bit 16, the first lowest). Whether a
+/// step opens a level is the text's (its record an opener, not of an empty pair), not the table's.
 pub const NEXT_BITS: u32 = 6;
 pub const POP: u32 = 63;
 /// The ops: a node started at the record (a child of the level), at the record before (an empty pair's leaf), a level
@@ -25,15 +26,15 @@ pub const OP_CHILD_PREV: u32 = 2;
 pub const OP_OPEN: u32 = 3;
 pub const OP_CLOSE: u32 = 4;
 pub const OP_TOKEN: u32 = 5;
-/// An entry's word 1: its tests, each refusing the step where it fails: the levels' bound before its open, a level
-/// to close (the depth above 0), the record the file's last, the file's last record of class (bits 8..16).
+/// The tests, each refusing the step where it fails: the levels' bound before its open, a level to close (the depth
+/// above 0), the record the file's last, the file's last record of a class.
 pub const CHECK_DEPTH_MAX: u32 = 1;
 pub const CHECK_DEPTH_POS: u32 = 2;
 pub const CHECK_END: u32 = 4;
 pub const CHECK_LAST: u32 = 8;
 
 /// The table: each byte's class (the bytes the step tests, each its own; the rest one class, the last) and the
-/// entries, two words each, `places` rows of `classes * classes` (the record's class, then the next one's).
+/// entries, a word each, `places` rows of `classes * classes` (the record's class, then the next one's).
 pub struct Table {
     pub class: [u8; 256],
     pub classes: usize,
@@ -448,11 +449,11 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
         rep.push(b);
     }
     rep.push((0u8..=255).find(|b| !tested.contains(b)).ok_or("tier 2's table: every byte tested")?);
-    if places >= POP as usize - 2 || cont.len() > 255 {
+    if places >= POP as usize - 2 || cont.len() > 255 || classes > 64 {
         return Err("tier 2's table: too many places or kinds".into());
     }
     let (dead, end) = (places as u32, places as u32 + 1);
-    let mut words = Vec::with_capacity(2 * places * classes * classes);
+    let mut words = Vec::with_capacity(places * classes * classes);
     for place in 0..places {
         for a in 0..classes {
             for b in 0..classes {
@@ -469,15 +470,14 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
                     f => return Err(format!("tier 2's table: a step that ends by {f:?}")),
                 };
                 if next == dead {
-                    words.extend([dead, 0]);
+                    words.push(dead);
                     continue;
                 }
                 if s.ops.len() > 4 {
                     return Err("tier 2's table: a step of more than four nodes' ops".into());
                 }
                 let ops = s.ops.iter().enumerate().fold(0u32, |w, (k, &o)| w | o << (16 + 4 * k));
-                words.push(next | s.push.map_or(0, |k| (k + 1) << 8) | ops);
-                words.push(s.checks | s.last_class << 8);
+                words.push(next | s.checks << 6 | s.last_class << 10 | ops);
             }
         }
     }
@@ -489,7 +489,7 @@ pub fn text(t: &Table) -> String {
     let class: Vec<String> = t.class.iter().map(|c| c.to_string()).collect();
     let words: Vec<String> = t.words.iter().map(|w| format!("{w:#x}")).collect();
     format!(
-        "/// `run_step`'s record classes: each byte the step tests its own, the rest the last.\npub static STEP_CLASS: [u8; 256] = [{}];\n\n/// The record classes' count.\npub const STEP_CLASSES: usize = {};\n\n/// `run_step` as a table (`compiler::bitlex_rust::one_loop::table`): from each place, by its record's class and the\n/// next one's, two words: its next place (`STEP_POP`: its level closed; past the places: refused, the file's end), the\n/// kind it opens plus 1 (bits 8..16), its nodes' ops (4 bits each from bit 16); its tests (`STEP_CHECK_*`; the file's\n/// last record's class at bits 8..16).\npub static STEP_TABLE: [u32; {}] = [{}];\n\n/// The table's encoding.\npub const STEP_POP: u32 = {POP};\npub const STEP_OP_CHILD: u32 = {OP_CHILD};\npub const STEP_OP_CHILD_PREV: u32 = {OP_CHILD_PREV};\npub const STEP_OP_OPEN: u32 = {OP_OPEN};\npub const STEP_OP_CLOSE: u32 = {OP_CLOSE};\npub const STEP_OP_TOKEN: u32 = {OP_TOKEN};\npub const STEP_CHECK_DEPTH_MAX: u32 = {CHECK_DEPTH_MAX};\npub const STEP_CHECK_DEPTH_POS: u32 = {CHECK_DEPTH_POS};\npub const STEP_CHECK_END: u32 = {CHECK_END};\npub const STEP_CHECK_LAST: u32 = {CHECK_LAST};\n",
+        "/// `run_step`'s record classes: each byte the step tests its own, the rest the last.\npub static STEP_CLASS: [u8; 256] = [{}];\n\n/// The record classes' count.\npub const STEP_CLASSES: usize = {};\n\n/// `run_step` as a table (`compiler::bitlex_rust::one_loop::table`): from each place, by its record's class and the\n/// next one's, a word: its next place (`STEP_POP`: its level closed; past the places: refused, the file's end), its\n/// tests (`STEP_CHECK_*`, from bit 6), the file's last record's class they want (from bit 10), its nodes' ops (4 bits\n/// each from bit 16).\npub static STEP_TABLE: [u32; {}] = [{}];\n\n/// The table's encoding.\npub const STEP_POP: u32 = {POP};\npub const STEP_OP_CHILD: u32 = {OP_CHILD};\npub const STEP_OP_CHILD_PREV: u32 = {OP_CHILD_PREV};\npub const STEP_OP_OPEN: u32 = {OP_OPEN};\npub const STEP_OP_CLOSE: u32 = {OP_CLOSE};\npub const STEP_OP_TOKEN: u32 = {OP_TOKEN};\npub const STEP_CHECK_DEPTH_MAX: u32 = {CHECK_DEPTH_MAX};\npub const STEP_CHECK_DEPTH_POS: u32 = {CHECK_DEPTH_POS};\npub const STEP_CHECK_END: u32 = {CHECK_END};\npub const STEP_CHECK_LAST: u32 = {CHECK_LAST};\n",
         class.join(", "),
         t.classes,
         t.words.len(),
