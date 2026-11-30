@@ -1,146 +1,145 @@
 #!/usr/bin/env node
-// The plan step of a release-prep run (docs/release.md, "Release-prep pull request"): decides what the run checks and
-// merges main into the prep branch, so the model step starts from a tree that already holds main's changes.
-// It writes <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `since`, `stable`,
-// `base` and `prep` (the prep pull request it started from, or empty). The push job runs it again in its own checkout
-// and gives push.mjs that plan.json, never the agent job's; the agent job's `base` and `prep` let push.mjs tell when
-// the prep pull request changed between the jobs.
+// The plan step of a release-prep run (docs/release.md, "Release pull request"), in the agent job, which holds no write
+// token. It reads the open Release pull request, the status comment the app's bot keeps on it, the previous run's edit
+// set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
+// previous edit set applied to the work tree, so the model starts from the agent's last commit made again.
+// It writes <out-dir>/plan.json, which the model step and export.mjs read, and the GitHub outputs `kind`, `head` and
+// `release` (empty when there is none). The push job never reads this plan: push.mjs reads the Release pull request
+// itself, and treats the run as stale when its head is not this plan's `head`.
 //
-// Running the CLI switches the checkout to a local release-prep/main, and may leave a merge of main in progress (the
-// push step's commit concludes it). It needs origin/main, origin/release-prep/main (when the prep pull request is
-// open) and the history back to the watermark fetched: no shallow clone. gh and npm must be available.
-// RELEASE_PREP_HEAD names the commit on main the run checks through and merges (default origin/main): the workflow
-// passes the triggering commit to both its jobs, so they reach the same merged tree. It must be on origin/main.
+// Kinds: "skip" (no open Release pull request), "foreign" (a commit by someone else is on top of the Release commit;
+// the push step says so in the status comment), "reproduce" (nothing relevant merged since the last run: the previous
+// edit set is the output, without a model call), "incremental" and "full".
+//
+// RELEASE_PREP_PREVIOUS names the previous run's edit set as the workflow downloaded it (absent or unreadable: none);
+// it is used only when its digest is the status comment's. RELEASE_PREP_FULL=true asks for a full pass. It needs the
+// history of main back to the last watermark (no shallow clone), origin/main fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mergedPullRequests, PREP_BRANCH, readStableMark, readWatermark, RELEASE_BRANCH, runKind } from "./rules.mjs";
-
-/** Where the prep branch comes from: "merge" into the open prep pull request's branch, else "fresh" from main; null when skipped. */
-const branchBase = (kind, startedFrom) => (kind === "skip" ? null : startedFrom?.state === "OPEN" ? "merge" : "fresh");
+import { applyEdits, editSetDigest } from "./edits.mjs";
+import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
+import { mergedPullRequests, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests } from "./rules.mjs";
 
 /**
- * What a run does, from what the CLI gathered: the watermark and last stable version the prep pull request recorded,
- * main's `head`, `log` (first-parent `%H\t%s` since the watermark), each merged pull request's head branch, whether a
- * full run was asked for, the npm `stable` version, and the `conflicts` the CLI's merge of main found (empty when it
- * did not merge). A merge conflict only matters to a run that has work, so a skipped run stays skipped. `startedFrom`
- * is the prep pull request the run read: an open one is merged into (`base` "merge"); a merged or closed one, or none,
- * starts a fresh branch from main (`base` "fresh"); a skipped run has no base. A head branch that is not this
- * repository's (a fork's) never counts as the prep or Release branch: the CLI passes it as `fork:<name>`.
+ * The previous run's edit set from the `text` of the file the workflow downloaded (null: none), when it is a JSON array
+ * whose digest is `digest`, the status comment's; else null, and the run is a full pass.
  */
-export function planRun({ watermark, head, log, heads, full, stable, lastStable, conflicts, startedFrom = null }) {
-  const merged = mergedPullRequests(log).map(({ number }) => ({ number, head: heads.get(number) }));
-  const prs = merged.filter((pr) => pr.head !== PREP_BRANCH && pr.head !== RELEASE_BRANCH).map((pr) => pr.number);
-  // Without a recorded stable version the run cannot tell whether it moved, so it checks everything.
-  const kind = runKind({ merged, full: full || watermark === null, stableMoved: lastStable !== stable });
-  return { kind: kind !== "skip" && conflicts.length > 0 ? "conflict" : kind, since: watermark ?? "", prs, stable, conflicts: kind === "skip" ? [] : conflicts, base: branchBase(kind, startedFrom) };
+export function previousEditSet(text, digest) {
+  if (text === null || digest === null) return null;
+  try {
+    const edits = JSON.parse(text);
+    return Array.isArray(edits) && editSetDigest(edits) === digest ? edits : null;
+  } catch {
+    return null;
+  }
 }
 
-/* v8 ignore start: the CLI shell over planRun, exercised by running it against the repository. */
-const run = (command, args) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
-const git = (...args) => run("git", args);
-const gh = (...args) => JSON.parse(run("gh", args));
+/**
+ * What a run does, from what the CLI gathered: the Release pull request's `commits` (`releaseCommits`, null with none
+ * open), the `since` watermark and `lastStable` version the status comment recorded (null without), npm's `stable`,
+ * whether a `full` pass was asked for, the `previous` edit set (null: none) and its `previousDigest`, the pull requests
+ * `merged` on main since the watermark (each with its head branch and changed files), and the previous edits `stale`
+ * on the Release commit. A `since` of null (none recorded, or not an ancestor of the watermark) makes the run full.
+ */
+export function planRun({ commits, since, lastStable, stable, full, previous, previousDigest, merged, stale }) {
+  if (commits === null) return { kind: "skip" };
+  if (commits.kind === "foreign") return { kind: "foreign", head: commits.head };
+  const prs = relevantPullRequests(merged).map(({ number }) => number);
+  // Without a watermark to start from, the merges since the last run are unknown, so the run checks everything.
+  const kind = planKind({ full: full || since === null, previous: previous !== null, stableMoved: lastStable !== stable, prs, stale });
+  const { head, release, watermark } = commits;
+  return { kind, since: since ?? "", watermark, head, release, prs, stable, stale, previousDigest: previous === null ? "" : previousDigest };
+}
 
-/** Whether `attempt` succeeds (a command that exits non-zero is false). */
-function succeeds(attempt) {
+/* v8 ignore start: the CLI shell over planRun, exercised by running it against a throwaway repository. */
+/** The most a file read from git may hold, in bytes. */
+const READ_LIMIT = 256 * 1024 * 1024;
+const output = (command, args) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: READ_LIMIT });
+const run = (command, args) => output(command, args).trim();
+const git = (args) => run("git", args);
+const gh = (args) => JSON.parse(run("gh", args));
+
+/** Whether `git args` exits 0, its output discarded. */
+function gitOk(args) {
   try {
-    attempt();
+    execFileSync("git", args, { stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
 }
 
-/** The prep pull request a run starts from: the open one, else the last merged one, else null. A fork's is never one. */
-function startingPull() {
-  const pulls = (state) => gh("pr", "list", "--head", PREP_BRANCH, "--state", state, "--limit", "20", "--json", "number,body,state,isCrossRepository").filter((pull) => !pull.isCrossRepository);
-  return pulls("open")[0] ?? pulls("merged")[0] ?? null;
+/** A reader of the text of a file in `commit`, untrimmed, or null where the path is no file there. */
+const textIn = (commit) => (path) => (gitOk(["cat-file", "-e", `${commit}:${path}`]) && git(["cat-file", "-t", `${commit}:${path}`]) === "blob" ? output("git", ["show", "--no-textconv", `${commit}:${path}`]) : null);
+
+/** The text of the file at `path`, or null when it cannot be read. */
+function readable(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
 }
 
-/** A pull request's head branch as `planRun` reads it: a fork's is prefixed, so it is never the prep or Release branch. */
+/** A pull request's head branch as `relevantPullRequests` reads it: a fork's is prefixed, so it is never the Release branch. */
 function headBranch(number) {
-  const { headRefName, isCrossRepository } = gh("pr", "view", String(number), "--json", "headRefName,isCrossRepository");
+  const { headRefName, isCrossRepository } = gh(["pr", "view", String(number), "--json", "headRefName,isCrossRepository"]);
   return isCrossRepository ? `fork:${headRefName}` : headRefName;
 }
 
-/** The npm `latest` of core. */
-function npmStable() {
-  const { latest } = JSON.parse(run("npm", ["view", "@neralabs/rerail", "dist-tags", "--json"]));
-  if (typeof latest !== "string" || latest === "") throw new Error("npm has no `latest` dist-tag for @neralabs/rerail");
-  return latest;
+/** The pull requests merged on main from `since` (exclusive) through `watermark`, each with its head branch and changed files. */
+function mergedSince(since, watermark) {
+  if (since === null) return [];
+  const log = git(["log", "--first-parent", "--format=%H%x09%s", `${since}..${watermark}`]);
+  return mergedPullRequests(log).map((pr) => ({
+    ...pr,
+    head: headBranch(pr.number),
+    files: run("git", ["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", pr.sha]).split("\0").filter((path) => path !== ""),
+  }));
 }
 
-/** The commit on main the run checks through: RELEASE_PREP_HEAD, which must be on origin/main, else origin/main. */
-function mainHead() {
-  const main = git("rev-parse", "refs/remotes/origin/main");
-  const asked = process.env.RELEASE_PREP_HEAD;
-  if (asked === undefined || asked === "") return main;
-  const head = git("rev-parse", "--verify", `${asked}^{commit}`);
-  if (!succeeds(() => git("merge-base", "--is-ancestor", head, main))) throw new Error(`RELEASE_PREP_HEAD ${asked} is not on origin/main`);
-  return head;
-}
+/** The status comment's watermark when it is on the way to `watermark`, else null (the run is then full). */
+const usableSince = (since, watermark) => (since !== null && gitOk(["merge-base", "--is-ancestor", since, watermark]) ? since : null);
 
-/** What `planRun` takes, gathered from GitHub, npm and git. */
-function gatherInput() {
-  const pull = startingPull();
-  const watermark = pull === null ? null : readWatermark(pull.body);
-  const head = mainHead();
-  const log = watermark === null ? "" : git("log", "--first-parent", "--format=%H%x09%s", `${watermark}..${head}`);
-  const heads = new Map(mergedPullRequests(log).map(({ number }) => [number, headBranch(number)]));
-  return {
-    pull,
-    input: {
-      watermark,
-      head,
-      log,
-      heads,
-      full: process.env.RELEASE_PREP_FULL === "true",
-      stable: npmStable(),
-      lastStable: pull === null ? null : readStableMark(pull.body),
-      conflicts: [],
-      startedFrom: pull === null ? null : { number: pull.number, state: pull.state },
-    },
-  };
-}
-
-/**
- * Puts the checkout on a local prep branch holding main's `head`. "merge": the open prep pull request's branch with
- * `head` merged in; returns the files that conflict (the merge is then aborted), else none. "fresh": a new branch at
- * `head`; a leftover origin/release-prep/main is never overwritten.
- */
-function mergeMain(base, head) {
-  const remote = `origin/${PREP_BRANCH}`;
-  const remoteExists = succeeds(() => git("rev-parse", "--verify", "--quiet", `refs/remotes/${remote}`));
-  if (base === "fresh") {
-    if (remoteExists) throw new Error(`${remote} exists but no prep pull request is open: delete the branch ${PREP_BRANCH} on the remote`);
-    git("switch", "--no-track", "-C", PREP_BRANCH, head);
-    return [];
+/** Writes `files` (path to text, null: deleted) into the work tree. Each is a path release prep edits, as push.mjs applied it. */
+function writeFiles(files) {
+  for (const [path, content] of files) {
+    const refusal = prepPathRefusal(path);
+    if (refusal !== null) throw new Error(`the previous edit set changes a path release prep does not edit: ${refusal}`);
+    if (content === null) rmSync(path, { force: true });
+    else {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
   }
-  if (!remoteExists) throw new Error(`the prep pull request is open but ${remote} is not fetched`);
-  git("switch", "--no-track", "-C", PREP_BRANCH, remote);
-  try {
-    git("merge", "--no-commit", "--no-ff", head);
-    return [];
-  } catch (error) {
-    const conflicts = git("diff", "--name-only", "--diff-filter=U").split("\n").filter((path) => path !== "");
-    if (conflicts.length === 0) throw error;
-    git("merge", "--abort");
-    return conflicts;
-  }
+}
+
+/** The plan of a run with an open Release pull request `pull` whose commits are `commits`; checks the Release commit out with the previous edit set applied. */
+function releasePlan(pull, commits) {
+  const { markers } = statusComments(gh, pull);
+  const body = markers?.body ?? "";
+  const since = usableSince(readWatermark(body), commits.watermark);
+  const previousDigest = readDigest(body);
+  const previous = previousEditSet(process.env.RELEASE_PREP_PREVIOUS ? readable(process.env.RELEASE_PREP_PREVIOUS) : null, previousDigest);
+  git(["checkout", "--quiet", "--detach", commits.release]);
+  const { files, stale } = previous === null ? { files: new Map(), stale: [] } : applyEdits(textIn(commits.release), previous);
+  writeFiles(files);
+  const input = { commits, since, lastStable: readStableMark(body), stable: npmStable(run), full: process.env.RELEASE_PREP_FULL === "true", previous, previousDigest, merged: mergedSince(since, commits.watermark), stale };
+  return { ...planRun(input), mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
 }
 
 function main(outDir) {
-  const { pull, input } = gatherInput();
-  let plan = planRun(input);
-  if (plan.kind !== "skip") plan = planRun({ ...input, conflicts: mergeMain(plan.base, input.head) });
-  const mergedTree = plan.kind === "incremental" || plan.kind === "full" ? git("write-tree") : null;
+  process.chdir(git(["rev-parse", "--show-toplevel"]));
+  const pull = openReleasePull(gh);
+  const commits = pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid);
+  const plan = commits?.kind === "release" ? releasePlan(pull, commits) : planRun({ commits });
   mkdirSync(outDir, { recursive: true });
-  const startedFrom = { number: pull?.number ?? null, state: pull?.state ?? null };
-  writeFileSync(join(outDir, "plan.json"), `${JSON.stringify({ ...plan, head: input.head, mergedTree, startedFrom }, null, 2)}\n`);
-  const outputs = `kind=${plan.kind}\nsince=${plan.since}\nstable=${plan.stable}\nbase=${plan.base ?? ""}\nprep=${startedFrom.number ?? ""}\n`;
+  writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+  const outputs = `kind=${plan.kind}\nhead=${plan.head ?? ""}\nrelease=${plan.release ?? ""}\n`;
   if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, outputs);
   else process.stdout.write(outputs);
 }
@@ -148,6 +147,6 @@ function main(outDir) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const outDir = process.argv[2];
   if (outDir === undefined) throw new Error("usage: node scripts/release/prep/plan.mjs <out-dir>");
-  main(outDir);
+  main(resolve(outDir));
 }
 /* v8 ignore stop */

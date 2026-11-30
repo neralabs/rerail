@@ -1,34 +1,92 @@
-// The rules the release-prep run decides by (docs/release.md, "Release-prep pull request"): the watermark in the prep
-// pull request's description, the merged pull requests since it, whether a run has work, and the paths and package.json
-// keys the agent may edit. Pure and without dependencies, so the plan and push steps call it before `npm ci`.
-import { SHIPPED_FROM_NOT_SHIPPED } from "../core-paths.mjs";
+// The rules the release-prep run decides by (docs/release.md, "Release pull request"): which commits on the Release
+// pull request are the Release commit and the agent's commit, the markers in the status comment the app's bot keeps on
+// it, the merged pull requests a run checks, what kind of run it is, and the paths and package.json keys the agent may
+// edit. Pure and without dependencies beyond core-paths.mjs, so the plan and push steps decide with them before acting.
+import { shipsWithCore, SHIPPED_FROM_NOT_SHIPPED } from "../core-paths.mjs";
 
-/** The branch the draft release-prep pull request is kept on. */
-export const PREP_BRANCH = "release-prep/main";
-
-/** The branch the Release pull request is kept on (release-version.mjs). */
+/** The branch the Release pull request is kept on (release-pr.yml). */
 export const RELEASE_BRANCH = "changeset-release/main";
 
-const WATERMARK = /<!-- release-prep-through: ([0-9a-f]{40}) -->/u;
+/** The git author name and GitHub login of the neralabs-ci app's bot, which writes the Release commit, the agent's commit and the status comment. */
+export const RELEASE_BOT = "neralabs-ci[bot]";
 
-/** The commit on main a prep pull request description says its checks run through, or null with no marker. */
-export const readWatermark = (body) => body.match(WATERMARK)?.[1] ?? null;
+/** The subject of the Release commit release-pr.yml writes. */
+const RELEASE_SUBJECT = "Release";
 
-/** `body` with its watermark marker set to `sha`: replaced where it is, appended where it is not. */
-export function withWatermark(body, sha) {
-  const marker = `<!-- release-prep-through: ${sha} -->`;
-  return WATERMARK.test(body) ? body.replace(WATERMARK, () => marker) : `${body}\n\n${marker}`;
+/** The subject of the agent's commit, naming the first 10 characters of the watermark (the commit on main the run checked through). */
+export const agentCommitSubject = (watermark) => `Release prep through ${watermark.slice(0, 10)}`;
+
+const AGENT_SUBJECT = /^Release prep through [0-9a-f]{10}$/u;
+
+/** A marker the status comment holds: `<!-- release-prep-<name>: <value> -->`, read and set by `value`'s shape. */
+function marker(name, value) {
+  const pattern = new RegExp(`<!-- release-prep-${name}: (${value}) -->`, "u");
+  return {
+    read: (body) => body.match(pattern)?.[1] ?? null,
+    /** `body` with the marker set to `text`: replaced where it is, appended where it is not. */
+    write: (body, text) => {
+      const line = `<!-- release-prep-${name}: ${text} -->`;
+      return pattern.test(body) ? body.replace(pattern, () => line) : `${body}\n\n${line}`;
+    },
+  };
 }
 
-const STABLE_MARK = /<!-- release-prep-stable: ([^ ]+) -->/u;
+const WATERMARK = marker("through", "[0-9a-f]{40}");
+const STABLE = marker("stable", "[^ ]+");
+const DIGEST = marker("digest", "[0-9a-f]{64}");
 
-/** The stable core version a prep pull request description says the last run saw, or null with no marker. */
-export const readStableMark = (body) => body.match(STABLE_MARK)?.[1] ?? null;
+/** The commit on main the status comment says the last run checked through, or null with no marker. */
+export const readWatermark = WATERMARK.read;
+/** `body` with its watermark marker set to `sha`. */
+export const withWatermark = WATERMARK.write;
+/** The stable core version the status comment says the last run saw, or null with no marker. */
+export const readStableMark = STABLE.read;
+/** `body` with its stable marker set to `version`. */
+export const withStableMark = STABLE.write;
+/** The digest (`editSetDigest`) of the edit set the last run pushed, or null with no marker. */
+export const readDigest = DIGEST.read;
+/** `body` with its digest marker set to `digest`. */
+export const withDigest = DIGEST.write;
 
-/** `body` with its stable marker set to `version`: replaced where it is, appended where it is not. */
-export function withStableMark(body, version) {
-  const marker = `<!-- release-prep-stable: ${version} -->`;
-  return STABLE_MARK.test(body) ? body.replace(STABLE_MARK, () => marker) : `${body}\n\n${marker}`;
+/**
+ * The status comment among a pull request's `comments` (`{ id, author, body, createdAt }`, as the REST API's issue
+ * comments give them): the newest one `bot` wrote that holds a watermark marker, or null. A comment anyone else wrote
+ * is never one, whatever it holds.
+ */
+export function statusComment(comments, bot) {
+  const held = comments.filter((comment) => comment.author === bot && readWatermark(comment.body ?? "") !== null);
+  return held.reduce((newest, comment) => (newest === null || comment.createdAt >= newest.createdAt ? comment : newest), null);
+}
+
+/** One line of `git log --first-parent -2 --format=%H%x09%P%x09%an%x09%s`: a commit, its parents, author and subject. */
+function commitLine(line) {
+  const [sha = "", parents = "", author = "", ...subject] = line.split("\t");
+  return { sha, parents: parents.split(" ").filter((parent) => parent !== ""), author, subject: subject.join("\t") };
+}
+
+const isRelease = (commit, bot) => commit !== undefined && commit.author === bot && commit.subject === RELEASE_SUBJECT && commit.parents.length === 1;
+
+/** Whether `head` is `bot`'s agent commit with `parent` as its one parent. */
+const isAgentOn = (head, parent, bot) => head.author === bot && AGENT_SUBJECT.test(head.subject) && head.parents.length === 1 && head.parents[0] === parent?.sha;
+
+/** The Release commit of a branch whose tip is `head` over `parent`: the head itself, the parent under the agent's commit, or null. */
+function releaseOf(head, parent, bot) {
+  if (isRelease(head, bot)) return head;
+  return isAgentOn(head, parent, bot) && isRelease(parent, bot) ? parent : null;
+}
+
+/**
+ * Which commits the Release pull request's head is, from `git log --first-parent -2 --format=%H%x09%P%x09%an%x09%s
+ * <head>`: `{ kind: "release", head, release, watermark }` when the head is `bot`'s Release commit, or `bot`'s agent
+ * commit right on top of it (then `release` is the head's parent); the watermark is the Release commit's parent, main's
+ * tip when release-pr.yml rebuilt the branch. Anything else on top, a person's commit included, is
+ * `{ kind: "foreign", head }`.
+ */
+export function releaseCommits(log, bot) {
+  const [head, parent] = log.split("\n").filter((line) => line !== "").map(commitLine);
+  if (head === undefined) throw new Error("the Release pull request's head is not in git log's output");
+  const release = releaseOf(head, parent, bot);
+  return release === null ? { kind: "foreign", head: head.sha } : { kind: "release", head: head.sha, release: release.sha, watermark: release.parents[0] };
 }
 
 /**
@@ -43,13 +101,36 @@ export function mergedPullRequests(log) {
   });
 }
 
+/** Paths that are relevant to release prep though they do not ship with core: release notes, docs, skills and the packs. */
+const RELEVANT = [/^packs\//u, /^docs\//u, /^skills\//u, /^plugins\/[^/]+\/skills\//u, /^\.changelog\//u, /^\.changeset\//u, /^(?:context7\.json|README\.md)$/u];
+
+/** Whether a change to `path` can change what release prep checks: it ships with core, or it is a pack, a doc, a skill, or release notes. */
+export const relevantPath = (path) => shipsWithCore(path) || RELEVANT.some((pattern) => pattern.test(path));
+
 /**
- * What a run does: "full" when asked (`full`) or when the stable release moved (`stableMoved`), "incremental" when a
- * pull request other than the prep and Release pull requests merged (`merged`, each with its head branch), else "skip".
+ * The merged pull requests (`mergedPullRequests`, each with its `head` branch and the `files` its commit changed) a run
+ * checks: those that changed a relevant path, less a merge of the Release pull request itself. A fork's head branch
+ * is never the Release branch: the CLI passes it as `fork:<name>`.
  */
-export function runKind({ merged, full, stableMoved }) {
-  if (full || stableMoved) return "full";
-  return merged.some(({ head }) => head !== PREP_BRANCH && head !== RELEASE_BRANCH) ? "incremental" : "skip";
+export const relevantPullRequests = (merged) => merged.filter(({ head, files }) => head !== RELEASE_BRANCH && files.some(relevantPath));
+
+/**
+ * What a run with an open Release pull request does: "full" when asked (`full`), with no previous edit set to start from
+ * (`previous` false), or when the stable release moved (`stableMoved`); "reproduce", without a model call, when no
+ * relevant pull request merged (`prs` empty) and no previous edit was `stale`; else "incremental".
+ */
+export function planKind({ full, previous, stableMoved, prs, stale }) {
+  if (full || !previous || stableMoved) return "full";
+  return prs.length === 0 && stale.length === 0 ? "reproduce" : "incremental";
+}
+
+/**
+ * `name` (a path, or a package.json key, from the agent's untrusted edit set) as a reason shows it in backticks on one
+ * line of the status comment: each control character, backtick, `<` and `>` as `?`, and at most 200 characters.
+ */
+export function shown(name) {
+  const plain = name.replace(/[\u0000-\u001F\u007F-\u009F`<>]/gu, "?");
+  return plain.length > 200 ? `${plain.slice(0, 199)}…` : plain;
 }
 
 /** The paths release prep may edit: a file named so, or one of a pattern's shape. A package.json is left to `packageJsonRefusal`. */
@@ -63,8 +144,11 @@ const EDITABLE_PATHS = [
   /^plugins\/[^/]+\/skills\/.*\.md$/u,
 ];
 
-/** Whether `path` leaves its folder (a `..` segment, or an absolute path), so its shape says nothing of where it lands. */
-const escapes = (path) => path.startsWith("/") || path.split("/").includes("..");
+/**
+ * Whether `path` leaves its folder or is not plainly one path: an absolute path, a `.`, `..` or empty segment, or a
+ * control character, so its shape says nothing of where it lands.
+ */
+const escapes = (path) => path.startsWith("/") || /[\u0000-\u001F\u007F]/u.test(path) || path.split("/").some((segment) => segment === ".." || segment === "." || segment === "");
 
 /**
  * Why release prep may not edit `path`, or null. It edits prose and release data only: changelogs and their entries,
@@ -73,7 +157,7 @@ const escapes = (path) => path.startsWith("/") || path.split("/").includes("..")
 export const prepPathRefusal = (path) =>
   !escapes(path) && !SHIPPED_FROM_NOT_SHIPPED.some((shipped) => path.startsWith(shipped)) && EDITABLE_PATHS.some((editable) => editable.test(path))
     ? null
-    : `\`${path}\` is not a path release prep edits (docs/release.md, "Release-prep pull request")`;
+    : `\`${shown(path)}\` is not a path release prep edits (docs/release.md, "Release pull request")`;
 
 /** The package.json keys release prep may change. */
 const EDITABLE_KEYS = ["keywords", "repository"];
@@ -85,8 +169,5 @@ const EDITABLE_KEYS = ["keywords", "repository"];
 export function packageJsonRefusal(before, after) {
   const [was, now] = [before, after].map((text) => Object.fromEntries(Object.entries(JSON.parse(text)).filter(([key]) => !EDITABLE_KEYS.includes(key))));
   const key = [...new Set([...Object.keys(was), ...Object.keys(now)])].find((name) => JSON.stringify(was[name]) !== JSON.stringify(now[name]));
-  return key === undefined ? null : `package.json \`${key}\` is not a key release prep edits (docs/release.md, "Release-prep pull request")`;
+  return key === undefined ? null : `package.json \`${shown(key)}\` is not a key release prep edits (docs/release.md, "Release pull request")`;
 }
-
-/** The title of the release-prep pull request for core `version`. */
-export const prepTitle = (version) => `Release prep: ${version}`;

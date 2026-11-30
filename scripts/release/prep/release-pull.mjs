@@ -1,0 +1,57 @@
+// The Release pull request as the plan and push steps of a release-prep run read it (docs/release.md, "Release pull
+// request"): the open one on this repository's Release branch, the commits on its head, the status comment the app's
+// bot keeps on it, and the stable core version. Each function takes the step's own runners, so the push step reads
+// with its hardened git: `git(args)` returns trimmed output, `gitOk(args)` whether git exits 0, `gh(args)` parsed JSON.
+import { RELEASE_BOT, RELEASE_BRANCH, releaseCommits, statusComment } from "./rules.mjs";
+
+/* v8 ignore start: reads GitHub, npm and git, exercised by running plan.mjs and push.mjs against a throwaway repository. */
+/** The first of `pulls` from this repository's own branch, or null: a fork's pull request is never the Release one. */
+const ownPull = (pulls) => pulls.find((pull) => !pull.isCrossRepository) ?? null;
+
+/** The Release pull requests on this repository's Release branch in `state`, newest first. */
+const releasePulls = (gh, state) => gh(["pr", "list", "--head", RELEASE_BRANCH, "--base", "main", "--state", state, "--limit", "20", "--json", "number,headRefOid,isCrossRepository"]);
+
+/** The open Release pull request (`{ number, headRefOid }`), or null. */
+export const openReleasePull = (gh) => ownPull(releasePulls(gh, "open"));
+
+/**
+ * The comments on pull request `number`, as `statusComment` reads them. The REST API's, not GraphQL's: it names an app's
+ * bot by its login with `[bot]`, and gives the id a comment is edited by.
+ */
+function comments(gh, number) {
+  const pages = gh(["api", "--paginate", "--slurp", `repos/{owner}/{repo}/issues/${number}/comments`]);
+  return pages.flat().map((comment) => ({ id: comment.id, author: comment.user?.login ?? "", body: comment.body ?? "", createdAt: comment.created_at ?? "" }));
+}
+
+/**
+ * The status comment the run reads its markers from: `open`, the one on the open Release pull request `pull` (null with
+ * none), and `markers`, that one or, with none, the last merged Release pull request's (null with neither).
+ */
+export function statusComments(gh, pull) {
+  const open = statusComment(comments(gh, pull.number), RELEASE_BOT);
+  if (open !== null) return { open, markers: open };
+  const merged = ownPull(releasePulls(gh, "merged"));
+  return { open: null, markers: merged === null ? null : statusComment(comments(gh, merged.number), RELEASE_BOT) };
+}
+
+/**
+ * The Release pull request's commits (`releaseCommits`) from its `head`, which `fetch(head)` fetches when the checkout
+ * lacks it. Throws unless the watermark is on origin/main: the Release commit is release-pr.yml's, built on main.
+ */
+export function headCommits({ git, gitOk, fetch }, head) {
+  if (!/^[0-9a-f]{40}$/u.test(head)) throw new Error(`the Release pull request's head is not a commit: ${head}`);
+  if (!gitOk(["cat-file", "-e", `${head}^{commit}`])) fetch(head);
+  const commits = releaseCommits(git(["log", "--first-parent", "-2", "--format=%H%x09%P%x09%an%x09%s", head]), RELEASE_BOT);
+  if (commits.kind === "release" && !gitOk(["merge-base", "--is-ancestor", commits.watermark, "refs/remotes/origin/main"])) {
+    throw new Error(`the Release commit ${commits.release} is not built on origin/main (its parent ${commits.watermark} is not on it)`);
+  }
+  return commits;
+}
+
+/** The npm `latest` of core: the stable release. */
+export function npmStable(run) {
+  const { latest } = JSON.parse(run("npm", ["view", "@neralabs/rerail", "dist-tags", "--json"]));
+  if (typeof latest !== "string" || latest === "") throw new Error("npm has no `latest` dist-tag for @neralabs/rerail");
+  return latest;
+}
+/* v8 ignore stop */
