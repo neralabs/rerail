@@ -984,6 +984,14 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2017 Toru Nagashima", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
+# The JavaScript pack's reference table of ESLint's irregular whitespace, generated from the rule's JSON original and
+# kept beside its scripts (no rule includes it), annotated as the JavaScript pack's rules.
+[[annotations]]
+path = "docs/rule-syntax/packs/javascript/eslint-no-irregular-whitespace.chars.rerail"
+precedence = "override"
+SPDX-FileCopyrightText = ["OpenJS Foundation and other contributors, <www.openjsf.org>", "2026 Nera Software Inc."]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"
+
 # The coding agents' logos in the README's "Works with" badges: LobeHub's icons for Claude Code, Codex, Cursor and Pi,
 # oh-my-pi's own icon for OMP, each inside a badge drawn by shields.io. The names and logos are their owners' trademarks.
 [[annotations]]

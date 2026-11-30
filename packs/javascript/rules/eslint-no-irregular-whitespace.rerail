@@ -34,8 +34,9 @@ separator(d, l, c) :- run(W), match("[\\x{2028}\\x{2029}]", W), docof(W, d), lin
 // found(W): W is a run of irregular whitespace, or one line separator, on a physical line. match_all gives one row
 // per run, reading each line once, left to right; W is the run itself, so the finding is at its first character.
 // The two classes are ESLint's IRREGULAR_WHITESPACE and IRREGULAR_LINE_TERMINATORS, the JSON's 24 code points
-// (eslint-no-irregular-whitespace.chars.rerail lists them; check-eslint-no-irregular-whitespace.py checks this regex
-// against it). The group name must be in the literal, so the regex is written out.
+// (docs/rule-syntax/packs/javascript/eslint-no-irregular-whitespace.chars.rerail lists them;
+// check-eslint-no-irregular-whitespace.py checks this regex against it). The group name must be in the literal, so the
+// regex is written out.
 .decl run(w: span)
 run(W) :- src_line(_, _, sp), match_all(
     "(?<W>[\\x{0B}\\x{0C}\\x{85}\\x{FEFF}\\x{A0}\\x{1680}\\x{180E}\\x{2000}-\\x{200B}\\x{202F}\\x{205F}\\x{3000}]+|[\\x{2028}\\x{2029}])",

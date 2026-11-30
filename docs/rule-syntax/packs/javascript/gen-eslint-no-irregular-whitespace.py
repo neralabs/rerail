@@ -1,4 +1,4 @@
-"""Writes packs/javascript/rules/lib/eslint-no-irregular-whitespace.chars.rerail from the character classes of the
+"""Writes eslint-no-irregular-whitespace.chars.rerail, beside this script, from the character classes of the
 policy JSON, the original originals/eslint-no-irregular-whitespace.json.
     python3 docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py
 Each row is one code point: irregular(cp, re, what). re is a regex fragment matching that one character: the
@@ -7,7 +7,7 @@ import json, os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JSON = os.path.join(HERE, "originals", "eslint-no-irregular-whitespace.json")
-OUT = os.path.normpath(os.path.join(HERE, "../../../../packs/javascript/rules/lib/eslint-no-irregular-whitespace.chars.rerail"))
+OUT = os.path.join(HERE, "eslint-no-irregular-whitespace.chars.rerail")
 
 
 def classes():

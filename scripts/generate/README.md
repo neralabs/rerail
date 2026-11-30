@@ -147,7 +147,7 @@ table against the original. They need Python 3 and nothing else unless the row n
 
 | Generated file | Generator | Command |
 |---|---|---|
-| `packs/javascript/rules/lib/eslint-no-irregular-whitespace.chars.rerail` | `docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py` | `python3 docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py` |
+| `docs/rule-syntax/packs/javascript/eslint-no-irregular-whitespace.chars.rerail` | `docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py` | `python3 docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py` (a reference table no rule includes, kept beside its scripts: the rule writes its regex out, and the check script compares the two) |
 | `packs/javascript/rules/lib/unicorn-prefer-node-protocol.modules.rerail` | `docs/rule-syntax/packs/javascript/gen-unicorn-prefer-node-protocol.py` | `python3 docs/rule-syntax/packs/javascript/gen-unicorn-prefer-node-protocol.py` |
 | `packs/next/rules/lib/next-no-unwanted-polyfillio.facts.rerail` | `docs/rule-syntax/packs/next/gen-polyfillio.py` | `python3 docs/rule-syntax/packs/next/gen-polyfillio.py` |
 | `packs/node/rules/lib/n-no-deprecated-api.facts.rerail` | `docs/rule-syntax/packs/node/gen-node-tables.py` | `python3 docs/rule-syntax/packs/node/gen-node-tables.py --plugin <dir> --globals <file>`, `<dir>` eslint-plugin-n 18.4.1 unpacked (`npm pack eslint-plugin-n@18.4.1`), `<file>` the globals package's `globals.json`; the same run writes `n-no-unsupported-features-es-builtins.facts.rerail` |

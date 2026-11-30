@@ -20,10 +20,12 @@ written in `.rerail` from the start and keeps its layout, which the others now t
    Rerail pack's seven, 0721). There is one copy of each: the alternative, keeping the translations in the workbench
    and copying them into the packs, makes two files to keep equal, and the shipped one is the one that matters.
 2. **A table a translation includes is the pack's library.** The tables generated from the JSON rules (a `.rerail`
-   file with no `.policy` line: 19, in javascript, next, node, php, python, react and sql) were named
-   `<id>.<table>.rerail`, as a part is. They move to `packs/<pack>/rules/lib/`, as django's library does, and their
-   includes read `#include "lib/<file>"` (a pack's library file is found beside the including file). A part and a
-   table so never share a name pattern, and check 1 does not take a table for a part.
+   file with no `.policy` line: 18 that rules include, in javascript, next, node, php, python, react and sql) were
+   named `<id>.<table>.rerail`, as a part is. They move to `packs/<pack>/rules/lib/`, as django's library does, and
+   their includes read `#include "lib/<file>"` (a pack's library file is found beside the including file). A part and
+   a table so never share a name pattern, and check 1 does not take a table for a part. A generated table no rule
+   includes (`eslint-no-irregular-whitespace.chars.rerail`, which its rule's regex restates and its check script
+   compares) is no library: it stays a translation record, beside its scripts.
 3. **The originals are proof material.** No pack lists them, no catalog loads them, no package publishes them. They
    are the translation suite's original side, run through the product's path with `originals/` as the rules
    directory; the translation side runs the shipped `.rerail` files of `packs/<pack>/rules` (parts and library

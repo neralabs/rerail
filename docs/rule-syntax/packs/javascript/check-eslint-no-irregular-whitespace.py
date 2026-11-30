@@ -1,4 +1,4 @@
-"""Checks that packs/javascript/rules/lib/eslint-no-irregular-whitespace.chars.rerail says what the policy JSON (the
+"""Checks that eslint-no-irregular-whitespace.chars.rerail, beside this script, says what the policy JSON (the
 original originals/eslint-no-irregular-whitespace.json) says: the same code points in the same two classes, which the
 rule packs/javascript/rules/eslint-no-irregular-whitespace.rerail writes out too.
     python3 docs/rule-syntax/packs/javascript/check-eslint-no-irregular-whitespace.py"""
