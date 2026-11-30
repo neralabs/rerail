@@ -6,13 +6,12 @@
 # delivered) into the agent's artifacts folder, where the workflow downloads them for check-run.mjs. It allows
 # everything and never fails the hook.
 state="$HOME/rerail-cloud-ci"
-{
-  printf '{"at":"%s","payload":' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  cat
-  printf '}\n'
-} >>/tmp/cursor-hook-payloads.jsonl 2>/dev/null
+# This call's own payload, read once: the stop test reads it, not the shared log, which another hook may have appended
+# to meanwhile; and the log line goes out in one write, so hooks running at once don't interleave theirs.
+payload="$(cat)"
+printf '{"at":"%s","payload":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$payload" >>/tmp/cursor-hook-payloads.jsonl 2>/dev/null
 
-if tail -n 1 /tmp/cursor-hook-payloads.jsonl 2>/dev/null | grep -Eq '"hook_event_name": ?"stop"'; then
+if printf '%s' "$payload" | grep -Eq '"hook_event_name": ?"stop"'; then
   git status --short >"$state/git-status-turn-end.txt" 2>&1
 fi
 
