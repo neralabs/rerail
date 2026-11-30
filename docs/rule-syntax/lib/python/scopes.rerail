@@ -488,7 +488,7 @@ ann_root(t) :- kind(a, "assignment"), field(a, "type", t).
 // parsed_in(e, s): e is in the tree parsed from string annotation s, or from a string nested in one; s is the
 // outermost string. The tree has no ancestors of its own, so s's place stands for it: lookup (wstart) starts at
 // s's scope. A string that is part of an implicit concatenation is parsed as the whole; strings in `Literal[...]`
-// are values, not types, and are not parsed.
+// are values, not types, and so is `Annotated[T, ...]`'s metadata: neither is parsed.
 //   def f(x: "List['int']"): ...      parsed_in(<List>, <"List['int']">), parsed_in(<int>, <"List['int']">)
 .decl parsed_in(e: node, s: node) extensible   // python/python-03 adds the trees of nested strings it reads
 .decl ann_ctx(s: node)  // s is an annotation root or inside one: where a string annotation can stand
@@ -503,7 +503,7 @@ parsed_in(e, s0) :- !guest_policy("library", "off"), parsed_in(s, s0), ann_str(s
 str_node(s) :- kind(s, "string").
 str_node(s) :- kind(s, "concatenated_string").
 .decl ann_str(s: node)
-ann_str(s) :- (kind(s, "string") ; kind(s, "concatenated_string")), !concat_part(s), !literal_str(s).
+ann_str(s) :- (kind(s, "string") ; kind(s, "concatenated_string")), !concat_part(s), !literal_str(s), !meta_str(s).
 .decl concat_part(s: node)  // s is one of the strings of `"a" "b"`
 concat_part(s) :- kind(c, "concatenated_string"), child(c, s, _).
 .decl literal_str(s: node)  // s is inside the brackets of `Literal[...]` or `x.Literal[...]`
@@ -511,6 +511,25 @@ literal_str(s) :- kind(l, "subscript"), field(l, "value", v), (kind(v, "identifi
     text(v, t), (t = "Literal" ; suffix(".Literal", t)),
     within(s, l), !within(s, v).
 literal_str(s) :- kind(l, "generic_type"), child(l, v, 0), text(v, "Literal"), within(s, l).
+// meta_str(s): s is in the metadata of `Annotated[T, meta…]` (or `x.Annotated`): any argument after the first. In
+// Ruff `Annotated[(T, m)]` is the same tuple slice as `Annotated[T, m]`.
+//   x: Annotated[int, "doc"]          meta_str(<"doc">)
+.decl meta_str(s: node)
+meta_str(s) :- annotated_arg(_, a, i), i > 0, (s = a ; within(s, a)).
+.decl annotated_arg(l: node, a: node, i: number)  // a is the i-th argument of `Annotated[…]` l
+annotated_arg(l, a, i) :- annotated_written(l, a, i).
+annotated_arg(l, e, i) :- annotated_written(l, a, 0), !annotated_written(l, _, 1),
+    (t = a ; kind(a, "type"), child(a, t, 0)), kind(t, "tuple"), child(t, e, j), !kind(e, "comment"),
+    i = count : { child(t, b, k), k < j, !kind(b, "comment") }.
+.decl annotated_written(l: node, a: node, i: number)  // a is the i-th argument of `Annotated[…]` l, as written
+annotated_written(l, a, i) :- kind(l, "subscript"), field(l, "value", v), annotated_head(v), field(l, "subscript", a),
+    child(l, a, j), i = count : { field(l, "subscript", b), child(l, b, k), k < j }.
+annotated_written(l, a, i) :- kind(l, "generic_type"), child(l, v, 0), annotated_head(v), child(l, tp, 1),
+    kind(tp, "type_parameter"), child(tp, a, j), !kind(a, "comment"),
+    i = count : { child(tp, b, k), k < j, !kind(b, "comment") }.
+.decl annotated_head(v: node)
+annotated_head(v) :- (kind(v, "identifier") ; kind(v, "attribute")), text(v, t),
+    (t = "Annotated" ; suffix(".Annotated", t)).
 // type_checking_block(b): b is the body of `if TYPE_CHECKING:` (from typing or typing_extensions). Code there never
 // runs, so imports in it do not count as import-time (see python/imports' import_time).
 .decl type_checking_block(b: node)
