@@ -94,7 +94,16 @@ UKL_INLINE UklL ukl_g_up_v(UklL x, UklL before, uint32_t lane __UKL_PARAMS)
 }
 
 // The lanes where `x` is not 0, a bit a lane: one ballot.
+// On Metal at 16-bit lanes, each value through a shuffle of the lane's own (`xor 0`) before its test: the M3's and M5's
+// back ends read a carry out (`x >> 15` of a 16-bit mask, 0 or 1) as 0 in every lane of a ballot of it, though the lane
+// stored its right value, so no string's carry crossed a lane and WRITE_G refused the file (the M1 Max ran it right).
+// The shuffle is opaque to the fold: one a ballot. No other form tried was (a 32-bit argument, a mask, a test of the
+// bit, a barrier before it, Metal's optimization for size).
+#if defined(__METAL_VERSION__) && UKL_LANE_BITS == 16
+UKL_INLINE uint64_t ukl_g_ballot(ukl_lm x __UKL_PARAMS) { return (uint64_t)ukl_sg_ballot(ukl_sg_shuffle_xor((uint32_t)x, 0u __UKL_ARGS) != 0u __UKL_ARGS); }
+#else
 UKL_INLINE uint64_t ukl_g_ballot(ukl_lm x __UKL_PARAMS) { return (uint64_t)ukl_sg_ballot(x != 0u __UKL_ARGS); }
+#endif
 
 // The sum of `x` over the lanes before this one, and over every lane.
 UKL_INLINE uint32_t ukl_g_exclusive_sum(uint32_t x, uint32_t lane __UKL_PARAMS) { return ukl_sg_exclusive_sum(x, lane __UKL_ARGS); }
@@ -112,7 +121,8 @@ UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0w, uint64_t b1w, ukl_lm cin, uint3
     uint32_t b0 = (uint32_t)b0w, b1 = (uint32_t)b1w;
     uint32_t below = lane >= 32u ? ~0u : (1u << lane) - 1u;
     uint32_t fixed = ~(b0 ^ b1) & below;
-    uint32_t z = ukl_clz32(fixed);
+    // (`| 1u`: the same highest bit where any is fixed; no clz of 0, so no shift by 32, where none is.)
+    uint32_t z = ukl_clz32(fixed | 1u);
     uint32_t upto = fixed != 0u ? ~0u >> z : 0u;
     uint32_t v = fixed != 0u ? (b0 >> (31u - z)) & 1u : (uint32_t)cin;
     return (ukl_lm)(v ^ (ukl_popcount32(b0 & ~b1 & below & ~upto) & 1u));

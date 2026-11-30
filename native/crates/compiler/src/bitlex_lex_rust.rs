@@ -3016,12 +3016,15 @@ impl Gen<'_> {
         // the warp's stores (`w::put_exact`, `w::put_numbers`: the device's SIMD group writes each run out together).
         // The masks' shape (the device's `UKL_T1_SHAPE` 2, `w::put_mask`): the lane's block's records, each type's and
         // its newlines as masks, then its first record's and first newline's ranks, `slots` words of 16 bits a block.
+        // Only a live lane's: a lane past the chunk reads the chunk's last block as its own, and its masks (none, as
+        // its `lm`'s) at that block's place would race the live lane's (which store wins is the device's: the M1 Max
+        // kept the live lane's, the M3 and M5 the idle lanes').
         let slots = (nt + 4).next_multiple_of(2);
-        let _ = writeln!(out, "        if write {{\n            unsafe {{ w::put_mask(si, qb as u32, 0, {slots}, rec as u64) }};");
+        let _ = writeln!(out, "        if write {{\n            if live {{\n                unsafe {{ w::put_mask(si, qb as u32, 0, {slots}, rec as u64) }};");
         for t in 0..nt {
-            let _ = writeln!(out, "            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, ty_{t} as u64) }};", 1 + t);
+            let _ = writeln!(out, "                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, ty_{t} as u64) }};", 1 + t);
         }
-        let _ = writeln!(out, "            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, kept as u64) }};\n            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, first as u64) }};\n            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, nl_first as u64) }};", nt + 1, nt + 2, nt + 3);
+        let _ = writeln!(out, "                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, kept as u64) }};\n                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, first as u64) }};\n                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, nl_first as u64) }};\n            }}", nt + 1, nt + 2, nt + 3);
         let _ = writeln!(out, "            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane, qb as u32) }};");
         for t in 0..nt {
             let _ = writeln!(out, "            unsafe {{ w::put_numbers(types[{t}], tc_{t}, w::sum(k_{t}), tw_{t}, first, rec as u64, ty_{t} as u64, lane, qb as u32, {t}) }};");

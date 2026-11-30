@@ -402,7 +402,16 @@ impl MetalComputeFunctionLibrary {
                 eprintln!("RERAIL_METAL_SOURCE_DIR: {name}: {e}");
             }
         }
-        let lib = objc::rc::autoreleasepool(|| device.new_library_with_source(preprocessed_source, &metal::CompileOptions::new()));
+        let lib = objc::rc::autoreleasepool(|| {
+            let options = metal::CompileOptions::new();
+            // A debugging aid (`RERAIL_METAL_OPT_SIZE`): Metal's optimization for size
+            // (`MTLLibraryOptimizationLevelSize`), a different back end's shape, where a miscompile is suspected.
+            if std::env::var_os("RERAIL_METAL_OPT_SIZE").is_some() {
+                let o: &metal::CompileOptionsRef = &options;
+                let _: () = unsafe { objc::msg_send![o, setOptimizationLevel: 1isize] };
+            }
+            device.new_library_with_source(preprocessed_source, &options)
+        });
         let mtl_library = lib.map_err(|e| format!("Error compiling Metal library from source ({file_name_to_appear_in_error_messages}): {e}"))?;
         // Compiled: the device layer keeps no Metal form (the engine's Metal kernels are `rerail_accel_gpu::gpu::kernels`').
         crate::store::count(false);
