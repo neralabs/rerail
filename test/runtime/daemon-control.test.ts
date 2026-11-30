@@ -254,9 +254,10 @@ describe("Rerail daemon control", () => {
   /**
    * A daemon of this process's pid that daemon.json records, with `state` over what it says, and that holds the home in
    * its start (`holdHomeStarting`): its health answers 503, as one in its start does not answer, until `answer(pid)`,
-   * after which daemon.json names `pid`, this process's unless given, and its health answers as `pid`.
+   * after which daemon.json names `pid`, this process's unless given, and its health answers as `pid`. `port`: the one
+   * daemon.json records.
    */
-  async function recordedStartingDaemon(state: Partial<DaemonState> = {}): Promise<{ answer: (pid?: number) => void; close: () => void }> {
+  async function recordedStartingDaemon(state: Partial<DaemonState> = {}): Promise<{ answer: (pid?: number) => void; close: () => void; port: number }> {
     let answers: number | undefined;
     const server = createHttpServer((_request, response) => {
       response.writeHead(answers === undefined ? 503 : 200, { "content-type": "application/json" });
@@ -274,6 +275,7 @@ describe("Rerail daemon control", () => {
         answers = pid;
       },
       close: () => server.close(),
+      port,
     };
   }
 
@@ -483,8 +485,14 @@ describe("Rerail daemon control", () => {
   });
 
   // The start a hook makes before it sends its settings replaces a running daemon of another package. One found in its
-  // start that answers as another package's is replaced the same way, once it answers, never used.
-  it("replaces a daemon of another package found in its start once it answers, as it replaces a running one", async () => {
+  // start that answers as another package's is replaced the same way, once it answers, never used. Each launches the
+  // replacement to try the port the replaced daemon had first, so a dashboard link shown for that daemon still answers,
+  // and to go on as its own port says where that one cannot be had: a hook's start names none, so the daemon then takes
+  // the one it remembers, and OMP's and Pi's attach takes any.
+  it.each([
+    ["a hook's start, which names no port", {}, "unset"],
+    ["OMP's and Pi's attach, which takes any port", { port: 0 }, "0"],
+  ])("%s: replaces a daemon of another package found in its start once it answers, as it replaces a running one", async (_start, port, portArgument) => {
     const daemon = await recordedStartingDaemon({ packageRoot: "/older/rerail" });
     let stopped = false;
     const signals: string[] = [];
@@ -494,19 +502,20 @@ describe("Rerail daemon control", () => {
       stopped ||= signal === "SIGTERM";
       return true;
     };
-    const launched: number[] = [];
-    const launch = (): StartedChild => {
+    const launched: string[] = [];
+    const launch = (_command: string, args: readonly string[]): StartedChild => {
       const child = Object.assign(new EventEmitter(), { pid: 4242, unref() {} });
-      launched.push(child.pid);
+      const value = (flag: string): string => (args.includes(flag) ? args[args.indexOf(flag) + 1]! : "unset");
+      launched.push(`${child.pid} --port ${value("--port")} --prefer-port ${value("--prefer-port")}`);
       setImmediate(() => child.emit("exit", 3, null));
       return child;
     };
     const machine = fakeMachine("linux", { kill, homeDaemonLockHeld: () => !stopped, spawn: launch });
     const control = { home, packageRoot: "/nowhere/rerail", onWaiting: () => daemon.answer(), ensureSqlite: async (root: string) => ({ prefix: root, rebuilt: false }) };
     try {
-      await expect(startDaemonForPackage(control, { dev: true }, machine)).rejects.toThrow("Rerail daemon exited with code 3 before it was ready");
+      await expect(startDaemonForPackage(control, { dev: true, ...port }, machine)).rejects.toThrow("Rerail daemon exited with code 3 before it was ready");
       expect(signals).toEqual([`${process.pid} SIGTERM`]);
-      expect(launched).toEqual([4242]);
+      expect(launched).toEqual([`4242 --port ${portArgument} --prefer-port ${daemon.port}`]);
     } finally {
       daemon.close();
     }
@@ -1624,8 +1633,9 @@ describe("a state file Windows left behind", () => {
         running = false;
         return "ended";
       },
-      spawnDetached: () => {
-        events.push("launch");
+      spawnDetached: ({ args }) => {
+        // The port the ended daemon had, tried first, so a link shown for it still answers.
+        events.push(`launch, port first ${args.includes("--prefer-port") ? args[args.indexOf("--prefer-port") + 1] : "unset"}`);
         writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: launched, starting: true }));
         writeFileSync(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ pid: launched, kernelSocketPath: PIPE })));
         return { pid: launched };
@@ -1635,7 +1645,7 @@ describe("a state file Windows left behind", () => {
     const control = { home, packageRoot: OWN_ROOT, onWaiting: (pid: number) => void told.push(pid), ensureSqlite: async (root: string) => ({ prefix: root, rebuilt: false }) };
     const result = await startDaemon(control, { dev: true, port: 0 }, machine);
     expect(result).toMatchObject({ started: true, daemon: { state: { pid: launched } }, replaced: { pid: DEAD_PID, version: "0.1.4" } });
-    expect(events).toEqual(["end", "launch"]);
+    expect(events).toEqual(["end", "launch, port first 1"]);
     expect(told).toEqual([]);
     expect(probes).toBe(2);
   });
