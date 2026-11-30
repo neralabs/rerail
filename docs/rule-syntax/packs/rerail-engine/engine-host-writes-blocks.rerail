@@ -20,6 +20,8 @@ host_write(at) :- call_name(c, x, at), (x = "pin_block" ; x = "pin_block_queued"
 host_write(at) :- method_call(_, "bytes_mut", at).
 host_write(at) :- call_name(_, x, at), (x = "set_word" ; x = "words_mut").
 host_write(at) :- path_call(_, "RunsW", "new", at).
+// A runs block the host fills with its own rows, pinned to write and begun there (AD-003 A4: `Directory::runs_pin`).
+host_write(at) :- method_call(_, "runs_pin", at).
 HOST_WRITE(at) :- host_write(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at), engine_mark(re), !marked_by(at, re).
 
 .test host_writes exactly
@@ -28,6 +30,7 @@ HOST_WRITE(at) :- host_write(at), docof(at, d), !engine_test_doc(d), !in_engine_
             let pin = rerail_blocks::region::pin_block(&b, "the run's leaves", true)?;
             let w = rerail_blocks::layer::RunsW::new(&pin);
             set_word::<u32>(pin.bytes_mut().unwrap(), 8, 1);
+            let p = dir.runs_pin(id, "the run's leaves")?;
             let r = pin_block(&b, "read", false)?;
             let t = pin_block(&table, "descriptor table", true)?; // host point: launch
             Ok(())
@@ -39,4 +42,5 @@ HOST_WRITE(at) :- host_write(at), docof(at, d), !engine_test_doc(d), !in_engine_
     .expect HOST_WRITE at "native/crates/delta_exec/src/files.rs":3
     .expect HOST_WRITE at "native/crates/delta_exec/src/files.rs":4
     .expect HOST_WRITE at "native/crates/delta_exec/src/files.rs":4
+    .expect HOST_WRITE at "native/crates/delta_exec/src/files.rs":5
 .end

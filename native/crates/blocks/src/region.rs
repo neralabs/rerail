@@ -207,12 +207,18 @@ pub struct DeviceMemory {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl DeviceMemory {
-    /// `len` bytes of `shared`'s device's memory, or `None` where the host does not address it.
+    /// `len` bytes of `shared`'s device's memory, or `None` where the host does not address it. Zeroed by the device
+    /// (AD-003 A4): it reads zero, as a new block's host memory does, so the block made over it is not dirty
+    /// (`Block::over_with`) and the host writes none of it as the block is allocated; a reference table it holds none
+    /// of refers to nothing until its operation writes one.
     pub fn new(shared: &'static rerail_device::shared::Shared, len: usize) -> Option<DeviceMemory> {
         let buffer = rerail_device::device::alloc_uninitialized_array_sync::<u8>(&shared.device, len.max(crate::block::PAGE));
         if buffer.contents().is_null() || !(buffer.contents() as usize).is_multiple_of(64) {
             return None;
         }
+        let mut q = rerail_device::device::ComputeQueue::new(&shared.queue);
+        q.enqueue_fill_array::<u8>(&buffer, &0, 0, None);
+        q.flush().await_().unwrap_or_else(|e| panic!("a block's device memory zeroed: {e}"));
         let len = buffer.length() as usize;
         Some(DeviceMemory { buffer, len })
     }
@@ -222,6 +228,9 @@ impl DeviceMemory {
 impl crate::block::Backing for DeviceMemory {
     fn base(&self) -> *mut u8 {
         self.buffer.contents().cast()
+    }
+    fn reads_zero(&self) -> bool {
+        true
     }
     fn len(&self) -> usize {
         self.len

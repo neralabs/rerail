@@ -266,7 +266,7 @@ impl L1 {
             }
         };
         // The host point: the documents, the selection's parts, whether the cache held the run's before, the rooms.
-        let docs = match docs.finish(cx.dir) {
+        let docs = match docs.finish(cx.ops, cx.dir) {
             Ok(d) => d,
             Err(e) => {
                 if let Some(r) = room {

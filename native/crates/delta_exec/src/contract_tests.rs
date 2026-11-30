@@ -63,8 +63,7 @@ fn the_reference_is_both_sides_run_and_diffed() {
     let mut t = Trace::new(&in_shape()).unwrap().with_roll_up(RollUp::Never);
     let commit = |dir: &mut Directory, t: &mut Trace, pairs: &[(Vec<i64>, i32)]| {
         let id = t.open(dir, pairs.len());
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "test", true).unwrap();
+        let pin = dir.runs_pin(id, "test").unwrap();
         pairs.iter().for_each(|(r, d)| assert!(RunsW::new(&pin).push(r, *d).is_some()));
         drop(pin);
         t.commit(&reg, dir, id, Tiling::WHOLE).unwrap()
@@ -85,8 +84,7 @@ fn an_identity_run_is_its_checks_alone() {
     let mut t = Trace::new(&in_shape()).unwrap().with_roll_up(RollUp::Never);
     let id = t.open(&mut dir, 2);
     {
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "test", true).unwrap();
+        let pin = dir.runs_pin(id, "test").unwrap();
         assert!(RunsW::new(&pin).push(&[1, 10], 1).is_some());
     }
     let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap();

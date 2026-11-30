@@ -23,8 +23,7 @@ fn layer(reg: &crate::op::Runner, dir: &mut Directory, n: i64) -> BlockId {
     let mut t = Trace::new(&shape()).unwrap().with_roll_up(RollUp::Never);
     let id = t.open(dir, n as usize);
     {
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "writer", true).unwrap();
+        let pin = dir.runs_pin(id, "writer").unwrap();
         let w = RunsW::new(&pin);
         for k in 0..n {
             w.push(&[k % 7, (k * 7919) % 1000, k], 1).unwrap();

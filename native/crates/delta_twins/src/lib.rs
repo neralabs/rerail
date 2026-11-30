@@ -38,6 +38,7 @@ pub mod cache;
 pub mod drop;
 pub mod intern;
 pub mod k0;
+pub mod refs;
 pub mod samples;
 pub mod semi;
 pub mod sort;
@@ -128,6 +129,10 @@ pub struct Meter {
     /// (`<ukl/delta/op.h>`'s `claim`) and its block takes back after them (`Block::claimed_to`). A twin claims through
     /// its pin, and leaves these 0.
     pub fronts: [usize; MAX_SLOTS],
+    /// Each slot's used body bytes as the launch ended: its body's first word, its writer's (AD-003 A4's seal, the
+    /// launch's last step, on the CPU and on a device alike), which a block's freeze keeps. Read back with the meter,
+    /// so the host reads no block for it.
+    pub sealed: [usize; MAX_SLOTS],
 }
 
 impl Meter {

@@ -45,7 +45,7 @@ pub unsafe fn order_passes_again_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			id689ef54f7f28a11(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			iff0d8d927dc02585(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

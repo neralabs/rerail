@@ -251,21 +251,33 @@ fn a_slot_takes_its_kind_of_block_and_the_params_their_size() {
 }
 
 /// Operations §2: a block refers only to a frozen block; reading a block read-pins what it refers to, transitively,
-/// and its launch's descriptor table gives each of them by id, where it lies; the pins go with the launch.
+/// and its launch's descriptor table gives each of them by id, where it lies; the pins go with the launch. AD-003 A4:
+/// a block's reference table is written by an operation (`refs` here), where the block lies; the directory's `refer`
+/// writes nothing in it, and holds.
 #[test]
 fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
     let mut dir = Directory::default();
+    let ops = Runner::new().unwrap();
     let a = values_block(&mut dir, &[1, 2, 3]);
     let open = dir.make(kind::FACTS, 64);
     let b = dir.make(kind::FACTS, 64);
-    let e = dir.refer(b, open, BODY_AT).unwrap_err();
+    let e = ops.refer(&mut dir, b, &[(open, BODY_AT)]).unwrap_err();
     assert!(e.contains("not frozen"), "{e}");
-    dir.refer(b, a, BODY_AT).unwrap();
+    ops.refer(&mut dir, b, &[(a, BODY_AT)]).unwrap();
     dir.freeze(b).unwrap();
     let c = dir.make(kind::FACTS, 64);
-    dir.refer(c, b, BODY_AT).unwrap();
-    let e = dir.refer(b, a, BODY_AT).unwrap_err();
+    // The directory's side alone: held, and nothing written in c.
+    let d = dir.make(kind::FACTS, 64);
+    dir.refer(d, b, BODY_AT).unwrap();
+    assert!(rerail_blocks::gens::refs(dir.read("probe", &[d]).unwrap().block(0)).is_empty(), "the directory writes no reference table");
+    dir.release(d);
+    ops.refer(&mut dir, c, &[(b, BODY_AT)]).unwrap();
+    let e = ops.refer(&mut dir, b, &[(a, BODY_AT)]).unwrap_err();
     assert!(e.contains("a block frozen"), "a frozen block's references are fixed: {e}");
+    let many: Vec<(BlockId, usize)> = (0..=rerail_blocks::gens::MAX_REFS).map(|_| (a, BODY_AT)).collect();
+    let f = dir.make(kind::FACTS, 64);
+    let e = ops.refer(&mut dir, f, &many).unwrap_err();
+    assert!(e.contains("at most 30"), "a block refers to at most MAX_REFS blocks: {e}");
 
     let ab = dir.block(a).unwrap();
     {
@@ -297,6 +309,8 @@ fn a_thirty_first_slot_is_refused() {
     let s: &'static Signature = Box::leak(Box::new(Signature {
         name: "wide",
         slots,
+        refers: &[],
+        runs: &[],
         params: NONE_P,
         shape: Box::leak(vec![lanes("map", Found::Fixed, Across::Nothing, Output::ByIndex, &[])].into_boxed_slice()),
         independent: Independence::Not("a test"),
@@ -384,7 +398,7 @@ fn a_twin_fits_its_signature() {
 #[test]
 fn params_give_ukl_their_layout() {
     let u = ParamsLayout::of::<rerail_delta_twins::trace::MergeP>().ukl();
-    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t pad;\n} MergeP;"), "{u}");
+    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t below_at;\n} MergeP;"), "{u}");
     assert!(u.contains("UKL_OFFSETOF(MergeP, below) == 8"), "{u}");
     assert_eq!(Mode::Read.ukl(), "ROBUFFER");
     assert_eq!(Mode::Scratch.ukl(), "RWBUFFER");
@@ -552,9 +566,10 @@ fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
     assert_eq!(r.bytes(), &41u64.to_le_bytes());
     drop(r);
     assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((1, 8), 8));
-    // The freeze: the length word alone comes back, and the copy stays the frozen block's.
+    // The freeze: nothing comes back (AD-003 A4: its trim is what the launch's seal reported, none here: the whole
+    // body), and the copy stays the frozen block's.
     dir.freeze(out).unwrap();
-    assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((2, 16), 16), "the body's length word, 8 bytes");
+    assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((1, 8), 8), "no read at the freeze");
     assert!(dir.has_copy_in(out, 1) && dir.block(out).unwrap().is_host_stale());
     let l = dir.launch_device("step", &[(out, false)]).unwrap();
     let g = Fence::new();
@@ -564,13 +579,13 @@ fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
     // A host launch naming it: the block comes back whole (all its copy holds: its capacity), once.
     let whole = dir.capacity(out);
     let l = dir.launch("on the host", &[(out, false)]).unwrap();
-    assert_eq!(dir.moved(), (3, 16 + whole as u64));
-    assert_eq!(dir.moves_by_use(), vec![("a result", 1, 8), ("freeze", 1, 8), ("on the host", 1, whole as u64)], "each move by the host use that named it");
+    assert_eq!(dir.moved(), (2, 8 + whole as u64));
+    assert_eq!(dir.moves_by_use(), vec![("a result", 1, 8), ("on the host", 1, whole as u64)], "each move by the host use that named it");
     drop(l);
     assert_eq!(dir.block(out).unwrap().bytes(BODY_AT + 8, BODY_AT + 16), &41u64.to_le_bytes());
     assert!(!dir.block(out).unwrap().is_host_stale());
     assert!(dir.launch("again", &[(out, false)]).is_ok());
-    assert_eq!(dir.moved().0, 3, "nothing behind: no move");
+    assert_eq!(dir.moved().0, 2, "nothing behind: no move");
 }
 
 /// AD-003's R6: a device domain's copies held within its budget. Placing one past it evicts the copy no launch

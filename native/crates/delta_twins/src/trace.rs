@@ -42,7 +42,8 @@ crate::params! {
     /// `consolidate`'s params: the trace's newest layer, which the new one goes over (`NONE` for the first).
     pub struct ConsolidateP {
         pub below: u32,
-        pub pad: u32,
+        /// Where in `below` the new layer refers to: its body (`BODY_AT`). The reference its header phase writes.
+        pub below_at: u32,
     }
 }
 
@@ -53,7 +54,8 @@ crate::params! {
         pub head: u32,
         pub count: u32,
         pub below: u32,
-        pub pad: u32,
+        /// Where in `below` the merged layer refers to: its body (`BODY_AT`).
+        pub below_at: u32,
     }
 }
 

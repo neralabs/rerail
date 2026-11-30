@@ -18,7 +18,7 @@ use rerail_blocks::bistate::{Bistate, ColumnIndex, Read, RowId};
 use rerail_blocks::layer::MAX_COLS;
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::{BODY_AT, Table, word};
-use rerail_blocks::layer::{Layer, NONE, Runs, Shape, ShapeW, init_runs, layer_room, runs_bytes};
+use rerail_blocks::layer::{Layer, NONE, Runs, Shape, ShapeW, layer_room, runs_bytes};
 use rerail_blocks::relation::View;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::trace::{CONTROL_BYTES, ConsolidateP, MergeP, due, out_bytes, refused, scratch_bytes};
@@ -194,13 +194,12 @@ pub fn holds_rows(dir: &Directory, runs: BlockId) -> Result<bool, String> {
     Ok(!Runs::new(dir.read("a runs block", &[runs])?.block(0)).is_empty())
 }
 
-/// A δ runs block of rows of `shape`, with room for `cap` of them, empty.
+/// A δ runs block of rows of `shape`, with room for `cap` of them: reserved, and its begin noted (AD-003 A4). Its first
+/// writer writes its header, empty: an operation's header phase (its `RUNS` slots), or the host's write of its own
+/// inputs (`Directory::runs_pin`). Until then it reads as empty.
 pub fn open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> BlockId {
     let id = dir.make(kind::SCRATCH, runs_bytes(shape, cap));
-    let b = dir.block(id).expect("just made");
-    let mut w = rerail_blocks::region::pin_block(&b, "open", true).expect("a new block is unused");
-    init_runs(w.bytes_mut().expect("a write pin"), shape, cap);
-    drop(w);
+    dir.begin_runs(id, shape, u32::try_from(cap).expect("a runs block's room fits 32 bits"));
     dir.note(id, cap);
     id
 }
@@ -347,7 +346,7 @@ impl Trace {
                     dir.refer(out, h, BODY_AT)?;
                 }
                 let mut p = [0u8; ConsolidateP::SIZE];
-                ConsolidateP { below: t.head.map_or(NONE, |h| h.0), pad: 0 }.write(&mut p);
+                ConsolidateP { below: t.head.map_or(NONE, |h| h.0), below_at: BODY_AT as u32 }.write(&mut p);
                 params.push(p);
             }
             Ok::<_, String>(())
@@ -464,8 +463,7 @@ impl Trace {
                 r
             }
         };
-        let b = dir.block(r).ok_or("a trace's open runs, held by nothing")?;
-        let pin = rerail_blocks::region::pin_block(&b, "a trace's open runs", true)?;
+        let pin = dir.runs_pin(r, "a trace's open runs")?;
         let w = rerail_blocks::layer::RunsW::new(&pin);
         for (row, diff) in pairs {
             w.push(row.as_ref(), *diff).ok_or("a trace's open runs, full")?;
@@ -551,7 +549,7 @@ impl Trace {
         }
         let scratch = scratch_slot(dir, rows);
         let mut params = [0u8; MergeP::SIZE];
-        MergeP { head: head.0, count, below: below.unwrap_or(NONE), pad: 0 }.write(&mut params);
+        MergeP { head: head.0, count, below: below.unwrap_or(NONE), below_at: BODY_AT as u32 }.write(&mut params);
         let run = ops.run(dir, &MERGE, &[head, out, scratch], &params, tiling);
         // The validation mode: the rows and kills the merge took in (its phases' items count segments, not rows).
         if dir.validating() {
@@ -721,8 +719,7 @@ pub fn consolidate_case<'r>(shape: &'r Shape, rows: &'r [(Vec<i64>, i32)]) -> im
         let t = Trace::new(shape).expect("a storable shape");
         let runs = t.open(dir, rows.len());
         {
-            let b = dir.block(runs).expect("made");
-            let pin = rerail_blocks::region::pin_block(&b, "head", true).expect("unused");
+            let pin = dir.runs_pin(runs, "head").expect("unused");
             let w = rerail_blocks::layer::RunsW::new(&pin);
             for (r, d) in rows {
                 w.push(r, *d).expect("room");
@@ -732,7 +729,7 @@ pub fn consolidate_case<'r>(shape: &'r Shape, rows: &'r [(Vec<i64>, i32)]) -> im
         let ctl = dir.make(kind::CONTROL, CONTROL_BYTES);
         let scratch = scratch_slot(dir, rows.len());
         let mut params = vec![0u8; ConsolidateP::SIZE];
-        ConsolidateP { below: NONE, pad: 0 }.write(&mut params);
+        ConsolidateP { below: NONE, below_at: BODY_AT as u32 }.write(&mut params);
         Case { slots: vec![runs, out, ctl, scratch], params }
     }
 }
@@ -749,8 +746,7 @@ pub fn merge_case<'r>(shape: &'r Shape, runs: &'r [Vec<(Vec<i64>, i32)>], count:
         for rows in runs {
             let id = t.open(dir, rows.len().max(1));
             {
-                let b = dir.block(id).expect("made");
-                let pin = rerail_blocks::region::pin_block(&b, "case", true).expect("unused");
+                let pin = dir.runs_pin(id, "case").expect("unused");
                 let w = rerail_blocks::layer::RunsW::new(&pin);
                 for (r, d) in rows {
                     w.push(r, *d).expect("room");
@@ -767,7 +763,7 @@ pub fn merge_case<'r>(shape: &'r Shape, runs: &'r [Vec<(Vec<i64>, i32)>], count:
         }
         let scratch = scratch_slot(dir, total);
         let mut params = vec![0u8; MergeP::SIZE];
-        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), pad: 0 }.write(&mut params);
+        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
         Case { slots: vec![head, out, scratch], params }
     }
 }

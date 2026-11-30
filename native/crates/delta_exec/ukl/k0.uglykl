@@ -61,7 +61,8 @@ DELTA_GROUPS(docs_of_docs_of)
     ukl_tg_barrier_device();
     parts_seal(blocks, 3u * n, lid, lsz, scratch __UKL_ARGS);
     if (lid != 0u) return;
-    if (missing != NONE && I64(docs, DOCS_MISSING_AT) == NO_DOC) I64(docs, DOCS_MISSING_AT) = runs_get(rows, missing, q.module);
+    // The docs block begins here (AD-003 A4): its words written by the operation that fills it.
+    I64(docs, DOCS_MISSING_AT) = missing != NONE ? runs_get(rows, missing, q.module) : NO_DOC;
     docs_seal(docs, n);
     U64(docs, DOCS_NODES_AT) = nodes;
 }

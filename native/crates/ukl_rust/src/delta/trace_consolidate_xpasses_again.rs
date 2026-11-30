@@ -45,7 +45,7 @@ pub unsafe fn consolidate_xpasses_again_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			id704d011a55c5977(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			iff594376c76d19eb(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

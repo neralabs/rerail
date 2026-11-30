@@ -185,12 +185,6 @@ pub fn reads<'b>(src_block: &'b [u8], source: Placed, tape_block: &'b [u8], tape
     crate::tape::Reads::in_place(&tape_block[tape.at..tape.at + tape.len], src).expect("a tape the parser wrote")
 }
 
-/// The nodes of the document whose source and tape lie at `source` and `tape`, read where they lie.
-pub fn nodes(dir: &Directory, source: Placed, tape: Placed) -> Result<usize, String> {
-    let l = dir.read("a document's nodes", &[source.block, tape.block])?;
-    Ok(reads(l.block(0), source, l.block(1), tape).len())
-}
-
 /// A document's tape port: its path relative to the root, the module its answer names, and its bistate, from the
 /// tape the last answer gave (`None`: a cold run) to this one's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -529,18 +523,21 @@ impl World {
         if old == Some(row) {
             return Ok(());
         }
-        let (len, cap) = {
-            let l = dir.read("the run's leaves", &[leaves.runs])?;
-            let r = Runs::new(l.block(0));
-            (r.len(), r.head.cap as usize)
+        // Not yet begun (AD-003 A4), it is empty, its room its begin's.
+        let (len, cap) = match dir.pending_begin(leaves.runs) {
+            Some((_, room)) => (0, room as usize),
+            None => {
+                let l = dir.read("the run's leaves", &[leaves.runs])?;
+                let r = Runs::new(l.block(0));
+                (r.len(), r.head.cap as usize)
+            }
         };
         // Past its room: the layer so far committed, and the run's next leaves in a runs block twice the size.
         if len + 2 > cap {
             self.commit_leaves(ops, dir, LeavesW { runs: leaves.runs })?;
             leaves.runs = self.leaves.open(dir, 2 * cap);
         }
-        let b = dir.block(leaves.runs).ok_or("the run's leaves, held by nothing")?;
-        let pin = rerail_blocks::region::pin_block(&b, "the run's leaves", true)?;
+        let pin = dir.runs_pin(leaves.runs, "the run's leaves")?;
         let w = rerail_blocks::layer::RunsW::new(&pin);
         for (r, diff) in old.map(|r| (r, -1)).into_iter().chain([(row, 1)]) {
             w.push(&r, diff).ok_or("the run's leaves, full")?;

@@ -49,7 +49,7 @@ use crate::contract::asks_shape;
 use crate::k0::named_blocks;
 use crate::l1::{DOC_COLS, L1, L1Ports, TAPE_ARITY, TAPE_PATH, row_blobs, tape_row, tape_shape};
 use crate::semi::{self, How, Side};
-use crate::op::Tiling;
+use crate::op::{Runner, Tiling};
 use crate::sym::Atoms;
 use crate::trace::{RollUp, Row, Trace, open_runs};
 use rerail_blocks::bistate::{ColumnIndex, Read};
@@ -267,8 +267,7 @@ impl DocSet {
         let release = |dir: &mut Directory| [given, opened].into_iter().for_each(|x| dir.release(x));
         let written = (|| {
             {
-                let b = bench.dir.block(given).expect("just made");
-                let pin = rerail_blocks::region::pin_block(&b, "the document set's answers", true)?;
+                let pin = bench.dir.runs_pin(given, "the document set's answers")?;
                 let w = rerail_blocks::layer::RunsW::new(&pin);
                 for r in &rows {
                     w.push(r, 1).ok_or("the document set's answers, full")?;
@@ -426,7 +425,7 @@ impl Pins {
 
     /// Kept: a frozen block, its words the pins and a reference to every head, where the directory keeps what lasts.
     /// Its id (a later one's is larger: the newest pins are the largest id's).
-    pub fn keep(&self, dir: &mut Directory) -> Result<BlockId, String> {
+    pub fn keep(&self, ops: &Runner, dir: &mut Directory) -> Result<BlockId, String> {
         // Its words written where they lie: the magic, the atoms' count, the outputs' and requests' counts, each head.
         let words = [PINS_MAGIC, self.atoms.count as i64, self.outs.len() as i64, self.asks.len() as i64].into_iter().chain(self.heads().map(|h| h.map_or(-1, |b| i64::from(b.0))));
         let id = dir.make_placed(dir.lasting(), kind::FACTS, 8 * (HEAD + self.asks.len() + self.outs.len()), 0)?;
@@ -438,9 +437,9 @@ impl Pins {
                 rerail_blocks::gens::set_word::<i64>(bytes, BODY_AT + 8 * i, x);
             }
         }
-        for h in self.heads().flatten() {
-            dir.refer(id, h, BODY_AT)?;
-        }
+        // Its references, each head's body: written by `refs` (AD-003 A4).
+        let heads: Vec<(BlockId, usize)> = self.heads().flatten().map(|h| (h, BODY_AT)).collect(); // copy: not block data (the host's list of the run's heads)
+        ops.refer(dir, id, &heads)?;
         dir.freeze(id)?;
         Ok(id)
     }
@@ -575,7 +574,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
     let (doc, work, count) = ran?;
     let pins = Pins { tape: docs.tape.head(), outs: inst.heads(), atoms: Global { block: globals.0, count }, world: docs.world.heads(), blobs: bench.blobs.head(), want: inst.want.head(), asks: inst.ask_heads() };
     if bench.dir.lasting() == crate::dir::PLACE_KEPT {
-        let id = pins.keep(&mut bench.dir)?;
+        let id = pins.keep(&bench.ops, &mut bench.dir)?;
         if let Some(old) = docs.kept.replace(id) {
             bench.dir.release(old);
         }

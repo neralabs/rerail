@@ -43,6 +43,9 @@ pub mod kind {
     /// A device launch's count of its state reads, in the executor's validation mode (0736): a word its kernels add
     /// to, found by the table's last row (`gens::WORK_ROW`).
     pub const WORK: u32 = 13;
+    /// Not a block's kind: a slot's that takes a block of any kind (an operation over every block alike, as `refs`,
+    /// which writes a block's reference table).
+    pub const ANY: u32 = u32::MAX;
 }
 
 structure! {
@@ -73,6 +76,10 @@ pub trait Backing: Send + Sync {
     /// Whether it holds no bytes (a block needs at least its header, so a backing of none holds no block).
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Whether it reads zero as it is handed over (a device's memory its device zeroed): a block over it is not dirty.
+    fn reads_zero(&self) -> bool {
+        false
     }
     /// The device buffer over the whole of it, made once by its owner.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -426,7 +433,8 @@ impl Block {
     /// A block in memory it does not own: `backing`'s, which may be dirty. Freezing it does not protect it (a
     /// slab's pages are the pool's); its owner gets it back when the block is dropped.
     pub fn over(kind: u32, backing: Box<dyn Backing>) -> Block {
-        Block::over_with(kind, backing, true)
+        let dirty = !backing.reads_zero();
+        Block::over_with(kind, backing, dirty)
     }
 
     /// `over`, saying whether the backing may hold earlier bytes (`dirty`): a backing known to read zero (a new

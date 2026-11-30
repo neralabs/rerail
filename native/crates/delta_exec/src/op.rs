@@ -361,12 +361,27 @@ impl std::fmt::Debug for Facts {
 pub struct Interface {
     pub name: &'static str,
     pub slots: &'static [SlotSpec],
+    /// Its slots' references (`REFERS` rows), which the operation writes in its header phase.
+    pub refers: &'static [Refers],
+    /// Its δ runs slots (`RUNS` rows), each begun in its header phase where no writer has begun it.
+    pub runs: &'static [usize],
     pub params: &'static str,
+}
+
+/// A slot's references, as its operation's interface declares them (`REFERS, slot, field, "n"`: AD-003 A4): the
+/// params' `n` pairs from field `field` on, each a block id then the offset in it, written in the slot's block's
+/// reference table in the operation's header phase, the first the runner runs (`header`). A `NONE` id refers to
+/// nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Refers {
+    pub slot: usize,
+    pub field: &'static str,
+    pub n: usize,
 }
 
 /// The table of interfaces: one an operation, read from `operations.uglykl` (`build.rs`).
 pub mod interfaces {
-    use super::{Interface, Mode, SlotSpec};
+    use super::{Interface, Mode, Refers, SlotSpec};
     use rerail_blocks::block::kind;
     include!(concat!(env!("OUT_DIR"), "/interfaces.rs"));
 }
@@ -393,6 +408,10 @@ const fn same_name(a: &str, b: &str) -> bool {
 pub struct Signature {
     pub name: &'static str,
     pub slots: &'static [SlotSpec],
+    /// Its slots' references, written in its header phase (`Interface::refers`).
+    pub refers: &'static [Refers],
+    /// Its δ runs slots, begun in its header phase (`Interface::runs`).
+    pub runs: &'static [usize],
     pub params: ParamsLayout,
     pub shape: &'static [Phase],
     pub independent: Independence,
@@ -404,7 +423,7 @@ impl Signature {
     /// `ARGS` row names, and more than `MAX_SLOTS` slots fail where it is declared (at compile time for a constant).
     pub const fn of(interface: &'static Interface, params: ParamsLayout, shape: &'static [Phase], independent: Independence, facts: FactsFn) -> Signature {
         assert!(same_name(interface.params, params.name), "an operation's params are not the structure its UKL interface names");
-        Signature::parts(interface.name, interface.slots, params, shape, independent, facts)
+        Signature::parts(interface.name, interface.slots, interface.refers, interface.runs, params, shape, independent, facts)
     }
 
     /// A signature not declared in UKL: a test's own operation, never the engine's.
@@ -417,19 +436,27 @@ impl Signature {
         independent: Independence,
         facts: FactsFn,
     ) -> Signature {
-        Signature::parts(name, slots, params, shape, independent, facts)
+        Signature::parts(name, slots, &[], &[], params, shape, independent, facts)
     }
 
+    #[allow(clippy::too_many_arguments)]
     const fn parts(
         name: &'static str,
         slots: &'static [SlotSpec],
+        refers: &'static [Refers],
+        runs: &'static [usize],
         params: ParamsLayout,
         shape: &'static [Phase],
         independent: Independence,
         facts: FactsFn,
     ) -> Signature {
         assert!(slots.len() <= MAX_SLOTS, "an operation binds at most 30 slots");
-        Signature { name, slots, params, shape, independent, facts }
+        Signature { name, slots, refers, runs, params, shape, independent, facts }
+    }
+
+    /// Whether the runner adds its header phase (AD-003 A4): it declares references or runs blocks to begin.
+    pub const fn has_header(&self) -> bool {
+        !self.refers.is_empty() || !self.runs.is_empty()
     }
 }
 
@@ -580,8 +607,23 @@ impl Registry {
         if self.ops.iter().any(|s| s.name == sig.name) {
             return Err(format!("{}: declared twice", sig.name));
         }
-        if sig.shape.is_empty() {
+        // Its header phase is one (AD-003 A4: `refs` has no other).
+        if sig.shape.is_empty() && !sig.has_header() {
             return Err(format!("{}: an operation's shape has at least one phase", sig.name));
+        }
+        for r in sig.refers {
+            let field = sig.params.fields.iter().find(|f| f.name == r.field);
+            if !sig.slots.get(r.slot).is_some_and(|s| matches!(s.mode, Mode::Write | Mode::ReadWrite)) {
+                return Err(format!("{}: REFERS names slot {}, which it does not write and keep", sig.name, r.slot));
+            }
+            if field.is_none_or(|f| f.at + 8 * r.n > sig.params.size) {
+                return Err(format!("{}: REFERS {}: {} pairs from field {} past its params ({})", sig.name, r.slot, r.n, r.field, sig.params.name));
+            }
+        }
+        for &s in sig.runs {
+            if !sig.slots.get(s).is_some_and(|s| s.mode.writes() && s.kind == rerail_blocks::block::kind::SCRATCH) {
+                return Err(format!("{}: RUNS names slot {s}, which is not a scratch block it writes", sig.name));
+            }
         }
         Self::fits_bounds(sig, sig.shape)?;
         self.ops.push(sig);
@@ -773,7 +815,15 @@ pub fn written_facts(sig: &Signature, dir: &Directory, slots: &[BlockId]) -> Res
         }
         let mut l = dir.launch("facts", &[(id, false)])?;
         let (pins, table) = l.parts();
-        out.push(Facts::of((sig.facts)(&table, i, pins[0].bytes())));
+        let mut facts = (sig.facts)(&table, i, pins[0].bytes());
+        // The header its operation wrote (AD-003 A4), word by word: its reference table's mark, count and references.
+        if sig.refers.iter().any(|r| r.slot == i) {
+            let b = pins[0].bytes();
+            let n = rerail_blocks::gens::word::<u32>(b, rerail_blocks::gens::REFS_AT + 4) as usize;
+            let words = (0..2 + 2 * n.min(rerail_blocks::gens::MAX_REFS)).map(|k| i64::from(rerail_blocks::gens::word::<u32>(b, rerail_blocks::gens::REFS_AT + 4 * k)));
+            facts.push(std::iter::once(i64::MIN).chain(words).collect());
+        }
+        out.push(Facts::of(facts));
     }
     Ok(out)
 }
@@ -799,6 +849,27 @@ struct Mix {
 }
 
 impl Runner {
+    /// A block of `kind` holding the host's own inputs, `bytes` body bytes filled by `fill`: the values the host
+    /// originates (paths it was asked, places it put files at), never one it read from a block. They enter as a
+    /// launch's input, written once at binding (AD-003's rule 4); every other block begins in the operation that
+    /// fills it (A4).
+    pub fn input(&self, dir: &mut Directory, kind: u32, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+        let id = dir.make(kind, bytes.max(8));
+        let b = dir.block(id).expect("just made");
+        let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true); // host point: launch (the host's own inputs, AD-003 rule 4)
+        match pinned {
+            Ok(mut w) => {
+                fill(w.bytes_mut().expect("a write pin")); // host point: launch (the host's own inputs, AD-003 rule 4)
+                Ok(id)
+            }
+            Err(e) => {
+                drop(b);
+                dir.release(id);
+                Err(e)
+            }
+        }
+    }
+
     /// The engine's runner: each module's operations declared and their twins registered as references, here alone.
     pub fn new() -> Result<Runner, String> {
         let mut reg = Registry::default();
@@ -809,6 +880,7 @@ impl Runner {
         crate::k0::register(&mut reg)?;
         crate::drop::register(&mut reg)?;
         crate::semi::register(&mut reg)?;
+        crate::refs::register(&mut reg)?;
         Ok(Runner { reg, device: None, mix: None, launched: 0.into() })
     }
 
@@ -1102,7 +1174,7 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         for (i, (spec, &id)) in sig.slots.iter().zip(slots).enumerate() {
             let b = dir.block(id).ok_or_else(|| format!("{} could not start: slot {i} ({}): {id} is held by nothing", sig.name, spec.name))?;
             let kind = b.header().kind;
-            if kind != spec.kind {
+            if kind != spec.kind && spec.kind != rerail_blocks::block::kind::ANY {
                 return Err(format!("{} could not start: slot {i} ({}) takes a block of kind {}, given one of kind {kind}", sig.name, spec.name, spec.kind));
             }
         }
@@ -1110,6 +1182,10 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
     if wide.len() > MAX_WIDE {
         return Err(format!("{}: a launch of {} instances, past {MAX_WIDE}", sig.name, wide.len()));
     }
+    // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers.
+    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p)).collect() }; // copy: not block data (the launch's arguments)
+    let begun: Vec<(&[BlockId], &[u8])> = wide.iter().zip(tailed.iter().map(|p| &p[..]).chain(std::iter::repeat(&[][..]))).map(|(&(s, p), t)| (s, if sig.runs.is_empty() { p } else { t })).collect(); // copy: not block data (the launch's arguments)
+    let wide = &begun[..];
     // Items that are not independent run whole and in order, whatever tiling is asked: only an operation that says
     // the axis its items are independent along is cut into tiles and run in any order.
     let tiling = match sig.independent {
@@ -1121,7 +1197,7 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         && let Some(d) = dir.batching()
     {
         let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect(); // copy: not block data (the launch's arguments)
-        return queue(dir, Queue { sig, v: *v, wide: owned, tiling, source, entry, reran: 0 }, d);
+        return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0 }, d);
     }
     // Its launches count in the open evaluation, or in one of its own (0601).
     let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
@@ -1155,8 +1231,23 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
                 for (k, (pins, &(slots, params))) in pins.chunks_mut(ns.max(1)).zip(&run).enumerate() {
                     let mut meter = Meter::new(slots.iter().map(|&id| dir.capacity(id)));
                     let mut slot_views: Vec<Slot<'_>> = pins.iter_mut().map(|p| if p.writes() { Slot::Write(p) } else { Slot::Read(p) }).collect();
-                    let ctx = Ctx { slots: &mut slot_views, blocks: &blocks[k * ns..(k + 1) * ns], table: &table, params, meter: &mut meter };
-                    out.push(drive(sig, v, tiling, dir, slots, &mut TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name })?);
+                    let mut ctx = Ctx { slots: &mut slot_views, blocks: &blocks[k * ns..(k + 1) * ns], table: &table, params, meter: &mut meter };
+                    // The header phase first (AD-003 A4): the references the operation declares, the runs it begins.
+                    if sig.has_header() {
+                        charge_header(sig, dir)?;
+                        twin_header(sig, &mut ctx);
+                    }
+                    let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
+                    let drove = drive(sig, v, tiling, dir, slots, &mut runs)?;
+                    // The seal (AD-003 A4), the CPU's: each written slot's used body bytes, as `delta_seal` reports them.
+                    twin_seal(sig, &mut runs.ctx);
+                    let sealed = runs.ctx.meter.sealed;
+                    for ((spec, &id), &used) in sig.slots.iter().zip(slots).zip(&sealed) {
+                        if spec.mode.writes() {
+                            dir.sealed_at(id, used);
+                        }
+                    }
+                    out.push(drove);
                 }
                 drop(launch);
                 out
@@ -1246,9 +1337,10 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
     let r = done(r);
     // What its kernels claimed is the blocks' from now on.
     for (&(slots, _), room) in wide.iter().zip(&rooms) {
-        for ((spec, &id), &front) in sig.slots.iter().zip(slots).zip(&room.fronts) {
+        for (((spec, &id), &front), &used) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed) {
             if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
                 b.claimed_to(front);
+                dir.sealed_at(id, used);
             }
         }
     }
@@ -1279,13 +1371,12 @@ fn place(dir: &Directory, d: &dyn Kernels, launch: &Launch) -> Result<(), String
     Ok(())
 }
 
-/// A launch to queue (AD-001): its operation, its version, its instances' slots and params, its tiling, its kernels,
+/// A launch to queue (AD-001): its operation, its version, its instances' slots and params, its kernels,
 /// and how many times it ran again already.
 pub(crate) struct Queue {
     sig: &'static Signature,
     v: Version,
     wide: Vec<(Vec<BlockId>, Vec<u8>)>,
-    tiling: Tiling,
     source: &'static str,
     entry: &'static str,
     reran: u32,
@@ -1352,7 +1443,7 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
         drop(bound);
         return fail(b.1);
     }
-    let phases: Vec<DevicePhase> = q.v.shape.iter().map(DevicePhase::of).collect(); // copy: not block data (the phases' launch settings)
+    let phases = device_phases(sig, &q.v);
     let written: Vec<bool> = sig.slots.iter().map(|s| s.mode.writes()).collect(); // copy: not block data (the slots' modes)
     if let Err(e) = bound.encode(q.source, q.entry, &phases, &rooms, &written) {
         drop(bound);
@@ -1393,7 +1484,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             let drove = if skip || err.is_some() {
                 None
             } else {
-                let phases: Vec<DevicePhase> = q.what.v.shape.iter().map(DevicePhase::of).collect(); // copy: not block data (the phases' launch settings)
+                let phases = device_phases(sig, &q.what.v);
                 Some(q.bound.read_back(q.what.entry, &phases, &mut q.rooms).and_then(|(turns, items)| settle_launch(sig, &q.what.v, dir, &turns, &items, &mut q.rooms)))
             };
             // The device's buffers go before the fence lets the blocks go (`on_device`).
@@ -1401,9 +1492,10 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             q.fence.complete();
             if drove.is_some() {
                 for ((slots, _), room) in q.what.wide.iter().zip(&q.rooms) {
-                    for ((spec, &id), &front) in sig.slots.iter().zip(slots).zip(&room.fronts) {
+                    for (((spec, &id), &front), &used) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed) {
                         if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
                             b.claimed_to(front);
+                            dir.sealed_at(id, used);
                         }
                     }
                 }
@@ -1468,6 +1560,13 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
 /// A launch's phases charged (each turn, 0601), and each instance's end: done, or to run again at what its slots need
 /// (a phase that bounds its capacity by growing or by running again; else refused). `program`'s, after its command.
 fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], items: &[u64], rooms: &mut [Meter]) -> Result<Vec<Drove>, String> {
+    // The header phase, the runner's, first where the operation has one (`device_phases`).
+    let (turns, items) = if !sig.has_header() {
+        (turns, items)
+    } else {
+        charge_header(sig, dir)?;
+        (&turns[1..], &items[1..])
+    };
     for ((p, &n), &m) in v.shape.iter().zip(turns).zip(items) {
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
@@ -1506,9 +1605,93 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
 /// or, where a slot was found too small, to run again at the capacities its slots need (`execute` grows them and binds
 /// the launch again: a phase that bounds its capacity by growing or by running again; else refused).
 fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter]) -> Result<Vec<Drove>, String> {
-    let phases: Vec<DevicePhase> = v.shape.iter().map(DevicePhase::of).collect(); // copy: not block data (the phases' launch settings)
+    let phases = device_phases(sig, v);
     let (turns, items) = bound.program(source, entry, &phases, rooms)?;
     settle_launch(sig, v, dir, &turns, &items, rooms)
+}
+
+/// A version's phases as a device queues them: the header phase the runner adds where the operation declares
+/// references (AD-003 A4: `<name>_header`, one item), then its own.
+fn device_phases(sig: &Signature, v: &Version) -> Vec<DevicePhase> {
+    let header = sig.has_header().then_some(DevicePhase { name: HEADER, group: false, turns: 1, rounds: false });
+    header.into_iter().chain(v.shape.iter().map(DevicePhase::of)).collect() // copy: not block data (the phases' launch settings)
+}
+
+/// The header phase's name: its kernels are `<name>_header` and `<name>_header_items` (`ukl::header_kernels`).
+pub const HEADER: &str = "header";
+
+/// The header phase charged as any phase's turn, and counted in the validation mode (one item).
+fn charge_header(sig: &Signature, dir: &Directory) -> Result<(), String> {
+    dir.charge(sig.name, HEADER)?;
+    if dir.validating() {
+        dir.account(sig.name, HEADER, true, 1, 0);
+    }
+    Ok(())
+}
+
+/// The operation's header phase on the CPU (AD-003 A4: "the operation that fills the block writes its header first"):
+/// each slot's references its interface declares (`Refers`), written in its block's reference table from the params'
+/// pairs, as the UKL version's `<name>_header` writes them (`delta_refer`).
+fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
+    let params: &[u8] = ctx.params;
+    for r in sig.refers {
+        let at = refers_at(sig, r);
+        let out = ctx.pin_mut(r.slot).bytes_mut().expect("a REFERS slot is written (Registry::declare)");
+        rerail_blocks::gens::write_refs(out, &params[at..at + 8 * r.n]);
+    }
+    // Each runs block no writer has begun, begun here: its header from its shape and room (`begins_at`).
+    for (k, &s) in sig.runs.iter().enumerate() {
+        let at = begins_at(sig) + BEGIN_BYTES * k;
+        if rerail_blocks::gens::word::<u32>(params, at) != 0 {
+            let cap = rerail_blocks::gens::word::<u32>(params, at + 4) as usize;
+            let shape = rerail_blocks::gens::word::<rerail_blocks::layer::ShapeW>(params, at + 8);
+            let out = ctx.pin_mut(s).bytes_mut().expect("a RUNS slot is written (Registry::declare)");
+            rerail_blocks::layer::init_runs(out, &shape, cap);
+        }
+    }
+}
+
+/// A runs block's begin in a launch's params' tail: a word set when the block waits for its first writer, its room,
+/// then its shape's words (`ShapeW`).
+pub const BEGIN_BYTES: usize = 8 + size_of::<rerail_blocks::layer::ShapeW>();
+
+/// Where the params' tail of runs begins starts (AD-003 A4): past the operation's params, at 8 bytes. A record a
+/// `RUNS` row, in their order.
+pub const fn begins_at(sig: &Signature) -> usize {
+    sig.params.size.next_multiple_of(8)
+}
+
+/// The params of an instance of `sig` over `slots`, with the tail of its runs slots' begins (`begins_at`): each
+/// runs block the directory made and no writer has begun, taken from the directory (`Directory::take_begin`), its
+/// first writer this launch.
+fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
+    let mut p = params.to_vec(); // copy: not block data (a launch's arguments)
+    p.resize(begins_at(sig) + BEGIN_BYTES * sig.runs.len(), 0);
+    for (k, &s) in sig.runs.iter().enumerate() {
+        if let Some((shape, cap)) = dir.take_begin(slots[s]) {
+            let at = begins_at(sig) + BEGIN_BYTES * k;
+            rerail_blocks::gens::set_word::<u32>(&mut p, at, 1); // host point: launch (its params)
+            rerail_blocks::gens::set_word::<u32>(&mut p, at + 4, cap); // host point: launch (its params)
+            rerail_blocks::gens::set_word(&mut p, at + 8, shape); // host point: launch (its params)
+        }
+    }
+    p
+}
+
+/// The launch's seal on the CPU (AD-003 A4; `<ukl/delta/op.h>`'s `delta_seal`): each written slot's used body bytes,
+/// its body's first word, its writer's, into the meter.
+fn twin_seal(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
+    for (k, spec) in sig.slots.iter().enumerate() {
+        if spec.mode.writes() {
+            let used = rerail_blocks::gens::word::<u64>(ctx.pin_mut(k).bytes(), rerail_blocks::gens::BODY_AT);
+            ctx.meter.sealed[k] = usize::try_from(used).unwrap_or(usize::MAX).min(u32::MAX as usize);
+        }
+    }
+}
+
+/// Where a `REFERS` row's pairs begin in its operation's params: its field's offset.
+pub fn refers_at(sig: &Signature, r: &Refers) -> usize {
+    sig.params.fields.iter().find(|f| f.name == r.field).map(|f| f.at).expect("a REFERS row names a params field (Registry::declare)")
 }
 
 /// How a launch's phases ended: every one ran, or one asked for the launch to run again at the capacities it needs.

@@ -143,12 +143,12 @@ fn a_kernel_follows_references_through_the_device_table() {
     let mut dir = Directory::default();
     let a = values_block(&mut dir, &(0..1000).map(|i| i * 3 + 1).collect::<Vec<_>>());
     let b = values_block(&mut dir, &(0..500).map(|i| -i).collect::<Vec<_>>());
+    let ops = rerail_delta_exec::op::Runner::new().unwrap();
     let c = dir.make(kind::FACTS, 64);
-    dir.refer(c, a, BODY_AT).unwrap();
-    dir.refer(c, b, BODY_AT).unwrap();
+    ops.refer(&mut dir, c, &[(a, BODY_AT), (b, BODY_AT)]).unwrap();
     dir.freeze(c).unwrap();
     let top = dir.make(kind::FACTS, 64);
-    dir.refer(top, c, BODY_AT).unwrap();
+    ops.refer(&mut dir, top, &[(c, BODY_AT)]).unwrap();
     let l = dir.read("device probe", &[top]).unwrap();
     let t = l.table();
     let dt = rerail_blocks::gens::device_table(&t, &l.pins(), &shared.device).unwrap();

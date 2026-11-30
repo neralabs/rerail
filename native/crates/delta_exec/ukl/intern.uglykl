@@ -4,6 +4,49 @@
 #include <ukl/delta/atoms.h>
 #include <ukl/delta/rr.h>
 
+// The head phase (one item, AD-003 A4: the operation that fills the block writes its header): the symbols block's
+// header, from the tape's own header (the twins' `view_of`: its frame, read where the tape lies, with the rr
+// language's choices) and the names the host gave (slot 5): its length, the nodes' count, the view, the names.
+UKL_INLINE uint32_t tape_u32(CBlk b, uint64_t at) { return *(CLIF_BLOCK_SPACE const uint32_t*)(b + at); }
+DELTA_ONE(intern_head)
+{
+    DELTA_ITEM(one);
+    InternP q = PARAMS(InternP);
+    CBlk tp = SLOT(1) + q.tape_at;
+    CBlk nm = SLOT(5);
+    Blk syms = SLOT(3);
+    uint32_t n = tape_u32(tp, TAPE_NODES_AT);
+    uint32_t w0 = tp[TAPE_WIDTHS_AT], w1 = tp[TAPE_WIDTHS_AT + 1u], w2 = tp[TAPE_WIDTHS_AT + 2u];
+    uint32_t widths = w0 | (w1 << 4u) | (w2 << 8u) | ((uint32_t)tp[TAPE_CW_AT] << 12u);
+    for (uint32_t k = 0u; k < 4u; k++) widths |= (uint32_t)tp[TAPE_VW_AT + k] << (16u + 4u * k);
+    uint32_t end = tape_u32(tp, TAPE_TAIL_AT + 36u);
+    for (uint32_t k = 0u; k < VIEW_WORDS; k++) U32(syms, SYMS_VIEW_AT + 4u * k) = 0u;
+#define VIEW(k) U32(syms, SYMS_VIEW_AT + 4u * (k))
+    VIEW(1) = n;
+    VIEW(3) = 16u;
+    VIEW(4) = widths;
+    VIEW(5) = tape_u32(tp, TAPE_BLOCKS_AT);
+    VIEW(6) = 1u;
+    VIEW(7) = 1u + w0;
+    VIEW(8) = 1u + w0 + w1;
+    VIEW(9) = 1u + w0 + w1 + w2;
+    VIEW(10) = tape_u32(tp, TAPE_STRIDE_AT);
+    for (uint32_t k = 0u; k < 8u; k++) VIEW(11u + k) = tape_u32(tp, TAPE_TAIL_AT + 4u * k);
+    VIEW(19) = RR_CUT;
+    VIEW(20) = RR_PER;
+    VIEW(23) = tape_u32(tp, TAPE_SOURCE_LEN_AT);
+    VIEW(24) = tape_u32(tp, TAPE_TAIL_AT + 32u);
+    VIEW(25) = tape_u32(tp, TAPE_NEWLINES_AT) + 1u;
+    VIEW(30) = q.tape_len > end ? (end + 7u) / 8u * 8u : 0u;
+#undef VIEW
+    uint32_t pl = U32(nm, GIVEN_PATH_LEN_AT), ml = U32(nm, GIVEN_MODULE_LEN_AT);
+    for (uint32_t k = 0u; k < pl + ml; k++) syms[SYMS_NAMES_AT + k] = nm[GIVEN_AT + k];
+    U32(syms, SYMS_PATH_LEN_AT) = pl;
+    U32(syms, SYMS_MODULE_LEN_AT) = ml;
+    U64(syms, SYMS_N_AT) = n;
+    U64(syms, SYMS_LEN_AT) = SYMS_NAMES_AT + (pl + ml + 7u) / 8u * 8u + 8u * (uint64_t)n - BODY_AT;
+}
+
 // The launch's blocks: the source's, the tape's, the atoms, the symbols block and the language's table.
 UKL_INLINE Rr doc_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
     InternP q = PARAMS(InternP);

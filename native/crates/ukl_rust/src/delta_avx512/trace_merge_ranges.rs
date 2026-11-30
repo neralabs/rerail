@@ -46,7 +46,7 @@ pub unsafe fn merge_ranges_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ie6a60ed17bb39068(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i5b5a71d92311f963(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

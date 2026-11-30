@@ -25,9 +25,11 @@ typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
 #define DELTA_GRID_AT (2u * DELTA_PHASES)
 #define DELTA_TURNS_AT (5u * DELTA_PHASES)
 #define DELTA_CTL_WORDS (6u * DELTA_PHASES)
-// The meter's words past the fronts: the refusal (`FAULT`), and whether a claim or a reach overflowed.
+// The meter's words past the fronts: the refusal (`FAULT`), whether a claim or a reach overflowed, then each slot's
+// used body bytes as the launch ended (`delta_seal`'s).
 #define DELTA_FAULT_AT (3u * MAX_SLOTS)
 #define DELTA_OVER_AT (3u * MAX_SLOTS + 1u)
+#define DELTA_SEALED_AT (3u * MAX_SLOTS + 2u)
 // A threadgroup's threads, where a phase's item is a threadgroup's (`Unit::Threadgroup`), and its words of group
 // memory beside `ukl/group.h`'s scratch. A program may define the threads first: the CPU's are one SIMD group (32),
 // the groups its Rust runs (`rerail-delta-device`).
@@ -48,7 +50,7 @@ typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
 // the kernel's arguments are moved to that instance's (`DELTA_ITEM`, `DELTA_GROUP_ITEM`). A count kernel and an
 // `again` kernel are one thread, over every instance in turn. One instance is a launch of one.
 #define DELTA_MAX_WIDE 32u
-#define DELTA_METER_WORDS (3u * MAX_SLOTS + 2u)
+#define DELTA_METER_WORDS (4u * MAX_SLOTS + 2u)
 #define DELTA_CTL_AT ((DELTA_METER_WORDS + 15u) & ~15u)
 #define DELTA_STATE_WORDS (DELTA_CTL_AT + DELTA_CTL_WORDS)
 #define DELTA_WIDE_WORDS (4u + DELTA_MAX_WIDE)
@@ -115,12 +117,14 @@ UKL_INLINE uint32_t delta_instance(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32
 UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t j) { return (delta_wide(meter, ph) + 3u)[j]; }
 
 // A phase's count kernel (one thread), its body a function returning its items: each instance's dispatch sized by
-// them (none once its launch is over), its first turn counted; then the phase's whole grid.
+// them (none once its launch is over), its first turn counted; then the phase's whole grid. The launch's first (phase
+// 0's) zeroes the validation mode's word first, in the launch's command (AD-003 A4: the host writes none of it).
 #define DELTA_COUNT(name)                                                                                           \
     UKL_INLINE uint32_t name##_n(DELTA_KPARAMS);                                                                    \
     DELTA_ARGS(name, GID0, uint32_t, i, )                                                                           \
     {                                                                                                               \
         if (i != 0u) return;                                                                                        \
+        if (ph.k == 0u) delta_work_reset(t);                                                                        \
         for (uint32_t j = 0u; j < ph.w; j++) {                                                                      \
             UKL_GLOBAL uint32_t *c = ctl + j * DELTA_STATE_WORDS, *m = meter + j * DELTA_STATE_WORDS;               \
             bool on = c[DELTA_GO_AT + ph.k] != 0u && !delta_stopped(m);                                             \
@@ -250,6 +254,12 @@ UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(CLIF_BLOCK_SPACE const uint8_t*
     return n != 0u && last->id == DESC_WORK_ROW ? (CLIF_BLOCK_SPACE uint32_t*)(last->addr + BODY_AT) : 0;
 }
 
+// The validation mode's word zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`).
+UKL_INLINE void delta_work_reset(CLIF_BLOCK_SPACE const uint8_t* t) {
+    CLIF_BLOCK_SPACE uint32_t* w = delta_work(t);
+    if (w != 0) *w = 0u;
+}
+
 // `n` state reads counted, where the launch counts them (the twins' `State::touch`).
 UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
     if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work, n);
@@ -264,6 +274,55 @@ UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
 #define I32(b, at) (*(CLIF_BLOCK_SPACE int32_t*)((b) + (at)))
 #define U64(b, at) (*(CLIF_BLOCK_SPACE uint64_t*)((b) + (at)))
 #define I64(b, at) (*(CLIF_BLOCK_SPACE int64_t*)((b) + (at)))
+
+// A launch's last kernel (one thread; AD-003 A4's seal): each instance's slots' used body bytes, each body's first word
+// (its writer's), into its meter (`DELTA_SEALED_AT`), which the host reads back with the rest: what a block's freeze
+// keeps, with no read of the block.
+DELTA_ARGS(delta_seal, GID0, uint32_t, i, )
+{
+    if (i != 0u) return;
+    for (uint32_t j = 0u; j < ph.w; j++) {
+        UKL_GLOBAL uint32_t* m = meter + j * DELTA_STATE_WORDS;
+        for (uint32_t k = 0u; k < ph.ns; k++) {
+            uint64_t used = U64(blk(t, slots[j * ph.ns + k]), BODY_AT);
+            m[DELTA_SEALED_AT + k] = used > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)used;
+        }
+    }
+}
+
+// A block's reference table, written by the operation that fills it in its header phase (AD-003 A4; the twins'
+// `write_refs`): its mark, then each of the `n` pairs at `pairs` (a block id, then the offset in it) whose id is not
+// NONE, in order, then their count.
+UKL_INLINE void delta_refer(Blk b, UKL_GLOBAL const uint32_t* pairs, uint32_t n) {
+    U32(b, REFS_AT) = REFS_MAGIC;
+    uint32_t k = 0u;
+    for (uint32_t i = 0u; i < n; i++) {
+        if (pairs[2u * i] == NONE || k >= MAX_REFS) continue;
+        U32(b, REFS_AT + 8u + 8u * k) = pairs[2u * i];
+        U32(b, REFS_AT + 12u + 8u * k) = pairs[2u * i + 1u];
+        k++;
+    }
+    U32(b, REFS_AT + 4u) = k;
+}
+
+// A δ runs block begun (AD-003 A4: its first writer writes its header): empty, room for `cap` rows of the shape whose
+// words `shape` holds (`ShapeW`), its columns laid out as the twins' `init_runs` lays them, each at 64 bytes.
+UKL_INLINE void delta_begin_runs(Blk r, UKL_GLOBAL const uint32_t* shape, uint32_t cap) {
+    for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = shape[k];
+    U32(r, RUNS_MAGIC_AT) = RUNS_MAGIC;
+    U32(r, RUNS_CAP_AT) = cap;
+    U32(r, RUNS_CLAIMED_AT) = 0u;
+    U32(r, RUNS_NEEDED_AT) = 0u;
+    uint32_t arity = shape[SHAPE_ARITY_AT / 4u];
+    uint64_t at = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u;
+    for (uint32_t c = 0u; c < MAX_COLS; c++) {
+        U64(r, RUNS_COL_AT + 8u * c) = c < arity ? at : 0u;
+        if (c < arity) at = (at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * (uint64_t)cap + 63u) / 64u * 64u;
+    }
+    U64(r, RUNS_DIFF_AT) = at;
+    at = (at + 4u * (uint64_t)cap + 63u) / 64u * 64u;
+    U64(r, BODY_AT) = at - BODY_AT;
+}
 
 // Whether slot `k`'s block holds `end` bytes from its start (its capacity, `meter[k]`); else what it needs recorded
 // (`meter[MAX_SLOTS + k]`), and the item writes nothing past the capacity: the executor grows the block within its

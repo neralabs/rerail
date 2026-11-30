@@ -62,6 +62,18 @@ pub struct TapeView {
 const _: () = assert!(std::mem::size_of::<TapeView>() == 136);
 
 impl TapeView {
+    /// Its words, in their order (`repr(C)`): as a block holds it (a symbols block's view, `rerail_delta_twins::intern`).
+    pub fn words(&self) -> [u32; 34] {
+        let v = self;
+        let [c0, c1, c2, c3, c4] = v.columns;
+        let ([s0, s1, s2, s3], [p0, p1, p2, p3]) = (v.side, v.parts);
+        [
+            v.at, v.nodes, v.node_base, v.format, v.widths, c0, c1, c2, c3, c4, v.stride, s0, s1, s2, s3, p0, p1, p2, p3, v.cut, v.per,
+            v.codes, v.source, v.source_len, v.lines, v.line_count, v.code_count, v.source_base, v.line_base, v.tape, v.presence,
+            v.at_high, v.source_high, v.spare,
+        ]
+    }
+
     /// The document's first byte from its batch's bound block: `at` and `at_high`, an i64.
     pub fn offset(&self) -> i64 {
         (u64::from(self.at_high) << 32 | u64::from(self.at)) as i64

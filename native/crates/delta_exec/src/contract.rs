@@ -38,7 +38,7 @@ use crate::op::{Runner, Tiling};
 use crate::trace::{RollUp, Trace};
 use rerail_blocks::bistate::{Bistate, ColumnIndex, Read};
 use rerail_blocks::layer::{ColType, Runs, RunsW, Shape};
-use rerail_blocks::region::{BlockPin, pin_block};
+use rerail_blocks::region::BlockPin;
 use rerail_blocks::relation::View;
 use rerail_delta_twins::cache as cache_twin;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -298,8 +298,7 @@ impl<P> Asks<P> {
     /// does not ask of.
     pub fn writer(&self, dir: &Directory, port: PortIn<P>) -> Result<Writer, String> {
         let r = self.runs.get(port.0).copied().flatten().ok_or_else(|| format!("input port {} is not asked of (PortSet::ASKED)", port.0))?;
-        let b = dir.block(r).ok_or("an ask's runs, held by nothing")?;
-        Ok(Writer { pin: pin_block(&b, "an operator's asks", true)? })
+        Ok(Writer { pin: dir.runs_pin(r, "an operator's asks")? })
     }
 }
 
@@ -379,25 +378,21 @@ impl<P> Out<P> {
     /// run does not outgrow its runs and run again.
     pub fn room(&mut self, dir: &mut Directory, port: PortOut<P>, cap: usize) -> Result<(), String> {
         let (port, r) = (port.0, self.runs[port.0]);
-        let h = {
-            let l = dir.read("room", &[r])?;
-            Runs::new(l.block(0)).head
+        // Nothing has written it while it waits for its begin (AD-003 A4): its shape and room are the directory's.
+        let Some((shape, room)) = dir.pending_begin(r) else {
+            return Err(format!("port {port}'s room asked after a write"));
         };
-        if h.cap as usize >= cap {
+        if room as usize >= cap {
             return Ok(());
         }
-        if h.claimed != 0 {
-            return Err(format!("port {port}'s room asked after a write"));
-        }
-        self.runs[port] = crate::trace::open_runs(dir, &h.shape, cap);
+        self.runs[port] = crate::trace::open_runs(dir, &shape, cap);
         dir.release(r);
         Ok(())
     }
 
     /// A writer of port `port`, pinned to write while it lives.
     pub fn writer(&self, dir: &Directory, port: PortOut<P>) -> Result<Writer, String> {
-        let b = dir.block(self.runs[port.0]).ok_or("an output's runs, held by nothing")?;
-        Ok(Writer { pin: pin_block(&b, "an operator's output", true)? })
+        Ok(Writer { pin: dir.runs_pin(self.runs[port.0], "an operator's output")? })
     }
 }
 
@@ -1254,8 +1249,7 @@ pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Tr
 pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fill: impl FnOnce(&Directory, &Trace, &RunsW<'_>) -> Result<(), String>) -> Result<BlockId, String> {
     let id = t.open(dir, n.max(1));
     let filled = {
-        let b = dir.block(id).expect("made");
-        let pin = pin_block(&b, "a layer's pairs", true)?;
+        let pin = dir.runs_pin(id, "a layer's pairs")?;
         let w = RunsW::new(&pin);
         fill(dir, t, &w)
     };

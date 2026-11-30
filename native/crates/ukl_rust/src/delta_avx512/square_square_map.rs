@@ -46,7 +46,7 @@ pub unsafe fn square_map_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ie158f7a90d1c9e66(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i652e121468f0c021(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

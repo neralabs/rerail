@@ -240,8 +240,9 @@ pub fn put_doc(bytes: &mut [u8], i: usize, d: &DocAt) {
 
 /// The first document a blob of which no blobs' row names (`docs_of`'s), if any.
 pub fn docs_missing(bytes: &[u8]) -> Option<i64> {
+    // A docs block `docs_of` never opened (no rows to read) holds no document, none missing.
     let d = word::<i64>(bytes, DOCS_MISSING_AT);
-    (d != NO_DOC).then_some(d)
+    (word::<u64>(bytes, DOCS_LEN_AT) != 0 && d != NO_DOC).then_some(d)
 }
 
 /// A sealed docs block's documents' count, and its module at place `i`.
@@ -523,6 +524,8 @@ fn docs_of_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <DocsOfP as crate::Params>::read(c.params);
     let blobs = View::chain(c.table, Some(p.blobs as u32), BLOB_ARITY).expect("the blobs' rows, their layers reached by reference");
     let ([rows], [docs, blocks]) = c.views([D_ROWS], [D_DOCS, D_BLOCKS]);
+    // The docs block begins here (AD-003 A4: the operation that fills it writes its header).
+    open_docs(docs);
     let rows = Runs::new(rows);
     let words = |i: usize, at: u32| core::array::from_fn::<i64, 4, _>(|k| rows.get(i, at as usize + k));
     let (mut n, mut nb, mut nodes) = (0usize, 0usize, 0u64);

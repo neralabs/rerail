@@ -194,7 +194,6 @@ fn k0_pass_rows_by_hand() {
 fn k_form_rows_are_stored_in_32_bits() {
     use crate::op::Tiling;
     use rerail_blocks::layer::{ColType, RunsW};
-    use rerail_blocks::region::pin_block;
     let mut fx = Fx::new();
     let doc = fx.doc("e(1, 2).\np(x, z) :- e(x, y), e(y, z), !q(y), x != z.\nq(\"s\") :- e(_, -3).\n", "k.rerail");
     let rows = fx.rows(&doc, 7).expect("K0");
@@ -207,8 +206,7 @@ fn k_form_rows_are_stored_in_32_bits() {
         let want: Rows = rows[i].iter().map(|r| r.to_vec()).collect();
         let runs = tr.open(dir, want.len().max(1));
         {
-            let b = dir.block(runs).unwrap();
-            let pin = pin_block(&b, "k0", true).unwrap();
+            let pin = dir.runs_pin(runs, "k0").unwrap();
             let w = RunsW::new(&pin);
             for r in &want {
                 w.push(r, 1).unwrap();
@@ -365,7 +363,7 @@ fn k0_doc(fx: &Fx, d: &D, module: i64) -> crate::k0::K0Doc {
 /// `k0_pass`'s rows over `docs`, one call, by relation: each `(row, diff)`, sorted.
 fn k0_rows(fx: &mut Fx, docs: &[crate::k0::K0Doc]) -> Result<Vec<Vec<Vec<i64>>>, crate::kform::Refused> {
     let runs: Vec<crate::dir::BlockId> = (0..RELATIONS.len()).map(|k| Trace::new(&crate::kform::shape(k)).unwrap().open(&mut fx.dir, 4096)).collect();
-    let d = crate::k0::DocsIn::of(&mut fx.dir, docs).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
+    let d = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, docs).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
     let ran = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, None, 1, &runs, None);
     d.release(&mut fx.dir);
     let got = runs
@@ -405,7 +403,7 @@ fn one_k0_pass_launch_reads_every_document() {
     assert!(3 * docs.len() > rerail_blocks::gens::MAX_REFS, "past one block's references");
     let all: Vec<crate::k0::K0Doc> = docs.iter().enumerate().map(|(i, d)| k0_doc(&fx, d, i as i64 + 1)).collect();
     let one = k0_rows(&mut fx, &all).unwrap();
-    assert_eq!(fx.dir.launches(), 4, "count, scan, place, keep: one launch");
+    assert_eq!(fx.dir.launches(), 5, "its header (its runs blocks begun: AD-003 A4), count, scan, place, keep: one launch");
     let mut each = vec![Vec::new(); RELATIONS.len()];
     for d in &all {
         for (k, r) in k0_rows(&mut fx, std::slice::from_ref(d)).unwrap().into_iter().enumerate() {
@@ -435,7 +433,7 @@ fn k0_pass_keeps_each_documents_sizes_and_a_gone_one_takes_its_entry() {
     let cache = crate::cache::OpCache::new(&mut fx.dir).0;
     let runs: Vec<crate::dir::BlockId> = (0..RELATIONS.len()).map(|k| Trace::new(&crate::kform::shape(k)).unwrap().open(&mut fx.dir, 4096)).collect();
     let pass = |fx: &mut Fx, docs: &[crate::k0::K0Doc], gone: &[i64]| {
-        let d = crate::k0::DocsIn::of(&mut fx.dir, docs).unwrap();
+        let d = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, docs).unwrap();
         let g = crate::drop::Parts::write(&mut fx.dir, gone.len(), |put| gone.iter().copied().for_each(put)).unwrap();
         let n = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, Some(&g), 1, &runs, Some(cache)).unwrap();
         d.release(&mut fx.dir);

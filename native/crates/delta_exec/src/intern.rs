@@ -8,27 +8,31 @@ use crate::op::{Across, Found, Independence, Inside, Output, ParamsLayout, Phase
 use crate::sym::Atoms;
 use rerail_blocks::atoms::{count_in, name_in};
 use rerail_blocks::block::kind;
-use rerail_blocks::gens::{BODY_AT, Table};
+use rerail_blocks::gens::{BODY_AT, Table, set_word};
 use rerail_blocks::region::pin_block;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::intern::{self as twin, InternP};
 
-/// *0736: Operations* §10's shape: a hash build (shape 18: an item a node, each name probed in the atoms' hash table,
-/// found ids written in place), then a scan for new ids (shape 10: in node order, after the hash phase).
-static INTERN_PHASE: [Phase; 2] = [
-    Phase { name: "hash", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },
+/// *0736: Operations* §10's shape: the symbols block's head (one item, AD-003 A4: its header written by the operation
+/// that fills it, the nodes' count among it), a hash build (shape 18: an item a node, each name probed in the atoms'
+/// hash table, found ids written in place; its count the head's), then a scan for new ids (shape 10: in node order,
+/// after the hash phase).
+static INTERN_PHASE: [Phase; 3] = [
+    Phase { name: "head", found: Found::Fixed, unit: Unit::Lane, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },
+    Phase { name: "hash", found: Found::Indirect, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },
     Phase { name: "scan", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Ordered, output: Output::ByScan, bounds: &[] },
 ];
 
-/// The UKL version's shape (`ukl/intern.uglykl`): the hash phase a lane a node; the scan one threadgroup, its items
-/// in rounds of the group's threads, in order.
-pub(crate) static INTERN_UKL: [Phase; 2] = [
-    Phase { unit: Unit::Lane, ..INTERN_PHASE[0] },
-    Phase { inside: Inside::GroupMemory, ..INTERN_PHASE[1] },
+/// The UKL version's shape (`ukl/intern.uglykl`): the head one lane; the hash phase a lane a node; the scan one
+/// threadgroup, its items in rounds of the group's threads, in order.
+pub(crate) static INTERN_UKL: [Phase; 3] = [
+    INTERN_PHASE[0],
+    Phase { unit: Unit::Lane, ..INTERN_PHASE[1] },
+    Phase { inside: Inside::GroupMemory, ..INTERN_PHASE[2] },
 ];
 
 /// `intern`: read the document's source and tape (their blocks, which may be one) · rw the atoms · rw the document's
-/// symbols block · read the language's table (`intern::write_language`).
+/// symbols block · read the language's table (`intern::write_language`) · read the names the answer gives it.
 pub static INTERN: Signature = Signature::of(
     &crate::op::interfaces::INTERN,
     ParamsLayout::of::<InternP>(),
@@ -73,11 +77,15 @@ pub fn intern(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: At
 /// `intern` with its hash phase's items run in tiles of `tiling` (its scan is one item, in node order).
 #[allow(clippy::too_many_arguments)]
 pub fn intern_at(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: Atoms, src: Placed, tape: Placed, path: &str, module: &str, tiling: Tiling) -> Result<BlobId, String> {
-    let (id, slots, p, body) = launch(dir, atoms, src, tape, path, module)?;
+    let (id, slots, p, body) = launch(ops, dir, atoms, src, tape, path, module)?;
     let made = (|| {
-        ops.run(dir, &INTERN, &slots, &p, tiling)?;
+        let ran = ops.run(dir, &INTERN, &slots, &p, tiling);
+        dir.release(slots[twin::NAMES]);
+        ran?;
         dir.freeze(id)?;
-        blobs.house(ops, dir, Placed { block: id, at: BODY_AT, len: body })
+        // Its length the head phase wrote, as the launch's seal reported it (no read).
+        let len = dir.sealed_len(id).unwrap_or(body);
+        blobs.house(ops, dir, Placed { block: id, at: BODY_AT, len })
     })();
     match made {
         Ok((s, new)) => {
@@ -94,26 +102,32 @@ pub fn intern_at(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms:
 }
 
 /// `intern`'s launch over the document at `src` and `tape`: its symbols block made (kept where the directory keeps
-/// what lasts: a pure answer, kept by key, D4, while the store's atoms keep their ids), its header written (the tape's
-/// view among it); its slots, its params and the symbols block's body bytes.
-pub(crate) fn launch(dir: &mut Directory, atoms: Atoms, src: Placed, tape: Placed, path: &str, module: &str) -> Result<(BlockId, [BlockId; 5], [u8; InternP::SIZE], usize), String> {
-    let n = crate::files::nodes(dir, src, tape)?;
-    let view = {
-        let l = dir.read("intern's tape", &[tape.block])?;
-        let bytes = &l.block(0)[tape.at..tape.at + tape.len];
-        let v = rerail_rr_syntax::tape_format::f16::placement(bytes)?.view(rerail_rr_syntax::tape::lang(), 0)?;
-        // SAFETY: a view is `VIEW_WORDS` u32s (`TapeView`, `repr(C)`), its size checked by the transmute.
-        unsafe { core::mem::transmute::<rerail_rr_syntax::tape_format::reads::TapeView, [u32; twin::VIEW_WORDS]>(v) }
-    };
+/// what lasts: a pure answer, kept by key, D4, while the store's atoms keep their ids), its header left to the
+/// operation's head phase (AD-003 A4); the names the answer gives it, the host's own input; its slots, its params and
+/// the symbols block's body bytes. The caller lets the names block go once the launch is made.
+pub(crate) fn launch(ops: &Runner, dir: &mut Directory, atoms: Atoms, src: Placed, tape: Placed, path: &str, module: &str) -> Result<(BlockId, [BlockId; 6], [u8; InternP::SIZE], usize), String> {
     let lang = language(dir)?;
-    let body = twin::syms_bytes(n, path, module);
-    let id = dir.make_placed(dir.lasting(), kind::FACTS, body, 0)?;
-    let b = dir.block(id).expect("just made");
-    let mut w = pin_block(&b, "intern", true)?;
-    twin::init_syms(w.bytes_mut().expect("a write pin"), n, &view, path, module);
+    // Reserved from the lengths the host holds (AD-003 A4: the host reserves, the operation writes): the tape's bounds
+    // its nodes (each takes a byte of its codes at least), the names' their bytes. The head phase writes the body's
+    // length, and the freeze trims to it (the launch's seal).
+    let body = twin::NAMES_AT - BODY_AT + (path.len() + module.len()).next_multiple_of(8) + 8 * tape.len;
+    // The names block (`twin::NAMES`): the path's and the module's lengths, then their bytes.
+    let names = ops.input(dir, kind::CONTROL, 8 + path.len() + module.len(), |b| {
+        set_word::<u32>(b, twin::GIVEN_PATH_LEN_AT, path.len() as u32); // host point: launch (the host's own inputs, AD-003 rule 4)
+        set_word::<u32>(b, twin::GIVEN_MODULE_LEN_AT, module.len() as u32); // host point: launch (the host's own inputs, AD-003 rule 4)
+        b[twin::GIVEN_AT..twin::GIVEN_AT + path.len()].copy_from_slice(path.as_bytes()); // copy: derived (the answer's path, the host's input)
+        b[twin::GIVEN_AT + path.len()..twin::GIVEN_AT + path.len() + module.len()].copy_from_slice(module.as_bytes()); // copy: derived (its module)
+    })?;
+    let id = match dir.make_placed(dir.lasting(), kind::FACTS, body, 0) {
+        Ok(id) => id,
+        Err(e) => {
+            dir.release(names);
+            return Err(e);
+        }
+    };
     let mut p = [0u8; InternP::SIZE];
     InternP { src_at: src.at as u64, src_len: src.len as u64, tape_at: tape.at as u64, tape_len: tape.len as u64 }.write(&mut p);
-    Ok((id, [src.block, tape.block, atoms.0, id, lang], p, body))
+    Ok((id, [src.block, tape.block, atoms.0, id, lang, names], p, body))
 }
 
 /// The `.rerail` language's table for `intern`'s kernels (`intern::write_language`): made once a directory, frozen.

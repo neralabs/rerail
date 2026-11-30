@@ -187,9 +187,11 @@ pub struct Runs<'a> {
 }
 
 impl<'a> Runs<'a> {
+    /// A runs block no writer has begun (AD-003 A4: its first writer writes its header) reads as empty: its header
+    /// all zero, no room and no claims.
     pub fn new(bytes: &'a [u8]) -> Runs<'a> {
         let head: RunsHead = word(bytes, BODY_AT);
-        assert_eq!(head.magic, RUNS_MAGIC, "a runs block");
+        assert!(head.magic == RUNS_MAGIC || head.magic == 0 && head.claimed == 0 && head.cap == 0, "a runs block");
         Runs { bytes, head }
     }
 

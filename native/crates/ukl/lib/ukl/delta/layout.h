@@ -3,6 +3,9 @@
 // --lib ukl::tests::the_layout_header_is_the_twins` writes it again.
 #pragma once
 #define BODY_AT 320u
+#define REFS_AT 64u
+#define REFS_MAGIC 809911634u
+#define MAX_REFS 30u
 #define MAX_SLOTS 30u
 #define CACHE_BYTES 64u
 #define CACHE_STATE_AT 328u
@@ -18,6 +21,9 @@
 #define SHAPE_PARTITION_AT 4u
 #define SHAPE_ORDER_AT 48u
 #define RUNS_CAP_AT 332u
+#define RUNS_MAGIC_AT 328u
+#define RUNS_MAGIC 810440018u
+#define RUNS_HEAD_BYTES 288u
 #define RUNS_CLAIMED_AT 336u
 #define RUNS_NEEDED_AT 340u
 #define RUNS_TYPES_AT 376u
@@ -138,6 +144,21 @@
 #define ATOMS_TABLE_AT 80u
 #define ATOMS_STRINGS_AT 88u
 #define SYMS_N_AT 328u
+#define SYMS_LEN_AT 320u
+#define GIVEN_PATH_LEN_AT 320u
+#define GIVEN_MODULE_LEN_AT 324u
+#define GIVEN_AT 328u
+#define TAPE_NEWLINES_AT 12u
+#define TAPE_SOURCE_LEN_AT 16u
+#define TAPE_NODES_AT 24u
+#define TAPE_CW_AT 10u
+#define TAPE_VW_AT 32u
+#define TAPE_WIDTHS_AT 36u
+#define TAPE_STRIDE_AT 40u
+#define TAPE_BLOCKS_AT 44u
+#define TAPE_TAIL_AT 48u
+#define RR_CUT 255u
+#define RR_PER 14641u
 #define SYMS_PATH_SYM_AT 336u
 #define SYMS_MODULE_SYM_AT 340u
 #define SYMS_PATH_LEN_AT 344u

@@ -45,7 +45,7 @@ pub unsafe fn merge_places_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i6d62c6801d56ce1d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			ia9d6329d32a0c498(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

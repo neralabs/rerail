@@ -8,7 +8,6 @@ use super::*;
 use crate::op::{Status, Tiling};
 use rerail_blocks::bistate::{ColumnIndex, Read, States, check};
 use rerail_blocks::layer::{ColType, RunsW};
-use rerail_blocks::region::pin_block;
 use rerail_blocks::ids::RowId;
 use rerail_blocks::layer::mix;
 use std::collections::BTreeSet;
@@ -41,8 +40,7 @@ fn rng(seed: u64) -> impl FnMut() -> u64 {
 /// A run's δ runs: `pairs` pushed by a writer, in the order given.
 fn runs(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> BlockId {
     let id = t.open(dir, pairs.len());
-    let b = dir.block(id).unwrap();
-    let pin = pin_block(&b, "writer", true).unwrap();
+    let pin = dir.runs_pin(id, "writer").unwrap();
     let w = RunsW::new(&pin);
     for (r, d) in pairs {
         w.push(r, *d).expect("room");
@@ -289,8 +287,7 @@ fn consolidate_refuses_what_is_not_a_set_change() {
     }
     let id = t.open(&mut dir, 1);
     {
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "writer", true).unwrap();
+        let pin = dir.runs_pin(id, "writer").unwrap();
         let w = RunsW::new(&pin);
         assert!(w.push(&[1, 1, 1], 1).is_some());
         assert!(w.push(&[1, 1, 2], 1).is_none(), "past its room a push is counted, not written");

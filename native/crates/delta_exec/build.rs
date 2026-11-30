@@ -100,13 +100,17 @@ fn interface(decl: &str) -> Result<(String, String), String> {
     let rows: Vec<&[&str]> = rows.chunks(4).collect();
     let Some((last, slots)) = rows.split_last() else { return Err(format!("{name}: no rows")) };
     let ["ARGS", params, _, _] = **last else { return Err(format!("{name}: its last row is not its params' ARGS row")) };
+    // A slot's references (AD-003 A4), after its slots: `REFERS, slot, field, "n"`; a runs block it begins: `RUNS,
+    // slot, "", ""`.
+    let (slots, header): (Vec<&[&str]>, Vec<&[&str]>) = slots.iter().copied().partition(|r| r[0] != "REFERS" && r[0] != "RUNS");
+    let (refers, runs): (Vec<&[&str]>, Vec<&[&str]>) = header.into_iter().partition(|r| r[0] == "REFERS");
     let mut code = format!("pub static {}: Interface = Interface {{\n    name: {name:?},\n    slots: &[\n", name.to_uppercase());
-    for row in slots {
+    for row in &slots {
         let [access, ty, slot, _] = **row else { unreachable!() };
         let kind = ty
             .strip_prefix("ukl_")
             .and_then(|t| t.strip_suffix("_block"))
-            .filter(|k| ["facts", "scratch", "atoms", "control", "cache", "tape"].contains(k))
+            .filter(|k| ["facts", "scratch", "atoms", "control", "cache", "tape", "any"].contains(k))
             .ok_or_else(|| format!("{name}: slot {slot}: {ty} is not a block's type (`<ukl/operation.h>`)"))?;
         let mode = match (access, kind) {
             ("ROBUFFER", _) => "Read",
@@ -116,6 +120,19 @@ fn interface(decl: &str) -> Result<(String, String), String> {
             _ => return Err(format!("{name}: slot {slot}: {access} is not a slot's access (ROBUFFER, WOBUFFER, RWBUFFER)")),
         };
         writeln!(code, "        SlotSpec {{ name: {slot:?}, mode: Mode::{mode}, kind: kind::{} }},", kind.to_uppercase()).unwrap();
+    }
+    writeln!(code, "    ],\n    refers: &[").unwrap();
+    for row in refers {
+        let ["REFERS", slot, field, n] = *row else { unreachable!() };
+        let at = slots.iter().position(|r| r[2] == slot).ok_or_else(|| format!("{name}: REFERS names {slot}, not a slot"))?;
+        let n: usize = n.trim_matches('"').parse().map_err(|_| format!("{name}: REFERS {slot}: {n} is not a count"))?;
+        writeln!(code, "        Refers {{ slot: {at}, field: {field:?}, n: {n} }},").unwrap();
+    }
+    writeln!(code, "    ],\n    runs: &[").unwrap();
+    for row in runs {
+        let ["RUNS", slot, _, _] = *row else { unreachable!() };
+        let at = slots.iter().position(|r| r[2] == slot).ok_or_else(|| format!("{name}: RUNS names {slot}, not a slot"))?;
+        writeln!(code, "        {at},").unwrap();
     }
     writeln!(code, "    ],\n    params: {params:?},\n}};\n").unwrap();
     Ok((name.to_string(), code))

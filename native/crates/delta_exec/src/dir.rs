@@ -56,6 +56,12 @@ struct Entry {
     held: Vec<(BlockId, Held)>,
     /// A slab's (`slab_room`): how far its rooms are sealed, each written once and never again (0: no slab).
     sealed: Cell<usize>,
+    /// Its body's used bytes, as the last launch that wrote it reported them (the meter's `sealed`: AD-003 A4), what
+    /// its freeze keeps; none before an operation wrote it.
+    used: Cell<Option<usize>>,
+    /// A δ runs block made and not yet begun (`begin_runs`): its shape and room, what its first writer writes its
+    /// header from (AD-003 A4).
+    begin: Cell<Option<(rerail_blocks::layer::ShapeW, u32)>>,
     weak: Weak<Block>,
     /// Its body's bytes, as made: what a freeze trims to the body's used length.
     body: usize,
@@ -350,12 +356,8 @@ impl Directory {
 
     /// The validation mode's word for a device launch's state reads, set to 0 (none when the mode is off).
     pub(crate) fn work_word(&self) -> Result<Option<BlockId>, String> {
-        let Some(id) = self.work.word.filter(|_| self.validating()) else { return Ok(None) };
-        let mut l = self.launch("the validation mode's count", &[(id, true)])?;
-        let w = l.parts().0[0].bytes_mut().ok_or("a write pin")?;
-        // Written before its kernels add to it.
-        rerail_blocks::gens::set_word(w, BODY_AT, 0u32);
-        Ok(Some(id))
+        // Zeroed by the launch's first kernel before its kernels add to it (AD-003 A4: `delta_work_reset`).
+        Ok(self.work.word.filter(|_| self.validating()))
     }
 
     /// The state reads a device launch's kernels counted into the validation mode's word.
@@ -416,7 +418,7 @@ impl Directory {
             let b = Block::map_file(path, kind, true).map_err(|e| format!("{}: {e}", path.display()))?;
             let b = Arc::new(b);
             let weak = Arc::downgrade(&b);
-            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
+            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begin: Cell::new(None), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
             return Ok((BlockId(self.entries.len() as u32 - 1), false));
         }
         let b = Block::file(path, kind, reserve.max(BODY_AT + body + rerail_blocks::block::PAGE)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -459,7 +461,7 @@ impl Directory {
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
         let mut dir = Directory::default().with_kept(folder);
-        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
+        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begin: Cell::new(None), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
             let f = Block::open_file(p, kind)?;
             let e = &mut dir.entries[*id as usize];
@@ -495,13 +497,10 @@ impl Directory {
     fn adopt_new(&mut self, b: Block, body: usize, file: Option<PathBuf>) -> BlockId {
         assert_eq!(b.alloc(BODY_AT - gens::REFS_AT, 64), gens::REFS_AT, "a new block's first allocation is its reference table");
         assert_eq!(b.alloc(body.max(8), 64), BODY_AT, "and its body follows");
+        // Its reference table is its filler's (AD-003 A4): a new block's bytes are zero, which refers to nothing.
         let b = Arc::new(b);
-        {
-            let mut w = pin_block(&b, "make", true).expect("a new block is unused");
-            gens::init_refs(w.bytes_mut().expect("a write pin"));
-        }
         let weak = Arc::downgrade(&b);
-        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
+        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begin: Cell::new(None), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
     }
 
@@ -524,6 +523,35 @@ impl Directory {
         if let Some(e) = self.entries.get(id.0 as usize) {
             e.noted.set(v);
         }
+    }
+
+    /// Block `id`, a δ runs block just made, begins as one of `shape` with room for `cap` rows: its first writer writes
+    /// its header from these (AD-003 A4: an operation's header phase, `RUNS`; the host's own input, `runs_pin`).
+    pub fn begin_runs(&self, id: BlockId, shape: &rerail_blocks::layer::ShapeW, cap: u32) {
+        if let Some(e) = self.entries.get(id.0 as usize) {
+            e.begin.set(Some((*shape, cap)));
+        }
+    }
+
+    /// The begin block `id` waits for, if it does: its shape and room (`begin_runs`).
+    pub fn pending_begin(&self, id: BlockId) -> Option<(rerail_blocks::layer::ShapeW, u32)> {
+        self.entries.get(id.0 as usize).and_then(|e| e.begin.get())
+    }
+
+    /// The begin block `id` waits for, taken by its first writer (a launch binding it: `op::with_begins`).
+    pub fn take_begin(&self, id: BlockId) -> Option<(rerail_blocks::layer::ShapeW, u32)> {
+        self.entries.get(id.0 as usize).and_then(|e| e.begin.take())
+    }
+
+    /// A δ runs block the host fills with its own inputs (AD-003 rule 4: the rows it originates), pinned to write; begun
+    /// in that write when no writer has begun it.
+    pub fn runs_pin(&self, id: BlockId, what: &'static str) -> Result<BlockPin, String> {
+        let b = self.block(id).ok_or_else(|| format!("{what}: a runs block, held by nothing"))?;
+        let mut w = pin_block(&b, what, true)?; // host point: launch (the host's own inputs, AD-003 rule 4)
+        if let Some((shape, cap)) = self.take_begin(id) {
+            rerail_blocks::layer::init_runs(w.bytes_mut().expect("a write pin"), &shape, cap as usize); // host point: launch (the host's own inputs, AD-003 rule 4)
+        }
+        Ok(w)
     }
 
     /// What `note` noted of block `id` (0: nothing).
@@ -668,16 +696,31 @@ impl Directory {
         err.map_or(Ok(()), Err)
     }
 
-    /// Block `from` refers to what lies at `at` in block `to` from now on (O§2: by block id and offset): written in
-    /// `from`'s reference table, and `to` held while `from` is. Refused for a `to` whose bytes at `at` are not fixed
-    /// (a block not frozen, or a slab's room not sealed), or a `from` that is frozen.
+    /// Block `id`'s body used `bytes` as a launch that wrote it ended (its meter's `sealed`: AD-003 A4).
+    pub(crate) fn sealed_at(&self, id: BlockId, bytes: usize) {
+        if let Some(e) = self.entries.get(id.0 as usize) {
+            e.used.set(Some(bytes));
+        }
+    }
+
+    /// Block `id`'s body bytes as its last writer's seal reported them (`sealed_at`), within its body: none before an
+    /// operation wrote it.
+    pub fn sealed_len(&self, id: BlockId) -> Option<usize> {
+        self.entries.get(id.0 as usize).and_then(|e| e.used.get().map(|u| u.min(e.body)))
+    }
+
+    /// Block `from` refers to what lies at `at` in block `to` from now on (O§2: by block id and offset): `to` held
+    /// while `from` is. Refused for a `to` whose bytes at `at` are not fixed (a block not frozen, or a slab's room not
+    /// sealed), or a `from` that is frozen. The directory's side alone (AD-003 A4): `from`'s reference table is
+    /// written where `from` lies, by the operation that fills it (its header phase: a `REFERS` row), or by `refs`
+    /// (`Runner::refer`) for a block no operation fills.
     pub fn refer(&mut self, from: BlockId, to: BlockId, at: usize) -> Result<(), String> {
         if self.block(to).is_none() {
             return Err(format!("a reference to {to}, which nothing holds"));
         }
-        // A reference from a block a queued launch writes (or a step put off names) is made once the batch is done,
-        // in order (AD-002); `refs` names it meanwhile, so a launch reaches the block it refers to. Nothing holds `to`
-        // meanwhile: its release, a step that names it, waits too.
+        // A reference from a block a queued launch writes (or a step put off names) is held once the batch is done,
+        // in order (AD-002); its table names it meanwhile, written by a launch queued before, so a launch reaches the
+        // block it refers to. Nothing holds `to` meanwhile: its release, a step that names it, waits too.
         if self.puts_off(&[from]) {
             self.later.push(Later::Refer(from, to, at));
             return Ok(());
@@ -685,14 +728,16 @@ impl Directory {
         if !self.is_fixed(to, at + 1) {
             return Err(format!("a reference from {from} to {to}, a block not frozen"));
         }
-        let Own::Open(src) = &self.entry(from)?.own else {
+        let Own::Open(_) = &self.entry(from)?.own else {
             return Err(format!("a reference from {from}, a block frozen: its references are written while it is open"));
         };
-        let mut w = pin_block(src, "refer", true).map_err(|e| format!("a reference from {from}: {e}"))?;
-        gens::add_ref(w.bytes_mut().expect("a write pin"), to.0, at).map_err(|e| format!("{from}: {e}"))?;
-        drop(w);
-        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002): its
-        // reference is written now, in `from`'s own bytes, so a read of `from` sees it.
+        if self.entry(from)?.held.len() == gens::MAX_REFS {
+            return Err(format!("{from}: a block refers to at most {} blocks", gens::MAX_REFS));
+        }
+        if u32::try_from(at).is_err() {
+            return Err(format!("a reference from {from} to {to} at {at}, past 32 bits"));
+        }
+        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002).
         if self.puts_off(&[to]) {
             self.later.push(Later::Hold(from, to));
             return Ok(());
@@ -725,17 +770,16 @@ impl Directory {
         }
         self.flush_for("freeze", &[id])?;
         let body = self.entry(id)?.body;
-        // The body's length its writer left in its first word: read where it lies, the 8 bytes alone when a device
-        // holds the block (AD-003's residency: the rest stays there).
-        let written = {
+        // The body's length its last writer reported (AD-003 A4: the launch's seal, read back with its meter); a block
+        // no operation wrote keeps its body whole.
+        let written = self.entry(id)?.used.get().unwrap_or(body).max(8);
+        {
             let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
             if b.is_host_stale() && b.is_file() {
                 // A kept block's file is the host's: its bytes come back whole.
                 self.to_host("freeze", id);
             }
-            let r = self.read_range("freeze", id, BODY_AT, 8)?;
-            (u64::from_le_bytes(r.bytes().try_into().expect("8 bytes")) as usize).max(8)
-        };
+        }
         // Its copies in device domains are carried to the frozen block's region (0440 §7.2: a frozen version's
         // replicas are never invalidated), so a frozen layer is not brought back to be frozen, nor sent again.
         let carried = self.entries[id.0 as usize].placed.borrow_mut().take().map(|w| w.region().carry());
@@ -1121,6 +1165,12 @@ impl Directory {
         // beside a reader). The host reaching a block a queued launch uses waits for the batch (AD-001).
         let from: Vec<BlockId> = slots.iter().map(|s| s.0).chain(read.iter().copied()).collect();
         let all = self.reach(&from);
+        // A slot written: its used bytes are its writer's next report (the launch's seal), none until then.
+        for &(id, _) in slots.iter().filter(|s| s.1) {
+            if let Some(e) = self.entries.get(id.0 as usize) {
+                e.used.set(None);
+            }
+        }
         if !queued {
             self.flush_for(op, &all)?;
         }

@@ -56,6 +56,8 @@ const MODULES: &[(&str, &str)] = &[
     ("k0", include_str!("../ukl/k0.uglykl")),
     ("intern", include_str!("../ukl/intern.uglykl")),
     ("trace", include_str!("../ukl/trace.uglykl")),
+    // `refs`: no kernel but its header phase, generated (`header_kernels`) over `<ukl/delta/op.h>`.
+    ("refs", "#include <ukl/delta/op.h>\n"),
 ];
 
 /// The operations with a UKL version.
@@ -74,6 +76,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
 ];
 
 /// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
@@ -84,7 +87,27 @@ fn module_source(module: &str, text: &str) -> String {
             decls.push(p);
         }
     }
-    format!("{}\n{text}", decls.join("\n"))
+    let headers: String = VERSIONS.iter().filter(|u| u.module == module).map(|u| header_kernels(u.sig)).collect();
+    format!("{}\n{text}{headers}", decls.join("\n"))
+}
+
+/// An operation's header phase as its UKL version runs it (AD-003 A4), generated from its interface's `REFERS` rows:
+/// `<name>_header`, one item, each slot's references written from the params by `delta_refer`. Empty for an operation
+/// that declares none.
+pub fn header_kernels(sig: &Signature) -> String {
+    if !sig.has_header() {
+        return String::new();
+    }
+    let mut s = format!("\n// {}'s header phase (generated from its REFERS rows: `ukl::header_kernels`).\nDELTA_ONE({}_{})\n{{\n    DELTA_ITEM(one);\n", sig.name, sig.name, crate::op::HEADER);
+    for r in sig.refers {
+        let at = crate::op::refers_at(sig, r);
+        s += &format!("    delta_refer(SLOT({}), (UKL_GLOBAL const uint32_t*)(p + {at}u), {}u);\n", r.slot, r.n);
+    }
+    for (k, &slot) in sig.runs.iter().enumerate() {
+        let at = crate::op::begins_at(sig) + crate::op::BEGIN_BYTES * k;
+        s += &format!("    if (U32(p, {at}u) != 0u) delta_begin_runs(SLOT({slot}), (UKL_GLOBAL const uint32_t*)(p + {}u), U32(p, {}u));\n", at + 8, at + 4);
+    }
+    s + "}\n"
 }
 
 /// Each module's name and source as a device runs it (`Impl::Ukl`'s): what a device's programs are compiled from, for
@@ -112,6 +135,14 @@ pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<()
         }
     }
     Ok(())
+}
+
+/// A block that refers to three others, at their bodies and past them, between two that refer to nothing (`NONE`).
+fn refs_case(dir: &mut Directory) -> Case {
+    let to: Vec<u32> = (0..3).map(|_| dir.make(kind::FACTS, 8).0).collect(); // copy: not block data (a case's ids)
+    let b = dir.make(kind::CONTROL, 8);
+    let p = rerail_delta_twins::refs::RefsP::of([(NONE, 0), (to[0], BODY_AT as u32), (to[1], 0), (NONE, 7), (to[2], 4096)]).expect("five pairs");
+    Case { slots: vec![b], params: p.to_vec() }
 }
 
 /// A case's params' bytes.
@@ -257,8 +288,7 @@ fn replace_rows_large_case(dir: &mut Directory) -> Case {
     push_layer(&cpu, dir, &mut t, &(0..200).map(|k| (vec![k, 10 * k, 100 * k], 1)).collect::<Vec<_>>()).expect("a layer");
     let head = push_layer(&cpu, dir, &mut t, &(0..200).step_by(5).flat_map(|k| [(vec![k, 10 * k, 100 * k], -1), (vec![k, 10 * k + 1, 100 * k], 1)]).collect::<Vec<_>>()).expect("a layer");
     let given = t.open(dir, 150);
-    let b = dir.block(given).expect("just made");
-    let pin = rerail_blocks::region::pin_block(&b, "given rows", true).expect("a write pin");
+    let pin = dir.runs_pin(given, "given rows").expect("a write pin");
     for k in (0..250).step_by(2).take(150) {
         let r = if k % 3 == 0 { [k, 10 * k, 100 * k] } else { [k, 10 * k + 3, 100 * k] };
         rerail_blocks::layer::RunsW::new(&pin).push(&r, 1).expect("room for the given rows");
@@ -310,8 +340,7 @@ fn replace_rows_case(dir: &mut Directory) -> Case {
     let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
     let head = push_layer(&cpu, dir, &mut t, &[(vec![1, 10, 100], 1), (vec![2, 20, 200], 1)]).expect("a layer");
     let given = t.open(dir, 3);
-    let b = dir.block(given).expect("just made");
-    let pin = rerail_blocks::region::pin_block(&b, "given rows", true).expect("a write pin");
+    let pin = dir.runs_pin(given, "given rows").expect("a write pin");
     for r in [[1, 10, 100], [2, 21, 200], [3, 30, 300]] {
         rerail_blocks::layer::RunsW::new(&pin).push(&r, 1).expect("room for the given rows");
     }
@@ -375,8 +404,7 @@ fn docs_of_large_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let blobs = blob_rows_of(&cpu, dir, 200);
     let rows = doc_trace().open(dir, 200);
-    let b = dir.block(rows).expect("just made");
-    let pin = pin_block(&b, "the selection", true).expect("a write pin");
+    let pin = dir.runs_pin(rows, "the selection").expect("a write pin");
     for d in 1..=200 {
         rerail_blocks::layer::RunsW::new(&pin).push(&doc_row(d), if d % 11 == 0 { -1 } else { 1 }).expect("room for the selection");
     }
@@ -406,8 +434,7 @@ fn docs_of_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let blobs = blob_rows(&cpu, dir);
     let rows = doc_trace().open(dir, 4);
-    let b = dir.block(rows).expect("just made");
-    let pin = pin_block(&b, "the selection", true).expect("a write pin");
+    let pin = dir.runs_pin(rows, "the selection").expect("a write pin");
     for (d, sign) in [(1, 1), (2, 1), (3, 1), (4, -1)] {
         rerail_blocks::layer::RunsW::new(&pin).push(&doc_row(d), sign).expect("room for the selection");
     }
@@ -432,7 +459,7 @@ fn intern_case(dir: &mut Directory) -> Case {
     let (s, t) = doc(dir, &mut blobs, "p(x) :- e(x, \"s\").\n");
     crate::intern::intern(&cpu, dir, &mut blobs, atoms, s, t, "a.rerail", "a").expect("the first interned");
     let (s, t) = doc(dir, &mut blobs, "// a comment\nq(y, \"t\\u{e9}\\n\\ud83d\\ude00\", \"\\q\") :- p(y), e(y, \"s\"), y != 3.\n");
-    let (_, slots, p, _) = crate::intern::launch(dir, atoms, s, t, "b.rerail", "b").expect("the second's launch");
+    let (_, slots, p, _) = crate::intern::launch(&cpu, dir, atoms, s, t, "b.rerail", "b").expect("the second's launch");
     Case { slots: slots.to_vec(), params: p.to_vec() }
 }
 
@@ -446,7 +473,7 @@ fn intern_cold_case(dir: &mut Directory) -> Case {
     let ids = crate::files::doc_of(&cpu, dir, &mut blobs, &src).expect("a document");
     let place = |id| blobs.get(dir, id).unwrap().expect("a blob housed");
     let (s, t) = (place(&ids.source), place(&ids.tape));
-    let (_, slots, p, _) = crate::intern::launch(dir, atoms, s, t, "c.rerail", "c").expect("the launch");
+    let (_, slots, p, _) = crate::intern::launch(&cpu, dir, atoms, s, t, "c.rerail", "c").expect("the launch");
     Case { slots: slots.to_vec(), params: p.to_vec() }
 }
 
@@ -462,7 +489,7 @@ fn k0_docs(cpu: &Runner, dir: &mut Directory, atoms: crate::sym::Atoms, srcs: &[
         let syms = crate::intern::intern(cpu, dir, &mut blobs, atoms, s, t, &path, &path[..2]).expect("interned");
         docs.push(crate::k0::K0Doc { module: module(k), src: s, tape: t, syms: place(dir, &blobs, &syms).block });
     }
-    crate::k0::DocsIn::of(dir, &docs).expect("the docs")
+    crate::k0::DocsIn::of(cpu, dir, &docs).expect("the docs")
 }
 
 /// Documents `srcs` read, interned and listed for `k0_pass` (module `k + 1` each), its launch over them with control
@@ -533,8 +560,7 @@ fn k0_refused_large_case(dir: &mut Directory) -> Case {
 fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> Case {
     let runs = t.open(dir, pairs.len().max(1));
     {
-        let b = dir.block(runs).expect("just made");
-        let pin = pin_block(&b, "the run's pairs", true).expect("a write pin");
+        let pin = dir.runs_pin(runs, "the run's pairs").expect("a write pin");
         let w = rerail_blocks::layer::RunsW::new(&pin);
         for (r, d) in pairs {
             w.push(r, *d).expect("room for the pairs");
@@ -548,7 +574,7 @@ fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)])
     let ctl = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
     let scratch = crate::trace::scratch_slot(dir, n);
     let below = t.head().map_or(NONE, |h| h.0);
-    Case { slots: vec![runs, out, ctl, scratch], params: params(rerail_delta_twins::trace::ConsolidateP { below, pad: 0 }) }
+    Case { slots: vec![runs, out, ctl, scratch], params: params(rerail_delta_twins::trace::ConsolidateP { below, below_at: BODY_AT as u32 }) }
 }
 
 /// A trace of `(part, value)` rows partitioned on its first column, its layers `layers` committed on the CPU.
@@ -658,7 +684,7 @@ fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     dir.refer(out, crate::dir::BlockId(below), BODY_AT).expect("the layer below referred to");
     let scratch = crate::trace::scratch_slot(dir, rows);
-    Case { slots: vec![head, out, scratch], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below, pad: 0 }) }
+    Case { slots: vec![head, out, scratch], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below, below_at: BODY_AT as u32 }) }
 }
 
 /// A cache holding the sizes of documents 1 to 20, found by its index; 5 and 7 gone, 1 and 3 read: the room 5's and
@@ -699,8 +725,12 @@ fn named_blocks_case(dir: &mut Directory) -> Case {
 
 /// The block layouts the kernels read, by name: the twins' own constants.
 pub fn layout() -> Vec<(&'static str, usize)> {
+    use rerail_rr_syntax::tape_format::f16::head as f16_head;
     vec![
         ("BODY_AT", BODY_AT),
+        ("REFS_AT", rerail_blocks::gens::REFS_AT),
+        ("REFS_MAGIC", rerail_blocks::gens::REFS_MAGIC as usize),
+        ("MAX_REFS", rerail_blocks::gens::MAX_REFS),
         ("MAX_SLOTS", rerail_delta_twins::MAX_SLOTS),
         ("CACHE_BYTES", cache_twin::CACHE_BYTES),
         ("CACHE_STATE_AT", cache_twin::STATE_AT),
@@ -717,6 +747,9 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("SHAPE_PARTITION_AT", offset_of!(ShapeW, partition)),
         ("SHAPE_ORDER_AT", offset_of!(ShapeW, order)),
         ("RUNS_CAP_AT", BODY_AT + offset_of!(RunsHead, cap)),
+        ("RUNS_MAGIC_AT", BODY_AT + offset_of!(RunsHead, magic)),
+        ("RUNS_MAGIC", rerail_blocks::layer::RUNS_MAGIC as usize),
+        ("RUNS_HEAD_BYTES", size_of::<RunsHead>()),
         ("RUNS_CLAIMED_AT", BODY_AT + offset_of!(RunsHead, claimed)),
         ("RUNS_NEEDED_AT", BODY_AT + offset_of!(RunsHead, needed)),
         ("RUNS_TYPES_AT", BODY_AT + offset_of!(RunsHead, shape) + offset_of!(ShapeW, types)),
@@ -846,6 +879,21 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("ATOMS_STRINGS_AT", offset_of!(AtomsRoot, strings)),
         // `rerail_delta_twins::intern`'s symbols block and the language's table, and the kinds it reads names by.
         ("SYMS_N_AT", intern_twin::N_AT),
+        ("SYMS_LEN_AT", BODY_AT),
+        ("GIVEN_PATH_LEN_AT", intern_twin::GIVEN_PATH_LEN_AT),
+        ("GIVEN_MODULE_LEN_AT", intern_twin::GIVEN_MODULE_LEN_AT),
+        ("GIVEN_AT", intern_twin::GIVEN_AT),
+        ("TAPE_NEWLINES_AT", f16_head::NEWLINES),
+        ("TAPE_SOURCE_LEN_AT", f16_head::SOURCE_LEN),
+        ("TAPE_NODES_AT", f16_head::NODES),
+        ("TAPE_CW_AT", f16_head::CW),
+        ("TAPE_VW_AT", f16_head::VW),
+        ("TAPE_WIDTHS_AT", f16_head::WIDTHS),
+        ("TAPE_STRIDE_AT", f16_head::STRIDE),
+        ("TAPE_BLOCKS_AT", f16_head::BLOCKS),
+        ("TAPE_TAIL_AT", f16_head::TAIL),
+        ("RR_CUT", rerail_rr_syntax::tape::lang().device().0 as usize),
+        ("RR_PER", rerail_rr_syntax::tape::lang().device().1 as usize),
         ("SYMS_PATH_SYM_AT", intern_twin::PATH_SYM_AT),
         ("SYMS_MODULE_SYM_AT", intern_twin::MODULE_SYM_AT),
         ("SYMS_PATH_LEN_AT", intern_twin::PATH_LEN_AT),

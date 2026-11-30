@@ -1,6 +1,7 @@
 # AD-003: A block lives where its writer runs
 
-**Status:** decided, 2026-11-30: AD-003's step A2 (the host code into operations), as its residency design. Builds on
+**Status:** decided, 2026-11-30: AD-003's step A2 (the host code into operations), as its residency design; then step A4
+(below). Builds on
 0440 §7.2 (memory domains, replicas by the directory), 0491 (the region's versions and mirrors) and AD-001. The user:
 "the memory is already on the GPU so the next step should stay there; getting GPU memory onto the host can be terribly
 expensive"; "On some GPUs we do have device memory, and some devices don't support coherent or host access at all. We
@@ -92,6 +93,44 @@ MB, the whole copy: the reason above), `read` 9 (10.6 MB), `digest` 1 (1.2 MB), 
 evicted (115 MB), one move more. With launches placed on the CPU or the device by a seed (2 seeds, 8 on the CPU and
 6 on the device each), replicas find what the CPU finds: 21 and 29 moves.
 
+## A4: a block begins in the operation that fills it
+
+The host makes a block and names it in the launch's descriptor table; it no longer pins a new block to write its
+header. The operation that fills the block writes it.
+
+**The header phase.** An operation's interface (`operations.uglykl`) declares what it begins, beside its slots:
+`REFERS, slot, field, "n"` (a slot's references, the params' pairs from `field` on) and `RUNS, slot` (a δ runs block it
+writes). For an operation with either, the runner adds a phase before its own (`op::HEADER`): on the CPU
+`twin_header`, on a device `<name>_header`, generated from the same rows (`ukl::header_kernels`, over
+`<ukl/delta/op.h>`'s `delta_refer` and `delta_begin_runs`). It is charged as any phase's turn.
+
+- **References.** `Directory::refer` keeps the directory's own record (the referred block held, frozen, fixed, at most
+  `MAX_REFS`, 32-bit offsets) and writes nothing. The reference table is the operation's: `consolidate` and `merge`
+  write their layer's reference to the layer below; `refs` (no phase but the header) writes a block's whole table
+  (`Runner::refer`: k0's holders, the docs block, the pins block). A new block reads zero, which refers to nothing, so
+  `adopt_new` writes no table: a host block is a fresh mapping, and `DeviceMemory` is zeroed by a device fill
+  (`Backing::reads_zero`).
+- **Runs blocks.** `open_runs` reserves the block and records its begin in the directory (`Directory::begin_runs`: its
+  shape and room). The first writer takes it: a launch whose `RUNS` slot it is carries it in its params' tail
+  (`op::with_begins`, `BEGIN_BYTES` a slot past `begins_at`), and its header phase writes the header. A runs block the
+  host fills with its own rows (RunsW pushes: AD-003 rule 4's inputs, which A5 moves into the plan block) is begun at
+  that write pin (`Directory::runs_pin`, marked `host point: launch`). A runs block nothing has begun reads as empty
+  (`Runs::new`: its header all zero), so an operator that cuts off launches nothing for its outputs. `Out::room` takes
+  the shape from the pending begin, with no read. The first design, an `open_runs` operation launched at each open,
+  was dropped: an identity run launched once per runs block, against the cut-off laws (L6).
+- **Control and docs blocks.** The host's own inputs enter once, as a launch's input (`Runner::input`: the load plan,
+  the parse control, intern's names). A control block an operation fills starts zero, as made (`answer_load`'s
+  counts). `docs_of` opens its docs block itself; a docs block it never opened (no rows) holds no document.
+- **intern's symbols header.** Its first phase (`head`, one item) writes the symbols block's header from the tape's own
+  header (the view, decoded where the tape lies: the twin's `view_of`, the kernel's `intern_head`) and the names block
+  the host gave. The host reads no tape.
+- **The validation word** is zeroed by the first count kernel (`delta_work_reset`), not by the host.
+
+**The seal.** A launch's last step reports each written slot's used body bytes (its body's first word, its writer's) in
+the meter (`delta_seal`; the CPU's `twin_seal`), and the directory records it (`Directory::sealed_at`). `freeze` trims
+to it with no read; with none reported (no operation wrote the block) it keeps the whole body. A host write pin clears
+the record. The freeze's 8-byte read of A2 is gone.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on
@@ -102,8 +141,8 @@ evicted (115 MB), one move more. With launches placed on the CPU or the device b
   behind, a read in place of stale bytes panics, a freeze carries the copy with nothing moved, the first download
   stamps the frozen header.
 - `op_tests::a_block_a_device_wrote_stays_there_until_a_host_use_names_it`: nothing comes back at a launch's end; a
-  range read moves 8 bytes; the freeze moves its length word alone and keeps the copy; the next device read uploads
-  nothing; a host launch brings the block once.
+  range read moves 8 bytes; the freeze moves nothing (A4) and keeps the copy; the next device read uploads nothing; a
+  host launch brings the block once.
 - `op_tests::a_device_domains_copies_stay_within_its_budget`: the copy reached longest ago goes, an owner's version
   brought to the host first; with every copy kept, the placement fails naming the budget.
 - `delta_device::tests::the_boot_run_on_replicas_moves_only_what_the_host_reads` (every move a host use's, named;
@@ -112,11 +151,24 @@ evicted (115 MB), one move more. With launches placed on the CPU or the device b
   `a_result_word_a_device_wrote_comes_back_alone` (a square's count and last value, 8 bytes each, from a Metal copy):
   on Metal.
 
+A4's (Relax, the twins; `delta_device`'s on the M5's Metal, and the CPU device's two under cargo):
+
+- `op_tests::references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to`: `Directory::refer` writes no
+  table; `Runner::refer` writes it in `refs`' header phase; a 31st reference is refused.
+- `delta_device::tests::every_ukl_version_checks_against_its_twin` (the header phases byte-equal on the twin and the
+  UKL: `consolidate`'s and `merge`'s references, `refs`, the runs begun by `drop_parts`, `k0_pass`, `semi_change`,
+  `change_rows`, `replace_rows`; intern's head), `a_kernel_follows_references_through_the_device_table`.
+- `tests::one_k0_pass_launch_reads_every_document`: its header phase begins its eight runs blocks (5 turns).
+- `op_tests::a_block_a_device_wrote_stays_there_until_a_host_use_names_it`: the freeze moves nothing.
+- The cut-off laws (`contract::tests`, `l1::tests`, L6): an identity run launches nothing for runs it never writes.
+- `the_boot_run_on_replicas_moves_only_what_the_host_reads`: 29 moves (A2's 40, its 11 freezes' length words gone).
+
 ## Open
 
 - The three ways on a discrete card (the V100: pinned, managed, replicas) are measured on the M5 only, where the
   device's memory is the host's: the managed path's and the replicas' code ran there, CUDA's and HIP's attributes and
   budget query did not run on a card.
 - A host read moves the whole copy until the cache's kernels claim the bytes they write (above).
-- Under Relax the CPU device's kernels write other facts than their twins at R1's tree too (`order`, `semi_change`;
-  a bus error once): the device tests here run on Metal (`RERAIL_GPU=metal`).
+- Under Relax the CPU device's kernels wrote other facts than their twins at R1's tree (`order`, `semi_change`; a bus
+  error once): the generated CPU Rust was behind its kernels. Regenerated at A4, the CPU device's version check and boot
+  run pass under cargo.

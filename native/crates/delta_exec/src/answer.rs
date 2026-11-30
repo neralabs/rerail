@@ -20,7 +20,6 @@ use rerail_blocks::block::{Block, kind};
 use rerail_blocks::gens::{BODY_AT, Table};
 use rerail_blocks::maps::InBlock;
 use rerail_blocks::maps::Placed as _;
-use rerail_blocks::region::pin_block;
 use rerail_delta_twins::{Ctx, NoParams, Tile, TwinPhase};
 use rerail_observe::content_store::observe::{self, DigestRead, DigestStep};
 use rerail_rr_syntax::tape_format::home;
@@ -83,14 +82,15 @@ pub struct Ask {
 }
 
 /// The load plan, a control block: `[n, root (at, len), observer (at, len)]`, then an item a path, `[d, before's four
-/// words, has before, path (at, len), flags]`, then the strings; offsets from the body's start. Written where it lies.
-fn plan_block(dir: &mut Directory, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<BlockId, String> {
+/// words, has before, path (at, len), flags]`, then the strings; offsets from the body's start. The host's own inputs
+/// (the paths and asks it was given), entering as the launch's input (`Runner::input`: AD-003's rule 4).
+fn plan_block(ops: &Runner, dir: &mut Directory, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<BlockId, String> {
     const HEAD: usize = 5;
     const ITEM: usize = 9;
     let (root, observer) = (root.to_string_lossy(), observer.to_string_lossy());
     let base = 8 * (HEAD + ITEM * asks.len());
     let len = base + root.len() + observer.len() + asks.iter().map(|a| a.path.len()).sum::<usize>();
-    control_with(dir, len, |bytes| {
+    ops.input(dir, kind::CONTROL, len, |bytes| {
         let mut at = base;
         let mut put = |bytes: &mut [u8], s: &str| {
             bytes[BODY_AT + at..BODY_AT + at + s.len()].copy_from_slice(s.as_bytes()); // copy: derived (a path, written once into the plan)
@@ -270,10 +270,11 @@ pub const PARSE_WORDS: usize = 5;
 pub const NOT_UTF8: i64 = 1;
 pub const REFUSED: i64 = 2;
 
-/// The control block for parsing the sources at `sources` (each `(offset, length)` in the slab), written where it
-/// lies: their count, then each one's place, its tape's place and its code, none yet.
-pub fn parse_control(dir: &mut Directory, sources: &[(usize, usize)]) -> Result<BlockId, String> {
-    control_with(dir, 8 * (1 + PARSE_WORDS * sources.len()), |b| {
+/// The control block for parsing the sources at `sources` (each `(offset, length)` in the slab, where the host placed
+/// the files it read): their count, then each one's place, its tape's place and its code, none yet. The host's own
+/// inputs, entering as the launch's input (`Runner::input`: AD-003's rule 4).
+pub fn parse_control(ops: &Runner, dir: &mut Directory, sources: &[(usize, usize)]) -> Result<BlockId, String> {
+    ops.input(dir, kind::CONTROL, 8 * (1 + PARSE_WORDS * sources.len()), |b| {
         put_word(b, 0, sources.len() as i64);
         for (k, &(at, len)) in sources.iter().enumerate() {
             for (i, v) in [at as i64, len as i64, 0, 0, 0].into_iter().enumerate() {
@@ -343,27 +344,11 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     Ok(())
 }
 
-/// A control block of `bytes` body bytes, its words written by `fill` where they lie.
-fn control_with(dir: &mut Directory, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
-    let id = dir.make(kind::CONTROL, bytes.max(8));
-    let b = dir.block(id).expect("just made");
-    match pin_block(&b, "a launch's control", true) {
-        Ok(mut w) => {
-            fill(w.bytes_mut().expect("a write pin"));
-            Ok(id)
-        }
-        Err(e) => {
-            drop(b);
-            dir.release(id);
-            Err(e)
-        }
-    }
-}
-
 /// `answer_load` over `asks`, its rooms in slab `slab`: each ask's fact, and how many files it read.
 pub fn answer_load(ops: &Runner, dir: &mut Directory, slab: BlockId, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<(Vec<[i64; FACT_WORDS]>, u64), String> {
-    let plan = plan_block(dir, root, observer, asks)?;
-    let control = control_with(dir, 16, |b| (0..2).for_each(|i| put_word(b, i, 0)))?;
+    let plan = plan_block(ops, dir, root, observer, asks)?;
+    // Its two words zero, as a new block reads (AD-003 A4): the operation writes them.
+    let control = dir.make(kind::CONTROL, 16);
     let facts = dir.make(kind::FACTS, 8 * FACT_WORDS * asks.len().max(1));
     let ran = ops.run(dir, &ANSWER_LOAD, &[plan, slab, control, facts], &[], Tiling::WHOLE).and_then(|()| {
         let l = dir.read("answer_load's facts", &[facts, control])?;
@@ -382,7 +367,7 @@ pub type Parsed = Result<(usize, usize), i64>;
 
 /// `parse` over the sources at `sources` in slab `slab`: each one's tape, or its refusal.
 pub fn parse_sources(ops: &Runner, dir: &mut Directory, slab: BlockId, sources: &[(usize, usize)]) -> Result<Vec<Parsed>, String> {
-    let control = parse_control(dir, sources)?;
+    let control = parse_control(ops, dir, sources)?;
     let ran = ops.run(dir, &PARSE, &[slab, control], &[], Tiling::WHOLE).and_then(|()| {
         let l = dir.read("parse's places", &[control])?;
         let c = l.block(0);

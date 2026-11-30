@@ -49,6 +49,13 @@ pub const ATOMS: usize = 2;
 const SYMS: usize = 3;
 /// The language's table (read; `language_bytes`): what a kernel reads a node's kind by, and the names it interns.
 pub const LANG: usize = 4;
+/// The names the answer gives the document (read): its path and its module, the host's own input.
+pub const NAMES: usize = 5;
+
+/// The names block's words: the path's and the module's lengths, then their bytes (the host's, `intern::launch`).
+pub const GIVEN_PATH_LEN_AT: usize = BODY_AT;
+pub const GIVEN_MODULE_LEN_AT: usize = BODY_AT + 4;
+pub const GIVEN_AT: usize = BODY_AT + 8;
 
 const LEN_AT: usize = BODY_AT;
 pub const N_AT: usize = BODY_AT + 8;
@@ -119,8 +126,22 @@ pub fn syms_bytes(n: usize, path: &str, module: &str) -> usize {
     nodes_at(path.len(), module.len()) + 8 * n - BODY_AT
 }
 
-/// A symbols block's header, written by the host before `intern` runs: the nodes' count, the tape's view, the path
-/// and the module.
+/// The path and the module a names block gives.
+pub fn given_names(names: &[u8]) -> (&str, &str) {
+    let (p, m) = (word::<u32>(names, GIVEN_PATH_LEN_AT) as usize, word::<u32>(names, GIVEN_MODULE_LEN_AT) as usize);
+    let s = |a: usize, b: usize| core::str::from_utf8(&names[a..b]).expect("names written from a &str");
+    (s(GIVEN_AT, GIVEN_AT + p), s(GIVEN_AT + p, GIVEN_AT + p + m))
+}
+
+/// The view of the format 16 tape `tape` (its own bytes, at base 0), with the rr language's choices: what the tape's
+/// reads read it by. A fact of the tape's bytes alone; `None` for bytes that are not such a tape.
+pub fn view_of(tape: &[u8]) -> Option<[u32; VIEW_WORDS]> {
+    let v = rerail_rr_syntax::tape_format::f16::placement(tape).ok()?.view(rerail_rr_syntax::tape::lang(), 0).ok()?;
+    Some(v.words())
+}
+
+/// A symbols block's header, written by `intern`'s head phase (AD-003 A4: the operation that fills the block writes
+/// its header): the nodes' count, the tape's view, the path and the module.
 pub fn init_syms(bytes: &mut [u8], n: usize, view: &[u32; VIEW_WORDS], path: &str, module: &str) {
     set_word::<u64>(bytes, LEN_AT, syms_bytes(n, path, module) as u64);
     set_word::<u64>(bytes, N_AT, n as u64);
@@ -219,6 +240,16 @@ fn names_of<'r>(r: &'r Reads<'r>, n: usize) -> (Option<(&'r str, bool)>, Option<
     (t, r.string(n))
 }
 
+/// The head phase (one item, AD-003 A4): the symbols block's header, from the tape's own header (its view, its
+/// nodes) and the names the host gave.
+fn head(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let p = <InternP as crate::Params>::read(c.params);
+    let ([tape, names], [syms]) = c.views([TAPE, NAMES], [SYMS]);
+    let view = view_of(&tape[p.tape_at as usize..(p.tape_at + p.tape_len) as usize]).expect("a tape the parser wrote");
+    let (path, module) = given_names(names);
+    init_syms(syms, view[1] as usize, &view, path, module);
+}
+
 /// The hash phase (shape 18, a hash build: an item a node): each node's names probed in the atoms' hash table, the
 /// found ones' ids written, the rest marked for the scan (`NEW`, `FIND`). It writes no atom.
 fn hash(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
@@ -272,9 +303,10 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     }
 }
 
-/// `intern` (*0736: Operations* §10: a hash build, then a scan for new ids): the hash phase an item a node, then the
-/// ordered scan, one item.
+/// `intern` (*0736: Operations* §10: a hash build, then a scan for new ids): the head (one item: the symbols block's
+/// header), the hash phase an item a node, then the ordered scan, one item.
 pub const INTERN: &[TwinPhase] = &[
+    TwinPhase { name: "head", items: |_| 1, run: head, again: None },
     TwinPhase { name: "hash", items: |c| count(c.read(SYMS)) as u32, run: hash, again: None },
     TwinPhase { name: "scan", items: |_| 1, run: scan, again: None },
 ];

@@ -42,7 +42,7 @@ pub unsafe fn delta_batch_out_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			iaff1d80bb086374b(l, lid0, x0, arg1, arg2);
+			i1e4741d448f1c684(l, lid0, x0, arg1, arg2);
 		}
 	}
 }

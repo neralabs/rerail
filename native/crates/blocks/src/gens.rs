@@ -29,30 +29,9 @@ use crate::Pod;
 use crate::region::BlockPin;
 
 // The reference table's format and where a body starts: the floor's one definition (`rerail_delta_core::block`).
-pub use rerail_delta_core::block::{BODY_AT, Id, MAX_REFS, REFS_AT, REFS_MAGIC, Ref, refs};
+pub use rerail_delta_core::block::{BODY_AT, Id, MAX_REFS, REFS_AT, REFS_MAGIC, Ref, refs, write_refs};
 // The typed words over a block's bytes: the floor's (`rerail_delta_core::pod`).
 pub use rerail_delta_core::pod::{set_word, word, words, words_mut};
-
-/// Lays an empty reference table out in a new block's bytes.
-pub fn init_refs(bytes: &mut [u8]) {
-    set_word::<u32>(bytes, REFS_AT, REFS_MAGIC);
-    set_word::<u32>(bytes, REFS_AT + 4, 0);
-}
-
-/// Adds a reference to what lies at `at` in block `id`: `Err` past `MAX_REFS`, or in a block without a table.
-pub fn add_ref(bytes: &mut [u8], id: Id, at: usize) -> Result<(), String> {
-    let at = u32::try_from(at).map_err(|_| format!("a reference to block #{id} at {at}, past 32 bits"))?;
-    if word::<u32>(bytes, REFS_AT) != REFS_MAGIC {
-        return Err("a block made without a reference table".into());
-    }
-    let n = word::<u32>(bytes, REFS_AT + 4) as usize;
-    if n == MAX_REFS {
-        return Err(format!("a block refers to at most {MAX_REFS} blocks"));
-    }
-    set_word(bytes, REFS_AT + 8 + size_of::<Ref>() * n, Ref { id, at });
-    set_word::<u32>(bytes, REFS_AT + 4, n as u32 + 1);
-    Ok(())
-}
 
 /// The bytes of a body its writer used (its first word), from `BODY_AT`: at least the word itself.
 pub fn body_len(bytes: &[u8]) -> usize {

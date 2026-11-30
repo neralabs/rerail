@@ -157,8 +157,7 @@ fn replace_rows_changes_each_key_whose_row_differs() {
     let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2], Some(0))).unwrap().with_roll_up(RollUp::Never);
     let given = |dir: &mut Directory, t: &Trace, rows: &[[i64; 3]]| {
         let g = t.open(dir, rows.len());
-        let b = dir.block(g).unwrap();
-        let pin = rerail_blocks::region::pin_block(&b, "t", true).unwrap();
+        let pin = dir.runs_pin(g, "t").unwrap();
         for r in rows {
             rerail_blocks::layer::RunsW::new(&pin).push(r, 1).unwrap();
         }
