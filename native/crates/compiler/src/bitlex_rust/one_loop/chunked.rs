@@ -176,6 +176,20 @@ pub(super) fn with_chunks(out: String, brackets: &[(u8, u8)]) -> Result<String, 
     for (k, &(o, c)) in brackets.iter().enumerate() {
         let _ = write!(bracket_arms, "{o:#04x} => Some(({k}, true)),\n        {c:#04x} => Some(({k}, false)),\n        ");
     }
+    // The same as a table of the bytes, for the device's B (`<ukl/brackets.h>`): 0 none, else one more than twice the
+    // kind, plus one where it opens; a kind's bits, a power of two.
+    let mut table = [0u16; 256];
+    for (k, &(o, c)) in brackets.iter().enumerate() {
+        table[usize::from(o)] = 2 + 2 * k as u16;
+        table[usize::from(c)] = 1 + 2 * k as u16;
+    }
+    if table.iter().any(|&t| t > 255) {
+        return Err(why("more than 127 level kinds"));
+    }
+    let mut kind_bits = 1usize;
+    while (1usize << kind_bits) < brackets.len() {
+        kind_bits *= 2;
+    }
     // The walk from a place: its exits at a place at or past `stop`, its reads below what it knows of the nest, its
     // ends a value.
     let mut lp = String::new();
@@ -208,6 +222,8 @@ pub(super) fn with_chunks(out: String, brackets: &[(u8, u8)]) -> Result<String, 
         .replace("@CONT@", &list(&cont))
         .replace("@CYCLE@", &list(&cycle))
         .replace("@BRACKETS@", bracket_arms.trim_end())
+        .replace("@BRACKET_TABLE@", &table.iter().map(u16::to_string).collect::<Vec<_>>().join(", "))
+        .replace("@BRACKET_BITS@", &kind_bits.to_string())
         .replace("@PRIM@", &prim)
         .replace("@ALTS@", &(0..alts).map(|k| k.to_string()).collect::<Vec<_>>().join(", "))
         .replace("@FIRSTS@", &firsts.iter().map(|(a, z)| format!("({a:#04x}, {z:#04x})")).collect::<Vec<_>>().join(", "));
@@ -486,6 +502,13 @@ fn bracket(b: u8) -> Option<(u8, bool)> {
         _ => None,
     }
 }
+
+/// Each byte's bracket as the device's B reads a record's first byte (`<ukl/brackets.h>`): 0 none, else one more than
+/// twice its level's kind, plus one where it opens.
+pub static BRACKET: [u8; 256] = [@BRACKET_TABLE@];
+
+/// A level kind's bits on B's stacks (a power of two).
+pub const BRACKET_BITS: u32 = @BRACKET_BITS@;
 
 /// The walk's state at a chunk's start: its place, the levels' places, the nodes before it; or the file's end. Its
 /// levels and frames are the innermost ones, as many as the chunk reads: the places of the levels below `entry.depth`

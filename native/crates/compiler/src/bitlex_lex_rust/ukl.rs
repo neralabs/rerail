@@ -2392,5 +2392,45 @@ DEFINE_KERNEL2(tier2, {p}long,
             firsts = tests.join(" || "),
         );
     }
+    // B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte (`BRACKET`, printed with the tables),
+    // a kind's bits, the levels open at most; its kernel a thread a span, a phase a launch.
+    let bits = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("pub const BRACKET_BITS: u32 = ").and_then(|r| r.strip_suffix(';')))
+        .ok_or("as UKL: no BRACKET_BITS")?;
+    let _ = write!(
+        out,
+        r#"
+// B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte, a level kind's bits, the levels open at
+// most.
+#define UKL_B_BRACKET(b) ((uint32_t){p}BRACKET[b])
+#define UKL_B_KIND_BITS {bits}u
+#define UKL_B_DEPTH {p}DEPTH
+#include <ukl/brackets.h>
+
+typedef struct {p}BArgs {{
+    uint32_t n;
+    uint32_t phase;
+}} {p}BArgs;
+UKL_REFLECT_STRUCT({p}BArgs, n, phase)
+
+// B's phase `args.phase` (`UKL_B_PH_*`) of each file's spans (tier 1's, a thread each, a SIMD group a chunk's:
+// `args.n` threads a file, at least its spans; the grid by the batch's files), in the batch's block (`blk`, the files'
+// parts at their rows of `files`) and its trees' arrivals (`meet`).
+DEFINE_KERNEL2(tier2, {p}b,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_b_thread(blk, meet, files + 6u * file, args.phase, j, lane __UKL_ARGS);
+#endif
+}}
+"#
+    );
     Ok(out)
 }

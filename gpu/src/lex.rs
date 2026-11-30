@@ -1,8 +1,9 @@
 //! A grammar's tier 1, its token pass and its long pass on the device (decision 0726): the programs Bitlex generates
 //! (`bitlex_lex_rust`'s UKL), run from a file's bytes alone, in buffers kept from file to file.
 //!
-//! A run is five launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
-//! BASES), then the token pass and the long pass at once, with no barrier between them (`TOKENS_PHASE`). The host
+//! A run is eight launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
+//! BASES), then the token pass and the long pass at once, with no barrier between them (`TOKENS_PHASE`), then tier 2's
+//! B, the brackets (`<ukl/brackets.h>`: COUNT, PUSH, CHECK; a thread a span). The host
 //! waits for the run and reads its pool's header: a file past its records' room, or its long tokens', runs again with
 //! the room it says it needs (`Lex::done`). Every buffer a file uses is a part of one block (`Lexer::lay`); a batch's
 //! files share it, each its row in the batch's table of places.
@@ -198,6 +199,8 @@ impl Lexer {
         let (sw, k, blocks, lb) = (crate::device::simd_width() as usize, g.types + 2, o.span, o.lane_bytes);
         // The masks' shape numbers a chunk's records, newlines and tokens in 16 bits: a chunk of 64 KB at most.
         assert!(o.shape != 2 || 64 * blocks * sw <= 1 << 16, "a chunk of {} bytes: the masks' 16-bit ranks reach 64 KB", 64 * blocks * sw);
+        // B's stack holds a span's opens: 1024 bytes at most (`<ukl/brackets.h>`'s `UKL_B_SPAN_MAX`).
+        assert!(64 * blocks <= B_SPAN_MAX, "a span of {} bytes: B's stacks hold {B_SPAN_MAX}", 64 * blocks);
         let span = k + 2;
         let up = |x: usize| x.next_multiple_of(256);
         // Each file's chunks, tree nodes and parts' bytes.
@@ -207,15 +210,16 @@ impl Lexer {
                 // A span a thread, a SIMD group's spans a chunk.
                 let chunks = n.div_ceil(64).div_ceil(blocks).div_ceil(sw).max(1);
                 let tn = 2 * chunks + 64;
-                // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node).
-                let pool = 32 + tn + span * sw * chunks + k * tn + 64;
+                // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area.
+                let pool = b_at(chunks, sw, k) + b_words(chunks, sw, records);
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
                 // pieces' map and summaries (`<ukl/lex_pool.h>`).
                 let lr = long_room(kept, records);
                 let tokens = 4 * records + 4 * rerail_simd8::token::LONG_WORDS * lr + 4 * self.long_state_words(chunks, lr);
-                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 8 * tn])
+                // The arrivals: tier 1's two trees', B's (its chunks', as tier 1's).
+                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 12 * tn])
             })
             .collect();
         let mut ends = [0usize; 6];
@@ -262,6 +266,8 @@ impl Lexer {
                 (pool[6], pool[7]) = (span as u32, (lb | g.slots << 8 | g.types << 16 | g.bear_bits() << 24) as u32);
                 (pool[21], pool[22]) = (epoch, records as u32);
                 pool[25] = lr as u32;
+                // B's area, its refusal (none yet), its kinds' room (a record's each).
+                (pool[26], pool[27], pool[28]) = (b_at(chunks, sw, k) as u32, u32::MAX, records as u32);
             }
             {
                 // The long records' state's header (`<ukl/lex_pool.h>`'s `UKL_LONG_*`), after the long tokens' area.
@@ -537,6 +543,33 @@ impl Lex {
         (h[8] != 0, h[9] as usize, h[10] as usize)
     }
 
+    /// B's refusal: the first byte a bracket refuses the file at (`<ukl/brackets.h>`), if any.
+    pub fn b_refusal(&self) -> Option<u32> {
+        Some(self.pool_words(32)[27]).filter(|&b| b != u32::MAX)
+    }
+
+    /// B's spans (tier 1's: a SIMD group's a chunk), and span `s`'s words (its start depth, its first anti-open's and
+    /// first open's places among the kinds pushed, its own anti-opens and opens).
+    pub fn b_spans(&self, sw: usize) -> usize {
+        self.chunks * sw
+    }
+    pub fn b_span(&self, s: usize) -> [u32; B_SW] {
+        let at = self.pool_words(32)[26] as u64 + 4 * (2 * self.chunks as u64 + 64) + (B_SW * s) as u64;
+        Lex::part(&self.pool, self.at[1] + 4 * at, B_SW).try_into().unwrap()
+    }
+
+    /// The kinds B pushed: the anti-opens', the opens' (`anti` and `opens` of each).
+    pub fn b_kinds(&self, sw: usize, anti: usize, opens: usize) -> (Vec<u8>, Vec<u8>) {
+        let spans = self.b_spans(sw) as u64;
+        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + 4 * (2 * self.chunks as u64 + 64) + B_SW as u64 * spans);
+        let bytes = |at: u64, n: usize| -> Vec<u8> {
+            assert!(at as usize + n <= self.pool.length() as usize);
+            // SAFETY: the buffer holds `n` bytes from `at`; no launch runs while the host reads them.
+            unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), n).to_vec() }
+        };
+        (bytes(at, anti), bytes(at + self.records.next_multiple_of(4) as u64, opens))
+    }
+
     /// The token pass's tokens' nodes, summed.
     pub fn token_nodes(&self) -> usize {
         self.pool_words(32)[20] as usize
@@ -565,6 +598,18 @@ impl Lexes {
                 .buffer("meet", &l.meet)
                 .buffer("files", &self.table)
                 .run(&[(widest * crate::device::simd_width() as usize).div_ceil(64) as u64, self.files.len() as u64], &[64, 1])
+                .unwrap();
+            return;
+        }
+        if phase >= B_PHASE {
+            // B: a thread a span (tier 1's), the widest file's spans, the grid by the files.
+            let threads = (self.files.iter().map(|f| f.chunks).max().unwrap_or(1) * crate::device::simd_width() as usize).next_multiple_of(64);
+            launch(q, lx.tier2.function(&format!("{name}_t2_b")).unwrap())
+                .value("args", &BArgs { n: threads as u32, phase: phase - B_PHASE })
+                .buffer("blk", &l.src)
+                .buffer("meet", &l.meet)
+                .buffer("files", &self.table)
+                .run(&[(threads / 64) as u64, self.files.len() as u64], &[64, 1])
                 .unwrap();
             return;
         }
@@ -605,6 +650,25 @@ impl Lexes {
     }
 }
 
+/// Where B's area starts in a file's pool (words): after the header, the maps' tree, the spans' words and the counts'
+/// tree (`<ukl/lex_pool.h>`'s `UKL_LEX_B`).
+fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
+    let tn = 2 * chunks + 64;
+    32 + tn + (k + 2) * sw * chunks + k * tn + 64
+}
+
+/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (4 words a node), each span's 6 words, the anti-opens' and
+/// the opens' kinds (a byte each, a record's room each).
+fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
+    4 * (2 * chunks + 64) + B_SW * chunks * sw + 2 * records.div_ceil(4)
+}
+
+/// A span's words in B's area (`<ukl/brackets.h>`'s `UKL_B_SW`).
+const B_SW: usize = 6;
+
+/// A span's bytes at most, for B's stacks (`<ukl/brackets.h>`'s `UKL_B_SPAN_MAX`).
+const B_SPAN_MAX: usize = 1024;
+
 /// A long record's words in its work (`<ukl/lex_pool.h>`'s `UKL_LONG_WORK_WORDS`): its start, its bound, its pieces
 /// claimed, its pieces done.
 const LONG_WORK_WORDS: usize = 4;
@@ -615,8 +679,10 @@ fn long_room(kept: &Kept, records: usize) -> usize {
     (records / 64).max(64).max(kept.longs)
 }
 
-/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass.
-pub const PHASES: u32 = 5;
+/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's three.
+pub const PHASES: u32 = 8;
+/// B's first phase (`<ukl/brackets.h>`'s `UKL_B_PH_COUNT`).
+pub const B_PHASE: u32 = 5;
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
 pub const TOKENS_PHASE: u32 = 3;
 /// The long pass's threads a file, at least.
@@ -642,6 +708,15 @@ struct T2Args {
     count: u32,
 }
 unsafe impl Pod for T2Args {}
+
+/// B's arguments: the threads a file, the phase.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BArgs {
+    n: u32,
+    phase: u32,
+}
+unsafe impl Pod for BArgs {}
 
 /// Tier 1's arguments: the file's bytes, the phase.
 #[repr(C)]
