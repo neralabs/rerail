@@ -204,6 +204,18 @@ impl<D: Site> Part<'_, D> {
         }
     }
 
+    /// Its lookups (a profile's), by its steps from its first: a probe's, an aggregate's, a view's; a witness's first
+    /// atom's, then each probe's. None for a part that looks nothing up.
+    pub fn lookups(&self) -> Vec<&crate::parts::Lookups> {
+        match self {
+            Part::Probe(s) | Part::Anti(s) | Part::Semi(s) => vec![&s.lookups],
+            Part::Agg(s) => vec![&s.probe.lookups],
+            Part::ViewScan(s) | Part::ViewJoin(s) | Part::ViewSemi(s) | Part::ViewAnti(s) => vec![&s.lookups],
+            Part::Witness(s) => s.lookups.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Its stage's counters (the program's `stage_count_one`'s): its matches, then each passed count; none for a part
     /// that counts none.
     fn passed(&self) -> Vec<u64> {

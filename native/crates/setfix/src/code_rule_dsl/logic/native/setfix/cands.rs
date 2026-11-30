@@ -337,7 +337,10 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                     return (Rows::Source(v), Cands::Range(0, u32::from(found)));
                 }
                 let probed = match &mut last.memo {
-                    Some((k, p)) if k.as_slice() == key && !matches!(&*p, Probed::Pending) && !matches!(&*p, Probed::Read(_, n) if *n != need) => p.clone(),
+                    Some((k, p)) if k.as_slice() == key && !matches!(&*p, Probed::Pending) && !matches!(&*p, Probed::Read(_, n) if *n != need) => {
+                        last.hits += 1;
+                        p.clone()
+                    }
                     _ => {
                         // A step's rows are read as the probe finds them, with the columns it reads (none for
                         // a test): a source that reads in place answers without a list of ids; one that does

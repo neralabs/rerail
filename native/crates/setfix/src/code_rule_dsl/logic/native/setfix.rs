@@ -1544,6 +1544,8 @@ struct LastProbe {
     spare_ids: Option<Arc<Vector<u32>>>,
     /// The run's settings a probe reads, read at the step's first probe (`Settings`), not at each.
     settings: Option<ProbeSettings>,
+    /// The probes the memo answered (its key the last probe's), as a profile counts them (`JoinRule::step_lookups`).
+    hits: u64,
 }
 /// The run's settings a step's probes read (decision 0442): the probe report's (`probed::on`) and the within test's.
 #[derive(Clone, Copy)]
@@ -4351,6 +4353,53 @@ pub fn step_cpu(conn: impl Scoped, name: &str) -> Result<Vec<Vector<f64>>> {
         }
         Body::Sql(_) | Body::Unplanned => rerail_blocks::vector::Vector::new(),
     }).collect())
+}
+
+/// One join's steps as a profile reads them (`step_profile`): its head and steps, its last class run's parts (none,
+/// walked), and per step its rows in and out, CPU nanoseconds (`JoinRule::step_ns`; last, the head's rows made) and
+/// lookups (`LOOKUPS`).
+pub struct JoinSteps {
+    pub head: String,
+    pub delta: Option<usize>,
+    pub steps: Vec<String>,
+    pub parts: Vec<(&'static str, usize, usize)>,
+    /// Classes on, why it walked (no parts): its last run's reason.
+    pub walked: Option<&'static str>,
+    pub rows: Vec<[u64; 2]>,
+    pub ns: Vec<u64>,
+    pub lookups: Vec<[u64; LOOKUPS]>,
+}
+
+/// Profiled: each join of component `name` (its probes', their whole plans', its drivers'), its steps' counts, CPU
+/// and lookups since the last call (`JoinSteps`), which restart. Not with `steps` or `step_cpu`, which take them too.
+pub fn step_profile(conn: impl Scoped, name: &str) -> Result<Vec<JoinSteps>> {
+    let comp = component(conn.db(), name)?;
+    let comp = comp.lock().unwrap();
+    let store = comp.store.read().unwrap();
+    let table = |h: usize| store.rels.get(h).map_or_else(|| format!("r{h}"), |r| r.table.to_string());
+    let of = |j: &JoinRule, head: String, delta: Option<usize>| JoinSteps {
+        head,
+        delta,
+        steps: j.steps.iter().map(shape_token).collect(),
+        parts: std::mem::take(&mut *j.class_parts.lock().unwrap()),
+        walked: j.walk_why.lock().unwrap().take(),
+        rows: j.counts.iter().map(|[a, b]| [a.replace(0), b.replace(0)]).collect(),
+        ns: j.step_ns.iter().map(|c| c.replace(0)).collect(),
+        lookups: j.step_lookups.iter().map(|l| std::array::from_fn(|k| l[k].replace(0))).collect(),
+    };
+    let mut out = Vec::new();
+    for p in &comp.probes {
+        if let Body::Join(j) = &p.body {
+            out.push(of(j, table(p.head), Some(p.delta)));
+        }
+        if let Some(j) = &p.whole {
+            out.push(of(j, table(p.head), None));
+        }
+    }
+    for (head, _, j, _, _) in &comp.maint.drivers {
+        out.push(of(j, table(*head), None));
+    }
+    Ok(out)
 }
 
 /// SPIKE (join shapes): per probe of component `name`, by plan step (as `step_counts`'s), the shape of the step made
@@ -8681,6 +8730,12 @@ pub struct JoinRule {
     pub step_ns: Vector<Count>,
     /// Profiled: per step, its `Rows::each` calls' shapes (`SHAPES`), taken with `step_ns` (`step_cpu`).
     pub shapes: Vector<[Count; SHAPES]>,
+    /// Profiled: per step, its lookups (`LOOKUPS`), taken with `step_ns` (`step_profile`).
+    pub step_lookups: Vector<[Count; LOOKUPS]>,
+    /// Profiled: its last class run's parts, each its name, first step and steps (`step_profile`).
+    pub class_parts: std::sync::Mutex<Vec<(&'static str, usize, usize)>>,
+    /// Profiled, classes on: why its last run walked, where it did (`step_profile`).
+    pub walk_why: std::sync::Mutex<Option<&'static str>>,
     /// Profiled: its id in the CPU sampler's words (`rerail_prof::work::join`), its steps named as `shape_key` names
     /// them; made at its first profiled walk.
     pub work_id: OnceLock<u16>,
@@ -8709,6 +8764,9 @@ impl JoinRule {
             class_runs: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
+            step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
+            class_parts: Default::default(),
+            walk_why: Default::default(),
             work_id: OnceLock::new(),
             est: Vector::new(),
             class: OnceLock::new(),
@@ -8845,6 +8903,11 @@ impl std::fmt::Debug for NodeTexts {
 /// setting (`RERAIL_SETFIX_CLASS`): the relational lab's walk-or-class switch.
 pub fn with_join_classes<R>(class: bool, f: impl FnOnce() -> R) -> R {
     class_site::with_mode(if class { class_site::Mode::On } else { class_site::Mode::Off }, f)
+}
+
+/// Runs `f` with each join class's parts counting the distinct keys they look up (`class_site::with_keys`), profiled.
+pub fn with_key_counts<R>(f: impl FnOnce() -> R) -> R {
+    class_site::with_keys(f)
 }
 
 /// The parts setfix maps `j`'s shape to (`class_site::shape_parts`): its class's chain as its walk offers its rows,
@@ -9028,6 +9091,13 @@ impl Count {
 /// (`24..27`: the head, a lookup, another step); and a fused chunk's rows asked row by row, by why `ask_chunk` has no
 /// read for them (`27..34`, `cands::CHUNK_REFUSALS`).
 pub const SHAPES: usize = 34;
+
+/// A step's lookups (`JoinRule::step_lookups`, profiled), counted alike by its walk and by its class: the lookups it made
+/// (a walk's `Rows::each` call or one-row read, a class's row whose keys a part looked up), the candidates they gave,
+/// those holding their keys, the rows its walk passed over (`factored`, the rest of the body not run for them), and
+/// (counting, `class_site::with_keys`: a class's run alone) the distinct keys looked up, and the walk's lookups its
+/// step's last-probe memo answered (`LastProbe::memo`: its key the last lookup's, no search made).
+pub const LOOKUPS: usize = 6;
 /// A fused step's gather of its candidates into its chunk.
 const SITE_GATHER: usize = 0;
 /// The walk's step, a candidate at a time.
@@ -9051,6 +9121,10 @@ fn cands_kind(c: &Cands<'_>) -> usize {
 
 /// Counts one `Rows::each` call of step `i` from `site`, of candidates kind `kind`, that walked `walked`.
 fn count_shape(j: &JoinRule, i: usize, site: usize, kind: usize, walked: u64) {
+    if let Some(l) = j.step_lookups.get(i) {
+        l[0].add(1);
+        l[1].add(walked);
+    }
     let Some(s) = j.shapes.get(i) else { return };
     s[site].add(1);
     s[3 + site].add(walked);
@@ -9060,6 +9134,14 @@ fn count_shape(j: &JoinRule, i: usize, site: usize, kind: usize, walked: u64) {
 
 /// Counts one ask of step `i` that matched `matched` rows (`SHAPES` `20..24`): `direct`, a one-row read.
 fn count_match(j: &JoinRule, i: usize, matched: u64, direct: bool) {
+    if let Some(l) = j.step_lookups.get(i) {
+        // A one-row read is a lookup of its own, its candidate the row it read.
+        if direct {
+            l[0].add(1);
+            l[1].add(matched);
+        }
+        l[2].add(matched);
+    }
     let Some(s) = j.shapes.get(i) else { return };
     s[20 + matched.min(2) as usize].add(1);
     if direct { s[23].add(1); }
@@ -9067,6 +9149,11 @@ fn count_match(j: &JoinRule, i: usize, matched: u64, direct: bool) {
 
 /// Counts a chunk's asks of step `i` (`ask_chunk`, or row by row): `none` found no row, `one` found one; one-row reads.
 fn count_asks(j: &JoinRule, i: usize, none: u64, one: u64) {
+    if let Some(l) = j.step_lookups.get(i) {
+        l[0].add(none + one);
+        l[1].add(one);
+        l[2].add(one);
+    }
     let Some(s) = j.shapes.get(i) else { return };
     s[20].add(none);
     s[21].add(one);
@@ -9197,7 +9284,10 @@ impl StepClock {
     /// The walk's CPU, by step, added to the join's (`JoinRule::step_ns`): its own ticks scaled to its own CPU, both
     /// less what the scopes inside it accounted for (t56 step 1). The walk then accounts for its whole time, for a
     /// scope around it.
-    fn end(mut self, j: &JoinRule) {
+    /// By reference, the clock's box dropped by its holder after: under Relax a step clock moved out of its box
+    /// (`end(self)` on a `Box<StepClock>`) was dropped again with the box, its `Vector`s freed twice (a segfault in
+    /// `scratch::Stack::free`, the relational lab's first profiled class run).
+    fn end(&mut self, j: &JoinRule) {
         use crate::code_rule_dsl::logic::profile;
         let outside = self.ticks.len() - 1;
         self.to(outside);
@@ -10010,7 +10100,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired }, collect.is_some(), only, class_site::Drive::Once)?;
             check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None }));
         }
-    } else if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
+    } else if mode != class_site::Mode::Off && (mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on()) {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
@@ -10020,10 +10110,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Ok(_) if collect.is_some() => "a collecting walk's form",
             Ok(_) => "past the tail, more than its last step",
         };
-        crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
-        if matches!(j.class.get(), Some(Err(_))) {
-            let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
-            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}", steps.join(" , ")), 1);
+        if crate::code_rule_dsl::logic::profile::on() {
+            *j.walk_why.lock().unwrap() = Some(why);
+        }
+        if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
+            if matches!(j.class.get(), Some(Err(_))) {
+                let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
+                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}", steps.join(" , ")), 1);
+            }
         }
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
@@ -10986,6 +11081,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         if let Some(added) = cx.failed[i].get(&key) {
                             for (c, d) in cx.counts[i..].iter().flatten().zip(added.iter()) { c.set(c.get() + d); }
                             cx.skipped += 1;
+                            if shape.is_some() && let Some(l) = j.step_lookups.get(i) { l[3].add(1); }
                             return false;
                         }
                         let (made, deep) = (cx.n, cx.deep);
@@ -11509,7 +11605,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let counts = w.counts.iter().map(|[a, b]| [a.get(), b.get()]).collect();
                     if let Some(f) = w.screen { f.record(&w.screening); }
                     // Its own thread's CPU, by step: added to the join's as it ends (the counts go by the walk's).
-                    if let Some(clock) = w.clock.take() { clock.end(j); }
+                    if let Some(mut clock) = w.clock.take() { clock.end(j); }
                     drop(w);
                     let mut mine = if collecting { Fresh::default() } else { std::mem::take(&mut fresh[head]) };
                     let texts = syms.deferred.take().map_or_else(Vec::new, |d| d.texts);
@@ -11756,6 +11852,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }
     // The walk's counts, into the join's, and its CPU by step.
     for (c, l) in j.counts.iter().zip(&cx.counts) { c[0].add(l[0].get()); c[1].add(l[1].get()); }
+    if cx.clock.is_some() {
+        for (l, x) in cx.last.iter_mut().zip(j.step_lookups.iter()) {
+            if let Some(l) = l { x[5].add(std::mem::take(&mut l.hits)); }
+        }
+    }
     if let Some(mut c) = cx.check.take() && cx.error.is_none() && !cx.stop {
         let counts: Vec<[u64; 2]> = cx.counts.iter().map(|l| [l[0].get(), l[1].get()]).collect();
         // For each value, the class over the values the walk took.
@@ -11767,7 +11868,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         c.compare(j, cx.n, &counts, cx.work);
     }
     if let Some(f) = cx.screen { f.record(&cx.screening); }
-    if let Some(clock) = cx.clock.take() { clock.end(j); }
+    if let Some(mut clock) = cx.clock.take() { clock.end(j); }
     scalars::explain(j,store);
     // Each passed-over row was read and tested against a hash set, as a probe is.
     if cx.skipped > 0 { charge(Unit::JoinRow, cx.skipped); j.passed_over.add(cx.skipped); }

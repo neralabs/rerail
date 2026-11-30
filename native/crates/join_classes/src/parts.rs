@@ -563,7 +563,7 @@ pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
 }
 
 /// A key's value: a slot's, or a constant.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Val {
     Slot(usize),
     Const(i64),
@@ -690,9 +690,108 @@ impl Probed for InPlace<'_> {
     }
 }
 
+/// A chunk's distinct keys (`of`): a table of the keys seen in the chunk, each slot the chunk it was written in
+/// (`stamp`) and the key's place, so a chunk starts with none seen and nothing is cleared.
+pub(crate) struct Distinct {
+    stamp: u32,
+    slots: Vec<(u32, u16)>,
+}
+
+impl Default for Distinct {
+    fn default() -> Self {
+        Distinct { stamp: 0, slots: vec![(0, 0); 2 * CHUNK] }
+    }
+}
+
+impl Distinct {
+    /// The distinct keys of `n` rows (`kv`'s, `width` values a row, `CHUNK` apart), moved to the front of `kv` in the
+    /// order first seen; each row's key's place among them into `of`. How many.
+    #[inline(always)]
+    pub(crate) fn of(&mut self, kv: &mut [i64], width: usize, n: usize, of: &mut [u16; CHUNK]) -> usize {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.slots.iter_mut().for_each(|s| s.0 = 0);
+            self.stamp = 1;
+        }
+        let mask = self.slots.len() - 1;
+        let mut nd = 0usize;
+        for j in 0..n {
+            let h = (0..width).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
+            let mut s = (h as usize) & mask;
+            let d = loop {
+                let (stamp, d) = self.slots[s];
+                if stamp != self.stamp {
+                    // A key not seen: moved to place `nd` (none after `j` read yet; `nd <= j`).
+                    for q in 0..width {
+                        kv[q * CHUNK + nd] = kv[q * CHUNK + j];
+                    }
+                    self.slots[s] = (self.stamp, nd as u16);
+                    nd += 1;
+                    break nd - 1;
+                }
+                if (0..width).all(|q| kv[q * CHUNK + d as usize] == kv[q * CHUNK + j]) {
+                    break d as usize;
+                }
+                s = (s + 1) & mask;
+            };
+            of[j] = d as u16;
+        }
+        nd
+    }
+}
+
 /// A probe of a relation by one of its indexes, read where it lies (`D::Probed`): each key's value (`keys`, matched
 /// to the probe's columns' first), and what its row program reads of a match (`prog`, its columns the probe's: the
 /// keys' first, then the binds').
+/// A part's lookups, as a profile reads them: the rows whose keys it looked up (`asks`), the candidates those
+/// lookups gave (`walked`), those holding their row's keys (`found`); and, counting (`counting`), each distinct key
+/// it looked up (its keys' values, then a range's ends). Counted a chunk at a time, the keys only where counting.
+#[derive(Default)]
+pub struct Lookups {
+    pub asks: core::cell::Cell<u64>,
+    pub walked: core::cell::Cell<u64>,
+    pub found: core::cell::Cell<u64>,
+    pub keys: core::cell::RefCell<Option<std::collections::HashSet<Vec<i64>>>>,
+}
+
+impl Lookups {
+    /// Counting each distinct key it looks up, too.
+    pub fn counting(&self) {
+        *self.keys.borrow_mut() = Some(Default::default());
+    }
+
+    /// `n` lookups that gave `walked` candidates, of which `found` held their keys.
+    #[inline(always)]
+    pub fn add(&self, n: u64, walked: u64, found: u64) {
+        self.asks.set(self.asks.get() + n);
+        self.walked.set(self.walked.get() + walked);
+        self.found.set(self.found.get() + found);
+    }
+
+    /// Where counting, the keys of a chunk's `n` rows (`kv`'s, `width` values a row, `CHUNK` apart).
+    #[inline(always)]
+    pub fn keys_of(&self, kv: &[i64], width: usize, n: usize) {
+        if let Some(k) = self.keys.borrow_mut().as_mut() {
+            for j in 0..n {
+                k.insert((0..width).map(|q| kv[q * CHUNK + j]).collect());
+            }
+        }
+    }
+
+    /// Where counting, one key.
+    #[inline(always)]
+    pub fn key(&self, kv: &[i64]) {
+        if let Some(k) = self.keys.borrow_mut().as_mut() {
+            k.insert(kv.to_vec());
+        }
+    }
+
+    /// Its distinct keys, where counting.
+    pub fn distinct(&self) -> Option<u64> {
+        self.keys.borrow().as_ref().map(|k| k.len() as u64)
+    }
+}
+
 pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     pub probed: D::Probed<'a>,
     pub keys: Vec<(Val, usize)>,
@@ -712,8 +811,13 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// A chunk's live rows' keys' values, key by key (`CHUNK` a key), and their candidates' spans.
     kv: core::cell::RefCell<Vec<i64>>,
     spans: core::cell::RefCell<Vec<(u16, u32, u32)>>,
+    /// A chunk's distinct keys (`Distinct`), and the places that hold each, a key's after the one before's.
+    distinct: core::cell::RefCell<Distinct>,
+    held: core::cell::RefCell<Vec<u32>>,
     /// Its matches (the first), and each passed count (`RowProg::filter`): the program's stage counters.
     pub passed: core::cell::RefCell<Vec<u64>>,
+    /// Its lookups (a profile's).
+    pub lookups: Lookups,
 }
 
 /// A batch of a probe's matches, as its row program reads them.
@@ -761,7 +865,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), passed: core::cell::RefCell::new(passed) }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
@@ -778,14 +882,16 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         self
     }
 
-    /// `c`'s live rows' places into `at`, their keys' values key by key into `kv`, and their candidates' spans into
-    /// `spans`: how many rows. A chunk all live, each key's column is copied whole; else gathered at the places.
+    /// `c`'s live rows' places into `at`, their distinct keys' values key by key into `kv` (`Distinct::of`: each
+    /// row's key's place there into `of`), and each distinct key's candidates' spans into `spans`, in its place's
+    /// order: how many rows, and how many distinct keys. A key a chunk's rows share is looked up once. A chunk all
+    /// live, each key's column is copied whole; else gathered at the places.
     #[inline(always)]
-    fn spans(&self, c: &Chunk<S>, at: &mut [u16; CHUNK], kv: &mut [i64], spans: &mut Vec<(u16, u32, u32)>) -> usize {
+    fn spans(&self, c: &Chunk<S>, at: &mut [u16; CHUNK], of: &mut [u16; CHUNK], kv: &mut [i64], spans: &mut Vec<(u16, u32, u32)>) -> (usize, usize) {
         spans.clear();
         let n = c.live_rows(at);
         if self.probed.empty() || n == 0 {
-            return 0;
+            return (0, 0);
         }
         let dense = n == c.n;
         for (i, v) in self.keys.iter().map(|k| k.0).chain(self.ends.iter().copied()).enumerate() {
@@ -801,8 +907,48 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
                 Val::Const(x) => vals.fill(x),
             }
         }
-        self.probed.spans(self.keys.len(), kv, n, spans);
-        n
+        let nd = self.distinct.borrow_mut().of(kv, self.keys.len() + self.ends.len(), n, of);
+        self.probed.spans(self.keys.len(), kv, nd, spans);
+        (n, nd)
+    }
+
+    /// Each distinct key's places that hold it (`held`, a key's after the one before's: key `d`'s from `from[d]` to
+    /// `from[d + 1]`), from `spans` (`spans`'s, in key order); only its first where `first`. How many candidates
+    /// were tried.
+    #[inline(always)]
+    fn holding(&self, spans: &[(u16, u32, u32)], kv: &[i64], nd: usize, first: bool, held: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) -> u64 {
+        held.clear();
+        let most: usize = spans.iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
+        held.reserve(most);
+        let room = &mut held.spare_capacity_mut()[..most];
+        let (mut k, mut tried, mut next) = (0usize, 0u64, 0usize);
+        for &(d, lo, hi) in spans {
+            let d = d as usize;
+            while next <= d {
+                from[next] = k as u32;
+                next += 1;
+            }
+            if first && k > from[d] as usize {
+                continue;
+            }
+            for p in lo..hi {
+                tried += 1;
+                room[k].write(p);
+                if self.holds(p, kv, d) {
+                    k += 1;
+                    if first {
+                        break;
+                    }
+                }
+            }
+        }
+        while next <= nd {
+            from[next] = k as u32;
+            next += 1;
+        }
+        // SAFETY: places [0, k) of `held` are written above, `k <= most` its room's.
+        unsafe { held.set_len(k) };
+        tried
     }
 
     /// Whether place `p` holds row `j`'s keys (`kv`'s, key by key).
@@ -825,32 +971,23 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// candidates' spans, then their places, so no row's loads wait on another's.
     #[inline(always)]
     fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
-        let mut at = [0u16; CHUNK];
+        let (mut at, mut of) = ([0u16; CHUNK], [0u16; CHUNK]);
         let mut kv = self.kv.borrow_mut();
         let mut spans = self.spans.borrow_mut();
-        if self.spans(c, &mut at, &mut kv, &mut spans) == 0 {
+        let (n, nd) = self.spans(c, &mut at, &mut of, &mut kv, &mut spans);
+        if n == 0 {
             return;
         }
-        let most: usize = spans.iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
+        let mut held = self.held.borrow_mut();
+        let mut from = [0u32; CHUNK + 1];
+        let tried = self.holding(&spans, &kv, nd, first, &mut held, &mut from);
         let base = pairs.len();
-        pairs.reserve(most);
-        let room = &mut pairs.spare_capacity_mut()[..most];
-        let mut k = 0;
-        let mut last = u16::MAX;
-        let mut from = 0;
-        for &(j, lo, hi) in spans.iter() {
-            if j != last {
-                (last, from) = (j, k);
-            }
-            let r = at[j as usize];
-            for p in lo..hi {
-                room[k].write((r, p));
-                let take = self.holds(p, &kv, j as usize) & !(first & (k > from));
-                k += take as usize;
-            }
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            let d = d as usize;
+            pairs.extend(held[from[d] as usize..from[d + 1] as usize].iter().map(|&p| (r, p)));
         }
-        // SAFETY: places [base, base + k) of `pairs` are written above, `k <= most` its room's.
-        unsafe { pairs.set_len(base + k) };
+        self.lookups.add(nd as u64, tried, (pairs.len() - base) as u64);
+        self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
     }
 
     /// Of `pairs`, those its row program keeps (`kept`).
@@ -869,18 +1006,33 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     fn exists(&self, c: &mut Chunk<S>, no: bool) {
         let mut found = [0u64; WORDS];
         if self.prog.tests.is_empty() {
-            let mut at = [0u16; CHUNK];
+            let (mut at, mut of) = ([0u16; CHUNK], [0u16; CHUNK]);
             let mut kv = self.kv.borrow_mut();
             let mut spans = self.spans.borrow_mut();
-            self.spans(c, &mut at, &mut kv, &mut spans);
-            for &(j, lo, hi) in spans.iter() {
-                let r = at[j as usize];
-                let mut any = false;
-                for p in lo..hi {
-                    any |= self.holds(p, &kv, j as usize);
+            let (n, nd) = self.spans(c, &mut at, &mut of, &mut kv, &mut spans);
+            // Each distinct key's first holding candidate, and no candidate past it.
+            let mut any = [0u64; WORDS];
+            let (mut tried, mut held) = (0u64, 0u64);
+            for &(d, lo, hi) in spans.iter() {
+                let d = d as usize;
+                if any[d / 64] >> (d % 64) & 1 != 0 {
+                    continue;
                 }
-                found[(r as usize / 64) & (WORDS - 1)] |= (any as u64) << (r % 64);
+                for p in lo..hi {
+                    tried += 1;
+                    if self.holds(p, &kv, d) {
+                        any[d / 64] |= 1 << (d % 64);
+                        break;
+                    }
+                }
             }
+            for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+                let hit = any[d as usize / 64] >> (d % 64) & 1;
+                held += hit;
+                found[(r as usize / 64) & (WORDS - 1)] |= hit << (r % 64);
+            }
+            self.lookups.add(nd as u64, tried, held);
+            self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
         } else {
             let mut pairs = self.pairs.borrow_mut();
             pairs.clear();

@@ -5,7 +5,7 @@
 //! at a time (`parts::kept`, `parts::give`).
 
 use crate::chunk::{CHUNK, Chunk, WORDS};
-use crate::parts::{Flat, Program, Site, Source, Step, Val, give, kept};
+use crate::parts::{Distinct, Flat, Lookups, Program, Site, Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
 use rerail_ukl_rust::join_program::{Stage, StageReader};
@@ -84,8 +84,13 @@ pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's matches' columns, a row a match (`cols.len()` wide).
     table: core::cell::RefCell<Vec<i64>>,
+    /// A chunk's live rows' keys' values, key by key (`CHUNK` a key), and their distinct keys (`Distinct`).
+    kvs: core::cell::RefCell<Vec<i64>>,
+    distinct: core::cell::RefCell<Distinct>,
     /// Its matches (the first), and each passed count: the program's stage counters.
     pub passed: core::cell::RefCell<Vec<u64>>,
+    /// Its lookups (a profile's): a row's keys looked up, the rows found (the reader's candidates are its own).
+    pub lookups: Lookups,
 }
 
 impl<'a, const S: usize> ViewSetup<'a, S, Program> {
@@ -113,6 +118,7 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
         let mut out = Chunk::<S>::boxed();
         out.n = 0;
         let passed = vec![0; 1 + prog.passed.len()];
+        let keys_len = keys.len();
         ViewSetup {
             reader,
             keys,
@@ -123,8 +129,16 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
             out: core::cell::RefCell::new(out),
             pairs: Default::default(),
             table: Default::default(),
+            kvs: core::cell::RefCell::new(vec![0; keys_len * CHUNK]),
+            distinct: Default::default(),
             passed: core::cell::RefCell::new(passed),
+            lookups: Lookups::default(),
         }
+    }
+
+    /// Its reader (a profile reads its own counts).
+    pub fn reader(&self) -> &D::View<'a> {
+        &self.reader
     }
 
     fn kv(&self, c: &Chunk<S>, r: usize) -> [i64; 8] {
@@ -139,16 +153,41 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
     }
 
     /// The matches of `c`'s live rows, each its row's place and its match's row of `table` (its columns read once),
-    /// in the rows' order; only each row's first where `first`.
+    /// in the rows' order; only each row's first where `first`. A key the chunk's rows share is looked up once
+    /// (`Distinct`), its matches' rows of `table` each such row's.
     fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, table: &mut Vec<i64>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
-        for &r in &at[..n] {
-            let kv = self.kv(c, r as usize);
+        if n == 0 {
+            return;
+        }
+        let nk = self.keys.len();
+        let mut kvs = self.kvs.borrow_mut();
+        for (q, k) in self.keys.iter().enumerate() {
+            let vals = &mut kvs[q * CHUNK..q * CHUNK + n];
+            match *k {
+                Val::Slot(s) => {
+                    for (x, &r) in vals.iter_mut().zip(&at[..n]) {
+                        *x = c.cols[s][r as usize];
+                    }
+                }
+                Val::Const(v) => vals.fill(v),
+            }
+        }
+        let mut of = [0u16; CHUNK];
+        let nd = self.distinct.borrow_mut().of(&mut kvs, nk, n, &mut of);
+        let width = self.width();
+        let mut from = [0u32; CHUNK + 1];
+        for (d, f) in from[..nd].iter_mut().enumerate() {
+            *f = (table.len() / width) as u32;
+            let mut kv = [0i64; 8];
+            for (q, x) in kv[..nk].iter_mut().enumerate() {
+                *x = kvs[q * CHUNK + d];
+            }
+            self.lookups.key(&kv[..nk]);
             // SAFETY: the reader's view is live (`new`); its rows are those it gave.
             unsafe {
                 self.reader.each(&kv, |row| {
-                    pairs.push((r, (table.len() / self.cols.len().max(1)) as u32));
                     for &col in &self.cols {
                         table.push(self.reader.get(row, col));
                     }
@@ -159,6 +198,12 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
                 });
             }
         }
+        from[nd] = (table.len() / width) as u32;
+        let before = pairs.len();
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            pairs.extend((from[d as usize]..from[d as usize + 1]).map(|t| (r, t)));
+        }
+        self.lookups.add(nd as u64, 0, (pairs.len() - before) as u64);
     }
 
     fn width(&self) -> usize {
@@ -268,9 +313,11 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
             give(&[], s.plain.as_deref(), &s.prog, &Flat { t: table, w }, c, pairs, &mut o, next);
             table.clear();
         };
+        s.lookups.add(1, 0, 0);
         // SAFETY: the reader's view is live (`new`); its rows are those it gave.
         unsafe {
             s.reader.scan(&kv, |row| {
+                s.lookups.found.set(s.lookups.found.get() + 1);
                 for &col in &s.cols {
                     table.push(s.reader.get(row, col));
                 }
@@ -375,6 +422,13 @@ pub struct WitnessSetup<'a, D: Site = Program> {
     probes: Vec<(D::View<'a>, Vec<WKey>, bool)>,
     /// The first atom's matches tried, then each probe's that held.
     pub passed: core::cell::RefCell<Vec<u64>>,
+    /// Its lookups (a profile's): the first atom's, then each probe's.
+    pub lookups: Vec<Lookups>,
+    /// The slots its answer reads (its keys', then its probes' slots'), and a chunk's rows' values of them, slot by
+    /// slot (`CHUNK` a slot), their distinct ones first (`Distinct`): rows that share them share the answer.
+    reads: Vec<Val>,
+    kvs: core::cell::RefCell<Vec<i64>>,
+    distinct: core::cell::RefCell<Distinct>,
 }
 
 impl<'a> WitnessSetup<'a> {
@@ -399,7 +453,19 @@ impl<'a, D: Site> WitnessSetup<'a, D> {
     /// A witness of `main` (its site's reader) by `keys`, its probes each `(reader, keys, anti)`.
     pub fn over(main: D::View<'a>, keys: Vec<Val>, probes: Vec<(D::View<'a>, Vec<WKey>, bool)>) -> Self {
         let passed = core::cell::RefCell::new(vec![0; 1 + probes.len()]);
-        WitnessSetup { main, keys, probes, passed }
+        let lookups = (0..=probes.len()).map(|_| Lookups::default()).collect();
+        let mut reads = keys.clone();
+        for (_, ks, _) in &probes {
+            for k in ks {
+                if let WKey::Slot(q) = *k
+                    && !reads.contains(&Val::Slot(q))
+                {
+                    reads.push(Val::Slot(q));
+                }
+            }
+        }
+        let kvs = core::cell::RefCell::new(vec![0; reads.len() * CHUNK]);
+        WitnessSetup { main, keys, probes, passed, lookups, reads, kvs, distinct: Default::default() }
     }
 }
 
@@ -408,39 +474,73 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
     fn run<N: FnMut(&mut Chunk<S>)>(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
-        let mut passed = s.passed.borrow_mut();
-        for &r in &at[..n] {
-            let r = r as usize;
-            let mut kv = [0i64; 8];
-            for (x, k) in kv.iter_mut().zip(&s.keys) {
-                *x = match *k {
-                    Val::Slot(q) => c.cols[q][r],
-                    Val::Const(v) => v,
-                };
+        if n == 0 {
+            next(c);
+            return;
+        }
+        // Each row's values of the slots the answer reads; the answer once for each distinct one, its counts added for
+        // each row that has it, as the walk counts each row's.
+        let w = s.reads.len();
+        let mut kvs = s.kvs.borrow_mut();
+        for (q, v) in s.reads.iter().enumerate() {
+            let vals = &mut kvs[q * CHUNK..q * CHUNK + n];
+            match *v {
+                Val::Slot(k) => {
+                    for (x, &r) in vals.iter_mut().zip(&at[..n]) {
+                        *x = c.cols[k][r as usize];
+                    }
+                }
+                Val::Const(x) => vals.fill(x),
             }
-            let mut found = false;
+        }
+        let mut of = [0u16; CHUNK];
+        let nd = s.distinct.borrow_mut().of(&mut kvs, w, n, &mut of);
+        let slot = |d: usize, q: usize| kvs[s.reads.iter().position(|&v| v == Val::Slot(q)).expect("a slot the answer reads") * CHUNK + d];
+        let np = 1 + s.probes.len();
+        let mut found = [0u64; WORDS];
+        let mut counts = vec![0u64; nd * np];
+        for d in 0..nd {
+            let mut kv = [0i64; 8];
+            for (q, x) in kv[..s.keys.len()].iter_mut().enumerate() {
+                *x = kvs[q * CHUNK + d];
+            }
+            let tally = &mut counts[d * np..(d + 1) * np];
+            let mut any = false;
             // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
             unsafe {
+                s.lookups[0].add(1, 0, 0);
+                s.lookups[0].key(&kv[..s.keys.len()]);
                 s.main.each(&kv, |row| {
-                    passed[0] += 1;
-                    let all = s.probes.iter().zip(passed[1..].iter_mut()).all(|((p, keys, anti), n)| {
+                    tally[0] += 1;
+                    s.lookups[0].found.set(s.lookups[0].found.get() + 1);
+                    let all = s.probes.iter().zip(tally[1..].iter_mut()).zip(&s.lookups[1..]).all(|(((p, keys, anti), t), l)| {
                         let mut pk = [0i64; 8];
                         for (x, k) in pk.iter_mut().zip(keys) {
                             *x = match *k {
-                                WKey::Slot(q) => c.cols[q][r],
+                                WKey::Slot(q) => slot(d, q),
                                 WKey::Col(col) => s.main.get(row, col),
                                 WKey::Const(v) => v,
                             };
                         }
+                        l.key(&pk[..keys.len()]);
                         let held = p.exists(&pk) != *anti;
-                        *n += u64::from(held);
+                        l.add(1, 0, u64::from(held));
+                        *t += u64::from(held);
                         held
                     });
-                    found |= all;
+                    any |= all;
                     !all
                 });
             }
-            if !found {
+            found[d / 64] |= u64::from(any) << (d % 64);
+        }
+        let mut passed = s.passed.borrow_mut();
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            let (r, d) = (r as usize, d as usize);
+            for (p, &t) in passed.iter_mut().zip(&counts[d * np..(d + 1) * np]) {
+                *p += t;
+            }
+            if found[d / 64] >> (d % 64) & 1 == 0 {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }

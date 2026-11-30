@@ -39,6 +39,8 @@ pub(super) struct Viewed<'a> {
     tests: Vec<(usize, usize)>,
     kv: RefCell<Vec<i64>>,
     spans: RefCell<Vec<(u16, u32, u32)>>,
+    /// The candidates its probe gave (a profile's), each checked against the keys and tests.
+    walked: Cell<u64>,
 }
 
 impl Viewed<'_> {
@@ -54,6 +56,7 @@ impl Viewed<'_> {
             self.probed.spans(self.nkeys, &buf, 1, &mut spans);
         }
         for &(_, lo, hi) in spans.iter() {
+            self.walked.set(self.walked.get() + u64::from(hi - lo));
             for id in lo..hi {
                 let hit = (0..self.nkeys).all(|q| self.probed.at(id, q) == kv[q]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
                 if hit && !f(id) {
@@ -779,7 +782,7 @@ fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(
     let (cols, mut prog) = prog_of(keys, &[], tests);
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let tests = std::mem::take(&mut prog.tests);
-    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()) }
+    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) }
 }
 
 /// Step `i`'s part, `bound` the slots bound before it: its kind, how many steps it spans, and its fused program.
@@ -1388,7 +1391,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             let ends = if first { ends.iter().map(|&e| konst(e)).collect() } else { Vec::new() };
             let probed = ordered(j, store, src, &kcols, cols.clone(), if first { range } else { None });
-            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()) };
+            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) };
             let carry = if first { Vec::new() } else { before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect() };
             let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(k)).collect(), cols, prog, carry);
             parts.push(match kind {
@@ -1467,6 +1470,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
     // adds its own).
     let clock = (!aside).then(|| StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table))).flatten().map(|c| Ticking(RefCell::new(c), spans.iter().map(|&(i, _)| i).chain([steps]).collect()));
+    let profiled = !aside && crate::code_rule_dsl::logic::profile::on();
+    if profiled && rerail_prof::code_rule_dsl::logic::profile::bound::<Keys>().0 {
+        for l in parts.iter().flat_map(Part::lookups) {
+            l.counting();
+        }
+    }
     let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
@@ -1537,7 +1546,25 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
     }
     if let Some(k) = clock {
-        k.0.into_inner().end(j);
+        k.0.borrow_mut().end(j);
+    }
+    // Profiled, its parts' lookups into the join's, each at the step it looks up for (`JoinRule::step_lookups`), as the
+    // walk counts its own; and the parts that ran.
+    if profiled {
+        for (p, &(i, _)) in spans.iter().enumerate() {
+            let walked = match &parts[p] {
+                Part::ViewScan(v) | Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v) => Some(v.reader().walked.get()),
+                _ => None,
+            };
+            for (q, l) in parts[p].lookups().into_iter().enumerate() {
+                let Some(x) = j.step_lookups.get(i + q) else { continue };
+                x[0].add(l.asks.get());
+                x[1].add(walked.unwrap_or(l.walked.get()));
+                x[2].add(l.found.get());
+                x[4].add(l.distinct().unwrap_or(0));
+            }
+        }
+        *j.class_parts.lock().unwrap() = kinds.iter().zip(&spans).map(|(k, &(i, n))| (k.name(), i, n)).collect();
     }
     let spent = (budget != u64::MAX).then(|| {
         let Part::Scan(scan) = &parts[0] else { unreachable!("a class's first part is its scan") };
@@ -1625,6 +1652,17 @@ struct Forced(Option<Mode>);
 /// Runs `f` with rules whose shape has a class run in mode `m`, in its jobs too (the run's context).
 pub(super) fn with_mode<R>(m: Mode, f: impl FnOnce() -> R) -> R {
     let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(Forced(Some(m)));
+    f()
+}
+
+/// Whether a class's parts count the distinct keys they look up (`with_keys`): a profile's counting run.
+#[derive(Clone, Copy, Default)]
+struct Keys(bool);
+
+/// Runs `f` with each class's parts counting the distinct keys they look up (`Lookups::counting`, into
+/// `JoinRule::step_lookups`): a counting run of the relational lab's, apart from its timed ones.
+pub(super) fn with_keys<R>(f: impl FnOnce() -> R) -> R {
+    let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(Keys(true));
     f()
 }
 
