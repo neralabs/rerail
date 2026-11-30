@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { skippedTests } from "../../../../src/engine/catalog/rerail-rules/test-blocks.js";
+import { skippedTests, withFixturesAt } from "../../../../src/engine/catalog/rerail-rules/test-blocks.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 
 const folders: string[] = [];
@@ -59,6 +59,43 @@ describe("the tests of a .rerail file that read a fixture file that is not there
     expect(rest.slice(4, 10)).toEqual(RULE.split("\n").slice(4, 10));
     expect(rest[11]).toBe(`    .fixture "a.py" from ${JSON.stringify(resolve(at, "cases/here.py"))}`);
     expect(rest.slice(13, 18)).toEqual(["", "", "", "", ""]);
+  });
+
+  it("are none where only a fixture set no test uses reads a missing file, which is blanked, and a file of no tests has a rest", () => {
+    const at = folder();
+    const unused = '.fixtures spare\n    .fixture "x.py" from "cases/gone.py"\n.end\n.test inline\n    .fixture "a.py" ```\n        x\n        ```\n.end\n';
+
+    expect(skippedTests(unused, at)).toEqual({ tests: [], of: 1, missing: ["cases/gone.py"], rest: ["", "", "", ...unused.split("\n").slice(3)].join("\n") });
+    expect(skippedTests(unused.slice(0, unused.indexOf(".test")), at)).toMatchObject({ tests: [], of: 0, rest: "\n\n\n" });
+  });
+
+  it("leaves a `from` line inside a fenced fixture's text alone, and rewrites the operand, not a later copy of its text", () => {
+    const at = folder();
+    const source = [
+      ".test reads_here",
+      '    .fixture "a.rerail" ```',
+      '        .fixture "b.py" from "cases/gone.py"',
+      "        ```",
+      '    .fixture "c.py" from "cases/here.py" // "cases/here.py" again',
+      ".end",
+      ".test reads_gone",
+      '    .fixture "a.py" from "cases/gone.py"',
+      ".end",
+      "",
+    ].join("\n");
+
+    const skipped = skippedTests(source, at);
+
+    expect(skipped).toMatchObject({ tests: ["reads_gone"], of: 2, missing: ["cases/gone.py"] });
+    const rest = skipped!.rest!.split("\n");
+    expect(rest[2]).toBe('        .fixture "b.py" from "cases/gone.py"');
+    expect(rest[4]).toBe(`    .fixture "c.py" from ${JSON.stringify(resolve(at, "cases/here.py"))} // "cases/here.py" again`);
+  });
+
+  it("makes every fixture's file absolute for a copy read elsewhere, dropping nothing", () => {
+    const at = folder();
+    expect(withFixturesAt('.test t\n    .fixture "a.py" from "cases/here.py"\n.end\n', at))
+      .toBe(`.test t\n    .fixture "a.py" from ${JSON.stringify(resolve(at, "cases/here.py"))}\n.end\n`);
   });
 
   it("are none where every fixture file is there, and all, with nothing left to run, where every test reads a missing one", () => {

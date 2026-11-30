@@ -24,7 +24,7 @@ const FIXTURES = /^\s*\.fixtures\s+(\S+)\s*$/u;
 
 /** The tests a file's missing fixture files keep from running, and the file without them. */
 export interface SkippedTests {
-  /** The names of the tests not run, in the file's order. */
+  /** The names of the tests not run, in the file's order; none where only a fixture set no test uses reads one. */
   readonly tests: readonly string[];
   /** How many tests the file has. */
   readonly of: number;
@@ -33,7 +33,7 @@ export interface SkippedTests {
   /**
    * The file with the blocks of those tests, and of the fixture sets that read a missing file, blanked line for line
    * (the other tests' lines stay where they are), and every other fixture's file made absolute, against the file's
-   * folder, so a copy of it runs anywhere. Undefined when every test is skipped.
+   * folder, so a copy of it runs anywhere. Undefined when the file has tests and every one is skipped.
    */
   readonly rest: string | undefined;
 }
@@ -45,56 +45,78 @@ export interface SkippedTests {
  */
 export function skippedTests(source: string, folder: string): SkippedTests | undefined {
   const lines = source.split("\n");
-  const blocks = blocksOf(lines);
-  const missingIn = new Map(blocks.map(block => [block, fixtureFiles(lines, block).filter(file => !existsSync(resolve(folder, file)))]));
+  const fenced = fencedLines(lines);
+  const blocks = blocksOf(lines, fenced);
+  const missingIn = new Map(blocks.map(block => [block, fixtureFiles(lines, fenced, block).filter(file => !existsSync(resolve(folder, file)))]));
   const missingSets = new Set(blocks.filter(block => block.kind === "fixtures" && missingIn.get(block)!.length > 0).map(block => block.name));
   const tests = blocks.filter(block => block.kind === "test");
   const skipped = tests.filter(test => missingIn.get(test)!.length > 0 || test.uses.some(set => missingSets.has(set)));
   if (skipped.length === 0 && missingSets.size === 0) return undefined;
   const missing = [...new Set([...missingIn.values()].flat())];
   const dropped = [...skipped, ...blocks.filter(block => block.kind === "fixtures" && missingSets.has(block.name))];
-  const rest = skipped.length === tests.length ? undefined : restOf(lines, dropped, folder);
+  const rest = tests.length > 0 && skipped.length === tests.length ? undefined : restOf(lines, fenced, dropped, folder);
   return { tests: skipped.map(test => test.name), of: tests.length, missing, rest };
 }
 
+/**
+ * The `.rerail` text `source` with every fixture's file made absolute against `folder`, the folder of the file it was
+ * written in: a copy of it, read elsewhere (the library's copy of a rule, beside the files it includes), reads the
+ * fixtures beside the original.
+ */
+export function withFixturesAt(source: string, folder: string): string {
+  const lines = source.split("\n");
+  return restOf(lines, fencedLines(lines), [], folder);
+}
+
 /** `lines` with the blocks `dropped` blanked, and every fixture's file left made absolute against `folder`. */
-function restOf(lines: readonly string[], dropped: readonly Block[], folder: string): string {
+function restOf(lines: readonly string[], fenced: readonly boolean[], dropped: readonly Block[], folder: string): string {
   return lines.map((line, at) => {
     if (dropped.some(block => at >= block.first && at <= block.last)) return "";
-    const quoted = FROM.exec(line)?.[1];
-    const file = quoted === undefined ? undefined : parsed(quoted);
-    if (file === undefined) return line;
-    const start = line.lastIndexOf(quoted!);
-    return `${line.slice(0, start)}${JSON.stringify(resolve(folder, file))}${line.slice(start + quoted!.length)}`;
+    const read = fenced[at] ? undefined : fixtureRead(line);
+    if (read === undefined) return line;
+    return `${line.slice(0, read.start)}${JSON.stringify(resolve(folder, read.file))}${line.slice(read.start + read.quoted.length)}`;
   }).join("\n");
 }
 
-/** The files `block`'s `.fixture … from` lines read, as written. */
-function fixtureFiles(lines: readonly string[], block: Block): string[] {
-  return lines.slice(block.first, block.last + 1).flatMap(line => {
-    const quoted = FROM.exec(line)?.[1];
-    const file = quoted === undefined ? undefined : parsed(quoted);
-    return file === undefined ? [] : [file];
+/** The file a `.fixture … from` line reads, as written, its quoted text, and where that starts in the line. */
+function fixtureRead(line: string): { file: string; quoted: string; start: number } | undefined {
+  const match = FROM.exec(line);
+  const quoted = match?.[1];
+  const file = quoted === undefined ? undefined : parsed(quoted);
+  // The operand ends the match: a later copy of its text in the line (a comment) is not it.
+  return file === undefined ? undefined : { file, quoted: quoted!, start: match!.index + match![0].length - quoted!.length };
+}
+
+/** The files `block`'s `.fixture … from` lines read, as written; a fenced fixture's text reads none. */
+function fixtureFiles(lines: readonly string[], fenced: readonly boolean[], block: Block): string[] {
+  const files: string[] = [];
+  for (let at = block.first; at <= block.last; at += 1) {
+    const read = fenced[at] ? undefined : fixtureRead(lines[at]!);
+    if (read !== undefined) files.push(read.file);
+  }
+  return files;
+}
+
+/** Whether each line is inside a fenced fixture's text (after its opening fence, up to its closing one). */
+function fencedLines(lines: readonly string[]): boolean[] {
+  let inside = false;
+  return lines.map(line => {
+    const was = inside;
+    if (odd(line)) inside = !inside;
+    return was;
   });
 }
 
 /** The `.test` and `.fixtures` blocks of `lines`, each to its `.end`; a fenced fixture's text never ends one. */
-function blocksOf(lines: readonly string[]): Block[] {
+function blocksOf(lines: readonly string[], fenced: readonly boolean[]): Block[] {
   const blocks: Block[] = [];
   let open: Omit<Block, "last"> | undefined;
-  let fenced = false;
   lines.forEach((line, at) => {
-    if (open === undefined) {
-      open = opened(line, at);
-      fenced = open !== undefined && odd(line);
-      return;
-    }
-    if (!fenced && line.trim() === ".end") {
+    if (open === undefined) open = opened(line, at);
+    else if (!fenced[at] && line.trim() === ".end") {
       blocks.push({ ...open, last: at });
       open = undefined;
-      return;
     }
-    if (odd(line)) fenced = !fenced;
   });
   return blocks;
 }

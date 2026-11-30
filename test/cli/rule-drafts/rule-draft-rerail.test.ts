@@ -4,7 +4,7 @@
  * a pack's `.rerail` rule, which keeps the files the rule includes from beside it; and a worktree's own `.rerail` rule.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -302,6 +302,30 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(approvedNow("local-no-print")).toBe(true);
   });
 
+  it("tests a coding agent's edit of your approved rule without writing beside the database, placing it where rules add would", async () => {
+    const repo = repository();
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, printRule("tested-no-print"));
+    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    approveRule("tested-no-print");
+    const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
+    const before = readdirSync(createdRules).sort();
+
+    writeFileSync(file, printRule("tested-no-print", { description: "Log, never print." }));
+    vi.stubEnv("CLAUDECODE", "1");
+    let tested: Awaited<ReturnType<typeof run>>;
+    try {
+      tested = await run("test", [file, "--repo", repo, "--json"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+    expect(report).toMatchObject({ ok: true, valid: true, repository: { folders: [""] } });
+    expect(report.repository).not.toHaveProperty("notNarrowed");
+    expect(readdirSync(createdRules).sort()).toEqual(before);
+  });
+
   it("stores a coding agent's add of your approved rule, unchanged, as that rule, which stays approved and gets no copy", async () => {
     const repo = repository();
     const file = join(repo, "no-print.rerail");
@@ -413,6 +437,21 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     expect(text.stdout).toContain(`● Every .test block that ran passed, but not all ran: ${notRun}.`);
     expect(added.exit).toBe(0);
     expect(added.stdout).toContain(`Not run: ${notRun}.`);
+  });
+
+  it("reads the fixtures beside the edited file, though it runs from the copy rules add stores, in rules test and in rules add", async () => {
+    const { repo, file } = await savedCopy(text => text.replace(/\.fixture "app\/main\.py" ```[\s\S]*?```/u, '.fixture "app/main.py" from "main_fixture.py"'));
+    writeFileSync(join(dirname(file), "main_fixture.py"), 'import logging\nprint("starting")\nlogging.info("started")\n');
+
+    const tested = await run("test", [file, "--repo", repo, "--json"]);
+    const added = await run("add", [file, "--repo", repo]);
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+
+    expect(tested.exit).toBe(0);
+    expect(report).toMatchObject({ ok: true, valid: true, tests: [{ test: "print_is_reported", status: "pass" }] });
+    expect(report.testsNotRun).toBeUndefined();
+    expect(added.exit).toBe(0);
+    expect(added.stdout).not.toContain("Not run");
   });
 
   it("fails on the inline test that runs beside one skipped for its fixture, in rules test and in rules add", async () => {

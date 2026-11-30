@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, type Dirent } from "node:fs";
 import { tmpdir } from "node:os";
-import { skippedTests, type SkippedTests } from "../engine/catalog/rerail-rules/test-blocks.js";
+import { skippedTests, withFixturesAt, type SkippedTests } from "../engine/catalog/rerail-rules/test-blocks.js";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
@@ -882,7 +882,7 @@ export async function testRerailRuleFile(file: string, repo: string, session: Ag
     if ("valid" in read) return read;
     const { rerail, rule, tests, binding } = read;
     const root = repositoryIdentityLocation(repo).workspaceRoot;
-    const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => rerailEdit(rerail, editedRuleOf(database, rerail.id), database.$client.name).edit }, root, session);
+    const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => readingEdit(rerail, editedRuleOf(database, rerail.id), directory) }, root, session);
     const refusal = rerailContentRefusal(rerail, rule, tests) ?? placement.refusal;
     const pass = await rerailRepositoryPass(binding, rule.path, rule, root, passFolders(placement.folders));
     const repository = placement.unread === undefined ? pass : { ...pass, notNarrowed: placement.unread };
@@ -891,6 +891,16 @@ export async function testRerailRuleFile(file: string, repo: string, session: Ag
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+/**
+ * `file` as the edit `rules add` would store, of `base`, for `rules test` to place it: read as `rules add` reads it,
+ * under `directory`, this run's own folder, and never tested again, as `rules add`'s own edit is
+ * ({@link rerailEdit}). Its digest is the one `rules add` would store, which is all placing it reads.
+ */
+function readingEdit(file: RerailFile, base: RuleDocument | undefined, directory: string): LibraryEdit {
+  const document = (id: string): RuleDocument => ({ kind: "rerail", rule: addedRerailRule(file, base, directory, id) });
+  return { id: file.id, folder: undefined, edited: document, document: () => document(file.id) };
 }
 
 /**
@@ -1241,16 +1251,21 @@ interface AddedRuleTests {
 
 /**
  * The `.test` blocks of `file`'s rule as `rules add` and `rules test` run them: where `file` is when the engine reads
- * it there, so fixtures beside it are found, else where `stored`, its file as the library stores it (with the files the
- * rule it edits includes, {@link addedRerailRule}), is. A test that reads a fixture file that is not there (a pack's
- * `cases/`, which it does not publish) is not run, and the others are ({@link testsWithout}). Throws where the engine
- * cannot run them.
+ * it there, else from where `stored`, its file as the library stores it (with the files the rule it edits includes,
+ * {@link addedRerailRule}), is, its fixtures still read beside `file`. A test that reads a fixture file that is not
+ * there (a pack's `cases/`, which it does not publish) is not run, and the others are ({@link testsWithout}). Throws
+ * where the engine cannot run them.
  */
 function addedRuleTests(file: RerailFile, stored: RerailRule): AddedRuleTests {
+  const inPlace = file.described.ok;
   const read = file.described.ok ? file.described : { path: stored.path, files: [{ path: stored.path, sha256: stored.sha256 }, ...stored.includes] };
-  const skipped = skippedTests(readFileSync(read.path, "utf8"), dirname(read.path));
-  if (skipped === undefined) return { results: rrTestResults(read.path) };
-  return { results: skipped.rest === undefined ? [] : testsWithout(file.id, read, skipped.rest), notRun: notRunText(skipped) };
+  // Fixtures are files beside the person's file, wherever its tests run from.
+  const folder = dirname(file.path);
+  const source = readFileSync(read.path, "utf8");
+  const skipped = skippedTests(source, folder);
+  if (skipped === undefined) return { results: inPlace ? rrTestResults(read.path) : testsWithout(file.id, read, withFixturesAt(source, folder)) };
+  const results = skipped.rest === undefined ? [] : testsWithout(file.id, read, skipped.rest);
+  return { results, ...(skipped.tests.length === 0 ? {} : { notRun: notRunText(skipped) }) };
 }
 
 /**
