@@ -21,12 +21,13 @@
 // The rule's options (additionalHooks, requireExplicitEffectDeps, …) are not in the JSON.
 #include "tsx/react-hooks.rerail"
 
-.violation exhaustive_deps(at: node, msg: symbol)
+// A finding carries its Hook call's offset (h), so a value listed by two Hooks is reported for each, as the plugin does.
+.violation exhaustive_deps(at: node, msg: symbol, h: number)
     code "react-hooks/exhaustive-deps" "{msg}"
     suppress eslint "react-hooks/exhaustive-deps"
     suppress oxlint "exhaustive-deps"
     suppress biome "lint/correctness/useExhaustiveDependencies"
-exhaustive_deps(at, m) :- report(c, at, m), docof(c, d), react_doc(d).
+exhaustive_deps(at, m, h) :- report(c, at, m), docof(c, d), react_doc(d), node(_, c, _, h, _).
 
 .decl report(c: node, at: node, msg: symbol)
 // The callback itself.
@@ -105,13 +106,19 @@ report(c, e, cat("Remove `", x, "` from this dependency array; call a useEffectE
 .decl literal(n: node)
 literal(n) :- kind(n, k), (k = "string" ; k = "number" ; k = "true" ; k = "false" ; k = "null" ; k = "regex").
 
-// The verdict: missing, unnecessary or duplicate keys, reported together at the array.
-report(c, a, cat("Add `", k, "` to this dependency array; the callback reads it, so without it the callback keeps a stale value.")) :-
-    analysed(c), deps_list(c, a), deps_missing(c, k).
-report(c, a, cat("Remove `", k, "` from this dependency array: the callback does not read it, or it is an outer or `.current` value whose change never re-renders the component.")) :-
-    analysed(c), deps_list(c, a), deps_unnecessary(c, k).
-report(c, a, cat("Remove the repeated `", k, "` from this dependency array.")) :-
-    analysed(c), deps_list(c, a), deps_duplicate(c, k).
+// The verdict, one finding at the array as the plugin reports it: the missing keys, else the unnecessary ones, else
+// the duplicates, each list in name order.
+report(c, a, m) :- analysed(c), deps_list(c, a), deps_missing(c, _),
+    s = join q by k sep ", " : { deps_missing(c, k), q = cat("`", k, "`") }, n = count : { deps_missing(c, _) },
+    (n = 1, m = cat("Add ", s, " to this dependency array; the callback reads it, so without it the callback keeps a stale value.") ;
+    n > 1, m = cat("Add ", s, " to this dependency array; the callback reads them, so without them the callback keeps stale values.")).
+report(c, a, m) :- analysed(c), deps_list(c, a), !deps_missing(c, _), deps_unnecessary(c, _),
+    s = join q by k sep ", " : { deps_unnecessary(c, k), q = cat("`", k, "`") }, n = count : { deps_unnecessary(c, _) },
+    (n = 1, m = cat("Remove ", s, " from this dependency array: the callback does not read it, or it is an outer or `.current` value whose change never re-renders the component.") ;
+    n > 1, m = cat("Remove ", s, " from this dependency array: the callback does not read them, or they are outer or `.current` values whose change never re-renders the component.")).
+report(c, a, cat("Remove the repeated ", s, " from this dependency array.")) :- analysed(c), deps_list(c, a),
+    !deps_missing(c, _), !deps_unnecessary(c, _), deps_duplicate(c, _),
+    s = join q by k sep ", " : { deps_duplicate(c, k), q = cat("`", k, "`") }.
 .decl problem(c: node)
 problem(c) :- deps_missing(c, _) ; deps_unnecessary(c, _) ; deps_duplicate(c, _).
 
