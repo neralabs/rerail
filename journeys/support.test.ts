@@ -417,13 +417,39 @@ describe("the port block state", () => {
   });
 });
 
-describe("running a coding agent's hook command", () => {
-  it("goes through sh -c on Linux and macOS, as Claude Code, Codex and Cursor run it there", () => {
-    for (const platform of ["linux", "darwin"] as const) expect(hookSpawn("'/h/rerail' hook claude", platform)).toEqual(["sh", ["-c", "'/h/rerail' hook claude"]]);
+describe("running a coding agent's hook command as the agent runs it", () => {
+  const line = "sh -c 'exec \"$0\" \"$1\"' /usr/bin/node /h/current/dist/hosts/claude/claude-hook.js";
+  const event = "C:\\sandbox\\hook-events\\it's.json";
+
+  for (const host of ["claude-code", "codex", "cursor"] as const) {
+    for (const platform of ["linux", "darwin"] as const) {
+      it(`runs ${host}'s command line through sh -c on ${platform}, the event on stdin`, () => {
+        expect(hookSpawn(host, { command: line }, platform, event)).toEqual({ file: "sh", args: ["-c", line], stdin: true });
+      });
+    }
+  }
+
+  it("spawns Claude Code's exec-form entry on Windows directly, the event on stdin", () => {
+    const entry = { command: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/s", "/c", "launcher"] };
+    expect(hookSpawn("claude-code", entry, "win32", event)).toEqual({ file: entry.command, args: entry.args, stdin: true });
   });
 
-  it("goes through cmd.exe /d /s /c on Windows", () => {
-    expect(hookSpawn('"C:\\h\\rerail.cmd" hook claude', "win32")).toEqual(["cmd.exe", ["/d", "/s", "/c", '"C:\\h\\rerail.cmd" hook claude']]);
+  it("hands Codex's line to PowerShell's -Command on Windows, the event on stdin", () => {
+    const command = "$LASTEXITCODE = 1; if (Test-Path -LiteralPath 'C:\\node.exe') { & 'C:\\node.exe' 'C:\\h\\codex-hook.js' } else { node 'C:\\h\\codex-hook.js' }; exit $LASTEXITCODE";
+    expect(hookSpawn("codex", { command }, "win32", event)).toEqual({ file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", command], stdin: true });
+  });
+
+  it("pipes the event file into Cursor's line in PowerShell on Windows, as Cursor does", () => {
+    const command = "Invoke-Command -ScriptBlock { $input | node 'C:\\h\\cursor-hook.js' }";
+    expect(hookSpawn("cursor", { command }, "win32", event)).toEqual({
+      file: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-Command", `$OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Content -LiteralPath 'C:\\sandbox\\hook-events\\it''s.json' -Raw -Encoding UTF8 | & { $input | ${command} }`],
+      stdin: false,
+    });
+  });
+
+  it("refuses a Claude Code command line on Windows, where set-up registers only the exec form", () => {
+    expect(() => hookSpawn("claude-code", { command: line }, "win32", event)).toThrow(/exec-form/u);
   });
 });
 

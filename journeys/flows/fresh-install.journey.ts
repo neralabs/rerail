@@ -41,6 +41,8 @@ interface EffectiveRule {
   mode: string;
   configError: string | null;
   inactive?: { code: string; reason: string };
+  /** Present for a rule Rerail did not publish: until a person approves it, it runs in Log. */
+  approval?: { approved: boolean };
 }
 
 /** Whether a file at `path`, relative to the repository, is in `folder` (`""` is the whole repository). */
@@ -153,18 +155,29 @@ describe("fresh install of the candidate", () => {
     }
   });
 
-  it("checks a session in each coding agent with the packs' rules, and has nothing waiting for approval", async () => {
+  it("checks a session in each coding agent with a TypeScript or JavaScript rule of the recommended packs, and has nothing waiting for approval", async () => {
     const api = daemonClient(installed());
     const { rules } = await repositoryRules();
     // A rule that steers here and ships, in the installed pack, an example of what it catches and its fix, both in the
-    // folder its pack was added at.
+    // folder its pack was added at. One whose examples are TypeScript, then JavaScript, the repository's own languages,
+    // so a grammar of theirs that does not load fails here; another language only when no such rule ships.
     const steering = new Map(rules.filter((rule) => rule.source.kind === "pack" && rule.on && rule.mode === "steer" && rule.inactive === undefined).map((rule) => [rule.rule.id, rule.folder]));
     const checked = (rule: PackRule): boolean => {
       const folder = steering.get(rule.id);
       return folder !== undefined && rule.examples !== undefined && inFolder(rule.examples.caught.path, folder) && inFolder(rule.examples.passes.path, folder);
     };
-    const rule = [...(await recommended()).keys()].flatMap((npmName) => installedPack(npmName).rules).filter(checked).sort((a, b) => a.id.localeCompare(b.id))[0];
+    const languageRank = (rule: PackRule): number => {
+      const paths = [rule.examples!.caught.path, rule.examples!.passes.path];
+      if (paths.every((path) => /\.tsx?$/u.test(path))) return 0;
+      return paths.every((path) => /\.jsx?$/u.test(path)) ? 1 : 2;
+    };
+    const [rule] = [...(await recommended()).keys()]
+      .flatMap((npmName) => installedPack(npmName).rules)
+      .filter(checked)
+      .sort((a, b) => languageRank(a) - languageRank(b) || a.id.localeCompare(b.id));
     expect(rule, "a steering rule with examples in the recommended packs").toBeDefined();
+    const language = languageRank(rule!) < 2 ? "a TypeScript or JavaScript rule" : "no TypeScript or JavaScript rule ships examples, so another language's rule";
+    if (languageRank(rule!) === 2) console.warn(`fresh-install: ${language}: ${rule!.id}`);
     const { caught, passes } = rule!.examples!;
 
     for (const host of HOSTS) {
@@ -175,10 +188,10 @@ describe("fresh install of the candidate", () => {
       expect(sessions.map((recorded) => recorded.sessionId), host).toContain(sessionId);
 
       const steered = await session.write(caught.path, caught.text);
-      expect(steered.steered, `${host} on ${rule!.id}'s caught example:\n${steered.output}`).toBe(true);
+      expect(steered.steered, `${host} on ${language}, ${rule!.id}'s caught example ${caught.path}:\n${steered.output}`).toBe(true);
       expect(steered.output, host).toContain(rule!.id);
       const fixed = await session.write(passes.path, passes.text);
-      expect(fixed.steered, `${host} on ${rule!.id}'s fix:\n${fixed.output}`).toBe(false);
+      expect(fixed.steered, `${host} on ${language}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toBe(false);
       await session.stop();
     }
 
@@ -186,6 +199,15 @@ describe("fresh install of the candidate", () => {
     expect(summary.status, summary.stderr).toBe(0);
     expect(summary.stdout).toContain("Rerail is on in this repo");
     expect(summary.stdout).not.toContain("to approve");
+    // The count `rerail session` leaves out at 0 and when it is not known: here it must be known, and 0.
+    const presented = await api.get<{ context?: { session: { hud: { awaitingApproval?: number | null } } | null } }>("/api/presentation", {
+      repository: realpathSync(installed().repo),
+      host: "claude-code",
+      sessionId: "fresh-install-claude-code",
+      onDemand: "true",
+    });
+    expect(presented.context?.session?.hud.awaitingApproval).toBe(0);
+    expect(rules.filter((each) => each.on && each.approval !== undefined && !each.approval.approved).map((each) => each.rule.id)).toEqual([]);
   });
 
   it("shows the repository and each of its packs on the dashboard's Overview", async () => {

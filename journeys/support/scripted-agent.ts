@@ -20,15 +20,42 @@ export interface ScriptedSession {
   stop(): Promise<void>;
 }
 
-/** How a host starts a hook's command line: through `sh -c` on POSIX, and `cmd.exe /d /s /c` on Windows. */
-export function hookSpawn(command: string, platform: NodeJS.Platform): [string, string[]] {
-  return platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", command]] : ["sh", ["-c", command]];
-}
-
-/** A hook entry as set-up writes it: a command line, or on Windows an executable and its arguments (exec form). */
-interface HookEntry {
+/** A hook entry as set-up writes it: a command line, or an executable and its arguments (exec form). */
+export interface HookEntry {
   command: string;
   args?: string[];
+}
+
+/** How a hook is started: the program, its arguments, and whether the event goes to it on stdin. */
+export interface HookSpawn {
+  file: string;
+  args: string[];
+  stdin: boolean;
+}
+
+/** PowerShell as Codex and Cursor start it on Windows: no profile, no prompt. */
+const POWERSHELL = ["-NoProfile", "-NonInteractive", "-Command"];
+
+/**
+ * How `host` starts the hook `entry` on `platform`, as each coding agent does with what set-up registers for it
+ * (`src/setup/harness-registration.ts`):
+ * - An exec-form entry (`args`, Claude Code's on Windows) is spawned directly, with the event on stdin.
+ * - On POSIX every host runs the command line through `sh -c`, with the event on stdin.
+ * - Codex on Windows hands the line (`powershellHookCommand`) to PowerShell's `-Command`, with the event on stdin.
+ * - Cursor on Windows writes the event to a file and pipes it into the line (`cursorPowershellHookCommand`):
+ *   `Get-Content <eventFile> | & { $input | <command> }`, in PowerShell. `eventFile` is that file.
+ */
+export function hookSpawn(host: Host, entry: HookEntry, platform: NodeJS.Platform, eventFile: string): HookSpawn {
+  if (entry.args !== undefined) return { file: entry.command, args: [...entry.args], stdin: true };
+  if (platform !== "win32") return { file: "sh", args: ["-c", entry.command], stdin: true };
+  if (host === "cursor") {
+    // The output encoding as `test/setup/harness-registration.test.ts` runs Cursor's hook: UTF-8, so JSON reads back whole.
+    const script = "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+      + `Get-Content -LiteralPath '${eventFile.replaceAll("'", "''")}' -Raw -Encoding UTF8 | & { $input | ${entry.command} }`;
+    return { file: "powershell.exe", args: [...POWERSHELL, script], stdin: false };
+  }
+  if (host === "codex") return { file: "powershell.exe", args: [...POWERSHELL, entry.command], stdin: true };
+  throw new Error(`set-up registers an exec-form hook for ${host} on Windows, and this entry has no arguments: ${entry.command}`);
 }
 
 /** Each host's hook configuration in the home, and the events Rerail registers there. */
@@ -128,14 +155,18 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string)
     : host === "codex" ? codexEvents(sessionId, cwd) : cursorEvents(sessionId, cwd);
   const env = sandbox.env({ agent: host, sessionId });
 
-  /** Runs the hook registered for the payload's event, with the payload on stdin; a hook that fails throws. */
+  let sentEvents = 0;
+  /**
+   * Runs the hook registered for the payload's event as the host does, the payload on stdin or, for Cursor on Windows,
+   * in a file; each event is kept under `<root>/hook-events`. A hook that fails throws.
+   */
   const send = async (payload: Record<string, unknown>): Promise<string> => {
     const event = String(payload.hook_event_name);
-    const entry = registeredHook(sandbox.home, host, event);
-    // Set-up registers a PowerShell command for Cursor on Windows (`cursorPowershellHookCommand`), which cmd.exe cannot run.
-    if (process.platform === "win32" && host === "cursor") throw new Error("Cursor runs its hooks in PowerShell on Windows, which the scripted session does not do yet");
-    const [file, args] = entry.args === undefined ? hookSpawn(entry.command, process.platform) : [entry.command, entry.args];
-    const result = await runProgram(file, args, { cwd, env, input: JSON.stringify(payload), timeoutMs: 60_000 });
+    const eventFile = join(sandbox.root, "hook-events", `${host}-${sessionId}-${++sentEvents}.json`);
+    mkdirSync(dirname(eventFile), { recursive: true });
+    writeFileSync(eventFile, JSON.stringify(payload));
+    const spawned = hookSpawn(host, registeredHook(sandbox.home, host, event), process.platform, eventFile);
+    const result = await runProgram(spawned.file, spawned.args, { cwd, env, ...(spawned.stdin ? { input: JSON.stringify(payload) } : {}), timeoutMs: 60_000 });
     if (result.status !== 0) throw new Error(`${host}'s ${event} hook exited ${result.status}:\n${result.stdout}\n${result.stderr}`);
     return result.stdout;
   };
