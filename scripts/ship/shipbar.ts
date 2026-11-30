@@ -2,11 +2,13 @@
 // The shippability bar: a candidate engine is no worse than main's on every rule pack main ships. One run gives two
 // verdicts, one per candidate, each PASS, FAIL, INCOMPLETE or PARTIAL (docs in scripts/README.md, "ship/"):
 //
-//   ships  the candidate checkout's engine on its packs as they ship (packs/<pack>/rules/*.json), through the product's
-//          own path (conformance/languages/runner.ts evaluateWorkspace, as the candidate has it: product-run.ts);
-//   rr     the candidate's engine on the hand-written `.rerail` rewrites, docs/rule-syntax/packs/<pack>/<id>.rerail, through
+//   ships  the candidate checkout's engine on its packs as they ship (packs/<pack>/rules: each rule's document, `.rerail`
+//          or JSON, its parts and the rules/lib/ tables they include), through the product's own path
+//          (conformance/languages/runner.ts evaluateWorkspace, as the candidate has it: product-run.ts);
+//   rr     the candidate's engine on its shipped `.rerail` rules, packs/<pack>/rules/<id>.rerail and its parts
+//          <id>.<part>.rerail (their #include "lib/<file>.rerail" read beside them), through
 //          `rerail-engine run-policies <corpus> <out> <rule.rerail>...`;
-//   main   the baseline: main's checkout on its shipped packs/<pack>/rules/*.json, through its own product path.
+//   main   the baseline: main's checkout on its shipped packs/<pack>/rules, through its own product path.
 //
 // Commands (each prints what it refuses and why; nothing is measured unpinned):
 //
@@ -351,9 +353,22 @@ function releasedEngines(core: string, out: string, destination: string): string
   return addons;
 }
 
+/** The rules a checkout's pack ships: each rule its pack.json lists (`rules[].id`), its document packs/<pack>/rules/<id>.rerail or <id>.json. */
 function shippedRules(checkout: string, pack: string): string[] {
-  const directory = join(checkout, "packs", pack, "rules");
-  return existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).sort() : [];
+  const manifest = join(checkout, "packs", pack, "pack.json");
+  if (!existsSync(manifest)) return [];
+  return (readJson<{ rules?: { id: string }[] }>(manifest).rules ?? []).map((rule) => rule.id).sort();
+}
+
+/**
+ * A rule's files of a pack's rules directory copied into `destination`: its JSON document, or its `.rerail` document and
+ * parts (`<id>.rerail`, `<id>.<part>.rerail`) with the directory's lib/ tables beside them, as their #include reads them.
+ */
+function copyRuleFiles(rulesDir: string, rule: string, destination: string): void {
+  const ofRule = (name: string): boolean =>
+    name === `${rule}.json` || (name.startsWith(`${rule}.`) && name.endsWith(".rerail") && !name.slice(rule.length + 1, -".rerail".length).includes("."));
+  for (const name of readdirSync(rulesDir).filter(ofRule)) copyFileSync(join(rulesDir, name), join(destination, name));
+  if (existsSync(join(rulesDir, "lib"))) cpSync(join(rulesDir, "lib"), join(destination, "lib"), { recursive: true });
 }
 
 /** Main's packs (every packs/<id>/ that ships a rule), and the candidate's packs main has none of. */
@@ -572,12 +587,12 @@ interface RrRules {
 }
 
 /**
- * Each rule main ships, mapped to its `.rerail` translation on the candidate, before `check-rr` (what a plan can know):
- * every `.rerail` of docs/rule-syntax/packs/<pack>/ whose `.policy` line names the rule id. A file with no `.policy`
- * line is a table others #include, never run alone.
+ * Each rule main ships, mapped to its `.rerail` rule on the candidate, before `check-rr` (what a plan can know): every
+ * `.rerail` of packs/<pack>/rules/ whose `.policy` line names the rule id (its document and its parts). The tables in
+ * rules/lib/ have no `.policy` line: the rules #include them, they never run alone.
  */
 function rrRewrites(candidate: string, mainRules: readonly string[], pack: string): RrRules {
-  const directory = join(candidate, "docs", "rule-syntax", "packs", pack);
+  const directory = join(candidate, "packs", pack, "rules");
   const byPolicy = rrFilesByPolicy(directory);
   const rules: RrRules["rules"] = {};
   for (const rule of mainRules) {
@@ -1298,7 +1313,7 @@ function productOneRuleProcess(chunk: OneRuleChunk, side: Side, rule: string, ba
   const rulesDir = join(chunk.scratch, `${side}.rules`);
   rmSync(rulesDir, { recursive: true, force: true });
   mkdirSync(rulesDir, { recursive: true });
-  if (rule !== NO_RULE) copyFileSync(join(side === "main" ? chunk.settings.baseline.dir : chunk.settings.candidate.dir, "packs", chunk.pack, "rules", `${rule}.json`), join(rulesDir, `${rule}.json`));
+  if (rule !== NO_RULE) copyRuleFiles(join(side === "main" ? chunk.settings.baseline.dir : chunk.settings.candidate.dir, "packs", chunk.pack, "rules"), rule, rulesDir);
   return { ...base, rulesDir };
 }
 
