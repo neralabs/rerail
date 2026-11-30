@@ -618,7 +618,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     let (inside, child) = (rows == AxisRows::Inside, rows == AxisRows::NearestChild);
     // Its table of bases (decision 0740): the views' blocks (the directory's, the slabs, the codes', the caches'),
     // each by its descriptor; the directory a reference into it.
-    let binds = Binds::new(views.buffers.iter().chain(views.fixed.iter()).chain(views.caches.iter().filter_map(|c| c.buffer.as_ref())), &[views.dir]).map_err(|e| format!("{e:?}: the axis's table"))?;
+    let binds = Binds::new(views.buffers.iter().chain(views.fixed.iter()).chain(views.caches.iter().filter_map(|c| c.buffer.as_ref())), &[views.dir], &[]).map_err(|e| format!("{e:?}: the axis's table"))?;
     let dir = binds.refer(views.dir).map_err(|e| format!("{e:?}: the axis's directory"))?;
     let mut params = AxisParams { dir, n: n as u32, bits: u32::from(bits.is_some()), inside: u32::from(inside), child: u32::from(child), rows_at: 0, rows: 0 };
     let start_bytes = (4 * (n + 1)).next_multiple_of(PAGE);
@@ -1788,6 +1788,23 @@ fn reserve(device: &rerail_device::device::Device, bytes: usize, mapped: usize, 
     let base = r.buffer().contents().cast::<u8>();
     let len = if base.is_null() { 1 } else { bytes };
     Ok(rerail_blocks::ledger::Tracked::new(Recycled { reserved: Some(r), key }, base, len))
+}
+
+/// A buffer the host cannot read (a reservation for the device alone, whose contents are none: on the M1 Max's Metal,
+/// a sparse buffer's private storage), as `Binds` binds it: its device address, its length, and its reservation's own
+/// descriptor (decision 0740), since no host address finds its block.
+#[derive(Clone, Copy)]
+struct DeviceOnly(u64, u64, u32);
+
+impl DeviceOnly {
+    /// `r`'s, where the host cannot read it; none where it can (`Binds` finds its block at its host address).
+    fn of(r: &Reservation) -> Result<Option<DeviceOnly>, Error> {
+        let b = r.buffer();
+        if !b.contents().is_null() {
+            return Ok(None);
+        }
+        Ok(Some(DeviceOnly(address(&b)?, b.length(), r.ledger().descriptor())))
+    }
 }
 
 impl Arena {
@@ -3960,6 +3977,7 @@ impl Batch {
         let sort = if ix_rows > 0 {
             let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
             let tiles = ix_rows.div_ceil(SORT_TILE).max(1);
+            let device_only = &mut prog.device_only;
             let mut one = |bytes: usize, now: usize, hist: bool| -> Result<Held, Error> {
                 let Some(room) = &mut sort_room else { return Held::new(bytes).map_err(|_| Error::BackendCapacity) };
                 let mut r = reserve(device, bytes, now.min(bytes), false)?;
@@ -3969,6 +3987,7 @@ impl Batch {
                 if !r.grows_in_place() {
                     r = reserve(device, bytes, bytes, false)?;
                 }
+                device_only.extend(DeviceOnly::of(&r)?);
                 let r = std::sync::Arc::new(r);
                 if hist {
                     room.hist = Some(r.clone());
@@ -4345,6 +4364,14 @@ impl Batch {
             use std::mem::offset_of as of;
             [of!(SortPass, keys), of!(SortPass, values), of!(SortPass, hist), of!(SortPass, out_keys), of!(SortPass, out_values)]
         };
+        // Its buffers the host cannot read: its sorts' rooms, and its arena where it is a reservation for the device
+        // alone.
+        let mut device_only = std::mem::take(&mut prog.device_only);
+        if counts.buffer.contents().is_null()
+            && let Some(r) = &self.reserved
+        {
+            device_only.extend(DeviceOnly::of(r)?);
+        }
         let mut named: Vec<u64> = Vec::new();
         Binds::words_of(&descs.buffer, prog.descs.len(), std::mem::size_of::<JobDesc>(), &desc_words, &mut named);
         Binds::words_of(&segs.buffer, seg_counts.len(), std::mem::size_of::<SegAt>(), &[std::mem::offset_of!(SegAt, count)], &mut named);
@@ -4366,6 +4393,7 @@ impl Batch {
                 .chain(prog.rooms.relocs.iter().map(|(b, _)| b))
                 .chain(text_bufs.iter()),
             &named,
+            &device_only,
         )?;
         binds.refer_words(&descs.buffer, prog.descs.len(), std::mem::size_of::<JobDesc>(), &desc_words, "descs")?;
         binds.refer_words(&segs.buffer, seg_counts.len(), std::mem::size_of::<SegAt>(), &[std::mem::offset_of!(SegAt, count)], "segs")?;
@@ -5116,8 +5144,9 @@ impl Binds {
     /// `named` none of them holds: a host address the CPU device reads (a view's directory read on the host, which
     /// no buffer wraps), its block's memory as the ledger places it. A buffer is named by its block's descriptor: the
     /// ledger found at its host address (every buffer a kernel binds is a block's or a lease's, decision 0487).
-    fn new<'b>(bufs: impl Iterator<Item = &'b Buffer>, named: &[u64]) -> Result<Binds, Error> {
-        let mut slots: Vec<(u64, u64, u32, u64)> = Vec::new();
+    fn new<'b>(bufs: impl Iterator<Item = &'b Buffer>, named: &[u64], device_only: &[DeviceOnly]) -> Result<Binds, Error> {
+        // The buffers the host cannot read, each a whole reservation: its own descriptor, at its offset 0.
+        let mut slots: Vec<(u64, u64, u32, u64)> = device_only.iter().map(|&DeviceOnly(at, len, d)| (at, len, d, 0)).collect();
         for b in bufs {
             let c = b.contents().cast::<u8>();
             if c.is_null() {
@@ -5238,7 +5267,9 @@ impl Binds {
                     let w = p.add(i * stride + o).cast::<u64>();
                     let v = w.read_unaligned();
                     if v != 0 && self.find(v).is_none() {
-                        panic!("{what}: record {i}'s word at {o} holds {v:#x}, in no buffer the program binds (decision 0740)");
+                        let k = self.slots.partition_point(|s| s.0 <= v);
+                        let near: Vec<String> = self.slots[k.saturating_sub(2)..(k + 2).min(self.slots.len())].iter().map(|s| format!("{:#x}+{:#x} (descriptor {})", s.0, s.1, s.2)).collect();
+                        panic!("{what}: record {i}'s word at {o} holds {v:#x}, in no buffer the program binds (decision 0740); the bound buffers around it: {}", near.join(", "));
                     }
                     w.write_unaligned(self.refer(v)?);
                 }
@@ -5788,6 +5819,9 @@ struct Program {
     resident: Vec<Buffer>,
     /// Its levels' own buffers: parameter blocks, the jobs' own, the scans' sums, the sorts'.
     hold: Vec<Held>,
+    /// Those of its buffers the host cannot read (a sort's rooms reserved for the device alone, `reserve`): no host
+    /// address finds their block, so each is bound by its reservation's own descriptor (`DeviceOnly`).
+    device_only: Vec<DeviceOnly>,
     /// Its rooms mapped as its rows reach them (`Kit::rooms`).
     rooms: Rooms,
     /// Its runs, where its batch captures (`Batch::label`).
