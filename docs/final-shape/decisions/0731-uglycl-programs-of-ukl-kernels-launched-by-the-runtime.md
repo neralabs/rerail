@@ -801,9 +801,9 @@ and rerail-device's OpenCL tests on both (4).
   barriers pair wrongly. Now NVIDIA's warps are the groups (`Groups::Nvidia`, `UKL_OPENCL_NVIDIA`): their
   shuffle and ballot in inline PTX (`shfl.sync`, `vote.sync`), each group's its own, as CUDA's; the device's opening
   checks that a thread's warp lane is its index mod 32 and that a shuffle reads the lane it names (`nv_warps_are`).
-  With the emulation (`RERAIL_OPENCL_SUBGROUPS=0`) the fault is still there. A device with no SIMD group of its own
-  (Apple's OpenCL) still emulates, and does not run the program; one lane a group (`RERAIL_OPENCL_SIMD_WIDTH=1`)
-  is refused by `agg_group`'s staging (`JOIN_TG / SGW` groups' 12 words each).
+  The emulation (`RERAIL_OPENCL_SUBGROUPS=0`, and Apple's OpenCL, which has no SIMD group of its own) runs the
+  program at a threadgroup of one SIMD group, with its exchange never inlined (below, "The emulated SIMD group's
+  fault").
 - **The driver's images.** NVIDIA's OpenCL keeps its own image of a buffer over host pages, made current at each
   submission's edges by a map (`synced`): the end's map writes the whole image back over the host's pages, so a
   descriptor another thread wrote into the same block meanwhile went back to its old bytes ("a relation's
@@ -881,16 +881,12 @@ Measured on the GB10's OpenCL (the join program's tests, 16; `rerail-accel-gpu`'
 |---|---|---|
 | NVIDIA's warps, width 256, 128, 64, 32 | 16 / 16 each | 22 / 22 (256, 32) |
 | one lane a group, width 256, 32 | 16 / 16 each | |
-| the emulated SIMD group, width 32 (its default) and 256 | 1 / 16 (faults, `-36`) | 22 / 22 (256) |
+| the emulated SIMD group, width 32 (its default) and 256 | 1 / 16 (faults, `-36`); 16 / 16 since its exchange is not inlined (below) | 22 / 22 (256) |
 | CUDA (256) | 16 / 16 | |
 
 At 256 the Mac's Metal passes both (16, 29), and the Radeon's OpenCL the join program's (16) and the device's (4).
 
-The emulated SIMD group is still wrong for the join program at a width of 32, where the threadgroup is the SIMD group
-and every barrier spans the group alone. A check put before each exchange (each lane's call site compared across its
-group, through a barrier) found no exchange whose lanes were at different sites, and with it in place the 16 tests
-passed. Its barriers without the comparison did not help, nor a barrier after each exchange, nor `volatile` exchange
-slots. The fault follows code layout, not a divergent exchange; it is not found.
+The emulated SIMD group's fault at a width of 32 is the next section's.
 
 The join program at each width on NVIDIA's warps (`measure_one_program_against_a_launch_a_level`, 5 runs a measure, the
 median; two measures each, in turn, at a load of 2.3 to 4.8; GPU ms):
@@ -927,3 +923,27 @@ arguments then overlap the one's before it, a write after a write, and the drive
 before it, as an in-order queue asks. On the GB10 it is bound as an address, as every buffer there. Results: the
 Radeon 23 of 23 `rerail-accel-gpu` tests, 16 of 16 of the join program, 4 of 4 of the device's OpenCL; the GB10's
 OpenCL the same with host addresses and without (16, 23, 23); CUDA 16.
+
+### The emulated SIMD group's fault: NVIDIA's compiler, with the exchange inlined
+
+At a width of 32, where the threadgroup is the SIMD group, the emulated SIMD group still faulted the join program on
+the GB10's OpenCL (`-36` after about 8.5 s of `join_phase`, 1 of 16 tests). It was not a divergent exchange: a count
+of each exchange's call sites, by lane, found every lane of a group at every site it reached, and a native shuffle of
+the site's id in every exchange (`shfl.sync`) agreed. The exchange's values were right too: native shuffles and
+ballots in place of the emulation's passed, and the emulation's barriers and stores beside them (their values
+compared) still hung. The barrier's form did not matter: `barrier.sync` not aligned, or a `bar.warp.sync` before it,
+failed the same. The program's own barriers (`ukl_tg_barrier`, `ukl_tg_barrier_device`) are OpenCL's `barrier` on
+every backend, and its waits are bounded.
+
+It is NVIDIA's OpenCL compiler (the driver's of 580.95.05): with its optimizations off (`-cl-opt-disable`) the program
+passed, and so it did with only the exchange and the ballot made functions of their own, never inlined
+(`__UKL_CL_EXCHANGE`, `static __attribute__((noinline))`, ukl/backend.h). Inlined into the program's stages, their
+barriers were placed where the lanes did not all reach them. Every SIMD-group operation of the emulation is one of
+those two, so each barrier pair is now one function's, which every operation calls.
+
+On the GB10's OpenCL with the emulation (`RERAIL_OPENCL_SUBGROUPS=0`): the join program 16 of 16 in three runs in a
+row, at its default width (32) and at 256; `rerail-accel-gpu` 23 of 23. The join program's 16 tests took 3.18 s,
+against NVIDIA's warps' 2.80 s; the index test that hung for 11.3 s took 0.35 s. The emulation's default width stays
+32: at 256 a threadgroup holds 8 SIMD groups, and `row_strjoin`'s groups past its rows return before their
+exchanges (above), which these tests do not reach.
+

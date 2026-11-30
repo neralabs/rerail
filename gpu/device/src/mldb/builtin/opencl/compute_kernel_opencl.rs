@@ -25,8 +25,8 @@
 //! - **The SIMD group** is the device's sub-group at its native width where it has OpenCL 3.0's (`lanes`: Intel's
 //!   GPUs, 16 lanes on Xe2), AMD's wave, NVIDIA's warp (its instructions in inline PTX), else emulated through
 //!   threadgroup memory at 32 lanes (`ukl_opencl_shim.h`, Apple's OpenCL 1.2), or one lane
-//!   (`RERAIL_OPENCL_SIMD_WIDTH=1`). The emulation's exchange is the threadgroup's barrier, so it is right only
-//!   where every SIMD group of a threadgroup reaches each operation; the join program's are not (decision 0731).
+//!   (`RERAIL_OPENCL_SIMD_WIDTH=1`). The emulation's exchange is the threadgroup's barrier, so its kernels run at a
+//!   threadgroup of one SIMD group (`max_barrier_width`), and the exchange is a function never inlined (decision 0731).
 //! - **A queue** holds its operations until a flush, which enqueues them in order on its root's in-order command
 //!   queue, then a marker: the event. A queue's work never interleaves with another's, as with Metal's command
 //!   buffers. A wait for a host-signalled event holds the rest on the host, and the root's later flushes behind it,
