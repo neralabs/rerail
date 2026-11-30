@@ -1,6 +1,7 @@
 // The release workflows' guards that live in their YAML, where no script can hold them: what a release tag publishes
 // to, the order its seven packages are packed and published in (docs/release.md, "Engine packages"), and what may move
-// `latest` (docs/release.md, "Promoting").
+// `latest` (docs/release.md, "Promoting"), and where the release-prep agent's token, model and tools end
+// (docs/release.md, "Release pull request").
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -225,7 +226,7 @@ describe("every release workflow", () => {
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
-    for (const name of ["release.yml", "release-packs.yml"]) {
+    for (const name of ["release.yml", "release-packs.yml", "release-prep.yml"]) {
       for (const [id, job] of Object.entries(workflow(name).jobs)) {
         const needs = [job.needs ?? []].flat();
         const read = [...JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\./gu)].map((match) => match[1]);
@@ -276,5 +277,138 @@ describe("ci.yml's Release pull request guard", () => {
 
   it("keeps ci-result needing lint, so a refusal fails the required check", () => {
     expect(jobs["ci-result"].needs).toContain("lint");
+  });
+});
+
+describe("release-prep.yml", () => {
+  const prep = workflow("release-prep.yml");
+  const { jobs, on } = prep;
+  const { agent, push } = jobs;
+  const step = (job, id) => job.steps.find((candidate) => candidate.id === id);
+  const model = agent.steps.find((candidate) => String(candidate.uses ?? "").startsWith("anthropics/claude-code-action"));
+  const uploads = (job) => job.steps.filter((candidate) => String(candidate.uses ?? "").startsWith("actions/upload-artifact@"));
+  const downloads = (job) => job.steps.filter((candidate) => String(candidate.uses ?? "").startsWith("actions/download-artifact@"));
+
+  it("runs after each successful rebuild of the Release pull request from main, on a published or edited Release, and by hand", () => {
+    expect(on.workflow_run).toEqual({ workflows: ["Release pull request"], types: ["completed"] });
+    expect(on.release).toEqual({ types: ["released", "edited"] });
+    expect(on.workflow_dispatch.inputs.full).toMatchObject({ type: "boolean", default: false });
+    expect(on.workflow_dispatch.inputs.promote).toMatchObject({ type: "string", default: "" });
+    expect(agent.if).toContain("github.event_name != 'workflow_run'");
+    expect(agent.if).toContain("github.event.workflow_run.conclusion == 'success'");
+    expect(agent.if).toContain("github.event.workflow_run.head_branch == 'main'");
+    expect(push.needs).toBe("agent");
+  });
+
+  it("never runs two at once and never cancels one that started, so a push's lease is the only race", () => {
+    expect(prep.concurrency).toEqual({ group: "release-prep", "cancel-in-progress": false });
+  });
+
+  it("reads with the workflow's token, and only the push job holds the app's write token", () => {
+    expect(prep.permissions).toEqual({ contents: "read" });
+    expect(agent.permissions).toEqual({ contents: "read", "pull-requests": "read", actions: "read" });
+    expect(push.permissions).toEqual({ contents: "read" });
+    expect(JSON.stringify(agent)).not.toMatch(/app-token|RELEASE_APP_/u);
+    expect([...JSON.stringify(agent).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1])).toEqual(["RELEASE_PREP_BEDROCK_API_KEY"]);
+    const token = step(push, "app-token");
+    expect(token.with).toMatchObject({ "permission-contents": "write", "permission-pull-requests": "write" });
+    // No install script runs while the job holds the write token.
+    expect(push.steps.indexOf(token)).toBeGreaterThan(push.steps.findIndex((candidate) => candidate.uses === "./.github/actions/node-deps"));
+  });
+
+  it("checks out the rebuilt commit in both jobs, with full history and no credentials left in the checkout", () => {
+    for (const job of [agent, push]) {
+      const checkout = job.steps.find((candidate) => String(candidate.uses ?? "").startsWith("actions/checkout@"));
+      expect(checkout.with).toEqual({ ref: "${{ github.event.workflow_run.head_sha || github.sha }}", "fetch-depth": 0, "persist-credentials": false });
+    }
+  });
+
+  it("plans with the previous run's edit set, when the lookup found one, and hands the plan's outputs to the push job", () => {
+    const previous = step(agent, "previous");
+    expect(previous.run).toContain("--workflow release-prep.yml --status success --limit 20");
+    expect(previous.run).toContain('select(.name == "release-prep-edits"');
+    const plan = step(agent, "plan");
+    expect(plan.run).toBe('node scripts/release/prep/plan.mjs "$RUNNER_TEMP/release-prep"');
+    expect(plan.env).toMatchObject({ RELEASE_PREP_PREVIOUS: "${{ steps.previous.outputs.edits }}", RELEASE_PREP_FULL: "${{ inputs.full }}" });
+    for (const output of ["kind", "head", "release", "stable"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
+  });
+
+  it("starts the model only for an incremental run or a full pass, never to reproduce the previous edits", () => {
+    expect(model.if).toBe("steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'full'");
+    expect(agent.steps.indexOf(model)).toBeGreaterThan(agent.steps.indexOf(step(agent, "plan")));
+  });
+
+  it("runs /release-prep on Bedrock with a turn cap, in dontAsk mode, with the run's folder and the previous status", () => {
+    expect(model.uses).toMatch(/^anthropics\/claude-code-action\/base-action@[0-9a-f]{40}$/u);
+    expect(readFileSync(join(WORKFLOWS, "release-prep.yml"), "utf8")).toContain(`uses: ${model.uses} # v`);
+    expect(model.with).toMatchObject({ use_bedrock: "true", prompt: "/release-prep" });
+    expect(model.with.claude_args).toMatch(/--max-turns \d+/u);
+    expect(model.with.claude_args).toContain("--model ${{ vars.RELEASE_PREP_MODEL }}");
+    expect(model.with.claude_args).toContain("--permission-mode dontAsk");
+    expect(model.with.claude_args).toContain("--add-dir ${{ runner.temp }}/release-prep");
+    expect(model.env).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: "${{ secrets.RELEASE_PREP_BEDROCK_API_KEY }}",
+      AWS_REGION: "us-east-1",
+      GH_TOKEN: "${{ github.token }}",
+      RELEASE_PREP_OUT: "${{ runner.temp }}/release-prep",
+      RELEASE_PREP_PREVIOUS_STATUS: "${{ steps.previous.outputs.status }}",
+      PROMOTE: "${{ inputs.promote }}",
+    });
+  });
+
+  it("allows the commands the skill and its agents run, and denies writing to git or GitHub", () => {
+    const allowed = /--allowedTools "([^"]+)"/u.exec(model.with.claude_args)[1].split(",");
+    for (const tool of ["Read", "Write", "Edit", "Agent", "Bash(git rev-parse:*)", "Bash(git grep:*)", "Bash(node scripts/release/prep/apply.mjs:*)", "Bash(node scripts/release/core-changelog-check.mjs:*)", "Bash(node --input-type=module -e:*)"]) {
+      expect(allowed).toContain(tool);
+    }
+    expect(allowed.filter((tool) => /push|commit|checkout|switch|reset|stash|plan\.mjs|export\.mjs|push\.mjs/u.test(tool))).toEqual([]);
+    const { deny } = JSON.parse(model.with.settings).permissions;
+    for (const rule of ["git push", "git commit", "git checkout", "git switch", "git reset", "gh pr create", "gh pr edit", "gh pr comment", "gh pr merge", "gh api -X", "gh api --method", "gh api -f", "gh api -F", "gh api --input"]) {
+      expect(deny).toContain(`Bash(${rule}:*)`);
+    }
+  });
+
+  it("exports the edit set on every run with a Release commit, and keeps it with the status for the push job", () => {
+    const exported = agent.steps[runs(agent.steps, "scripts/release/prep/export.mjs")];
+    expect(exported.if).toBe("steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'");
+    expect(exported.run).toBe('node scripts/release/prep/export.mjs "$RUNNER_TEMP/release-prep"');
+    expect(agent.steps.indexOf(exported)).toBeGreaterThan(agent.steps.indexOf(model));
+    const [upload] = uploads(agent);
+    expect(upload.if).toBe(exported.if);
+    expect(upload.with).toMatchObject({ name: "release-prep-agent", "retention-days": 7, "if-no-files-found": "error" });
+    expect(upload.with.path.trim().split("\n")).toEqual(["${{ runner.temp }}/release-prep/edits.json", "${{ runner.temp }}/release-prep/status.md"]);
+  });
+
+  it("pushes from a fresh checkout with the agent job's head and stable, and the token only in the shell's remote", () => {
+    expect(push.if).toBe("needs.agent.outputs.kind != 'skip'");
+    const [download] = downloads(push);
+    expect(download.if).toBe("needs.agent.outputs.kind != 'foreign'");
+    expect(download.with).toEqual({ name: "release-prep-agent", path: "${{ runner.temp }}/agent" });
+    const pushed = push.steps[runs(push.steps, "scripts/release/prep/push.mjs")];
+    expect(pushed.env).toMatchObject({
+      GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+      RELEASE_PREP_AGENT_HEAD: "${{ needs.agent.outputs.head }}",
+      RELEASE_PREP_AGENT_STABLE: "${{ needs.agent.outputs.stable }}",
+    });
+    expect(pushed.env.RELEASE_PREP_REMOTE).toBeUndefined();
+    expect(pushed.run).toContain('RELEASE_PREP_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"');
+    expect(pushed.run).toContain('node scripts/release/prep/push.mjs "$RUNNER_TEMP/out" "$RUNNER_TEMP/agent"');
+    expect(runs(push.steps, "git config user.name")).toBeLessThan(push.steps.indexOf(pushed));
+  });
+
+  it("keeps the applied edit set for the next run only when the push step wrote one, even if writing the comment failed", () => {
+    const applied = step(push, "applied");
+    expect(applied.if).toBe("always()");
+    expect(applied.run).toContain('if [ -f "$RUNNER_TEMP/out/edits.json" ]');
+    const [upload] = uploads(push);
+    expect(upload.if).toBe("always() && steps.applied.outputs.found == 'true'");
+    expect(upload.with).toMatchObject({ name: "release-prep-edits", "retention-days": 90, "if-no-files-found": "error" });
+    expect(upload.with.path.trim().split("\n")).toEqual(["${{ runner.temp }}/out/edits.json", "${{ runner.temp }}/out/status.md"]);
+  });
+
+  it("interpolates nothing into a script: every value reaches the shell through env", () => {
+    for (const [id, job] of Object.entries(jobs)) {
+      for (const candidate of job.steps) expect(String(candidate.run ?? ""), `${id}: ${candidate.name ?? candidate.id}`).not.toContain("${{");
+    }
   });
 });
