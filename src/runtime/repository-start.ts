@@ -17,7 +17,7 @@ import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { awaitingApprovalOf } from "../engine/catalog/rule-approval.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
-import { checkouts, events, repositories, sessions } from "../engine/storage/schema.js";
+import { checkouts, events, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
 import { holdsTable } from "../engine/storage/table-probe.js";
 import { clearSetupReview } from "../engine/catalog/setup-review.js";
 import { ADAPTER_CAPABILITIES, type RerailHost } from "../engine/adapter-contract.js";
@@ -77,6 +77,29 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
   } finally {
     database.$client.close();
   }
+}
+
+/** Whether Rerail has recorded a checkout, and the ids of the packs added to its repository, in any folder. */
+export interface WorkspacePacks {
+  readonly recorded: boolean;
+  readonly packs: ReadonlySet<string>;
+}
+
+/**
+ * Whether Rerail knows `workspace`, and which packs are added to its repository, read like {@link workspaceSetUp}:
+ * without side effects, and a checkout Rerail never recorded has none.
+ */
+export function workspacePacks(workspace: string, databasePath = defaultRerailDatabasePath()): WorkspacePacks {
+  const none: WorkspacePacks = { recorded: false, packs: new Set() };
+  if (!existsSync(databasePath)) return none;
+  return readOnly(databasePath, database => {
+    if (!hasStartTables(database) || !holdsTable(database.$client, getTableName(ruleAttachments))) return none;
+    const checkout = lookupCheckout(database, workspace);
+    if (checkout === undefined) return none;
+    const packs = database.select({ id: ruleAttachments.sourceId }).from(ruleAttachments)
+      .where(and(eq(ruleAttachments.repositoryKey, checkout.repositoryKey), eq(ruleAttachments.sourceKind, "pack"))).all();
+    return { recorded: true, packs: new Set(packs.map(row => row.id)) };
+  }) ?? none;
 }
 
 /**

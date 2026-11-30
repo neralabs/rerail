@@ -125,7 +125,7 @@ Packs never install into a project's `node_modules`: one Rerail serves every rep
 - **`add <id[@version]> …`**: installs a Rerail pack by id, or any pack by package name, and adds it to the repository of the checkout it is run in.
 - **`remove <id | package> …`**: uninstalls a package by name, or every installed package holding a pack id.
 - **`update`**: moves each installed pack to the newest version the active core accepts; `rerail update` ends with it.
-- **`recommend [--repo <dir>]`**: runs set-up's discovery and prints what fits, or why nothing does; installs nothing.
+- **`recommend [--repo <dir>]`**: runs set-up's discovery and prints what fits, or why nothing does; installs nothing. In a checkout Rerail knows, it ends with the one `packs add` command that installs and adds the packs that fit and are not installed or not added there; an installed pack keeps its version, and one installed from a folder or tarball is named by its path. Anywhere else it ends with the command that installs those not installed, then `rerail start`, whose set-up adds them. Once every pack that fits is installed and added, it ends with neither.
 - **`calibrate [--repo <dir>] [--dry-run] [--json]`**: reads the repository's lint config again and updates the settings it gave the repository's packs, keeping yours ([calibrate later](rule-scoping.md#calibrate-later)).
 
 <details>
