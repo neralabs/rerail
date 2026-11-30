@@ -1821,7 +1821,9 @@ P(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "builtins.len").
     assert_eq!(files, ["a_plain.py", "e_strann.py"], "each file's `len` call, the one with a string annotation too: {result:#}");
 }
 
-/// Empty scopes still run global absence checks; they must not become a planning error or an early return.
+/// Empty scopes still run global absence checks; they must not become a planning error or an early return. The
+/// finding is the run's (`cross_file`, decision 0729 rule 3), and reads a document's facts through a file's own
+/// relation (`present`): the cross part reads no base relation (0727).
 #[test]
 fn empty_corpora_run_global_absence_findings() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("emptyrr");
@@ -1830,8 +1832,10 @@ fn empty_corpora_run_global_absence_findings() {
     let policy = dir.join("rule.rerail");
     std::fs::write(&policy, r#"
 .policy "empty-contract" revision 1
-.violation Missing(at: place) code "MISSING" "required file is absent"
-Missing(@place("required.py", 1)) :- !doc(_, "required.py", _).
+.decl present(p: symbol)
+present(p) :- doc(_, p, _).
+.violation Missing(at: place) cross_file code "MISSING" "required file is absent"
+Missing(@place("required.py", 1)) :- !present("required.py").
 "#).unwrap();
     let result = crate::code_rule_dsl::tools::run_rr(&policy, &corpus, &dir.join("out"), &serde_json::Value::Null).unwrap();
     assert_eq!(result["files"], 0);

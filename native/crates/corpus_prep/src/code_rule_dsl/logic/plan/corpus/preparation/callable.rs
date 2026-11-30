@@ -156,13 +156,23 @@ pub fn routers(v: &Version) -> Vec<String> {
 /// the asks, after the passes that drop what no output reads and what joins a relation nothing makes; so they stay as
 /// written.
 pub fn routed(v: &Version, rel: &str) -> bool {
-    routers(v).iter().any(|h| h == rel || rel.strip_suffix(ASK) == Some(h.as_str()))
+    routed_by(&routers(v), rel)
+}
+
+/// `routed`, given the program's routers (`routers`), read once for many relations.
+pub fn routed_by(routers: &[String], rel: &str) -> bool {
+    routers.iter().any(|h| h == rel || rel.strip_suffix(ASK) == Some(h.as_str()))
 }
 
 /// Whether `rel` is declared callable (`.callable rel ..`): the split reads it by name, with the columns its
 /// declaration writes, so the passes before it leave it as written (no column projected, no rule inlined or merged).
 pub fn named(v: &Version, rel: &str) -> bool {
     ProgramFields::setting_values(v, SETTING).iter().any(|t| t.split_whitespace().next() == Some(rel))
+}
+
+/// The relations declared callable (`named`'s, each once), read once for many relations.
+pub fn names(v: &Version) -> std::collections::BTreeSet<String> {
+    ProgramFields::setting_values(v, SETTING).iter().filter_map(|t| t.split_whitespace().next().map(str::to_owned)).collect()
 }
 
 /// A callable's own program, answered in a file.

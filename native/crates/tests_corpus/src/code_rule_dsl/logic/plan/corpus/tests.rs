@@ -3256,12 +3256,20 @@ dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x)
 .output dead
 "#;
     let files = [("a.py", "def f():\n    pass\n\ndef g():\n    pass\n"), ("b.py", "f()\nh()\n")];
-    let (report, rows) = staged_rows("staged-layers", PROGRAM, &files, "dead");
+    let evaluated = crate::code_rule_dsl::logic::plan::corpus::phases::StagesEvaluated(Some(Default::default()));
+    let (report, rows) = {
+        let _counted = crate::code_rule_dsl::logic::profile::bind(evaluated.clone());
+        staged_rows("staged-layers", PROGRAM, &files, "dead")
+    };
     assert_eq!(rows, [vec!["a.py".to_owned(), "g".to_owned()]], "{rows:?}");
     let stage_of = |e: &str| report.phase_runs.iter().position(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(x, _)| x == e));
     let (first, second) = (stage_of("defined"), stage_of("called"));
     assert!(first.is_some() && second.is_some() && first != second, "two stages: {:?}", stages(&report));
     assert!(staged(&report, "defined", 2) && staged(&report, "called", 1), "{:?}", stages(&report));
+    // The first stage is evaluated once: the second's own run, which plans the stages its program reads again, takes
+    // its rows as the run made them (`StageMemo`); run again, the 50-file data layer made its first stage's rows twice.
+    let counts = evaluated.0.as_ref().expect("bound").lock().clone();
+    assert!(counts.len() == 2 && counts.values().all(|&n| n == 1), "each stage evaluated once: {counts:?}");
 }
 
 /// A native operator inside a stage (`dfs_first_memo`, the data layer's `la_line` over `la_edge`): the stage holds the
