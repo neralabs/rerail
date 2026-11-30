@@ -19,6 +19,7 @@ The prompt gives:
 - the version the lead is for (the next version, or the promoted one);
 - `stable`, the version npm `latest` points at (tag `v<stable>`), and the release candidates above it, which never
   reached `latest`;
+- `head`, the commit on `main` the run checks through;
 - the current lead, verbatim, or `none`;
 - the entries since stable: the dated `CHANGELOG.md` sections above `## <stable>`, and the pending `.changelog/*.md`
   files (read them all; in `promote` mode, only those in sections up to the promoted version);
@@ -67,7 +68,9 @@ command, no redirection into a file.
 
 ## Return
 
-Reply with only these blocks, no prose around them. First:
+Reply with only these blocks, no prose around them: a fenced `json` block
+`{ "decision": "unchanged" | "rewrite", "reason": string }` and, on `rewrite`, the new paragraph in a fenced `text`
+block. For example:
 
 ```json
 { "decision": "rewrite", "reason": "..." }

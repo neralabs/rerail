@@ -13,7 +13,7 @@ read and report. You never write, create, move or delete a file, and never stage
 
 The prompt gives: the PR number; `stable`, the version npm `latest` points at (tag `v<stable>`); `head`, the commit on
 `main` the run checks through; the entries since stable (pending `.changelog/*.md` and `.changeset/*.md` files, and
-the dated `CHANGELOG.md` sections above `## <stable>`); and the maintainer lines (file and line) you must not change.
+the dated `CHANGELOG.md` sections above `## <stable>`); and the maintainer lines (file and text) you must not change.
 The working tree is `main` at `head` merged into the prep branch, with the run's earlier edits.
 
 Start with `gh pr view <n> --json title,body,files,mergeCommit` and `git show <mergeCommit>`. Read
@@ -82,16 +82,17 @@ No other command, no redirection into a file.
 
 ## Return
 
-Reply with only these blocks, no prose around them. First the findings:
+Reply with only these blocks, no prose around them: a fenced `json` block of findings, then zero or one fenced
+`diff` block. The findings' shape:
+`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`. For example:
 
 ```json
 { "findings": [{ "item": "entry", "status": "fixed", "evidence": "..." }] }
 ```
 
-at least one finding per check above, each `item` the check's name, then zero or one fenced `diff` block holding
-every edit you propose. `status` is one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when
-the diff fixes it, `needs-you` when you cannot or may not fix it. Every `evidence` is public: plain words, no quoted
-scrub hit.
+At least one finding per check above, each `item` the check's name. The diff holds every edit you propose. `status` is
+one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes it, `needs-you` when
+you cannot or may not fix it. Every `evidence` is public: plain words, no quoted scrub hit.
 
 The diff is applied with `git apply --3way --recount`, so:
 

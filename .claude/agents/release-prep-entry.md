@@ -17,8 +17,9 @@ section above `## <stable>`, with its version); `stable`, the version npm `lates
 or a newer PR that changed the files of the PR that added it); and the maintainer lines you must not change.
 
 Read `.changelog/README.md` and `.changeset/README.md`: they are the entry rules. Find the PR that added the entry:
-`git log --diff-filter=A --format='%H %s' -- <file>` for a file, or `git log --format='%H %s' -S '<a phrase of the
-bullet>' -- .changelog` for a bullet; its subject ends in `(#N)`. Read it with `gh pr view N --json title,body,files`
+`git log --diff-filter=A --format='%H %s' -- <file>` for a file, or for a bullet the oldest line
+`git log --diff-filter=AM --format='%H %s' -S '<a phrase of the bullet>' -- .changelog` prints (never the Release PR
+that moved it into `CHANGELOG.md`); its subject ends in `(#N)`. Read it with `gh pr view N --json title,body,files`
 and `git show <sha>`. When a newer PR is named, read it the same way.
 
 ## Checks
@@ -63,16 +64,17 @@ No other command, no redirection into a file.
 
 ## Return
 
-Reply with only these blocks, no prose around them. First the findings:
+Reply with only these blocks, no prose around them: a fenced `json` block of findings, then zero or one fenced
+`diff` block. The findings' shape:
+`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`. For example:
 
 ```json
 { "findings": [{ "item": "true-for-upgrader", "status": "ok", "evidence": "..." }] }
 ```
 
-at least one finding per check above, each `item` the check's name, then zero or one fenced `diff` block holding
-every edit you propose. `status` is one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when
-the diff fixes it, `needs-you` when you cannot or may not fix it. Every `evidence` is public: plain words, no quoted
-scrub hit.
+At least one finding per check above, each `item` the check's name. The diff holds every edit you propose. `status` is
+one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes it, `needs-you` when
+you cannot or may not fix it. Every `evidence` is public: plain words, no quoted scrub hit.
 
 The diff is applied with `git apply --3way --recount`, so:
 

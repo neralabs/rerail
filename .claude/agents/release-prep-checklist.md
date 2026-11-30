@@ -72,16 +72,17 @@ over command output; `gh pr view`; `gh api` GET requests (never `-X` other than 
 
 ## Return
 
-Reply with only these blocks, no prose around them. First the findings:
+Reply with only these blocks, no prose around them: a fenced `json` block of findings, then zero or one fenced
+`diff` block. The findings' shape:
+`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`. For example:
 
 ```json
 { "findings": [{ "item": "context7.json: excludeFolders", "status": "ok", "evidence": "..." }] }
 ```
 
-each `item` your checklist item and what the finding is about, then zero or one fenced `diff` block holding every
-edit you propose. `status` is one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the
-diff fixes it, `needs-you` when you cannot or may not fix it. Every `evidence` is public: plain words, no quoted
-scrub hit.
+Each `item` is your checklist item and what the finding is about. The diff holds every edit you propose. `status` is
+one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes it, `needs-you` when
+you cannot or may not fix it. Every `evidence` is public: plain words, no quoted scrub hit.
 
 The diff is applied with `git apply --3way --recount`, so:
 

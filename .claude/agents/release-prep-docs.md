@@ -58,15 +58,17 @@ No other command, no redirection into a file.
 
 ## Return
 
-Reply with only these blocks, no prose around them. First the findings:
+Reply with only these blocks, no prose around them: a fenced `json` block of findings, then zero or one fenced
+`diff` block. The findings' shape:
+`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`. For example:
 
 ```json
 { "findings": [{ "item": "docs/reference.md: rerail status exit codes", "status": "fixed", "evidence": "..." }] }
 ```
 
-each `item` the page and what the finding is about, then zero or one fenced `diff` block holding every edit you
-propose. `status` is one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes
-it, `needs-you` when you cannot or may not fix it. Every `evidence` is public: plain words.
+Each `item` is the page and what the finding is about. The diff holds every edit you propose. `status` is one of `ok`,
+`fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes it, `needs-you` when you cannot or
+may not fix it. Every `evidence` is public: plain words.
 
 The diff is applied with `git apply --3way --recount`, so:
 

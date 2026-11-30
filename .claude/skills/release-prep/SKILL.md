@@ -42,7 +42,8 @@ Never run `scripts/release/prep/plan.mjs` or `release-version.mjs`. Write no `<!
 - **Maintainer lines** (only when `base` is `merge`): `git log --no-merges --format='%H%x09%an' origin/main..HEAD`
   lists the prep branch's own commits; those whose author is not `neralabs-ci[bot]` are a maintainer's. For each file
   they touched (`git show --name-only --format= <sha>`), the lines `git blame -l HEAD -- <file>` gives to one of those
-  commits are maintainer lines. Keep them unless false; never let a diff change one (step 4).
+  commits are maintainer lines. Record each as its file and its text: the merge of `main` can move its line number.
+  Keep them unless false; never let a diff change one (step 4).
 - **Last description** (only when `startedFrom.state` is `OPEN`): `gh pr view <startedFrom.number> --json body`. Keep
   its "Needs you" lines that still hold, except those the push step wrote, which describe an earlier run (they start
   "- The run's edit to", "- main conflicts with this branch", "- git refused this run's patch", "- This run's edits
@@ -51,13 +52,13 @@ Never run `scripts/release/prep/plan.mjs` or `release-version.mjs`. Write no `<!
 ## 3. Fan out
 
 Start subagents with the Agent tool, several per message, at most eight running at once. Give each, in its prompt:
-`stable`, `head`, the kind of run, the maintainer lines (file and line) and what its file says it takes.
+`stable`, `head`, the kind of run, the maintainer lines (file and text) and what its file says it takes.
 
 - **Every run:** one `release-prep-pr` per number in `prs`, with the list of entries since stable.
-- **Incremental run:** for each entry since stable, find the PR that added it (`git log --diff-filter=A --format=%s
-  -- <file>`, or `git log --format=%s -S '<a phrase>' -- .changelog` for a bullet; the subject ends in `(#N)`). When a
-  PR in `prs` changed a file that PR changed (`gh pr view N --json files`), start one `release-prep-entry` for it,
-  naming the newer PR.
+- **Incremental run:** for each entry since stable, find the PR that added it: `git log --diff-filter=A --format=%s
+  -- <file>` for a file; for a bullet, the oldest line `git log --diff-filter=AM --format=%s -S '<a phrase>' --
+  .changelog` prints, never the Release PR that moved it. The subject ends in `(#N)`. When a PR in `prs` changed a
+  file that PR changed (`gh pr view N --json files`), start one `release-prep-entry` for it, naming the newer PR.
 - **Full pass** (`kind` is `full`): one `release-prep-entry` per entry since stable; one `release-prep-docs` for the
   Documentation item; one `release-prep-checklist` per other checklist item, with the item's text. The Release notes
   item has no agent of its own: the entry agents, the lead and step 6 cover it.
@@ -72,8 +73,8 @@ Each agent returns a fenced `json` block of findings and zero or one fenced `dif
    `packs/*/CHANGELOG.md`, `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`, `context7.json`,
    `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, or a `package.json` with only `keywords` or
    `repository` changed. A diff touching any other path is not applied: its findings go under "Needs you".
-3. No `-` line of it is a maintainer line. If one is, do not apply it: under "Needs you", give the file and line, why
-   the agent found it false, and its proposed replacement.
+3. No `-` line of it has a maintainer line's text, in that line's file. If one does, do not apply it: under "Needs
+   you", give the file and line, why the agent found it false, and its proposed replacement.
 4. `git apply --3way --recount "$RELEASE_PREP_OUT/diffs/<agent>-<n>.diff"`. A diff without blob ids is applied
    directly, all or nothing: a failure changes no file. Note which agent made each file's edit.
 5. If it fails, send it back once to the agent that made it (`SendMessage` to its id; when you cannot, start the same
@@ -88,8 +89,8 @@ Treat an `ok` finding whose evidence names nothing checked (a command, a file an
 ## 5. Lead
 
 Start one `release-prep-lead` (mode `unreleased`, for the next version) when there is no current lead, when a
-`lead-impact` finding's evidence starts `upgrader:`, or on a full pass. Give it the current lead verbatim, the
-release candidates rolled in, the entries since stable and every `upgrader:` line.
+`lead-impact` finding's evidence starts `upgrader:`, or on a full pass. Give it `stable`, `head`, the next version,
+the current lead verbatim, the release candidates rolled in, the entries since stable and every `upgrader:` line.
 
 - `unchanged`: leave `CHANGELOG.md` as it is.
 - `rewrite`: if the current lead holds a maintainer line, do not replace it: put the proposed lead and its reason
