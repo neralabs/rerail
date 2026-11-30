@@ -20,6 +20,7 @@
     "All {x} signatures should be adjacent."
     suppress eslint "@typescript-eslint/adjacent-overload-signatures"
     suppress oxlint "adjacent-overload-signatures"
+    suppress biome "lint/suspicious/useAdjacentOverloadSignatures"
 adjacent_overload_signatures(m, x) :- overload(l, m, k, x), overload(l, e, k, _), e < m, !after_same(m, k).
 
 // overload(l, m, k, x): item m of list l is a function or method with key k (what isSameMethod compares: kind,

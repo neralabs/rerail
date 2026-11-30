@@ -17,6 +17,7 @@
 .violation exports_assign(at: node) code "n/no-exports-assign"
     "Assign to module.exports instead of exports, which only rebinds a local variable."
     suppress eslint "n/no-exports-assign"
+    suppress oxlint "no-exports-assign"
 exports_assign(a) :- node_left_of(l, a), kind(l, "identifier"), cjs_ref(l, "exports"), !both(a).
 
 // both(a): `module.exports = exports = …` or `exports = module.exports = …`.

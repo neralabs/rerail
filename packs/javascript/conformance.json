@@ -11,10 +11,6 @@
   ],
   "suppressionExemptions": [
     {
-      "rule": "eslint-no-irregular-whitespace",
-      "reason": "Its clauses for whitespace before the first token are regex queries over file.content, and the engine refuses suppress on a regex query, so an eslint-disable comment does not silence them; its ast clauses carry suppress.eslint."
-    },
-    {
       "rule": "unicorn-filename-case",
       "reason": "Its only clause is a regex query over file.path, and the engine refuses suppress on a regex query, so /* eslint-disable unicorn/filename-case */ is not honoured."
     }

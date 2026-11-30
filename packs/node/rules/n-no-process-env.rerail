@@ -14,6 +14,8 @@
 
 .violation process_env(at: node) code "n/no-process-env" "Pass this value in as configuration instead of reading process.env here."
     suppress eslint "n/no-process-env"
+    suppress oxlint "no-process-env"
+    suppress biome "lint/style/noProcessEnv"
 process_env(m) :- env_read(m), !env_allowed(m).
 
 // env_read(m): `process.env` or `process["env"]`, object an identifier named process.

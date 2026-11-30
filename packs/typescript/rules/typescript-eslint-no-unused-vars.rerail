@@ -47,6 +47,8 @@ no_unused_vars(at, msg) :- used_ignored(s, x), place(s, x, at), note(s, x, "Used
     msg = cat("'", cat(x, cat("' is marked as ignored but is used", cat(n, ".")))).
 .violation unused_global(at: loc, x: symbol) code "@typescript-eslint/no-unused-vars" "Remove '{x}' from this global comment; nothing in the file uses it."
     suppress eslint "@typescript-eslint/no-unused-vars"
+    suppress oxlint "no-unused-vars"
+    suppress biome "lint/correctness/noUnusedVariables"
 unused_global(c, x) :- global_item(c, x, v, _), v != "off", !global_read(c, x), !script_declared(c, x).
 
 // ---- variables and their declarations -----------------------------------------------------------------------

@@ -27,4 +27,5 @@ first(f, x, p) :- function_node(f), decl_site(f, x, p, "param", "value"),
 
 .violation callback_err(at: node) code "n/handle-callback-err" "Expected error to be handled."
     suppress eslint "n/handle-callback-err"
+    suppress oxlint "handle-callback-err"
 callback_err(at) :- err_first(f, p), !ref_site(_, p), fn_start(f, at).

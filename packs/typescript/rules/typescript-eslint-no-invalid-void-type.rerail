@@ -16,6 +16,8 @@
 .violation no_invalid_void_type(at: node, msg: symbol) code "@typescript-eslint/no-invalid-void-type"
     "{msg}"
     suppress eslint "@typescript-eslint/no-invalid-void-type"
+    suppress oxlint "no-invalid-void-type"
+    suppress biome "lint/suspicious/noConfusingVoidType"
 no_invalid_void_type(v, m) :- generic_arg(v, g), gen_list(), !option_item("allowInGenericTypeArguments", _, g),
     m = cat(g, " may not have void as a type argument.").
 no_invalid_void_type(v, m) :- generic_arg(v, _), option("allowInGenericTypeArguments", "false"), plain_message(m).

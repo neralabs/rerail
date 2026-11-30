@@ -33,6 +33,7 @@ paired(m) :- module_exports(m), top_assign(m, t), exports_ref(r), top_assign(r, 
 
 .violation exports_style(at: node, msg: symbol) code "n/exports-style" "{msg}"
     suppress eslint "n/exports-style"
+    suppress oxlint "exports-style"
     fix to_exports "Use exports"
 exports_style(r, "Replace this bare exports with module.exports.") :- !exports_mode(), exports_ref(r), !paired(r).
 exports_style(n, "Replace this module.exports with exports.") :- exports_mode(), module_exports(n), !paired(n).

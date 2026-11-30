@@ -27,4 +27,5 @@ hit(n, c) :- id(n, _), (called(c, n) ; call_arg(c, n, _), kind(c, "call_expressi
 .violation no_sync(at: node, x: symbol) code "n/no-sync"
     "Replace {x} with its async or promise-based version, such as fs.promises.readFile() for readFileSync()."
     suppress eslint "n/no-sync"
+    suppress oxlint "no-sync"
 no_sync(p, x) :- hit(n, p), id(n, x), (!option("allowAtRootLevel", "true") ; inside(n, _, function_node)).

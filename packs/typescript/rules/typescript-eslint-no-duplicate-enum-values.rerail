@@ -17,6 +17,7 @@
     "Duplicate enum member value {v}."
     suppress eslint "@typescript-eslint/no-duplicate-enum-values"
     suppress oxlint "no-duplicate-enum-values"
+    suppress biome "lint/suspicious/noDuplicateEnumValues"
 no_duplicate_enum_values(m, x) :- same_value(b, m, x, e), e < m.
 
 // same_value(b, m, x, e): members m and e of enum b have equal values (Object.is); x is m's initializer.

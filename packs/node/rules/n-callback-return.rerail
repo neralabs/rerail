@@ -49,4 +49,5 @@ tail(c, x) :- cb_call(c), !optional_link(c), kind(x, "expression_statement"), ch
 
 .violation callback_return(at: node) code "n/callback-return" "Expected return with your callback function."
     suppress eslint "n/callback-return"
+    suppress oxlint "callback-return"
 callback_return(c) :- cb_call(c), !ok(c), inside(c, _, function_node).

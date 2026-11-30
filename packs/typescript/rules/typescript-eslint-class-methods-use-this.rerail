@@ -26,7 +26,6 @@
     "Expected 'this' to be used by class {name}. Make it static or move it out of the class."
     suppress eslint "@typescript-eslint/class-methods-use-this"
     suppress oxlint "class-methods-use-this"
-    suppress biome "lint/nursery/useThisInClassMethods"
 class_methods_use_this(at, s) :- checked(h, f), !skipped(h), count : { uses_this(h, t) } = 0,
     fn_words(f, s), head(f, at).
 

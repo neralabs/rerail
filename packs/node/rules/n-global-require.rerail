@@ -18,6 +18,7 @@
 
 .violation global_require(at: node) code "n/global-require" "Move this require() to the top level of the module."
     suppress eslint "n/global-require"
+    suppress oxlint "global-require"
 global_require(c) :- bare_require(c, _), node_ancestor(c, a), kind(a, k), !top_form(k).
 // An optional chain is a ChainExpression in ESTree, which is not among them: require?.("x"), require("x")?.y.
 global_require(c) :- bare_require(c, _), (node_chain(c) ; node_ancestor(c, a), node_chain(a)).

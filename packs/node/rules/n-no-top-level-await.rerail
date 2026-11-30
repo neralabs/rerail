@@ -27,4 +27,5 @@ awaits(n) :- var_decl(n, "await using").
 
 .violation top_level_await(at: node) code "n/no-top-level-await" "Top-level `await` is forbidden in published modules."
     suppress eslint "n/no-top-level-await"
+    suppress oxlint "no-top-level-await"
 top_level_await(n) :- awaits(n), !inside(n, _, function_node), docof(n, d), published(d).

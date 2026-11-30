@@ -17,6 +17,7 @@
     "{msg}"
     suppress eslint "@typescript-eslint/method-signature-style"
     suppress oxlint "method-signature-style"
+    suppress biome "lint/style/useConsistentMethodSignatures"
     fix safe to_property "Write the method as a property"
     fix safe to_method "Write the property as a method"
 method_signature_style(m, "errorMethod", "Shorthand method signature is forbidden. Use a function property instead.") :-

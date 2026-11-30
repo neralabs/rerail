@@ -75,6 +75,7 @@ rebound(d) :- ref_site(r, d), kind(u, "update_expression"), child(u, r, _).
 
 .violation path_concat(at: node, msg: symbol) code "n/no-path-concat" "{msg}"
     suppress eslint "n/no-path-concat"
+    suppress oxlint "no-path-concat"
 path_concat(b, "Build this path with path.join() or path.resolve() instead of concatenating strings.") :-
     concat(_, b), kind(b, "binary_expression").
 path_concat(t, "Build this path with path.join() or path.resolve() instead of a template string.") :-

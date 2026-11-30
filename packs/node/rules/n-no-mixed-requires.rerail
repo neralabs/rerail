@@ -57,6 +57,7 @@ mod(e, m) :- walk(e), call_arg(e, a, 0), kind(a, "string"), value(a, x),
 
 .violation mixed(at: node, msg: symbol) code "n/no-mixed-requires" "{msg}"
     suppress eslint "n/no-mixed-requires"
+    suppress oxlint "no-mixed-requires"
 mixed(d, "Do not mix 'require' and other declarations.") :- kinds(d, "require"), (kinds(d, "other") ;
     kinds(d, "uninitialized")).
 mixed(d, "Do not mix core, module, file and computed requires.") :- grouping(), kinds(d, "require"),

@@ -20,6 +20,7 @@
     "Type {t} trivially inferred from a {t} literal, remove type annotation."
     suppress eslint "@typescript-eslint/no-inferrable-types"
     suppress oxlint "no-inferrable-types"
+    suppress biome "lint/style/noInferrableTypes"
     fix safe remove_annotation "Remove the type annotation"
 no_inferrable_types(at, t) :- annotated_init(h, at, ta, v), child(ta, x, _), !kind(x, "comment"), type_child(x, y),
     keyword(y, t), inferrable(t, v).
