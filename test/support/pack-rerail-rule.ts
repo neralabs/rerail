@@ -54,7 +54,7 @@ const descriptions = new Map<string, Promise<RrDescription>>();
 function described(path: string): Promise<RrDescription> {
   const known = descriptions.get(path);
   if (known !== undefined) return known;
-  const reading = describeRerailPolicies([path]).then(([row]) => row ?? { path, ok: false, error: "the engine described nothing" });
+  const reading = describeRerailPolicies([path]).then(([row]): RrDescription => row ?? { path, ok: false, error: "the engine described nothing" });
   descriptions.set(path, reading);
   return reading;
 }
