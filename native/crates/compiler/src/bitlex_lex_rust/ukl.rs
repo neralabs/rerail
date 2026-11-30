@@ -2094,16 +2094,36 @@ UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint3
     return t[2];
 }}
 
+#ifndef UKL_T2_BY_TYPE
+#define UKL_T2_BY_TYPE 1
+#endif
 #if UKL_T1_SHAPE == 2
 // The masks' shape's: lane block `q`'s records' tokens (each typed record's, the others none), written; their nodes.
 // Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its newlines', its first record's
 // rank in its chunk), its chunk's first record `base`, its bytes from `at` in the source.
 UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens)
 {{
-    uint32_t rec = mk[0], typed = 0u, nodes = 0u;
+    uint32_t rec = mk[0], typed = 0u, nodes = 0u, r0 = base + mk[nt + 2u];
+    // A type at a time (`UKL_T2_BY_TYPE`, 1 where unset), so that a SIMD group's lanes walk the same type's tokens
+    // together; else each record in order.
+#if UKL_T2_BY_TYPE
+    for (uint32_t t = 0u; t < nt; t++) {{
+        typed |= mk[1u + t];
+        for (uint32_t m = mk[1u + t]; m != 0u; m &= m - 1u) {{
+            uint32_t p = ukl_ctz32(m);
+            uint32_t one[1] = {{at + p}};
+            nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, r0 + ukl_popcount32(rec & ((1u << p) - 1u)));
+        }}
+    }}
+    for (uint32_t m = rec & ~typed; m != 0u; m &= m - 1u) {{
+        uint32_t r = r0 + ukl_popcount32(rec & ((1u << ukl_ctz32(m)) - 1u));
+        tokens[2u * r] = 0u;
+        tokens[2u * r + 1u] = UKL_TOKEN_NONE;
+    }}
+#else
     for (uint32_t t = 0u; t < nt; t++)
         typed |= mk[1u + t];
-    uint32_t r = base + mk[nt + 2u];
+    uint32_t r = r0;
     for (uint32_t m = rec; m != 0u; m &= m - 1u, r++) {{
         uint32_t p = ukl_ctz32(m);
         if (((typed >> p) & 1u) != 0u) {{
@@ -2114,6 +2134,7 @@ UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
             tokens[2u * r + 1u] = UKL_TOKEN_NONE;
         }}
     }}
+#endif
     return nodes;
 }}
 #else

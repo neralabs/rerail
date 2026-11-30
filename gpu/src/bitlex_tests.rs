@@ -328,7 +328,9 @@ const T1_SLOTS: usize = (rerail_json_aot::TYPES + 4).next_multiple_of(2);
 /// The token pass's program, of tier 1's stored shape (`t1_shape`).
 fn tier2_program() -> Result<&'static crate::kernels::Program, String> {
     let sh = t1_shape().to_string();
-    crate::kernels::program_with("json_tier2.uglykl", rerail_json_aot::TIER2_UKL, &[("UKL_T1_SHAPE", sh.as_str())])
+    // The masks' shape's tokens a type at a time (`RERAIL_T2_BY_TYPE=0`: each record in order).
+    let by = std::env::var("RERAIL_T2_BY_TYPE").unwrap_or_else(|_| "1".into());
+    crate::kernels::program_with("json_tier2.uglykl", rerail_json_aot::TIER2_UKL, &[("UKL_T1_SHAPE", sh.as_str()), ("UKL_T2_BY_TYPE", by.as_str())])
 }
 
 /// Tier 1's program at the lane's width `RERAIL_T1_BITS` (16, 32 or 64 bytes a lane, `<ukl/lane.h>`'s
