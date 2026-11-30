@@ -7,19 +7,21 @@
 // Ruff TID252 (flake8-tidy-imports): a relative import that climbs to a parent package, `from .. import x`.
 // Absolute imports say where a name comes from without counting dots. With option
 // `flake8-tidy-imports.ban-relative-imports` "all", a one-dot import (`from . import x`) is reported too; the
-// default, "parents", allows it. Reported at the statement. (Ruff's fix, to the absolute form, is unsafe; none
-// here.)
+// default, "parents", allows it. Dots may stand apart (`from . . import x`, a backslash between). Reported at the
+// statement, once per imported name, as Ruff does. (Ruff's fix, to the absolute form, is unsafe; none here.)
 //   from .. import parent              ← TID252
-//   from ...grandparent import x       ← TID252
+//   from ...grandparent import x, y    ← TID252 twice
 //   from . import sibling              not reported, by default
 #include "python/ast.rerail"
 
-.violation TID252(at: node) code "TID252"
-    "Replace the relative module `$M` in this import with its absolute dotted path; keep it relative only where the package layout makes an absolute path impractical."
+.violation TID252(at: node, n: node, m: symbol) code "TID252"
+    "Replace the relative module `{m}` in this import with its absolute dotted path; keep it relative only where the package layout makes an absolute path impractical."
     suppress ruff "TID252"
-TID252(i) :- kind(i, "import_from_statement"), field(i, "module_name", r), kind(r, "relative_import"), child(r, p, 0),
-    kind(p, "import_prefix"), text(p, dots), relative_allowed(k), strlen(dots) > k.
-// relative_allowed(k): how many dots are allowed: 1 by default ("parents"), 0 with "all".
-.decl relative_allowed(k: number)
-relative_allowed(0) :- option("flake8-tidy-imports.ban-relative-imports", "all").
-relative_allowed(1) :- !option("flake8-tidy-imports.ban-relative-imports", "all").
+TID252(i, n, m) :- kind(i, "import_from_statement"), field(i, "module_name", r), kind(r, "relative_import"), text(r, m),
+    child(r, p, 0), kind(p, "import_prefix"), text(p, dots), relative_banned(dots), child(i, n, _),
+    (kind(n, "dotted_name") ; kind(n, "aliased_import") ; kind(n, "wildcard_import")).
+// relative_banned(dots): an import prefix of two dots or more by default ("parents"), of any with "all".
+.decl relative_banned(dots: symbol)
+relative_banned(dots) :- kind(p, "import_prefix"), text(p, dots), option("flake8-tidy-imports.ban-relative-imports", "all").
+relative_banned(dots) :- kind(p, "import_prefix"), text(p, dots), !option("flake8-tidy-imports.ban-relative-imports", "all"),
+    match("[\\s\\\\]*\\.[\\s\\\\]*\\.[\\s\\S]*", dots).
