@@ -298,7 +298,7 @@ around it.
      it in the pack (`from "…"`) cannot run from your copy, and npm does not ship those files: remove it first, write the
      cases your change touches inline, and say in the read-back that the pack's own tests are left out. To read what a
      relation such as `dj_qs` means, look in the installed pack's library
-     (`~/.rerail/packs/node_modules/@neralabs/rerail-pack-django/rules/lib/`) and in core's library
+     (`~/.rerail/packs/node_modules/<package>/rules/lib/`, such as `@neralabs/rerail-pack-django`) and in core's library
      ([More](references/code-rules.md#more)). If the person's change goes against what the rule's description or
      comments say it reports, say so in one line before the card. Offer that, or setting it to Log or off in
      this repo from the dashboard (`rerail manage --print` gives the link). If the person wants it changed for everyone,
