@@ -33,10 +33,11 @@ const DEADLINE_MS = 10 * 60_000;
 /**
  * 30 seconds, for reading rule files without running them (`describeRerailPolicies`). The catalog reads a pack's rules
  * in one synchronous call when it loads (`describeRerailPoliciesSync`), and the daemon answers nothing until it
- * returns, so an engine that hangs must not hold it for a run's ten minutes. Reading the Django pack's 27 rules takes
- * about 3.5 s with no store on 16 threads and 4.8 s on 2; 30 seconds leaves six times that for a slower machine or a
- * larger pack. A run's deadline (`RERAIL_RR_DEADLINE_MS`) never changes it: raising that for long runs would bring the
- * long hold back. `RERAIL_RR_DESCRIBE_DEADLINE_MS` replaces it.
+ * returns, so an engine that hangs must not hold it for a run's ten minutes. On a 4-core machine with 2 threads and
+ * other work beside it, the Python pack's 538 rules took about 21 s with nothing kept (decision 0724), and every other
+ * shipped pack under 5 s; read again with their descriptions kept, any pack takes under 0.2 s. A run's deadline
+ * (`RERAIL_RR_DEADLINE_MS`) never changes it: raising that for long runs would bring the long hold back.
+ * `RERAIL_RR_DESCRIBE_DEADLINE_MS` replaces it.
  */
 const DESCRIBE_DEADLINE_MS = 30_000;
 
