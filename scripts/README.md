@@ -153,5 +153,17 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   `equivalence.json` declares its differences; one declaring `equivalent: true` fails the run when the run disagrees
   (docs/rule-syntax/packs/CONVENTIONS.md, "Checking against the original"); `--write-differences` rewrites the lists.
   CI's `translations` job runs it for the `rerail` pack.
+- `ship/parity.ts`: the parity checks (`npm run parity:check -- --pack <pack> | --packs a,b | --all [--checks …]`; the
+  decisions in `parity-model.ts`, where a pack's originals and translations are in `parity-layout.ts`): what the
+  translation suite does not compare, each pack's `.rerail` rules against their JSON originals. `conformance` scores
+  the pack's upstream cases both ways (conformance/languages, every fixture unit and judged sample a case); `messages`
+  and `fixes` compare the findings both sides report at one place on the suite's corpora, the fixes applied to their
+  files and each non-equal result checked (it parses, the rule no longer reports there); `options` checks every option
+  an original declares is one its translation reads and runs both sides with each option at each of its values;
+  `metadata`, `suppression` and `lintConfig` compare the two sides' catalogs (`readRuleCatalog`), their ports'
+  suppression names, and set-up's reading of a repository's lint configs that name every ported rule. Both sides run
+  through `product-run.ts`. Each difference must be listed, right on the translation's side, in the pack's
+  `docs/rule-syntax/packs/<pack>/parity.json` (decision 0723); `--record` rewrites the lists, `--out` gets each pack's
+  JSON and Markdown.
 - `upstream/`: the upstream release check (`releases.ts`, `npm run upstream:releases`) and the pin bump (`bump.ts`,
   `npm run upstream:bump`) the upstream workflows run (docs/upstream.md).

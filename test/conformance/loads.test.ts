@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "vitest";
 
 import type { Engine } from "../../conformance/languages/checks/engine.js";
-import { loadsGate, currentContract, loadAsBundled, type RuleDocument } from "../../conformance/languages/checks/loads.js";
+import { loadsGate, currentContract, loadAsBundled, PORT_OUT_OF_SCOPE, rerailLoadsGate, type RuleDocument } from "../../conformance/languages/checks/loads.js";
+import type { RrDescription } from "../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const RAW = {
@@ -26,6 +27,7 @@ function fakeEngine(inScope: (path: string) => boolean = () => true): Engine {
       loadPackRuleDocuments: () => [{ kind: "code", rule: { id: "eslint:no-eval" } }],
     },
     compile: () => ({ canonicalJson: JSON.stringify({ id: "eslint:no-eval" }), inScope }),
+    describe: () => [],
   };
 }
 
@@ -102,4 +104,28 @@ test("loads fails a document written for an earlier contract and compiles it as 
   } finally {
     await removeFolder(scratch);
   }
+});
+
+/** The engine's reading of a `.rerail` document: id, mode, language and scope as given, the rest empty. */
+const reading = (path: string, id: string, over: Partial<Extract<RrDescription, { ok: true }>> = {}): RrDescription => ({
+  path, ok: true, id, revision: 1, description: null, mode: "steer", language: "python",
+  scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: ["C"], tests: 0, violations: [], options: [], anyOption: false, runSettings: [], files: [],
+  ...over,
+});
+
+test("a .rerail port loads when the engine reads every document of it, each of its id, and its run reads every linted path", () => {
+  const engine = fakeEngine();
+  engine.describe = (paths) => [reading(paths[0]!, "r"), reading(paths[1]!, "r", { language: null, scope: { include: [], exclude: [], text: ["**/*.sh"], toolCalls: false } })];
+  const checks = rerailLoadsGate(engine, "r", ["/p/rules/r.rerail", "/p/rules/r.shell.rerail"], ["src/a.py", "bin/run.sh"], PORT_OUT_OF_SCOPE);
+  assert.deepEqual(checks.map((check) => [check.id, check.ok]), [["reads", true], ["identity", true], ["current-contract", true], ["in-scope", true]]);
+});
+
+test("a .rerail port fails loads on a document the engine refuses, another id, block mode, or a linted path its run does not read", () => {
+  const engine = fakeEngine();
+  engine.describe = (paths) => [{ path: paths[0]!, ok: false, error: "line 3: unknown relation" }];
+  assert.deepEqual(rerailLoadsGate(engine, "r", ["/p/rules/r.rerail"], ["src/a.py"], PORT_OUT_OF_SCOPE), [{ id: "reads", ok: false, detail: "line 3: unknown relation" }]);
+  engine.describe = (paths) => [reading(paths[0]!, "other", { mode: "block", scope: { include: ["src/**"], exclude: [], text: [], toolCalls: false } })];
+  const failed = rerailLoadsGate(engine, "r", ["/p/rules/r.rerail"], ["src/a.py", "lib/b.py", "src/c.rs"], PORT_OUT_OF_SCOPE).filter((check) => !check.ok);
+  assert.deepEqual(failed.map((check) => check.id), ["identity", "current-contract", "in-scope"]);
+  assert.match(failed[2]!.detail, /^does not apply to lib\/b\.py, src\/c\.rs: gates\.yaml declares/u);
 });
