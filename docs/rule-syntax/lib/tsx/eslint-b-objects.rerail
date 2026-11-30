@@ -9,10 +9,10 @@
 //                            argument; parentheses and optional chains aside, as ESTree has them
 //   natural_this(c)          t is the `this` f gets anyway: f is `o.g` or `o[k]` and t has o's tokens, or f is
 //                            a plain function and t is null, undefined or `void …` (ESLint's isValidThisArg)
-//   global_at(n, x)          at n the name x resolves to the global variable x (ESLint's getVariableByName finds
-//                            it in the global scope): no declaration around n but a script's top-level one, no
-//                            named function or class expression x around n, no `/* global x: off */`;
-//                            for the names of global_at_ask(x)
+//   global_at(n, x)          at n the name x is the global variable x with no definition (ESLint's getVariableByName
+//                            finds it in the global scope, and its defs are empty): no declaration of x around n,
+//                            a script's top-level one included, no named function or class expression x around
+//                            n, no `/* global x: off */`; for the names of global_at_ask(x)
 //   global_member(e, g, x)   e reads member x of the global g (Math.pow, Math["pow"], globalThis.Math.pow), g a
 //                            builtin_ref the file never writes: ReferenceTracker's iterateGlobalReferences for a
 //                            one-level trace map
@@ -112,10 +112,11 @@ receiver(f, o) :- forwarding(_, f, _, _), (kind(f, "member_expression") ; kind(f
     field(f, "object", w), deparen(w, o).
 
 // ---- scope ---------------------------------------------------------------------------------------------------------
-// global_at(n, x): getVariableByName(scope, x) climbs to the global scope and finds x there. A script's top-level
-// `var Object` is that same global variable, so it does not stop it; any other declaration around n does, and so
-// does a named function or class expression x around n (its name has a scope of its own), and `/* global x: off */`,
-// which removes the variable. Asked at a position, not a reference: `({}).hasOwnProperty.call(a, b)` names no Object.
+// global_at(n, x): getVariableByName(scope, x) climbs to the global scope and finds x there with no definition
+// (prefer-object-has-own's `variable.defs.length === 0`). Any declaration of x around n stops it, a script's
+// top-level `var Object` too (it is the global variable, now with a definition); so does a named function or class
+// expression x around n (its name has a scope of its own), and `/* global x: off */`, which removes the variable.
+// Asked at a position, not a reference: `({}).hasOwnProperty.call(a, b)` names no Object.
 //   function f(Object) { ({}).hasOwnProperty.call(a, b); }        not global_at(call, "Object")
 // By scope only: a `let` declared after n in the same block still counts, as eslint-scope's variables do.
 .decl global_at_ask(x: symbol) extensible  // filled by the including rule: the names it asks about
@@ -123,14 +124,12 @@ receiver(f, o) :- forwarding(_, f, _, _), (kind(f, "member_expression") ; kind(f
 global_at(n, x) :- global_at_ask(x), node(d, n, _, _, _), !declared_around(n, x), !named_expr_around(n, x),
     !global_off(d, x).
 .decl declared_around(n: node, x: symbol)
-declared_around(n, x) :- global_at_ask(x), decl_site(s, x, _, _, "value"), within(n, s), !script_top(s).
+declared_around(n, x) :- global_at_ask(x), decl_site(s, x, _, _, "value"), within(n, s).
 // named_expr_around(n, x): eslint-b-scope's expr_name, read at a position rather than at a reference to x.
 .decl named_expr_around(n: node, x: symbol)
 named_expr_around(n, x) :- global_at_ask(x), inside(n, f, named_expr_kind), field(f, "name", m), text(m, x).
 .decl named_expr_kind(k: symbol)
 named_expr_kind("function_expression"). named_expr_kind("generator_function"). named_expr_kind("class").
-.decl script_top(s: node)
-script_top(p) :- program(d, p), source_type(d, "script").
 
 // ---- globals -------------------------------------------------------------------------------------------------------
 // global_member(e, g, x): a member read off a global, directly or through a global object: ReferenceTracker reads

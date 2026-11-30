@@ -8,8 +8,8 @@
 //   deparen, static_prop, global_at's parts: declared_around, named_expr_around, global_off
 
 // ESLint's prefer-object-has-own: `hasOwnProperty.call` read off Object, Object.prototype or `{}`, where the name
-// Object resolves to the global variable at the call (global_at: a script's own top-level `var Object` is that
-// variable; a declaration in scope, `function Object() {}` as an expression around it, or `/* global Object: off */`
+// Object resolves to the global variable at the call, with no definition (global_at: a declaration in scope, a
+// script's top-level `var Object` too, `function Object() {}` as an expression around it, or `/* global Object: off */`
 // is not). ES2022's Object.hasOwn says the same.
 //   Object.prototype.hasOwnProperty.call(obj, "a")     ({}).hasOwnProperty.call(obj, "a")     → reported
 //   Object.hasOwnProperty.call(obj, "a")               Object["prototype"][`hasOwnProperty`].call(obj, a)  → reported
