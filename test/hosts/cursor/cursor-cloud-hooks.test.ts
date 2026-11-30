@@ -337,4 +337,37 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
     expect(JSON.stringify(answers)).not.toContain("Rerail is on in this repo");
     expect(JSON.stringify(answers)).toContain("test:no-print");
   });
+
+  it("checks a Write whose tool_use_id a failed Read of the same file used first, as Cursor was seen to send", { timeout: 60_000 }, async () => {
+    const root = await temporaryDirectory({ started: false });
+    const { repository, options } = await servedRepository(root);
+    const sessionId = "reused-id-session";
+    const common = { session_id: sessionId, cwd: repository, tool_use_id: "reused-1" };
+    const file = join(repository, "app.py");
+    const run = (input: HookInput) => runCursorHook(input, options);
+    const read = { ...common, tool_name: "Read", tool_input: { file_path: file } };
+    const write = { ...common, tool_name: "Write", tool_input: { file_path: file, content: "print(1)\n" } };
+    const pendingAnswers = () => {
+      const database = new Database(defaultRerailDatabasePath(), { readonly: true });
+      try {
+        return database.prepare<[string], { n: number }>("SELECT count(*) AS n FROM events WHERE session_id = ? AND kind = 'code-rules-pending'").get(sessionId)!.n;
+      } finally {
+        database.close();
+      }
+    };
+    // A session's first boundaries are answered while its code rules open, and their edits are checked later by a walk
+    // (CC-8's cold start): the reused id is tested once the rules answer.
+    for (let before = -1; before !== pendingAnswers();) {
+      before = pendingAnswers();
+      await run({ session_id: sessionId, cwd: repository, hook_event_name: "stop", status: "completed", loop_count: 0 });
+    }
+
+    await run({ ...read, hook_event_name: "preToolUse" });
+    await run({ ...read, hook_event_name: "postToolUseFailure", error_message: "File not found", failure_type: "error", is_interrupt: false });
+    await run({ ...write, hook_event_name: "preToolUse" });
+    await writeFile(file, "print(1)\n");
+    const result = await run({ ...write, hook_event_name: "postToolUse", tool_output: "ok" });
+
+    expect(String(result.additional_context)).toContain("- app.py:1:1 — Use logging [test:no-print]");
+  });
 });
