@@ -117,7 +117,9 @@ impl Memory {
     /// Releases idle buffers until they fit what `budgets` leave with `need` more leased (`Pool::trim`).
     fn trim(&self, budgets: &crate::budget::Budgets, need: usize) {
         let room = self.idle_room(budgets, other(), need);
-        self.pool.lock().expect("the pool").trim(room, self.slab_idle_limit());
+        // Released after the pool's lock (`Pool::trim`).
+        let gone = self.pool.lock().expect("the pool").trim(room, self.slab_idle_limit());
+        drop(gone);
     }
 }
 
@@ -400,7 +402,7 @@ pub fn pipeline<E>(key: &str, make: impl FnOnce() -> Result<ComputePipelineState
 #[derive(Default)]
 struct Pool {
     /// Idle buffers by class, each with when it came back (a count), the oldest first.
-    idle: HashMap<usize, Vec<(u64, DeviceBuffer)>>,
+    idle: HashMap<usize, Vec<(u64, Idle)>>,
     /// Bytes idle: all, and in slabs.
     held: usize,
     held_slabs: usize,
@@ -416,6 +418,30 @@ struct Pool {
     files_idle: usize,
 }
 
+/// An idle buffer of the pool, with the ledger its leases hold it by (`Tracked::on`): one from when the buffer is made
+/// to when it is released, still found by its address while it waits for its next lease. A lease made a ledger of its
+/// own, and its return let it go: two writes a lease of the list every bind reads (`ledger::BLOCKS`), whose waits were
+/// 60 of the 662 samples of `flow0`'s fixpoint on a Mac. Dropped (released), it forgets its ledger, then its buffer
+/// goes.
+struct Idle {
+    buffer: Option<DeviceBuffer>,
+    ledger: Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>,
+}
+
+impl Idle {
+    fn lease(mut self) -> (DeviceBuffer, Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>) {
+        (self.buffer.take().expect("an idle buffer"), self.ledger.take())
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        if let Some(l) = self.ledger.take() {
+            rerail_blocks::ledger::forget(&l);
+        }
+    }
+}
+
 fn class(bytes: usize) -> usize {
     let bytes = bytes.max(SMALLEST);
     if bytes <= 1 << 20 {
@@ -427,41 +453,47 @@ fn class(bytes: usize) -> usize {
 }
 
 impl Pool {
-    /// Releases the least recently returned idle buffers until they fit `room` (what the budget leaves: `Memory::
-    /// idle_room`), and the slabs `slab_limit` (the slab cap, when set).
-    fn trim(&mut self, room: usize, slab_limit: usize) {
+    /// Takes the least recently returned idle buffers out until they fit `room` (what the budget leaves: `Memory::
+    /// idle_room`), and the slabs `slab_limit` (the slab cap, when set). They are released where the caller drops them,
+    /// after the pool's lock: a release unmaps its memory, and every lease and return waited for it (the data layer's
+    /// rules on a Mac: 122 of the 662 samples of `flow0`'s fixpoint in this lock's waits).
+    #[must_use = "the buffers taken out are released when dropped, after the pool's lock"]
+    fn trim(&mut self, room: usize, slab_limit: usize) -> Vec<Idle> {
+        let mut gone = Vec::new();
         while self.held > room || self.held_slabs > slab_limit {
-            if !self.release_oldest(self.held <= room) {
-                break;
+            match self.release_oldest(self.held <= room) {
+                Some(b) => gone.push(b),
+                None => break,
             }
         }
+        gone
     }
 
-    /// Releases the least recently returned idle buffer (a slab's, with `slabs_only`): whether there was one.
-    fn release_oldest(&mut self, slabs_only: bool) -> bool {
+    /// Takes out the least recently returned idle buffer (a slab's, with `slabs_only`), where there is one.
+    fn release_oldest(&mut self, slabs_only: bool) -> Option<Idle> {
         let oldest = self
             .idle
             .iter()
             .filter(|(c, v)| !v.is_empty() && (!slabs_only || **c >= SLAB_MIN))
             .min_by_key(|(_, v)| v[0].0)
             .map(|(c, _)| *c);
-        let Some(c) = oldest else { return false };
-        self.idle.get_mut(&c).unwrap().remove(0);
+        let c = oldest?;
+        let (_, b) = self.idle.get_mut(&c).unwrap().remove(0);
         self.released += 1;
         self.held -= c;
         if c >= SLAB_MIN {
             self.held_slabs -= c;
         }
-        true
+        Some(b)
     }
 
-    fn take(&mut self, class: usize) -> Option<DeviceBuffer> {
+    fn take(&mut self, class: usize) -> Option<(DeviceBuffer, Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>)> {
         let b = self.idle.get_mut(&class).and_then(Vec::pop)?.1;
         self.held -= class;
         if class >= SLAB_MIN {
             self.held_slabs -= class;
         }
-        Some(b)
+        Some(b.lease())
     }
 }
 
@@ -495,6 +527,8 @@ struct Back {
     buffer: DeviceBuffer,
     /// Its lease's ledger (`Pooled::other`).
     other: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    /// The ledger its leases hold it by, kept with it while it is idle (`Idle`).
+    ledger: Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>,
 }
 
 impl Drop for Back {
@@ -508,17 +542,23 @@ impl Drop for Back {
         if class >= SLAB_MIN {
             p.held_slabs += class;
         }
-        p.idle.entry(class).or_default().push((at, b));
+        p.idle.entry(class).or_default().push((at, Idle { buffer: Some(b), ledger: self.ledger.take() }));
         let room = self.on.idle_room(&self.budgets, self.other.as_ref().map_or(0, |l| l.load(std::sync::atomic::Ordering::Acquire)), 0);
-        p.trim(room, self.on.slab_idle_limit());
+        let gone = p.trim(room, self.on.slab_idle_limit());
+        drop(p);
+        drop(gone);
     }
 }
 
 impl Pooled {
-    /// A lease of `buffer`, held by a ledger of its own where the host reaches its memory.
-    fn of(buffer: DeviceBuffer, keep: bool, fresh: bool) -> Pooled {
+    /// A lease of `buffer`, held by a ledger where the host reaches its memory: the one it kept idle (`Idle`), else
+    /// one of its own.
+    fn of(buffer: DeviceBuffer, keep: bool, fresh: bool, ledger: Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>) -> Pooled {
         let base = buffer.contents().cast::<u8>();
-        let held = (!base.is_null()).then(|| rerail_blocks::ledger::Tracked::new(None, base, buffer.length() as usize));
+        let held = (!base.is_null()).then(|| match ledger {
+            Some(l) => rerail_blocks::ledger::Tracked::on(None, l),
+            None => rerail_blocks::ledger::Tracked::new(None, base, buffer.length() as usize),
+        });
         Pooled { on: dev(), budgets: crate::budget::budgets(), buffer: Some(buffer), keep, fresh, owner: 0, held, other: other_ledger() }
     }
 
@@ -725,9 +765,16 @@ impl Drop for Pooled {
         }
         // Released to the device instead (`release`): its command buffers retain it. Else back to the pool once no
         // queued work reaches it: the next lease's host writes are never ordered before a queued kernel's reads.
-        let back = self.keep.then(|| Back { on: self.on.clone(), budgets: self.budgets.clone(), buffer: b, other: self.other.clone() });
+        let mut back = self.keep.then(|| Back { on: self.on.clone(), budgets: self.budgets.clone(), buffer: b, other: self.other.clone(), ledger: None });
         match self.held.take() {
-            Some(mut held) => *held = back,
+            Some(mut held) => {
+                // Back to the pool, its ledger with it (`Idle`); else to the device, its ledger forgotten.
+                if let Some(back) = back.as_mut() {
+                    back.ledger = Some(held.ledger().clone());
+                }
+                held.keep_ledger(back.is_some());
+                *held = back;
+            }
             None => drop(back),
         }
     }
@@ -756,23 +803,25 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
         traced_new(bytes);
         let b = rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, bytes);
         leased(&b);
-        return Ok(Pooled::of(b, false, true));
+        return Ok(Pooled::of(b, false, true, None));
     }
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
-    if let Some(b) = p.take(class) {
+    if let Some((b, ledger)) = p.take(class) {
         p.reused += 1;
+        drop(p);
         leased(&b);
-        return Ok(Pooled::of(b, true, false));
+        return Ok(Pooled::of(b, true, false, ledger));
     }
     p.made += 1;
     // A new buffer: idle ones give way to it first, so the budget holds both.
-    p.trim(st_.idle_room(&crate::budget::budgets(), other(), class), st_.slab_idle_limit());
+    let gone = p.trim(st_.idle_room(&crate::budget::budgets(), other(), class), st_.slab_idle_limit());
     drop(p);
+    drop(gone);
     traced_new(class);
     let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
     leased(&b);
-    Ok(Pooled::of(b, true, true))
+    Ok(Pooled::of(b, true, true, None))
 }
 
 /// What else holds the device's budget beside relational work (the buffer pool's reservations, `rerail-metal`'s
@@ -1077,10 +1126,12 @@ pub fn drop_idle() {
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
     p.released += p.idle.values().map(|v| v.len() as u64).sum::<u64>();
-    p.idle.clear();
+    // Released after the pool's lock (`Pool::trim`).
+    let idle = std::mem::take(&mut p.idle);
     p.held = 0;
     p.held_slabs = 0;
     drop(p);
+    drop(idle);
     #[cfg(target_os = "macos")]
     dev().pipelines.lock().expect("the pipelines").clear();
 }
@@ -1091,9 +1142,12 @@ pub fn drop_free() {
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
     p.released += p.idle.values().map(|v| v.len() as u64).sum::<u64>();
-    p.idle.clear();
+    // Released after the pool's lock (`Pool::trim`).
+    let idle = std::mem::take(&mut p.idle);
     p.held = 0;
     p.held_slabs = 0;
+    drop(p);
+    drop(idle);
 }
 
 /// Held by each test that leases from the pool, or counts its live leases: the budget tests count every live lease
@@ -1108,9 +1162,15 @@ pub(crate) fn big_leases() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
 
+    /// Whether the pool holds an idle buffer at `at`.
+    fn idle_at(at: usize) -> bool {
+        dev().pool.lock().unwrap().idle.values().flatten().any(|(_, b)| b.buffer.as_ref().is_some_and(|b| b.contents() as usize == at))
+    }
+
     /// Decision 0487 steps 2 and 3: what the process's queue reaches is held by the submission's fence, with no caller
     /// registering it; a pooled lease dropped before that work completes is still its ledger's (not back in the pool,
-    /// where the next lease's host writes would overtake the work) until the work completes.
+    /// where the next lease's host writes would overtake the work) until the work completes. Back in the pool, it keeps
+    /// its ledger, quiet (`Idle`), and the next lease of it holds it by that one.
     #[test]
     fn a_lease_the_queue_reaches_goes_back_after_its_work() {
         if layer().is_none() {
@@ -1121,17 +1181,21 @@ mod tests {
         let at = p.host() as usize;
         let q = Queue::new().unwrap();
         q.enqueue_fill_array(p.device_buffer(), &7u32, 0, Some(16));
-        assert!(!rerail_blocks::ledger::of_address(at).expect("a lease is its ledger's").quiet(), "the fill holds the lease");
+        let ledger = rerail_blocks::ledger::of_address(at).expect("a lease is its ledger's");
+        assert!(!ledger.quiet(), "the fill holds the lease");
         drop(p);
-        assert!(rerail_blocks::ledger::of_address(at).is_some(), "dropped under the work, it is held");
+        assert!(!idle_at(at), "dropped under the work, it is held, not back in the pool");
         let done = q.flush();
         done.await_().unwrap();
-        assert!(rerail_blocks::ledger::of_address(at).is_none(), "back in the pool once the work completed");
-        // Unbound, a lease goes back at once.
+        assert!(idle_at(at), "back in the pool once the work completed");
+        let kept = rerail_blocks::ledger::of_address(at).expect("an idle buffer keeps its ledger");
+        assert!(std::sync::Arc::ptr_eq(&kept, &ledger) && kept.quiet(), "its one ledger, quiet");
+        // Unbound, a lease goes back at once, held by the same ledger again.
         let p = lease(1 << 16).unwrap();
         let at = p.host() as usize;
+        assert!(rerail_blocks::ledger::of_address(at).is_some_and(|l| std::sync::Arc::ptr_eq(&l, &ledger)) || p.fresh(), "a lease of an idle buffer holds it by its ledger");
         drop(p);
-        assert!(rerail_blocks::ledger::of_address(at).is_none());
+        assert!(idle_at(at));
     }
 
     /// The message `f` ends the run with: device work past the budget dies, naming the `--metal-mb` it needs.
@@ -1357,7 +1421,7 @@ mod tests {
         cmd.wait_until_completed();
         let t = std::time::Instant::now();
         loop {
-            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.device_address() == Some(addr)));
+            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.buffer.as_ref().is_some_and(|b| b.device_address() == Some(addr))));
             if back {
                 break;
             }

@@ -3985,8 +3985,12 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
     // A set head's relation as it lies (decision 0325 step 4): every row new (its relation had none before the run),
     // grown in its block round after round, each row with its round where the head keeps levels. Nothing copied.
     drop(own);
+    // What the rounds kept beside the heads' rows (a set head's dedup map and bitmap), done with: released beside the
+    // component, not on its thread (`device_rounds`' deltas).
+    let mut beside: Vec<(Option<super::keys::KeyMap>, Option<(Vector<u32>, u32)>)> = Vec::new();
     for &h in heads {
-        let Some(SetHead { part: Some(part), .. }) = sets.remove(&h) else { continue };
+        let Some(SetHead { part: Some(part), map, bits }) = sets.remove(&h) else { continue };
+        beside.push((map, bits));
         let n = part.len() as usize;
         if n == 0 {
             continue;
@@ -4031,6 +4035,8 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
         rep.distinct += had as u64;
         rep.placed += had as u64;
     }
+    beside.extend(sets.drain().map(|(_, s)| (s.map, s.bits)));
+    release_beside(beside);
     rep.decode_cpu += thread_cpu() - d0;
     rep.rounds = rounds as u32;
     rep.encode_cpu = (thread_cpu() - c0 - rep.wait_cpu - rep.decode_cpu).max(0.0);
@@ -4626,7 +4632,25 @@ fn device_rounds<'p>(seeds: &[(&'p Plan, &JoinRule, usize)], deltas: &[(&'p Plan
     lp.own.total.clear();
     lp.own.delta.clear();
     lp.own.sorts.clear();
+    // Its heads' deltas, done with: released beside the component, not on its thread, which a later stratum waits for
+    // (the cross part's chain runs through `flow0`'s: 114 of its fixpoint's 470 samples on a Mac were their pages and
+    // indexes given back here). No work reaches them now: every program's batch has finished.
+    release_beside(live.into_values().flat_map(|l| l.deltas).collect::<Vec<Part>>());
     Ok(())
+}
+
+/// Memory a recursive component is done with (its deltas, its set heads' maps), released on a thread of its own, not
+/// the component's, which the strata after it wait for: giving pages back is the OS's work, and it was a quarter of
+/// `flow0`'s fixpoint on a Mac (the cross part's chain ends with it). Not a pool's job: one spawned from a pool's
+/// thread goes on that thread's own queue, and it ran it at its next wait (30 of the fixpoint's 369 samples). A
+/// thread a component: a few hundred a run. Where no thread can be made, it is released here.
+fn release_beside<T: Send + 'static>(what: T) {
+    let what = std::sync::Mutex::new(Some(what));
+    let what = std::sync::Arc::new(what);
+    let theirs = what.clone();
+    if std::thread::Builder::new().name("rerail-release".into()).spawn(move || drop(theirs.lock().map(|mut w| w.take()))).is_err() {
+        drop(what.lock().map(|mut w| w.take()));
+    }
 }
 
 /// A program of rounds (`device_rounds`) encoded into `batch`: a lattice head's key map grown to its bound; the seed
