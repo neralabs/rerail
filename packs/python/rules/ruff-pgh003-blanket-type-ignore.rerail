@@ -5,14 +5,14 @@
 .scope include "**/*"
 
 // Ruff PGH003 (pygrep-hooks): a `# type: ignore` or `# pyright: ignore` with no `[codes]`. Any `#` of the
-// comment may start it; `type` and the colon must touch.
+// comment may start it; `type` and the colon must touch. Reported from that `#`, once per such marker.
 //   x = 1  # type: ignore                 ← PGH003
 //   x = 1  # noqa # pyright:ignore        ← PGH003
 //   x = 1  # type: ignore[attr-defined]   not reported
 //   x = 1  # type :ignore                 not reported: not a type comment
 #include "python/misc2-noqa.rerail"
 
-.violation PGH003(at: node) code "PGH003"
+.violation PGH003(at: span) code "PGH003"
     "Name the error in brackets after `ignore`, as in `# type: ignore[attr-defined]` or `# pyright: ignore[reportAttributeAccessIssue]`, so other errors on this line still surface."
     suppress ruff "PGH003"
-PGH003(c) :- type_ignore_blanket(c).
+PGH003(D) :- type_ignore_blanket(_, D).
