@@ -1968,6 +1968,9 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let _in = carry.enter("a phase prepared ahead");
                         let _state = state_here.enter();
+                        // The run's work ahead of it: no store write here, the symbols it makes included
+                        // (`Atoms::due`); the store's writer appends them (decision 0104).
+                        crate::code_rule_dsl::logic::profile::ahead_of_the_run();
                         prepare_planned(&node, down, &root, &modes, binding, chunk_nodes, &typing, &options)
                     }));
                     let mut slots = state.slots.lock();
