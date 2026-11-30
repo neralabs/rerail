@@ -329,17 +329,17 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
 
 1. **Read the rule:** `rerail rules show <id>`. It prints a rule written in `.rerail` as its file, which you save as
    `<tmp>/<name>.rerail`, and a JSON rule as a draft, as it runs in this repo, which you save as `<tmp>/draft.json`. A line
-   on stderr says what saving does. Go on after the first two lines below, start again with
+   on stderr says what saving does. Go on after the first three lines below, start again with
    the rule they name after the next two, and after the rest say what the line says, and stop:
    - "is yours, added to <repo>": saving changes the person's rule where it is. If the line says it is also added to
      other repositories, saving changes it there too: the card's Saved as row names them. When a second line says it "is
      approved, so in … session rules add saves an edit of it as a copy", it is saved as that copy instead, here only.
    - "ships with Rerail": saved as the person's copy, added where it is; approving the copy turns it off there.
+   - "is this worktree's own rule": change the file it names, as Tune does for such a rule.
    - "already has your copy … Change that one": run `rules show` on the copy's id and start again with that one.
    - "is your copy of <original> for another repository": run `rules show <original>` and start again with that one.
    - "is not added to <repo>": the rule does not run here, so there is no scope to change here.
    - "is off in <repo>": a copy would run where the person has the rule off. Ask whether they want it on first.
-   - "is this worktree's own rule": change the file it names, as Tune does for such a rule.
 
    A rule with no scope (one about commands, not files) has no paths to change: say so, and stop. A second line, "has no
    title", means a rule of the person's from before titles: `rules add` refuses it without one, so add a `title` as Write

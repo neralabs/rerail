@@ -121,7 +121,14 @@ describe("rerail-create skill, the rule format it teaches", () => {
     expect(report.valid).toBe(true);
     // `rules add` refuses what `rules test` reports a refusal for, so a draft the agent copies must have none.
     expect(report.refusal).toBeUndefined();
-    expect(report.tests?.filter(result => result.status !== "pass")).toEqual([]);
+    // Every test ran and passed: a draft whose tests were skipped, or that has none, proves nothing.
+    expect(report.ok).toBe(true);
+    expect(report.testsNotRun).toBeUndefined();
+    const tests = report.tests ?? [];
+    expect(tests.filter(result => result.status !== "pass")).toEqual([]);
+    // As a JSON draft needs caught and passed cases: a test where the rule reports, and one where it reports nothing.
+    expect(tests.some(result => result.findings.length > 0)).toBe(true);
+    expect(tests.some(result => result.findings.length === 0)).toBe(true);
   }, 120_000);
 });
 

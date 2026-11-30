@@ -22,7 +22,7 @@ for what a `.rerail` rule cannot do yet: [When to write JSON](#when-to-write-jso
 .violation ConsoleLog(at: node) "What to change in this code, and when to leave it."
 ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.
 
-.test caught
+.test caught exactly
     .fixture "src/a.ts" ```
         console.log('x');
         ```
