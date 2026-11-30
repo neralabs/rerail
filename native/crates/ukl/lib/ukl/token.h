@@ -21,6 +21,14 @@
 
 // Record `r`'s token `t` (its five words), its start `s`, into `tokens` (the file's, `room` records' two words, then
 // the long ones), the file's pool `lx`.
+// Byte `q` (below 20) of the 5 little-endian words `w0`..`w4`: a lane block's bytes read once as aligned words (the
+// token pass's first bytes), each picked without an array (private byte arrays misread on the M3).
+UKL_INLINE uint32_t ukl_w5_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3, uint32_t w4, uint32_t q)
+{
+    uint32_t v = q < 4u ? w0 : q < 8u ? w1 : q < 12u ? w2 : q < 16u ? w3 : w4;
+    return (v >> ((q & 3u) * 8u)) & 255u;
+}
+
 UKL_INLINE void ukl_token_put(UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t r, uint32_t s, UKL_PRIVATE const uint32_t* t)
 {
     const uint32_t none = 0xffffffffu;

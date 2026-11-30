@@ -2092,10 +2092,11 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
 }} {p}TArgs;
 UKL_REFLECT_STRUCT({p}TArgs, n, count)
 
-// The token at the record starting at `s`, record `r`, written; its nodes.
-UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t r)
+// The token at the record starting at `s`, its first byte `b`, record `r`, written; its nodes. The tokens' room `room` is the pool's,
+// read once a thread: through the pool (coherent, for tier 1's groups) every token waited on a system-scope load
+// (the GB10's token pass, ncu: 30% of its stall samples).
+UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t b, uint32_t r)
 {{
-    uint32_t b = src[s];
     uint32_t t[5] = {{0u, {p}NONE, 0u, 0u, {p}NONE}};
     if ({firsts}) {{
         {p}Tok d;
@@ -2113,7 +2114,7 @@ UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint3
             t[4] = x.v;
         }}
     }}
-    ukl_token_put(lx, tokens, lx[UKL_LEX_ROOM], r, s, t);
+    ukl_token_put(lx, tokens, room, r, s, t);
     return t[2];
 }}
 
@@ -2124,9 +2125,16 @@ UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint3
 // The masks' shape's: lane block `q`'s records' tokens (each typed record's, the others none), written; their nodes.
 // Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its newlines', its first record's
 // rank in its chunk), its chunk's first record `base`, its bytes from `at` in the source.
-UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens)
+UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room)
 {{
     uint32_t rec = mk[0], typed = 0u, nodes = 0u, r0 = base + mk[nt + 2u];
+    // The lane block's 16 bytes, read once as the 5 aligned words that hold them: each record's first byte from them,
+    // not a load of its own at the head of its walk (the GB10's token pass, ncu: a record's chain of loads, its first
+    // byte's the longest wait).
+    UKL_GLOBAL const uint8_t* lb = src + at;
+    uint32_t o = (uint32_t)((uint64_t)lb & 3u);
+    UKL_GLOBAL const uint32_t* lw = (UKL_GLOBAL const uint32_t*)(lb - o);
+    uint32_t w0 = lw[0], w1 = lw[1], w2 = lw[2], w3 = lw[3], w4 = lw[4];
     // A type at a time (`UKL_T2_BY_TYPE`, 1 where unset), so that a SIMD group's lanes walk the same type's tokens
     // together; else each record in order.
 #if UKL_T2_BY_TYPE
@@ -2135,7 +2143,7 @@ UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
         for (uint32_t m = mk[1u + t]; m != 0u; m &= m - 1u) {{
             uint32_t p = ukl_ctz32(m);
             uint32_t one[1] = {{at + p}};
-            nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, r0 + ukl_popcount32(rec & ((1u << p) - 1u)));
+            nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), r0 + ukl_popcount32(rec & ((1u << p) - 1u)));
         }}
     }}
     for (uint32_t m = rec & ~typed; m != 0u; m &= m - 1u) {{
@@ -2151,7 +2159,7 @@ UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
         uint32_t p = ukl_ctz32(m);
         if (((typed >> p) & 1u) != 0u) {{
             uint32_t one[1] = {{at + p}};
-            nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, r);
+            nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), r);
         }} else {{
             tokens[2u * r] = 0u;
             tokens[2u * r + 1u] = UKL_TOKEN_NONE;
@@ -2162,7 +2170,7 @@ UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
 }}
 #else
 // The token at record `list[j]` (the token pass's), written; its nodes.
-UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t j)
+UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t j)
 {{
     uint32_t r = list[j];
     uint32_t b = src[starts[r]];
@@ -2184,7 +2192,7 @@ UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
             t[4] = x.v;
         }}
     }}
-    ukl_token_put(lx, tokens, lx[UKL_LEX_ROOM], r, starts[r], t);
+    ukl_token_put(lx, tokens, room, r, starts[r], t);
     return t[2];
 }}
 #endif
@@ -2222,11 +2230,11 @@ DEFINE_KERNEL2(tier2, {p}tokens,
     if (mine) {{
         uint32_t c = j / (UKL_SIMD_WIDTH * lx[UKL_LEX_BLOCKS] * (64u / lb));
         uint32_t base = lx[lx[UKL_LEX_OS] + c * UKL_SIMD_WIDTH * lx[6] + 2u];
-        nodes = {p}tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, base, off + lb * j, (UklLexPool)lx, tokens + at[4]);
+        nodes = {p}tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, base, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM]);
     }}
 #else
     bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
-    uint32_t nodes = mine ? {p}token_at(src + at[0], starts + at[2], list + at[3], (UklLexPool)lx, tokens + at[4], j) : 0u;
+    uint32_t nodes = mine ? {p}token_at(src + at[0], starts + at[2], list + at[3], (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM], j) : 0u;
 #endif
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)
