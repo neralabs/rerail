@@ -1593,6 +1593,29 @@ pub fn run_policy_image(program: &Arc<crate::code_rule_dsl::logic::program_image
     Ok((report, image))
 }
 
+/// Where the program's columns of a relation the stage held lie among the stage's (decision 0734): `Some(None)` where
+/// they are the same, `Some(Some(at))` where the program's preparation kept some of them under the relation's name (each
+/// by its name and type, in the program's order), None where any is not the stage's.
+fn projection_of(stage: Option<&[(String, String)]>, here: Option<&[(String, String)]>) -> Option<Option<Vec<usize>>> {
+    let (stage, here) = (stage?, here?);
+    if stage == here {
+        return Some(None);
+    }
+    here.iter().map(|c| stage.iter().position(|s| s == c)).collect::<Option<Vec<usize>>>().map(Some)
+}
+
+/// Rows `width` wide, each cut to the columns at `pick`: a row the cut makes again is kept once, a relation's rows being
+/// a set.
+fn project_rows(width: usize, values: &[i64], pick: &[usize]) -> Vector<i64> {
+    let cut: Vec<i64> = values.chunks_exact(width).flat_map(|r| pick.iter().map(move |&c| r[c])).collect();
+    let mut distinct: rustc_hash::FxHashSet<&[i64]> = Default::default();
+    let mut out = Vector::with_capacity(cut.len());
+    for r in cut.chunks_exact(pick.len().max(1)).filter(|r| distinct.insert(*r)) {
+        out.extend(r.iter().copied());
+    }
+    out
+}
+
 /// Decision 0431 R9: a finding placed at a node no file holds (a tape value's: a string a rule parsed) has no place,
 /// so the run is refused, naming the clauses (`rr_unplaced`, the findings' lowering), not dropped.
 fn refuse_unplaced(out: &Path) -> Result<()> {
@@ -3322,18 +3345,31 @@ fn run_observed_within(
         Some((false, sh)) => {
             let inner = sh.inner.lock();
             match inner.complete && inner.plan.is_some() {
-                true => inner.held.iter().filter(|(r, cols)| per_file(r) && same_ids(r) && cols.is_some() && local_v.columns_of(r) == **cols).map(|(r, _)| r.clone()).collect(),
+                true => inner.held.iter().filter(|(r, cols)| per_file(r) && same_ids(r) && projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_some()).map(|(r, _)| r.clone()).collect(),
                 false => BTreeSet::new(),
             }
         }
         None => BTreeSet::new(),
     };
+    // Every relation the stage held is the program's to take: one left to derive again is the second build of every
+    // document 0734 exists to remove, so it is a failure, never a quiet fallback.
+    if let Some((false, sh)) = &shared_role {
+        // Derived by a rule of either part: one neither derives (a context's relation the program's demand dropped) is
+        // not derived again.
+        let derives = |r: &str| [&local_version, &cross_version].iter().any(|v| v.rules().any(|q| v.rel_name(q.head().rel()) == r));
+        let inner = sh.inner.lock();
+        let left: Vec<String> = inner.held.iter().filter(|(r, _)| !shared_taken.contains(*r) && derives(r)).map(|(r, cols)| {
+            let why = if !split.file_local.contains(r) { "not file-local here".to_owned() } else if !per_file(r) { "no location here".to_owned() } else if !same_ids(r) { "ids of its run".to_owned() } else if projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none() { format!("columns not the stage's: the stage's {cols:?}, here {:?}", local_v.columns_of(r)) } else { format!("the stage's run left files without their entries: {}", inner.why.iter().cloned().collect::<Vec<_>>().join("; ")) };
+            format!("{r} ({why})")
+        }).collect();
+        assert!(left.is_empty(), "decision 0734: the program's run refuses the stage's held relations, so it would derive them and build their documents again: {}", left.join(", "));
+    }
     crate::code_rule_dsl::logic::profile::decision("relations the stage derives for the program (decision 0734)", || match &shared_role {
         Some((true, sh)) => format!("{}: holds {} of the {} below it the program reads", sh.stage, sh.inner.lock().held.len(), sh.rels.len()),
         Some((false, sh)) => {
             // Each held relation the program does not take, and why: its split puts it elsewhere, or its ids are its run's.
             let left: Vec<String> = sh.inner.lock().held.iter().filter(|(r, _)| !shared_taken.contains(*r)).map(|(r, cols)| {
-                let why = if !split.file_local.contains(r) { "not file-local here" } else if !per_file(r) { "no location here" } else if !same_ids(r) { "ids of its run" } else if local_v.columns_of(r) != *cols { "other columns here" } else { "the stage's run left a file without its entry" };
+                let why = if !split.file_local.contains(r) { "not file-local here" } else if !per_file(r) { "no location here" } else if !same_ids(r) { "ids of its run" } else if projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none() { "other columns here" } else { "the stage's run left a file without its entry" };
                 if why == "other columns here" {
                     return format!("{r} (other columns: the stage's {:?}, here {:?})", cols, local_v.columns_of(r));
                 }
@@ -3423,7 +3459,10 @@ fn run_observed_within(
     } else {
         None
     };
-    let memoised = memoised && w_graph.is_none();
+    // Its entries are still written: the program's run reads the stage's (decision 0734), and a stage reading W's graph
+    // otherwise left the program to derive every relation and build every document again. It reads none: W's graph
+    // needs every file's tape, which a hit does not build, so every file is evaluated.
+    let memo_reads = w_graph.is_none();
     crate::code_rule_dsl::logic::profile::decision("per-file memo", || match (&located, memoised) {
         (_, true) => format!("each file's file-local rows are memoised under its content, path and the run's plan; {} relations given a document column", located.as_ref().map_or(0, Vec::len)),
         (Err(blocked), _) => format!("off: rows of {blocked:?} name no document"),
@@ -3976,10 +4015,13 @@ fn run_observed_within(
     // (`lowered.domains`: of the program as prepared, after its rewrites.)
     let memo_plan = memo::Program::new(memo_program, &lowered.domains);
     // The stage's memo program, for the program's run to read its entries by (decision 0734).
-    if let Some((true, sh)) = &shared_role
-        && memoised
-    {
-        sh.inner.lock().plan = Some(memo_plan.clone());
+    if let Some((true, sh)) = &shared_role {
+        let mut inner = sh.inner.lock();
+        if memoised {
+            inner.plan = Some(memo_plan.clone());
+        } else {
+            inner.why.insert(format!("the stage's run is not memoised (memo {}, unlocated {:?}, reads declared_ret {reads_declared})", memo.is_some(), unlocated));
+        }
     }
     // No hold on the run's plans or the sources it reads (decision 0306 step 4): its collection lease (`reading`) keeps
     // every collector off the store until its record, with the manifest naming them, is applied.
@@ -4128,7 +4170,7 @@ fn run_observed_within(
     // Without a session, the tape cache's memo keeps them: read from the blob the last run of this plan wrote.
     // Kept with no base relation too (decision 0727: the cross part reads none): the keeper's counted files are what
     // the kept route knows an unchanged file by, a hit then read for its outputs alone (decision 0117 step 1).
-    let keeping = memoised && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
+    let keeping = memoised && memo_reads && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
     // The space's last program (`memo::last_program`) is this run's already: "none" is marked only before the run's
     // first entry is written, and the program again at its end only then. A run that writes no entry writes neither
     // (decision 0250; the run after a cold one wrote both).
@@ -4294,7 +4336,7 @@ fn run_observed_within(
         use sha2::{Digest as _, Sha256};
         // Inside the waves (a load's files), the store is not read (decision 0104): each file is new to the run, its
         // source and tape handed to the writer as it is parsed.
-        let reading = !crate::code_rule_dsl::logic::profile::inside_waves();
+        let reading = memo_reads && !crate::code_rule_dsl::logic::profile::inside_waves();
         // The run on each item's thread (`run_state::Carry`, decision 0442): a stolen item's span and work counts are
         // its run's. Without it a pool thread that took one read the profile outside any run and aborted.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
@@ -5019,7 +5061,7 @@ fn run_observed_within(
         // The run's memo entries its waves may look up (a load's files): each path's newest of its plan's space, but
         // the files looked up already (decision 0104: read before the first wave).
         let (entries, entry_bytes, _) = match memo {
-            Some(memo::Memo::Stored(_)) if memoised => {
+            Some(memo::Memo::Stored(_)) if memoised && memo_reads => {
                 let _s = crate::code_rule_dsl::logic::profile::span(|| "the memo entries the waves may look up, admitted".into());
                 let looked: std::collections::HashSet<&str> = docs.iter().map(|(_, p)| world::store_path(p)).collect();
                 store.admit_memo_entries(&crate::content_store::local_space(&memo::plan_digest(&memo_program)), &looked, &|b| memo::hold(store, b.iter().copied())).map_err(|e| Error::Plan(e.to_string()))?
@@ -6945,12 +6987,22 @@ fn run_observed_within(
                         .iter()
                         .map(|rel| (rel.as_str(), local_v.columns_of(rel).iter().flatten().map(|(_, t)| t == "node").collect()))
                         .collect();
+                    // Each relation's columns among the stage's (`projection_of`): the program's preparation may keep
+                    // fewer of them under the relation's name; None where they are the stage's own.
+                    let picks: BTreeMap<&str, Option<Vec<usize>>> = {
+                        let inner = shared_role.as_ref().expect("taken").1.inner.lock();
+                        shared_taken.iter().map(|rel| (rel.as_str(), projection_of(inner.held[rel].as_deref(), local_v.columns_of(rel).as_deref()).expect("taken"))).collect()
+                    };
                     let mut by_doc = shared_entries.lock();
                     let mut parts: BTreeMap<&str, Vec<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>> = BTreeMap::new();
                     for (d, path, ..) in chunk_docs.iter() {
                         let Some(mut rows) = by_doc.remove(d) else { return Err(Error::Plan(format!("decision 0734: the stage's run left no entry for {path}"))) };
                         for rel in &shared_taken {
-                            if let Some((w, mut values)) = rows.remove(rel) {
+                            if let Some((w, values)) = rows.remove(rel) {
+                                let (w, mut values) = match &picks[rel.as_str()] {
+                                    None => (w, values),
+                                    Some(pick) => (pick.len(), project_rows(w, &values, pick)),
+                                };
                                 let nodes = &node_columns[rel.as_str()];
                                 if let (Some(c), true) = (&cells, nodes.contains(&true)) {
                                     if nodes.len() != w {
@@ -7377,7 +7429,12 @@ fn run_observed_within(
         if let Some((true, sh)) = &shared_role
             && !(memoised && attributable)
         {
-            sh.inner.lock().complete = false;
+            let mut inner = sh.inner.lock();
+            inner.complete = false;
+            inner.why.extend(memo_why.iter().cloned());
+            if memo_why.is_empty() {
+                inner.why.insert("a chunk not memoised, with no reason recorded".to_owned());
+            }
         }
         if memoised && attributable {
             let _remember = crate::code_rule_dsl::logic::profile::span(|| "memo remember".into());

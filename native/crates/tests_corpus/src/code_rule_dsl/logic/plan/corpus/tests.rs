@@ -2746,6 +2746,65 @@ fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A staged program whose stage reads W's reference graph (`python/references.rerail`, W's Rust by default), with
+/// `call_of` below the stage and read by the program too.
+const STAGED_W: &str = r##".language python
+.scope include "**/*.py"
+#include "python/references.rerail"
+.decl call_of(c: node, d: doc, name: symbol)
+call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol) cross_file staged
+called(x) :- call_of(_, _, x), w_reference_edge(_, _, _).
+.decl site(c: node, x: symbol)
+site(c, x) :- call_of(c, _, x), called(x).
+.output site
+"##;
+
+/// `STAGED_W`'s run over a small package, with `env` set: its report and `site`'s rows.
+fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in idc_package() {
+        std::fs::create_dir_all(dir.join("ws").join(&path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join("ws").join(&path), text).unwrap();
+    }
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, STAGED_W).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    for (k, v) in env {
+        unsafe { std::env::set_var(k, v) };
+    }
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    for (k, _) in env {
+        unsafe { std::env::remove_var(k) };
+    }
+    let report = report.unwrap_or_else(|e| panic!("{e}"));
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("site").map(|r| r.shown()).unwrap_or_default();
+    rows.sort();
+    let _ = std::fs::remove_dir_all(&dir);
+    (report, rows)
+}
+
+/// Decision 0734 with W's reference graph in the stage: a run reading W's graph reads no memo hit (the graph needs
+/// every file's tape) but still writes its files' entries, so the program takes `call_of` from them, and the rows are
+/// those of the program deriving it again (`RERAIL_STAGE_SHARED=off`). Before, the stage wrote none, and the program
+/// derived every relation below the stage and built every document again (the dead-code program on `all`: 3 relations,
+/// 2,692 documents). A stage's relation the program does not take now fails the run.
+#[test]
+fn a_stage_reading_ws_graph_hands_its_relations_to_the_program() {
+    let (shared, rows) = staged_w_run("staged-w-shared", &[]);
+    assert!(shared.phase_runs.iter().any(|r| r.name.starts_with("staged_")), "the run is staged: {:?}", shared.phase_runs.iter().map(|r| &r.name).collect::<Vec<_>>());
+    assert_eq!(shared.stage_shared, 1, "the program takes call_of from the stage's entries");
+    assert!(!rows.is_empty(), "the program ran: {rows:?}");
+    let (apart, want) = staged_w_run("staged-w-apart", &[("RERAIL_STAGE_SHARED", "off")]);
+    assert_eq!(apart.stage_shared, 0);
+    assert_eq!(rows, want, "the same rows, call_of taken or derived again");
+}
+
 /// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the
 /// program's chunks read it from the stage's entries, cold and after an edit (the edited file's entry the stage's run
 /// just wrote), and their rows are the same.
