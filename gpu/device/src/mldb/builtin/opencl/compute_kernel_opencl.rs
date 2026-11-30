@@ -1515,6 +1515,8 @@ struct RootState {
     device: ClDevice,
     /// The fill kernel (`FILL`) and its library, compiled at the root's first fill.
     fill: Option<Result<FillKernel, String>>,
+    /// The queue's order word (`ClComputeQueue::order`), made at its first launch.
+    order: Option<ClBuffer>,
 }
 
 /// The fill and copy kernels and the library they were compiled in.
@@ -1568,7 +1570,7 @@ impl ClQueueRoot {
         let mut e = 0;
         let q = unsafe { (a.create_command_queue)(device.0.context, device.0.device, CL_QUEUE_PROFILING_ENABLE, &mut e) };
         check("clCreateCommandQueue", e)?;
-        Ok(ClQueueRoot(Arc::new(Mutex::new(RootState { q, backlog: Default::default(), device: device.clone(), fill: None }))))
+        Ok(ClQueueRoot(Arc::new(Mutex::new(RootState { q, backlog: Default::default(), device: device.clone(), fill: None, order: None }))))
     }
 
     /// The fill and copy kernels (`FILL`), compiled at the first fill or copy.
@@ -1765,11 +1767,24 @@ impl ClComputeQueue {
 
     pub fn new_bind_context<'a>(&'a self, function: &'a ClComputeFunction) -> ClBindContext<'a> {
         // The rows' parameters, then the indirect launch's counts and their first word (`GEN_OUTER_PARAMETER_GROUPS`:
-        // none, a direct launch).
-        let mut params = vec![None; function.param_sizes.len() + 2];
+        // none, a direct launch), then the queue's order word.
+        let mut params = vec![None; function.param_sizes.len() + 3];
         let n = function.param_sizes.len();
         (params[n], params[n + 1]) = (Some(Param::Null), Some(Param::Bytes(0u32.to_ne_bytes().to_vec())));
+        params[n + 2] = Some(Param::Buffer(self.order()));
         ClBindContext { queue: self, function, params, used: Vec::new() }
+    }
+
+    /// The word every launch on the queue binds and writes (the shim's `__ukl_order`), so that each launch's
+    /// arguments overlap the one's before it. A driver may order an in-order queue's kernels by their arguments
+    /// alone and run two whose arguments do not overlap at once (AMD's on the Radeon 680M): a kernel that reaches a
+    /// buffer by its address, which no argument names, then read what the kernel before it had not yet written (a
+    /// fused probe of its batch's small sort found none of its pairs). Each launch after another is a write after a
+    /// write of the word, which that driver orders, its caches made current between them, as the queue's order asks.
+    fn order(&self) -> ClBuffer {
+        let mut root = self.root.0.lock().unwrap();
+        let device = root.device.clone();
+        root.order.get_or_insert_with(|| alloc_uninitialized_array_sync::<u32>(&device, 4)).clone()
     }
 
     fn push(&self, op: impl FnOnce(&mut Enqueue) -> Result<(), String> + Send + 'static) {

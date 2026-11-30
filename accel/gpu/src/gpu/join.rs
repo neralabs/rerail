@@ -2179,6 +2179,42 @@ mod tests {
     /// others between them; 16 and 64-bit sorts) finds the host join's pairs with the filter and without it. The
     /// filter at its most words (`screen_words`' clamp, 4,000,000 rows) is the same kernel at another size: its sizes
     /// are held below, not sorted here (a sort of millions on the CPU backend took 155 s, a test's seconds many times).
+    /// A small sort in the batch's sort dispatch (`sort_all`, at most `SMALL` rows), probed in its probe dispatch
+    /// (`probe_all`): its runs are the key's distinct values, and its pairs the host join's. Sizes about a
+    /// threadgroup's rows and a group's: 1, 3, 539 and `SMALL` rows.
+    #[test]
+    fn a_fused_small_sort_and_probe_find_the_hosts_pairs() {
+        if device().is_err() || !Fused::can() {
+            return;
+        }
+        for (n, modulus) in [(1usize, 5i64), (3, 5), (539, 200), (SMALL, 3000)] {
+            let right = rows(n, 7 + n as u64, modulus, -1000);
+            let left = rows(4 * n + 100, 11 + n as u64, modulus, -1000);
+            let mut want = rerail_accel::rows::join(&[&left], &[&right]);
+            want.sort_unstable();
+            let mut distinct = right.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let _evaluation = launch::LaunchScope::enter();
+            let pass = Pass::new().unwrap();
+            let mut fused = Fused::default();
+            let (rcol, lcol) = (rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(&right[..])), rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(&left[..])));
+            let (sorted, _held) = fused.sort(vec![Column::raw(&rcol).unwrap()]).unwrap();
+            let mut arena = Arena::new(2 * left.len() + want.len(), probe_blocks(left.len())).unwrap();
+            let probed = [Column::raw(&lcol).unwrap()];
+            let one = fused.probe(&probed, &sorted, &mut arena).unwrap();
+            let mut keep = Vec::new();
+            fused.dispatch(&pass, &arena, &mut keep).unwrap();
+            pass.commit_wait().unwrap();
+            assert_eq!(sorted.runs(), distinct.len(), "{n} rows: the sort's runs");
+            assert_eq!(sorted.run_keys(), distinct, "{n} rows: the runs' keys");
+            let mut got = one.pairs(&arena).expect("the pairs fit");
+            got.sort_unstable();
+            assert_eq!(got.len(), want.len(), "{n} rows: a fused probe's pairs");
+            assert_eq!(got, want, "{n} rows: a fused probe");
+        }
+    }
+
     #[test]
     fn a_screened_probe_finds_the_hosts_pairs() {
         assert_eq!(screen_words(4_000_000), Some(1 << 19));

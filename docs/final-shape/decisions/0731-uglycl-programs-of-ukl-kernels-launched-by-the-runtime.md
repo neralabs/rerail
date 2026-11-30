@@ -909,3 +909,21 @@ slower at 32 than at 256.
 The Radeon's OpenCL fails two of `rerail-accel-gpu`'s tests (`a_levels_staged_probes_are_the_hosts_joins_batch_after_batch`:
 a probe's pairs 0 where the host has 155; `a_started_batch_of_joins_is_charged_on_a_thread_with_no_evaluation`) at
 256, and the commit before this change fails them the same way: they are not this change's.
+
+### The Radeon's fused probes: an in-order queue its driver ordered by arguments
+
+The two `rerail-accel-gpu` tests the Radeon failed (above) were one fault: a batch's fused small sort (`sort_all`)
+and its fused probe (`probe_all`), launched one after the other on an in-order queue, ran at once. Each reaches the
+sort's rows by their addresses, through its job table, and neither binds them; AMD's driver orders an in-order
+queue's kernels by their arguments alone, and the two shared none, so the probe read the sort's outputs before they
+were written and found no pairs. A sort of 1 row and a probe of 104 found 0 pairs of 19
+(`a_fused_small_sort_and_probe_find_the_hosts_pairs`, new). The sort and the probe in two submissions, or every
+launch waited for, or `AMD_SERIALIZE_KERNEL=3`, gave the pairs; a barrier (`clEnqueueBarrierWithWaitList`) between
+the launches, or each launch waiting on the event of the one before, did not.
+
+Every OpenCL kernel now takes one more hidden parameter after the group counts: the queue's order word
+(`__ukl_order`, `ClComputeQueue::order`), which every launch binds and its first work-item writes. Each launch's
+arguments then overlap the one's before it, a write after a write, and the driver orders every launch after the one
+before it, as an in-order queue asks. On the GB10 it is bound as an address, as every buffer there. Results: the
+Radeon 23 of 23 `rerail-accel-gpu` tests, 16 of 16 of the join program, 4 of 4 of the device's OpenCL; the GB10's
+OpenCL the same with host addresses and without (16, 23, 23); CUDA 16.
