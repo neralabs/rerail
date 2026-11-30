@@ -125,7 +125,7 @@ impl Arena {
         let (base, fresh) = block.try_alloc_fresh(bytes, align).ok_or_else(|| capacity(concat!(file!(), ":", line!())))?;
         for (at, len) in self.0.clear.borrow_mut().drain(..) {
             // SAFETY: the store's range lies inside the block's allocation `base..base + bytes`, the arena's alone.
-            unsafe { block.clear_where_used(base + at, len, fresh) };
+            unsafe { block.zero_where_used(base + at, len, fresh) };
         }
         let buffer = block.device_buffer(device).map_err(|_| Error::BackendFailure)?;
         let host = block.base_ptr();

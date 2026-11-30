@@ -96,7 +96,7 @@ pub fn node_bits_chunk(block: &Block, n: u32, at: impl Fn(u32) -> i64, ranked: b
     let (group, w) = unsafe {
         // Its head and groups written whole below, its ranks by the caller; its words' bits set one by one, so cleared
         // where the chunk was used before (never zeroed fresh: its pages stay untouched until written).
-        block.clear_where_used(b_at + w_at, 8 * words, b_fresh);
+        block.zero_where_used(b_at + w_at, 8 * words, b_fresh);
         *base.cast::<NodeHead>() = NodeHead { groups: groups as u32, words: words as u32, values: 0, rows: n };
         let group = std::slice::from_raw_parts_mut(base.add(g_at).cast::<NodeGroup>(), groups);
         let w = std::slice::from_raw_parts_mut(base.add(w_at).cast::<u64>(), words);
@@ -831,7 +831,7 @@ impl RelationW for Relation {
             let (offs, ids) = unsafe {
                 let p = block.ptr::<u32>(r_at);
                 // The counts are added to: clear where used; the rows are written each.
-                block.clear_where_used(r_at, 4 * v1, r_fresh);
+                block.zero_where_used(r_at, 4 * v1, r_fresh);
                 (std::slice::from_raw_parts_mut(p, v1), std::slice::from_raw_parts_mut(p.add(v1), n as usize))
             };
             let rank = &*rank;
@@ -910,7 +910,7 @@ impl RelationW for Relation {
         // SAFETY: the chunk was just allocated, this index's alone until it is marked built.
         unsafe {
             // Its bits are set one by one: clear where the chunk was used before.
-            block.clear_where_used(w_at, 8 * words, w_fresh);
+            block.zero_where_used(w_at, 8 * words, w_fresh);
             let mut key = [0i64; MAX_KEY];
             for id in 0..n {
                 for (k, &c) in key.iter_mut().zip(cols) {
@@ -997,33 +997,33 @@ impl RelationW for Relation {
             let (offs_at, rows_at) = if let Some(d) = reused {
                 let d = &self.indexes.as_slice()[d];
                 let (o, r) = (block.offset_of(d.offs.as_ptr()), block.offset_of(d.rows.as_ptr()));
-                block.clear_where_used(o, ob, false);
+                block.zero_where_used(o, ob, false);
                 (o, r)
             } else if self.flags.load(Acquire) & REWRITTEN != 0 {
                 let (o, fresh) = block.try_alloc_chunk_fresh(ob, 8)?;
                 if n == 0 {
                     // No rows, no room for them: a span of none points nowhere (`RelSpan::set_bits`), and gives none back.
-                    block.clear_where_used(o, ob, fresh);
+                    block.zero_where_used(o, ob, fresh);
                     (o, o)
                 } else {
                     let Some(r) = block.try_alloc_chunk(rb, 8) else {
                         block.free_chunk(o, ob);
                         return None;
                     };
-                    block.clear_where_used(o, ob, fresh);
+                    block.zero_where_used(o, ob, fresh);
                     (o, r)
                 }
             } else {
                 let (o, _, fresh) = block.try_alloc_chunk_fit_fresh(ob, 8)?;
                 if n == 0 {
-                    block.clear_where_used(o, ob, fresh);
+                    block.zero_where_used(o, ob, fresh);
                     (o, o)
                 } else {
                     let Some((r, _)) = block.try_alloc_chunk_fit(rb, 8) else {
                         block.free_chunk_fit(o, block.fit_kept(ob));
                         return None;
                     };
-                    block.clear_where_used(o, ob, fresh);
+                    block.zero_where_used(o, ob, fresh);
                     (o, r)
                 }
             };

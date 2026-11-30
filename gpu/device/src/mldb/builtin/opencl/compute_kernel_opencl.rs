@@ -474,6 +474,13 @@ impl std::fmt::Debug for ClDevice {
 }
 
 impl ClDevice {
+    /// What its memory is to the host (`device::MemoryKind`): the host's, read in place (a device that shares the
+    /// host's memory and reads its pages as they lie), or the driver's own image of each buffer, made current only at a
+    /// submission's start and end (`synced`): no coherent host access, so a block's copy there is a replica.
+    pub fn memory(&self) -> crate::device::MemoryKind {
+        if self.0.synced { crate::device::MemoryKind::Private } else { crate::device::MemoryKind::Unified }
+    }
+
     /// The OpenCL device (the module's notes say which), or why there is none.
     pub fn open() -> Result<ClDevice, String> {
         let a = api()?;

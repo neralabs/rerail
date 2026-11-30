@@ -83,6 +83,12 @@ impl Parts {
         Ok(Parts { id, n })
     }
 
+    /// The parts block `id`, not yet read, as at most `cap` partitions (its room): what a launch queued behind its
+    /// writer takes (AD-002); `len` is then the bound.
+    pub fn bounded(id: BlockId, cap: usize) -> Parts {
+        Parts { id, n: cap }
+    }
+
     pub fn id(&self) -> BlockId {
         self.id
     }
@@ -117,6 +123,11 @@ pub fn drop_parts(ops: &Runner, dir: &mut Directory, head: BlockId, parts: &Part
     let mut p = [0u8; DropP::SIZE];
     DropP { head: u64::from(head.0), diff: i64::from(diff) }.write(&mut p);
     ops.run(dir, &DROP_PARTS, &[head, parts.id(), runs], &p, Tiling::WHOLE)?;
+    // In an open batch the rows it pushed are not read: its caller counts its runs' rows once the batch is done
+    // (AD-002).
+    if dir.puts_checks_off() {
+        return Ok(0);
+    }
     Ok(u64::from(Runs::new(dir.read("drop_parts", &[runs])?.block(0)).head.claimed - before))
 }
 

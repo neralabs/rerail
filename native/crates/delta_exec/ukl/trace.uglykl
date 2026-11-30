@@ -687,8 +687,9 @@ UKL_INLINE void phase_freeze(Src s, Blk out) {
 
 // `sketch`, a column a threadgroup: its sketch of the state the layer ends, the layer below's with its rows added and
 // its kills taken, worked in the scratch slot's region of the column, settled into the layer's block. The arrays its
-// kept bytes decode into are cleared, and its bytes counted and written, across the group; one thread decodes them and
-// adds and takes the rows in their order (the twin's, `layer_write::sketch_change`).
+// kept bytes decode into are cleared, and its bytes counted and written, across the group; one thread decodes them; the
+// rows are added and the kills taken across the group as the twin's order has them (`sk_group_add`,
+// `sk_group_remove`; the twin's `layer_write::sketch_change`).
 UKL_INLINE void phase_sketch(Src s, Blk out, Blk scratch_blk, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch, UKL_LOCAL uint32_t* sh, UKL_GLOBAL uint32_t* meter __UKL_PARAMS) {
     Sk k = (Sk)(scratch_blk + ((BODY_AT + 63u) & ~63u) + c * SKETCH_WORK);
     CBlk bb = 0;
@@ -707,10 +708,10 @@ UKL_INLINE void phase_sketch(Src s, Blk out, Blk scratch_blk, uint32_t c, uint32
     if (lid == 0u) {
         sk_clear(k);
         if (from != NONE && !sk_decode_cleared(k, bb, from, end)) sk_clear(k);
-        for (uint32_t i = 0u, n = rel_own_len(out, rows); i < n; i++) sk_add(k, rel_own(out, rows, i, c), 1u);
-        for (uint32_t j = 0u, n = rel_own_len(out, gone); j < n; j++) sk_remove(k, state_get(s.t, s.below, (uint32_t)rel_own(out, gone, j, 1u), c), 1u);
     }
-    ukl_tg_barrier();
+    ukl_tg_barrier_device();
+    sk_group_add(k, out, rows, c, lid, lsz, scratch __UKL_ARGS);
+    sk_group_remove(k, s.t, s.below, out, gone, c, lid, lsz, scratch __UKL_ARGS);
     uint32_t len = sk_group_emit(k, 0, 0u, lid, lsz, scratch __UKL_ARGS);
     if (lid == 0u) sh[0] = claim(meter, T_OUT, len, 8u);
     ukl_tg_barrier();
@@ -895,6 +896,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
         TR;                                                                                                         \
         if (!refused(w)) phase_freeze(s, out);                                                                      \
         phase_seal(s, w, out, CONTROL);                                                                             \
+        if (refused(w)) FAULT(DELTA_REFUSED | U32(w.b, W_REFUSED));                                                 \
     }
 
 #define CONS true

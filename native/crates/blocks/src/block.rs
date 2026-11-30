@@ -135,6 +135,10 @@ pub struct Extent {
     pub kind: std::sync::atomic::AtomicU32,
     /// The file it is mapped from (`Block::map_file`): what a join capture names in place of copying its bytes.
     pub path: std::sync::OnceLock<std::path::PathBuf>,
+    /// The host's bytes are behind a device's copy of the block (its region's, 0440 §7.2): a read of them in place
+    /// (`bytes`) would see an old version. Its region sets and clears it as versions move; a host read goes through
+    /// the region, which brings the bytes it names (`Region::sync_host`, `sync_host_range`).
+    pub host_stale: std::sync::atomic::AtomicBool,
 }
 
 impl Extent {
@@ -395,7 +399,7 @@ impl Block {
     ///
     /// # Safety
     /// `at..at + len` is the caller's, in this block.
-    pub unsafe fn clear_where_used(&self, at: usize, len: usize, fresh: bool) {
+    pub unsafe fn zero_where_used(&self, at: usize, len: usize, fresh: bool) {
         if !fresh {
             unsafe { std::ptr::write_bytes(self.base.add(at), 0, len) };
         }
@@ -829,6 +833,7 @@ impl Block {
     #[inline]
     pub fn bytes(&self, start: usize, end: usize) -> &[u8] {
         assert!(start <= end && end <= self.used());
+        assert!(!self.is_host_stale(), "a read in place of a block whose host bytes are behind a device's copy: read it through its region (sync_host_range)");
         unsafe { std::slice::from_raw_parts(self.base.add(start), end - start) }
     }
 
@@ -837,16 +842,47 @@ impl Block {
         self.alloc(0, align)
     }
 
-    /// Freezes: the length, then the state, written last. A file block is truncated to its length. An anonymous
-    /// block is made read-only, so a write after freeze faults instead of changing what readers see.
-    pub fn freeze(mut self) -> Frozen {
-        self.drop_free_list();
+    /// Whether its memory is a file's (a kept block, a journal's): the host's bytes are what its file holds.
+    pub fn is_file(&self) -> bool {
+        self.file.is_some() || self.mapped
+    }
+
+    /// Whether its host bytes are behind a device's copy (`Extent::host_stale`).
+    #[inline]
+    pub fn is_host_stale(&self) -> bool {
+        self.ext.host_stale.load(Relaxed)
+    }
+
+    /// Marks its host bytes behind a device's copy, or current again (its region's, as versions move).
+    pub fn set_host_stale(&self, stale: bool) {
+        self.ext.host_stale.store(stale, Relaxed);
+    }
+
+    /// Its frozen length and state, written into its header: at its freeze, and again after a device's copy is
+    /// brought into host bytes that were behind (the copy's header was the open block's).
+    pub fn stamp_frozen(&self) {
         let len = self.used();
+        // SAFETY: a frozen block's header is written only here, by its freeze or its region's download, under the
+        // region's lock or before any reader exists; its pages are writable (a block frozen behind is not protected).
         unsafe {
-            let h = self.header_mut();
+            let h = &mut *(self.base as *mut Header);
             h.length = len as u64;
             fence(Release);
             std::ptr::write_volatile(&mut h.state, FROZEN);
+        }
+    }
+
+    /// Freezes: the length, then the state, written last. A file block is truncated to its length. An anonymous
+    /// block is made read-only, so a write after freeze faults instead of changing what readers see. A block whose
+    /// host bytes are behind a device's copy (`is_host_stale`) is frozen as a record: read-only from now on, its pages
+    /// left writable for the download that brings its bytes, which stamps its header (`stamp_frozen`).
+    pub fn freeze(mut self) -> Frozen {
+        self.drop_free_list();
+        let len = self.used();
+        let behind = self.is_host_stale();
+        assert!(!(behind && self.file.is_some()), "a file block frozen with its bytes on a device: bring them to the host first");
+        if !behind {
+            self.stamp_frozen();
         }
         if let Some(f) = &self.file {
             cut(f, len as u64).expect("truncate a journal block");
@@ -866,7 +902,9 @@ impl Block {
                 self.reserved = keep;
                 self.ledger.resized(keep);
             }
-            unsafe { crate::mem::protect_read(self.base, self.reserved) };
+            if !behind {
+                unsafe { crate::mem::protect_read(self.base, self.reserved) };
+            }
         }
         let mut b = self;
         // Unix: nothing is left to truncate, and the mapping outlives the file's descriptor: it is closed.

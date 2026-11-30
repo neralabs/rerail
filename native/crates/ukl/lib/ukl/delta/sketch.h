@@ -5,6 +5,7 @@
 #pragma once
 #include <ukl/delta/op.h>
 #include <ukl/reads/relation.h>
+#include <ukl/group.h>
 
 #define SK_NO_VALUE (-1ll)
 #define SK_PAST 0xFFFFFFFFFFFFFFFFull
@@ -562,3 +563,115 @@ UKL_INLINE uint32_t sk_group_emit(Sk w, Blk b, uint32_t at, uint32_t lid, uint32
     return sk_group_steps(counts, len, b, at, pos, lid, lsz, scratch __UKL_ARGS);
 }
 
+
+// ---- its rows, by a threadgroup ------------------------------------------------------------------------------------
+//
+// A column's rows added, then its kills taken, as `sk_add` and `sk_remove` do them in order (the twin's), by the
+// threads of a group in rounds of a row a thread. What is commutative runs on every thread at once, by atomics on the
+// working sketch: the registers' maxima, the buckets' counters, the rank counts (the ranks form, the last: none leaves
+// it) and a page's counts while every value of the round lies in the page. A round that may change the form (a value
+// outside the page, the few values, a label set: their bytes follow the order rows came in) runs on one thread, in
+// order.
+
+UKL_INLINE void sk_atomic_add(CLIF_BLOCK_SPACE uint32_t* p, uint32_t v) { ukl_atomic_add((UKL_GLOBAL uint32_t*)p, v); }
+// Register `r` raised to `rho` by a CAS of the word holding it (four registers a word).
+UKL_INLINE void sk_atomic_register(Sk w, uint32_t r, uint32_t rho) {
+    UKL_GLOBAL uint32_t* word = (UKL_GLOBAL uint32_t*)(w->registers + (r & ~3u));
+    uint32_t at = 8u * (r & 3u);
+    for (uint32_t was = *word;;) {
+        if ((was >> at & 0xFFu) >= rho) return;
+        uint32_t got = ukl_atomic_cas(word, was, (was & ~(0xFFu << at)) | (rho << at));
+        if (got == was) return;
+        was = got;
+    }
+}
+// A count less one, never below 0 (a CAS), as `sk_remove` takes a rank count.
+UKL_INLINE void sk_atomic_less(CLIF_BLOCK_SPACE uint32_t* p) {
+    UKL_GLOBAL uint32_t* q = (UKL_GLOBAL uint32_t*)p;
+    for (uint32_t was = *q; was != 0u;) {
+        uint32_t got = ukl_atomic_cas(q, was, was - 1u);
+        if (got == was) return;
+        was = got;
+    }
+}
+
+// One row of `v` added in the ranks form or a page holding it, by atomics: in a page, its square's growth.
+UKL_INLINE uint64_t sk_add_shared(Sk w, int64_t v) {
+    uint64_t h = sk_hash(v);
+    uint32_t r = sk_reg(h), rho = sk_rho(h);
+    sk_atomic_register(w, r, rho);
+    sk_atomic_add((CLIF_BLOCK_SPACE uint32_t*)&w->counters[sk_bucket(h)], (uint32_t)sk_sign(h));
+    if (w->form == SK_RANKS_FORM) {
+        sk_atomic_add(&w->ranks[sk_cell(r, rho)], 1u);
+        return 0u;
+    }
+    uint64_t n = ukl_atomic_add((UKL_GLOBAL uint32_t*)&w->page[sk_page_at(w, v)], 1u);
+    return 2u * n + 1u;
+}
+
+// The rows `from..to` of column `c` of relation `rel` of `b` added in order (one thread: a call, so that in vector
+// code its one lane runs the function's scalar version).
+UKL_INLINE void sk_add_rows(Sk w, CBlk b, uint32_t rel, uint32_t c, uint32_t from, uint32_t to) {
+    for (uint32_t i = from; i < to; i++) sk_add(w, rel_own(b, rel, i, c), 1u);
+}
+
+// The rows of column `c` of relation `rel` of `b` added (`sk_add` of each, in order), by the group.
+UKL_INLINE void sk_group_add(Sk w, CBlk b, uint32_t rel, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
+    uint32_t n = rel_own_len(b, rel);
+    for (uint32_t base = 0u; base < n; base += lsz) {
+        uint32_t i = base + lid, form = (uint32_t)w->form;
+        int64_t v = i < n ? rel_own(b, rel, i, c) : 0;
+        bool fits = form == SK_RANKS_FORM || (form == SK_PAGE_FORM && (i >= n || sk_page_at(w, v) != NONE));
+        bool all = ukl_tg_agree(ukl_tg_min(fits ? 1u : 0u, lid, lsz, scratch __UKL_ARGS), lid, scratch) != 0u;
+        if (all) {
+            uint64_t sq = i < n ? sk_add_shared(w, v) : 0u;
+            // A square's growth is under 2^33: its low 16 bits and the rest summed apart, each under 32 bits.
+            uint32_t lo = ukl_tg_sum((uint32_t)(sq & 0xFFFFu), lid, lsz, scratch __UKL_ARGS);
+            uint32_t hi = ukl_tg_sum((uint32_t)(sq >> 16), lid, lsz, scratch __UKL_ARGS);
+            uint32_t fresh = ukl_tg_sum(sq == 1u ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+            if (lid == 0u) {
+                w->rows += (n - base < lsz ? n - base : lsz);
+                if (form == SK_PAGE_FORM) {
+                    w->page_sq += (uint64_t)lo + ((uint64_t)hi << 16);
+                    w->page_ndv += fresh;
+                }
+            }
+        } else if (lid == 0u) {
+            sk_add_rows(w, b, rel, c, base, n - base < lsz ? n : base + lsz);
+        }
+        ukl_tg_barrier_device();
+    }
+}
+
+// The kills `from..to` of `gone` (their ids at column 1 of relation `rel` of `b`) taken from column `c` of the state
+// `below` of `t`, in order (one thread).
+UKL_INLINE void sk_remove_rows(Sk w, CBlk t, uint32_t below, CBlk b, uint32_t rel, uint32_t c, uint32_t from, uint32_t to) {
+    for (uint32_t j = from; j < to; j++) sk_remove(w, state_get(t, below, (uint32_t)rel_own(b, rel, j, 1u), c), 1u);
+}
+
+// The kills taken (`sk_remove` of each, in order), by the group. In the ranks form a kill takes a row, a bucket's count
+// and a rank count (to 0 at the least), each by an atomic, while rows are left (the first ones, in order, as the
+// twin's do while it has rows); then each register at most the ranks' last is its ranks' highest again, which is what
+// the twin's lowering of it, kill by kill, ends at. In any other form, one thread in order.
+UKL_INLINE void sk_group_remove(Sk w, CBlk t, uint32_t below, CBlk b, uint32_t rel, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
+    uint32_t n = rel_own_len(b, rel);
+    if (n == 0u) return;
+    if (w->form != SK_RANKS_FORM) {
+        if (lid == 0u) sk_remove_rows(w, t, below, b, rel, c, 0u, n);
+        ukl_tg_barrier_device();
+        return;
+    }
+    uint64_t rows = w->rows;
+    uint32_t take = rows < (uint64_t)n ? (uint32_t)rows : n;
+    for (uint32_t j = lid; j < take; j += lsz) {
+        uint64_t h = sk_hash(state_get(t, below, (uint32_t)rel_own(b, rel, j, 1u), c));
+        sk_atomic_add((CLIF_BLOCK_SPACE uint32_t*)&w->counters[sk_bucket(h)], (uint32_t)(-sk_sign(h)));
+        sk_atomic_less(&w->ranks[sk_cell(sk_reg(h), sk_rho(h))]);
+    }
+    ukl_tg_barrier_device();
+    if (lid == 0u) w->rows = rows - take;
+    if (take != 0u)
+        for (uint32_t r = lid; r < SKETCH_REGISTERS; r += lsz)
+            if (w->registers[r] <= SKETCH_RANKS) w->registers[r] = sk_register(w, r);
+    ukl_tg_barrier_device();
+}

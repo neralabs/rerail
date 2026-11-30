@@ -225,6 +225,17 @@ pub fn transfer_to_device_immutable<T: crate::Pod>(device: &CpuDevice, data: &[T
     b
 }
 
+/// `dst.len()` bytes of `buffer` from `offset` into `dst` (its writers completed): the CPU device's memory of its own,
+/// as a discrete GPU's is (`alloc_private`'s, a forced replica's).
+pub fn copy_to_host_sync(buffer: &CpuBuffer, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    if offset + dst.len() as u64 > buffer.length() {
+        return Err(format!("a read of {} bytes at {offset} past a buffer of {}", dst.len(), buffer.length()));
+    }
+    // SAFETY: the range lies in the buffer, and its writers completed.
+    unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+    Ok(())
+}
+
 /// `transferToHostSync`: the first `length` elements (the work writing them must have completed).
 pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &CpuBuffer, length: usize) -> Vec<T> {
     assert!(length * std::mem::size_of::<T>() <= buffer.length() as usize);

@@ -451,7 +451,7 @@ impl<C: CacheBody> CacheW<C> {
     /// not hold the run's before.
     pub fn write(&mut self, cx: &mut Cx<'_>) -> Result<BlockId, String> {
         if !self.begun {
-            self.cache.open(cx.ops, cx.dir, self.from)?;
+            self.cache.begin(cx.ops, cx.dir, self.from)?;
             self.begun = true;
         }
         Ok(self.cache.0)
@@ -746,6 +746,9 @@ impl Instance {
                     over = true;
                 }
             }
+            // The rows its launches' checks counted once they were done (AD-002): the outputs' reads above waited for
+            // them. An attempt run again counts none of its own.
+            let (late_read, late_written) = cx.dir.take_late();
             if over {
                 release(cx.dir, &out, &asks);
                 again += 1;
@@ -772,6 +775,8 @@ impl Instance {
                 self.changed_within(cx.dir, ins, want, &outs_before)?;
             }
             let mut work = work;
+            work.rows_read += late_read;
+            work.rows_written += late_written;
             if again > 0 {
                 work.excess.push((OUTGROWN, again));
             }
@@ -1153,7 +1158,15 @@ impl Bench {
 
     /// A bench in the run's memory whose operations `ops` runs (a device's runner, `Runner::on`).
     pub fn on(ops: Runner) -> Bench {
-        Bench { ops, dir: Directory::default(), blobs: BlobRows::new() }
+        let dir = match ops.memory() {
+            Some(m) => Directory::default().with_memory(m),
+            None => Directory::default(),
+        };
+        let dir = match ops.budget() {
+            Some(b) => dir.with_device_budget(b),
+            None => dir,
+        };
+        Bench { ops, dir, blobs: BlobRows::new() }
     }
 
     /// A bench over the kept blocks in folder `kept` (a store's, `files::Store::kept`): each mapped where it lies, at

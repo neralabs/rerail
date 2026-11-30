@@ -349,6 +349,12 @@ fn sort_first<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
     let n = v.src.n();
     set_word::<u64>(v.work, W_WIDTH, CHUNK as u64);
     set_word::<u64>(v.work, W_WHICH, 0);
+    // The words later steps read before they write them, set here as the kernel's `sort_items` sets its own: the work
+    // is handed out as it was, never zeroed (7b87c5887c).
+    set_word::<u64>(v.work, W_REFUSED, 0);
+    set_word::<u64>(v.work, W_SCAN, 0);
+    set_word::<u64>(v.work, W_SCAN + 8, 0);
+    set_word::<u64>(v.work, W_NPART, 0);
     let a = words_mut::<u32>(v.work, v.w.perm_a, n);
     for k in t.items() {
         for (i, p) in a.iter_mut().enumerate().take(((k + 1) * CHUNK).min(n)).skip(k * CHUNK) {

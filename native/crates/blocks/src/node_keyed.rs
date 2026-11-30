@@ -80,7 +80,7 @@ impl NodeKeyed {
         // the bits (set one by one) clear where the block's memory was used before.
         unsafe {
             NodeKeyed::write_empty(p);
-            block.clear_where_used(bits, 8 * words.max(1), fresh);
+            block.zero_where_used(bits, 8 * words.max(1), fresh);
             let bits: *mut u64 = block.ptr(bits);
             (*p).nodes = nodes;
             (*p).form = form;

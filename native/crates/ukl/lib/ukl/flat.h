@@ -17,6 +17,7 @@
 
 #pragma once
 #include <ukl/bits.h>
+#include <ukl/reads/relation.h>
 
 // An arena's header (`ArenaHead`, 32 bytes): its magic, bucket, top (its claims' bytes, counting on past its cap),
 // cap, first failure's part plus one, that failure's need, round. Its claims start past it.
@@ -150,11 +151,10 @@ UKL_INLINE void ukl_flat_chain_push(UKL_GLOBAL uint8_t* r, uint32_t c, uint32_t 
 // ---- a 32-bit map (`MapHead`, 32 bytes): keys, values, mask, probe bound, length, part, empty key ----------------
 
 // A value's hash in a table, as `hash_word` makes it: the CLIF's `rel_key_mix` from the seed
-// (`rerail_delta_core::hash::mix`), its low 32 bits.
+// (`rerail_delta_core::hash::mix`, the one definition; its block and slot unread), its low 32 bits.
 UKL_INLINE uint32_t ukl_flat_hash_i64(int64_t x)
 {
-    uint64_t h = (0x243F6A8885A308D3ull ^ (uint64_t)x) * 0x9E3779B97F4A7C15ull;
-    return (uint32_t)(h ^ (h >> 29));
+    return (uint32_t)clif_rel_key_mix(0, 0u, 0x243F6A8885A308D3ull, (uint64_t)x);
 }
 
 // A key's hash (`Word::hash`).

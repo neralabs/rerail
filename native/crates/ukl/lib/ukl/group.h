@@ -40,6 +40,19 @@ UKL_INLINE uint32_t ukl_tg_sum(uint32_t v, uint32_t lid, uint32_t lsz, UKL_LOCAL
     return t;
 }
 
+// Thread 0's `v`, in every thread, read back from group memory: a value agreed across the group (a load at one
+// address), which a loop or a branch over a barrier may turn on (decision 0567 §3). A reduction's or a scan's total
+// is only the same in each SIMD group; `ukl_tg_agree` of it is the group's.
+UKL_INLINE uint32_t ukl_tg_agree(uint32_t v, uint32_t lid, UKL_LOCAL uint32_t* scratch)
+{
+    if (lid == 0u)
+        scratch[0] = v;
+    ukl_tg_barrier();
+    uint32_t r = scratch[0];
+    ukl_tg_barrier();
+    return r;
+}
+
 // The group's least `v` (unsigned), in every thread: a thread with none passes `UINT32_MAX`.
 UKL_INLINE uint32_t ukl_tg_min(uint32_t v, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS)
 {

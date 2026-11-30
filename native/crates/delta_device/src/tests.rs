@@ -238,7 +238,7 @@ UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]",
 #[test]
 fn every_ukl_version_checks_against_its_twin() {
     device();
-    let gpu = Gpu::host().expect("the tests' device");
+    let gpu = Gpu::new().expect("the tests' device");
     Runner::on(Box::new(gpu)).unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -252,17 +252,58 @@ fn the_boot_run_on_the_device_or_mixed_is_the_cpus() {
     let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-{}-{name}", std::process::id()));
     let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
     assert!(want.iter().map(|r| r.len()).sum::<usize>() > 0, "l0 has a K-form");
-    let on = Runner::on(Box::new(Gpu::host().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
     let got = cold_k_form(&mut Bench::on(on), &base("device")).unwrap_or_else(|e| panic!("{e}"));
     assert!(got == want, "the device's K-form is the CPU's");
     for seed in 1..=3u64 {
-        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::host().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
+        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
         let got = cold_k_form(&mut bench, &base(&format!("mixed-{seed}"))).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         let [cpu, dev] = bench.ops.mixed_launches().expect("a mixed runner");
         eprintln!("seed {seed}: {cpu} launches on the CPU, {dev} on the device");
         assert!(cpu > 0 && dev > 0, "seed {seed}: launches on both ({cpu} on the CPU, {dev} on the device)");
         assert!(got == want, "seed {seed}: a mixed run's K-form is the CPU's ({cpu} launches on the CPU, {dev} on the device)");
     }
+}
+
+/// AD-003's residency (R4): the boot run on a device in a memory domain of its own (replicas forced, as on a discrete
+/// card) finds what the CPU finds. Every block a launch reaches is placed in the device's memory as the launch reaches
+/// it (`Directory::place`), no flush or launch end brings one back, and what moves to the host is only what a host use
+/// names (`Directory::moved`): fewer bytes than the blocks the device holds.
+#[test]
+fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
+    use rerail_delta_exec::boot::cold_k_form;
+    use rerail_delta_exec::contract::Bench;
+    device();
+    let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-replicas-{}-{name}", std::process::id()));
+    let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::discrete(1).expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut bench = Bench::on(on);
+    let got = cold_k_form(&mut bench, &base("replicas")).unwrap_or_else(|e| panic!("{e}"));
+    let ((placed, held), (moves, moved)) = (bench.dir.placings(), bench.dir.moved());
+    eprintln!("replicas: {placed} placed ({held} bytes reserved); {moves} moves to the host, {moved} bytes");
+    assert!(got == want, "the K-form on replicas is the CPU's");
+    assert!(placed > 0, "the device's launches placed their blocks in its memory");
+    assert!(moves > 0, "the host's reads brought what they name");
+    assert!(moved < held, "only what the host reads moves: {moved} bytes of {held}");
+}
+
+/// AD-003's R6 on the device: the boot run on replicas within a budget far below what it places (the copies least
+/// recently reached evicted, an owner's version brought to the host first) finds what the CPU finds.
+#[test]
+fn the_boot_run_on_replicas_within_a_small_budget_is_the_cpus() {
+    use rerail_delta_exec::boot::cold_k_form;
+    use rerail_delta_exec::contract::Bench;
+    device();
+    let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-budget-{}-{name}", std::process::id()));
+    let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::discrete(1).expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut bench = Bench::on(on);
+    bench.dir = std::mem::take(&mut bench.dir).with_device_budget(192 << 20);
+    let got = cold_k_form(&mut bench, &base("budget")).unwrap_or_else(|e| panic!("{e}"));
+    let ((placed, held), (evicted, freed), (moves, moved)) = (bench.dir.placings(), bench.dir.evicted(), bench.dir.moved());
+    eprintln!("budget 192 MB: {placed} placed ({held} bytes); {evicted} evicted ({freed} bytes); {moves} moves, {moved} bytes");
+    assert!(got == want, "the K-form within the budget is the CPU's");
+    assert!(evicted > 0, "the budget evicted copies");
 }
 
 /// The harness's laws for L1 over l0's chain of edits on disk (`harness_over_edits`: L1, L2, L3, L4 and L5, its cache
@@ -273,12 +314,12 @@ fn the_harness_passes_l1_over_edits_of_l0_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
     device();
     let base = |name: &str| std::env::temp_dir().join(format!("rerail-harness-{}-{name}", std::process::id()));
-    let on = Runner::on(Box::new(Gpu::host().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
     let mut bench = Bench::on(on);
     harness_over_edits(&mut bench, &base("device"), false, 1..=2).unwrap_or_else(|e| panic!("the device: {e}"));
     harness_over_edits(&mut bench, &base("device-want"), true, 4..=4).unwrap_or_else(|e| panic!("the device, a want: {e}"));
     for seed in 1..=2u64 {
-        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::host().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
+        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
         harness_over_edits(&mut bench, &base(&format!("mixed-{seed}")), seed == 2, seed..=seed).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         let [cpu, dev] = bench.ops.mixed_launches().expect("a mixed runner");
         assert!(cpu > 0 && dev > 0, "seed {seed}: launches on both ({cpu} on the CPU, {dev} on the device)");
@@ -305,15 +346,15 @@ fn the_laws_hold_on_the_device_or_mixed() {
         (c.same_as_cold, (c.touched.asked, c.touched.launches, c.touched.work), among, edits, l8)
     };
     // D5 holds on each (its driver refuses where it breaks).
-    for (name, b) in [("the device", Runner::on(Box::new(Gpu::host().expect("the tests' device")))), ("mixed", Runner::mixed(Box::new(Gpu::host().expect("the tests' device")), 9))] {
+    for (name, b) in [("the device", Runner::on(Box::new(Gpu::new().expect("the tests' device")))), ("mixed", Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 9))] {
         let mut bench = Bench::on(b.unwrap_or_else(|e| panic!("{e}")));
         rerail_delta_exec::laws::demand_moves(&mut bench, &base(&format!("{name}-d5"))).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     let want = laws(&mut Bench::new().unwrap(), "cpu");
     assert!(want.0.iter().all(|&s| s), "the CPU's runs are the cold composed runs");
-    let on = Runner::on(Box::new(Gpu::host().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(laws(&mut Bench::on(on), "device"), want, "the device's are the CPU's");
-    let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::host().expect("the tests' device")), 7).unwrap_or_else(|e| panic!("{e}")));
+    let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 7).unwrap_or_else(|e| panic!("{e}")));
     assert_eq!(laws(&mut bench, "mixed"), want, "a mixed runner's are the CPU's");
     let [cpu, dev] = bench.ops.mixed_launches().expect("a mixed runner");
     assert!(cpu > 0 && dev > 0, "launches on both ({cpu} on the CPU, {dev} on the device)");
@@ -344,10 +385,10 @@ fn the_boot_runs_as_a_delta_on_the_device_or_mixed() {
             assert_eq!(g.before.as_ref() == Some(&g.after), w.before.as_ref() == Some(&w.after), "{name}, run {k}: the identity where the CPU's is");
         }
     };
-    let on = Runner::on(Box::new(Gpu::host().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
     same("the device", &chain(&mut Bench::on(on), "device"));
     for seed in 1..=3u64 {
-        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::host().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
+        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
         let runs = chain(&mut bench, &format!("mixed-{seed}"));
         let [cpu, dev] = bench.ops.mixed_launches().expect("a mixed runner");
         assert!(cpu > 0 && dev > 0, "seed {seed}: launches on both ({cpu} on the CPU, {dev} on the device)");
@@ -366,7 +407,7 @@ fn the_boot_run_on_the_device_repeated() {
     let n: usize = std::env::var("RERAIL_BOOT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let base = std::env::temp_dir().join(format!("rerail-boot-device-profile-{}", std::process::id()));
     let t = std::time::Instant::now();
-    let mut ops = Runner::on(Box::new(Gpu::host().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut ops = Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
     eprintln!("the device's runner: {:?}", t.elapsed());
     let t = std::time::Instant::now();
     for k in 0..n {
@@ -382,8 +423,8 @@ fn the_boot_run_on_the_device_repeated() {
 fn benches(seed: u64) -> [(&'static str, rerail_delta_exec::contract::Bench); 2] {
     use rerail_delta_exec::contract::Bench;
     [
-        ("the device", Bench::on(Runner::on(Box::new(Gpu::host().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
-        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::host().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")))),
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")))),
     ]
 }
 

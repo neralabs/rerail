@@ -211,7 +211,7 @@ impl RowsW for Rows {
                         let this = block.ptr::<crate::col::IntCol>(at);
                         crate::col::IntCol::write_empty(this);
                         let head = std::mem::size_of::<crate::col::IntCol>();
-                        block.clear_where_used(at + head, bytes - head, fresh);
+                        block.zero_where_used(at + head, bytes - head, fresh);
                         let words = block.ptr::<u8>(at).add(std::mem::size_of::<crate::col::IntCol>()).cast::<u64>();
                         let (data, runs) = <crate::col::IntCol as crate::col::IntColW>::lay_out_at(this, block, words, choice);
                         crate::col::write(choice, vals, data, runs, dict);

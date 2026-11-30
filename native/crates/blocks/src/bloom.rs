@@ -48,7 +48,7 @@ impl BloomW for Bloom {
         // SAFETY: both chunks are this block's, just taken, and nothing else holds them: its bits are set one by one,
         // so they are written clear where the chunk was used before.
         unsafe {
-            block.clear_where_used(w, 8 * words, fresh);
+            block.zero_where_used(w, 8 * words, fresh);
             block.span(&raw const (*desc).words, block.ptr::<u64>(w), words);
         }
         Some(at)

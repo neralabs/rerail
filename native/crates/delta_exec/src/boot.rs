@@ -500,6 +500,9 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
     }
     docs.world.begin();
     let mut leaves = docs.world.leaves_w(&mut bench.dir);
+    // The run's device launches queued as one command between the host's points (AD-001): flushed where the host
+    // reads what they wrote, and at the run's end.
+    bench.ops.open_batch(&bench.dir);
     let ran = (|| {
         // The blobs of slabs the residency retired or dropped since, forgotten (their documents load again).
         bench.blobs.forget_dead(&bench.ops, &mut bench.dir)?;
@@ -564,8 +567,9 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
     })();
     // The leaves the run read, its layer of the world's leaves (D3: misses too).
     let committed = docs.world.commit_leaves(&bench.ops, &mut bench.dir, leaves);
+    let flushed = bench.dir.close_batch();
     docs.world.end();
-    let ran = committed.and(ran);
+    let ran = committed.and(flushed).and(ran);
     // An execution ended: the residency drops everything `DROP_AFTER` from now, unless another run comes first.
     bench.dir.executed();
     let (doc, work, count) = ran?;

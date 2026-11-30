@@ -4,13 +4,12 @@
 // trusts only the count it reads.
 #pragma once
 #include <ukl/delta/text.h>
+#include <ukl/reads/relation.h>
 
 // A text's hash, as `rerail_blocks::hash_bytes` makes it: its bytes as little-endian words from a seed, the last
-// zero-padded, then its length.
-UKL_INLINE uint64_t atom_mix(uint64_t h, uint64_t v) {
-    h = (h ^ v) * 0x9E3779B97F4A7C15ull;
-    return h ^ (h >> 29);
-}
+// zero-padded, then its length, each folded in by the key mix (`rerail_delta_core::hash::mix`, the one definition:
+// the CLIF's `rel_key_mix`, its block and slot unread).
+UKL_INLINE uint64_t atom_mix(uint64_t h, uint64_t v) { return clif_rel_key_mix(0, 0u, h, v); }
 UKL_INLINE uint64_t atom_hash(Text x) {
     uint64_t h = 0x243F6A8885A308D3ull, w = 0u;
     uint32_t at = x.at, u, n, len = 0u;

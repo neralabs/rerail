@@ -29,6 +29,11 @@ comment's mark on a line or the line above.
 | `engine-no-git-processes` | Decision 0497: gix, never a git process | Steer | 0 |
 | `engine-no-machine-paths` | AGENTS.md: no machine's details in the tree: no home directory in a literal, tests included | Steer | 0 |
 | `engine-no-language-labels` | No language knowledge in the generic layers (the user, 2026-11-26; REVIEW.md) | Steer | 0 |
+| `engine-host-reads-blocks` | The user, 2026-11-30: "the memory is already on the GPU so the next step should stay there": no host read of a block (`dir.read`, a read pin, a block's bytes, a trace's state, a check of what launches wrote), but `// host point: leaves the engine \| a message \| the run's answer \| launch` | Log | 74 |
+| `engine-host-writes-blocks` | The user, 2026-11-30: "all computation should be happening in operations": no host write of a block (a write pin, `bytes_mut`, `set_word`, `RunsW`), but the runner binding a launch (`// host point: launch`) | Log | 54 |
+| `engine-host-computes-over-blocks` | The same: no host walk of a layout (`Runs`, `Layer`, `View`, `State`, `Read`, a header's words) and no direct call of an operation's twin code; the runner places every computation | Log | 111 |
+| `engine-host-hashes` | The user, 2026-11-30: "The SHAs should be calculated in parallel in an operation": no host hash | Log | 2 |
+| `engine-no-device-readback` | The user, 2026-11-30: "getting GPU memory onto the host can be terribly expensive": no `sync_host` when a launch or a flush ends; a move the runner placed is marked `// host point: a move` (AD-003's residency) | Steer | 0 |
 
 The counts are this tree's. Three rules logged at first (5 zeroed hand-outs, 7 host sorts, 2 global states) and steer
 since the code was fixed (decision 0736, "Three logged rules hold"). The copies rule logged 41 and steers since
@@ -62,6 +67,36 @@ never excuses a `write_bytes` or `fill`.
   stay in the file they were written in until then (the user, 2026-11-28; 0456 K4). It is a chain outgrowing its
   room, moved once (0353 rule 5), and carries `copy: growth`.
 
+## Host computation: what the four Log rules list (2026-11-30)
+
+The executor's crates (`delta_exec`, `delta_device`) are the host: they declare, bind and launch operations. Every
+computation over a block is an operation (a twin and a UKL version), which the runner places by where its blocks lie
+and what each place costs; a decision on what a launch wrote is the next operation's (a gate, a rerun, a room: 0731),
+not a host branch. Operation code in these crates is left out (`in_operation`: a function that takes an operation's
+`Ctx`, a signature's `*_facts` reader, and the functions they call), and so is test code. The findings, by file:
+
+| File | HOST_READ | HOST_WRITE | HOST_COMPUTE | HOST_HASH | DEVICE_READBACK |
+|---|---:|---:|---:|---:|---:|
+| `delta_exec/src/answer.rs` | 2 | 2 | 5 |  |  |
+| `delta_exec/src/boot.rs` | 6 | 5 | 15 |  |  |
+| `delta_exec/src/cache.rs` | 1 |  | 2 |  |  |
+| `delta_exec/src/contract.rs` | 13 | 5 | 12 |  |  |
+| `delta_exec/src/dir.rs` | 1 | 6 | 1 |  |  |
+| `delta_exec/src/drop.rs` | 4 | 2 | 8 |  |  |
+| `delta_exec/src/files.rs` | 11 | 2 | 8 | 1 |  |
+| `delta_exec/src/intern.rs` | 1 | 4 | 4 |  |  |
+| `delta_exec/src/k0.rs` | 6 | 4 | 15 |  |  |
+| `delta_exec/src/l1.rs` | 6 |  | 9 |  |  |
+| `delta_exec/src/sym.rs` | 2 |  |  | 1 |  |
+| `delta_exec/src/trace.rs` | 18 | 4 | 17 |  |  |
+| `delta_exec/src/ukl.rs` | 1 | 20 | 14 |  |  |
+
+Three places carry a host point's mark: the runner's descriptor table (`dir.rs`, launch), a document written to the
+store's disk (`files.rs`, leaves the engine) and an atom's name for a message (`sym.rs`). The directory's two moves of a
+device's bytes to the host (`to_host`, a host use of a block a device holds; `read_range`, the range a host read
+names) carry `a move`, and count in `Directory::moved`. `ukl.rs`'s findings are the
+registry's check cases, built on the host each time a runner starts.
+
 ## What the rules do not see
 
 - Code a macro writes: a `structure!` struct's fields, or a `thread_local!`'s statics, are token trees.
@@ -69,3 +104,7 @@ never excuses a `write_bytes` or `fill`.
   (the copying calls, an upload, a row or a row's read made a `Vec`).
 - Which code runs on the device path: `engine-host-never-sorts` holds the executor's crates whole.
 - The UKL kernels' C (`crates/ukl/lib/`): the rules read Rust.
+- A device runner's own reads of its control words (`delta_device`'s `read_back`, a local `word(at)` over the mapped
+  state): a read per command, of the meters a rerun needs. They go when the reruns are the device's (0731's phases).
+- Host computation over values already on the host (a `Vec` of ids, a digest mixed): the rules name block reads and
+  layouts, and a value that came from one is flagged where it was read.

@@ -85,7 +85,37 @@ UKL_INLINE Item scan_item(UKL_PRIVATE const Rr* r, CBlk syms, uint32_t nl, uint3
     return it;
 }
 
-// The scan (one threadgroup): its items in rounds of the group's threads, in order. Each item's text found; of those
+// Whether item `q` may want an id, by its mark alone (the hash phase's): the language's names, the path and the module
+// always; a node's text marked SYM_NEW or SYM_FIND, its value SYM_NEW. The rest were found by the hash phase.
+UKL_INLINE bool scan_marked(UKL_PRIVATE const Rr* r, CBlk syms, uint32_t nl, uint32_t q) {
+    if (q < nl + 2u) return true;
+    q -= nl + 2u;
+    uint32_t mark = U32(syms, (uint32_t)rr_sym_at(r, q / 2u) + 4u * (q % 2u));
+    return q % 2u == 1u ? mark == SYM_NEW : (mark == SYM_NEW || mark == SYM_FIND);
+}
+
+// The next `lsz` marked items from `from` (fewer at the end), in order, into `queue`, by sweeps of the group's threads
+// over the marks (each a scan of the marked ones): where the next gathering starts (the first marked item that did not
+// fit, by a reduction: a value of the whole group) in the high word, how many it took in the low.
+UKL_INLINE uint64_t scan_gather(UKL_PRIVATE const Rr* r, CBlk syms, uint32_t nl, uint32_t total, uint32_t from, UKL_LOCAL uint32_t* queue,
+                                uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
+    // Its bounds agreed across the group: an argument's level is the most varying of its callers' (the vector code).
+    uint32_t got = 0u, at = ukl_tg_agree(from, lid, scratch), end = ukl_tg_agree(total, lid, scratch);
+    while (got < lsz && at < end) {
+        uint32_t q = at + lid;
+        bool m = q < total && scan_marked(r, syms, nl, q);
+        UklScan e = ukl_tg_exclusive_sum(m ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        if (m && got + e.exclusive < lsz) queue[got + e.exclusive] = q;
+        uint32_t stop = ukl_tg_min(m && got + e.exclusive >= lsz ? q : NONE, lid, lsz, scratch __UKL_ARGS);
+        at = ukl_tg_agree(stop != NONE ? stop : (at + lsz < end ? at + lsz : end), lid, scratch);
+        got = ukl_tg_agree(got + e.total < lsz ? got + e.total : lsz, lid, scratch);
+    }
+    ukl_tg_barrier();
+    return ((uint64_t)at << 32) | got;
+}
+
+// The scan (one threadgroup): its marked items (`scan_gather`) in rounds of the group's threads, in order; an item not
+// marked wants no id, the hash phase found it. Each item's text found; of those
 // to make and not found, the first of each text in the round (an earlier item's, by hash then bytes, else its own)
 // numbered by a scan and its bytes, end and hash written at their places; then one thread links them into the table,
 // in id order, as `atoms_append` would one at a time. An item found only sees the atoms made by the items before it.
@@ -111,14 +141,16 @@ DELTA_GROUPS(intern_scan)
     uint32_t nl = atoms_find(a, last, atom_hash(last)) == NONE ? nn : 0u, total = nl + 2u + 2u * syms_n(syms);
     uint32_t first_id = atoms_word(a, ATOMS_FIRST_AT), cap = atoms_word(a, ATOMS_CAP_AT), bcap = atoms_word(a, ATOMS_BYTES_CAP_AT);
     uint32_t room = (atoms_word(a, ATOMS_MASK_AT) + 1u) / 4u * 3u;
-    UKL_LOCAL uint32_t* ids = sh + 2u * lsz;
-    for (uint32_t base = 0u; base < total; base += lsz) {
-        uint32_t q = base + lid;
+    UKL_LOCAL uint32_t *ids = sh + 2u * lsz, *queue = sh + 3u * lsz;
+    for (uint32_t from = 0u; from < total;) {
+        uint64_t gq = scan_gather(&r, syms, nl, total, from, queue, lid, lsz, scratch __UKL_ARGS);
+        from = (uint32_t)(gq >> 32);
+        uint32_t q = lid < (uint32_t)gq ? queue[lid] : NONE;
         Item it;
         it.want = false;
         it.make = false;
         it.to = NONE;
-        if (q < total) it = scan_item(&r, syms, nl, q);
+        if (q != NONE) it = scan_item(&r, syms, nl, q);
         uint64_t h = it.want ? atom_hash(it.x) : 0u;
         uint32_t found = it.want ? atoms_find(a, it.x, h) : NONE;
         bool need = it.want && it.make && found == NONE;

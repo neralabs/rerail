@@ -159,10 +159,15 @@ impl OpCache {
     /// A run begins: the header marked open, the cache reset to ∅ unless it holds `from`, the state the run starts
     /// from. True when it held it.
     pub fn open(self, ops: &Runner, dir: &Directory, from: u64) -> Result<bool, String> {
+        self.begin(ops, dir, from)?;
+        Ok(twin::held(dir.read("cache", &[self.0])?.block(0)))
+    }
+
+    /// `open`'s launch alone: whether it held `from` is not read (AD-002: a run's writer opens it, and reads nothing).
+    pub fn begin(self, ops: &Runner, dir: &Directory, from: u64) -> Result<(), String> {
         let mut p = [0u8; CacheP::SIZE];
         CacheP { state: from }.write(&mut p);
-        ops.run(dir, &CACHE_OPEN, &[self.0], &p, Tiling::WHOLE)?;
-        Ok(twin::held(dir.read("cache", &[self.0])?.block(0)))
+        ops.run(dir, &CACHE_OPEN, &[self.0], &p, Tiling::WHOLE)
     }
 
     /// A run ends: `to`, the state it made, in the header, and the mark cleared, last.
