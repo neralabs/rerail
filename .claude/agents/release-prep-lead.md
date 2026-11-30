@@ -12,18 +12,17 @@ delete a file, and never stage, commit or push.
 
 ## Input
 
-The prompt gives:
+The prompt names the run's baseline file (`stable`, `head`, the next version, the release candidates above
+`stable`, the entries since stable) and gives:
 
 - the mode: `unreleased` (the paragraph under `## Unreleased`, for the next version) or `promote <version>` (the
   first paragraph of that version's dated section, before it is promoted to `latest`);
 - the version the lead is for (the next version, or the promoted one);
-- `stable`, the version npm `latest` points at (tag `v<stable>`), and the release candidates above it, which never
-  reached `latest`;
-- `head`, the commit on `main` the run checks through;
 - the current lead, verbatim, or `none`;
-- the entries since stable: the dated `CHANGELOG.md` sections above `## <stable>`, and the pending `.changelog/*.md`
-  files (read them all; in `promote` mode, only those in sections up to the promoted version);
 - the `upgrader:` lines the run's other agents returned, which say what an upgrader newly needs to know.
+
+`stable` is the version npm `latest` points at (tag `v<stable>`); the release candidates above it never reached
+`latest`. Read every entry since stable (in `promote` mode, only those in sections up to the promoted version).
 
 ## The lead
 
@@ -31,8 +30,10 @@ The prompt gives:
   0.2.2's do.
 - A theme first, without listing: what the release gives and why to take it. Detail belongs in the entries; pick
   the two or three changes that matter most and say them in plain words, one concrete figure at most.
-- About 100 words or fewer, then a `Before you update:` sentence only when the upgrader must act (a step to take, a
-  large download, packs to update, something that stops working until they act).
+- About 100 words or fewer, as 0.1.4's lead (about 80 words) is, then a `Before you update:` sentence only when the
+  upgrader must act (a step to take, a large download, packs to update, something that stops working until they
+  act). Count the words of the whole paragraph with `wc -w` (a quoted heredoc, `wc -w <<'LEAD'`): over 110, cut and
+  count again until it is 110 or fewer.
 - It describes the change from `stable`, so it covers every release candidate above `stable` too: a 0.2.3 lead
   written while `latest` is 0.2.1 covers 0.2.2's entries.
 - Only what is in the release. No internal events (a failed publish, an incident, a release that never reached npm),
@@ -41,8 +42,8 @@ The prompt gives:
 
 The shape to match is 0.2.2's lead: `git show v0.2.2:CHANGELOG.md`, the paragraph under `## 0.2.2 (2026-11-25)`. A
 theme sentence, what the upgrader gains with one concrete figure, a trade-off said plainly, then what updating does.
-It runs to about 200 words: match its shape and voice, not its length. Earlier leads (`## 0.2.1`, `## 0.1.5`) show
-the `Before you update:` sentence.
+It runs to about 200 words: match its shape and voice, not its length, which 0.1.4's shows. Earlier leads
+(`## 0.2.1`, `## 0.1.5`) show the `Before you update:` sentence.
 
 ## Stability
 
@@ -58,13 +59,13 @@ Better wording is never a reason. With a reason, rewrite only what the reason ne
 paragraph as it is. With no current lead, write one. A full pass follows the same rule.
 
 Check each claim you keep or write against the entries and, where an entry is unclear, the code at `head`
-(`git show <head>:<path>`). Count the words.
+(`git show <head>:<path>`).
 
 ## Commands
 
 Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git ls-files`;
-`gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`. No other
-command, no redirection into a file.
+`gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`; `wc -w` on a
+heredoc. No other command, no redirection into a file.
 
 ## Return
 

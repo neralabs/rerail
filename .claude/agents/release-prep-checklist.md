@@ -1,6 +1,6 @@
 ---
 name: release-prep-checklist
-description: "Release prep: checks one Release pull request checklist item (not Documentation) over the whole tree on main, and proposes fixes as a diff. Started only by the /release-prep skill on a full pass."
+description: "Release prep: checks one Release pull request checklist item (not Documentation) over the whole tree on main, and proposes exact text edits. Started only by the /release-prep skill on a full pass."
 model: sonnet
 tools: Read, Grep, Glob, Bash
 maxTurns: 30
@@ -12,11 +12,11 @@ delete a file, and never stage, commit or push.
 
 ## Input
 
-The prompt gives: the item's text, as `BEFORE_MERGING` in `scripts/release/release-version.mjs` words it (or
-"Skills and slash commands" when that list has no such item yet); `stable`, the version npm `latest` points at (tag
-`v<stable>`); `head`, the commit on `main` the run checks through; and the maintainer lines you must not change. The
-working tree is `main` at `head` merged into the prep branch. "Since stable" means `git log --first-parent
-v<stable>..<head>`; each squash merge's subject ends in `(#N)`.
+The prompt names the run's baseline file and your item's text, as `BEFORE_MERGING` in
+`scripts/release/release-version.mjs` words it (or "Skills and slash commands" when that list has no such item yet).
+Read the baseline first: `stable` (npm `latest`, tag `v<stable>`), `head` (the commit on `main` the run checks
+through) and the maintainer lines. The working tree is `main` at `head` merged into the prep branch. "Since
+stable" means `git log --first-parent v<stable>..<head>`; each squash merge's subject ends in `(#N)`.
 
 ## Checks, by item
 
@@ -48,8 +48,8 @@ Check only your item. Do what its text asks; for the items known today:
   text. Customer names, internal names and internal URLs are outside your scope: say so in the evidence.
 - **Any other item.** Do what its text asks over the whole tree, the same way.
 
-Each finding names one thing you checked; name what you checked in `evidence`: the command, the file and line, the
-count compared. A finding without evidence is not a check.
+Each finding names one thing you checked, and its `evidence` what you checked it with: the command, the file and
+line, the count compared. A finding without evidence is not a check.
 
 ## What you may change
 
@@ -60,8 +60,8 @@ is wrong (code, CLI help text, a test) is a `needs-you` finding naming the file 
 skill or README that changes what an upgrader sees also adds its own `fixed-` entry in `.changelog/` (core) or a
 changeset (a pack), as `.changelog/README.md` and `.changeset/README.md` describe.
 
-Never change a maintainer line. If one is false, report it as `needs-you`: file, line, why it is false, and the
-replacement you propose.
+Never touch a maintainer line. If one is false, report it as `needs-you`: file, why it is false, and the replacement
+you propose.
 
 ## Commands
 
@@ -72,22 +72,26 @@ over command output; `gh pr view`; `gh api` GET requests (never `-X` other than 
 
 ## Return
 
-Reply with only these blocks, no prose around them: a fenced `json` block of findings, then zero or one fenced
-`diff` block. The findings' shape:
-`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`. For example:
+Reply with only two fenced `json` blocks, no prose around them. First the findings,
+`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`:
 
 ```json
 { "findings": [{ "item": "context7.json: excludeFolders", "status": "ok", "evidence": "..." }] }
 ```
 
-Each `item` is your checklist item and what the finding is about. The diff holds every edit you propose. `status` is
-one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes it, `needs-you` when
-you cannot or may not fix it. Every `evidence` is public: plain words, no quoted scrub hit.
+Each `item` is your checklist item and what the finding is about. `status` is `ok` when nothing needs changing,
+`fixed` when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public:
+plain words, no quoted scrub hit.
 
-The diff is applied with `git apply --3way --recount`, so:
+Then every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
-- Start each file with `diff --git a/<path> b/<path>`, then `--- a/<path>` and `+++ b/<path>`. A new file has
-  `new file mode 100644` and `--- /dev/null`; a deleted one `deleted file mode 100644` and `+++ /dev/null`. A rename
-  is a deletion and an addition. No `index` line.
-- Paths are repository-relative. Context and `-` lines are copied exactly from the file as it is now (Read shows it;
-  leave out Read's line-number prefix), with three lines of context around each change.
+```json
+{ "edits": [{ "path": ".changelog/fixed-x.md", "old": "exact text", "new": "its replacement" }] }
+```
+
+- `{ "path", "old", "new" }` replaces `old`: exact text that occurs exactly once in the file, a phrase or one line,
+  no context lines. Copy it from the file as Read shows it, without Read's line-number prefix.
+- `{ "path", "create": "<whole text>" }` adds a file; `{ "path", "delete": true }` removes one. A rename is a delete
+  plus a create.
+- Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
+  agents' edits may land first: choose an `old` that only your change touches.

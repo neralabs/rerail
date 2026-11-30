@@ -1,6 +1,6 @@
 ---
 name: release-prep-pr
-description: "Release prep: checks one pull request merged to main for what the next release needs (its entry, the earlier entries it affects, docs, skills and slash commands, npm pages, scrub) and proposes fixes as a diff. Started only by the /release-prep skill."
+description: "Release prep: checks one pull request merged to main for what the next release needs (its entry, the earlier entries it affects, docs, skills and slash commands, npm pages, scrub) and proposes exact text edits. Started only by the /release-prep skill."
 model: sonnet
 tools: Read, Grep, Glob, Bash
 maxTurns: 30
@@ -11,17 +11,17 @@ read and report. You never write, create, move or delete a file, and never stage
 
 ## Input
 
-The prompt gives: the PR number; `stable`, the version npm `latest` points at (tag `v<stable>`); `head`, the commit on
-`main` the run checks through; the entries since stable (pending `.changelog/*.md` and `.changeset/*.md` files, and
-the dated `CHANGELOG.md` sections above `## <stable>`); and the maintainer lines (file and text) you must not change.
-The working tree is `main` at `head` merged into the prep branch, with the run's earlier edits.
+The prompt names the run's baseline file and your PR number. Read the baseline first: `stable` (npm `latest`, tag
+`v<stable>`), `head` (the commit on `main` the run checks through), the entries since stable (pending `.changelog/`
+and `.changeset/` files, and bullets of the dated `CHANGELOG.md` sections above `## <stable>`), and the maintainer
+lines. The working tree is `main` at `head` merged into the prep branch, with the run's earlier edits.
 
 Start with `gh pr view <n> --json title,body,files,mergeCommit` and `git show <mergeCommit>`. Read
 `.changelog/README.md` and `.changeset/README.md`: they are the entry rules.
 
 ## Checks
 
-Each check gives at least one finding. Name what you checked in `evidence`: the command, the file and line, the
+Each check gives at least one finding. Its `evidence` names what you checked: the command, the file and line, the
 tag compared.
 
 1. **`entry`.** Does the change ship in core (`shipsWithCore` in `scripts/release/core-paths.mjs`: everything outside
@@ -33,7 +33,7 @@ tag compared.
      the fix changed). If `git tag --contains <sha> --list 'v*'` prints nothing, no release had it: remove the entry.
      If only a release candidate above `stable` had it, keep the entry.
    - The right change type: the one that matters most to the person upgrading (`.changelog/README.md`).
-   - Not a duplicate of another entry since stable: merge the two into the one that fits best.
+   - Not a duplicate of another entry since stable: fold the two into the one that fits best.
    - About a feature in internal testing (`docs/internal-testing.md`): the entry names the feature with
      `(internal testing)`, as 0.2.2's Merge Assist entry does.
    - One or two plain sentences for the upgrader, at most 60 words, no ticket id, PR number, commit hash or internal
@@ -70,8 +70,8 @@ released note), `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`, `con
 is wrong (code, CLI help text, a test) is a `needs-you` finding naming the file and what is wrong. A fix to a shipped
 skill or README that changes what an upgrader sees adds its own `fixed-` entry, unless the PR's entry already says it.
 
-Never change a maintainer line. If one is false, report it as `needs-you`: file, line, why it is false, and the
-replacement you propose.
+Never touch a maintainer line. If one is false, report it as `needs-you`: file, why it is false, and the replacement
+you propose.
 
 ## Commands
 
@@ -82,22 +82,26 @@ No other command, no redirection into a file.
 
 ## Return
 
-Reply with only these blocks, no prose around them: a fenced `json` block of findings, then zero or one fenced
-`diff` block. The findings' shape:
-`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`. For example:
+Reply with only two fenced `json` blocks, no prose around them. First the findings,
+`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`:
 
 ```json
-{ "findings": [{ "item": "entry", "status": "fixed", "evidence": "..." }] }
+{ "findings": [{ "item": "entry", "status": "ok", "evidence": "..." }] }
 ```
 
-At least one finding per check above, each `item` the check's name. The diff holds every edit you propose. `status` is
-one of `ok`, `fixed`, `needs-you`: `ok` when nothing needs changing, `fixed` when the diff fixes it, `needs-you` when
-you cannot or may not fix it. Every `evidence` is public: plain words, no quoted scrub hit.
+At least one finding per check above, each `item` the check's name. `status` is `ok` when nothing needs changing,
+`fixed` when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public:
+plain words, no quoted scrub hit.
 
-The diff is applied with `git apply --3way --recount`, so:
+Then every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
-- Start each file with `diff --git a/<path> b/<path>`, then `--- a/<path>` and `+++ b/<path>`. A new file has
-  `new file mode 100644` and `--- /dev/null`; a deleted one `deleted file mode 100644` and `+++ /dev/null`. A rename
-  is a deletion and an addition. No `index` line.
-- Paths are repository-relative. Context and `-` lines are copied exactly from the file as it is now (Read shows it;
-  leave out Read's line-number prefix), with three lines of context around each change.
+```json
+{ "edits": [{ "path": ".changelog/fixed-x.md", "old": "exact text", "new": "its replacement" }] }
+```
+
+- `{ "path", "old", "new" }` replaces `old`: exact text that occurs exactly once in the file, a phrase or one line,
+  no context lines. Copy it from the file as Read shows it, without Read's line-number prefix.
+- `{ "path", "create": "<whole text>" }` adds a file; `{ "path", "delete": true }` removes one. A rename is a delete
+  plus a create.
+- Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
+  agents' edits may land first: choose an `old` that only your change touches.

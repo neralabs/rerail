@@ -1,16 +1,17 @@
 ---
 name: release-prep
-description: "Brings the release-prep pull request up to date with main: checks the entries, lead, docs and release checklist since the stable release through subagents, applies their fixes to release prose, and writes pr-body.md. Run only as /release-prep, after scripts/release/prep/plan.mjs has written plan.json."
+description: "Brings the release-prep pull request up to date with main: checks the entries, lead, docs and release checklist since the stable release through subagents, applies their text edits to release prose, and writes pr-body.md. Run only as /release-prep, after scripts/release/prep/plan.mjs has written plan.json."
 ---
 
 # Release prep
 
-You are the orchestrator of a release-prep run. Subagents check; you are the only writer. You edit only the working
-tree and `$RELEASE_PREP_OUT`; the push step (`scripts/release/prep/push.mjs`) commits, pushes, titles the pull request
-and adds its markers. Work through the steps in order.
+You are the orchestrator of a release-prep run. Subagents check; you are the only writer, and you change the working
+tree only through the applier in step 4. Everything else you write goes in `$RELEASE_PREP_OUT`. The push step
+(`scripts/release/prep/push.mjs`) commits, pushes, titles the pull request and adds its markers. Work in order.
 
 Never commit, merge, `merge --abort`, switch or check out a branch, reset, stash, push, or run `gh` other than to read.
-Never run `scripts/release/prep/plan.mjs` or `release-version.mjs`. Write no `<!-- release-prep-` marker anywhere.
+Never run `scripts/release/prep/plan.mjs` or `release-version.mjs`. Write no `<!-- release-prep-` marker. Keep
+subagent answers in files, not in memory: a full pass does not fit in your context.
 
 ## 1. Plan
 
@@ -20,92 +21,129 @@ Never run `scripts/release/prep/plan.mjs` or `release-version.mjs`. Write no `<!
    `RELEASE_PREP_OUT=<out-dir>`, an absolute path outside the clone."
 2. Read `plan.json`: `kind`, `since`, `head`, `prs`, `stable`, `conflicts`, `mergedTree`, `base`, `startedFrom`. If
    `kind` is `skip` or `conflict`, write nothing and stop, saying which.
-3. `git branch --show-current` prints `release-prep/main` and `git diff --quiet <mergedTree> --` exits 0. If not,
-   write nothing and stop: the checkout is not the one the plan step left. A merge of `main` may be in progress: leave
-   it.
-4. `mkdir -p "$RELEASE_PREP_OUT/diffs"`. Diffs and `pr-body.md` go there, never in the checkout.
+3. `git branch --show-current` prints `release-prep/main` and `git diff --quiet <mergedTree> --` exits 0, else
+   write nothing and stop: the checkout is not the plan step's. Leave any merge of `main` in progress as it is.
+4. `mkdir -p "$RELEASE_PREP_OUT/findings" "$RELEASE_PREP_OUT/edits"`.
 
 ## 2. Baseline
 
-- **Stable:** `stable` from the plan. **Release candidates rolled in:** each dated `## <version> (<date>)` section of
-  `CHANGELOG.md` above `## <stable> (`.
-- **Next version:** the patch after `version` in the root `package.json`, unless the first heading of `CHANGELOG.md`
-  is `## <version> (unreleased)` naming one (`nextCoreVersion` in `scripts/release/core.mjs`).
-- **Entries since stable:** the bullets of those dated sections, every `.changelog/*.md` and every `.changeset/*.md`
-  but the `README.md` files.
-- **Current lead:** the paragraph under the first heading of `CHANGELOG.md` when that heading is `## Unreleased` or
-  `## <version> (unreleased)`; else there is none.
-- **Checklist:** the items of `BEFORE_MERGING` in `scripts/release/release-version.mjs`. Read the array as text;
-  never import or run that file. Each item's label is its opening bold text. If no item is about skills and slash
-  commands, add one: "Skills and slash commands: `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in
+Write `$RELEASE_PREP_OUT/baseline.md`, which every subagent reads:
+
+- `stable` (from the plan), `head`, the kind of run, and the **next version**: the patch after `version` in the root
+  `package.json`, unless the first heading of `CHANGELOG.md` is `## <version> (unreleased)` naming one.
+- The **release candidates rolled in**: each dated `## <version> (<date>)` section of `CHANGELOG.md` above
+  `## <stable> (`.
+- The **entries since stable**, one per line, in this order: each bullet of those sections as its version and
+  opening words, then each `.changelog/*.md` and `.changeset/*.md` path but the `README.md` files.
+- The **maintainer lines**, each as its file and text (only when `base` is `merge`):
+  `git log --format='%H%x09%an' origin/main..HEAD` lists the prep branch's own commits; those whose author is not
+  `neralabs-ci[bot]` are a maintainer's. For each file they touched (`git show --name-only --format= <sha>`), the
+  non-blank lines `git blame -l HEAD -- <file>` gives to one of those commits are maintainer lines. Also write them
+  to `$RELEASE_PREP_OUT/maintainer.json` as `[{ "path": ..., "text": ... }]` (`[]` with none) for the applier.
+
+Also note, for yourself:
+
+- The **current lead**: the paragraph under the first heading of `CHANGELOG.md` when that heading is `## Unreleased`
+  or `## <version> (unreleased)`; else there is none.
+- The **checklist**: the items of `BEFORE_MERGING` in `scripts/release/release-version.mjs`, read as text (never
+  import or run that file); each label is its opening bold text. With no item about skills and slash commands, add
+  "Skills and slash commands: `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in
   `src/harness/rerail-commands.ts` name only commands, flags and output the CLI has, and describe the engine as it is."
-- **Maintainer lines** (only when `base` is `merge`): `git log --no-merges --format='%H%x09%an' origin/main..HEAD`
-  lists the prep branch's own commits; those whose author is not `neralabs-ci[bot]` are a maintainer's. For each file
-  they touched (`git show --name-only --format= <sha>`), the lines `git blame -l HEAD -- <file>` gives to one of those
-  commits are maintainer lines. Record each as its file and its text: the merge of `main` can move its line number.
-  Keep them unless false; never let a diff change one (step 4).
-- **Last description** (only when `startedFrom.state` is `OPEN`): `gh pr view <startedFrom.number> --json body`. Keep
-  its "Needs you" lines that still hold, except those the push step wrote, which describe an earlier run (they start
-  "- The run's edit to", "- main conflicts with this branch", "- git refused this run's patch", "- This run's edits
-  no longer apply", "- The description the run wrote was longer"). Keep its "Checklist status" lines to update.
+- The **last description**, when `startedFrom.state` is `OPEN`: `gh pr view <startedFrom.number> --json body`. Keep
+  its "Needs you" lines that still hold, except those the push step wrote about an earlier run (they open "- The run's
+  edit to", "- main conflicts with this branch", "- git refused this run's patch", "- This run's edits no longer
+  apply", "- The description the run wrote was longer"), and its "Checklist status" lines, to update.
 
 ## 3. Fan out
 
-Start subagents with the Agent tool, several per message, at most eight running at once. Give each, in its prompt:
-`stable`, `head`, the kind of run, the maintainer lines (file and text) and what its file says it takes.
+Start subagents with the Agent tool, several per message, at most eight running at once. Each prompt is the baseline
+path, the agent's one item and what this step names for it, nothing else. Name each `<agent>-<item>`, the item as a
+file-name slug.
 
-- **Every run:** one `release-prep-pr` per number in `prs`, with the list of entries since stable.
-- **Incremental run:** for each entry since stable, find the PR that added it: `git log --diff-filter=A --format=%s
-  -- <file>` for a file; for a bullet, the oldest line `git log --diff-filter=AM --format=%s -S '<a phrase>' --
-  .changelog` prints, never the Release PR that moved it. The subject ends in `(#N)`. When a PR in `prs` changed a
-  file that PR changed (`gh pr view N --json files`), start one `release-prep-entry` for it, naming the newer PR.
+- **Every run:** one `release-prep-pr` per number in `prs`.
+- **Incremental run:** re-check the earlier entries the new PRs touch. Take the files the new PRs changed
+  (`gh pr view N --json files`), list the earlier PRs that changed them with
+  `git log --first-parent --format='%H %s' v<stable>..<since> -- <files>`, and skip a Release PR (`Release (#N)`), a
+  prep PR (`Release prep`) and a notes pass (`Release notes:`, `Release pass:`). The `.changelog/` and `.changeset/`
+  files each remaining PR added (`git show --diff-filter=A --name-only --format= <sha>`) are the entries to re-check:
+  the file if it is still pending, else its bullet in `CHANGELOG.md`. Start one `release-prep-entry` for each, naming
+  the newer PR.
 - **Full pass** (`kind` is `full`): one `release-prep-entry` per entry since stable; one `release-prep-docs` for the
-  Documentation item; one `release-prep-checklist` per other checklist item, with the item's text. The Release notes
-  item has no agent of its own: the entry agents, the lead and step 6 cover it.
+  Documentation item; one `release-prep-checklist` per other checklist item, with its text. The Release notes item
+  has no agent of its own: the entry agents, the lead and step 6 cover it.
 
-## 4. Apply
+## 4. Collect and apply
 
-Each agent returns a fenced `json` block of findings and zero or one fenced `diff` block. Write each diff to
-`$RELEASE_PREP_OUT/diffs/<agent>-<n>.diff`, then, one at a time in the order they arrive:
+As each agent answers (two fenced `json` blocks: findings, then edits), write the findings block to
+`$RELEASE_PREP_OUT/findings/<agent>-<item>.json` and the edits block to `$RELEASE_PREP_OUT/edits/<agent>-<item>.json`.
+An answer that is missing or does not parse, or that lacks a check its agent file names (`lead-impact` excepted),
+counts as not checked: write a finding saying so (status `needs-you`, evidence "not checked: <why>") to its findings
+file. Then apply its edits, one agent's file at a time, in the order they arrive:
 
-1. Drop any `index ` header line (`grep -v '^index '`).
-2. Every path on a `diff --git` line is one the run may edit: `CHANGELOG.md`, `.changelog/*.md`, `.changeset/*.md`,
-   `packs/*/CHANGELOG.md`, `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`, `context7.json`,
-   `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, or a `package.json` with only `keywords` or
-   `repository` changed. A diff touching any other path is not applied: its findings go under "Needs you".
-3. No `-` line of it has a maintainer line's text, in that line's file. If one does, do not apply it: under "Needs
-   you", give the file and line, why the agent found it false, and its proposed replacement.
-4. `git apply --3way --recount "$RELEASE_PREP_OUT/diffs/<agent>-<n>.diff"`. A diff without blob ids is applied
-   directly, all or nothing: a failure changes no file. Note which agent made each file's edit.
-5. If it fails, send it back once to the agent that made it (`SendMessage` to its id; when you cannot, start the same
-   agent again with its first prompt), with git's error and the file as it is now. Apply its new diff. If that fails
-   too, put the file and what the edit was to fix under "Needs you".
+```bash
+node --input-type=module -e '
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { packageJsonRefusal, prepPathRefusal } from "./scripts/release/prep/rules.mjs";
+const [editsPath, keptPath] = process.argv.slice(1);
+const { edits } = JSON.parse(readFileSync(editsPath, "utf8"));
+const kept = (existsSync(keptPath) ? JSON.parse(readFileSync(keptPath, "utf8")) : []).filter((line) => line.text.trim() !== "");
+const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
+const spans = (text, part) => { const at = []; for (let i = text.indexOf(part); i !== -1; i = text.indexOf(part, i + 1)) at.push(i); return at; };
+const touchesKept = (path, text, from, to) => kept.some((line) => line.path === path && spans(text, line.text).some((i) => i < to && from < i + line.text.length));
+const isPackageJson = (path) => /(?:^|\/)package\.json$/u.test(path ?? "");
+const files = new Map(), refusals = [];
+edits.forEach((edit, n) => {
+  const { path } = edit, refuse = (why) => refusals.push(`edit ${n + 1} (${path}): ${why}`);
+  const pathRefusal = typeof path === "string" ? prepPathRefusal(path) : "has no path";
+  if (pathRefusal !== null && !isPackageJson(path)) return refuse(pathRefusal);
+  const now = files.has(path) ? files.get(path) : read(path);
+  if (edit.create !== undefined) return now === null ? files.set(path, edit.create) : refuse("create: the file exists");
+  if (now === null) return refuse("the file does not exist");
+  if (edit.delete === true) return touchesKept(path, now, 0, now.length) ? refuse("delete: the file holds a maintainer line") : files.set(path, null);
+  if (typeof edit.old !== "string" || edit.old === "" || typeof edit.new !== "string") return refuse("an edit needs old and new, create, or delete");
+  const at = spans(now, edit.old);
+  if (at.length !== 1) return refuse(`old matches ${at.length} times, not once`);
+  if (touchesKept(path, now, at[0], at[0] + edit.old.length)) return refuse("old touches a maintainer line");
+  files.set(path, now.slice(0, at[0]) + edit.new + now.slice(at[0] + edit.old.length));
+});
+for (const [path, text] of [...files].filter(([path]) => isPackageJson(path))) {
+  const before = read(path);
+  try { const why = before === null || text === null ? "a package.json is never created or deleted" : packageJsonRefusal(before, text); if (why !== null) refusals.push(`${path}: ${why}`); } catch (error) { refusals.push(`${path}: not JSON after the edits: ${error.message}`); }
+}
+if (refusals.length > 0) { console.log(`Nothing applied:\n${refusals.join("\n")}`); process.exit(1); }
+for (const [path, text] of files) { if (text === null) unlinkSync(path); else writeFileSync(path, text); execFileSync("git", ["add", "--", path]); }
+console.log(`Applied ${edits.length} edit(s) to ${files.size} file(s).`);
+' "$RELEASE_PREP_OUT/edits/<agent>-<item>.json" "$RELEASE_PREP_OUT/maintainer.json"
+```
 
-Edit a file yourself only for the lead (step 5), and run `git add -- <file>` after it: `git apply --3way` applies
-to the index too, and fails on a file whose index entry differs from the tree.
-
-Treat an `ok` finding whose evidence names nothing checked (a command, a file and line, a tag) as unchecked.
+It applies all of an agent's edits or none, checks paths, `package.json` keys and maintainer lines, and stages each
+file it changes. When it prints "Nothing applied", send the answer back once to the agent that made
+it (`SendMessage` to its id; when you cannot, start the same agent again with its prompt): quote each refused
+edit's reason and its `old`, and tell it to read the file again and return new edits. Never paste the file. Apply its
+new edits file the same way. A path release prep does not edit, or a maintainer line touched, is not sent back: put
+it under "Needs you" (for a maintainer line: the file, why the agent found it false and its proposed text). A second
+refusal goes under "Needs you" with the file and what the edit was to fix.
 
 ## 5. Lead
 
 Start one `release-prep-lead` (mode `unreleased`, for the next version) when there is no current lead, when a
-`lead-impact` finding's evidence starts `upgrader:`, or on a full pass. Give it `stable`, `head`, the next version,
-the current lead verbatim, the release candidates rolled in, the entries since stable and every `upgrader:` line.
+findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, or on a full pass. Give it the
+baseline path, the current lead verbatim, and every `upgrader:` line
+(`grep -h upgrader: "$RELEASE_PREP_OUT"/findings/*`).
 
 - `unchanged`: leave `CHANGELOG.md` as it is.
-- `rewrite`: if the current lead holds a maintainer line, do not replace it: put the proposed lead and its reason
-  under "Needs you". Otherwise replace the paragraph under the first heading with the `text` block. With no lead,
-  insert `## Unreleased`, a blank line and the paragraph, before the first `## ` heading. Then `git add --
-  CHANGELOG.md`, and give the reason under "Changes this run".
+- `rewrite`: check `wc -w <<'LEAD'` gives 110 or fewer, else send it back once. If the current lead holds a
+  maintainer line, put the proposed lead and its reason under "Needs you". Otherwise write an edits file and apply it
+  as in step 4: `{ "path": "CHANGELOG.md", "old": <the current lead>, "new": <the new one> }`, or with no lead,
+  `old` the first `## ` heading line and `new` `## Unreleased`, a blank line, the lead, a blank line and that line.
+  Write the reason to `findings/lead-unreleased.json`; it goes under "Changes this run".
 
-When the `PROMOTE` environment variable names a version, also start one `release-prep-lead` in mode `promote
-<version>`, with that version's dated lead (the paragraph under `## <version> (`), the release candidates between
-`stable` and it, and their entries. Apply its answer to that paragraph by the same rules. With no such section, say
-so under "Needs you".
+When the `PROMOTE` environment variable names a version, also start one `release-prep-lead` in mode
+`promote <version>` with that version's dated lead (the paragraph under `## <version> (`), and apply its answer to
+that paragraph by the same rules (`findings/lead-promote.json`). With no such section, say so under "Needs you".
 
 ## 6. Check
-
-Run, from the repository root (`ci.yml`'s lint job runs the first; `release-packs.yml` the second):
 
 ```bash
 node scripts/release/core-changelog-check.mjs origin/main
@@ -113,8 +151,7 @@ node scripts/release/packs-changesets.mjs origin/main
 ```
 
 `packs-changesets.mjs` sees only committed changesets, and the run's edits are not committed. So also check every
-note the run added or edited, each `.changeset/` and `.changelog/` file it wrote and `CHANGELOG.md` when it edited a
-dated bullet:
+`.changeset/` and `.changelog/` file the run wrote, and `CHANGELOG.md` when it edited a dated bullet:
 
 ```bash
 STABLE=<stable> node --input-type=module -e '
@@ -131,50 +168,36 @@ const notesOf = (path, text) => {
 for (const path of process.argv.slice(1)) {
   for (const note of notesOf(path, readFileSync(path, "utf8"))) {
     const refusal = releaseNoteRefusal(note);
-    if (refusal !== null) console.log(`${path}: ${refusal}`);
+    if (refusal !== null) console.log(`${path}: ${refusal.startsWith("names the ticket") ? "names an internal ticket id" : refusal}`);
   }
 }' <paths>
 ```
 
 It prints nothing when every note passes. Send a failure back once to the agent that made that file's edit, apply
-its fix, and run the checks again; a failure that stays goes under "Needs you". A check that cannot run (a missing
-module, say) is not a pass: say under "Needs you" that it did not run, and why.
+its new edits, and run the checks again; one that stays goes under "Needs you". A check that cannot run (a missing
+module, say) is not a pass: say under "Needs you" that it did not run, and why. Never quote a scrub hit from check
+output: say the file "names an internal ticket id".
 
 ## 7. Description
 
-Write `$RELEASE_PREP_OUT/pr-body.md`: these four sections, in this order, with exactly these headings, and nothing
-else. No title, no marker. It is public: no quoted scrub hit, and keep it under 50,000 characters.
+Build `$RELEASE_PREP_OUT/pr-body.md` from `baseline.md` and the files in `findings/`, not from memory: the sections
+`## Summary`, `## Checklist status`, `## Needs you` and `## Changes this run`, in that order, each a list, and
+nothing else. No title, no marker. It is public: no quoted scrub hit; keep it under 50,000 characters.
 
-```markdown
-## Summary
-
-- Stable: <stable> (npm `latest`). Next version: <next>. Release candidates rolled in: <versions, or none>.
-- Entries since stable: <n> core (<count> Added, <count> Changed, …), <m> pack changesets pending.
-- This run: <incremental | full pass> through `<head, first 10 characters>`; PRs checked: #<n>, … (or none).
-
-## Checklist status
-
-- **<label>** <done: what was checked, with evidence | left: what is left>
-
-## Needs you
-
-- <file or location>: <what is wrong, and what you propose>
-
-## Changes this run
-
-- `<path>`: <what changed and why>
-```
-
-- **Checklist status:** one line per checklist item from step 2, its label as it opens the item. On an incremental
-  run, start from the last description's line for each item and change what this run's findings touch. The Scrub
-  line is never done: it says the run covered internal ticket ids and old product names only, where it looked, and
-  that customer names, internal names and internal URLs are the merger's to check.
-- **Needs you:** every `needs-you` finding, every diff not applied, every check that failed or did not run, every
-  maintainer line found false, and the kept lines from the last description. A scrub hit outside the editable files
-  is named by location only: commit hash, PR number and field, or file and line. With none, write
-  `- Nothing from the run's checks.`
-- **Changes this run:** one line per file the run changed, from the `fixed` findings and the lead's reason: an entry
-  or doc a PR author wrote that the run corrected, retyped, shortened, merged or deleted says which. With none, write
-  `- Nothing.`
+- **Summary:** three lines: the stable version (npm `latest`), the next version and the release candidates rolled
+  in; the entries since stable (core, by type; pack changesets pending); the kind of run, the first 10 characters of
+  `head`, and the PRs checked (`#<n>`, or none).
+- **Checklist status:** one line per checklist item, `- **<label>** done: <what was checked>` or
+  `- **<label>** left: <what is left>`. On an incremental run, start from the last description's line and change what
+  this run's findings touch. An item with a "not checked" finding, or an `ok` whose evidence names nothing checked,
+  is left. The Scrub line is never done: it says the run covered internal ticket ids and old product names only,
+  where it looked, and that customer names, internal names and internal URLs are the merger's to check.
+- **Needs you:** `- <file or location>: <what is wrong, and what you propose>`, for every `needs-you` finding, every
+  refused or unapplied edit, every check that failed or did not run, every maintainer line found false, and the kept
+  lines from the last description. A scrub hit outside the editable files is named by location only: commit hash, PR
+  number and field, or file and line. With none, write `- Nothing from the run's checks.`
+- **Changes this run:** ``- `<path>`: <what changed and why>``, for each file the run changed, from the `fixed`
+  findings and the lead's reason: an entry or doc a PR author wrote that the run corrected, retyped, shortened, merged
+  or deleted says which. With none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.
