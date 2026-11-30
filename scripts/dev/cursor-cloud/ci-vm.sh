@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# The `start` step of .cursor/environment.json for the Cursor cloud agent test, .github/workflows/cursor-cloud.yml
-# (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"), run at every boot of an agent working in this checkout:
+# The set-up of the Cursor cloud agent test, .github/workflows/cursor-cloud.yml (docs/cursor-cloud-agents-prd.md,
+# "Pre-merge test plan"), on an agent's VM working in this checkout:
 #
 #   scripts/dev/cursor-cloud/ci-vm.sh start
 #
-# It builds Rerail from the checkout the agent starts on, packs it as a release would (core and this machine's engine
-# package; the engine is the last release's, from `npm run engine:pull`), and sets it up through install.sh's local
-# registry, so the agent runs exactly that commit; it also adds a rule the test's prompt breaks on purpose. The hooks
-# come from the Build (ci-build.sh), since a cloud agent reads .cursor/hooks.json only as its VM boots: they run
-# ci-hook.sh, which does nothing until this ends by writing `ready` (or `failed`, with the step that failed). Cursor
-# lets the agent run meanwhile, so the test's prompt waits for one of them. How long each step took goes to
-# times.txt, the whole output to start.log.
+# The test's agent runs it as its first command (run-agent.mjs): booted from a Build, the VM never ran the
+# environment's `start` on the agent's branch (2026-11-30). It builds Rerail from the checkout, packs it as a release
+# would (core and this machine's engine package; the engine is the last release's, from `npm run engine:pull`), and
+# sets it up through install.sh's local registry, so the agent runs exactly that commit; it also adds a rule the test's
+# prompt breaks on purpose. The hooks come from the Build (ci-build.sh), since a cloud agent reads .cursor/hooks.json
+# only as its VM boots: they run ci-hook.sh, which does nothing until this ends by writing `ready` (or `failed`, with
+# the step that failed). How long each step took goes to times.txt, the whole output to start.log.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"

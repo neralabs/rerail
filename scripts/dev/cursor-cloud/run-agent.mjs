@@ -23,8 +23,12 @@ const RUN_DEADLINE_MS = 45 * 60_000;
 /** The name every agent this starts carries, so a later run finds one it could not delete. */
 const NAME_PREFIX = "Rerail cloud CI";
 
-/** Waits up to 10 minutes for ci-vm.sh's `start`, which Cursor lets run alongside the agent, to end. */
-const WAIT_FOR_SETUP = "for i in $(seq 120); do [ -f ~/rerail-cloud-ci/ready ] || [ -f ~/rerail-cloud-ci/failed ] && break; sleep 5; done; "
+/**
+ * Sets Rerail up from the agent's checkout (ci-vm.sh), unless an earlier turn on this VM did. The agent runs it: booted
+ * from a Build, the VM never ran the environment's `start` on the agent's branch (2026-11-30). The Build's hooks file is
+ * read at boot, and its entries (ci-hook.sh) run Rerail's hook once this has written `ready`.
+ */
+const SETUP = "[ -f ~/rerail-cloud-ci/ready ] || scripts/dev/cursor-cloud/ci-vm.sh start >/dev/null 2>&1; "
   + "echo \"ready: $(cat ~/rerail-cloud-ci/ready 2>/dev/null || echo no)\"; cat ~/rerail-cloud-ci/failed 2>/dev/null";
 
 /** What every reply ends with: the VM's commit and set-up, whether this VM ran an earlier turn, the hooks seen, Rerail's state. */
@@ -42,7 +46,7 @@ const DIAGNOSTICS = [
 
 const steps = (edit) => [
   "This is an automated test of Rerail's Cursor cloud hooks. Do exactly these steps and nothing else. Do not commit or push.",
-  `1. Run this shell command and wait for it to finish (up to 10 minutes): ${WAIT_FOR_SETUP}`,
+  `1. Run this shell command and wait for it to finish (up to 10 minutes): ${SETUP}`,
   `2. ${edit}`,
   "3. In your final reply, quote word for word any message from a hook or from Rerail that you received after that edit, or say there was none.",
   `4. Run this as one shell command and put its full output, unedited, in your final reply: ${DIAGNOSTICS}`,
