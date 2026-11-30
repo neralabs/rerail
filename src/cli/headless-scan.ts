@@ -40,7 +40,8 @@ import type { CodeRuleViolation } from "../engine/code-rule/code-rule.js";
 import { CheckoutCatalogs, type CheckoutEligibility, startingCheckout } from "../engine/code-rule/code-rule-dsl-catalog.js";
 import { readGitBlobs, runGit, runGitWithoutBlocking, type GitResult } from "../engine/git.js";
 import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, type RerailDatabase } from "../engine/storage/database.js";
-import { repositories } from "../engine/storage/schema.js";
+import { libraryRules, repositories } from "../engine/storage/schema.js";
+import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import type { PackStore } from "../setup/rule-pack-store.js";
@@ -382,8 +383,7 @@ function setUpThrowawayConfiguration(
   const libraryRules: Array<{ sourceKind: "library_rule"; sourceId: string; folder: string }> = [];
   if (refRules !== undefined) {
     for (const document of refRules.documents) {
-      // A `.rerail` rule is stored as its text and its own files, read from the ref's copy while the scan runs.
-      const stored = document.kind === "rerail" ? storeLibraryRule(database, catalog, document) : upsertLibraryRule(database, catalog, document.rule, "code");
+      const stored = storeRefRule(database, catalog, document);
       const ruleId = stored.document.rule.id;
       refRuleIds.add(ruleId);
       ruleDocuments?.set(stored.payloadHash, stored.document);
@@ -400,6 +400,20 @@ function setUpThrowawayConfiguration(
   setRepositoryStarted(database, repositoryKey, true);
   if (home !== undefined) copyTables(home, database, ["rule_approvals"]);
   return refRuleIds;
+}
+
+/**
+ * The ref's rule `document` stored in the scan's database at the digest a person approves it at as a worktree's own
+ * rule (`ruleDocumentDigest`). A `.rerail` rule is stored as its text and its own files, read from the ref's copy while
+ * the scan runs; the library's digest of one (`libraryRuleDigest`) leaves core's library out, as a rule created by you
+ * is approved, so its row takes the worktree's digest of the rule that runs here.
+ */
+function storeRefRule(database: RerailDatabase, catalog: RuleCatalog, document: RuleDocument): { payloadHash: string; document: RuleDocument } {
+  if (document.kind !== "rerail") return upsertLibraryRule(database, catalog, document.rule, "code");
+  const stored = storeLibraryRule(database, catalog, document);
+  const payloadHash = ruleDocumentDigest(stored.document);
+  database.update(libraryRules).set({ payloadHash }).where(eq(libraryRules.ruleId, stored.document.rule.id)).run();
+  return { payloadHash, document: stored.document };
 }
 
 function repositoryOf(databasePath: string, root: string): { key: string; displayName: string } {

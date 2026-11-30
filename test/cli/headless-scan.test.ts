@@ -193,6 +193,16 @@ describe("headless rerail scan", () => {
     expect(report.rules.map(rule => rule.ruleId).sort()).toEqual(["needle", "ref-no-print"]);
     expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", code: "P1", path: "b.py" })]));
     expect(report.failures).toEqual([]);
+
+    // Approved as the worktree's own rule, the same content steers at the ref, at the digest the worktree reports.
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
+    roots.push(home);
+    const databasePath = join(home, "rerail.sqlite");
+    runRuleApproveCommand(["ref-no-print", "--repo", root], () => "usage", { stdout: { write: () => true } }, databasePath);
+    const inTree = (await scan(root, { databasePath })).rules.find(rule => rule.ruleId === "ref-no-print");
+    const approved = await scan(root, { rulesRef: "HEAD", databasePath });
+    expect(approved.rules.find(rule => rule.ruleId === "ref-no-print")).toMatchObject({ mode: "steer", payloadHash: inTree!.payloadHash });
+    expect(approved.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", mode: "steer", path: "b.py" })]));
   });
 
   it.each(["x.json", "lib/x.rerail", "lib/deeper/x.rerail"])("keeps the entry %s at --rules-ref, which stays in the rules folder", name => {
