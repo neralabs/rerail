@@ -26,8 +26,10 @@ RUF016(i, cat(cat("Index this ", vt), " literal with a single integer or a slice
     indexed(s, vt), field(s, "subscript", i), index_tuple(s), !later_index(s, i).
 RUF016(b, cat(cat("Use an integer (or None) for each bound and step of this slice of a ", vt),
     cat(cat("; a ", bt), " bound raises a TypeError."))) :-
-    indexed(s, vt), field(s, "subscript", sl), !index_tuple(s), slice_part(sl, _, b), lit_type(b, bt),
-    !bound_ok(bt).
+    indexed(s, vt), field(s, "subscript", sl), !index_tuple(s), kind(sl, "slice"), child(sl, b, _), !kind(b, "comment"),
+    lit_type(b, bt), !bound_ok(bt).
+// A slice's bounds are its children: which bound one is does not matter here, and python/ruff's slice_part counts
+// the `:` tokens, which a string type definition's tree has none of.
 
 // indexed(s, t): subscript s indexes a literal of type t, in the file or in a string type definition.
 .decl indexed(s: node, t: symbol)

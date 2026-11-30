@@ -10,6 +10,7 @@
 //   pytest.raises(ZeroDivisionError, func, 1, b=0)   ← RUF061
 //   with pytest.raises(ZeroDivisionError):           not reported
 //       func(1, b=0)
+//   with pytest.raises(Exception, "op"):           ← RUF061: a second positional is the callable, in a `with` too
 #include "python/python-04.rerail"
 
 param_slot("pytest.raises", "func", 1).
@@ -24,9 +25,6 @@ RUF061(c, "Use `with pytest.warns(Warn):` and call the function with its remaini
     legacy(c, "pytest.warns").
 RUF061(c, "Use `with pytest.deprecated_call():` and call the function with its remaining arguments inside the block, instead of passing the callable to `pytest.deprecated_call`.") :-
     legacy(c, "pytest.deprecated_call").
-// legacy(c, q): call c of q passes the callable. ann_call_q puts the calls of string annotations in the run. A
-// call in a `with` statement's items is the context-manager form already, whatever it passes: Ruff skips it.
+// legacy(c, q): call c of q passes the callable. ann_call_q puts the calls of string annotations in the run.
 .decl legacy(c: node, q: symbol)
-legacy(c, q) :- ann_call_q(c, q), param_slot(q, "func", _), arg_of(c, "func", _), !inside(c, _, with_clause_kind).
-.decl with_clause_kind(k: symbol)
-with_clause_kind("with_clause").
+legacy(c, q) :- ann_call_q(c, q), param_slot(q, "func", _), arg_of(c, "func", _).
