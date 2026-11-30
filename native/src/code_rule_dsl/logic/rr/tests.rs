@@ -3390,6 +3390,8 @@ S(c) :- kind(c, "call"), field(c, "function", fn), text(fn, "time.sleep"), neare
         let report = super::testing::report(std::slice::from_ref(&file), None).unwrap();
         report[0]["status"].as_str().unwrap().to_owned()
     };
+    // The runs are over a store kept between them, or each would be fresh and the test would prove nothing.
+    crate::code_rule_dsl::logic::plan::corpus::tape_cache_path().expect("the test's store");
     // The lambda's sleep is reported while `fdef` holds only functions; with lambdas in the set it is not; and
     // without them again it is, each run over the store the one before it kept.
     let seen = [status(&rule("")), status(&rule("fdef(\"lambda\").\n")), status(&rule(""))];
