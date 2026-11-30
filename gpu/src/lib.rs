@@ -16,6 +16,8 @@ pub use rerail_device::compute_kernel_cuda;
 pub use rerail_device::compute_kernel_metal;
 pub mod kernels;
 pub mod library;
+/// A grammar's tier 1, its token pass and its long pass on the device, from a file's bytes (decision 0726).
+pub mod lex;
 /// A batch of tapes' auxiliary indexes built on the device (decision 0656 step 2).
 pub mod aux_index;
 pub mod vec;

@@ -1,8 +1,20 @@
 //! Bitlex's tiers printed as UKL (decision 0726), on the process's device: each pass's kernels compute what the tier's
 //! Rust computes, chunk by chunk.
 
-use crate::kernels::{alloc, launch, program, read};
-use crate::Pod;
+use crate::lex::{Kept, LEX_BATCH, Lexer, Lexes, Options, PHASES as LEX_PHASES, TOKENS_PHASE as LEX_TOKENS};
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
+use crate::{Pod, kernels::{alloc, launch, program, read}, lex::Lex};
+
+/// JSON's generated programs and constants (`rerail_json_aot`), for the device's passes (`crate::lex`).
+fn json() -> crate::lex::Grammar {
+    use rerail_json_aot as j;
+    crate::lex::Grammar { name: "json", tier1: j::TIER1_UKL, tier2: j::TIER2_UKL, types: j::TYPES, slots: j::SLOTS, bears: &j::BEARS, long: j::LONG, long_sum_words: j::LONG_SUM_WORDS, lane_escaped: j::LANE_ESCAPED, lane_inside: j::LANE_INSIDE }
+}
+
+/// JSON's passes on the device with options `o`.
+fn lexer(o: Options) -> Lexer {
+    Lexer::new(json(), o).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()))
+}
 #[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 use rerail_json_aot::layout::{O_ANTI, O_AT, O_FRAMES, O_OPENS};
 
@@ -43,23 +55,20 @@ fn json_tier1_as_ukl_is_its_rust() {
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     // The device's buffers, kept from file to file.
     let mut kept = Kept::default();
-    let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
-    let p2 = tier2_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let mut all = files();
     all.push(b"[1, -0, 0.5, 1e9, -12.75E-3, 01, 1., -, 1e, true, false, null, tru, nul, \"\\ud83d\\ude00\", \"\\ud83d\", \"\\ude00\", \"\\u12\", \"\\x\", \"\"]".to_vec());
     all.push(b"{\"k\": 3truex}".to_vec());
     let (mut spans_run, mut records, mut tokens_refused, mut refusals, mut longs) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    for (k, f) in all.iter().enumerate().flat_map(|kf| [(kf, 0u8), (kf, 1), (kf, 3)]).map(|(kf, g)| {
-        T1_WRITE_G.store(g, std::sync::atomic::Ordering::Relaxed);
-        kf
-    }) {
+    // Shape 0's WRITE kernels, each.
+    for (k, f, write) in all.iter().enumerate().flat_map(|(k, f)| ["write", "write_g", "write_l"].map(move |w| (k, f, w))) {
         let buf = rerail_json_aot::padded(f);
         let n = f.len();
         let off = if f.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
         let nw = (n - off).div_ceil(64);
         for blocks in [1usize, 3, 16] {
-            let at = |what: &str| format!("{}: file {k}, spans of {blocks}, {}: {what}", crate::device::backend(), t1_kernel(2));
-            let lex = Lex::go(&mut q, &mut kept, p1, p2, &buf, n, blocks);
+            let lx = lexer(Options { span: blocks, write, ..Options::from_env() });
+            let at = |what: &str| format!("{}: file {k}, spans of {blocks}, {}: {what}", crate::device::backend(), lx.kernel(2));
+            let lex = lx.lex(&mut q, &mut kept, &buf, n);
             q.flush().await_().unwrap();
             let typed = rerail_json_aot::lex_typed(&buf, n, blocks);
             let (refused, count, typed_count) = lex.said();
@@ -70,9 +79,9 @@ fn json_tier1_as_ukl_is_its_rust() {
                 continue;
             }
             assert_eq!(count, typed.lexed.count, "{}", at("the records"));
-            if t1_shape() == 2 {
+            if lx.opts.shape == 2 {
                 // Each lane block's masks and ranks, from the CPU's records and types.
-                let (lb, chunk) = (lane_bytes(), crate::device::simd_width() as usize * blocks * 64);
+                let (lb, chunk) = (lx.opts.lane_bytes, crate::device::simd_width() as usize * blocks * 64);
                 let nb = (n - off).div_ceil(lb);
                 let mut want = vec![0u16; T1_SLOTS * nb];
                 let mut ty = vec![usize::MAX; count];
@@ -139,7 +148,7 @@ fn json_tier1_as_ukl_is_its_rust() {
             }
             let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
             let got = lex.tokens(count, &typed.lexed.starts, &typed.types);
-            longs += lex.pool_words(32)[24] as usize;
+            longs += lex.long_tokens();
             for (r, w) in want.iter().enumerate() {
                 assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{}", at(&format!("record {r}'s token")));
                 tokens_refused += usize::from(w.err != middle::NONE);
@@ -153,7 +162,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     let mut tight = Kept::tight();
     let f = all.iter().find(|f| f.len() > 4_000_000).expect("the long tokens' file");
     let (buf, n) = (rerail_json_aot::padded(f), f.len());
-    let lex = Lex::go(&mut q, &mut tight, p1, p2, &buf, n, 16);
+    let lex = lexer(Options { span: 16, ..Options::from_env() }).lex(&mut q, &mut tight, &buf, n);
     assert!(tight.bails.iter().any(|b| b.0 == "the long tokens"), "{}: a file past its long tokens' room ran again: {:?}", crate::device::backend(), tight.bails);
     let typed = rerail_json_aot::lex_typed(&buf, n, 16);
     let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
@@ -319,74 +328,9 @@ fn json_tier2_timings() {
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
-/// The device's stored shape of tier 1 (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`): 2 (the default) each lane
-/// block's masks and ranks (no COUNT: CARRY, WRITE_G, BASES, then the token pass a thread a lane block), 0 the
-/// records' lists.
-fn t1_shape() -> u32 {
-    std::env::var("RERAIL_T1_SHAPE").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
-}
 /// The masks' shape's 16-bit words a lane block (`bitlex_lex_rust`'s `w::put_mask`): its records', each type's and
 /// its newlines' masks, its first record's and first newline's ranks in its chunk.
 const T1_SLOTS: usize = rerail_json_aot::SLOTS;
-
-/// The token-bearing types (`BEARS`) as bits, for the pool's header (word 7's top byte).
-fn bears() -> usize {
-    rerail_json_aot::BEARS.iter().enumerate().filter(|(_, b)| **b).map(|(t, _)| 1 << t).sum()
-}
-
-/// The token pass's program, of tier 1's stored shape (`t1_shape`).
-fn tier2_program() -> Result<&'static crate::kernels::Program, String> {
-    let sh = t1_shape().to_string();
-    // The masks' shape's tokens a type at a time (`RERAIL_T2_BY_TYPE=0`: each record in order).
-    let by = std::env::var("RERAIL_T2_BY_TYPE").unwrap_or_else(|_| "1".into());
-    crate::kernels::program_with("json_tier2.uglykl", rerail_json_aot::TIER2_UKL, &[("UKL_T1_SHAPE", sh.as_str()), ("UKL_T2_BY_TYPE", by.as_str())])
-}
-
-/// Tier 1's program at the lane's width `RERAIL_T1_BITS` (16, 32 or 64 bytes a lane, `<ukl/lane.h>`'s
-/// `UKL_LANE_BITS`; 16 where unset).
-fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
-    let bits = std::env::var("RERAIL_T1_BITS").unwrap_or_else(|_| "16".into());
-    // The kernels' occupancy hint (`RERAIL_T1_RESIDENT`: the threads resident on a core) and their spills into shared
-    // memory (`RERAIL_T1_SMEM_SPILL`, CUDA's), none by default.
-    let resident = std::env::var("RERAIL_T1_RESIDENT").ok();
-    let mut defines = vec![("UKL_LANE_BITS", bits.as_str())];
-    if let Some(r) = &resident {
-        defines.push(("UKL_T1_RESIDENT", r));
-    }
-    if std::env::var_os("RERAIL_T1_SMEM_SPILL").is_some() {
-        defines.push(("UKL_T1_SMEM_SPILL", "1"));
-    }
-    // WRITE_G's uniform words (`RERAIL_T1_UNI`: 0 registers, 1 the group's block, 2 packed across the lanes) and the
-    // recomputable ones recomputed (`RERAIL_T1_RC`).
-    let (uni, rc) = (std::env::var("RERAIL_T1_UNI").ok(), std::env::var("RERAIL_T1_RC").ok());
-    if let Some(u) = &uni {
-        defines.push(("UKL_T1_UNI", u));
-    }
-    if let Some(r) = &rc {
-        defines.push(("UKL_T1_RC", r));
-    }
-    // WRITE_G's stores off (`RERAIL_T1_WG_WRITE=0`), to measure them.
-    let wg = std::env::var("RERAIL_T1_WG_WRITE").ok();
-    if let Some(w) = &wg {
-        defines.push(("UKL_T1_WG_WRITE", w));
-    }
-    // The classes a byte a lane, by ballots (`RERAIL_T1_BALLOT`, `<ukl/warp.h>`'s `UKL_L_BALLOT`).
-    let bl = std::env::var("RERAIL_T1_BALLOT").ok();
-    if let Some(v) = &bl {
-        defines.push(("UKL_L_BALLOT", v));
-    }
-    // The stored data's shape (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`: 0 the 32-bit lists).
-    let sh = std::env::var("RERAIL_T1_SHAPE").ok();
-    if let Some(v) = &sh {
-        defines.push(("UKL_T1_SHAPE", v));
-    }
-    // WRITE_G's stores staged and written out together (`RERAIL_T1_STAGE=0`: each lane's in place).
-    let st = std::env::var("RERAIL_T1_STAGE").ok();
-    if let Some(t) = &st {
-        defines.push(("UKL_T1_STAGE", t));
-    }
-    crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &defines)
-}
 
 /// Tier 1's warp passes (`stage1_sum_w`, `stage1_from_w`) at each lane's width (`w16`, `w32`, `w64`) with the CPU's
 /// warp of one lane are its passes: each chunk's ends and counts, and its records, types, verdict and end,
@@ -463,16 +407,15 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
 fn json_tier1_batch_timings() {
     let Some(shared) = crate::shared::get() else { return };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p1 = tier1_program().unwrap();
-    let p2 = tier2_program().unwrap();
+    let lx = lexer(Options::from_env());
     let count: usize = std::env::var("RERAIL_T1_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
     let fs: Vec<Vec<u8>> = (0..count).map(|k| json_of(2 << 20, 1000 * k)).collect();
     let inputs: Vec<Vec<u8>> = fs.iter().map(|f| rerail_json_aot::padded(f)).collect();
     let total: usize = fs.iter().map(Vec::len).sum();
     let mbs = |secs: f64| total as f64 / secs / 1e6;
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let kernels: Vec<_> = (0..3).map(t1_kernel).collect();
-    let most: Vec<_> = kernels.iter().map(|k| p1.function(k).unwrap().max_threads_per_group()).collect();
+    let kernels: Vec<_> = (0..3).map(|p| lx.kernel(p).to_string()).collect();
+    let most: Vec<_> = kernels.iter().map(|k| lx.tier1().function(k).unwrap().max_threads_per_group()).collect();
     eprintln!("{}: {count} files, {} MB; {kernels:?} at most {most:?} threads a group; the CPU's {cores} threads", crate::device::backend(), total >> 20);
 
     // The CPU: every core, a file a thread at a time; the first round not counted.
@@ -501,10 +444,10 @@ fn json_tier1_batch_timings() {
 
     // The device: one batch, each launch every file's (`device_rounds`).
     let mut kept = Kept::default();
-    let Rounds { wall, up, gpu, phases, all, .. } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
+    let Rounds { wall, up, gpu, phases, all, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
 
-    let names = if t1_shape() == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG"] };
-    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", t1_shape(), (0..5).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
+    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG"] };
+    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", lx.opts.shape, (0..5).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
     // What WRITE writes: the records, their types' numbers, their tokens' none (4, 4 and 20 bytes each).
     let (rec, typed) = all.files.iter().fold((0usize, 0usize), |(r, t), l| {
         let (_, n, ty) = l.said();
@@ -516,7 +459,7 @@ fn json_tier1_batch_timings() {
         let want = rerail_json_aot::lex_typed(&inputs[i], fs[i].len(), LEX_BLOCKS);
         let (refused, n, typed) = l.said();
         assert!(!refused && n == want.lexed.count, "file {i}: {n} records, the CPU's {}", want.lexed.count);
-        if t1_shape() == 2 {
+        if lx.opts.shape == 2 {
             continue;
         }
         assert!(l.starts_words(n) == want.lexed.starts[..n], "file {i}: the records' starts");
@@ -541,7 +484,7 @@ struct Rounds {
     all: Lexes,
 }
 
-fn device_rounds(q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, kept: &mut Kept, fs: &[Vec<u8>], inputs: &[Vec<u8>]) -> Rounds {
+fn device_rounds(q: &mut crate::device::ComputeQueue, lx: &Lexer, kept: &mut Kept, fs: &[Vec<u8>], inputs: &[Vec<u8>]) -> Rounds {
     // A first round sizes the rooms (a file past its room runs the batch again with what it says it needs).
     q.set_concurrent(true);
     let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
@@ -552,7 +495,7 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Progr
     let all = loop {
         let specs: Vec<(&[u8], usize, usize)> = inputs.iter().zip(fs).zip(&rooms).map(|((b, f), &r)| (&b[..], f.len(), r)).collect();
         let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
-        let all = Lexes::lay(kept, LEX_BATCH, &specs, t1_span());
+        let all: Lexes = lx.lay(kept, LEX_BATCH, &specs);
         let laid = t.elapsed().as_secs_f64();
         // Odd rounds time each launch apart; even ones the token pass and the long pass at once.
         let mut each = [0.0; 5];
@@ -560,7 +503,7 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Progr
         let mut together = f64::MAX;
         for phase in 0..LEX_PHASES as usize {
             let g = crate::device::gpu_seconds_awaited();
-            all.launch(q, p1, p2, phase as u32);
+            all.launch(q, lx, phase as u32);
             if !apart && phase == LEX_TOKENS as usize {
                 continue;
             }
@@ -610,8 +553,7 @@ fn json_tier1_pathological() {
     use rerail_json_aot::middle;
     let Some(shared) = crate::shared::get() else { return };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p1 = tier1_program().unwrap();
-    let p2 = tier2_program().unwrap();
+    let lx = lexer(Options::from_env());
     let mb: usize = std::env::var("RERAIL_PATH_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
     let want_cases: Option<Vec<String>> = std::env::var("RERAIL_PATH_CASES").ok().map(|v| v.split(',').map(str::to_string).collect());
     let n = mb << 20;
@@ -658,7 +600,7 @@ fn json_tier1_pathological() {
         // Its records and tokens the CPU's.
         let mut kept = Kept::default();
         let typed = rerail_json_aot::lex_typed(&input, f.len(), LEX_BLOCKS);
-        let lex = Lex::go(&mut q, &mut kept, p1, p2, &input, f.len(), t1_span());
+        let lex = lx.lex(&mut q, &mut kept, &input, f.len());
         let (refused, count, _) = lex.said();
         assert!(!refused && !typed.lexed.refused && count == typed.lexed.count, "{name}: refused {refused}, {count} records, the CPU's {}", typed.lexed.count);
         let want = middle::tokens(&input, &typed.lexed, &typed.types, &middle::in_order);
@@ -666,9 +608,9 @@ fn json_tier1_pathological() {
         for (r, w) in want.iter().enumerate() {
             assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{name}: record {r}'s token");
         }
-        let longs = lex.pool_words(32)[24];
+        let longs = lex.long_tokens();
         let (fs, inputs) = (vec![f], vec![input]);
-        let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
+        let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
         let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
         eprintln!(
             "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
@@ -693,12 +635,10 @@ fn json_tier1_pathological() {
 #[test]
 fn json_tier1_long_records() {
     let Some(shared) = crate::shared::get() else { return };
-    if t1_shape() != 2 {
+    if Options::from_env().shape != 2 {
         return;
     }
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p1 = tier1_program().unwrap();
-    let p2 = tier2_program().unwrap();
     let mut all = files();
     all.push(format!("[\"{}\", 1, \"{}\"]", "a".repeat(9000), "b\\n".repeat(700)).into_bytes());
     all.push(format!("{{\"{}\": 12{}5, \"k\": [{}]}}", "k".repeat(3000), "0".repeat(5000), "7, ".repeat(900)).into_bytes());
@@ -729,15 +669,16 @@ fn json_tier1_long_records() {
     all.push(format!("[1.{}e+3]", "2".repeat(4093)).into_bytes());
     all.push(format!("[1.{}e+3x]", "2".repeat(4093)).into_bytes());
     let (mut checked, mut longs) = (0, 0);
-    for (form, big) in [1u32, 2].into_iter().flat_map(|f| [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000].map(|b| (f, b))) {
-        T1_LONG_FORM.store(form, std::sync::atomic::Ordering::Relaxed);
-        T1_LONG.store(big, std::sync::atomic::Ordering::Relaxed);
+    // Each form: a thread a piece, a SIMD group a piece.
+    for (form, big) in [false, true].into_iter().flat_map(|f| [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000].map(|b| (f, b))) {
+        let lx = lexer(Options { long: Some(big), group: Some(form), ..Options::from_env() });
+        let form = if form { "a group a piece" } else { "a thread a piece" };
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
             let buf = rerail_json_aot::padded(f);
             let n = f.len();
             let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
-            let lex = Lex::go(&mut q, &mut kept, p1, p2, &buf, n, t1_span());
+            let lex = lx.lex(&mut q, &mut kept, &buf, n);
             if typed.lexed.refused {
                 continue;
             }
@@ -759,8 +700,6 @@ fn json_tier1_long_records() {
             longs += want.len();
         }
     }
-    T1_LONG.store(0, std::sync::atomic::Ordering::Relaxed);
-    T1_LONG_FORM.store(0, std::sync::atomic::Ordering::Relaxed);
     eprintln!("{}: {checked} files' long records the host's ({longs} of them), in both forms", crate::device::backend());
 }
 
@@ -1089,550 +1028,9 @@ fn groups() -> u64 {
     std::env::var("RERAIL_T2_GROUPS").ok().and_then(|v| v.parse().ok()).unwrap_or(512)
 }
 
-/// Tier 1 and the token pass on the device from the file's bytes alone (`T1_KERNELS`, `<ukl/lex_run.h>`, then
-/// `json_t2_tokens`): its pool (the header's layout, and what the phases said), the source, the records (`starts`),
-/// each type's records (`types`, one list after another), each record's token, and the source's length. Every buffer
-/// is sized by the length: a file of `n` bytes has at most `n + 1` records.
-struct Lex {
-    pool: crate::device::Buffer,
-    src: crate::device::Buffer,
-    starts: crate::device::Buffer,
-    types: crate::device::Buffer,
-    tokens: crate::device::Buffer,
-    /// The tree's arrivals (`ukl_lex_meet`).
-    meet: crate::device::Buffer,
-    /// Where its parts lie in those buffers, in bytes (a batch's files share them): its source, pool, records, types,
-    /// tokens and arrivals.
-    at: [u64; 6],
-    n: usize,
-    chunks: usize,
-    /// The records' room.
-    records: usize,
-    /// Its batch's table of places (`Lexes`'), and its row in it.
-    table: crate::device::Buffer,
-    row: usize,
-}
-
-/// A batch's files' tier 1, in shared buffers (`Lexes::lay`): each file's parts where its row of `table` says
-/// (the tier 1 kernels' `files`), launched as one grid of the widest file's chunks by the files.
-struct Lexes {
-    files: Vec<Lex>,
-    table: crate::device::Buffer,
-}
-
 /// Tier 1's chunks on the CPU: `LEX_BLOCKS` blocks of 64 bytes.
 const LEX_BLOCKS: usize = 256;
 
-/// Tier 1's spans on the device: a thread's blocks of 64 bytes (`T1_SPAN`, or `RERAIL_T1_SPAN`), a SIMD group's spans a
-/// chunk.
-const T1_SPAN: usize = 2;
-fn t1_span() -> usize {
-    std::env::var("RERAIL_T1_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(T1_SPAN)
-}
-
-/// The device's buffers kept from file to file, as the CPU's writer is: each made once and grown (by a quarter more)
-/// only when a file needs more room than it has, so a file that fits makes none. A run sets again only the words it
-/// reads before it writes them (its counters, arrivals and layout); the rest it writes first.
-struct Kept {
-    bufs: std::collections::HashMap<&'static str, crate::device::Buffer>,
-    /// The buffers made, and their bytes.
-    made: usize,
-    bytes: usize,
-    /// The run's epoch (`ukl_ph_meet`, `ukl_lex_meet`): new each run, never 0 (a new arrivals buffer's words) nor 0xa5a5a5a5.
-    epoch: u32,
-    /// What files so far took: their bytes and records; the room for a file is twice what they say on average, and a
-    /// bit more.
-    seen: [f64; 2],
-    /// The runs that bailed past a room, and the room each said it needs (records).
-    bails: Vec<(&'static str, usize)>,
-    /// The long tokens' room a file needed (`<ukl/token.h>`): at least that many a file after.
-    longs: usize,
-}
-
-impl Default for Kept {
-    fn default() -> Kept {
-        // Before any file, JSON's average: 0.3 records a byte.
-        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0 }
-    }
-}
-
-impl Kept {
-    /// Kept buffers whose averages say far too little (a record in 10,000 bytes), so tier 1 bails past its room and
-    /// runs again with what it says it needs.
-    fn tight() -> Kept {
-        let mut k = Kept::default();
-        k.seen = [1e6, 100.0];
-        k
-    }
-
-    /// Buffer `name`, of at least `bytes` bytes.
-    fn get(&mut self, name: &'static str, bytes: usize) -> crate::device::Buffer {
-        let bytes = bytes.max(64);
-        if let Some(b) = self.bufs.get(name)
-            && b.length() as usize >= bytes
-        {
-            return b.clone();
-        }
-        let size = bytes + bytes / 4;
-        let b = alloc::<u8>(size).unwrap();
-        // The tests' check that the device writes before it reads: a new buffer's bytes all 0xa5
-        // (`RERAIL_T2_POISON`), as the writer's `FRESH`.
-        if std::env::var_os("RERAIL_T2_POISON").is_some() {
-            // SAFETY: the buffer holds `size` bytes.
-            unsafe { std::ptr::write_bytes(b.contents().cast::<u8>(), 0xa5, size) };
-        }
-        self.made += 1;
-        self.bytes += size;
-        self.bufs.insert(name, b.clone());
-        b
-    }
-
-    /// A new run's epoch.
-    fn next_epoch(&mut self) -> u32 {
-        loop {
-            self.epoch = self.epoch.wrapping_add(1);
-            if self.epoch != 0 && self.epoch != 0xa5a5_a5a5 {
-                return self.epoch;
-            }
-        }
-    }
-
-    /// Arrivals buffer `name` of at least `words` words (only ever epochs: 0 where new, once, as it is made).
-    fn meet(&mut self, name: &'static str, words: usize) -> crate::device::Buffer {
-        let made = self.made;
-        let b = self.get(name, 4 * words);
-        if self.made != made {
-            // SAFETY: the buffer is new, and holds its length's bytes.
-            unsafe { std::ptr::write_bytes(b.contents().cast::<u8>(), 0, b.length() as usize) };
-        }
-        b
-    }
-
-    /// The records' room for a file of `n` bytes: twice the average so far, and a bit.
-    fn records_room(&self, n: usize) -> usize {
-        (2.0 * n as f64 * self.seen[1] / self.seen[0]) as usize + 1024
-    }
-
-    /// The bytes of the buffers held now.
-    fn held(&self) -> usize {
-        self.bufs.values().map(|b| b.length() as usize).sum()
-    }
-}
-
-/// A buffer's first `n` words, written in place (the host's view of the device's memory).
-fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
-    assert!(n * 4 <= b.length() as usize);
-    // SAFETY: the buffer holds `n` words; no launch runs while the host writes them.
-    unsafe { std::slice::from_raw_parts_mut(b.contents().cast::<u32>(), n) }
-}
-
-impl Lex {
-    /// Tier 1 and the token pass of the file `buf` (`n` bytes, padded), in buffers `kept` holds; the host waits for
-    /// them, since tier 2's room is sized by the records they find. Past its records' room it runs again with what
-    /// it says it needs.
-    fn go(q: &mut crate::device::ComputeQueue, kept: &mut Kept, p1: &crate::kernels::Program, p2: &crate::kernels::Program, buf: &[u8], n: usize, blocks: usize) -> Lex {
-        let mut records = kept.records_room(n);
-        // The token pass and the long pass at once (no barrier between them); the queue serial again after.
-        q.set_concurrent(true);
-        loop {
-            let mut lex = Lexes::lay(kept, LEX_ALONE, &[(buf, n, records)], blocks);
-            for phase in 0..LEX_PHASES {
-                lex.launch(q, p1, p2, phase);
-                if phase != LEX_TOKENS {
-                    q.barrier();
-                }
-            }
-            q.flush().await_().unwrap();
-            match lex.files[0].done(kept) {
-                Some(need) => records = need,
-                None => {
-                    q.set_concurrent(false);
-                    return lex.files.pop().unwrap();
-                }
-            }
-        }
-    }
-
-    /// Its parts' words at byte `at` of `b`: `n` of them.
-    fn part(b: &crate::device::Buffer, at: u64, n: usize) -> Vec<u32> {
-        assert!(at as usize + 4 * n <= b.length() as usize);
-        // SAFETY: the buffer holds `n` words from `at`; no launch runs while the host reads them.
-        unsafe { std::slice::from_raw_parts(b.contents().cast::<u8>().add(at as usize).cast::<u32>(), n).to_vec() }
-    }
-
-    /// Its pool's first `n` words, records', types' and tokens'.
-    fn pool_words(&self, n: usize) -> Vec<u32> {
-        Lex::part(&self.pool, self.at[1], n)
-    }
-    fn starts_words(&self, n: usize) -> Vec<u32> {
-        Lex::part(&self.starts, self.at[2], n)
-    }
-    fn types_words(&self, n: usize) -> Vec<u32> {
-        Lex::part(&self.types, self.at[3], n)
-    }
-    /// Its first `n` records' tokens, each record's start `starts[r]` (`rerail_simd8::token`'s two words, the long
-    /// ones after the records' room).
-    ///
-    /// The masks' shape's tokens are dense: a token a record of a token-bearing type (`BEARS`, `types` each type's
-    /// records), in record order; every other record's is none, as a token none unpacks.
-    fn tokens(&self, n: usize, starts: &[u32], types: &[Vec<u32>]) -> Vec<[u32; 5]> {
-        let w = Lex::part(&self.tokens, self.at[4], n);
-        let longs = self.pool_words(32)[24] as usize;
-        let long = Lex::part(&self.tokens, self.at[4] + 4 * self.records as u64, rerail_simd8::token::LONG_WORDS * longs);
-        // Each long token's own words: its record's start and its token's place, which its word's slot names.
-        let lw = rerail_simd8::token::LONG_WORDS;
-        let place = |r: usize, k: usize| {
-            if w[k] & 15 == rerail_simd8::token::LONG {
-                let slot = (w[k] >> 4) as usize;
-                assert_eq!((long[lw * slot], long[lw * slot + 1]), (starts[r], k as u32), "long token {slot}: its record's start and its token's place");
-            }
-        };
-        if t1_shape() != 2 {
-            return (0..n)
-                .map(|r| {
-                    place(r, r);
-                    rerail_simd8::token::unpack(starts[r], w[r], &long)
-                })
-                .collect();
-        }
-        let mut bears = vec![false; n];
-        for (_, list) in types.iter().enumerate().filter(|(t, _)| rerail_json_aot::BEARS[*t]) {
-            for &r in list {
-                bears[r as usize] = true;
-            }
-        }
-        let mut k = 0;
-        (0..n)
-            .map(|r| {
-                if !bears[r] {
-                    return rerail_simd8::token::unpack(starts[r], rerail_simd8::token::NO_TOKEN, &long);
-                }
-                k += 1;
-                place(r, k - 1);
-                rerail_simd8::token::unpack(starts[r], w[k - 1], &long)
-            })
-            .collect()
-    }
-
-    /// The long records WRITE_G and BASES noted (`<ukl/warp.h>`'s `ukl_g_put_long`, `<ukl/lex_run.h>`'s
-    /// `ukl_lex_longs`), by their starts: each one's start and bound, each of its pieces claimed (the long pass's,
-    /// `<ukl/long.h>`: a chunk of its bytes a piece).
-    fn long_work(&self) -> Vec<(u32, u32)> {
-        let lh = self.long_head();
-        let (count, off, cb) = (lh[2] as usize, lh[1], lh[6]);
-        let w = Lex::part(&self.tokens, self.long_at() + 4 * lh[10] as u64, LONG_WORK_WORDS * count);
-        let mut v: Vec<(u32, u32)> = (0..count)
-            .map(|k| {
-                let (s, e) = (w[4 * k], w[4 * k + 1]);
-                let pieces = (e - 1 - off) / cb - (s - off) / cb + 1;
-                assert!(w[4 * k + 2] >= pieces, "long record {k} ({s}..{e}): {} of its {pieces} pieces claimed", w[4 * k + 2]);
-                (s, e)
-            })
-            .collect();
-        v.sort();
-        v
-    }
-
-    /// Where its long records' state is (bytes in the block), and its header's words.
-    fn long_at(&self) -> u64 {
-        let h = self.pool_words(32);
-        self.at[4] + 4 * (h[22] as u64 + rerail_simd8::token::LONG_WORDS as u64 * h[25] as u64)
-    }
-    fn long_head(&self) -> Vec<u32> {
-        Lex::part(&self.tokens, self.long_at(), 16)
-    }
-
-    /// After its run: `None` where its records fit (the averages updated), else the room it says it needs.
-    fn done(&self, kept: &mut Kept) -> Option<usize> {
-        let h = self.pool_words(32);
-        let need = h[23] as usize;
-        if need != 0 {
-            kept.bails.push(("tier 1's records", need));
-            return Some(need);
-        }
-        // Past its long tokens' room, its long records' or their pieces': again with room for them all.
-        let lh = self.long_head();
-        if h[24] > h[25] || lh[2] > lh[4] {
-            kept.bails.push(("the long tokens", h[24].max(lh[2]) as usize));
-            kept.longs = kept.longs.max(h[24].max(lh[2]) as usize);
-            return Some(self.records);
-        }
-        kept.seen[0] += self.n as f64;
-        kept.seen[1] += self.said().1 as f64;
-        None
-    }
-
-    /// What tier 1 said: whether it refused the file, its records, its typed records.
-    fn said(&self) -> (bool, usize, usize) {
-        let h = self.pool_words(32);
-        (h[8] != 0, h[9] as usize, h[10] as usize)
-    }
-
-    /// The token pass's tokens' nodes, summed.
-    fn token_nodes(&self) -> usize {
-        self.pool_words(32)[20] as usize
-    }
-}
-
-/// The buffers' names in `Kept`: a file alone's, and a batch's (apart, so a file of the batch run again alone lays
-/// its own).
-/// A layout's buffers: the block (the files' sources, then their pools, records, types and tokens), the arrivals and
-/// the table of places.
-const LEX_ALONE: [&str; 3] = ["lex block", "lex meet", "lex files"];
-const LEX_BATCH: [&str; 3] = ["batch lex block", "batch lex meet", "batch lex files"];
-
-impl Lexes {
-    /// Files `files` (each padded, its length, its records' room) laid out in `kept`'s buffers named `names`, each
-    /// part of each file at its own place (256-byte aligned) in the batch's one block: every file's source first (their
-    /// offsets bytes', under 4 GiB), then every pool, every file's records, types and tokens (words' offsets, under 16
-    /// GiB); the arrivals in their own buffer (only ever epochs). The sources uploaded (the one thing the host sends),
-    /// each pool's layout and header, the table of places. Each `Lex`'s parts are the block, at their places.
-    fn lay(kept: &mut Kept, names: [&'static str; 3], files: &[(&[u8], usize, usize)], blocks: usize) -> Lexes {
-        let (sw, k) = (crate::device::simd_width() as usize, rerail_json_aot::TYPES + 2);
-        // The masks' shape numbers a chunk's records, newlines and tokens in 16 bits: a chunk of 64 KB at most.
-        assert!(t1_shape() != 2 || 64 * blocks * sw <= 1 << 16, "a chunk of {} bytes: the masks' 16-bit ranks reach 64 KB", 64 * blocks * sw);
-        let span = k + 2;
-        let up = |x: usize| x.next_multiple_of(256);
-        // Each file's chunks, tree nodes and parts' bytes.
-        let shapes: Vec<(usize, usize, [usize; 6])> = files
-            .iter()
-            .map(|&(buf, n, records)| {
-                // A span a thread, a SIMD group's spans a chunk.
-                let chunks = n.div_ceil(64).div_ceil(blocks).div_ceil(sw).max(1);
-                let tn = 2 * chunks + 64;
-                // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node).
-                let pool = 32 + tn + span * sw * chunks + k * tn + 64;
-                // The records' list (and its three words after), or the masks' shape's lane blocks' words.
-                let lb = lane_bytes();
-                let recs = if t1_shape() == 2 { (4 * (records + 3)).max(2 * T1_SLOTS * n.div_ceil(lb)) } else { 4 * (records + 3) };
-                // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
-                // pieces' map and summaries (`<ukl/lex_pool.h>`).
-                let lr = long_room(kept, records);
-                let tokens = 4 * records + 4 * rerail_simd8::token::LONG_WORDS * lr + 4 * long_state_words(chunks, lr);
-                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 8 * tn])
-            })
-            .collect();
-        let mut ends = [0usize; 6];
-        let at: Vec<[u64; 6]> = shapes
-            .iter()
-            .map(|(_, _, b)| {
-                core::array::from_fn(|k| {
-                    let a = ends[k];
-                    ends[k] = up(a + b[k]);
-                    a as u64
-                })
-            })
-            .collect();
-        // The parts' places in the block: each kind's after the kinds before it.
-        let mut base = [0usize; 5];
-        for k in 1..5 {
-            base[k] = up(base[k - 1] + ends[k - 1]);
-        }
-        let size = base[4] + ends[4];
-        assert!(base[1] <= u32::MAX as usize && size / 4 <= u32::MAX as usize, "a batch's block past its offsets' reach ({size} bytes)");
-        let at: Vec<[u64; 6]> = at.into_iter().map(|a| core::array::from_fn(|k| a[k] + if k < 5 { base[k] as u64 } else { 0 })).collect();
-        let blk = kept.get(names[0], size);
-        let (src, pb, starts, types, tokens) = (blk.clone(), blk.clone(), blk.clone(), blk.clone(), blk.clone());
-        let meet = kept.meet(names[1], ends[5] / 4);
-        let table = kept.get(names[2], 24 * files.len());
-        let epoch = kept.next_epoch();
-        let rows = words_of(&table, 6 * files.len());
-        let mut out = Vec::new();
-        for (f, (&(buf, n, records), &(chunks, _, _))) in files.iter().zip(&shapes).enumerate() {
-            let a = at[f];
-            // SAFETY: the buffer holds the file's padded bytes from its place; no launch runs while the host writes.
-            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), src.contents().cast::<u8>().add(a[0] as usize), buf.len()) };
-            {
-                // The layout, and the header's words the phases count into.
-                // SAFETY: the pool holds the file's header at its place; no launch runs.
-                let pool = unsafe { std::slice::from_raw_parts_mut(pb.contents().cast::<u8>().add(a[1] as usize).cast::<u32>(), 32) };
-                let tn = 2 * chunks + 64;
-                let (om, os) = (32, 32 + tn);
-                let op = os + span * sw * chunks;
-                pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, os as u32, om as u32, op as u32]);
-                pool[6..32].fill(0);
-                // The token pass's reading of the masks' shape: a span's words, a lane block's bytes, its 16-bit words
-                // and the types.
-                (pool[6], pool[7]) = (span as u32, (lane_bytes() | T1_SLOTS << 8 | rerail_json_aot::TYPES << 16 | bears() << 24) as u32);
-                (pool[21], pool[22]) = (epoch, records as u32);
-                pool[25] = long_room(kept, records) as u32;
-            }
-            {
-                // The long records' state's header (`<ukl/lex_pool.h>`'s `UKL_LONG_*`), after the long tokens' area.
-                let lr = long_room(kept, records);
-                let at = a[4] as usize + 4 * (records + rerail_simd8::token::LONG_WORDS * lr);
-                // SAFETY: the tokens' part holds the state from its place; no launch runs.
-                let h = unsafe { std::slice::from_raw_parts_mut(tokens.contents().cast::<u8>().add(at).cast::<u32>(), 16) };
-                let per = sw * blocks * 64 / lane_bytes();
-                let off = if n >= 3 && buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-                let work = 16 + 8 * chunks;
-                let sums = work + LONG_WORK_WORDS * lr;
-                let list = sums + 2 * rerail_json_aot::LONG_SUM_WORDS * chunks;
-                h.copy_from_slice(&[long_size(), off, 0, 0, lr as u32, list as u32, (per * lane_bytes()) as u32, long_form(chunks), 0, n as u32, work as u32, 0, sums as u32, rerail_json_aot::LANE_ESCAPED, rerail_json_aot::LANE_INSIDE, 0]);
-            }
-            // Its row: the source's place in the block in bytes, the rest in words (the arrivals' in theirs).
-            rows[6 * f] = a[0] as u32;
-            for k in 1..6 {
-                rows[6 * f + k] = (a[k] / 4) as u32;
-            }
-            out.push(Lex { pool: pb.clone(), src: src.clone(), starts: starts.clone(), types: types.clone(), tokens: tokens.clone(), meet: meet.clone(), at: a, n, chunks, records, table: table.clone(), row: f });
-        }
-        Lexes { files: out, table }
-    }
-
-    /// Phase `phase`: tier 1's three (`T1_KERNELS`), each one launch of every file (a thread a span, a SIMD group a
-    /// chunk, the grid the widest file's chunks by the files); then the token pass, one launch of every file (a thread a typed record, at
-    /// most the widest room's, 64 a group, the grid by the files).
-    fn launch(&self, q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, phase: u32) {
-        if phase < 3 {
-            let l = &self.files[0];
-            let widest = self.files.iter().map(|f| f.chunks).max().unwrap_or(1);
-            // The masks' shape: CARRY, WRITE_G, BASES.
-            let k = if t1_shape() == 2 { ["json_t1_carry", "json_t1_write_g", "json_t1_bases"][phase as usize] } else { t1_kernel(phase as usize) };
-            launch(q, p1.function(k).unwrap())
-                .value("args", &T1LArgs { n: l.n as u32, phase })
-                .buffer("blk", &l.src)
-                .buffer("meet", &l.meet)
-                .buffer("files", &self.table)
-                .run(&[(widest * crate::device::simd_width() as usize).div_ceil(64) as u64, self.files.len() as u64], &[64, 1])
-                .unwrap();
-            return;
-        }
-        let l = &self.files[0];
-        if phase == 4 {
-            // The long pass (`<ukl/long.h>`): a file's threads claim its long records' pieces, the grid by the files, in
-            // each file's form (`long_form`): a thread a chunk (its pieces at most), from `LONG_THREADS` to
-            // `LONG_THREADS_MAX`, or a SIMD group a chunk, to `LONG_GROUPS_MAX`; the widest file's.
-            let threads = self
-                .files
-                .iter()
-                .map(|f| if long_form(f.chunks) == 0 { f.chunks.clamp(LONG_THREADS, LONG_THREADS_MAX) } else { f.chunks.clamp(1, LONG_GROUPS_MAX) * 32 })
-                .max()
-                .unwrap_or(LONG_THREADS)
-                .next_multiple_of(64);
-            let args = T2Args { n: threads as u32, count: threads as u32 };
-            launch(q, p2.function("json_t2_long").unwrap())
-                .value("args", &args)
-                .buffer("src", &l.src)
-                .buffer("starts", &l.starts)
-                .buffer("lexed", &l.pool)
-                .buffer("tokens", &l.tokens)
-                .buffer("files", &self.table)
-                .run(&[(threads / 64) as u64, self.files.len() as u64], &[64, 1])
-                .unwrap();
-            return;
-        }
-        // The token pass of every file: a thread a typed record (at most the widest room's), the grid by the files.
-        // (The masks' shape: a thread a lane block.)
-        let widest = if t1_shape() == 2 { self.files.iter().map(|f| f.n.div_ceil(lane_bytes())).max().unwrap_or(1) } else { self.files.iter().map(|f| f.records).max().unwrap_or(1) }.next_multiple_of(64);
-        let args = T2Args { n: widest as u32, count: widest as u32 };
-        launch(q, p2.function("json_t2_tokens").unwrap())
-            .value("args", &args)
-            .buffer("src", &l.src)
-            .buffer("starts", &l.starts)
-            .buffer("list", &l.types)
-            .buffer("lexed", &l.pool)
-            .buffer("tokens", &l.tokens)
-            .buffer("files", &self.table)
-            .run(&[(widest / 64) as u64, self.files.len() as u64], &[64, 1])
-            .unwrap();
-    }
-}
-
-/// A long record's words in its work (`<ukl/lex_pool.h>`'s `UKL_LONG_WORK_WORDS`): its start, its bound, its pieces
-/// claimed, its pieces done.
-const LONG_WORK_WORDS: usize = 4;
-
-/// The size past which a record is long (the pool's `UKL_LEX_LONG_L`): the grammar's (`rerail_json_aot::LONG`), a
-/// measurement's (`RERAIL_T1_LONG`), or a test's (`T1_LONG`, where not 0).
-static T1_LONG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-fn long_size() -> u32 {
-    match T1_LONG.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => std::env::var("RERAIL_T1_LONG").ok().and_then(|v| v.parse().ok()).unwrap_or(rerail_json_aot::LONG),
-        l => l,
-    }
-}
-
-/// The long records' state's words (`<ukl/lex_pool.h>`): its header, each chunk's eight, each long record's work, the
-/// pieces' summaries (two places a chunk), the shared records' list (a word a record at most).
-fn long_state_words(chunks: usize, longs: usize) -> usize {
-    16 + 8 * chunks + (LONG_WORK_WORDS + 1) * longs + 2 * rerail_json_aot::LONG_SUM_WORDS * chunks
-}
-
-/// A file's room for long tokens (`<ukl/token.h>`): a record in 64 of its room, at least 64, at least what a file
-/// needed before.
-fn long_room(kept: &Kept, records: usize) -> usize {
-    (records / 64).max(64).max(kept.longs)
-}
-
-/// A lane's block's bytes (`RERAIL_T1_BITS`, `<ukl/lane.h>`'s `UKL_LANE_BITS`).
-fn lane_bytes() -> usize {
-    std::env::var("RERAIL_T1_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(16)
-}
-
-/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass.
-const LEX_PHASES: u32 = 5;
-/// The long pass's threads a file, at least.
-const LONG_THREADS: usize = 1024;
-/// And at most: past it a thread walks pieces in turn. Each thread reads its piece's bytes as a stream of its own, and
-/// too many streams at once starve the memory: one 200 MB number on the GB10, its 51,200 pieces, took the pass 89 ms
-/// a thread a piece, 2.6 at 16,384 threads, 3.6 at 8,192, 6.6 at 4,096 (20 MB in 40-byte to 1 MB records alike).
-const LONG_THREADS_MAX: usize = 16384;
-/// A file of no more chunks than this has its long records' pieces walked a SIMD group a piece, a lane a span of it:
-/// fewer pieces than threads, each one's walk the pass's time. The pass at 2 MB on the GB10, a thread a piece against a
-/// group: a 1 MB number 0.82 -> 0.09 ms, escapes 0.55 -> 0.11, one string 0.10 -> 0.06 (the M3 alike; the M1 Max
-/// 3.2 -> 1.0, 2.2 -> 0.6, loaded); at 20 MB numbers 1.14 -> 0.39; at 60 MB alike; at 200 MB (51,200 chunks) a group's
-/// lanes, each walking the automaton from the states the byte before allows, lose (numbers 2.6 -> 3.3 ms).
-const LONG_GROUP_CHUNKS: usize = LONG_THREADS_MAX;
-/// The groups a file's pass runs at most (measured at 20 and 60 MB).
-const LONG_GROUPS_MAX: usize = 2048;
-
-/// A file's long pass's form (`<ukl/lex_pool.h>`'s `UKL_LONG_FORM`): 1 a SIMD group a piece where it has at most
-/// `LONG_GROUP_CHUNKS` chunks, else 0 a thread a piece; a test's (`T1_LONG_FORM`: 1 a thread, 2 a group) where set.
-static T1_LONG_FORM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-fn long_form(chunks: usize) -> u32 {
-    match T1_LONG_FORM.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => 0,
-        2 => 1,
-        _ => u32::from(chunks <= LONG_GROUP_CHUNKS),
-    }
-}
-/// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
-const LEX_TOKENS: u32 = 3;
-/// Tier 1's kernels, a phase each: its WRITE a span a lane (`json_t1_write`), the SIMD group's, a block a lane
-/// (`json_t1_write_g`), or a span a lane through its ring (`json_t1_write_l`), by `T1_WRITE_G` (0, 1, 3;
-/// `RERAIL_T1_WRITE=g` or `l`).
-const T1_KERNELS: [&str; 3] = ["json_t1_carry", "json_t1_count", "json_t1_write"];
-static T1_WRITE_G: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
-fn t1_kernel(phase: usize) -> &'static str {
-    use std::sync::atomic::Ordering::Relaxed;
-    if T1_WRITE_G.load(Relaxed) == 2 {
-        let w = std::env::var("RERAIL_T1_WRITE").unwrap_or_default();
-        T1_WRITE_G.store(if w == "g" { 1 } else if w == "l" { 3 } else { 0 }, Relaxed);
-    }
-    match (phase, T1_WRITE_G.load(Relaxed)) {
-        (2, 1) => "json_t1_write_g",
-        (2, 3) => "json_t1_write_l",
-        _ => T1_KERNELS[phase],
-    }
-}
-
-/// The token pass's arguments: the threads, the records' room.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct T2Args {
-    n: u32,
-    count: u32,
-}
-unsafe impl Pod for T2Args {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct T1LArgs {
-    n: u32,
-    phase: u32,
-}
-unsafe impl Pod for T1LArgs {}
 
 
 
