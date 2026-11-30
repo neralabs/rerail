@@ -268,8 +268,16 @@ pub(super) fn sample() {
             let start = std::time::Instant::now();
             let mut last_max = footprint().1;
             let mut ticks = 0u64;
+            // Its pause is at least 19 times its last sample's work: a sample reads each live block's resident pages
+            // (`mincore`, `ledger::resident_split`), which holds the process's map while workers fault and map pages.
+            // Every 5 ms over the gigabytes of blocks a large run holds, the sampler was always at it, and the run took
+            // twice its time (idc_0729 on 1,700 files, a stage handing on its rows: 120 s, 79 s sampling each second).
+            let every = std::time::Duration::from_millis(every_ms);
+            let mut woke: Option<std::time::Instant> = None;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(every_ms));
+                let pause = woke.map_or(every, |w| every.max(w.elapsed() * 19));
+                std::thread::sleep(pause);
+                woke = Some(std::time::Instant::now());
                 // The queues the system's nameless threads serve, about every 50 ms (`note_dispatch_labels`).
                 ticks += 1;
                 if ticks.is_multiple_of((50 / every_ms.max(1)).max(1)) {
