@@ -102,11 +102,10 @@ UKL_INLINE RelB rel_b(Longs r, JSPACE const uint8_t* far) {
 typedef struct {
     uint64_t dir;
     uint64_t tail;
-    uint64_t at;
+    uint32_t at;
     uint32_t rows;
-    uint32_t pad;
 } PlacedDir;
-UKL_STATIC_ASSERT(sizeof(PlacedDir) == 32, "PlacedDir: size");
+UKL_STATIC_ASSERT(sizeof(PlacedDir) == 24, "PlacedDir: size");
 // A kind with this bit is a placed relation's: `d` is its `PlacedDir`, the rest of the kind its view's.
 #define VIEW_PLACED 256u
 
@@ -560,8 +559,8 @@ UKL_INLINE uint32_t has_up(Bases JB, StageP s, uint32_t q) {
 // at `v_set` (its address, the directory's block's offsets in it): its kinds, ascending, each kind's candidates `vstart[k]..vstart[k + 1]`, and the
 // segments they lie in (each a run of one batch's list, `KindRows`: its first candidate, its batch's first document of
 // the directory, its first entry), ascending by first candidate (decision 0706 step 0).
-typedef struct { uint32_t nkinds; uint32_t nsegs; uint64_t kinds; uint64_t vstart; uint64_t segs; } KindTable;
-typedef struct { uint32_t v; uint32_t doc_base; uint64_t at; } KindSeg;
+typedef struct { uint32_t nkinds; uint32_t nsegs; uint32_t kinds; uint32_t vstart; uint32_t segs; } KindTable;
+typedef struct { uint32_t v; uint32_t doc_base; uint32_t at; } KindSeg;
 UKL_INLINE UKL_GLOBAL const KindTable* kind_table(Bases JB, StageP s) { return (UKL_GLOBAL const KindTable*)REF(JSPACE const int64_t*, s->v_set); }
 
 // Kind `key`'s candidates: none for a kind the directory has no node of.

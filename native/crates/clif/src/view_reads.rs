@@ -57,24 +57,24 @@ pub fn ukl() -> String {
         ("Run", "node_x", offset_of!(ViewDoc, node_x)),
     ];
     let mut s = format!(
-        "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint64_t entry;\n    uint64_t tape;\n    uint64_t lines;\n    uint64_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
+        "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint32_t entry;\n    uint32_t tape;\n    uint32_t lines;\n    uint32_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
          typedef struct ViewHome {{\n    uint64_t r;\n}} ViewHome;\n\
          typedef struct ViewBase {{\n    CLIF_BLOCK_SPACE uint8_t* p;\n}} ViewBase;\n\
          typedef UKL_GLOBAL const ViewBase* ViewBases;\n\
          typedef struct ViewDir {{
-    uint64_t at;
+    uint32_t at;
     uint32_t ndocs;
     uint32_t nhomes;
-    uint64_t rows;
-    uint64_t homes;
+    uint32_t rows;
+    uint32_t homes;
     uint32_t cache;
     uint32_t nbatch;
-    uint64_t keys;
+    uint32_t keys;
     uint32_t ends[{}];
     uint32_t counted;
     uint32_t codes;
-    uint64_t pages;
-    uint64_t order;
+    uint32_t pages;
+    uint32_t order;
     uint32_t first;
     uint32_t span;
 }} ViewDir;
@@ -712,11 +712,16 @@ mod dir_at {
 
 #[cfg(feature = "ir")]
 impl B<'_, '_> {
+    /// The directory's offset in its block at field `at` (decision 0740: an offset within a block is 32 bits).
+    fn dir_offset(&mut self, at: i32) -> Value {
+        let off = self.word_at(I32, self.tape, at);
+        self.f.ins().uextend(I64, off)
+    }
     /// The directory's rows (`self.tape` is the directory, in its block): their address, and how many.
     fn dir_rows(&mut self) -> (Value, Value) {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let rows = self.word_at(I64, self.tape, dir_at::ROWS);
+        let rows = self.dir_offset(dir_at::ROWS);
         let rows = self.f.ins().iadd(block, rows);
         let n = self.word_at(I32, self.tape, dir_at::NDOCS);
         (rows, n)
@@ -729,9 +734,9 @@ impl B<'_, '_> {
     }
     /// The directory's order (`order`): its address.
     fn dir_view_order(&mut self) -> Value {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let order = self.word_at(I64, self.tape, dir_at::ORDER);
+        let order = self.dir_offset(dir_at::ORDER);
         self.f.ins().iadd(block, order)
     }
     /// Row `m`'s place in the directory's order (`ViewRow::at`).
@@ -741,9 +746,9 @@ impl B<'_, '_> {
     }
     /// The documents' keys in row order (`ViewDir::keys`): their address.
     fn dir_keys(&mut self) -> Value {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let keys = self.word_at(I64, self.tape, dir_at::KEYS);
+        let keys = self.dir_offset(dir_at::KEYS);
         self.f.ins().iadd(block, keys)
     }
     /// The row `i`th in the directory's order (`order`).
@@ -817,9 +822,9 @@ impl B<'_, '_> {
     }
     /// Id `id`'s page in the directory's page table: its address.
     fn dir_page(&mut self, id: Value) -> Value {
-        let at = self.word_at(I64, self.tape, dir_at::AT);
+        let at = self.dir_offset(dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let table = self.word_at(I64, self.tape, dir_at::PAGES);
+        let table = self.dir_offset(dir_at::PAGES);
         let table = self.f.ins().iadd(block, table);
         let pages = self.f.ins().iadd_imm(table, dir_at::TABLE_HEADER);
         let page = self.f.ins().ushr_imm(id, i64::from(PAGE_BITS));
@@ -1586,12 +1591,12 @@ mod tests {
                     }
                     std::ptr::copy_nonoverlapping(keys.as_ptr(), base.add(keys_at).cast::<u32>(), n);
                     base.add(dir_at).cast::<ViewDir>().write(ViewDir {
-                        at: dir_at as u64,
+                        at: dir_at as u32,
                         ndocs: n as u32,
-                        rows: rows_at as u64,
+                        rows: rows_at as u32,
                         nbatch,
-                        keys: keys_at as u64,
-                        order: order_at as u64,
+                        keys: keys_at as u32,
+                        order: order_at as u32,
                         span: n as u32,
                         ..ViewDir::default()
                     });

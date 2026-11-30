@@ -201,12 +201,11 @@ impl<T> Ref<T> {
 struct PlacedDir {
     dir: Ref<ViewDir>,
     tail: Ref<u8>,
-    at: u64,
+    at: u32,
     rows: u32,
-    pad: u32,
 }
-const _: () = assert!(size_of::<ViewRow>() == 320 && size_of::<ViewDir>() == 208 && size_of::<PlacedDir>() == 32);
-const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 176);
+const _: () = assert!(size_of::<ViewRow>() == 304 && size_of::<ViewDir>() == 184 && size_of::<PlacedDir>() == 24);
+const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 12 && core::mem::offset_of!(ViewRow, homes) == 16 && core::mem::offset_of!(ViewRow, view) == 160);
 
 #[repr(C)]
 struct Copy {
@@ -671,7 +670,7 @@ unsafe fn vrow(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     }
     // The tail, one relation in its own block: no far base.
     let tail = (*p).tail.c();
-    Row::Rel(tail, (*p).at, r - (*p).rows, tail)
+    Row::Rel(tail, u64::from((*p).at), r - (*p).rows, tail)
 }
 
 // ---- A stage's values (decision 0095). ----

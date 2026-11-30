@@ -52,9 +52,8 @@ fn is_span(id: i64) -> bool {
 struct PlacedDir {
     dir: u64,
     tail: u64,
-    at: u64,
+    at: u32,
     rows: u32,
-    pad: u32,
 }
 
 /// The kernels' `VIEW_PLACED`: a kind's bit for a placed relation, whose directory is a `PlacedDir`: past every view's
@@ -185,12 +184,14 @@ impl Places {
     }
 
     /// The `PlacedDir` of the view's directory `view_dir` names (a reference) and the spans' rows where they lie, of
-    /// `rows` view rows: the same bytes for every reader. `None` where the spans' rows are in no block.
+    /// `rows` view rows: the same bytes for every reader. `None` where the spans' rows are in no block, or past 32 bits
+    /// in it (decision 0740: an offset within a block is 32 bits).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn placed(&self, view_dir: u64, rows: usize) -> Option<(PlacedDir, crate::code_rule_dsl::facts::rows::InBlock)> {
         let spans = self.spans.in_block()?;
         let tail = rerail_blocks::descriptor::of_address(spans.facts.block.base_ptr() as usize)?;
-        Some((PlacedDir { dir: view_dir, tail, at: spans.at as u64, rows: rows as u32, pad: 0 }, spans))
+        let at = u32::try_from(spans.at).ok()?;
+        Some((PlacedDir { dir: view_dir, tail, at, rows: rows as u32 }, spans))
     }
 
     /// `placed` in a buffer of the device's, which a stage binds, with the spans' block's buffer its reads reach.

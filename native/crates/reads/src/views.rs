@@ -150,13 +150,13 @@ pub const PLACED_TABLE: u32 = 4;
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ViewRow {
-    pub entry: u64,
+    pub entry: u32,
     /// Offsets in their homes (`homes`: the tape's, the lines', then the source's).
-    pub tape: u64,
-    pub lines: u64,
+    pub tape: u32,
+    pub lines: u32,
     /// The document's own source text (a guest's its own program, not its host's): its first byte in home
     /// `homes[2]`, where a node's text is read in place (`view_text_span`, decision 0287 §2).
-    pub source: u64,
+    pub source: u32,
     pub homes: [u32; 3],
     pub key: u32,
     pub rows: [u32; ROWS],
@@ -167,7 +167,7 @@ pub struct ViewRow {
     /// of the growth none of the directory's documents has.
     pub at: u32,
 }
-const _: () = assert!(std::mem::size_of::<ViewRow>() == (8 + 8 + 8 + 8 + 12 + 4 + 4 * ROWS + std::mem::size_of::<crate::view::TapeView>() + 4 + 4).next_multiple_of(8));
+const _: () = assert!(std::mem::size_of::<ViewRow>() == 4 * 4 + 12 + 4 + 4 * ROWS + std::mem::size_of::<crate::view::TapeView>() + 4 + 4);
 
 /// A row's first rows: one per view of `VIEWS`, then the views no kernel reads, the host's alone: `child`'s sibling
 /// view (`SIBLING`), the token order's four (`TOK`), `spread` (`SPREAD`) and `end_point` (`END`), and the other
@@ -217,14 +217,14 @@ const _: () = assert!(std::mem::size_of::<ViewHome>() == 8);
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct ViewDir {
-    pub at: u64,
+    pub at: u32,
     pub ndocs: u32,
     pub nhomes: u32,
-    pub rows: u64,
-    pub homes: u64,
+    pub rows: u32,
+    pub homes: u32,
     pub cache: u32,
     pub nbatch: u32,
-    pub keys: u64,
+    pub keys: u32,
     pub ends: [u32; ROWS],
     pub counted: u32,
     /// The codes' directory's home (decision 0697): the binary's, by its fixed descriptor (decision 0740).
@@ -233,14 +233,14 @@ pub struct ViewDir {
     /// the ids of the batches of its growth (a chunk's rounds and the tape values admitted to it, decision 0431 §6,
     /// §8), its document's number in the growth and the local id it starts at. Every directory of the growth names
     /// the same table: an id handed out in one round is the same id in the next.
-    pub pages: u64,
+    pub pages: u32,
     /// Its order (an offset in the block of `ndocs` rows): the order of its views' rows.
-    pub order: u64,
+    pub order: u32,
     /// The number of its first row in its growth, and how many rows from it (`span`).
     pub first: u32,
     pub span: u32,
 }
-const _: () = assert!(std::mem::size_of::<ViewDir>() == (48 + 4 * ROWS + 8 + 8 + 8 + 8).next_multiple_of(8));
+const _: () = assert!(std::mem::size_of::<ViewDir>() == 32 + 4 * ROWS + 24);
 
 /// A growth's ids (plan "Chunk node numbers"): 32 bits, cut into pages of `PAGE` ids. A document takes whole pages
 /// when it is first made in the growth, in its role's region, and its later spans (its comments, its matches) further
@@ -344,11 +344,11 @@ impl IdPages {
 pub struct KindTable {
     pub nkinds: u32,
     pub nsegs: u32,
-    pub kinds: u64,
-    pub vstart: u64,
-    pub segs: u64,
+    pub kinds: u32,
+    pub vstart: u32,
+    pub segs: u32,
 }
-const _: () = assert!(std::mem::size_of::<KindTable>() == 32);
+const _: () = assert!(std::mem::size_of::<KindTable>() == 20);
 
 /// A segment of a `KindTable`.
 #[repr(C)]
@@ -356,9 +356,9 @@ const _: () = assert!(std::mem::size_of::<KindTable>() == 32);
 pub struct KindSeg {
     pub v: u32,
     pub doc_base: u32,
-    pub at: u64,
+    pub at: u32,
 }
-const _: () = assert!(std::mem::size_of::<KindSeg>() == 16);
+const _: () = assert!(std::mem::size_of::<KindSeg>() == 12);
 
 /// No document (`ViewDir::doc_of_key`).
 pub const NO_DOC: u32 = u32::MAX;

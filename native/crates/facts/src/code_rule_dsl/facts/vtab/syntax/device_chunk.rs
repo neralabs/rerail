@@ -316,7 +316,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     let lines = lines && dev_lines && dir_on_device.is_some();
     let locs = locs && dev_locs && dir_on_device.is_some();
     let sources = sources && dir_on_device.is_some();
-    Some(ViewsInPlace { at, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
+    Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
 }
 
 /// The one format of `so_far` and `next`, or 0 for several (decision 0576).
@@ -413,8 +413,14 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     // So is its codes' home (the binary's directory, decision 0697): the chunk's batch's homes are the first.
     // SAFETY: as above.
     let codes = unsafe { (*batch.docs.dir()).codes };
+    // Its offsets in the block, 32 bits (decision 0740): past them the layered directory is refused, as a capacity.
+    let offsets = [at, b.offset_of(rows), b.offset_of(homes), b.offset_of(keys), batch.docs.ids().table_at(), b.offset_of(order)].map(u32::try_from);
+    let [Ok(at), Ok(rows), Ok(homes), Ok(keys), Ok(pages), Ok(order)] = offsets else {
+        crate::code_rule_dsl::prof::count("views.refused.offset_past_4g", 1);
+        return None;
+    };
     // SAFETY: the directory, just allocated in the chunk's block, made whole.
-    unsafe { dir.write(ViewDir { at: at as u64, ndocs: n as u32, nhomes: nhomes as u32, rows: b.offset_of(rows) as u64, homes: b.offset_of(homes) as u64, cache, nbatch, keys: b.offset_of(keys) as u64, ends: past, counted: 1, codes, pages: batch.docs.ids().table_at() as u64, order: b.offset_of(order) as u64, first, span }) };
+    unsafe { dir.write(ViewDir { at, ndocs: n as u32, nhomes: nhomes as u32, rows, homes, cache, nbatch, keys, ends: past, counted: 1, codes, pages, order, first, span }) };
     // The device's where it reads every batch's: the block's buffer made after the last allocation, so it covers
     // them, and each batch's slabs (a batch's first buffer is its block's, covered by this one).
     let device = crate::code_rule_dsl::tape::placed::device();
@@ -444,5 +450,5 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     let caches = own.iter().flat_map(|o| o.caches.iter().cloned()).collect();
     // The batches' one format, else 0, which the stages read whatever the format (decision 0576).
     let format = own.iter().map(|o| o.format).reduce(|a, b| same_format(Some(a), b)).unwrap_or(0);
-    Some(ViewsInPlace { at, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches, format })
+    Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches, format })
 }

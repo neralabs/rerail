@@ -106,19 +106,22 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
         homes.add(HOMES * n + 1).write(ViewHome { r: codes });
     }
     let at = block.offset_of(dir);
+    // Its offsets in the block, 32 bits (decision 0740): the directory is the block's first writing (its batch's, made
+    // with the block), so they lie in its first pages.
+    let off = |o: usize| u32::try_from(o).expect("a batch's directory in its block's first 4 GB (decision 0740)");
     // SAFETY: the directory just allocated in `block`.
     unsafe {
         dir.write(ViewDir {
-            at: at as u64,
+            at: off(at),
             ndocs: n as u32,
             nhomes: (HOMES * n) as u32 + 2,
-            rows: block.offset_of(rows) as u64,
-            homes: block.offset_of(homes) as u64,
+            rows: off(block.offset_of(rows)),
+            homes: off(block.offset_of(homes)),
             nbatch: n as u32,
-            keys: block.offset_of(keys) as u64,
+            keys: off(block.offset_of(keys)),
             codes: (HOMES * n) as u32 + 1,
-            pages: ids.table_at() as u64,
-            order: block.offset_of(order) as u64,
+            pages: off(ids.table_at()),
+            order: off(block.offset_of(order)),
             first,
             span,
             ..Default::default()

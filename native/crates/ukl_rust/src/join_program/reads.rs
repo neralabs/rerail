@@ -56,12 +56,12 @@ pub unsafe fn doc<'a>(d: *const ViewDir, m: u32) -> Doc<'a> {
     let b = super::BASES.with(|b| b.get());
     let row = row(d, m);
     let e = &*block(d).add(row.entry as usize).cast::<ViewDoc>();
-    let tape = bytes_at(home(b, d, row.homes[0], row.tape), row.bytes as usize);
-    let lines = home(b, d, row.homes[1], row.lines);
+    let tape = bytes_at(home(b, d, row.homes[0], u64::from(row.tape)), row.bytes as usize);
+    let lines = home(b, d, row.homes[1], u64::from(row.lines));
     // Its line index (decision 0612), its length from its head, and its word's room after it.
     let len = rerail_reads::lines::len_of(bytes_at(lines, rerail_reads::lines::HEAD)).unwrap_or(0);
     let lines = bytes_at(lines, len + 8);
-    let source = bytes_at(home(b, d, row.homes[2], row.source), e.source_len as usize);
+    let source = bytes_at(home(b, d, row.homes[2], u64::from(row.source)), e.source_len as usize);
     let cache = match (*d).cache {
         0 => core::ptr::null(),
         k => home(b, d, k - 1, 0),

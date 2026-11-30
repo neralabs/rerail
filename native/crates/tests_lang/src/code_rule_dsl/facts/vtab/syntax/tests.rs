@@ -4229,10 +4229,10 @@ fn the_views_directory_is_the_hosts_too() {
         let entry = unsafe { &*block.ptr::<ViewDoc>(row.entry as usize) };
         assert_eq!(entry.key, p.key(), "the row's entry is its document's");
         let (bytes, view) = p.facts.tape.as_ref().unwrap().in_place().unwrap();
-        assert_eq!(host(row.homes[0]) + row.tape, bytes.as_ptr() as u64, "document {}'s tape, where it lies", p.key());
+        assert_eq!(host(row.homes[0]) + u64::from(row.tape), bytes.as_ptr() as u64, "document {}'s tape, where it lies", p.key());
         assert_eq!((row.view.format, row.view.nodes), (view.format, view.nodes));
-        assert_eq!(host(row.homes[1]) + row.lines, p.facts.lines.index().as_ptr() as u64, "document {}'s line index, in its tape or its own", p.key());
-        assert_eq!(host(row.homes[2]) + row.source, p.facts.source.as_bytes().as_ptr() as u64, "document {}'s source, where it lies", p.key());
+        assert_eq!(host(row.homes[1]) + u64::from(row.lines), p.facts.lines.index().as_ptr() as u64, "document {}'s line index, in its tape or its own", p.key());
+        assert_eq!(host(row.homes[2]) + u64::from(row.source), p.facts.source.as_bytes().as_ptr() as u64, "document {}'s source, where it lies", p.key());
     }
     // The homes its rows name (fixed: a row's tape in `3i`, its lines in `3i + 1`, its source in `3i + 2`), the
     // 16z cache's where it has one, and the codes' directory's. The device reads the directory where it reads every
@@ -4399,7 +4399,7 @@ fn the_join_programs_view_reads_are_the_jits() {
                 rerail_ukl_rust::join_program::set_bases(hb);
                 let (doc, e, t, mut v, l, c) = unsafe {
                     let w = row(d, m);
-                    (doc(d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], w.tape), w.view, home(hb, d, w.homes[1], w.lines), home(hb, d, dir.codes, 0))
+                    (doc(d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], u64::from(w.tape)), w.view, home(hb, d, w.homes[1], u64::from(w.lines)), home(hb, d, dir.codes, 0))
                 };
                 // The JIT's 16z reads find the directory's cache by its offset from the tape, at its host address.
                 if dir.cache != 0 && v.format == F16Z_FORMAT {

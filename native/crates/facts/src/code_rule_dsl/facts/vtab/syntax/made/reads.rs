@@ -192,9 +192,11 @@ impl Docs {
         // after this). The entry lies in the block from the projection's making; where no tape is read, no other view
         // has a row of it, and the reads layer has no entry (`read`: None).
         let dir = self.dir().cast_mut();
+        // Its offset in the block, 32 bits (decision 0740): a block's offsets fit them, as a reference's do.
+        let entry = u32::try_from(b.offset_of(p.entry().0.as_ptr())).map_err(|_| "views.refused.offset_past_4g")?;
         // SAFETY: row `i`'s entry field, in the batch's block: the reads layer's, written only here (once, in the row's
         // `OnceLock`); the entry is the projection's, in the same block.
-        unsafe { (&raw mut (*ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize)).entry).write(b.offset_of(p.entry().0.as_ptr()) as u64) };
+        unsafe { (&raw mut (*ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize)).entry).write(entry) };
         let nodes = p.len() > 0;
         // The `Loc` rows are the reads' where the positions are a file's own tree's or a placement in the block.
         let locs = p.extra.is_some() && (p.locs() == 0 || ViewEntry::locs(p).is_some());
@@ -253,6 +255,10 @@ impl Docs {
             self.layer.home(lines_home.host, lines_home.at as usize + line_bytes.len())?,
             self.layer.home(source_home.host, source_home.at as usize + source.as_bytes().len())?,
         ];
+        // Each one's offset in its home, 32 bits (decision 0740).
+        let offsets = [tape_home.at, lines_home.at, source_home.at].map(u32::try_from);
+        let [Ok(t), Ok(l), Ok(o)] = offsets else { return Err("views.refused.offset_past_4g") };
+        let offsets = [t, l, o];
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
         // (shared), and the device's offset of the cache from the tape (the kernels read the view where it lies).
         if view.format == rerail_clif::view::F16Z_FORMAT {
@@ -280,10 +286,10 @@ impl Docs {
                 homes.add(j).write(ViewHome { r });
             }
             let at = ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize);
-            debug_assert_eq!((*at).entry, b.offset_of(entry.desc()) as u64, "a projection's entry is the one written above");
-            (&raw mut (*at).tape).write(tape_home.at);
-            (&raw mut (*at).lines).write(lines_home.at);
-            (&raw mut (*at).source).write(source_home.at);
+            debug_assert_eq!((*at).entry as usize, b.offset_of(entry.desc()), "a projection's entry is the one written above");
+            (&raw mut (*at).tape).write(offsets[0]);
+            (&raw mut (*at).lines).write(offsets[1]);
+            (&raw mut (*at).source).write(offsets[2]);
             (&raw mut (*at).view).write(view);
             (&raw mut (*at).bytes).write(u32::try_from(bytes.len()).map_err(|_| "views.refused.tape_past_4g")?);
         }
@@ -322,8 +328,8 @@ impl Docs {
                 let (d, off) = rerail_blocks::descriptor::split((*homes.add(h as usize)).r);
                 (rerail_blocks::descriptor::host_base(d) + u64::from(off) + at) as *const u8
             };
-            let tape = std::slice::from_raw_parts(host(row.homes[0], row.tape), row.bytes as usize);
-            let lines = host(row.homes[1], row.lines);
+            let tape = std::slice::from_raw_parts(host(row.homes[0], u64::from(row.tape)), row.bytes as usize);
+            let lines = host(row.homes[1], u64::from(row.lines));
             // Its line index (decision 0612), its length from its head, and its word's room after it.
             let head = std::slice::from_raw_parts(lines, rerail_tape_format::newlines::HEAD);
             let lines = std::slice::from_raw_parts(lines, rerail_tape_format::newlines::len_of(head)? + 8);

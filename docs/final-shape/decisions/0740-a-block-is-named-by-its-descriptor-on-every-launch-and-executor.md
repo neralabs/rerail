@@ -1,6 +1,6 @@
 # 0740: A block is named by its descriptor, the same on every launch and every executor
 
-Status: being built (2026-11-29). Steps 1 to 5 built. Asked by the user: "It should be impossible for a pointer to get
+Status: being built (2026-11-29). Steps 1 to 6 built. Asked by the user: "It should be impossible for a pointer to get
 into a device", then "most GPUs can only use a small number of blocks (31 or so), but we need a way to address them
 that is stable across launches and GPUs, so blocks will need to map to descriptors. Go ahead and build it". Answers
 0260 §4's open question (the block table's form on a device). Follows 0737 (references, not addresses, in a program's
@@ -97,6 +97,15 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
      Held, the batch kept up to 48 MB of the device's memory between runs, and a renewed document read through it
      beside the new batch's own: the renewed batch now takes the held one's cache (`a_held_sessions_batch_keeps_no_cache_between_runs`,
      `a_cache_let_go_is_had_again_at_its_next_read`).
+13. **An offset within a block is 32 bits**, as a reference's is (§2). A view directory's `at`, `rows`, `homes`,
+   `keys`, `pages` and `order`, a row's `entry`, `tape`, `lines` and `source`, the kind table's `kinds`, `vstart` and
+   `segs` and its segments' `at` (`KindTable`, `KindSeg`), and a placed directory's `at` (`PlacedDir`) are `u32`: a row
+   304 bytes (320 before), a directory 184 (208), a placed directory 24 (32). The reads' generator writes the C records
+   and loads the directory's offsets as 32-bit words (`dir_offset`); `<ukl/reads/view.h>` and `relation.h` are
+   written again from it. An offset past 32 bits is refused where its writer can refuse (the reads layer's row,
+   `views.refused.offset_past_4g`; the layered directory, counted the same; the kind table and a placed directory,
+   `None`). A batch's own directory is its block's first writing, made with the block, so it lies in its first pages
+   (`made::directory` asserts it).
 
 ## Steps
 
@@ -107,7 +116,7 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
 | 3 | A view directory's homes are references; the reads take the table; the axis solve's record holds one | built |
 | 4 | Placed directories and the atoms directory hold references | built |
 | 5 | Documents name their homes by descriptor, not addresses apart; the preprocessor's kernels take a table | built (the 16z cache is named per batch, §12) |
-| 6 | Offsets within blocks narrowed to 32 bits | |
+| 6 | Offsets within blocks narrowed to 32 bits | built (§13) |
 | 7 | A pre-commit check refuses an address written where a device reads it | |
 
 ## Measured
