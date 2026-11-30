@@ -3,14 +3,19 @@
 Numbered 0686 until the merge of the CUDA-support branch (932b41e9a9), whose 0686 is flags applied last; the
 design pages below still carry 0686 in their titles.
 
-Status: being rebuilt to the agreed design, milestone by milestone; M0 (the clean slate), B1 (operations on
-blocks) and B2 (the program trace) done. Design pages: *Bootstrap
-from one tape* (https://claude.ai/artifact/NSPfBgGVZUKH5cUnwSCuyS, cited B§), *Delta-first engine primitives*
-(https://claude.ai/artifact/RVZBY34mTKT7wRSvxf1SEL, P§) and *The program bistate and the bootstrap*
-(https://claude.ai/artifact/4e4bc3s91zMJxbyfCVSN2o). The rebuild plan: *0736: Rebuild Plan*
-(https://claude.ai/artifact/NtLL9EtbriL5t2eSuUsN5V), with *0736: Steps, Strata, Roll-up*
-(https://claude.ai/artifact/CutHzxdeyyj7LbbiBmDAXG) and *0736: Agreed and Built*
-(https://claude.ai/artifact/Be2vhi6jvwJK3E24RJTfww).
+Status: being built. The rebuild plan's milestones M0 and B1 to B6 are done: L1, the boot operation, runs as
+operations through a runner, each with a UKL version checked against its twin, on the CPU device (NEON, AVX2,
+AVX-512), Metal and CUDA. The milestones after the target (the self-reading check: a rule body's steps, Δwave, Δfix,
+Δphase and planning) are not written yet. Design pages, republished 2026-11-30 (the earlier addresses were lost):
+*Bootstrap from one tape* (https://claude.ai/artifact/4EBgJdYbPgnGAZkwuNbtZN, cited B§), *Delta-first engine
+primitives* (https://claude.ai/artifact/HbgjGTEEfZbTKNNeFBE25A, P§), *The program bistate and the bootstrap*
+(https://claude.ai/artifact/URvTNDNoh4xX2QVZkjQ5x3) and *0686: Operations*
+(https://claude.ai/artifact/ERW3tpNL62q862J4nHcbM4). The rebuild plan: *0686: Rebuild Plan*
+(https://claude.ai/artifact/79P42ZcATU2sXFvr14yzUf), with *0686: Steps, Strata, Roll-up*
+(https://claude.ai/artifact/SPGQ2EHDNQ9J79jLDGhAeW), *0686: Agreed and Built*
+(https://claude.ai/artifact/TRq8GRdyxEyPnzNcbcXChF), *0686: Shape and Invariants*
+(https://claude.ai/artifact/FFBqcjUscJxKcXHmHn9zzG) and *0686: K-form and what K1 lowers into it*
+(https://claude.ai/artifact/GMSx4KT1Wd3aE2dyBgzKGq).
 
 ## The user's request (2026-11-25)
 
@@ -307,7 +312,7 @@ Further constraints, in the user's words:
   interpreted/generic operation while we're waiting for the specialization to compile."
 - "All execution requires planning. This will be a major part of the work."
 
-Decided on the proposal's first revision (*0736: Operations*, https://claude.ai/artifact/RWx6nkmdBHmfU3hC3J4fbo):
+Decided on the proposal's first revision (*0736: Operations*, https://claude.ai/artifact/ERW3tpNL62q862J4nHcbM4):
 
 - D1, agreed: an operation binds at most 30 whole blocks (Metal's 31 argument entries, one of them the params'); a
   relation, layer or segment is a region inside a block.
@@ -2140,3 +2145,18 @@ image's two tests, accel's `a_deferrable_journal_is_handed_off_and_its_file_reus
 kept-facts tests pass. maintain fails at edit 2 (60 documents) and edit 3 (300) with "Delta: unresolved/resolved
 differs from the derive from scratch", the same at 1248862978. HEAD never rolled up before those edits either, so the
 failure is not this work's. It is open.
+
+## Since: the CPU device, a discrete GPU, and two open items closed (2026-11-29)
+
+- **The CPU device.** The operations' UKL versions run on the CPU device as the generator's SIMD Rust (decisions 0739
+  and 0747: NEON, AVX2 and AVX-512). The CPU device's run of `k0_pass` that wrote other facts than its twin
+  (above, 2026-11-28) no longer does: `rerail-delta-device --lib` passes 14 of 14 on the CPU device (arm64 Linux),
+  on a Zen 5 host's AVX-512 and on Metal.
+- **CUDA on a discrete GPU (a V100).** Two faults that the GB10's and Metal's direct reads of host memory hid:
+  a frozen block's pages are read-only, so CUDA registers them `READ_ONLY` (a04e585e48); and a launch's bound device
+  buffers are dropped before its fence lets its blocks go, so a block made later at a freed block's address no
+  longer takes over its registration (ec88a7a3df). `rerail-delta-device --lib` passes 14 of 14 there with its tests
+  concurrent, and compute-sanitizer's memcheck finds no error.
+- **maintain** (the failure at edits 2 and 3, above): it runs on traces since 564a18326f, each edit's state checked
+  row for row against a derive from scratch.
+
