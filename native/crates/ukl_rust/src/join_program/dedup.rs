@@ -271,17 +271,38 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     let n = cx.n();
     fill_u32(cx.c, x0.max(n), x1, 0);
     let (mut x, end) = (x0.min(n), x1.min(n));
+    let prof = crate::stage_prof::on();
+    let (mut firsts, mut held) = (0u64, 0u64);
     while x < end {
         let m = (end - x).min(N as u32);
         let mut keep = W::firsts(cx, x, m) & first_lanes(m);
         if H::ANY && keep.any() {
-            keep &= !H::held(cx, &C::keys(cx, x, m), keep);
+            let h = H::held(cx, &C::keys(cx, x, m), keep);
+            if prof {
+                held += u64::from(h.to_bitmask().count_ones());
+            }
+            keep &= !h;
+        }
+        if prof {
+            firsts += u64::from(keep.to_bitmask().count_ones());
         }
         let c: [u32; N] = keep.select(Simd::splat(1), Simd::splat(0)).to_array();
         core::ptr::copy_nonoverlapping(c.as_ptr(), cx.c.add(x as usize), m as usize);
         x += m;
     }
+    // Its candidates that were their key's first, and of those the ones its relation held (`stage_prof`: kinds past
+    // the program's, no time).
+    if prof {
+        let now = crate::stage_prof::counts();
+        let read = cx.d.seen.min(3) | cx.d.sorted.min(1) << 2 | cx.d.ncols.min(15) << 4;
+        crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
+        crate::stage_prof::add(PROF_HELD, read, now, held);
+    }
 }
+
+/// `stage_prof`'s kinds for a mark's firsts and held hits (past the program's item kinds).
+pub(super) const PROF_FIRSTS: u32 = 64;
+pub(super) const PROF_HELD: u32 = 65;
 
 /// Positions `x0..x1`' kept candidates written in their order, and placed in their relation's rows where it places
 /// them as written.
@@ -342,5 +363,66 @@ pub(super) unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
         (false, true) => Dedup::<Cols, Whole, Claim, Map>::phase(kind, cx, t0, t1),
         (true, false) => Dedup::<Packed, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
         (true, true) => Dedup::<Packed, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
+    }
+}
+
+/// Whether a lattice job of code `code` is a set's held rows placed (`place_range`).
+pub(super) fn places(code: u32) -> bool {
+    matches!(code, 4 | 6 | 7)
+}
+
+/// A set's held rows placed (`Held`'s insert, the program's `PK_LAT_REHASH` and `PK_SET_PLACE` of a set's code), rows
+/// `s0..s1` of the job, `N` a step: their keys read where the relation holds them and hashed in lanes, as
+/// `lat_rehash_one`'s:
+///
+/// - code 4: rows `s` of the relation's first `n`, each in its map;
+/// - code 7: a round's new rows, past the relation's rows, as many as the word at `h0_at` of `ob` (at most `n`), in its
+///   map after its head's gate;
+/// - code 6: rows `s` of the first `n`, each its bit in the held bitmap (`held_index`).
+pub(super) unsafe fn place_range(r: *const u8, ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
+    let (first, n) = match p.code {
+        7 => (rows_len(r, p.r_rows_at), (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n)),
+        _ => (0, p.n),
+    };
+    let (mut s, end) = (s0.min(n), s1.min(n));
+    let rd = r.wrapping_add(p.r_at as usize);
+    let h = hb.add(p.h_at as usize) as *mut u32;
+    while s < end {
+        let m = (end - s).min(N as u32);
+        // Lanes past the rows read the first one's: every read is of a row there is.
+        let rows = first_lanes(m).select(Simd::splat(first + s) + iota(), Simd::splat(first + s));
+        let row = ln::rel_at(rd, rows, r);
+        if p.code == 6 {
+            let k = &*((p as *const LatP).add(1) as *const HeadKeyP);
+            let mut x = Simd::<u64, N>::splat(0);
+            for part in &k.part[..k.nparts.min(16) as usize] {
+                let w = part[1];
+                if w == 0 || w >= 64 {
+                    continue;
+                }
+                let least = Simd::splat(u64::from(part[2]) | u64::from(part[3]) << 32);
+                x = x << Simd::splat(u64::from(w)) | (row.get(part[0]) - least);
+            }
+            for &x in x.to_array().iter().take(m as usize) {
+                at(h.add((x >> 5) as usize)).fetch_or(1 << (x & 31), Ordering::Relaxed);
+            }
+        } else {
+            let mut hs = Simd::<u64, N>::splat(KEY_SEED);
+            for c in 0..p.nkeys.min(8) {
+                hs = ln::key_mix(hs, row.get(c));
+            }
+            let at0 = (hs.cast::<u32>() & Simd::splat(p.hmask)).to_array();
+            let ids = rows.to_array();
+            for i in 0..m as usize {
+                let mut a = at0[i];
+                for _ in 0..=p.hmask {
+                    if Shared::claim(h.add(3 * a as usize), ids[i]).is_ok() {
+                        break;
+                    }
+                    a = (a + 1) & p.hmask;
+                }
+            }
+        }
+        s += m;
     }
 }

@@ -2217,46 +2217,10 @@ unsafe fn lat_rows(p: &LatP, cnt: *const u32) -> u32 {
     if p.counted & 1 != 0 { (*cnt).min(p.n) } else { p.n }
 }
 
-/// Code 4 (a set's map, `Dedup::seen`): row `s` of the relation's first `n` placed instead, each row a key of its own.
-/// Code 7 (a set's map its dedup only read, `Dedup::seen` 2): row `s` of a round's new rows written past the
-/// relation's rows (`Batch::append_live`), as many as the word at `h0_at` of `ob` holds (at most `n`), placed as code
-/// 4's, after its head's gate: a park before it grew the map with every row it held.
-/// Code 6 (a set's held bitmap, t58 increment A): row `s`'s bit set, at its index under the key past `p` (`held_index`).
+/// A lattice's map grown: place `s` of the old map moved to the new. A set's codes (4, 6, 7) are
+/// `dedup::place_range`'s.
 unsafe fn lat_rehash_one(r: *const u8, ob: *const u8, hb: *mut u8, p: &LatP, s: u32) {
-    if p.code == 6 {
-        if s >= p.n {
-            return;
-        }
-        let k = &*((p as *const LatP).add(1) as *const HeadKeyP);
-        let x = held_index(k, |c| lat_r(r, p, s, c) as u64);
-        at((hb.add(p.h_at as usize) as *mut u32).add((x >> 5) as usize)).fetch_or(1 << (x & 31), Ordering::Relaxed);
-        return;
-    }
-    if p.code == 4 || p.code == 7 {
-        let row = if p.code == 7 {
-            if s >= (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n) {
-                return;
-            }
-            rows_len(r, p.r_rows_at) + s
-        } else if s >= p.n {
-            return;
-        } else {
-            s
-        };
-        let h = hb.add(p.h_at as usize) as *mut u32;
-        let mut key = [0i64; 8];
-        for c in 0..p.nkeys.min(8) {
-            key[c as usize] = lat_r(r, p, row, c);
-        }
-        let mut a = lat_hash(&key, p.nkeys, p.hmask);
-        for _ in 0..=p.hmask {
-            if at(h.add(3 * a as usize)).compare_exchange(NONE, row, SeqCst, SeqCst).is_ok() {
-                return;
-            }
-            a = (a + 1) & p.hmask;
-        }
-        return;
-    }
+    debug_assert!(!dedup::places(p.code), "a set's rows are placed in lanes (`dedup::place_range`)");
     if s > p.omask || p.omask == NONE {
         return;
     }
@@ -4167,6 +4131,8 @@ impl Prog {
             // A program's tail's growth of a map that did not grow (`omask` all ones, `Batch::lattice_tail`): no
             // thread has a place to move, so the range is skipped whole rather than thread by thread.
             PK_LAT_REHASH if lat().omask == NONE => {}
+            // A set's held rows placed, in lanes (`dedup::place_range`).
+            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, j.g, j.vc, lat(), t0, t1),
             PK_LAT_CLEAR => lat_clear_range(b.la, b.lt, b.h, lat(), t0, t1),
             PK_SUM if t0 == 0 && t1 > 0 => sum_one(j.p as *const SumP),
             PK_ROUND if t0 == 0 && t1 > 0 => round_one(j.p as *const RoundP, self.ctl),
