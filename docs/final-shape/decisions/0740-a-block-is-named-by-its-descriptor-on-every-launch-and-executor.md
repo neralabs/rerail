@@ -188,4 +188,15 @@ everywhere.
 Step 7's rule over the whole tree's `native/` runs in about 25 s on the M3 Max's CPU
 device, with three join programs' batches left undone and run on the CPU instead ("a join program left undone
 (decision 0603): its last phase 0 of 1 items"); on its Metal it stops past the launch budget (0601, a stratum past one
-launch). Both are faults of the join program, open.
+launch). Both are faults of the join program.
+
+- The programs left undone were a stage's node texts (`text_made`, the G13's 2d7de0c4d2) past the text arena's room:
+  its phase parked, the host mapped the arena further, and the phase's texts ran again (`phase_texts`), but only a row
+  text's items were among them. A stage's had none to run, so its next dispatch had no groups and the program ended
+  there (one file reproduces it, `kotlin_aot`'s tier2.rs). A phase's texts run again are now its items that write
+  texts (`writes_texts`): a row text's, and the scatter of a stage whose binds make a node's text (`makes_texts`),
+  each group its count needs. The kernel and its Rust twin alike; their digests updated.
+  `a_stages_node_texts_past_the_arena_run_again_in_one_program` holds it (it failed so before). Over the tree on the
+  CPU device: none left undone, 21.8 s.
+- On Metal one stratum over the whole tree is still two programs (2 rules, 2,989 rows, no naming program, rerun,
+  relaunch or remap), past the one-launch check; no crate's files alone reproduce it. Open.

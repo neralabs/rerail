@@ -929,8 +929,7 @@ impl St<'_> {
 
     /// Whether program column `k` is a node's text its bind makes (`text_made`): a call (`CALL`) of `ARITH_NODE_TEXT`.
     fn makes_text(&self, k: u32) -> bool {
-        let s = self.s;
-        s.col_kind[k as usize] == 2 && s.arith[(s.col_idx[k as usize] & 7) as usize][0] == 8
+        makes_text(self.s, k)
     }
 
     /// Program column `k`'s node text (`join_stages`' `text_made`): its bytes where its document's source lies
@@ -962,8 +961,7 @@ impl St<'_> {
 
     /// Whether any bind of the stage makes a node's text (`makes_text`).
     fn makes_texts(&self) -> bool {
-        let s = self.s;
-        (0..s.nbinds.min(16) as usize).any(|b| s.bind_kind[b] == 0 && self.makes_text(s.bind_idx[b]))
+        makes_texts(self.s)
     }
 
     /// The range's unheld node texts (`texts_unheld`) into the stage's counter's word past its counts.
@@ -4853,6 +4851,17 @@ const PHASE_GROUPS: u32 = 1 << 12;
 /// A segment whose count of none starts no group (decision 0647): its `per`'s top bit.
 const SEG_EMPTY: u32 = 1 << 31;
 
+/// Whether program column `k` of stage `s` is a node's text its bind makes (`join_stages`' `makes_text`).
+fn makes_text(s: &Stage, k: u32) -> bool {
+    s.col_kind[k as usize] == 2 && s.arith[(s.col_idx[k as usize] & 7) as usize][0] == 8
+}
+
+/// Whether a bind of stage `s` makes a node's text (`join_stages`' `makes_texts`): its rows out write texts into the
+/// text arena.
+fn makes_texts(s: &Stage) -> bool {
+    (0..s.nbinds.min(16) as usize).any(|b| s.bind_kind[b] == 0 && makes_text(s, s.bind_idx[b]))
+}
+
 fn seg_cap(ns: u32) -> u32 {
     PHASE_GROUPS / ns.max(1)
 }
@@ -4998,6 +5007,20 @@ impl Prog {
         if ns == 0 { count } else { self.ctl(10 + (self.a.phases + q) as usize).load(SeqCst) }
     }
 
+    /// Whether item `i` writes texts into the text arena, run again when they found it full (`phase_texts`): a row
+    /// text's, or the scatter of a stage whose binds make a node's text (`makes_texts`, `text_made`).
+    unsafe fn writes_texts(&self, i: u32) -> bool {
+        let what = (*self.items.add(i as usize)).what;
+        let (kind, x) = (what >> 24, what & 0xff_ffff);
+        let s = match kind {
+            PK_ROW_TEXT => return true,
+            PK_STAGE_SCATTER => (*self.jobs.add(x as usize)).ws.c(),
+            PK_SCAN_SCATTER => (*self.jobs.add(x as usize)).s.c(),
+            _ => return false,
+        };
+        !s.is_null() && makes_texts(&*s)
+    }
+
     /// A segment's items that run a text's rows again (`seg_text_items`): those its groups reach, at most its items.
     unsafe fn seg_text_items(&self, seg: *const Seg, cap: u32) -> u32 {
         seg_groups(seg, cap).min((*seg).items)
@@ -5029,9 +5052,18 @@ impl Prog {
                 g -= n;
                 continue;
             }
+            // A segment of a count: its one item as each group its count needs, where it writes texts.
+            if ns != 0 && (*self.segs.add((s0 + s) as usize)).per & !SEG_EMPTY != 0 {
+                let n = if self.writes_texts(at_) { seg_groups(self.segs.add((s0 + s) as usize), cap) } else { 0 };
+                if g < n {
+                    return (at_, g);
+                }
+                g -= n;
+                continue;
+            }
             let n = if ns == 0 { count } else { self.seg_text_items(self.segs.add((s0 + s) as usize), cap) };
             for i in 0..n {
-                if (*self.items.add((at_ + i) as usize)).what >> 24 != PK_ROW_TEXT {
+                if !self.writes_texts(at_ + i) {
                     continue;
                 }
                 if g == 0 {
@@ -5043,7 +5075,8 @@ impl Prog {
         (NONE, 0)
     }
 
-    /// Phase `p`'s text items to run again (`phase_texts`): its count emptied, its items to count them; their number.
+    /// Phase `p`'s text items to run again (`phase_texts`): those that write texts (`writes_texts`), a segment of a
+    /// count's as each group its count needs; its count emptied, its items to count them; their number.
     unsafe fn phase_texts(&self, p: u32) -> u32 {
         let [first, count, s0, ns] = self.phase(p);
         let cap = seg_cap(ns);
@@ -5053,10 +5086,14 @@ impl Prog {
                 (first, count)
             } else {
                 let seg = self.segs.add((s0 + g) as usize);
+                if (*seg).per & !SEG_EMPTY != 0 {
+                    m += if self.writes_texts((*seg).first) { seg_groups(seg, cap) } else { 0 };
+                    continue;
+                }
                 ((*seg).first, self.seg_text_items(seg, cap))
             };
             for i in 0..n {
-                m += u32::from((*self.items.add((a + i) as usize)).what >> 24 == PK_ROW_TEXT);
+                m += u32::from(self.writes_texts(a + i));
             }
         }
         self.ctl(10 + (self.a.phases + p) as usize).store(m.max(1), SeqCst);

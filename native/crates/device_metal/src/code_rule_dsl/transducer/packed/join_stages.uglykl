@@ -1311,6 +1311,13 @@ UKL_INLINE bool makes_text(StageP s, uint32_t k) {
     return s->col_kind[k] == 2u && s->arith[s->col_idx[k] & 7u][0] == 8u;
 }
 
+// Whether a bind of the stage makes a node's text (`makes_text`): its rows out write texts into the text arena.
+UKL_INLINE bool makes_texts(StageP s) {
+    bool texts = false;
+    for (uint32_t b = 0; b < s->nbinds && b < 16; b++) texts = texts || (s->bind_kind[b] == 0u && makes_text(s, s->bind_idx[b]));
+    return texts;
+}
+
 // Whether a node's text a bind of the stage makes (`makes_text`) is of a node its node view does not hold (another
 // batch's, a comment no node is): the CPU reads one, the device none, so the stratum's rows are not the CPU's. Its
 // counter's word past its counts (`counter + 1 + npassed`) takes `TEXTFN_UNHELD` (`setfix::device`'s `failed`).
@@ -2389,7 +2396,7 @@ UKL_INLINE void stage_one(Bases JB, bool scan, bool scatter, bool witness, Longs
     uint32_t finds = 0u;
     Walked wk = {0u, 3u};
     bool texts = false, unheld = false;
-    if (!scatter) for (uint32_t b = 0; b < s->nbinds && b < 16; b++) texts = texts || (s->bind_kind[b] == 0u && makes_text(s, s->bind_idx[b]));
+    if (!scatter) texts = makes_texts(s);
     for (uint32_t q = lo; q < hi && at < cap; q = cand_next(JB, s, how, q)) {
         uint32_t r = cand_row(JB, s, R, how, q);
         if (known) {
@@ -3592,6 +3599,17 @@ UKL_INLINE uint32_t phase_groups(UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL u
     return phases[4u * q + 3u] == 0u ? phases[4u * q + 1u] : ukl_atomic_poll(&target[q]);
 }
 
+// Whether item `i` writes texts into the text arena, run again when they found it full (`phase_texts`): a row text's,
+// or the scatter of a stage whose binds make a node's text (`makes_texts`, `text_made`).
+UKL_INLINE bool writes_texts(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, uint32_t i)
+{
+    uint32_t kind = items[i].what >> 24, x = items[i].what & 0xffffffu;
+    if (kind == PK_ROW_TEXT) return true;
+    if (kind != PK_STAGE_SCATTER && kind != PK_SCAN_SCATTER) return false;
+    StageP s = kind == PK_STAGE_SCATTER ? REF(StageP, jobs[x].ws) : REF(StageP, jobs[x].s);
+    return s != 0 && makes_texts(s);
+}
+
 // A segment's items that run a text's rows again (`phase_texts`): those its groups reach, at most its items.
 UKL_INLINE uint32_t seg_text_items(Bases JB, UKL_GLOBAL const Seg* g, uint32_t cap)
 {
@@ -3602,7 +3620,7 @@ UKL_INLINE uint32_t seg_text_items(Bases JB, UKL_GLOBAL const Seg* g, uint32_t c
 // its `g`-th item; else its segments' groups in order (`seg_groups`), a segment's `g`-th item, past its `items` its
 // first as group `g`: its count's rows when it runs, not the room the host guessed when it encoded it. The first
 // segment's first alone where `none`. With `texts`, its `g`-th text item (`phase_texts`), as itself. NONE past them.
-UKL_INLINE uint32_t phase_item(Bases JB, UKL_GLOBAL const Item* items, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, uint32_t p, uint32_t g, uint32_t none, bool texts,
+UKL_INLINE uint32_t phase_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, uint32_t p, uint32_t g, uint32_t none, bool texts,
                                UKL_PRIVATE uint32_t* group)
 {
     uint32_t first = phases[4u * p], count = phases[4u * p + 1u], s0 = phases[4u * p + 2u], ns = phases[4u * p + 3u], cap = seg_cap(ns);
@@ -3628,9 +3646,19 @@ UKL_INLINE uint32_t phase_item(Bases JB, UKL_GLOBAL const Item* items, UKL_GLOBA
             g -= n;
             continue;
         }
+        // A segment of a count: its one item as each group its count needs, where it writes texts.
+        if (ns != 0u && (segs[s0 + s].per & ~SEG_EMPTY) != 0u) {
+            uint32_t n = writes_texts(JB, jobs, items, at) ? seg_groups(JB, &segs[s0 + s], cap) : 0u;
+            if (g < n) {
+                *group = g;
+                return at;
+            }
+            g -= n;
+            continue;
+        }
         uint32_t n = ns == 0u ? count : seg_text_items(JB, &segs[s0 + s], cap);
         for (uint32_t i = 0u; i < n; i++) {
-            if ((items[at + i].what >> 24) != PK_ROW_TEXT) continue;
+            if (!writes_texts(JB, jobs, items, at + i)) continue;
             if (g == 0u) {
                 *group = items[at + i].group;
                 return at + i;
@@ -3642,16 +3670,22 @@ UKL_INLINE uint32_t phase_item(Bases JB, UKL_GLOBAL const Item* items, UKL_GLOBA
 }
 
 // Phase `p`'s text items, to run again once its texts found the text arena full and the host mapped it further: its
-// `row_text` jobs' items, which write each of their rows again whole (their texts at new offsets). Its other jobs'
-// items, done and counted (a count that adds, a step's passed rows), are not run again. Its count emptied and its
-// items to count those; their number, the next dispatch's groups.
-UKL_INLINE uint32_t phase_texts(Bases JB, UKL_GLOBAL const Item* items, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
+// items that write texts (`writes_texts`), which write each of their rows again whole (their texts at new offsets): a
+// row text's, and a stage's scatter whose binds make a node's text (`text_made`), each group its count needs. Its
+// other jobs' items, done and counted (a count that adds, a step's passed rows), are not run again. Its count emptied
+// and its items to count those; their number, the next dispatch's groups.
+UKL_INLINE uint32_t phase_texts(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
                                 UKL_GLOBAL uint32_t* done, UKL_GLOBAL uint32_t* target, uint32_t p)
 {
     uint32_t first = phases[4u * p], count = phases[4u * p + 1u], s0 = phases[4u * p + 2u], ns = phases[4u * p + 3u], m = 0u, cap = seg_cap(ns);
     for (uint32_t s = 0u; s < (ns == 0u ? 1u : ns); s++) {
-        uint32_t at = ns == 0u ? first : segs[s0 + s].first, n = ns == 0u ? count : seg_text_items(JB, &segs[s0 + s], cap);
-        for (uint32_t i = 0u; i < n; i++) m += (items[at + i].what >> 24) == PK_ROW_TEXT ? 1u : 0u;
+        uint32_t at = ns == 0u ? first : segs[s0 + s].first;
+        if (ns != 0u && (segs[s0 + s].per & ~SEG_EMPTY) != 0u) {
+            m += writes_texts(JB, jobs, items, at) ? seg_groups(JB, &segs[s0 + s], cap) : 0u;
+            continue;
+        }
+        uint32_t n = ns == 0u ? count : seg_text_items(JB, &segs[s0 + s], cap);
+        for (uint32_t i = 0u; i < n; i++) m += writes_texts(JB, jobs, items, at + i) ? 1u : 0u;
     }
     ukl_atomic_store(&target[p], ukl_max(m, 1u));
     ukl_atomic_store(&done[p], 0u);
@@ -3833,7 +3867,7 @@ DEFINE_KERNEL2(join, join_run,
         } else if ((pp >> 30) == 1u) {
             ukl_atomic_store(&ctl[9], 0u);
             uint32_t q = pp & 0x3fffffffu;
-            n = phase_texts(JB, items, phases, segs, done, target, q);
+            n = phase_texts(JB, jobs, items, phases, segs, done, target, q);
             ukl_atomic_store(&ctl[0], q);
             ukl_atomic_store(&ctl[3], 2u);
         } else if ((pp >> 29) == 1u) {
@@ -3849,7 +3883,7 @@ DEFINE_KERNEL2(join, join_run,
         return;
     }
     uint32_t group = 0u;
-    uint32_t item = back != 0u ? back - 1u : phase_item(JB, items, phases, segs, p, g, mode & 1u, (mode & 2u) != 0u, &group);
+    uint32_t item = back != 0u ? back - 1u : phase_item(JB, jobs, items, phases, segs, p, g, mode & 1u, (mode & 2u) != 0u, &group);
     if (back != 0u) group = items[item].group;
     // The group's item, then whether it finishes its phase; a finisher whose next phase is few and light runs it
     // itself (`prog_finish`), each of its groups in turn (`gi` of its `gn`; 0: the dispatch's own item), each counted,
@@ -3879,7 +3913,7 @@ DEFINE_KERNEL2(join, join_run,
                 took[0] = 0u;
             }
             uint32_t gr = 0u;
-            took[1] = took[0] == 0u ? 0u : phase_item(JB, items, phases, segs, took[0] - 1u, took[2], ukl_atomic_poll(&ctl[3]) & 1u, false, &gr);
+            took[1] = took[0] == 0u ? 0u : phase_item(JB, jobs, items, phases, segs, took[0] - 1u, took[2], ukl_atomic_poll(&ctl[3]) & 1u, false, &gr);
             took[4] = gr;
         }
         ukl_tg_barrier_device();

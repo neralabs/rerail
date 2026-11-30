@@ -3533,6 +3533,82 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// A join's stage that makes its head's node texts (`mj::ARITH_NODE_TEXT`) past the text arena's first room
+    /// (`mj::ARENA_START`): its phase parks, the host maps the arena further, and its scatter runs again, each of its
+    /// groups (`phase_texts`), in the same program. Its texts were not among those run again (only a row text's
+    /// were): the program went on with no groups and was left undone, its stratum on the CPU (2026-11-30, the
+    /// device-addresses rule over `kotlin_aot`'s tier2.rs).
+    #[test]
+    fn a_stages_node_texts_past_the_arena_run_again_in_one_program() {
+        use crate::code_rule_dsl::facts::core::{self, Built};
+        use crate::code_rule_dsl::facts::vtab::Source as _;
+        use crate::code_rule_dsl::facts::vtab::syntax::{Document, Projection, shaped};
+        use crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES;
+        use crate::code_rule_dsl::model::FileInput;
+        use std::sync::Arc;
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        crate::test_languages();
+        // Its nodes' texts past the arena's 64 KB: the module's (the whole source), each statement's, each call's.
+        let source: String = (0..1500).map(|i| format!("x{i} = f({i}, 'a text of row {i}')\n")).collect();
+        let text = crate::code_rule_dsl::tape::placed::housed(Arc::new(source.into()));
+        let file = FileInput::new("big.py".to_owned(), "python".to_owned(), text, None, None, "core").unwrap();
+        let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("big.py") };
+        let doc = Document { key: 7, core: "/w#core:big.py".to_owned(), digest: core::digest(&facts), path: "big.py".to_owned(), facts, tape: None, guest: None, module: None, unpackaged: false };
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let content = crate::content_store::ContentStore::open(&std::env::temp_dir().join(format!("rerail-node-text-arena-{}-{nonce}.sqlite", std::process::id()))).unwrap();
+        let all = shaped(&content, vec![doc], &Projection::core()).unwrap();
+        let node = &all.iter().find(|(n, s)| *n == "node" && s.python_batch().is_some()).unwrap().1;
+        let nodes = Arc::clone(&all.iter().find(|(n, _)| *n == LONG_TEXT_NODES).expect("the long-text nodes").1);
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE q (c0);").unwrap();
+        let mut bytes = 0usize;
+        for r in 0..node.len() {
+            let id = node.value(r, 1);
+            db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
+            if let Some(rusqlite::types::Value::Text(t)) = nodes.node_read("rr_node_text_any", id, &[]) {
+                bytes += t.len();
+            }
+        }
+        assert!(bytes > 2 * crate::code_rule_dsl::transducer::packed::metal_join::ARENA_START, "{bytes} bytes of node texts");
+        let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+        modules.bind(&db, LONG_TEXT_NODES, Arc::clone(&nodes)).unwrap();
+        let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
+        // h0(t, n) :- q(n), t = rr_node_text_any(n).
+        let rule = format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 v0");
+        let mut got = Vec::new();
+        for device in [false, true] {
+            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+            let mut spec = vec!["name node_text_arena".to_owned()];
+            if device {
+                spec.push("device".into());
+            }
+            spec.push("rel h0 si empty".into());
+            spec.push(format!("seed 0 {}", hex(&rule)));
+            super::super::open(&db, &spec.join("\n")).unwrap();
+            super::super::run(&db, "node_text_arena", 0).unwrap();
+            let report = super::take_report();
+            super::super::close(&db, "node_text_arena").unwrap();
+            if device {
+                let r = report.as_ref().expect("a device run");
+                assert!(r.refused.is_none(), "read on the device: {r:?}");
+                assert_eq!(r.stages, 1, "the texts made in the join's stage: {r:?}");
+                // One program, and its naming program's (`Report::named`).
+                assert!(r.remaps >= 1 && r.reruns == 0 && r.arena_reruns == 0 && r.programs == 1 + r.named, "the arena grown in the one program: {r:?}");
+            }
+            let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            got.push(rows);
+        }
+        assert!(got[0].len() > 4000, "{} rows", got[0].len());
+        assert_eq!(got[1], got[0], "the device's rows are the CPU's");
+    }
+
     /// `child` probed by its parent is walked on the tape (`by_parent`) over a chunk's documents and the tape values
     /// admitted after them (decision 0431 §8), whose directory is in row order: the chunk's documents, then the
     /// values', so not in key order where a value's key is below the chunk's. A parent's document is found by its key
