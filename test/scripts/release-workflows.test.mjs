@@ -391,8 +391,11 @@ describe("release-prep.yml", () => {
     expect(model.with.claude_args).toMatch(/--max-turns \d+/u);
     expect(model.with.claude_args).toContain("--model ${{ vars.RELEASE_PREP_MODEL }}");
     expect(model.with.claude_args).toContain("--permission-mode dontAsk");
-    // One working directory beside the work tree: the run's folder. The stable tree sits inside it, so its .claude/ loads nothing.
-    expect(model.with.claude_args.split("--add-dir ").slice(1).map((rest) => rest.split(" --")[0].trim())).toEqual([OUT]);
+    // Glob and Grep exist only when --tools names them; Bash runs the three scripts alone (the allow rules and the guard).
+    expect(model.with.claude_args).toContain('--tools "Read,Glob,Grep,Edit,Write,Agent,SendMessage,Bash"');
+    // Working directories beside the work tree: the run's folder (the stable tree sits inside it, so its .claude/ loads
+    // nothing), and the trusted copy, so a command naming its scripts is not refused as outside them.
+    expect(model.with.claude_args.split("--add-dir ").slice(1).map((rest) => rest.split(" --")[0].trim())).toEqual([OUT, TRUSTED]);
     expect(model.env).toEqual({
       NODE_VERSION: "24",
       AWS_BEARER_TOKEN_BEDROCK: "${{ secrets.RELEASE_PREP_BEDROCK_API_KEY }}",

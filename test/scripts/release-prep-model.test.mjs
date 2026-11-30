@@ -160,7 +160,12 @@ describe("toolRefusal", () => {
       expect(refusal("Write", { file_path: `/t/out/${path}` }), path).not.toBeNull();
     }
     expect(refusal("Write", { file_path: "/w/repo/CHANGELOG.md" })).not.toBeNull();
-    expect(refusal("Edit", { file_path: "/t/trusted/scripts/release/prep/apply.mjs" })).not.toBeNull();
+    // The trusted copy is a working directory of the session, so the guard is what keeps it as it was checked out.
+    for (const path of ["/t/trusted/scripts/release/prep/apply.mjs", "/t/trusted/scripts/release/prep/tool-guard-hook.mjs", "/t/trusted/node_modules/semver/index.js", "/t/trusted/new.mjs"]) {
+      expect(refusal("Edit", { file_path: path }), path).not.toBeNull();
+      expect(refusal("Write", { file_path: path }), path).not.toBeNull();
+      expect(refusal("Read", { file_path: path }), path).not.toBeNull();
+    }
     expect(refusal("NotebookEdit", { notebook_path: "/w/repo/a.ipynb" })).not.toBeNull();
   });
 

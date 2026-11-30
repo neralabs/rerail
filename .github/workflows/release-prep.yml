@@ -161,9 +161,11 @@ jobs:
       # otherwise. base-action runs the CLI with these inputs and nothing else, and sets up Node.js itself, at
       # NODE_VERSION. The model gets no GitHub token: the plan step fetched what it reads.
       # The repository variable RELEASE_PREP_MODEL holds the Bedrock model id or inference profile.
+      # Tools: Glob and Grep exist only when --tools names them; Bash is there for the three scripts alone.
       # Permissions: dontAsk denies what no allow rule covers. The allow rules name the run's files to write and the
-      # three scripts; Read, Glob and Grep need none in the working directories (the work tree and the run's folder),
-      # and the block settings refuse them outside. The guard hook (tool-guard-hook.mjs) runs first on every call and
+      # three scripts; Read, Glob and Grep need none in the working directories, and the block settings refuse them
+      # outside. The trusted copy is a working directory only so a command naming its scripts is not refused as outside
+      # them: the guard lets nothing read or write there. The guard hook (tool-guard-hook.mjs) runs first on every call and
       # fails closed: a refusal or a guard that cannot start exits 2, and a guard that fails or times out (onFailure,
       # Claude Code 2.1.295 and later; base-action installs 2.1.332) blocks the call too. Settings sources stay the default: the skill and its agents load through the project source, and the
       # repository has no .claude/settings.json or .mcp.json (test/scripts/release-workflows.test.mjs).
@@ -185,7 +187,9 @@ jobs:
             --model ${{ vars.RELEASE_PREP_MODEL }}
             --max-turns 200
             --permission-mode dontAsk
+            --tools "Read,Glob,Grep,Edit,Write,Agent,SendMessage,Bash"
             --add-dir ${{ runner.temp }}/release-prep
+            --add-dir ${{ runner.temp }}/trusted
             --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/release-prep/**),Edit(/${{ runner.temp }}/release-prep/findings/**),Edit(/${{ runner.temp }}/release-prep/edits/**),Edit(/${{ runner.temp }}/release-prep/undo/**),Edit(/${{ runner.temp }}/release-prep/stale/**),Edit(/${{ runner.temp }}/release-prep/status.md),Edit(/${{ runner.temp }}/release-prep/baseline.md),Agent,SendMessage,Bash(node ${{ runner.temp }}/trusted/scripts/release/prep/apply.mjs:*),Bash(node ${{ runner.temp }}/trusted/scripts/release/prep/notes-check.mjs:*),Bash(node ${{ runner.temp }}/trusted/scripts/release/core-changelog-check.mjs:*)"
           settings: |
             {
