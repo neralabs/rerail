@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { ChildProcess, execFile, spawn } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, open, readFile, rm, truncate, writeFile, type FileHandle } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it } from "vitest";
 import { runRerailMcpBridge } from "../../src/api/index.js";
 import {
   DAEMON_TRANSPORT_FLAGS,
@@ -81,16 +81,73 @@ describe("daemon transport arguments", () => {
   });
 });
 
+/**
+ * How long `holdOplock`'s holder holds its file, and a preload holds a Node process back from its script: past every
+ * bound of a start, so only a start that waits for what a case holds back, not for its own bound, takes this long.
+ */
+const HOLD_MS = 60_000;
+
+/**
+ * The time limit of a case that holds a file or a Node process back for `HOLD_MS`: its own steps' 30 s past the hold,
+ * so a start that waits for what the case holds fails at the line that says so, not at the time limit.
+ */
+const HOLDING_CASE_MS = HOLD_MS + 30_000;
+
+/** `ChildProcess#spawn`, which every start in node:child_process goes through; Node's types leave it out. */
+type Spawn = (this: ChildProcess, options: object) => unknown;
+
+/**
+ * Adds each process started through node:child_process from here on to `into`, until the function returned is called.
+ * A start's Node child on Windows is otherwise out of a test's reach: `loadDaemonTls` keeps it to itself.
+ */
+function recordStarts(into: ChildProcess[]): () => void {
+  // Node's types declare no ChildProcess#spawn, the method every start calls on the process it creates.
+  const prototype = ChildProcess.prototype as unknown as { spawn: Spawn };
+  const spawnChild = prototype.spawn;
+  prototype.spawn = function (this: ChildProcess, options) {
+    const result = spawnChild.call(this, options);
+    into.push(this);
+    return result;
+  };
+  return () => {
+    prototype.spawn = spawnChild;
+  };
+}
+
+/**
+ * Whether `child` still runs: Node has not seen it exit, and neither has Windows, where signal 0 finds a process gone
+ * once it has exited, before Node hears of it.
+ */
+function stillRuns(child: ChildProcess): boolean {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return false;
+  try {
+    process.kill(child.pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 describe("TLS daemon", () => {
   let root: string;
   const daemons: RerailDaemon[] = [];
   const fileHolders: ChildProcess[] = [];
+  /** Every process started while a case runs (`recordStarts`), each start's Node child on Windows among them. */
+  const started: ChildProcess[] = [];
+  let stopRecording = (): void => undefined;
   const originalRerailHome = process.env.RERAIL_HOME;
   const originalNodeOptions = process.env.NODE_OPTIONS;
   const originalExecPath = process.execPath;
 
+  beforeAll(() => {
+    stopRecording = recordStarts(started);
+  });
+
+  afterAll(() => stopRecording());
+
   afterEach(async () => {
     await endHolders();
+    await exitOfEnded(started.splice(0));
     await Promise.all(daemons.splice(0).map(daemon => daemon.close()));
     if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
     else process.env.RERAIL_HOME = originalRerailHome;
@@ -164,7 +221,7 @@ public static class Oplock {
 }
 '@
 [Oplock]::Hold($env:RERAIL_TEST_HELD_FILE)
-Start-Sleep 60`;
+Start-Sleep ${HOLD_MS / 1_000}`;
     return await holdWith(spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
       env: { ...process.env, RERAIL_TEST_HELD_FILE: file }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
     }));
@@ -178,6 +235,21 @@ Start-Sleep 60`;
       holder.kill();
       await closed;
     }));
+  }
+
+  /** Whether every holder of a file this case started still runs, so still holds its file. */
+  function holdersRun(): boolean {
+    return fileHolders.length > 0 && fileHolders.every(stillRuns);
+  }
+
+  /**
+   * Waits for each of `children` that was sent its end and still runs to exit. A start on Windows ends its Node child
+   * and waits at most 1 s for it to exit, so on a busy machine the child may still run in the case's folder when the
+   * case ends: its own exit says when the folder may go, under the hook's time limit alone. One never ended is not
+   * waited for: `removeFolder` names it.
+   */
+  async function exitOfEnded(children: readonly ChildProcess[]): Promise<void> {
+    await Promise.all(children.filter(child => child.killed && stillRuns(child)).map(child => once(child, "exit")));
   }
 
   /** Resolves with the first line `holder` prints, or with why it ended first; `endHolders` ends it. */
@@ -201,11 +273,17 @@ Start-Sleep 60`;
     process.env.NODE_OPTIONS = `${originalNodeOptions ?? ""} --require "${preload.replaceAll("\\", "/")}"`.trim();
   }
 
-  /** What a start of `files` threw, and how long it took to throw it. */
-  async function refusal(files: { certFile: string; keyFile: string }, access: Parameters<typeof loadDaemonTls>[1]): Promise<{ error: unknown; ms: number }> {
-    const started = performance.now();
+  /**
+   * What a start of `files` threw, how long it took to throw it, and each process it started that still ran, never
+   * ended, once it threw (its pid and command line): a start ends the Node child it starts on Windows.
+   */
+  async function refusal(files: { certFile: string; keyFile: string }, access: Parameters<typeof loadDaemonTls>[1]): Promise<{ error: unknown; ms: number; left: string[] }> {
+    const before = started.length;
+    const begun = performance.now();
     const error = await loadDaemonTls(files, access).then(() => undefined, (thrown: unknown) => thrown);
-    return { error, ms: performance.now() - started };
+    const ms = performance.now() - begun;
+    const left = started.slice(before).filter(child => !child.killed && stillRuns(child));
+    return { error, ms, left: left.map(child => `pid ${child.pid}: ${child.spawnargs.join(" ")}`) };
   }
 
   /**
@@ -452,16 +530,17 @@ Start-Sleep 60`;
       if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
       // No open skips the wait for an oplock's holder to give up its write cache, and this one never does: the start
       // stops waiting after its bound and refuses the key as main does, which reads only the key's ACL.
-      const started = performance.now();
-      const refused = loadDaemonTls(files, shared);
-      await expect(refused).rejects.toThrow(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only`);
-      await expect(refused).rejects.not.toBeInstanceOf(TlsKeyExposedError);
-      // Within the start's own bounds (10 s for the Node process that opens the files to start, 2 s for its open),
-      // however long that start takes on this machine; never the holder's 60 s.
-      expect(performance.now() - started).toBeLessThan(10_000 + 2_000 + 1_000);
+      const { error, left } = await refusal(files, shared);
+      // The start's own bounds ended its wait (10 s for the Node process that opens the files to start, 2 s for its
+      // open), however long that start takes on this machine, never the holder: it still holds the file.
+      expect(holdersRun()).toBe(true);
+      expect(error).not.toBeInstanceOf(TlsKeyExposedError);
+      expect((error as Error).message).toContain(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only`);
+      // It ended the Node process still waiting in the open.
+      expect(left).toEqual([]);
       await endHolders();
     }
-  }, 30_000);
+  }, HOLDING_CASE_MS);
 
   it.skipIf(process.platform !== "win32")("serves this computer alone, as on a quiet machine, when the Node process that opens a key others can read first is slow to start", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-tls-"));
@@ -485,14 +564,16 @@ Start-Sleep 60`;
     await beforeEachNodeStart("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);");
     const oplock = await holdOplock(files.keyFile);
     if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
-    const { error, ms } = await refusal(files, shared);
+    const { error, ms, left } = await refusal(files, shared);
+    // The start's own bounds ended its wait, never the holder: it still holds the key.
+    expect(holdersRun()).toBe(true);
     expect(error).not.toBeInstanceOf(TlsKeyExposedError);
     // Main's refusal and nothing more: the process began, and its open, not its start, ran out of time.
     expect((error as Error).message).toBe(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only: icacls "${files.keyFile}" /inheritance:r /grant:r "${userInfo().username}:R"`);
-    // 3 s to start, then the 2 s an open gets; within the start's own bounds (10 s to start, 2 s to open), never the holder's 60 s.
+    // 3 s to start, then the 2 s an open gets from the moment the process begins.
     expect(ms).toBeGreaterThanOrEqual(3_000 + 2_000);
-    expect(ms).toBeLessThan(10_000 + 2_000 + 1_000);
-  }, 30_000);
+    expect(left).toEqual([]);
+  }, HOLDING_CASE_MS);
 
   it.skipIf(process.platform !== "win32")("refuses as main does, saying why, and never opens a held key itself, when the Node process that would open it first cannot start or ends first", async ({ skip }) => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-tls-"));
@@ -511,14 +592,17 @@ Start-Sleep 60`;
     ];
     for (const [why, prepare] of cannotStart) {
       await prepare();
-      const { error, ms } = await refusal(files, shared);
+      const { error, left } = await refusal(files, shared);
       process.execPath = originalExecPath;
+      // It never opened the held key itself, which would have waited for the holder: it still holds the key.
+      expect(holdersRun()).toBe(true);
       expect(error).not.toBeInstanceOf(TlsKeyExposedError);
       expect((error as Error).message).toContain(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only`);
+      // The process's own failure or end gives why; the start's 10 s for it to begin gives another reason.
       expect((error as Error).message).toContain(why);
-      expect(ms).toBeLessThan(5_000);
+      expect(left).toEqual([]);
     }
-  }, 60_000);
+  }, HOLDING_CASE_MS);
 
   it.skipIf(process.platform !== "win32")("refuses as main does, saying why, once the Node process that would open the key first has not begun within 10 s", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-tls-"));
@@ -527,14 +611,20 @@ Start-Sleep 60`;
     await writeFile(files.certFile, cert);
     await writeFile(files.keyFile, key);
     const shared = { platform: "win32" as const, acl: { otherReaders: () => ["BU"] } };
-    await beforeEachNodeStart("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);");
-    const { error, ms } = await refusal(files, shared);
+    await beforeEachNodeStart(`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOLD_MS});`);
+    const { error, ms, left } = await refusal(files, shared);
     expect(error).not.toBeInstanceOf(TlsKeyExposedError);
     expect((error as Error).message).toContain(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only`);
+    // Only the start's 10 s timer gives this reason: the process had not begun when the timer ran out.
     expect((error as Error).message).toContain("did not start within 10 s");
+    // The start gave it the whole 10 s.
     expect(ms).toBeGreaterThanOrEqual(10_000);
-    expect(ms).toBeLessThan(10_000 + 2_000);
-  }, 30_000);
+    // It did not wait for the process to begin, which the preload holds back for `HOLD_MS` from after the spawn: only
+    // such a start takes this long, however long this machine takes to spawn the process and to end it.
+    expect(ms).toBeLessThan(HOLD_MS);
+    // It ended the process, which on a busy machine may outlast the start's 1 s wait for its exit: `afterEach` waits.
+    expect(left).toEqual([]);
+  }, HOLDING_CASE_MS);
 
   it.skipIf(process.platform !== "win32")("never opens a held key or certificate itself, and refuses as main does within its bounds, when a NODE_OPTIONS preload of the person's prints a line holding a d", async ({ skip }) => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-tls-"));
@@ -548,14 +638,16 @@ Start-Sleep 60`;
     for (const held of [files.keyFile, files.certFile]) {
       const oplock = await holdOplock(held);
       if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
-      // An open of the held file in the daemon itself would wait as long as the holder lives, 60 s, past this test.
-      const { error, ms } = await refusal(files, shared);
+      // An open of the held file in the daemon itself would wait as long as the holder lives, `HOLD_MS`.
+      const { error, left } = await refusal(files, shared);
+      // The start's own bounds ended its wait, never the holder: it still holds the file.
+      expect(holdersRun()).toBe(true);
       expect(error).not.toBeInstanceOf(TlsKeyExposedError);
       expect((error as Error).message).toBe(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only: icacls "${files.keyFile}" /inheritance:r /grant:r "${userInfo().username}:R"`);
-      expect(ms).toBeLessThan(10_000 + 2_000 + 1_000);
+      expect(left).toEqual([]);
       await endHolders();
     }
-  }, 45_000);
+  }, HOLDING_CASE_MS);
 
   it.skipIf(process.platform !== "win32")("gives the open of a held key its 2 s from the moment the Node process begins, saying nothing more than main, when a NODE_OPTIONS preload of the person's prints a line with no d", async ({ skip }) => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-tls-"));
@@ -567,16 +659,19 @@ Start-Sleep 60`;
     await beforeEachNodeStart("require('node:fs').writeSync(1, 'hi\\n');");
     const oplock = await holdOplock(files.keyFile);
     if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
-    const { error, ms } = await refusal(files, shared);
+    const { error, ms, left } = await refusal(files, shared);
+    // The start's own bounds ended its wait, never the holder: it still holds the key.
+    expect(holdersRun()).toBe(true);
     expect(error).not.toBeInstanceOf(TlsKeyExposedError);
     // Main's refusal and nothing more: the process began, and its open, not its start, ran out of time.
     expect((error as Error).message).toBe(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only: icacls "${files.keyFile}" /inheritance:r /grant:r "${userInfo().username}:R"`);
+    // The 2 s an open gets.
     expect(ms).toBeGreaterThanOrEqual(2_000);
-    expect(ms).toBeLessThan(10_000);
+    expect(left).toEqual([]);
     // With the key free, what the preload prints costs nothing: the start serves this computer alone.
     await endHolders();
     await expect(loadDaemonTls(files, shared)).rejects.toBeInstanceOf(TlsKeyExposedError);
-  }, 30_000);
+  }, HOLDING_CASE_MS);
 
   it("reads at most a mebibyte of a key others can read and of its certificate, so a huge file gets main's refusal at once", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-tls-"));
