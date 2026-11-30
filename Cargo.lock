@@ -6450,6 +6450,7 @@ dependencies = [
  "rerail-observe",
  "rerail-prof",
  "rerail-program-image",
+ "rerail-reads",
  "rerail-registry",
  "rerail-rr-syntax",
  "rerail-run",

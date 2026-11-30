@@ -12,6 +12,7 @@
 //! - [`ids`]: a projection's numbering (`Numbering`) and its reads;
 //! - [`views`]: a batch's views' entries (`ViewDoc`), its directory (`ViewDir`, `ViewRow`, `ViewHome`) and the
 //!   directory's searches, and the codes' directory's runs;
+//! - [`dir_reads`]: a batch's views read through their directory on the host (`doc`, `col`, a view's rows by number);
 //! - [`view_reads`]: a document's views' rows (`Doc`), read through its entry, tape, line index and source where
 //!   they lie: the host executor's reads and the CPU's join program's.
 pub mod aux;
@@ -21,3 +22,4 @@ pub mod tape;
 pub mod view;
 pub mod view_reads;
 pub mod views;
+pub mod dir_reads;

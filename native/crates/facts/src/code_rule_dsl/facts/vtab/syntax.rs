@@ -5224,6 +5224,21 @@ impl Source for Viewed {
         let offsets = self.batch.firsts(self.view);
         Some(docs.iter().filter_map(|&k| self.batch.docs.position(k)).flat_map(|i| offsets.at(i)..offsets.at(i + 1)).collect())
     }
+    fn host_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            // The views' directory at the host's addresses (`ViewsInPlace::host`), which holds every document's lines
+            // and `Loc` rows or refuses those views.
+            let view = device_chunk::device_view(self.view)?;
+            let v = device_chunk::views_in_place(&self.batch)?;
+            if (view == device_chunk::VIEW_LINE && !v.host.lines) || (matches!(self.view, View::Loc(_)) && !v.host.locs) {
+                return None;
+            }
+            return Some(crate::code_rule_dsl::facts::vtab::HostView { dir: v.host.dir, kind: device_chunk::read_kind(view), rows: self.len(), keep: Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync> });
+        }
+        #[allow(unreachable_code)]
+        None
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::DeviceView> {
         let view = device_chunk::device_view(self.view)?;

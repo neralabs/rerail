@@ -2143,6 +2143,69 @@ joined(l, s) :- idl(l, _), s = join t sep "," : { idl(l, t) }.
     }
 }
 
+/// Decision 0724: on the CPU, setfix's join classes read a view's rows where they lie (a tape view through its
+/// batch's directory, `dir_reads::Rows`; a source in a block, its columns) and probe a chunk's keys at once: a derived
+/// relation's sorted runs as one merge, or its block index's buckets; a view probed by its source a key at a time
+/// until its keys are many against its rows, then its index in a block (`Grows`). Their rows are the walk's. Each rule
+/// runs by the walk, by its class, and checked: identifiers by line (a tape view scanned), the fields holding them
+/// (a view probed by every identifier), the identifiers two lines share and the lines a call's callee names (derived
+/// relations probed by key).
+#[test]
+fn a_views_rows_are_read_and_probed_in_place_by_setfixs_class_as_by_its_walk() {
+    use crate::code_rule_dsl::logic::native::setfix::{CLASS_BLOCK, CLASS_BUCKETS, CLASS_GROWN, CLASS_MERGED, CLASS_TAPE, CLASS_VALUE};
+    let source: String = (0..300).map(|i| format!("v{} = f{}(a{}, v{})\n", i % 11, i % 5, i % 13, i % 7)).collect();
+    let program = r#"#include "core.rerail"
+.language python
+.decl idl(l: number, t: symbol)
+idl(l, t) :- kind(i, "identifier"), text(i, t), line(i, l).
+.decl held(f: symbol, l: number)
+held(f, l) :- kind(i, "identifier"), field(_, f, i), line(i, l).
+.decl shared(a: number, b: number)
+shared(a, b) :- idl(a, t), idl(b, t), a < b, b < a + 3.
+.decl callee(l: number, t: symbol)
+callee(l, t) :- kind(c, "call"), field(c, "function", f), text(f, t), line(c, l).
+.decl named(l: number, m: number)
+named(l, m) :- callee(l, t), idl(m, t), m != l.
+.output idl, held, shared, callee, named
+"#;
+    let outs = ["idl", "held", "shared", "callee", "named"];
+    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    let mut runs = Vec::new();
+    for how in ["walk", "class", "check"] {
+        // The run's own scope, held here: its counts are read before it ends.
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let counts = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_in_place.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        // Each run its own corpus, its files' contents their own (a comment): none reads another's kept rows.
+        let (a, b) = (format!("# {how}\n{source}"), format!("# {how}\nhit = g(1)\nother = hit\n"));
+        let dir = corpus(&format!("in-place-class-{how}"), &[("a.py", a.as_str()), ("b.py", b.as_str())]);
+        let go = || run(&dir, program, &outs);
+        let got = match how {
+            "walk" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(false, go),
+            "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
+            _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
+        };
+        let c = counts();
+        let why = || rerail_prof::stages().keys().filter(|k| k.starts_with("setfix class:")).cloned().collect::<Vec<_>>().join("\n");
+        let shown = format!("{how}: block {} tape {} value {} grown {} merged {} buckets {}\n{}", c[CLASS_BLOCK], c[CLASS_TAPE], c[CLASS_VALUE], c[CLASS_GROWN], c[CLASS_MERGED], c[CLASS_BUCKETS], why());
+        eprintln!("{shown}");
+        if how == "walk" {
+            assert_eq!(c, [0; 6], "{shown}");
+        } else {
+            assert!(c[CLASS_TAPE] > 0, "a tape view read through its directory: {shown}");
+            assert!(c[CLASS_GROWN] > 0, "a view probed by many keys read by its index in a block: {shown}");
+            assert!(c[CLASS_MERGED] + c[CLASS_BUCKETS] > 0, "a derived relation probed by a chunk's keys at once: {shown}");
+        }
+        runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
+    }
+    let (_, walk) = &runs[0];
+    for (k, rel) in outs.iter().enumerate() {
+        assert!(!walk[k].is_empty(), "{rel}: the walk makes rows");
+    }
+    for (how, got) in &runs[1..] {
+        assert_eq!(got, walk, "{how}: the walk's rows");
+    }
+}
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
 /// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.

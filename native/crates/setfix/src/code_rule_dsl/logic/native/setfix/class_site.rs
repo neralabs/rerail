@@ -7,6 +7,7 @@
 //! The class is chosen once a rule (`JoinRule::class`), from its steps: a rule of another shape walks.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
 use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
@@ -92,20 +93,57 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
     }
 }
 
-/// Where a relation's rows lie: its own rows (a component relation's, an input's), or a view's source, whose
-/// places are the source's rows (a whole view's rows are its source's).
-#[derive(Clone, Copy)]
+/// Where a relation's rows lie, read in place (decision 0724): its own rows (a component relation's, an input's), or
+/// a view's source's, whose places are the source's rows (a whole view's rows are its source's). A view's rows are read
+/// where they lie: a source held as one relation in a block (`Source::in_block`), that relation's columns; a view of a
+/// batch's tapes (`Source::host_view`), through its directory on the host (`dir_reads::Rows`); and only a source of
+/// neither through its `value`, a call a value.
+#[derive(Clone)]
 enum Data<'a> {
     Rows(&'a FactRows),
     View(&'a View),
+    Block(&'a View, Rc<crate::code_rule_dsl::facts::rows::InBlock>),
+    Tape(&'a View, Rc<TapeRows>),
 }
 
-impl Data<'_> {
+/// A view's rows read through its batch's directory (`dir_reads::Rows`), and what keeps the directory.
+pub(super) struct TapeRows {
+    rows: rerail_reads::dir_reads::Rows<'static>,
+    _keep: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+/// A join class's read or probe in place, counted (`SetfixCounts::class_in_place`).
+fn counted(what: usize) {
+    super::run_counts().class_in_place[what].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+impl<'a> Data<'a> {
+    /// View `v`'s rows, read where they lie: its source's relation in a block, else its tapes' directory, else its
+    /// source's values.
+    fn of_view(v: &'a View) -> Data<'a> {
+        let n = v.src.len();
+        if let Some(b) = v.src.in_block().filter(|b| b.rows as usize == n) {
+            counted(super::CLASS_BLOCK);
+            return Data::Block(v, Rc::new(b));
+        }
+        if let Some(h) = v.src.host_view().filter(|h| h.rows == n)
+            // SAFETY: the directory at its host address, its batch held by `keep` while the rows are read.
+            && let Some(rows) = unsafe { rerail_reads::dir_reads::Rows::new(h.dir, h.kind) }
+        {
+            counted(super::CLASS_TAPE);
+            return Data::Tape(v, Rc::new(TapeRows { rows, _keep: h.keep }));
+        }
+        counted(super::CLASS_VALUE);
+        Data::View(v)
+    }
     /// Column `c` of the row at place `p`.
     #[inline(always)]
-    fn get(self, p: u32, c: usize) -> i64 {
+    fn get(&self, p: u32, c: usize) -> i64 {
         match self {
             Data::Rows(r) => r.get(p, c),
+            Data::Block(v, b) => b.relation().get(p, v.cols[c]),
+            // SAFETY: `p` a row of the view (its source's), its directory held.
+            Data::Tape(v, t) => unsafe { t.rows.get(p, v.cols[c] as u32) },
             Data::View(v) => v.src.value(p as usize, v.cols[c]),
         }
     }
@@ -234,17 +272,27 @@ impl RelRows for Scanned<'_> {
             return;
         }
         if let Some(p) = &self.pairs {
-            let (data, ids, c) = if c >= RIGHT { (p.right, &p.rids, c - RIGHT) } else { (self.data, &p.lids, c) };
+            let (data, ids, c) = if c >= RIGHT { (&p.right, &p.rids, c - RIGHT) } else { (&self.data, &p.lids, c) };
             for (o, &id) in out.iter_mut().zip(&ids[at as usize..]) {
                 *o = data.get(id, c);
             }
             return;
         }
-        match (self.data, &self.ids) {
+        match (&self.data, &self.ids) {
             (Data::Rows(r), None) => r.read_range(c, self.lo + at, out),
             (Data::Rows(r), Some(ids)) => {
                 for (o, &id) in out.iter_mut().zip(&ids[at as usize..]) {
                     *o = r.get(id, c);
+                }
+            }
+            // A whole view's source's relation in a block: its column's rows read where they lie, a chunk at a time.
+            (Data::Block(v, b), None) if v.whole() && !b.relation().continues() => b.relation().rows.read_range(v.cols[c], self.lo + at, out),
+            // A view's rows by their places (a filtered view's, its source's rows `View::ids`), each read where it lies.
+            (Data::Block(v, _) | Data::Tape(v, _), _) => {
+                let of = v.ids();
+                for (k, o) in out.iter_mut().enumerate() {
+                    let id = self.id(at + k as u32);
+                    *o = self.data.get(of.map_or(id, |of| of[id as usize]), c);
                 }
             }
             (Data::View(v), _) => {
@@ -289,6 +337,8 @@ pub(super) struct Ordered<'a> {
     dead: Dead<'a>,
     some_dead: bool,
     hints: RefCell<[u32; runs::HINTS]>,
+    /// A chunk's spans as found in its keys' order (`Runs`'s merge), before they are put in the keys' places' order.
+    scratch: RefCell<Vec<(u16, u32, u32)>>,
     /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
     /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
     range: Option<Range>,
@@ -332,12 +382,12 @@ enum Form<'a> {
     /// filters (`View::find_keyed_into`); the step checks every key. The last key's rows are kept with the key (its
     /// `nkeys` values, none before the first probe), and a probe of the same key reads them again: the walk's memo
     /// (`LastProbe::memo`). A probe by a constant kind looked the view up for each of `reference_def`'s 480 rows.
-    Source(&'a View, &'a [usize], usize, RefCell<(Vector<u32>, Option<[i64; MAX_KEY]>)>),
+    Source(&'a View, &'a [usize], usize, RefCell<(Vector<u32>, Option<[i64; MAX_KEY]>)>, Grows<'a>),
     /// A membership test of a view (a semi or anti probe that reads no column and tests nothing else): the source's
     /// own test of the key (`View::tests_keys`), else its matches by the lead compared, as the walk's
     /// (`cands::candidates`, `keys_tested`). A key held has one candidate, its answer (`Probed::exact`). Listing a
     /// view's rows to test each of `reference_def`'s 289,634 `docof` keys was its class's costliest step.
-    Tested(&'a View, &'a [usize], usize, RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>),
+    Tested(&'a View, &'a [usize], usize, RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, Grows<'a>),
     /// An input's rows of its one key column's value by its value-keyed index in the rows' block (`Csr::by_value`, the
     /// walk's read of a key no order, keyed column or block index finds): none where it has none.
     ByValue(&'a InRel, &'a Csr),
@@ -348,7 +398,75 @@ enum Form<'a> {
     None,
 }
 
+/// A whole view probed by its source a key at a time (`Form::Source`, `Form::Tested`), until its keys are many against
+/// its rows: then its index in a block (`InRel::view_block`, kept with the probe's index for every later run), whose
+/// buckets a chunk's keys read at once (`Ordered::groups`). A view whose index was made reads it from its first chunk.
+pub(super) struct Grows<'a> {
+    rel: &'a InRel,
+    ix: &'a Csr,
+    /// The keys looked up a key at a time so far.
+    asked: Cell<u64>,
+}
+
+/// A view's keys looked up one at a time, against its rows, past which its index in a block is made: a key's lookup
+/// reads its source's index, a row of the index's build its keys' values once.
+const GROW_AT: u64 = 8;
+
+impl<'a> Grows<'a> {
+    fn new(rel: &'a InRel, ix: &'a Csr) -> Self {
+        Grows { rel, ix, asked: Cell::new(0) }
+    }
+    /// The view's index in a block for a chunk of `n` keys: made where its keys looked up so far, these too, are many
+    /// against its rows; `None` while they are few, or where it has none.
+    fn block(&self, n: usize) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        if let Some(b) = self.ix.grouped.get() {
+            return b.as_ref();
+        }
+        let asked = self.asked.get() + n as u64;
+        self.asked.set(asked);
+        if asked * GROW_AT < self.rel.len() as u64 {
+            return None;
+        }
+        let b = self.rel.view_block(self.ix);
+        if b.is_some() {
+            counted(super::CLASS_GROWN);
+        }
+        b
+    }
+}
+
 impl Ordered<'_> {
+    /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
+    /// each bucket read (`Relation::group`), its rows checked against the keys by the step.
+    #[inline(always)]
+    fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        let mut hs = [rerail_blocks::SEED; CHUNK];
+        for q in 0..nkeys {
+            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
+                *h = rerail_blocks::mix(*h, x);
+            }
+        }
+        for (j, &h) in hs[..n].iter().enumerate() {
+            self.push_ids(j as u16, rel.group(i, h), spans);
+        }
+        counted(super::CLASS_BUCKETS);
+    }
+    /// Whether some row of `n` keys' each bucket of index `i` of `rel` holds the key in view columns `cols` (a view's
+    /// membership test, `Form::Tested`): a key held one candidate, its answer.
+    #[inline(always)]
+    fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        let mut hs = [rerail_blocks::SEED; CHUNK];
+        for q in 0..cols.len() {
+            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
+                *h = rerail_blocks::mix(*h, x);
+            }
+        }
+        for (j, &h) in hs[..n].iter().enumerate() {
+            if rel.group(i, h).iter().any(|&r| cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j])) {
+                spans.push((j as u16, 0, 1));
+            }
+        }
+    }
     #[inline(always)]
     fn push_range(&self, j: u16, lo: u32, hi: u32, spans: &mut Vec<(u16, u32, u32)>) {
         if !self.some_dead {
@@ -392,27 +510,52 @@ impl Probed for Ordered<'_> {
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
+                // The chunk's keys searched in the order's order: each run searched forward from where the key before
+                // ended (`hints`), one merge of the keys with the runs, not a search of each run's whole a key. Their
+                // spans are then put in the keys' places' order, as the step reads them.
+                let &Data::Rows(data) = &self.data else { unreachable!("an order of a relation's own rows") };
                 let mut hints = self.hints.borrow_mut();
+                let mut by = [0u16; CHUNK];
+                let by = &mut by[..n];
+                for (i, b) in by.iter_mut().enumerate() {
+                    *b = i as u16;
+                }
+                let m = perm.len();
+                if n > 1 {
+                    counted(super::CLASS_MERGED);
+                    by.sort_unstable_by(|&a, &b| {
+                        let (a, b) = (a as usize, b as usize);
+                        (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                }
+                let mut found_at = [(0u32, 0u32); CHUNK];
+                let mut tmp = self.scratch.borrow_mut();
+                tmp.clear();
                 let mut key = [0i64; MAX_KEY];
-                for j in 0..n {
+                for &j in by.iter() {
+                    let j = j as usize;
                     for (t, &q) in perm.iter().enumerate() {
                         key[t] = kv[q * CHUNK + j];
                     }
-                    let Data::Rows(data) = self.data else { unreachable!("an order of a relation's own rows") };
-                    let mut found = order.find_at(data, self.k, &key[..perm.len()], *wave, &mut hints);
+                    let from = tmp.len() as u32;
+                    let mut found = order.find_at(data, self.k, &key[..m], *wave, &mut hints);
                     if let Some(r) = &self.range {
                         let (lo, hi) = r.ends(nkeys, kv, j);
                         found = found.within(data, self.k, r.col, lo, hi);
                     }
                     for part in found.parts() {
                         match part {
-                            runs::Part::Rows(lo, hi) => self.push_range(j as u16, lo, hi, spans),
-                            runs::Part::Ids(ids) => self.push_ids(j as u16, ids, spans),
+                            runs::Part::Rows(lo, hi) => self.push_range(j as u16, lo, hi, &mut tmp),
+                            runs::Part::Ids(ids) => self.push_ids(j as u16, ids, &mut tmp),
                         }
                     }
                     if let Some((lo, hi)) = *pending {
-                        self.push_range(j as u16, lo, hi, spans);
+                        self.push_range(j as u16, lo, hi, &mut tmp);
                     }
+                    found_at[j] = (from, tmp.len() as u32);
+                }
+                for &(a, b) in &found_at[..n] {
+                    spans.extend_from_slice(&tmp[a as usize..b as usize]);
                 }
             }
             &Form::All(lo, hi) => {
@@ -426,13 +569,11 @@ impl Probed for Ordered<'_> {
                     self.push_range(j as u16, r.start, r.end, spans);
                 }
             }
-            &Form::Group(rel, i) => {
-                for j in 0..n {
-                    let h = (0..nkeys).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
-                    self.push_ids(j as u16, rel.group(i, h), spans);
+            &Form::Group(rel, i) => self.groups(rel, i, nkeys, kv, n, spans),
+            Form::Source(v, cols, lead, buf, grows) => {
+                if let Some((ib, i)) = grows.block(n) {
+                    return self.groups(ib.relation(), *i, nkeys, kv, n, spans);
                 }
-            }
-            Form::Source(v, cols, lead, buf) => {
                 let (buf, last) = &mut *buf.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 for j in 0..n {
@@ -446,7 +587,10 @@ impl Probed for Ordered<'_> {
                     self.push_ids(j as u16, buf, spans);
                 }
             }
-            Form::Tested(v, cols, lead, cursor) => {
+            Form::Tested(v, cols, lead, cursor, grows) => {
+                if let Some((ib, i)) = grows.block(n) {
+                    return self.group_tests(ib.relation(), *i, cols, kv, n, spans);
+                }
                 let mut cursor = cursor.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 for j in 0..n {
@@ -456,7 +600,7 @@ impl Probed for Ordered<'_> {
                     let key = &key[..nkeys];
                     let held = v.tests_keys(cols, key, *lead, &mut cursor).unwrap_or_else(|| {
                         let mut hit = false;
-                        v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| v.src.value(r as usize, v.cols[c]) == k));
+                        v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| self.data.get(r, c) == k));
                         hit
                     });
                     if held {
@@ -1612,7 +1756,7 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, us
         Src::In(rel, _) => {
             let rel = j.bound(rel);
             match &rel.view {
-                Some(v) => (Data::View(v), rel.k, 0, rel.len() as u32, Dead::None, None, None),
+                Some(v) => (Data::of_view(v), rel.k, 0, rel.len() as u32, Dead::None, None, None),
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
             }
         }
@@ -1645,8 +1789,8 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 // A whole view's rows are its source's: an index of them in a block holds the source's rows.
                 Some((ib, i)) if v.whole() => Form::Group(ib.relation(), *i),
                 // The walk's branch (`cands::candidates`): a view's index read by its source, no sorted or composite read.
-                _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default())),
-                _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None))),
+                _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
+                _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
             }
         }
         (Src::In(rel, ix), _) => {
@@ -1679,7 +1823,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Ranged(..) => true,
         _ => false,
     });
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), range }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range }
 }
 
 /// A profiled walk's step clock as a class's (`Clock`): a part's place is its first step's (`.1`, a place a part and

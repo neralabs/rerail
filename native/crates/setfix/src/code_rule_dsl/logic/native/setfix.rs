@@ -5805,7 +5805,11 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
                  /// (0: never looked).
                  seen: [std::sync::atomic::AtomicU32; 3],
                  /// Whether each key of its columns has at most one live row (`at_most_one`), measured at its first ask.
-                 one: OnceLock<bool> }
+                 one: OnceLock<bool>,
+                 /// A view's index on its columns in a block (`InRel::view_index`), made once a join class's probes of
+                 /// it by its source (`source`, a lead's) are many against its rows (decision 0724): the chunk's keys'
+                 /// buckets read at once, none looked up a key at a time. `None` where it has none.
+                 grouped: OnceLock<Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>> }
 impl Csr {
     /// The rows of `rel` whose one key column holds `v`, by its value-keyed index (`node_rows`), `hint` where the last
     /// probe ended: `None` when it has none (a view, dead rows, rows in several parts, a key of several columns).
@@ -7200,6 +7204,12 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
             _ => None,
         }
     }
+    fn host_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        match &self.0.view {
+            Some(v) if self.2.is_none() && self.0.ndead == 0 && v.whole() && v.eqs.is_empty() && v.identity() => v.src.host_view(),
+            _ => None,
+        }
+    }
     fn columns(&self) -> Vec<String> { self.1.clone().unwrap_or_else(|| (0..self.0.k).map(|i| format!("c{i}")).collect()) }
     fn len(&self) -> usize { self.2.as_ref().map_or_else(|| self.0.len(), |v| v.len()) }
     fn estimated_matches(&self, c: usize, batch: bool) -> usize {
@@ -8106,7 +8116,7 @@ impl InRel {
         let mut idx = self.idx.lock().unwrap();
         idx.entry(mask).or_insert_with(|| {
             run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
-            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new() })
+            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() })
         }).clone()
     }
     /// Its rows' index on `cols` in their block (decision 0478 step 5, R2): the one the device finds and builds, over
@@ -8178,6 +8188,20 @@ impl InRel {
         .expect("room for its one index");
         Some((ib, i))
     }
+    /// Its view's index on `ix`'s columns in a block (`view_index`), made at the first ask and kept with `ix`: the
+    /// join classes' probe of a whole view by a chunk's keys at once (decision 0724). `None` for no view, or a view
+    /// of some rows (whose rows its constants choose: the step checks only the keys).
+    pub(super) fn view_block<'a>(&self, ix: &'a Csr) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        ix.grouped
+            .get_or_init(|| {
+                let v = self.view.as_ref()?;
+                if !v.whole() || !v.eqs.is_empty() || ix.cols.is_empty() || ix.cols.len() > rerail_blocks::relation::MAX_KEY {
+                    return None;
+                }
+                self.view_index(&ix.cols)
+            })
+            .as_ref()
+    }
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
         let mut idx = self.idx.lock().unwrap();
@@ -8187,7 +8211,7 @@ impl InRel {
             let (t0, c0) = (Instant::now(), thread_cpu());
             // No key columns: the step reads every row, not an index.
             let path = |i: usize| { run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
-            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new() };
+            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
             } else if let Some(b) = self.block_index(cols, false) {
@@ -9423,7 +9447,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     use steps::{Src, Step};
     use rerail_section::Bound;
     let conn = conn.db();
-    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new() });
+    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() });
     let mut bound: Vec<bool> = Vec::new();
     for &s in pre {
         if bound.len() <= s { bound.resize(s + 1, false) }
@@ -12977,7 +13001,19 @@ pub struct SetfixCounts {
     pub class_node_texts: std::sync::atomic::AtomicU64,
     /// Join-class runs that computed a function by their `Func` part (`class_site`, decision 0724).
     pub class_funcs: std::sync::atomic::AtomicU64,
+    /// Join-class reads and probes in place (`class_site`, decision 0724), by `CLASS_*`: views read in their source's
+    /// block, through their tapes' directory, through their source's values; views' indexes grown; chunks of keys
+    /// searched in sorted runs as one merge; chunks of keys read from a block index's buckets.
+    pub class_in_place: [std::sync::atomic::AtomicU64; 6],
 }
+
+/// `SetfixCounts::class_in_place`'s places.
+pub const CLASS_BLOCK: usize = 0;
+pub const CLASS_TAPE: usize = 1;
+pub const CLASS_VALUE: usize = 2;
+pub const CLASS_GROWN: usize = 3;
+pub const CLASS_MERGED: usize = 4;
+pub const CLASS_BUCKETS: usize = 5;
 
 /// The run's `SetfixCounts`.
 #[inline]
