@@ -116,17 +116,16 @@ describe("a clone id file Rerail refuses", () => {
     expect(readCloneIdAt(clone.identityPath)).toEqual({ kind: "refused", reason: expect.stringMatching(words) as unknown });
   });
 
-  it("refuses an id Rerail made, cut short, as malformed, and still takes an id of the earlier form", async () => {
+  it("refuses an id Rerail made, cut short, as malformed, and still takes an id of the earlier form, one that starts as a made id too", async () => {
     const { root } = await startedClone();
     const at = (text: string): unknown => {
       writeFileSync(join(root, "id"), text);
       return readCloneIdAt(join(root, "id"));
     };
     const malformed = { kind: "refused", reason: `malformed Rerail repository identity at ${join(root, "id")}` };
-    expect(at("git:9d703a2c-1234-56")).toEqual(malformed);
-    expect(at("9d703a2c-1234-5678-9abc-def0123456")).toEqual(malformed);
+    for (const cut of ["git:", "git:9d70", "git:9d703a2c-1234-56", "9d703a2c-1234-5678-9abc-def0123456"]) expect(at(cut), cut).toEqual(malformed);
     expect(at("git:9d703a2c-1234-5678-9abc-def012345678\n")).toEqual({ kind: "id", cloneId: "git:9d703a2c-1234-5678-9abc-def012345678" });
-    expect(at("legacy-id\n")).toEqual({ kind: "id", cloneId: "legacy-id" });
+    for (const id of ["legacy-id", "git:myproject", "20240101-api", "deadbeef-main"]) expect(at(`${id}\n`), id).toEqual({ kind: "id", cloneId: id });
   });
 
   it.for(REFUSED)("leaves a clone with no remote whose id file is %s on the checkout recorded at its path, says why and the id it was recorded with, and heals once that id is put back", async ([, damage, words], context) => {

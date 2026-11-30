@@ -949,14 +949,22 @@ const CLONE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const MADE_ID_START = /^(?:git:|[0-9a-f]{8}-)/iu;
 /** An id Rerail makes, whole. */
 const MADE_ID = /^(?:git:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+/** The two forms of an id Rerail makes, filled with zeros: the rest of one completes the text of one cut short. */
+const MADE_ID_FORMS = ["git:00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"] as const;
 const MAX_IDENTITY_BYTES = 128;
 
 /**
- * Whether `text` is a clone id. Text that starts as an id Rerail makes is one only whole, since a write cut short
- * leaves such a start, which another clone's id would otherwise be read from; any other text keeps the earlier form.
+ * Whether `text` is a clone id: a token of the earlier form that is not an id Rerail made, cut short, as a write cut
+ * short leaves one. So a config value such as `git:myproject`, which starts as a made id, stays an id.
  */
 function isCloneId(text: string): boolean {
-  return MADE_ID_START.test(text) ? MADE_ID.test(text) : CLONE_ID.test(text);
+  return CLONE_ID.test(text) && !isCutMadeId(text);
+}
+
+/** Whether `text` starts as an id Rerail makes, is not one whole, and the rest of either form makes it one. */
+function isCutMadeId(text: string): boolean {
+  if (!MADE_ID_START.test(text) || MADE_ID.test(text)) return false;
+  return MADE_ID_FORMS.some(form => MADE_ID.test(text + form.slice(text.length)));
 }
 
 /**
@@ -971,16 +979,18 @@ export type CloneIdRead =
 
 const NO_ID_FILE: CloneIdRead = { kind: "absent" };
 /** The open errors that mean no file is there: none at the path, or a folder on the way to it that is no folder. */
-const NO_FILE_CODES: ReadonlySet<string | undefined> = new Set(["ENOENT", "ENOTDIR"]);
+const NO_FILE_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+/** The open errors that mean the path is no regular file: a link (`ELOOP`, refused by {@link openNoFollowSync}), a folder. */
+const NOT_A_FILE_CODES: ReadonlySet<string> = new Set(["ELOOP", "EISDIR"]);
 
 /**
  * Why Rerail refuses the id file at `identityPath`, in the words status, the dashboard, a hook's failure and `rerail
  * start` all give: its text is no clone id, it is no regular file, or it could not be read (`code`, the system's).
  */
-function refusal(identityPath: string, why: "malformed" | "not a file" | { readonly code: string | undefined }): CloneIdRead {
+function refusal(identityPath: string, why: "malformed" | "not a file" | { readonly code: string }): CloneIdRead {
   if (why === "malformed") return { kind: "refused", reason: `malformed Rerail repository identity at ${identityPath}` };
   if (why === "not a file") return { kind: "refused", reason: `Rerail repository identity at ${identityPath} is not a regular file` };
-  const cause = why.code === "EACCES" || why.code === "EPERM" ? "permission denied" : why.code ?? "the read failed";
+  const cause = why.code === "EACCES" || why.code === "EPERM" ? "permission denied" : why.code;
   return { kind: "refused", reason: `Rerail repository identity at ${identityPath} cannot be read: ${cause}` };
 }
 
@@ -994,13 +1004,17 @@ export function idRefusedNotice(reason: string, recordedCloneId?: string): strin
   return `Rerail cannot read this clone's id: ${reason}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.${recorded}`;
 }
 
-/**
- * A refused open of the id file: a permission refusal as one; any other, a link included (`ELOOP`, refused by
- * {@link openNoFollowSync}) and a folder on Windows, as no regular file, as before.
- */
-function openRefusal(identityPath: string, error: unknown): CloneIdRead {
+/** A failed open of the id file, by its system `code`: no file there, a link or a folder as no regular file, else that code. */
+function openRefusal(identityPath: string, code: string): CloneIdRead {
+  if (NO_FILE_CODES.has(code)) return NO_ID_FILE;
+  return NOT_A_FILE_CODES.has(code) ? refusal(identityPath, "not a file") : refusal(identityPath, { code });
+}
+
+/** The system's code of a failed open or read; an error with none is a fault in Rerail, not a refused file, and is thrown on. */
+function systemCode(error: unknown): string {
   const code = errorCode(error);
-  return code === "EACCES" || code === "EPERM" ? refusal(identityPath, { code }) : refusal(identityPath, "not a file");
+  if (code === undefined) throw error;
+  return code;
 }
 
 /**
@@ -1012,12 +1026,12 @@ export function readCloneIdAt(identityPath: string): CloneIdRead {
   try {
     descriptor = openNoFollowSync(identityPath, fsConstants.O_RDONLY);
   } catch (error) {
-    return NO_FILE_CODES.has(errorCode(error)) ? NO_ID_FILE : openRefusal(identityPath, error);
+    return openRefusal(identityPath, systemCode(error));
   }
   try {
     return idInFile(identityPath, descriptor);
   } catch (error) {
-    return refusal(identityPath, { code: errorCode(error) });
+    return refusal(identityPath, { code: systemCode(error) });
   } finally {
     closeSync(descriptor);
   }
