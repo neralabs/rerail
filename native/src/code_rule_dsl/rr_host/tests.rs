@@ -816,3 +816,61 @@ fn a_requests_tool_calls_reach_a_tool_call_policy() {
         (json!("rr-host-push-again"), json!("no-push"), json!(""), Value::Null),
     ], "{result:#}");
 }
+
+/// `run::run` of `policies` over `root` given `files` (its `inputFiles`), its outputs under `root/../<root>.out`.
+fn run_given(root: &Path, policies: &[PathBuf], files: &[&str]) -> Value {
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({"root": root, "policies": policies, "out": out, "inputFiles": files});
+    let result = run::run(&request.to_string()).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    serde_json::from_str(&result).unwrap()
+}
+
+/// Each no-break space of a line, and each line, of the `.ts` and `.js` files in scope.
+const DIALECTS: &str = r#".policy "rr-host-dialects" revision 1
+.language typescript
+.mode steer
+.scope include "**/*.js", "**/*.ts"
+.violation P(at: span) code "p" "a no-break space"
+.violation Q(at: span) code "q" "a line"
+P(W) :- src_line(_, _, sp), match_all("(?<W>\\x{A0}+)", sp).
+Q(sp) :- src_line(_, _, sp).
+"#;
+
+/// A run given its files runs in the dialects they are of (`corpus::run_dialects`), and a run of one dialect reads a
+/// file of another as text, which that dialect's own run reports (decision 0337): a `.js` file given, beside a `.ts`
+/// file in scope it is not given, is one run's, each finding in it once and at its own span. Given both, each file's
+/// findings are still its own dialect's run's, once each.
+#[test]
+fn a_run_given_its_files_reads_each_in_its_own_dialect() {
+    let root = folder("rr-host-dialects", &[("x.ts", "interface I { x: number }\n"), ("y.js", "//\u{a0}\n")]);
+    let rules = folder("rr-host-dialects-rules", &[("dialects.rerail", DIALECTS)]);
+    let found = |result: &Value| -> Vec<(String, String, u64, u64)> {
+        let mut found: Vec<_> = result["findings"].as_array().unwrap().iter().map(|f| {
+            (f["code"].as_str().unwrap().to_owned(), f["path"].as_str().unwrap().to_owned(), f["span"]["startByte"].as_u64().unwrap(), f["span"]["endByte"].as_u64().unwrap())
+        }).collect();
+        found.sort();
+        found
+    };
+    let one = run_given(&root, &[rules.join("dialects.rerail")], &["y.js"]);
+    let both = run_given(&root, &[rules.join("dialects.rerail")], &["y.js", "x.ts"]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let y = [("p".to_owned(), "y.js".to_owned(), 2, 4), ("q".to_owned(), "y.js".to_owned(), 0, 4)];
+    assert_eq!((found(&one), &one["files"]), (y.to_vec(), &json!(1)), "{one:#}");
+    let x = ("q".to_owned(), "x.ts".to_owned(), 0, "interface I { x: number }".len() as u64);
+    assert_eq!(found(&both), [y[0].clone(), x, y[1].clone()], "{both:#}");
+}
+
+/// A run given its files reads those its policy's `.scope` selects, as a run over the listed corpus does: a file its
+/// `.scope exclude` names is not read when it is given.
+#[test]
+fn a_run_given_its_files_keeps_to_the_policys_scope() {
+    let root = folder("rr-host-given-scope", &[("a.py", "shout(1)\n"), ("vendor/b.py", "shout(2)\n")]);
+    let rules = folder("rr-host-given-scope-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let result = run_given(&root, &[rules.join("shout.rerail")], &["a.py", "vendor/b.py"]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!((paths, &result["files"]), (vec!["a.py"], &json!(1)), "{result:#}");
+}

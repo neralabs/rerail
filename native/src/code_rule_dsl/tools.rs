@@ -519,7 +519,7 @@ fn policy_groups(texts: &[String], root: &std::path::Path, options: &serde_json:
         if let Some(f) = listing.get() {
             return Ok(f.clone());
         }
-        let f = corpus::corpus_files(root)?;
+        let f = corpus::run_listing(root, options)?;
         let _ = listing.set(f.clone());
         Ok(f)
     };
@@ -712,7 +712,7 @@ fn dialect_runs(programs: &[&str], root: &std::path::Path, options: &serde_json:
         if let Some(f) = listing.get() {
             return Ok(f.clone());
         }
-        let f = corpus::corpus_files(root)?;
+        let f = corpus::run_listing(root, options)?;
         let _ = listing.set(f.clone());
         Ok(f)
     };

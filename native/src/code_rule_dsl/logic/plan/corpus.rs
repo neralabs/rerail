@@ -3217,21 +3217,7 @@ fn run_observed(
         }
         None => {
             let (files, label) = if let Some(supplied) = options.get("inputFiles") {
-                let supplied = supplied.as_array().ok_or_else(|| Error::Plan("inputFiles must be a list of relative document paths".to_owned()))?;
-                let files = supplied.iter().map(|value| {
-                    let path = value.as_str().ok_or_else(|| Error::Plan("inputFiles must contain strings".to_owned()))?;
-                    if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-                        return Err(Error::Plan(format!("inputFiles: invalid relative path {path:?}")));
-                    }
-                    Ok(path.to_owned())
-                }).collect::<Result<Vec<_>>>()?;
-                let label = match language.as_deref() {
-                    Some(name) if let Some(label) = crate::code_rule_dsl::language::label_named(name) => label,
-                    Some(other) => return Err(Error::Plan(format!("explicit input batch: unsupported corpus language {other:?}"))),
-                    None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
-                    None => "python",
-                };
-                (files, label)
+                supplied_documents(supplied, &prog, language.as_deref(), options)?
             } else {
                 let (files, label) = match listing.take() {
                     Some(listed) => listed,
@@ -10374,11 +10360,12 @@ fn json_scopes(policies: &[serde_json::Value]) -> Option<Vec<(Vec<String>, Vec<S
 }
 
 /// The dialects a run of `program` reads, when its `.language` names a language of several (TypeScript's: `.ts`,
-/// `.tsx` and `.js` files): those with files under `root` in the program's scope, the named one first. A program is
-/// lowered for one dialect (its kind names are that grammar's ids), so each is a run of its own, which reads the
-/// others' files as text (`lane::text_dialects`). Empty when the language has one dialect: the run reads it as before.
+/// `.tsx` and `.js` files): those with files in the program's scope among the run's (`run_listing`), the named one
+/// first. A program is lowered for one dialect (its kind names are that grammar's ids), so each is a run of its own,
+/// which reads the others' files as text (`lane::text_dialects`). Empty when the language has one dialect: the run
+/// reads it as before.
 pub fn run_dialects(root: &Path, prog: &front::Program, options: &serde_json::Value) -> Result<Vec<&'static str>> {
-    run_dialects_in(&|| corpus_files(root), prog, options)
+    run_dialects_in(&|| run_listing(root, options), prog, options)
 }
 
 /// [`run_dialects`] over a corpus listing `files` makes (once, for many programs).
@@ -10628,6 +10615,59 @@ pub fn corpus_files(root: &Path) -> Result<CorpusFiles> {
     let mut found = classified(corpus_paths(root)?);
     sample(&mut found);
     Ok(found)
+}
+
+/// The files a run of `options` reads before its scope: the `inputFiles` it is given (it reads those alone), else the
+/// corpus under `root` (`corpus_files`).
+pub fn run_listing(root: &Path, options: &serde_json::Value) -> Result<CorpusFiles> {
+    match options.get("inputFiles").and_then(serde_json::Value::as_array) {
+        Some(files) => Ok(classified(files.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())),
+        None => corpus_files(root),
+    }
+}
+
+/// A run's documents when it is given its files (`inputFiles`: `supplied`), in the order given, and the grammar it
+/// parses them in (`supplied_label`). The program's `.scope` selects among them as it does among a listed corpus's
+/// files (`policies_scope`); a file of no grammar is the caller's to send, read as text with no `.scope text` glob.
+/// Of a run of one dialect of a language of several, the other dialects' files are read as text and reported by
+/// their own runs (`lane::with_other_dialects`), as a listed corpus's are.
+fn supplied_documents(supplied: &serde_json::Value, prog: &front::Program, language: Option<&str>, options: &serde_json::Value) -> Result<(Vec<String>, &'static str)> {
+    let mut files = supplied_paths(supplied)?;
+    let label = supplied_label(language, &files)?;
+    let doc_scopes = prog.doc_scopes.clone().or_else(|| json_scopes(&prog.policies));
+    if doc_scopes.is_some() {
+        let scopes = front::resolve_scopes(&doc_scopes, options);
+        files.retain(|p| front::in_doc_scopes(&scopes, p));
+    }
+    // Only the run's record of the other dialects' files it reads as text is wanted, not the listing it returns.
+    let _ = lane::with_other_dialects(classified(files.clone()), options);
+    Ok((files, label))
+}
+
+/// A run's `inputFiles` (`supplied`): each a path relative to the root, below it.
+fn supplied_paths(supplied: &serde_json::Value) -> Result<Vec<String>> {
+    let supplied = supplied.as_array().ok_or_else(|| Error::Plan("inputFiles must be a list of relative document paths".to_owned()))?;
+    supplied
+        .iter()
+        .map(|value| {
+            let path = value.as_str().ok_or_else(|| Error::Plan("inputFiles must contain strings".to_owned()))?;
+            if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Plan(format!("inputFiles: invalid relative path {path:?}")));
+            }
+            Ok(path.to_owned())
+        })
+        .collect()
+}
+
+/// The grammar a run given its `files` parses them in: its `.language`'s (`language`), else Rust's where most of them
+/// are `.rs` files, else Python's.
+fn supplied_label(language: Option<&str>, files: &[String]) -> Result<&'static str> {
+    Ok(match language {
+        Some(name) if let Some(label) = crate::code_rule_dsl::language::label_named(name) => label,
+        Some(other) => return Err(Error::Plan(format!("explicit input batch: unsupported corpus language {other:?}"))),
+        None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
+        None => "python",
+    })
 }
 
 /// `paths` by grammar, each sorted; a path of no grammar is text, but a hidden file (`.env`, `.hidden.md`), as in W.
