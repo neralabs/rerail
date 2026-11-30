@@ -65,20 +65,52 @@ no_type_check(s) :- inside(s, f, "function_definition"), decorator(f, e), import
 no_type_check_name("typing.no_type_check"). no_type_check_name("typing_extensions.no_type_check").
 no_type_check_name("_typeshed.no_type_check").
 // not_a_type(s): Ruff does not read s as an annotation: an argument of `Literal[...]`, an argument after the first
-// of `Annotated[T, ...]` (typing or typing_extensions), or a jaxtyping shape (`jaxtyping.X[dtype, "shape"]`).
+// of `Annotated[T, ...]` (typing or typing_extensions), or a jaxtyping shape (`jaxtyping.X[dtype, "shape"]`) written
+// in the code. A shape inside a string annotation is read as a type: its string annotation is F722.
 //   x: Literal["a b"]                     not reported
 //   y: Annotated[int, "some text"]        not reported
+//   z: Float[Array, "b n"]                not reported (`from jaxtyping import Array, Float`)
+//   z: Float["a b", "b n"]                ← F722 once: the first argument is the array type
+//   z: "Float[Array, 'b n']"              ← F722
 //   w: list["a b"]                        ← F722
 .decl not_a_type(s: node)
 not_a_type(s) :- sub_arg(h, a, _), imported_sym(h, q), (q = "typing.Literal" ; q = "typing_extensions.Literal"),
     (s = a ; within(s, a)).
 not_a_type(s) :- sub_arg(h, a, 0), imported_sym(h, q), (q = "typing.Annotated" ; q = "typing_extensions.Annotated"),
     (s = a ; within(s, a)).
-not_a_type(s) :- sub_arg(h, a, 0), imported_sym(h, q), prefix("jaxtyping.", q), (s = a ; within(s, a)).
+not_a_type(s) :- sub_arg(h, a, 0), imported_sym(h, q), prefix("jaxtyping.", q), (s = a ; within(s, a)),
+    docof(s, d), doc_role(d, "primary").
 // sub_arg(h, a, first): a is an argument of `h[...]`, first = 1 for the first one. A subscript in an expression,
 // or a generic type where tree-sitter parses an annotation (`[`, then the arguments as `type` nodes).
 .decl sub_arg(h: node, a: node, first: number)
 sub_arg(h, a, f) :- kind(g, "subscript"), field(g, "value", h), field(g, "subscript", a),
     n = count : { field(g, "subscript", a0), a0 < a }, (n = 0, f = 1 ; n > 0, f = 0).
 sub_arg(h, a, f) :- kind(g, "generic_type"), child(g, h, 0), child(g, tp, 1), kind(tp, "type_parameter"),
-    child(tp, a, i), kind(a, "type"), (i = 1, f = 1 ; i > 1, f = 0).
+    child(tp, a, i), kind(a, "type"), (i = 0, f = 1 ; i > 0, f = 0).
+
+.test jaxtyping_shapes_are_not_annotations exactly
+    .fixture "m.py" ```
+        import jaxtyping
+        import jaxtyping as jt
+        from jaxtyping import Array, Float, Int
+        def f(x: Float[Array, 'b n']): ...
+        y: Float[Array, 'b n'] = 1
+        def g() -> Int[Array, 'b n']: ...
+        z: dict[str, Float[Array, 'b n']] = {}
+        def h(x: jaxtyping.Float[Array, 'batch channels']): ...
+        def k(x: jt.Shaped[Array, '*batch n']): ...
+        ```
+.end
+
+.test a_string_array_type_or_a_shape_in_a_string_annotation_is_reported exactly
+    .fixture "m.py" ```
+        from jaxtyping import Array, Float
+        from typing import List
+        def f(x: Float['a b', 'b n']): ...
+        def g(x: "Float[Array, 'b n']"): ...
+        def h(x: List['b n']): ...
+        ```
+    .expect F722 at "m.py":3
+    .expect F722 at "m.py":4
+    .expect F722 at "m.py":5
+.end
