@@ -2419,7 +2419,7 @@ pub(in crate::code_rule_dsl) fn run(rules: &[(&Plan, &JoinRule, usize)], store: 
 
 fn run_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
     let why = match classes(rules, store) {
-        Ok(cs) => return on_lane("stratum join classes", rules.len(), || run_classes(rules, cs, store, fresh)),
+        Ok(cs) => return on_lane("stratum join classes", rules.len(), || run_classes(rules, cs, store, names, fresh)),
         Err(why) => why,
     };
     let rows = on_lane("stratum joins", rules.len(), || run_here(rules, store, names, fresh))?;
@@ -2475,13 +2475,13 @@ fn held_index(held: &crate::code_rule_dsl::facts::rows::InBlock, k: usize) -> Re
 /// The rules `classes` ran on the device, the stratum one launch (`join_classes::device::run_stratum`): each head's
 /// rows written into one relation of its own (`Part::for_writes`), distinct across its rules and none the head holds
 /// (their every-column index found or built first), the lot `fresh` takes. Rows per head, at its first rule's place.
-fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
+fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes".into());
     // The wave's work first, as a batch of its own commits it (`direct_batch`, Q48): the indexes the classes find
     // may be its.
     commit_wave()?;
-    let st = ClassStratum::new(rules, cs, store)?;
+    let st = ClassStratum::new(rules, cs, store, names)?;
     let ran = {
         let (runs, hruns) = st.runs();
         rerail_join_classes::device::run_stratum(&runs, &hruns)?
@@ -2497,10 +2497,20 @@ struct ClassStratum {
     heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)>,
     of: Vec<usize>,
     most: Vec<usize>,
+    /// The atoms' directory its text parts read symbols through, where a rule has one.
+    atoms: Option<rerail_join_classes::device::Atoms>,
+}
+
+/// The atoms' directory of the store's atoms now, for classes whose parts read or make texts (`texts`; none else).
+fn class_atoms(texts: bool, names: &Interner) -> Result<Option<rerail_join_classes::device::Atoms>, String> {
+    if !texts {
+        return Ok(None);
+    }
+    rerail_join_classes::device::Atoms::new(names.atoms.runs()).map(Some).map_err(|e| format!("{e}: the atoms directory"))
 }
 
 impl ClassStratum {
-    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store) -> Result<ClassStratum, String> {
+    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner) -> Result<ClassStratum, String> {
         // The stratum's heads, each its relation of its own, the rows it holds and their index.
         let mut heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)> = Vec::new();
         // Each rule's rows out, guessed: a chain that does not fan out makes at most its scan's rows; one that does,
@@ -2552,13 +2562,14 @@ impl ClassStratum {
         }
         // A rule's queues' first room: the most rows the planner expects of a stage of it.
         let most = cs.iter().map(|(k, ..)| rules[*k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize).collect();
-        Ok(ClassStratum { cs, heads, of, most })
+        let atoms = class_atoms(cs.iter().any(|c| c.1.texts), names)?;
+        Ok(ClassStratum { cs, heads, of, most, atoms })
     }
 
     /// Its rules and heads as the device runs them.
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
-        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most }).collect();
+        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts) }).collect();
         let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
         (runs, hruns)
     }
@@ -2836,7 +2847,7 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
     // A stratum the join classes run: its first launch encoded into the wave's batch.
     if let Ok(cs) = classes(rules, store) {
-        return submit_classes(rules, cs, store);
+        return submit_classes(rules, cs, store, names);
     }
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
@@ -2953,7 +2964,7 @@ fn forget_flushed(wave: u64) {
 
 /// A join class stratum's first launch encoded into the level's wave (`submit`): its ticket for `resume`. Run apart
 /// (`None`) where the wave's budget was spent, as a program stratum is.
-fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store) -> Result<Option<u64>, String> {
+fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner) -> Result<Option<u64>, String> {
     use crate::code_rule_dsl::logic::lanes::wave::with_open;
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes (to the wave)".into());
@@ -2961,7 +2972,7 @@ fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::De
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "strata run apart: the wave's budget was spent", 1);
         return Ok(None);
     }
-    let st = ClassStratum::new(rules, cs, store)?;
+    let st = ClassStratum::new(rules, cs, store, names)?;
     let launch = {
         let (runs, hruns) = st.runs();
         let mut launch = rerail_join_classes::device::Launch::new(&runs, &hruns)?;
@@ -4020,7 +4031,7 @@ pub(in crate::code_rule_dsl) fn fixpoint(seeds: &[(&Plan, &JoinRule, usize)], de
 
 fn fixpoint_(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, usize)], heads: &[usize], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<(Vector<u64>, bool), String> {
     let why = match fixable(heads, store) {
-        Ok(()) => match on_lane("stratum class rounds", seeds.len() + deltas.len(), || fixpoint_classes(seeds, deltas, heads, store, fresh))? {
+        Ok(()) => match on_lane("stratum class rounds", seeds.len() + deltas.len(), || fixpoint_classes(seeds, deltas, heads, store, names, fresh))? {
             Ok(r) => return Ok(r),
             Err(why) => why,
         },
@@ -4082,7 +4093,7 @@ impl super::CompRows for Comp<'_> {
 /// makes none. Where a rule has no class on the device, the component is the CPU's (`Err`, before any launch). Each
 /// head's rows go to `fresh` as they lie, each with its round where the head keeps levels. Rows per rule, seeds then
 /// deltas, and that it reached the fixpoint.
-fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, usize)], heads: &[usize], store: &Store, fresh: &mut [Fresh]) -> Result<Result<(Vector<u64>, bool), &'static str>, String> {
+fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, usize)], heads: &[usize], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Result<(Vector<u64>, bool), &'static str>, String> {
     use rerail_join_classes::device::{HeadRun, RuleRun, run_rounds};
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device class rounds".into());
@@ -4108,7 +4119,8 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
             }
         }
     }
-    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0 }).collect::<Vec<_>>();
+    let atoms = class_atoms(cs.iter().any(|c| c.2.texts), names)?;
+    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts) }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
     let hruns: Vec<HeadRun<'_>> = blocks.iter().map(|b| HeadRun { block: &b.facts.block, rel: b.relation(), held: None }).collect();
     let maps = comp.maps.borrow().clone();

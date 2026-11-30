@@ -116,7 +116,21 @@ the CPU (8.7 s against 10.3 s process CPU).
   holds. The three wave tests pass. `text_functions_on_the_device_are_the_cpus` breaks its one-launch check in some
   parallel runs of the module: its text stratum, on the join program, splits into submissions under the Metal budget
   the other tests hold (seven programs); it passes alone.
+- Step 4, texts (2026-11-30): `MadeText`, `TextIs` and `TextOp` on the device (`parts.uglykl`'s `cp_made_text`,
+  `cp_text_op`), a lane a binding, as the CPU's parts at a site of atoms' ids (`Book::of_ids`: a value no atom is reads
+  as no text, nothing flagged). Symbols are read where the atoms blocks hold them, through an atoms directory for the
+  device (`join_classes::device::Atoms`, the program's `DevAtoms` moved: setfix's `DeviceClass::texts` asks for one).
+  A made text goes into the launch's arena (a buffer each kernel binds; its count says how much it wanted), its value
+  its place there: no head holds one and no probe is keyed by one (`made_readers`), so a content need not be one
+  value. Found among the atoms, by the store's hash (`cp_store_hash`, moved from the program), it is the atom.
+  Past the arena's room, a stratum's launch runs again with it twice what it wanted; a recursive component's gate
+  stops the round (and empties the arena between rounds). Tests: join classes'
+  `texts_made_and_compared_on_the_device_are_the_cpus` (cats dotted and not, found, digits, between, a replacement,
+  a set's test: the CPU's rows, each case's parts keeping some rows and dropping others), and setfix's device module:
+  a bound pattern holding the set separator is a set on the classes, as on the CPU
+  (`a_bound_pattern_holding_the_set_separator_is_a_set_on_the_classes`; it tested the program's switch to the host,
+  which the class has no need of).
 - Step 4, still to build: device forms of views (read in place through their directories, `vread`, by their own
-  indexes: a view kind is a view not in a block), texts (`MadeText`, `TextIs`, `TextOp`, `NodeText`, text tests),
-  `Func`, `Witness`; inputs of dead rows; lattice heads of recursive components; the generator named from
-  `setfix::join_shape_parts`; the index builds (`ix_*`) out of `join_stages.uglykl`; then the program deleted.
+  indexes: a view kind is a view not in a block), `NodeText`, text tests, `Func`, `Witness`; inputs of dead rows;
+  lattice heads of recursive components; the generator named from `setfix::join_shape_parts`; the index builds
+  (`ix_*`) out of `join_stages.uglykl`; then the program deleted.

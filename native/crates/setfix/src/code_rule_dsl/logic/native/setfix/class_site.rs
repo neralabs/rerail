@@ -2904,6 +2904,9 @@ pub struct DeviceClass {
     pub blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock>,
     /// The head's slots (its columns not constants).
     pub slots: Vec<usize>,
+    /// Whether a part of it reads or makes texts (`MadeText`, `TextIs`, `TextOp`): its run binds the atoms' directory
+    /// they read symbols through.
+    pub texts: bool,
 }
 
 /// `j`'s class as the device runs it (`DeviceClass`), its form the one that collects every row (`Plan::all`), with
@@ -2918,7 +2921,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new() };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false };
     for (q, &kind) in kinds.iter().enumerate() {
         let (i, span) = plan.steps[q];
         let fused = plan.fused[q].as_ref();
@@ -3041,6 +3044,32 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 }
                 c.blocks.push(b);
                 part
+            }
+            // A text part (`text_step`'s), a site of atoms' ids as the CPU's (`Book::of_ids`): a made text's value its
+            // place in the launch's arena, read in its class alone (`made_readers`), or the atom it is.
+            Kind::MadeText | Kind::TextIs | Kind::TextOp => {
+                use rerail_join_classes::text::{Make, Opnd};
+                let op = |o: TOp| match o {
+                    TOp::Sym(k) => Opnd::Sym(val(k)),
+                    TOp::Cat(a, b, dot) => Opnd::Cat(val(a), val(b), dot),
+                    TOp::Made(x) => Opnd::Made(Val::Slot(x)),
+                };
+                c.texts = true;
+                match plan.texts[q].ok_or("a text part of no text")? {
+                    TextPart::Made { x, make, to, found } => {
+                        let make = match make {
+                            TMake::Copy => Make::Copy,
+                            TMake::Cat { dot, y } => Make::Cat { dot, y: op(y) },
+                            TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
+                            TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
+                            TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                        };
+                        ClassPart::made_text(op(x), make, to, found)?
+                    }
+                    TextPart::Is { range, y, keep } => ClassPart::text_op(Opnd::Made(Val::Slot(range)), Opnd::Sym(val(y)), 0, keep, false)?,
+                    TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,
+                    TextPart::Node { .. } | TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
+                }
             }
             _ => return Err("a part the device has no form of"),
         };

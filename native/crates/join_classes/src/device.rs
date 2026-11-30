@@ -5,6 +5,7 @@
 //! decision 0674) and, where a queue or the head's chunks ran past their room, launches again with it grown.
 
 use crate::parts::Val;
+use crate::text::{Make, Opnd};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use rerail_blocks::block::Block;
 use rerail_blocks::relation::Relation;
@@ -68,8 +69,34 @@ pub struct ClassPart {
     pub ins_mask: [u32; 4],
     pub ins_n: [u32; 4],
     pub ins_cols: [[u32; 8]; 4],
+    /// A text part's (`MadeText`, `TextIs`, `TextOp`): how it makes its text (`CPT_*`), its comparison (0 the two
+    /// equal, 1 X Y's prefix, 2 its suffix), whether rows whose verdict holds are kept, whether X is a set of
+    /// patterns, whether a made text's value is the atom it is, the slot it makes into; its operands X, Y, Z, each a
+    /// kind (`CPO_*`) and two reads.
+    pub tmake: u32,
+    pub top: u32,
+    pub tkeep: u32,
+    pub tsplit: u32,
+    pub tfound: u32,
+    pub tto: u32,
+    pub tpad: [u32; 2],
+    pub topnd: [[u32; 4]; 3],
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2208);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2288);
+
+/// How a made text is made (`parts.uglykl`'s `CPT_*`, `text::Make`'s).
+const CPT_COPY: u32 = 0;
+const CPT_CAT: u32 = 1;
+const CPT_DOT: u32 = 2;
+const CPT_BETWEEN: u32 = 3;
+const CPT_REPLACE: u32 = 4;
+const CPT_DIGITS: u32 = 5;
+/// A text operand's kind (`CPO_*`, `text::Opnd`'s): a symbol, a cat (not dotted, dotted), a made text, none.
+const CPO_SYM: u32 = 0;
+const CPO_CAT: u32 = 1;
+const CPO_DOT: u32 = 2;
+const CPO_MADE: u32 = 3;
+const CPO_NONE: u32 = 4;
 
 const NONE: u32 = u32::MAX;
 const COL: u32 = 0;
@@ -115,6 +142,71 @@ impl ClassPart {
         self.hdelta = u32::from(delta);
         self.map = map.map_or(NONE, |m| m as u32);
         self
+    }
+
+    /// A value's read (a slot of the binding, or a constant among the record's).
+    fn val(&mut self, n: &mut usize, v: Val) -> Result<u32, &'static str> {
+        match v {
+            Val::Slot(k) if k >= crate::class::SLOTS => Err("a slot past a class's"),
+            Val::Slot(k) => Ok(SLOT << 30 | k as u32),
+            Val::Const(c) => Ok(CONST << 30 | self.konst(n, c)?),
+        }
+    }
+
+    /// Text operand `o` (X, Y, Z) of the record: `x`, or none.
+    fn opnd(&mut self, n: &mut usize, o: usize, x: Option<Opnd>) -> Result<(), &'static str> {
+        self.topnd[o] = match x {
+            None => [CPO_NONE, NONE, NONE, 0],
+            Some(Opnd::Sym(a)) => [CPO_SYM, self.val(n, a)?, NONE, 0],
+            Some(Opnd::Cat(a, b, dot)) => [if dot { CPO_DOT } else { CPO_CAT }, self.val(n, a)?, self.val(n, b)?, 0],
+            Some(Opnd::Made(a)) => [CPO_MADE, self.val(n, a)?, NONE, 0],
+        };
+        Ok(())
+    }
+
+    /// A made text (`MadeText`, `MadeTextSetup`'s): of X, made by `make`, into slot `to`; where `found`, its value
+    /// the atom it is (no row where none is), else its place in the launch's arena.
+    pub fn made_text(x: Opnd, make: Make, to: usize, found: bool) -> Result<ClassPart, &'static str> {
+        let mut p = ClassPart::empty();
+        let mut n = 0;
+        if to >= crate::class::SLOTS {
+            return Err("a made text into a slot past a class's");
+        }
+        let (m, y, z) = match make {
+            Make::Copy => (CPT_COPY, None, None),
+            Make::Cat { dot, y } => (if dot { CPT_DOT } else { CPT_CAT }, Some(y), None),
+            Make::Between { y, z } => (CPT_BETWEEN, Some(y), Some(z)),
+            Make::LitReplace { y, z } => (CPT_REPLACE, Some(y), Some(z)),
+            Make::Digits { n: num, width } => {
+                p.opnd(&mut n, 0, None)?;
+                p.opnd(&mut n, 2, None)?;
+                let w = match width {
+                    Some(w) => p.val(&mut n, w)?,
+                    None => NONE,
+                };
+                p.topnd[1] = [CPO_NONE, p.val(&mut n, num)?, w, 0];
+                (p.tmake, p.tto, p.tfound) = (CPT_DIGITS, to as u32, u32::from(found));
+                return Ok(p);
+            }
+        };
+        p.opnd(&mut n, 0, Some(x))?;
+        p.opnd(&mut n, 1, y)?;
+        p.opnd(&mut n, 2, z)?;
+        (p.tmake, p.tto, p.tfound) = (m, to as u32, u32::from(found));
+        Ok(p)
+    }
+
+    /// A comparison of texts (`TextOp`, `TextOpSetup`'s, a site of atoms' ids): X a pattern (or, `split`, a set of
+    /// them), Y passing where it is X (`op` 0), begins with it (1) or ends with it (2); rows whose verdict is `keep`
+    /// kept. `TextIs` is one of a made text X and a symbol Y.
+    pub fn text_op(x: Opnd, y: Opnd, op: u32, keep: bool, split: bool) -> Result<ClassPart, &'static str> {
+        let mut p = ClassPart::empty();
+        let mut n = 0;
+        p.opnd(&mut n, 0, Some(x))?;
+        p.opnd(&mut n, 1, Some(y))?;
+        p.opnd(&mut n, 2, None)?;
+        (p.top, p.tkeep, p.tsplit) = (op.min(2), u32::from(keep), u32::from(split));
+        Ok(p)
     }
 
     /// A constant's place among the record's, added.
@@ -344,7 +436,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0 }], &[HeadRun { block: head_block, rel: head, held }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None }], &[HeadRun { block: head_block, rel: head, held }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -358,6 +450,107 @@ pub struct RuleRun<'a> {
     pub head: usize,
     /// Its queues' first room, guessed (the planner's estimate of a stage's rows): at least its scan's rows.
     pub guess: usize,
+    /// The atoms' directory its text parts read symbols through (`MadeText`, `TextIs`, `TextOp`): none where it has
+    /// none.
+    pub atoms: Option<&'a Atoms>,
+}
+
+/// An atoms' directory for the device (decision 0478 step 2b): the directory's block's buffer and its root's offset
+/// there (its spans device addresses), the atoms blocks it reaches (made resident where a kernel reads through it),
+/// and the atoms it holds, below `end`. Holds its blocks while it is.
+#[cfg(feature = "device")]
+pub struct Atoms {
+    dir: rerail_device::device::Buffer,
+    at: u64,
+    reads: Vec<rerail_device::device::Buffer>,
+    end: u32,
+    _keep: (rerail_blocks::atoms::AtomsDir, Vec<std::sync::Arc<Block>>),
+}
+
+#[cfg(feature = "device")]
+impl Atoms {
+    /// The directory of `runs` (a store's atoms' runs, each with its block), for the device's addresses.
+    pub fn new(runs: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<Block>)>) -> Result<Atoms, String> {
+        let device = rerail_accel_gpu::gpu::join::device()?;
+        let mut blocks: Vec<std::sync::Arc<Block>> = Vec::new();
+        for (_, b) in &runs {
+            if !blocks.iter().any(|k| std::sync::Arc::ptr_eq(k, b)) {
+                blocks.push(b.clone());
+            }
+        }
+        let reads: Vec<rerail_device::device::Buffer> = blocks.iter().map(|b| b.device_buffer(device)).collect::<Result<_, _>>()?;
+        let addresses: Vec<u64> = reads.iter().map(|b| b.device_address()).collect::<Option<_>>().ok_or("an atoms block of no device address")?;
+        // A host address in a block, as the device's: its buffer's device address plus its offset.
+        let at = |p: *const u8| {
+            let k = blocks.iter().position(|b| (b.base_ptr() as usize..b.base_ptr() as usize + b.reserved()).contains(&(p as usize))).expect("an address in an atoms block");
+            addresses[k] + (p as u64 - blocks[k].base_ptr() as u64)
+        };
+        let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
+        let end = only.iter().map(|r| r.end).max().unwrap_or(0);
+        // The directory's own block's address, once it is made (its spans are offsets from it).
+        let own = std::cell::Cell::new(true);
+        let dir = rerail_blocks::atoms::AtomsDir::new(&only, &at, &|b| match b.device_buffer(device).ok().and_then(|x| x.device_address()) {
+            Some(a) => a,
+            None => {
+                own.set(false);
+                0
+            }
+        });
+        if !own.get() {
+            return Err("an atoms directory's block of no device address".into());
+        }
+        let buf = dir.block().device_buffer(device)?;
+        let root = dir.root_at() as u64;
+        Ok(Atoms { dir: buf, at: root, reads, end, _keep: (dir, blocks) })
+    }
+
+    /// The atoms below which it holds every one.
+    pub fn end(&self) -> u32 {
+        self.end
+    }
+}
+
+/// A launch's made texts' first room (bytes), where a rule makes one; past it, the launch runs again with it grown.
+#[cfg(feature = "device")]
+const ARENA_ROOM: usize = 1 << 20;
+
+/// Whether a rule of `rules` makes a text (its launch's arena holds them).
+#[cfg(feature = "device")]
+fn makes_text(rules: &[&RuleRun<'_>]) -> bool {
+    rules.iter().any(|r| r.chain.contains(&"MadeText"))
+}
+
+/// A launch's arena of `room` bytes (`parts.uglykl`'s: its count, its room, its bytes from the 16th).
+#[cfg(feature = "device")]
+fn arena(room: usize) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
+    let room = u32::try_from(room).map_err(|_| format!("an arena of {room} bytes"))?;
+    let tx = rerail_accel_gpu::gpu::join::Held::zeroed(16 + room as usize)?;
+    // SAFETY: the buffer holds its four words, and no launch reads it yet.
+    unsafe { *tx.buffer.contents().cast::<u32>().add(1) = room };
+    Ok(tx)
+}
+
+/// The bytes a launch's arena gave out, or wanted (`arena`'s count), its launch done.
+#[cfg(feature = "device")]
+fn arena_wanted(tx: &rerail_accel_gpu::gpu::join::Held) -> usize {
+    // SAFETY: the launch is done; the buffer holds its four words.
+    unsafe { *tx.buffer.contents().cast::<u32>() as usize }
+}
+
+/// The binding of each of `rules`' atoms' directories, made resident for `pass` (a dummy where a rule has none).
+#[cfg(feature = "device")]
+fn atoms_of<'b>(rules: &[&'b RuleRun<'_>], none: &'b rerail_device::device::Buffer, pass: &rerail_accel_gpu::gpu::join::Pass) -> Vec<(&'b rerail_device::device::Buffer, u64)> {
+    let mut seen: Vec<*const Atoms> = Vec::new();
+    rules.iter().map(|r| match r.atoms {
+        Some(a) => {
+            if !seen.contains(&(a as *const Atoms)) {
+                seen.push(a);
+                pass.use_read(&a.reads.iter().collect::<Vec<_>>());
+            }
+            (&a.dir, a.at)
+        }
+        None => (none, 0),
+    }).collect()
 }
 
 /// A head of a stratum: its relation `rel` in `block`, whose rows its rules write past those it has, and the block of
@@ -401,8 +594,10 @@ pub struct Launch {
     preps: Vec<Prep>,
     caps: Vec<usize>,
     bases: Vec<u32>,
-    /// The launch encoded last: its queues, distinct tables, control words, and the words no part reads.
-    held: Option<[rerail_accel_gpu::gpu::join::Held; 4]>,
+    /// Its made texts' room (bytes, `arena`): none where no rule makes one.
+    arena: usize,
+    /// The launch encoded last: its queues, distinct tables, control words, the words no part reads, and its arena.
+    held: Option<[rerail_accel_gpu::gpu::join::Held; 5]>,
     ran: StratumRan,
 }
 
@@ -444,7 +639,8 @@ impl Launch {
         let caps = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
         // The rows each head has (an earlier run's): its rules' go after them.
         let bases = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
-        Ok(Launch { preps, caps, bases, held: None, ran: StratumRan::default() })
+        let arena = if makes_text(&rules.iter().collect::<Vec<_>>()) { ARENA_ROOM } else { 0 };
+        Ok(Launch { preps, caps, bases, arena, held: None, ran: StratumRan::default() })
     }
 
     /// Its launches to its rows, each in a pass of its own.
@@ -515,10 +711,12 @@ impl Launch {
         }
         // No recursive head's maps or words (`run_rounds`'): no part reads them.
         let none = Held::zeroed(64)?;
+        let tx = arena(self.arena)?;
+        let atoms = atoms_of(&rules.iter().collect::<Vec<_>>(), &none.buffer, pass);
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
             let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0)]);
+            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0), (&tx.buffer, 0), atoms[k]]);
             let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
             if k == 0 {
                 pass.chain_at(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
@@ -526,7 +724,7 @@ impl Launch {
                 pass.chain_on(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
             }
         }
-        self.held = Some([queues, table, ctl, none]);
+        self.held = Some([queues, table, ctl, none, tx]);
         Ok(())
     }
 
@@ -535,12 +733,18 @@ impl Launch {
     /// reserved to what it claimed).
     pub fn after(&mut self, rules: &[RuleRun<'_>], heads: &[HeadRun<'_>], seconds: f64) -> Result<Option<StratumRan>, String> {
         use std::sync::atomic::Ordering::{Acquire, Release};
-        let ctl = &self.held.as_ref().ok_or("a stratum's launch read before it was encoded")?[2];
+        let held = self.held.as_ref().ok_or("a stratum's launch read before it was encoded")?;
+        let ctl = &held[2];
+        // The made texts past the arena's room: twice what they wanted.
+        let wanted = arena_wanted(&held[4]);
+        let mut grow = wanted > self.arena;
+        if grow {
+            self.arena = (2 * wanted).next_power_of_two();
+        }
         self.ran.seconds += seconds;
         self.ran.launches += 1;
         // SAFETY: the launch is done; the buffer holds a rule's `CTL_WORDS` words each.
         let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), rules.len() * CTL_WORDS) };
-        let mut grow = false;
         // Each head's rows into its distinct phases, at most its rows out: where a queue before ran past its room,
         // scaled by how far (the items it took were that share of those it wanted).
         let mut into = vec![0u64; heads.len()];
@@ -729,6 +933,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     let mut lo = vec![0u32; heads.len()];
     let mut at_round = 0usize;
     let mut many = if first > 0 { first } else { 32 };
+    // The made texts' room (a round's: the gate empties the arena between rounds).
+    let mut tx_room = if makes_text(&all) { ARENA_ROOM } else { 0 };
     loop {
         let nh = heads.len();
         for (h, &m) in heads.iter().zip(&n) {
@@ -901,6 +1107,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         }).collect::<Result<_, _>>()?;
         let hbufs: Vec<rerail_device::device::Buffer> = heads.iter().map(|h| h.block.device_buffer(device)).collect::<Result<_, _>>()?;
         let pass = Pass::new()?;
+        let tx = arena(tx_room)?;
+        let none = Held::zeroed(64)?;
+        let atoms = atoms_of(&all, &none.buffer, &pass);
         let mut started = false;
         let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
             if started {
@@ -920,11 +1129,11 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             for &(k, reg) in rs {
                 let at = (reg * CTL_WORDS * 4) as u64;
                 let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-                bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0)]);
+                bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0), (&tx.buffer, 0), atoms[k]]);
                 let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
                 go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
             }
-            go(&gate, &[(&rndb.buffer, 0), (&ctl.buffer, 0), (&table.buffer, 0), (&mapsb.buffer, 0), (&gwb.buffer, (gat[i] * 4) as u64)], &grids.buffer, &[0]);
+            go(&gate, &[(&rndb.buffer, 0), (&ctl.buffer, 0), (&table.buffer, 0), (&mapsb.buffer, 0), (&gwb.buffer, (gat[i] * 4) as u64), (&tx.buffer, 0)], &grids.buffer, &[0]);
         }
         ran.seconds += pass.commit_wait()?;
         ran.launches += 1;
@@ -964,7 +1173,11 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             return Err(format!("a component of {} rules not at its fixpoint after {} launches ({at_round} rounds)", all.len(), ran.launches));
         }
         if r[rnd::STOP] != 0 {
-            // The round stopped at: its rules' queues past their room grown, its heads past theirs.
+            // The round stopped at: its rules' queues past their room grown, its heads past theirs, its made texts'.
+            let wanted = arena_wanted(&tx);
+            if wanted > tx_room {
+                tx_room = (2 * wanted).next_power_of_two();
+            }
             for &(k, reg) in &regions[done_rounds] {
                 let w = &w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS];
                 let wanted = (1..preps[k].phases).map(|q| w[CTL_QLEN + q] as usize).max().unwrap_or(0);
@@ -1148,10 +1361,10 @@ mod tests {
             ClassPart::emit(ta, &[0, 2]).unwrap(),
         ];
         let chain: &[&str] = &["Scan", "Probe"];
-        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0 }];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None }];
         let deltas = [
-            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0 },
-            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0 },
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None },
         ];
         let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
@@ -1165,6 +1378,90 @@ mod tests {
         assert_eq!(ran.counts.iter().map(|c| c[c.len() - 1]).sum::<u32>() as usize, want.len(), "rows distinct across rules and rounds");
         assert!(launches.contains(&ran.launches), "rounds many a launch: {} launches", ran.launches);
         assert!(ran.done && (ran.grown > 0) == (n > 100), "a long path's head grown at a stopped launch: {ran:?}");
+    }
+
+    /// The store's hash of a text (`rerail_atoms::hash_str`'s), the one its atoms' tables are keyed by.
+    fn store_hash(b: &[u8]) -> u64 {
+        use std::hash::BuildHasher;
+        foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(std::str::from_utf8(b).expect("a text"))
+    }
+
+    /// The text parts on the device (`MadeText`, `TextIs`, `TextOp`, a site of atoms' ids): each case's rows the CPU
+    /// class's over the same block and atoms, texts made of symbols (one no atom is: no text), cats dotted and not,
+    /// found among the atoms, a number's digits, a text between two, a replacement, comparisons and a set's test; each
+    /// case's text parts keep some rows and drop others (the kernel's own counts).
+    #[test]
+    fn texts_made_and_compared_on_the_device_are_the_cpus() {
+        use crate::text::{Book, MadeText, MadeTextSetup, Make, Opnd, TextIsSetup, TextOp, TextOpSetup};
+        if !gpu() {
+            return;
+        }
+        let words = ["a", "b", "ab", "ba", "a.b", "xa", "b.a", "a-b-a", "007", "-12", "b-", "a\u{1f}b.a", "-"];
+        let mut w = rerail_blocks::atoms::AtomsW::anon(1, 64, 4096);
+        for s in words {
+            w.append(s, store_hash(s.as_bytes())).expect("room");
+        }
+        let id = |s: &str| 1 + words.iter().position(|x| *x == s).expect("a word") as i64;
+        let run = w.run_from(1);
+        let host = rerail_blocks::atoms::AtomsDir::host(&[run]);
+        let atoms = host.root();
+        let dev = Atoms::new(vec![(run, w.block().clone())]).expect("an atoms directory");
+        // Rows (i, x, y, n): x and y atoms 1 to 14 (14 no atom: no text), n a number.
+        let ab = Block::anon(kind::FACTS, 16 << 20);
+        let n = 4_000i64;
+        let rows: Vec<i64> = (0..n).flat_map(|i| [i, 1 + i % 14, 1 + (i / 14) % 14, (i % 41) - 20]).collect();
+        let a = relation(&ab, 4, &rows, false);
+        let scan = || ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
+        let binds = RowProg { binds: (0..4).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
+        let (x, y, num) = (Val::Slot(1), Val::Slot(2), Val::Slot(3));
+        let k = |s: &str| Val::Const(id(s));
+        // Each case: its chain, its made text (into slot 4, `found`), its comparison where it has one, and the head's
+        // slots.
+        let cases: Vec<(&str, Opnd, Make, bool, Option<(Opnd, Opnd, u32, bool, bool)>, Vec<usize>)> = vec![
+            ("found cat", Opnd::Sym(x), Make::Cat { dot: false, y: Opnd::Sym(y) }, true, None, vec![0, 4]),
+            ("dotted cat is a.b", Opnd::Sym(x), Make::Cat { dot: true, y: Opnd::Sym(y) }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(k("a.b")), 0, true, false)), vec![0, 1, 2]),
+            ("digits are x", Opnd::Sym(x), Make::Digits { n: num, width: Some(Val::Const(3)) }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(x), 0, true, false)), vec![0, 1, 3]),
+            ("y no prefix of between", Opnd::Sym(x), Make::Between { y: Opnd::Sym(k("a")), z: Opnd::Sym(k("a")) }, false, Some((Opnd::Sym(y), Opnd::Made(Val::Slot(4)), 1, false, false)), vec![0, 2]),
+            ("found replace", Opnd::Sym(x), Make::LitReplace { y: Opnd::Sym(k("-")), z: Opnd::Sym(y) }, true, None, vec![0, 4]),
+            ("a set's suffix", Opnd::Sym(x), Make::Copy, false, Some((Opnd::Sym(k("a\u{1f}b.a")), Opnd::Cat(x, y, true), 2, true, true)), vec![0, 1, 2]),
+        ];
+        for (what, mx, make, found, cmp, slots) in cases {
+            let out = Out::new(slots.len(), 16);
+            let emit = EmitSetup { slots: slots.clone(), out: &out };
+            let book = Book::of_ids();
+            let made = MadeTextSetup::new(atoms, book.clone(), mx, make, 4);
+            let made = if found { made.found(store_hash) } else { made };
+            match cmp {
+                None => Join::<(Scan, MadeText, crate::Emit)>::run::<5>(&scan(), &made, &emit),
+                Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(yy), 0, keep, false)) => {
+                    let is = TextIsSetup::new(atoms, 4, 4, yy, 0, keep).of_book(book.clone());
+                    Join::<(Scan, MadeText, crate::TextIs, crate::Emit)>::run::<5>(&scan(), &made, &is, &emit)
+                }
+                Some((cx, cy, op, keep, split)) => {
+                    let t = TextOpSetup { atoms, book: book.clone(), x: cx, y: cy, op, keep, split, host: false, unheld: Default::default() };
+                    Join::<(Scan, MadeText, TextOp, crate::Emit)>::run::<5>(&scan(), &made, &t, &emit)
+                }
+            }
+            let want = cpu_rows(&out);
+            assert!(!want.is_empty(), "{what}: the CPU's rows");
+            let hb = Block::anon(kind::FACTS, 16 << 20);
+            let h = head(&hb, slots.len());
+            let mut parts = vec![ClassPart::scan(offset(&ab, a), &[0, 1, 2, 3], &binds).unwrap(), ClassPart::made_text(mx, make, 4, found).unwrap()];
+            let chain: &[&str] = match cmp {
+                None => &["Scan", "MadeText"],
+                Some((cx, cy, op, keep, split)) => {
+                    parts.push(ClassPart::text_op(cx, cy, op, keep, split).unwrap());
+                    if matches!(cx, Opnd::Made(_)) && !split && op == 0 { &["Scan", "MadeText", "TextIs"] } else { &["Scan", "MadeText", "TextOp"] }
+                }
+            };
+            parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev) }], &[HeadRun { block: &hb, rel: h, held: None }]).expect("runs");
+            eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
+            assert_eq!(device_rows(h, slots.len()), want, "{what}");
+            let c = &ran.counts[0];
+            assert_eq!(c[0], n as u32, "{what}: the scan's rows");
+            assert!(c[chain.len() - 1] < c[0] && c[chain.len() - 1] > 0, "{what}: the text parts keep some rows and drop others");
+        }
     }
 
     /// `Scan, Filter` on the device: the CPU class's rows over the same block, its kernel's own counts of each part's

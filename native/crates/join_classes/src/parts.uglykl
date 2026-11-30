@@ -97,8 +97,14 @@ typedef struct ClassPart {
     uint32_t nins, hmap, hmask, hhead;
     uint32_t ins[4], ins_mask[4], ins_n[4];
     uint32_t ins_cols[4][8];
+    // A text part's (`text.rs`'s `MadeText`, `TextIs`, `TextOp`): how it makes its text (`CPT_*`), its comparison (0
+    // the two equal, 1 X Y's prefix, 2 its suffix), whether rows whose verdict holds are kept, whether X is a set of
+    // patterns (`TextOpSetup::split`), whether a made text's value is the atom it is (`found`), the slot it makes
+    // into; its operands X, Y, Z, each a kind (`CPO_*`) and two reads (a cat's two names; `Digits`' number and width).
+    uint32_t tmake, top, tkeep, tsplit, tfound, tto, tpad[2];
+    uint32_t topnd[3][4];
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2208, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2288, "ClassPart: size");
 
 typedef UKL_GLOBAL const ClassPart* CPP;
 typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
@@ -532,13 +538,15 @@ UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* v, u
 // none once stopped or done. Its words (`gw`): the round, the table's words, the round's rules' control words to
 // check (each its first word and phases), then the next round's (each its first word, the head it scans or
 // `CP_NONE`, whether its delta, an input's rows), then the delta maps (each its first word and a half's slots), the
-// half this round read zeroed: the round after next puts its rows there.
+// half this round read zeroed: the round after next puts its rows there. The round's made texts past the arena's
+// room stop it too.
 DEFINE_KERNEL2(classes, class_gate,
                RWBUFFER, uint32_t,  rnd,   "[the component's words]",
                RWBUFFER, uint32_t,  ctl,   "[every rule's control words]",
                RWBUFFER, uint32_t,  tab,   "[the distinct tables]",
                RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
                ROBUFFER, uint32_t,  gw,    "[the gate's words]",
+               RWBUFFER, uint32_t,  tx,    "[the texts made]",
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
 {
@@ -567,6 +575,9 @@ DEFINE_KERNEL2(classes, class_gate,
             UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * x;
             stop = stop || w[RND_LEN] > w[RND_CAP];
         }
+        // The round's made texts past the arena's room (its count says how much it wanted); else the next round's
+        // made from its start: no text made outlives its round's bindings.
+        stop = stop || tx[0] > tx[1];
         if (stop) {
             rnd[RND_STOP] = 1u;
         } else {
@@ -579,6 +590,7 @@ DEFINE_KERNEL2(classes, class_gate,
                 w[RND_N] = w[RND_LEN];
             }
             rnd[RND_ROUND] = round + 1u;
+            tx[0] = 0u;
             if (!any) rnd[RND_DONE] = 1u;
         }
         over = rnd[RND_STOP] != 0u || rnd[RND_DONE] != 0u;
@@ -618,6 +630,307 @@ DEFINE_KERNEL2(classes, class_maps,
     cp_insert(p, t, v, maps, rnd, true);
 }
 #endif
+
+// ---- Texts (`text.rs`): a lane's binding's texts, read where their bytes lie, made into the launch's arena.
+//
+// A symbol's bytes are read through the atoms' directory `atoms` (decision 0478 step 2e), as the CPU's `atom` reads
+// them; a site's symbols are its atoms' ids (`Book::of_ids`): a value no atom is reads as no text, nothing flagged. A
+// made text lies in the launch's arena `tx` (its first word the bytes given out, an atomic bump counting on past its
+// room, so a full one says how much was wanted; its second its room; its bytes from the 16th): its value the sign
+// bit, its offset from bit 24, its length in the low 24 bits. A made text is read within its class alone (no head
+// holds one, no probe is keyed by one), so the value of a content need not be one: the CPU's book's places are not
+// the device's.
+
+// How a made text is made (`text::Make`): X whole, a cat of X and Y (dotted where X is not empty, or not), X between
+// Y and Z (`str_between`), Y's every place in X by Z (`sql_replace`), a number's digits (Y's first read, zero-padded
+// to Y's second's width where it has one).
+#define CPT_COPY 0u
+#define CPT_CAT 1u
+#define CPT_DOT 2u
+#define CPT_BETWEEN 3u
+#define CPT_REPLACE 4u
+#define CPT_DIGITS 5u
+// An operand's kind (`text::Opnd`): a symbol, a cat of two (`str_concat`'s, or dotted: `cat`'s), a made text; none.
+#define CPO_SYM 0u
+#define CPO_CAT 1u
+#define CPO_DOT 2u
+#define CPO_MADE 3u
+#define CPO_NONE 4u
+
+#define CPT_PARAMS , UKL_GLOBAL uint32_t* tx, CPB atoms
+#define CPT_ARGS , tx, atoms
+
+// A text operand's bytes: `a`'s, then "." where `dot`, then `b`'s.
+typedef struct CpTxt { CPB a; uint32_t al; CPB b; uint32_t bl; uint32_t dot; } CpTxt;
+
+UKL_INLINE uint32_t cp_txt_len(CpTxt x) { return x.al + x.dot + x.bl; }
+
+UKL_INLINE uint8_t cp_txt_byte(CpTxt x, uint32_t i) {
+    if (i < x.al) return x.a[i];
+    i -= x.al;
+    if (i < x.dot) return (uint8_t)'.';
+    return x.b[i - x.dot];
+}
+
+// Whether `n` bytes of x from `xs` are those of y from `ys`.
+UKL_INLINE bool cp_txt_same(CpTxt x, uint32_t xs, CpTxt y, uint32_t ys, uint32_t n) {
+    for (uint32_t i = 0u; i < n; i++) if (cp_txt_byte(x, xs + i) != cp_txt_byte(y, ys + i)) return false;
+    return true;
+}
+
+// Symbol `v`'s bytes (`text.rs`'s `atom`): `held` false, and none, for a value no atom of the directory is.
+UKL_INLINE CPB cp_sym(CPB atoms, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* held) {
+    uint32_t n = v >= 0 && v <= (int64_t)0xffffffffu ? clif_atoms_len(atoms, 0ul, (uint32_t)v) : CP_NONE;
+    if (n == CP_NONE) {
+        *held = false;
+        *len = 0u;
+        return atoms;
+    }
+    *len = n;
+    return atoms + clif_atoms_at(atoms, 0ul, (uint32_t)v);
+}
+
+// The arena's bytes.
+UKL_INLINE UKL_GLOBAL uint8_t* cp_arena(UKL_GLOBAL uint32_t* tx) { return (UKL_GLOBAL uint8_t*)tx + 16; }
+
+// A made text's value: its place in the arena.
+UKL_INLINE int64_t cp_made_value(uint32_t off, uint32_t len) { return (int64_t)(0x8000000000000000ul | ((uint64_t)off << 24) | (uint64_t)len); }
+
+// Operand `o` of the binding (`text.rs`'s `opnd_bytes`): `held` false where a symbol it reads no atom is (it reads
+// as none). A made text of no room (the arena full: the launch runs again) reads as none.
+UKL_INLINE CpTxt cp_txt(CPP p, uint32_t o, UKL_PRIVATE const int64_t* s, UKL_PRIVATE bool* held CPT_PARAMS) {
+    UKL_GLOBAL const uint32_t* d = p->topnd[o];
+    CpTxt x;
+    x.a = atoms;
+    x.al = 0u;
+    x.b = atoms;
+    x.bl = 0u;
+    x.dot = 0u;
+    if (d[0] == CPO_NONE) return x;
+    int64_t v = cp_read(p, (CPB)0, 0u, s, d[1]);
+    if (d[0] == CPO_MADE) {
+        uint64_t off = ((uint64_t)v >> 24) & ((1ul << 39) - 1ul);
+        uint32_t len = (uint32_t)(v & 0xffffff);
+        if (v < 0 && v != -1 && off + len <= (uint64_t)tx[1]) {
+            x.a = (CPB)cp_arena(tx) + off;
+            x.al = len;
+        }
+        return x;
+    }
+    x.a = cp_sym(atoms, v, &x.al, held);
+    if (d[0] != CPO_SYM) {
+        x.b = cp_sym(atoms, cp_read(p, (CPB)0, 0u, s, d[2]), &x.bl, held);
+        x.dot = d[0] == CPO_DOT && x.al > 0u ? 1u : 0u;
+    }
+    return x;
+}
+
+// foldhash's folded multiply: the 128-bit product's halves, xored.
+UKL_INLINE uint64_t cp_fold_mul(uint64_t x, uint64_t y) { return (x * y) ^ ukl_umulhi64(x, y); }
+
+// n (at most 8) bytes from p as a little-endian word.
+UKL_INLINE uint64_t cp_bytes_le(CPB p, uint32_t n) {
+    uint64_t w = 0;
+    for (uint32_t k = 0; k < n; k++) w |= (uint64_t)p[k] << (8u * k);
+    return w;
+}
+
+// The store's hash of a string (`content_store::atoms::hash_str`: foldhash 0.2's quality hasher, fixed state, seed
+// 0x5EED71, a `str`'s bytes then 0xff), the one the atoms blocks' tables from hash to id are keyed by (decision 0666).
+UKL_INLINE uint64_t cp_store_hash(CPB v, uint32_t len) {
+    const uint64_t S0 = 0xc0ac29b7c97c50ddul, S1 = 0x3f84d5b5b5470917ul, S2 = 0x9216d5d98979fb1bul, S3 = 0xd1310ba698dfb5acul,
+                   S4 = 0x2ffd72dbd01adfb7ul, S5 = 0xb8e1afed6a267e96ul;
+    // The per-hasher seed: folded_multiply(0x5EED71, ARBITRARY4) ^ ARBITRARY3, rotated by the length.
+    uint64_t acc = cp_fold_mul(0x5EED71ul, 0x452821e638d01377ul) ^ 0x082efa98ec4e6c89ul;
+    uint32_t r = len & 63u;
+    acc = r == 0u ? acc : ((acc >> r) | (acc << (64u - r)));
+    if (len <= 16u) {
+        uint64_t s0 = acc, s1 = S1;
+        if (len >= 8u) {
+            s0 ^= cp_bytes_le(v, 8);
+            s1 ^= cp_bytes_le(v + len - 8, 8);
+        } else if (len >= 4u) {
+            s0 ^= cp_bytes_le(v, 4);
+            s1 ^= cp_bytes_le(v + len - 4, 4);
+        } else if (len > 0u) {
+            s0 ^= (uint64_t)v[0];
+            s1 ^= ((uint64_t)v[len - 1] << 8) | (uint64_t)v[len / 2];
+        }
+        acc = cp_fold_mul(s0, s1);
+    } else {
+        uint64_t s0 = acc, s1 = acc + S1;
+        uint32_t n = len;
+        if (n > 128u) {
+            uint64_t s2 = acc + S2, s3 = acc + S3;
+            if (n > 256u) {
+                uint64_t s4 = acc + S4, s5 = acc + S5;
+                do {
+                    s0 = cp_fold_mul(cp_bytes_le(v, 8) ^ s0, cp_bytes_le(v + 48, 8) ^ S0);
+                    s1 = cp_fold_mul(cp_bytes_le(v + 8, 8) ^ s1, cp_bytes_le(v + 56, 8) ^ S0);
+                    s2 = cp_fold_mul(cp_bytes_le(v + 16, 8) ^ s2, cp_bytes_le(v + 64, 8) ^ S0);
+                    s3 = cp_fold_mul(cp_bytes_le(v + 24, 8) ^ s3, cp_bytes_le(v + 72, 8) ^ S0);
+                    s4 = cp_fold_mul(cp_bytes_le(v + 32, 8) ^ s4, cp_bytes_le(v + 80, 8) ^ S0);
+                    s5 = cp_fold_mul(cp_bytes_le(v + 40, 8) ^ s5, cp_bytes_le(v + 88, 8) ^ S0);
+                    v += 96;
+                    n -= 96u;
+                } while (n > 256u);
+                s0 ^= s4;
+                s1 ^= s5;
+            }
+            do {
+                s0 = cp_fold_mul(cp_bytes_le(v, 8) ^ s0, cp_bytes_le(v + 32, 8) ^ S0);
+                s1 = cp_fold_mul(cp_bytes_le(v + 8, 8) ^ s1, cp_bytes_le(v + 40, 8) ^ S0);
+                s2 = cp_fold_mul(cp_bytes_le(v + 16, 8) ^ s2, cp_bytes_le(v + 48, 8) ^ S0);
+                s3 = cp_fold_mul(cp_bytes_le(v + 24, 8) ^ s3, cp_bytes_le(v + 56, 8) ^ S0);
+                v += 64;
+                n -= 64u;
+            } while (n > 128u);
+            s0 ^= s2;
+            s1 ^= s3;
+        }
+        s0 = cp_fold_mul(cp_bytes_le(v, 8) ^ s0, cp_bytes_le(v + n - 16, 8) ^ S0);
+        s1 = cp_fold_mul(cp_bytes_le(v + 8, 8) ^ s1, cp_bytes_le(v + n - 8, 8) ^ S0);
+        if (n >= 32u) {
+            s0 = cp_fold_mul(cp_bytes_le(v + 16, 8) ^ s0, cp_bytes_le(v + n - 32, 8) ^ S0);
+            s1 = cp_fold_mul(cp_bytes_le(v + 24, 8) ^ s1, cp_bytes_le(v + n - 24, 8) ^ S0);
+            if (n >= 64u) {
+                s0 = cp_fold_mul(cp_bytes_le(v + 32, 8) ^ s0, cp_bytes_le(v + n - 48, 8) ^ S0);
+                s1 = cp_fold_mul(cp_bytes_le(v + 40, 8) ^ s1, cp_bytes_le(v + n - 40, 8) ^ S0);
+                if (n >= 96u) {
+                    s0 = cp_fold_mul(cp_bytes_le(v + 48, 8) ^ s0, cp_bytes_le(v + n - 64, 8) ^ S0);
+                    s1 = cp_fold_mul(cp_bytes_le(v + 56, 8) ^ s1, cp_bytes_le(v + n - 56, 8) ^ S0);
+                }
+            }
+        }
+        acc = s0 ^ s1;
+    }
+    // A `str`'s 0xff (`write_u8`: the sponge), then the quality hasher's last fold.
+    return cp_fold_mul(cp_fold_mul(0xfful ^ acc, S0), 0x243f6a8885a308d3ul);
+}
+
+// The atom whose string is `len` bytes at `t` (`rerail_blocks::atoms::find_in`, decision 0666): its id, found by the
+// store's hash in the tables of the directory's runs, each candidate's bytes compared; -1 where none is.
+UKL_INLINE int64_t cp_atom_of(CPB atoms, CPB t, uint32_t len) {
+    uint64_t h = cp_store_hash(t, len);
+    for (uint32_t k = 0u;; k++) {
+        uint32_t id = clif_atoms_find(atoms, 0ul, h, len, k);
+        if (id == CP_NONE) return -1;
+        CPB theirs = atoms + clif_atoms_at(atoms, 0ul, id);
+        bool same = true;
+        for (uint32_t i = 0u; i < len && same; i++) same = theirs[i] == t[i];
+        if (same) return (int64_t)id;
+    }
+}
+
+// The places of y in x, left to right, none overlapping (`lit_replace`'s): their count; an empty y has none.
+UKL_INLINE uint32_t cp_places(CpTxt x, uint32_t lx, CpTxt y, uint32_t ly) {
+    if (ly == 0u) return 0u;
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i + ly <= lx;) {
+        if (cp_txt_same(x, i, y, 0u, ly)) {
+            n++;
+            i += ly;
+        } else {
+            i++;
+        }
+    }
+    return n;
+}
+
+// `MadeText` (`text.rs`'s): slot `tto` the text made of X (`tmake`), put in the arena; where `tfound`, the atom it is
+// instead, no row where none is. `str_between` keeps no row where X has not both Y before and Z after.
+UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
+    bool held = true;
+    CpTxt x = cp_txt(p, 0u, s, &held CPT_ARGS), y = cp_txt(p, 1u, s, &held CPT_ARGS), z = cp_txt(p, 2u, s, &held CPT_ARGS);
+    uint32_t lx = cp_txt_len(x), ly = cp_txt_len(y), lz = cp_txt_len(z);
+    uint32_t m = p->tmake;
+    // X's bytes kept (`from..from + n`), and the text's length.
+    uint32_t from = 0u, n = lx, len = lx, places = 0u;
+    int64_t num = 0, width = 0;
+    uint64_t mag = 0;
+    uint32_t digits = 0u;
+    if (m == CPT_CAT || m == CPT_DOT) {
+        len = lx + (m == CPT_DOT && lx > 0u ? 1u : 0u) + ly;
+    } else if (m == CPT_BETWEEN) {
+        if (lx < ly + lz || !cp_txt_same(x, 0u, y, 0u, ly) || !cp_txt_same(x, lx - lz, z, 0u, lz)) return false;
+        from = ly;
+        n = lx - ly - lz;
+        len = n;
+    } else if (m == CPT_REPLACE) {
+        places = cp_places(x, lx, y, ly);
+        len = lx - places * ly + places * lz;
+    } else if (m == CPT_DIGITS) {
+        UKL_GLOBAL const uint32_t* d = p->topnd[1];
+        num = cp_read(p, (CPB)0, 0u, s, d[1]);
+        width = d[2] == CP_NONE ? 0 : cp_read(p, (CPB)0, 0u, s, d[2]);
+        width = width < 0 ? 0 : width > 64 ? 64 : width;
+        mag = num < 0 ? (uint64_t)0 - (uint64_t)num : (uint64_t)num;
+        digits = 1u;
+        for (uint64_t q = mag / 10u; q != 0u; q /= 10u) digits++;
+        uint32_t sign = num < 0 ? 1u : 0u;
+        len = digits + sign;
+        len = (uint32_t)width > len ? (uint32_t)width : len;
+    }
+    uint32_t off = ukl_atomic_add(&tx[0], len);
+    if ((uint64_t)off + len > (uint64_t)tx[1]) return false;
+    UKL_GLOBAL uint8_t* o = cp_arena(tx) + off;
+    if (m == CPT_DIGITS) {
+        uint32_t k = 0u;
+        if (num < 0) o[k++] = (uint8_t)'-';
+        for (; k + digits < len; k++) o[k] = (uint8_t)'0';
+        for (uint32_t i = len; i > k; i--) {
+            o[i - 1u] = (uint8_t)('0' + mag % 10u);
+            mag /= 10u;
+        }
+    } else if (m == CPT_REPLACE && places > 0u) {
+        uint32_t k = 0u;
+        for (uint32_t i = 0u; i < lx;) {
+            if (i + ly <= lx && cp_txt_same(x, i, y, 0u, ly)) {
+                for (uint32_t j = 0u; j < lz; j++) o[k++] = cp_txt_byte(z, j);
+                i += ly;
+            } else {
+                o[k++] = cp_txt_byte(x, i++);
+            }
+        }
+    } else {
+        for (uint32_t i = 0u; i < n; i++) o[i] = cp_txt_byte(x, from + i);
+        if (m == CPT_CAT || m == CPT_DOT) {
+            uint32_t k = n;
+            if (m == CPT_DOT && n > 0u) o[k++] = (uint8_t)'.';
+            for (uint32_t j = 0u; j < ly; j++) o[k + j] = cp_txt_byte(y, j);
+        }
+    }
+    if (p->tfound != 0u) {
+        // The empty text is atom 0 (the store's first).
+        int64_t a = len == 0u ? 0 : cp_atom_of(atoms, (CPB)o, len);
+        if (a < 0) return false;
+        s[p->tto] = a;
+        return true;
+    }
+    s[p->tto] = cp_made_value(off, len);
+    return true;
+}
+
+// `TextOp` and `TextIs` (`text.rs`'s, a site of atoms' ids): X a pattern (or, `tsplit`, a set of them, 0x1f between),
+// Y passing where one is Y (`top` 0), Y's prefix (1) or its suffix (2): the binding kept where that is `tkeep`. A
+// comparison (not a set's test) of a symbol no atom is equals no text.
+UKL_INLINE bool cp_text_op(CPP p, UKL_PRIVATE const int64_t* s CPT_PARAMS) {
+    bool hx = true, hy = true;
+    CpTxt x = cp_txt(p, 0u, s, &hx CPT_ARGS), y = cp_txt(p, 1u, s, &hy CPT_ARGS);
+    bool keep = p->tkeep != 0u;
+    if (p->tsplit == 0u && ((!hx && p->topnd[0][0] == CPO_SYM) || (!hy && p->topnd[1][0] == CPO_SYM))) return !keep;
+    uint32_t lx = cp_txt_len(x), ly = cp_txt_len(y), op = p->top;
+    bool is = false;
+    uint32_t start = 0u;
+    for (uint32_t i = 0u; i <= lx && !is; i++) {
+        if (i < lx && (p->tsplit == 0u || cp_txt_byte(x, i) != 0x1fu)) continue;
+        uint32_t n = i - start;
+        bool fits = op == 0u ? n == ly : ly >= n;
+        is = fits && cp_txt_same(x, start, y, op >= 2u ? ly - n : 0u, n);
+        start = i + 1u;
+    }
+    return is == keep;
+}
 
 // The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next
 // phase's from its queue's length (at most its room) and sets the phase; past the last, or a queue empty, the chain

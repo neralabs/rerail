@@ -1409,9 +1409,10 @@ use rerail_blocks::vector::Vector;
     }
 
     /// A literal test of a bound pattern, its symbols read in place (decision 0478 step 2e): a pattern holding the set
-    /// separator is no set, so the stratum runs on the host, named, and its rows are the CPU's.
+    /// separator is a set, as the CPU's class reads it; the stratum runs as its join class (decision 0724, its
+    /// `TextOp` on the device), and its rows are the CPU's.
     #[test]
-    fn a_bound_pattern_holding_the_set_separator_runs_on_the_host() {
+    fn a_bound_pattern_holding_the_set_separator_is_a_set_on_the_classes() {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return;
         }
@@ -1437,8 +1438,7 @@ use rerail_blocks::vector::Vector;
             super::super::run(&db, "dev_sep", 0).unwrap();
             let report = super::take_report();
             if device {
-                let why = report.as_ref().and_then(|r| r.refused.clone()).unwrap_or_default();
-                assert!(why.contains("separator"), "the stratum ran on the host, named: {report:?}");
+                assert_eq!(report.as_ref().map(|r| r.classes), Some(1), "the stratum ran as its class: {report:?}");
             }
             super::super::close(&db, "dev_sep").unwrap();
             got.push(stratum_rows(&db, "h0"));
