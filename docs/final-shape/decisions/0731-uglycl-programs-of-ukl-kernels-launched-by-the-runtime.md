@@ -739,3 +739,50 @@ Checked:
   no device address, OpenCL's without Intel's unified shared memory, runs no join on the device). So the join
   program on OpenCL waits for its buffers' addresses (OpenCL 2.0's shared virtual memory, `clSVMAlloc`, where the
   device has it), not for the enqueue.
+
+### The join program on plain OpenCL (2026-11-30)
+
+The user: "the join program needs to run on openCL even without extensions / the extension should be an
+optimization, not a requirement". The program's kernels follow addresses that its tables hold (decision 0601's
+jobs, a view's directory, the arena's claims), and OpenCL 1.2 gives the host no buffer's address: before, only
+Intel's unified shared memory gave one, and the program refused (`UnsupportedBackend`) everywhere else.
+
+- **Every buffer's address, read by a kernel** (`AddressProbe`, `compute_kernel_opencl.rs`). A one-work-item kernel
+  that takes the buffer as an argument writes `(ulong)` of it; the address is read once, at the first ask, and kept
+  with the buffer (a region's: its buffer's plus its offset). At the device's opening a check asks what this needs of
+  the driver: a buffer's address read twice, other buffers made between, is the same, and a launch writes through it
+  from a table with the buffer an argument and with it not. NVIDIA's OpenCL on the GB10 and AMD's on the Radeon 680M
+  pass. Where the check fails, buffers have no address and the program runs on the host, as before. Intel's unified
+  shared memory stays, an optimization: its host allocations are their own addresses.
+- **The device's enqueue keeps the re-dispatcher's bound.** The enqueued child (`__UKL_ENQUEUE`) launches at most the
+  groups the device holds at once (the host's `resident`, passed to the launcher), and each runs the virtual groups
+  below the counts, as the kernel's entry does: a launch of more groups than the device holds deadlocks a kernel
+  whose groups wait on each other (a program's chain). A kernel's group memory (`SHARED` rows) is the block's local
+  parameters, as OpenCL 2.0 has it: a kernel's own `__local` arrays are not valid in a block, and the first form, a
+  call of the kernel from the block, ran nothing (an index "marked built" was not).
+- **No enqueue for a kernel with group memory.** Enqueued in the block form, the program's `join_phase` hung the
+  Radeon past its driver's recovery, and Windows stopped (bugcheck 0x133, `DPC_WATCHDOG_VIOLATION`), twice, at the
+  same driver address; within the bound the re-dispatcher's launches are at, which ran it. Such kernels take the
+  re-dispatcher on OpenCL. Why the driver hangs on the enqueued form is not visible from outside it.
+- `RERAIL_OPENCL_FINISH_EACH=1` waits for each launch, so a failed one is named; a submission's own error is now
+  reported before its wait's.
+
+Checked: `a_kernel_writes_through_every_buffers_address` (a buffer made here and memory wrapped in place, reached
+through a table, the addresses the same after a submission) and the enqueue's test (counts of 100 enqueue 100 groups
+on the Radeon, 3,000 the 192 it holds; the GB10's re-dispatcher launches its 1,536) pass on both; `device_tests` 10 of
+10 on both. On the Radeon, `stages_on_the_device_are_the_nested_loops_rows` passes, and the program's measure
+(`measure_one_program_against_a_launch_a_level`, 3 runs, its rows checked against the CPU's):
+
+| | GPU | wall |
+|---|---|---|
+| seeds | 10.4 ms | 58.8 ms |
+| seeds ×10 | 72.2 ms | 706.1 ms |
+| closure | 58.2 ms | 381.8 ms |
+| leveled reach | 45.3 ms | 325.3 ms |
+| leveled dist (min) | 34.0 ms | 219.1 ms |
+
+Open: on the GB10's OpenCL the program's `join_phase` faults (`-9999`, after which the context is lost), in each
+of the join's tests. NVIDIA's OpenCL keeps its own image of a buffer over host pages (`synced`), so two buffers over
+the same pages (a slab's and a block's, or a block's wrap remade when it outgrows it) are two images, where on the
+Radeon, CUDA and Metal they are the same memory: an address read from one image and data written through another.
+Not yet shown to be the cause.

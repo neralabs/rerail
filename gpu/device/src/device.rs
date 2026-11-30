@@ -234,13 +234,17 @@ impl Device {
     }
 
     /// Whether every buffer has a kernels' address (`Buffer::device_address`), memory wrapped in place too: every
-    /// backend's but OpenCL's.
+    /// backend's, OpenCL's where its opening's check passed (its addresses read by a kernel, `ClDevice::has_addresses`).
     pub fn has_addresses(&self) -> bool {
-        !matches!(self, Device::OpenCl(_))
+        match self {
+            Device::OpenCl(d) => d.has_addresses(),
+            _ => true,
+        }
     }
 
     /// Whether the buffers it allocates have a kernels' address (not memory wrapped in place): every backend's, and
-    /// OpenCL's where it has Intel's unified shared memory (`ClDevice::allocations_have_addresses`).
+    /// OpenCL's where its addresses are read by a kernel, or are Intel's unified shared memory's
+    /// (`ClDevice::allocations_have_addresses`).
     pub fn allocations_have_addresses(&self) -> bool {
         match self {
             Device::OpenCl(d) => d.allocations_have_addresses(),
@@ -361,8 +365,8 @@ impl Buffer {
 
     /// The kernels' address of the buffer's first byte, for a pointer that a buffer holds (a directory of tapes, a
     /// view's rows): Metal's GPU address, CUDA's device pointer, the host's on the CPU, an OpenCL host allocation's
-    /// (Intel's unified shared memory). `None` for other OpenCL buffers: memory wrapped in place, or a device without
-    /// it, whose kernels follow no pointer a buffer holds.
+    /// (Intel's unified shared memory), else the one a kernel reads (`ClBuffer::address`). `None` on an OpenCL
+    /// device whose opening's check failed, whose kernels follow no pointer a buffer holds.
     pub fn device_address(&self) -> Option<u64> {
         match self {
             Buffer::Native(b) => native::device_address(b),
