@@ -762,7 +762,7 @@ pub fn word_row(parts: &mut Words, line: &mut Line<'_>, keyword: &str) -> Result
                 let group: u16 = line.number("")?;
                 let (opener, closer, open, fill): (u16, u16, u16, u16) = (line.number("%")?, line.number("%")?, line.number("%")?, line.number("%")?);
                 let bytes: u8 = line.number("")?;
-                let (mut outside, mut empty, mut or, mut after, mut resumes, mut opens) = (false, None, None, 0u16, false, 1u8);
+                let (mut outside, mut empty, mut or, mut after, mut resumes, mut opens) = (false, None, None, 0u32, false, 1u8);
                 while let Some(w) = line.peek_word() {
                     if w == "outside" {
                         line.word()?;

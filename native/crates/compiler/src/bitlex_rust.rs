@@ -1005,7 +1005,7 @@ impl<'a> G<'a> {
         if may_end {
             // A level ends at what follows it. A rule that is none ends with the level it is in, which takes a mark after
             // it only where a caller takes it (`follow_taken`): elsewhere the level it is in ends there, as the lean
-            // parser's `stmt` is its caller's through a level's loop (decision 0721 step 18).
+            // parser's `stmt` is its caller's through a level's loop (decision 0703 step 18).
             let end = self.nested(rule);
             let f = self.follow(rule)?;
             let taken = self.follows_taken.borrow().as_ref().and_then(|t| t.get(rule).cloned()).unwrap_or_default();
@@ -1116,7 +1116,7 @@ impl<'a> G<'a> {
 
     /// How `g` may end, as `marked` reads it: having taken nothing (`1`), a mark last (`2`), or a token last or a
     /// rule's end (`4`), whose `marked` is clear. A rule's end clears `marked` (`after_mark`); where its body ends only
-    /// on a token, its own take cleared it, and the clear is none (decision 0721).
+    /// on a token, its own take cleared it, and the clear is none (decision 0703).
     fn ends_as(&self, g: &Gram, depth: usize) -> u8 {
         const ALL: u8 = 7;
         if depth > 32 {
@@ -1847,10 +1847,11 @@ impl<'a> G<'a> {
         if nested && self.counts_depth(name) {
             out.push_str("        self.deeper()?;\n");
         }
-        // An `indented` level's indent: its first token's column, its caller's again where it ends (decision 0698).
+        // An `indented` level's indent: its first token's level (tier 1's, decision 0732), its caller's again where it ends
+        // (decision 0698).
         let indented = self.x.tree.iter().any(|s| matches!(s, Stmt::Indented(ns) if ns.iter().any(|n| n == name)));
         if indented {
-            out.push_str("        let indent = self.indent;\n        self.indent = self.column();\n");
+            out.push_str("        let indent = self.indent;\n        self.indent = self.level();\n");
         }
         // A level that may set the level's word (`remember`) gives its caller's back where it ends, as the machine's
         // `PUSH` keeps it: one save, here, not one at each call.
@@ -1931,7 +1932,7 @@ impl<'a> G<'a> {
         Ok(blk)
     }
 
-    /// The grammar's operator ladders (decision 0721): three or more nested choices `H (op | …)*` of one head `H`, as
+    /// The grammar's operator ladders (decision 0703): three or more nested choices `H (op | …)*` of one head `H`, as
     /// a grammar writes precedence levels, each its own set of operators. The lean parser has one loop with a minimum
     /// precedence (`expr(min)`); here too: every level's operators in one order each level's keeps, each guarded by
     /// its test of the level's minimum (an `unless` of the ladder's, `flag_cond`). Levels whose loops end differently (their exits,
@@ -3326,8 +3327,8 @@ impl<'a> G<'a> {
             // Its column's question, against the asking level's indent: asked at each ask, past the token's cache.
             let column = match self.x.marks.iter().filter(|x| x.name == m.name).map(|x| x.column).collect::<HashSet<_>>().into_iter().collect::<Vec<_>>().as_slice() {
                 [None] => String::new(),
-                [Some(::bitlex::syntax::Column::Deeper)] => " && self.column() > self.indent".to_owned(),
-                [Some(::bitlex::syntax::Column::Shallower)] => " && self.column() < self.indent".to_owned(),
+                [Some(::bitlex::syntax::Column::Deeper)] => " && self.level() > self.indent".to_owned(),
+                [Some(::bitlex::syntax::Column::Shallower)] => " && self.level() < self.indent".to_owned(),
                 _ => return Err(format!("tier 2 as Rust: mark `{}`: its definitions ask different columns", m.name)),
             };
             let pure = column.is_empty() && ["self.flags", "self.asks", "self.word ", "self.word)", "self.refusing", "self.taken", "self.marked"].iter().all(|s| !body.contains(s));
@@ -3544,10 +3545,10 @@ impl<'a> G<'a> {
                     }
                 }
                 let resumed_k = format!("match self.string_k[(self.strings - 1).min(self.string_k.len() - 1)] {{ {arms}_ => u8::MAX }}");
-                let _ = write!(resume, "        if self.strings > 0 && let Some(p) = self.tail_at(from, {resumed_k}) {{\n            while (self.next_x as usize) < p {{\n                self.xi += 1;\n                self.next_x = self.xs.get(self.xi).map_or(u32::MAX, |x| x.start);\n            }}\n            self.known = 0;\n            // The token is the first piece, as `arrive` reads it after a split.\n            self.resume_{r}(p)?;\n            self.cur = self.code_at(self.i);\n            return Ok(());\n        }}\n");
+                let _ = write!(resume, "        if self.strings > 0 && let Some(p) = self.tail_at(from, {resumed_k}) {{\n            while (self.next_x as usize) < p {{\n                self.xi += 1;\n                self.next_x = self.xs.get(self.xi).map_or(u32::MAX, |x| x.start);\n            }}\n            self.known = 0;\n            self.resume_{r}(p)?;\n            self.cur = self.code_at(self.i);\n            return Ok(());\n        }}\n");
                 (format!("resume_{r}"), "at byte `s`, no record of its own: the string's parts after its template's `}`", format!("s: usize) -> R {{\n        let Some(sp) = crate::tier1::span(self.src, {resumed_k}, s) else {{\n            return self.refuse();\n        }};\n        self.sub.clear();\n        self.k = 0;\n        self.piece(s, s, {});", kind_or(own, "s")))
             } else {
-                // Past a prefix (`open_last`): the first piece runs through the opener, its field's first bit from the start.
+                // Past a prefix (`open_last`): the first piece runs through the opener.
                 let (o, at, from) = match &rd.open_last {
                     Some(f) => (format!("\n        let o = self.ffirst(crate::tier1::fields::{f}, sp, s).unwrap_or(s);"), "o", "\n        let s = o;"),
                     None => (String::new(), "s", ""),
@@ -3672,7 +3673,7 @@ impl<'a> G<'a> {
         let made = self.inlined(made);
         let rules: String = self.printed(made).concat();
         let entry = rule_fn(self.order.first().ok_or("no rule")?);
-        self.assemble(&rules, &entry, "// Generated by native/crates/compiler/src/bitlex_rust.rs; do not edit. The Bitlex compiler's Rust from the grammar's tree rules.\n\n", false)
+        self.assemble(&rules, &entry, "// Generated by native/crates/compiler/src/bitlex_rust.rs: NEVER edit this file by hand; change the generator and write it again (RERAIL_BLESS=1). The Bitlex compiler's Rust from the grammar's tree rules.\n\n", false)
     }
 
     /// The parser around `rules` (its rules' code, `impl P`'s), entered at `entry` (a method of `P`): the runtime, the
@@ -3834,8 +3835,8 @@ impl<'a> G<'a> {
             out.push_str("}\n");
         }
         // The supertypes (decision 0698): a node's slot in its key's bits from `CLASS_SHIFT` while tier 2 parses (`slot_made`,
-        // `slot_moved`, a wrap taking the moved node's), and its classes from its slot and kind as the writer numbers it
-        // (`classes`, `Writer::map_code_keys`), as the interpreter's code table.
+        // `slot_moved`, a wrap taking the moved node's), and its classes from its slot and kind once the parse ends
+        // (`classes`), as the interpreter's code table.
         if rules.contains("self.slot_made(") || rules.contains("self.slot_moved(") {
             let mut supers: Vec<u16> = self.x.super_classes.iter().flat_map(|r| r.2.iter().copied()).collect();
             supers.sort_unstable();
@@ -3848,7 +3849,7 @@ impl<'a> G<'a> {
             }
             let _ = write!(
                 out,
-                "\n/// The supertypes a key's class bits name, ascending: bit `CLASS_SHIFT + j` is `SUPERS[j]`.\npub const SUPERS: &[u16] = &[{}];\n\n/// A key's slot while tier 2 parses: its bits from `CLASS_SHIFT`.\nconst SLOT: u32 = !0 << rerail_tape_format::CLASS_SHIFT;\n\n/// A code's key once the parse ends: its slot's bits its classes, by its slot and kind (`super_classes`), as\n/// `SUPERS` names them.\nfn classes(key: u32) -> u32 {{\n    let bits: u32 = match (key >> rerail_tape_format::CLASS_SHIFT, key & 0x3ff) {{\n",
+                "\n/// The supertypes a node's classes name, ascending: bit `CLASS_SHIFT + j` names `SUPERS[j]`.\npub const SUPERS: &[u16] = &[{}];\n\n/// A key's slot while tier 2 parses: its bits from `CLASS_SHIFT`.\nconst SLOT: u32 = !0 << rerail_tape_format::CLASS_SHIFT;\n\n/// A code's key once the parse ends: its slot's bits its classes, by its slot and kind (`super_classes`), as\n/// `SUPERS` names them.\nfn classes(key: u32) -> u32 {{\n    let bits: u32 = match (key >> rerail_tape_format::CLASS_SHIFT, key & 0x3ff) {{\n",
                 supers.iter().map(|c| format!("{c:#x}")).collect::<Vec<_>>().join(", ")
             );
             for (slot, kind, cs) in self.x.super_classes {
@@ -3863,6 +3864,7 @@ impl<'a> G<'a> {
             let mut rows: Vec<(usize, u16)> = self.x.super_classes.iter().map(|(slot, kind, _)| (slots.iter().position(|s| s == slot).expect("a slot") + 1, *kind)).collect();
             rows.sort_unstable();
             let _ = write!(out, "\n/// Whether a node of `kind` stands in slot `no` (a row of `super_classes`).\nfn in_slot(no: u32, kind: u16) -> bool {{\n    matches!((no, kind), {})\n}}\n", rows.iter().map(|(n, k)| format!("({n}, {k})")).collect::<Vec<_>>().join(" | "));
+            // The writer keeps each key as it is, its class bits too: the sink numbers it by its names (decision 0631).
             // The wraps take the moved node's slot with its field.
             out = out.replace("self.w.wrap(at, 0x3f << 10, ", "self.w.wrap(at, 0x3f << 10 | SLOT, ");
         }
@@ -3904,7 +3906,7 @@ impl<'a> G<'a> {
                 ("    /// Record `j`'s code, its first and its last byte: the piece's at the token.\n    #[inline(always)]\n    fn code_at(&self, j: usize) -> u32 {\n        if j == self.i && self.k < self.sub.len() { self.sub[self.k].2 } else { self.recs[j].code }\n    }\n", "    /// Record `j`'s code.\n    #[inline(always)]\n    fn code_at(&self, j: usize) -> u32 {\n        self.recs[j].code\n    }\n"),
                 ("        } else if self.k < self.sub.len() {\n            self.sub[self.k].0\n", ""),
                 ("string_k: [0; 8], ", ""),
-                ("    /// The regions of the strings open over a template's code, innermost last (`strings` of them): the region a\n    /// template's `}` resumes is the one after the innermost (decision 0721 step 16).\n    string_k: [u8; 8],\n", ""),
+                ("    /// The regions of the strings open over a template's code, innermost last (`strings` of them): the region a\n    /// template's `}` resumes is the one after the innermost (decision 0703 step 16).\n    string_k: [u8; 8],\n", ""),
                 ("    /// At record `i`: split it where tier 2 reads its region in parts.\n", "    /// At record `i`: its code read, no mark known there yet.\n"),
                 ("        if self.i < self.n {\n            self.split(self.i)?;\n        }\n", ""),
                 // The token's code held as the token is reached (a token is its record), as the lean parser holds its
@@ -3940,13 +3942,14 @@ impl<'a> G<'a> {
             if out.matches(f).count() != 1 || !out.contains(i) {
                 return Err("tier 2 as Rust: the indent's place in the runtime".into());
             }
-            out = out.replacen(f, "    strings: usize,\n    /// The asking level's indent: an `indented` level's first token's column, else its caller's (the root's 0).\n    indent: u32,\n}\n", 1);
-            out = out.replacen(i, "strings: 0, indent: 0", 1);
+            out = out.replacen(f, "    strings: usize,\n    /// The asking level's indent: an `indented` level's first token's level, else its caller's (the root's 0).\n    indent: u32,\n    /// Each record's level and each extra's, tier 1's (`tier1::Lexed::levels`, decision 0732).\n    lay: &'a [u8],\n    xlay: &'a [u8],\n}\n", 1);
+            out = out.replacen(i, "strings: 0, indent: 0, lay: &lx.levels, xlay: &lx.xlevels", 1);
         }
-        // The codes' keys their classes (`classes`), given before the parse: the writer numbers a node as it commits it.
+        // The codes' keys their classes once the parse ends (`classes`).
         if out.contains("\nfn classes(key: u32) -> u32 {") {
             let at = format!("    p.{entry}()?;\n    Ok(finish.finish(p.w))\n}}");
-            out = out.replace(&at, &format!("    p.w.map_code_keys(classes);\n    p.{entry}()?;\n    Ok(finish.finish(p.w))\n}}"));
+            // The nodes passed on to format 16 at each commit (decision 0434), numbered by their classes (`keys_by`).
+            out = out.replace(&at, &format!("    p.w.keys_by(classes);\n    p.{entry}()?;\n    p.w.map_code_keys(classes);\n    Ok(finish.finish(p.w))\n}}"));
         }
         let (take, takes) = self.take_helpers(&out);
         if out.matches("@TAKE\n").count() != 1 || out.matches("@TAKES\n").count() != 1 {
@@ -4150,26 +4153,23 @@ const MORE: &[(&str, &str)] = &[
 "#,
     ),
     (
-        "column",
-        r#"    /// The token's column, the bytes back to its line's start (the file's end: 0), as the interpreter's `column`.
-    fn column(&self) -> u32 {
-        if self.i >= self.n {
-            return 0;
-        }
-        let s = self.recs[self.i].start as usize;
-        (s - self.src[..s].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)) as u32
+        "level",
+        r#"    /// The token's level, tier 1's (`tier1::levels`): the `indented` levels open at it (the file's end: none).
+    #[inline(always)]
+    fn level(&self) -> u32 {
+        self.lay.get(self.i).map_or(0, |&l| u32::from(l))
     }
 "#,
     ),
     (
         "close_indented",
-        r#"    /// An `indented` level's node closed: the comments pending at its close at least as deep as its indent are its
-    /// own (tree-sitter's scanner dedents only past the comments as deep as the block), the rest after it.
+        r#"    /// An `indented` level's node closed: the comments pending at its close within it (tier 1's levels of the extras,
+    /// each those open no deeper than its column) are its own (tree-sitter's scanner dedents only past the comments as
+    /// deep as the block), the rest after it.
     fn close_indented(&mut self) -> R {
         while self.pend < self.xi {
             let (s, e) = (self.xs[self.pend].start, self.xs[self.pend].last + 1);
-            let c = s as usize - self.src[..s as usize].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-            if (c as u32) < self.indent {
+            if u32::from(self.xlay[self.pend]) < self.indent {
                 break;
             }
             self.pend += 1;
@@ -4437,7 +4437,7 @@ pub struct P<'a, L: Layout> {
     /// The extra a mark's `loses since` moved, by comment, and where: of no width there.
     moved: Option<(usize, u32)>,
     /// The regions of the strings open over a template's code, innermost last (`strings` of them): the region a
-    /// template's `}` resumes is the one after the innermost (decision 0721 step 16).
+    /// template's `}` resumes is the one after the innermost (decision 0703 step 16).
     string_k: [u8; 8],
     /// The strings open over a template's code (decision 0600): their parts go on at the next
     /// opener of a reader that resumes them (`advance`).
@@ -4450,7 +4450,7 @@ impl<'a, L: Layout> P<'a, L> {
         let (recs, xs) = (&lx.recs[..], &lx.extras[..]);
         let n = recs.len();
         // Room for each token's node and half as many again, and each comment's, as the lean parser's writer.
-        let mut p = P { src, recs, xs, n, i: 0, sub: Vec::new(), k: 0, pend: 0, string_k: [0; 8], xi: 0, next_x: xs.first().map_or(u32::MAX, |x| x.start), cur: END_CODE, w: Writer::new(widths, n + n / 2 + xs.len() + 8).to(target, src), top: (NONE, NONE), levels: Vec::with_capacity(64), last_end: 0, taken: 0, known: 0, holds: 0, flags: 0, depth: 0, asks: 0, gone: Vec::new(), lost: None, moved: None, strings: 0 };
+        let mut p = P { src, recs, xs, n, i: 0, sub: Vec::new(), k: 0, pend: 0, string_k: [0; 8], xi: 0, next_x: xs.first().map_or(u32::MAX, |x| x.start), w: Writer::new(widths, n + n / 2 + xs.len() + 8).to(target, src), top: (NONE, NONE), levels: Vec::with_capacity(64), last_end: 0, taken: 0, known: 0, holds: 0, cur: END_CODE, flags: 0, depth: 0, asks: 0, gone: Vec::new(), lost: None, moved: None, strings: 0 };
         p.pass_comments();
         p.arrive()?;
         Ok(p)
@@ -4609,7 +4609,7 @@ impl<'a, L: Layout> P<'a, L> {
         j < self.n && (self.code_at(j) >> (16 + b) & 1 == 1 || crate::tier1::DERIVED >> b & 1 == 1 && self.derived(j, b) || crate::tier1::ASKED >> b & 1 == 1 && self.gap(j, b) || crate::tier1::TESTED >> b & 1 == 1 && crate::tier1::tested(self.src, self.recs, self.xs, j, b) || crate::tier1::SPANNED >> b & 1 == 1 && self.spanned(j, b))
     }
 
-    /// Spanned mark `b` at token `j` (`tier1::SPANNED`, decision 0721): asked of the bytes before it, back to the grammar
+    /// Spanned mark `b` at token `j` (`tier1::SPANNED`, decision 0703): asked of the bytes before it, back to the grammar
     /// token before or the extra before, as the lean parser asks whether two tokens touch (`adjacent`). None at a
     /// piece after its record's first.
     fn spanned(&self, j: usize, b: u32) -> bool {
@@ -4957,7 +4957,7 @@ pub fn tier2(x: &Input<'_>) -> Result<String, String> {
     G::new(x).source()
 }
 
-/// Tier 2's reads of a region token's fields (decision 0721 step 16): of the bytes at the token, a word of 64 at a time,
+/// Tier 2's reads of a region token's fields (decision 0703 step 16): of the bytes at the token, a word of 64 at a time,
 /// as JSON's string reads its marks; and a template's `}` found where its string resumes.
 const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in region token `sp`, to its last byte, of the bytes.
     fn ffirst(&self, f: u8, sp: crate::tier1::Span, from: usize) -> Option<usize> {

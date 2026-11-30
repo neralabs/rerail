@@ -81,11 +81,13 @@ fn slot_key(f: &mut FunctionBuilder<'_>, rows: Value, i: Value) -> Value {
     f.ins().bor(k_f, slot)
 }
 
-/// What the passes are compiled for: the widths (its sizes'). A node's supertypes are its slot key's, numbered in the
-/// language's table (`Numbers`).
+/// What the passes are compiled for: the widths (its sizes') and the supertype classes the keys carry, ascending.
 #[derive(Clone, Copy)]
-pub struct Image {
+pub struct Image<'a> {
     pub widths: Widths,
+    /// The supertype classes the keys carry, ascending, and a node's by its slot and kind (`Structure::super_classes`).
+    pub classes: &'a [u16],
+    pub table: &'a [(u16, u16, Vec<u16>)],
 }
 
 /// An op of the format 16 writer in tier 2's module: its id and signature.

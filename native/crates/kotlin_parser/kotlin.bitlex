@@ -17,8 +17,8 @@
 # asks of the next token (`Lexer::asi`); the next tokens are a token mark's run, as the parser
 # peeks. No mask reads the bytes after it (no back fills, decision 0416).
 #
-# A string closes at its `"` or at a template's `${` (`or t_dollar bytes 2`), a raw string at its
-# `"""` or at the `${` (its closer is three bytes, the template's two). After the template's `}`, the string
+# A string closes at its `"` or at a template's `$` (`or t_dollar`), a raw string at its `"""`
+# or at the `$` (its closer is three bytes, the `$` one). After the template's `}`, the string
 # goes on as the kind of string the template is in: a tail (`tail`) after a string, a raw tail
 # (`rtail`) after a raw string. A region kind's `after` says which: it opens only where the
 # last region closed at its `or` (the template's `$`) is one it names, as the lean lexer's
@@ -136,6 +136,7 @@ mask t_dollar   = dollar & next(lbrace) & ~escaped(bs) & ~prev(esc_dollar)
 mask t2_dollar  = dollar & next(dollar) & next(lbrace, 2) & ~escaped(bs) & ~prev(esc_dollar)
 # A `"` after `$$`: a string with that prefix, whose templates take two `$`s.
 mask q2         = prev(dollar) & prev(dollar, 2)
+mask t_lex      = prev(t_dollar) | prev(t2_dollar, 2)
 mask t_close    = rbrace
 # A raw string: `"""`, then to the last three quotes of the next run of three or more past it
 # (`bytes 3`, as the lean lexer looks from the opener's end): the opener's run of four or five
@@ -144,29 +145,29 @@ mask t_close    = rbrace
 mask dq3        = dq & next(dq) & next(dq, 2)
 mask rclose     = dq3 & ~next(dq, 3)
 # A template's code nests: its braces, and its strings' templates, as the lean lexer's
-# `interpolation_end` counts them (decision 0698's `level`, as Python's interpolations): each `{`
-# in it one frame deeper, each `}` one out, and a string in it a template of its own (`nest`, four
-# deep). A tail opens at the `}` that closes its template, not a brace's. Past 4 frames, `t_deep`.
-# A template's `{` is its closer's last byte (`bytes 2`, `bytes 3` after `$$`), hidden, so no frame
-# of a brace.
-regions hidden level lbrace to rbrace max 4 nest 4 depth t_d0 t_d1 else t_deep {
+# `interpolation_end` counts them (decision 0621). A tail opens at the `}` that closes its
+# template, not a brace's.
+regions hidden nests lbrace .. rbrace depth 4 else t_deep {
   line  = line_open .. lf outside
   block = block_open .. block_end nests 3 else c_deep
-  rstr  = dq3 & ~q2 bytes 3 .. rclose bytes 3 or t_dollar bytes 2
-  str   = dq & ~dq3 & ~q2 .. dq_close or t_dollar bytes 2
-  rstr2 = dq3 & q2 bytes 3 .. rclose bytes 3 or t2_dollar bytes 3
-  str2  = dq & ~dq3 & q2 .. dq_close or t2_dollar bytes 3
+  rstr  = dq3 & ~q2 bytes 3 .. rclose bytes 3 or t_dollar
+  str   = dq & ~dq3 & ~q2 .. dq_close or t_dollar
+  rstr2 = dq3 & q2 bytes 3 .. rclose bytes 3 or t2_dollar bytes 2
+  str2  = dq & ~dq3 & q2 .. dq_close or t2_dollar bytes 2
   chr   = sq .. sq_close
   tick  = bt .. bt
-  tail  = t_close .. dq_close or t_dollar bytes 2 resumes str
-  rtail = t_close .. rclose bytes 3 or t_dollar bytes 2 resumes rstr
-  tail2 = t_close .. dq_close or t2_dollar bytes 3 resumes str2
-  rtail2 = t_close .. rclose bytes 3 or t2_dollar bytes 3 resumes rstr2
+  tail  = t_close .. dq_close or t_dollar resumes str
+  rtail = t_close .. rclose bytes 3 or t_dollar resumes rstr
+  tail2 = t_close .. dq_close or t2_dollar bytes 2 resumes str2
+  rtail2 = t_close .. rclose bytes 3 or t2_dollar bytes 2 resumes rstr2
 }
 # Where a token in a region starts: a string's, a character's or a backtick name's opener.
 mask opens      = o_str | o_chr | o_tick | o_tail | o_rstr | o_rtail | o_str2 | o_rstr2 | o_tail2 | o_rtail2
 mask region     = hidden | o_line | o_block | opens
-mask code       = ~region
+# A template's `{`: its `$`'s token's, not code.
+mask t_brace    = t_lex & prev(hidden) & ~hidden
+assume "a template's `{` is the last byte of its string's token, after the `$` that closes it" at ends t_brace
+mask code       = ~region & ~t_brace
 
 # A template's code: to the `}` its tail opens at, with its templates, comments, braces and line
 # breaks, as the lean lexer's `interpolation_end` reads them. Not read yet past 4 levels, nor with

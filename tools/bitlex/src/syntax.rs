@@ -461,7 +461,11 @@ pub struct Regions {
     /// The hidden bytes' name: the carry.
     pub hidden: String,
     pub kinds: Vec<Region>,
-    /// `level O to C max N else D` (after `H`): the bracket level in a template's code.
+    /// `nests O .. C depth D else E`: the templates' code nests (`RegionNest`).
+    pub nest: Option<RegionNest>,
+    /// `level O to C max N else D` (after `H`): the bracket level in a template's code (Python's,
+    /// decision 0698). A grammar has a nest or a level, not both: two designs of a template's code, to
+    /// be made one (0621 against 0698).
     pub level: Option<RegionLevel>,
     /// `read R { … }`: the strings read as the lean lexer reads them, which make the kinds above (`StringReader`).
     pub readers: Vec<StringReader>,
@@ -576,6 +580,26 @@ pub enum RefuseAt {
     Deep,
 }
 
+/// `regions H nests O .. C depth D else E { … }`: a template's code holds brackets and templates of
+/// its own, as the lean lexer's `interpolation_end` counts a template's braces and reads its
+/// strings' templates (decision 0621). A stack of `D` levels, each a template or a bracket:
+/// - a template's level opens at the byte after a close at a second closer (`or`, its `$`: the
+///   template's `{`), of a plain kind or of a kind that `resumes` one (its kind's template);
+/// - a bracket's opens at an `O` neither hidden nor a template's, where a level is open;
+/// - the innermost level closes at a `C` not hidden. A kind with `after` opens only at such a
+///   `C` that closes a template of a kind it names, as the lean lexer's string reader goes back
+///   to its string at the template's `}`.
+///
+/// Past `D` levels, `E` holds (a refusal). With a nest, `after` reads the stack, not the last
+/// template, and a kind that `resumes` names one kind.
+#[derive(Clone, Debug)]
+pub struct RegionNest {
+    pub opener: Expr,
+    pub closer: Expr,
+    pub depth: u8,
+    pub deep: String,
+}
+
 /// `regions H level O to C max N else D { … }`: from where a plain kind's region closes at its
 /// `or` (a template opens) to where a kind that `resumes` closes at its own closer (its string
 /// ends), each byte of `O` outside the regions adds one to the level and each of `C` takes one
@@ -683,10 +707,37 @@ impl Regions {
         }
         out.push(Stmt::Carry(self.hidden.clone(), Expr::Empty));
         let ended = format!("{}_ended", self.hidden);
-        let resumes = self.kinds.iter().any(|r| r.resumes);
+        // With a nest the stack says where a template is open: no `ended`.
+        let resumes = self.nest.is_none() && self.kinds.iter().any(|r| r.resumes);
         if resumes {
             out.push(Stmt::Carry(ended.clone(), Expr::Empty));
         }
+        // The nest's levels from the round before (`RegionNest`): each level open, and open as a
+        // template of each kind a kind with `after` names; at each byte, the innermost level open
+        // before it (`in_j`), and the closer there that closes it (`pop_j`).
+        let strings: Vec<String> = self.kinds.iter().filter(|r| r.after.is_empty() && r.or.is_some() && self.kinds.iter().any(|q| q.after.contains(&r.kind))).map(|r| r.kind.clone()).collect();
+        let lv = |j: u8| format!("{}_lv{j}", self.hidden);
+        let lvk = |j: u8, k: &str| format!("{}_lv{j}_{k}", self.hidden);
+        let inner = |j: u8| format!("{}_in{j}", self.hidden);
+        let pop = |j: u8| format!("{}_pop{j}", self.hidden);
+        if let Some(n) = &self.nest {
+            for j in 1..=n.depth {
+                out.push(Stmt::Carry(lv(j), Expr::Empty));
+                for k in &strings {
+                    out.push(Stmt::Carry(lvk(j, k), Expr::Empty));
+                }
+            }
+            out.push(Stmt::Mask(inner(0), not(prev(&lv(1), 1))));
+            for j in 1..=n.depth {
+                let open = prev(&lv(j), 1);
+                let e = if j < n.depth { and(open, not(prev(&lv(j + 1), 1))) } else { open };
+                out.push(Stmt::Mask(inner(j), e));
+                out.push(Stmt::Mask(pop(j), and(and(n.closer.clone(), not(name(&self.hidden))), name(&inner(j)))));
+            }
+        }
+        // The closes at a template's `$` of each kind that resumes one (with a nest): its kind's
+        // template opens there.
+        let mut resumed: Vec<(String, Expr)> = Vec::new();
         let mut ends: Option<Expr> = None;
         let mut hide: Option<Expr> = None;
         let mut or = |e: Expr| hide = Some(match hide.take() {
@@ -696,6 +747,7 @@ impl Regions {
         let plain: Vec<&Region> = self.kinds.iter().filter(|r| r.after.is_empty() && r.or.is_some()).collect();
         // Each plain kind's closers at its second closer: where a template opens.
         let mut templates: Vec<(String, Expr)> = Vec::new();
+        let mut template_lasts: Vec<(String, Expr)> = Vec::new();
         // Where two kinds open a byte the walk opens the first listed that may: each kind's
         // opener excludes the earlier kinds' taken.
         let mut earlier: Option<Expr> = None;
@@ -708,7 +760,19 @@ impl Regions {
         });
         for r in &self.kinds {
             let mut open = and(r.opener.clone(), not(name(&self.hidden)));
-            if !r.after.is_empty() {
+            if let (false, Some(n)) = (r.after.is_empty(), &self.nest) {
+                // At a closer that closes a template of a kind it names.
+                let mut at: Option<Expr> = None;
+                for j in 1..=n.depth {
+                    let named = r.after.iter().map(|k| prev(&lvk(j, k), 1)).reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("verified: a kind named");
+                    let x = and(name(&pop(j)), named);
+                    at = Some(match at {
+                        Some(a) => Expr::Or(Box::new(a), Box::new(x)),
+                        None => x,
+                    });
+                }
+                open = and(open, at.expect("a level"));
+            } else if !r.after.is_empty() {
                 let named = any(plain.iter().copied().filter(|k| r.after.contains(&k.kind)).collect(), &templates).expect("verified: a kind named");
                 let others = any(plain.iter().copied().filter(|k| !r.after.contains(&k.kind)).collect(), &templates).unwrap_or(Expr::Empty);
                 let others = if resumes { Expr::Or(Box::new(others), Box::new(name(&ended))) } else { others };
@@ -777,8 +841,14 @@ impl Regions {
                 let pk = |e: Expr, k: u8| call("prev", vec![Arg::E(e), Arg::N(u64::from(k))]);
                 let c = and(prev(&f, 1), not(name(&f)));
                 let (l, l2) = (and(c.clone(), not(c2.clone())), and(c, c2.clone()));
+                // The template's closer's last byte (`or C2 bytes M`): its code opens after it.
+                let last2 = if *m > 1 { pk(l2.clone(), *m - 1) } else { l2.clone() };
                 if r.after.is_empty() {
                     templates.push((r.kind.clone(), l2.clone()));
+                    template_lasts.push((r.kind.clone(), last2.clone()));
+                }
+                if r.resumes && self.nest.is_some() {
+                    resumed.push((r.after[0].clone(), last2));
                 }
                 if r.resumes {
                     ends = Some(match ends.take() {
@@ -799,9 +869,58 @@ impl Regions {
                 }
             }
         }
-        out.push(Stmt::Next(self.hidden.clone(), hide.unwrap_or(Expr::Empty)));
+        let hide = hide.unwrap_or(Expr::Empty);
+        // With a nest, the levels read this round's hidden places (a `prev` on their way): the
+        // carry's, at the fixed point.
+        let now = format!("{}_now", self.hidden);
+        if self.nest.is_some() {
+            out.push(Stmt::Mask(now.clone(), hide.clone()));
+        }
+        out.push(Stmt::Next(self.hidden.clone(), hide));
         if resumes {
             out.push(Stmt::Next(ended, call("prev", vec![Arg::E(ends.unwrap_or(Expr::Empty))])));
+        }
+        if let Some(n) = &self.nest {
+            let or2 = |a: Option<Expr>, b: Expr| Some(match a {
+                Some(a) => Expr::Or(Box::new(a), Box::new(b)),
+                None => b,
+            });
+            // Each string kind's template's `{`: the byte after a close at its `$`, past its last (`or C2 bytes M`).
+            let mut all: Option<Expr> = None;
+            for k in &strings {
+                let mut c: Option<Expr> = template_lasts.iter().find(|t| t.0 == *k).map(|t| t.1.clone());
+                for (q, e) in &resumed {
+                    if q == k {
+                        c = or2(c, e.clone());
+                    }
+                }
+                let t = call("prev", vec![Arg::E(c.expect("a plain kind's template"))]);
+                out.push(Stmt::Mask(format!("{}_t_{k}", self.hidden), t));
+                all = or2(all, name(&format!("{}_t_{k}", self.hidden)));
+            }
+            let all = all.unwrap_or(Expr::Empty);
+            out.push(Stmt::Mask(format!("{}_t", self.hidden), all));
+            let t = name(&format!("{}_t", self.hidden));
+            let bracket = and(and(n.opener.clone(), not(name(&now))), not(t.clone()));
+            out.push(Stmt::Mask(format!("{}_b", self.hidden), bracket));
+            let pushes = Expr::Or(Box::new(t.clone()), Box::new(name(&format!("{}_b", self.hidden))));
+            for j in 1..=n.depth {
+                let close = format!("{}_close{j}", self.hidden);
+                out.push(Stmt::Mask(close.clone(), and(and(n.closer.clone(), not(name(&now))), name(&inner(j)))));
+            }
+            let pop = |j: u8| format!("{}_close{j}", self.hidden);
+            for j in 1..=n.depth {
+                // A template opens a level anywhere; a bracket only inside one.
+                let at = if j == 1 { and(t.clone(), name(&inner(0))) } else { and(pushes.clone(), name(&inner(j - 1))) };
+                let push = format!("{}_push{j}", self.hidden);
+                out.push(Stmt::Mask(push.clone(), at));
+                out.push(Stmt::Next(lv(j), call("fill", vec![Arg::E(name(&push)), Arg::E(name(&pop(j)))])));
+                for k in &strings {
+                    let tk = and(name(&push), name(&format!("{}_t_{k}", self.hidden)));
+                    out.push(Stmt::Next(lvk(j, k), call("fill", vec![Arg::E(tk), Arg::E(name(&pop(j)))])));
+                }
+            }
+            out.push(Stmt::Mask(n.deep.clone(), and(pushes, name(&inner(n.depth)))));
         }
         out.extend(deep);
         out
@@ -1532,13 +1651,12 @@ impl P {
         if self.eat_p("(") {
             let inner = self.token_choices()?;
             // `with M`, `without M`: each token of the run with or without mark `M`, as the lean parser's
-            // `on_line` asks of each word it reads (a `~`'s too: any other token without it).
-            let inner = self.with_marks(inner)?;
+            // `on_line` asks of each word it reads.
+            let inner = self.marked(inner, true)?;
             self.want_p(")")?;
             self.want_p("*")?;
-            // Kinds and words, or one `~` of them: a run of any other tokens.
-            let marks = |c: &[TokenElem]| c.iter().all(|x| matches!(x, TokenElem::With(_) | TokenElem::Without(_)));
-            let not = matches!(inner.as_slice(), [TokenElem::Not(_), rest @ ..] if marks(rest));
+            // Kinds and words, or one `~` of them: a run of any other tokens; then its marks.
+            let not = matches!(inner.first(), Some(TokenElem::Not(_)));
             if !not && inner.iter().any(|c| !matches!(c, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::With(_) | TokenElem::Without(_))) {
                 return self.err("a run of kinds and words (`with`, `without` a mark), or of a `~` of them");
             }
@@ -1624,9 +1742,13 @@ impl P {
             }
         }
     }
-    /// An element's `with M` and `without M`, after its choices of kinds and words, or after a `~` of them (a run's:
-    /// `(~(A | B) without M)*`, each other token without `M`).
-    fn with_marks(&mut self, mut c: Vec<TokenElem>) -> R<Vec<TokenElem>> {
+    /// An element's `with M` and `without M`, after its choices of kinds and words.
+    fn with_marks(&mut self, c: Vec<TokenElem>) -> R<Vec<TokenElem>> {
+        self.marked(c, false)
+    }
+
+    /// `with_marks`, where `on_not` also after a `~` (a run's: `(~(A | B) without M)*`, each other token without `M`).
+    fn marked(&mut self, mut c: Vec<TokenElem>, on_not: bool) -> R<Vec<TokenElem>> {
         let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_));
         loop {
             let with = if self.eat_kw("without") {
@@ -1636,9 +1758,8 @@ impl P {
             } else {
                 return Ok(c);
             };
-            // A run's `~(…)` takes them too (`(~("def") without newline)*`).
-            let first_not = matches!(c.first(), Some(TokenElem::Not(_)));
-            if !c.iter().enumerate().all(|(i, x)| plain(x) || (i == 0 && first_not)) {
+            let after_not = on_not && matches!(c.first(), Some(TokenElem::Not(_))) && c[1..].iter().all(|x| matches!(x, TokenElem::Without(_) | TokenElem::With(_)));
+            if !after_not && !c.iter().all(plain) {
                 return self.err("`with` or `without` after an element of kinds and words");
             }
             let m = self.ident()?;
@@ -2039,11 +2160,27 @@ impl P {
     }
 
     // --- statements ---
-    /// `regions H [level O to C max N else D] { K = O .. C [bytes N] [outside] [else E bytes M]
-    /// [open K] … }` (`Regions`).
+    /// `regions H [nests O .. C depth D else E | level O to C max N else D [nest M depth A B]] { K = O [bytes N] ..
+    /// C [bytes N] [outside] [else E bytes M] [nests D else E] [open K] … }` (`Regions`): a nest (Kotlin's, 0621) or a
+    /// level (Python's, 0698), not both.
     fn regions(&mut self) -> R<Regions> {
         let hidden = self.ident()?;
-        let mut level = self.level_clause()?;
+        let nest = if self.eat_kw("nests") {
+            let opener = self.expr()?;
+            self.want_p("..")?;
+            let closer = self.expr()?;
+            self.want_kw("depth")?;
+            let depth = self.int()?;
+            self.want_kw("else")?;
+            let deep = self.ident()?;
+            if !(1..=15).contains(&depth) {
+                return self.err("a nest of 1 to 15 levels");
+            }
+            Some(RegionNest { opener, closer, depth: depth as u8, deep })
+        } else {
+            None
+        };
+        let mut level = if nest.is_none() { self.level_clause()? } else { None };
         self.want_p("{")?;
         self.nls();
         let mut kinds = Vec::new();
@@ -2053,8 +2190,8 @@ impl P {
         while !self.eat_p("}") {
             if self.eat_kw("read") {
                 let (ks, lv, rd, made) = self.string_reader(&hidden)?;
-                if lv.is_some() && level.is_some() {
-                    return self.err("one `level`: the regions' or a reader's");
+                if lv.is_some() && (level.is_some() || nest.is_some()) {
+                    return self.err("one `level`: the regions' or a reader's, and no nest beside it");
                 }
                 level = level.or(lv);
                 kinds.extend(ks);
@@ -2081,7 +2218,7 @@ impl P {
             self.t.splice(at..at, written);
         }
         self.readers.extend(readers.iter().cloned());
-        self.regions_checked(hidden, kinds, level, readers)
+        self.regions_checked(hidden, kinds, nest, level, readers)
     }
 
     /// `level O to C max N [nest M depth A B] else D`, if any.
@@ -2112,67 +2249,65 @@ impl P {
         })
     }
 
-    /// A region's clauses after `K = O [bytes N] .. C` (`opens`: its opener's bytes).
+    /// A region's clauses after `K = O [bytes N] .. C`.
     fn region_rest(&mut self, kind: String, opener: Expr, opens: u64, closer: Expr) -> R<Region> {
-        {
-            let bytes = if self.eat_kw("bytes") { self.int()? } else { 1 };
-            let or = if self.eat_kw("or") {
-                let c = self.expr()?;
-                let m = if self.eat_kw("bytes") { self.int()? } else { 1 };
-                if !(1..=3).contains(&m) {
-                    return self.err("a second closer of 1 to 3 bytes");
-                }
-                Some((c, m as u8))
-            } else {
-                None
-            };
-            let outside = self.eat_kw("outside");
-            let empty = if self.eat_kw("else") {
-                let e = self.ident()?;
-                self.want_kw("bytes")?;
-                Some((e, self.int()?))
-            } else {
-                None
-            };
-            let nests = if self.eat_kw("nests") {
-                let d = self.int()?;
-                self.want_kw("else")?;
-                let e = self.ident()?;
-                if !(1..=15).contains(&d) || or.is_some() || outside || empty.is_some() {
-                    return self.err("`nests` of 1 to 15 levels, on a kind with no `or`, `outside` or `else`");
-                }
-                Some((d as u8, e))
-            } else {
-                None
-            };
-            let open = if self.eat_kw("open") { Some(self.ident()?) } else { None };
-            if open.is_some() && (outside || empty.is_some() || or.is_some() || nests.is_some()) {
-                return self.err("`open` on a kind with no `outside`, `else`, `or` or `nests`");
+        let bytes = if self.eat_kw("bytes") { self.int()? } else { 1 };
+        let or = if self.eat_kw("or") {
+            let c = self.expr()?;
+            let m = if self.eat_kw("bytes") { self.int()? } else { 1 };
+            if !(1..=3).contains(&m) {
+                return self.err("a second closer of 1 to 3 bytes");
             }
-            let mut after = Vec::new();
-            let resumes = self.eat_kw("resumes");
-            if resumes || self.eat_kw("after") {
-                while matches!(self.peek(), Some(Tok::Ident(_))) {
-                    after.push(self.ident()?);
-                }
-                if after.is_empty() || outside || empty.is_some() || nests.is_some() || open.is_some() {
-                    return self.err("`after` or `resumes` and the kinds it names, on a kind with no `outside` or `else`");
-                }
+            Some((c, m as u8))
+        } else {
+            None
+        };
+        let outside = self.eat_kw("outside");
+        let empty = if self.eat_kw("else") {
+            let e = self.ident()?;
+            self.want_kw("bytes")?;
+            Some((e, self.int()?))
+        } else {
+            None
+        };
+        let nests = if self.eat_kw("nests") {
+            let d = self.int()?;
+            self.want_kw("else")?;
+            let e = self.ident()?;
+            if !(1..=15).contains(&d) || or.is_some() || outside || empty.is_some() {
+                return self.err("`nests` of 1 to 15 levels, on a kind with no `or`, `outside` or `else`");
             }
-            if !(1..=3).contains(&opens) || opens > 1 && (outside || empty.is_some()) {
-                return self.err("an opener of 1 to 3 bytes (more than 1: no `outside` or `else`)");
-            }
-            if !(1..=3).contains(&bytes) || (outside && bytes != 1) || (outside && or.is_some()) || empty.as_ref().is_some_and(|e| !(1..=3).contains(&e.1)) {
-                return self.err("a closer of 1 to 3 bytes (`outside`: 1, and no `or`), an `else` of 1 to 3");
-            }
-            Ok(Region { kind, opener, opens: opens as u8, closer, bytes: bytes as u8, outside, empty: empty.map(|(e, m)| (e, m as u8)), or, after, resumes, nests, open })
+            Some((d as u8, e))
+        } else {
+            None
+        };
+        let open = if self.eat_kw("open") { Some(self.ident()?) } else { None };
+        if open.is_some() && (outside || empty.is_some() || or.is_some() || nests.is_some()) {
+            return self.err("`open` on a kind with no `outside`, `else`, `or` or `nests`");
         }
+        let mut after = Vec::new();
+        let resumes = self.eat_kw("resumes");
+        if resumes || self.eat_kw("after") {
+            while matches!(self.peek(), Some(Tok::Ident(_))) {
+                after.push(self.ident()?);
+            }
+            if after.is_empty() || outside || empty.is_some() || nests.is_some() || open.is_some() {
+                return self.err("`after` or `resumes` and the kinds it names, on a kind with no `outside` or `else`");
+            }
+        }
+        if !(1..=3).contains(&opens) || opens > 1 && (outside || empty.is_some()) {
+            return self.err("an opener of 1 to 3 bytes (more than 1: no `outside` or `else`)");
+        }
+        if !(1..=3).contains(&bytes) || (outside && bytes != 1) || (outside && or.is_some()) || empty.as_ref().is_some_and(|e| !(1..=3).contains(&e.1)) {
+            return self.err("a closer of 1 to 3 bytes (`outside`: 1, and no `or`), an `else` of 1 to 3");
+        }
+        Ok(Region { kind, opener, opens: opens as u8, closer, bytes: bytes as u8, outside, empty: empty.map(|(e, m)| (e, m as u8)), or, after, resumes, nests, open })
     }
 
     /// The regions' checks, once their kinds are read.
-    fn regions_checked(&mut self, hidden: String, kinds: Vec<Region>, level: Option<RegionLevel>, readers: Vec<StringReader>) -> R<Regions> {
+    fn regions_checked(&mut self, hidden: String, kinds: Vec<Region>, nest: Option<RegionNest>, level: Option<RegionLevel>, readers: Vec<StringReader>) -> R<Regions> {
         // `after` names kinds of these regions with no `after` of their own and with an `or` (a
-        // template's closer); at most 15 kinds.
+        // template's closer).
         for r in &kinds {
             for a in &r.after {
                 if !kinds.iter().any(|k| k.kind == *a && k.after.is_empty() && k.or.is_some()) {
@@ -2184,15 +2319,17 @@ impl P {
         if let Some(w) = kinds.windows(2).find(|w| !w[0].after.is_empty() && w[1].after.is_empty()) {
             return Err(format!("region {}: a kind with no `after` after {}, which has one; the kinds with `after` come last", w[1].kind, w[0].kind));
         }
-        if kinds.len() > 15 && kinds.iter().any(|r| !r.after.is_empty()) {
-            return Err("regions with `after`: at most 15 kinds".into());
+        // A walk's kinds are a mask of 32 bits; its state's bits, the compiler's to fit (`block::WalkLayout`).
+        if kinds.len() > 32 {
+            return Err("regions: at most 32 kinds".into());
         }
-        // A level orders what opens in a template's code: a kind with `after` (at level zero), or a tail that
-        // `resumes` its string (at the `}` that closes its template).
-        if level.is_some() && !kinds.iter().any(|r| !r.after.is_empty() || r.resumes) {
-            return self.err("a `level` on regions with a kind with `after` or one that `resumes`");
+        if nest.is_some() && kinds.iter().any(|r| r.resumes && r.after.len() != 1) {
+            return Err("regions with a nest: a kind that resumes names one kind, its template's".into());
         }
-        Ok(Regions { hidden, kinds, level, readers })
+        if level.is_some() && !kinds.iter().any(|r| !r.after.is_empty()) {
+            return self.err("a `level` on regions with a kind with `after`");
+        }
+        Ok(Regions { hidden, kinds, nest, level, readers })
     }
 
     /// `read R { … }` in `regions` (`StringReader`): its kinds, its level, and the reader. The masks its kinds read
@@ -4043,7 +4180,8 @@ mod tier2_tests {
             Ok((vec![(false, vec![vec![word("@")], vec![TokenElem::Many(vec![TokenElem::Not(vec![word("{")])], vec![paren.clone()], vec![name.clone(), word(")")])], vec![TokenElem::Not(vec![word(".")])]])], false))
         );
         assert!(mark("mark k = lf, before \"@\" (name)* ending (~name) \".\"").is_err());
-        // Each token of a run without a mark (decision 0673 step 4); after a `~` too (decision 0698).
+        // Each token of a run without a mark (decision 0673 step 4); after a `~` too, each other token without it
+        // (decision 0632: Kotlin's `(~(…) without nl_end)*`; 0698: Python's `(~("def") without newline)*`).
         assert_eq!(
             mark("mark k = lf, before \"{\" (name | \",\" without k)* \"}\""),
             Ok((vec![(false, vec![vec![word("{")], vec![TokenElem::Many(vec![name.clone(), word(","), TokenElem::Without("k".into())], vec![], vec![])], vec![word("}")]])], false))
