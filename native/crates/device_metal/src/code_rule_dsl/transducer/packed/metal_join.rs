@@ -109,7 +109,7 @@ pub(in crate::code_rule_dsl) const WITNESS: u32 = 11;
 /// A witness probe's key from the candidate's row: its column.
 pub(in crate::code_rule_dsl) const ACOL: u32 = 2;
 /// The most probes a witness makes per candidate.
-pub(in crate::code_rule_dsl) const WITNESS_PROBES: usize = 3;
+pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::WITNESS_PROBES;
 /// `cat`'s text of X and Y ("." between when X is not empty).
 pub(in crate::code_rule_dsl) const ROW_CAT: u32 = 0;
 /// `str_concat`'s text of X and Y.

@@ -114,16 +114,16 @@ pub enum Part<'a, D: Site = ProgramSite> {
     Agg(AggSetup<'a, SLOTS, D>),
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
-    ViewScan(ViewSetup<'a, SLOTS>),
-    ViewJoin(ViewSetup<'a, SLOTS>),
-    ViewSemi(ViewSetup<'a, SLOTS>),
-    ViewAnti(ViewSetup<'a, SLOTS>),
+    ViewScan(ViewSetup<'a, SLOTS, D>),
+    ViewJoin(ViewSetup<'a, SLOTS, D>),
+    ViewSemi(ViewSetup<'a, SLOTS, D>),
+    ViewAnti(ViewSetup<'a, SLOTS, D>),
     NodeText(NodeTextSetup<'a>),
     MadeText(MadeTextSetup),
     TextCmp(TextCmpSetup),
     TextTest(TextTestSetup),
     TextOp(TextOpSetup),
-    Witness(WitnessSetup<'a>),
+    Witness(WitnessSetup<'a, D>),
 }
 
 impl<D: Site> Part<'_, D> {
@@ -161,6 +161,7 @@ impl<D: Site> Part<'_, D> {
             Part::Probe(s) => s.passed.borrow().clone(),
             Part::Filter(s) => s.passed.borrow().clone(),
             Part::ViewScan(s) | Part::ViewJoin(s) => s.passed.borrow().clone(),
+            Part::Witness(s) => s.passed.borrow().clone(),
             // An aggregate's counter: set where a sum passed 64 bits.
             Part::Agg(s) => Few::of(&[u64::from(s.over.get())]),
             _ => Few::new(),

@@ -615,6 +615,18 @@ impl Keys<'_> {
         self.cols[i][j]
     }
 
+    /// Its keys' count.
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.cols.len()
+    }
+
+    /// Whether it has no keys.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.cols.is_empty()
+    }
+
     /// Key `i`'s values, a live row each.
     #[inline(always)]
     pub fn col(&self, i: usize) -> &[i64] {

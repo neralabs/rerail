@@ -116,6 +116,8 @@ pub mod rec {
     /// The most keys, column tests, program columns, parameters, binds, operations and outputs a stage holds.
     pub const MAX_KEYS: usize = 8;
     pub const MAX_TESTS: usize = 8;
+    /// A witness's probes at most (decision 0277).
+    pub const WITNESS_PROBES: usize = 3;
     pub const MAX_COLS: usize = 16;
     pub const MAX_PARAMS: usize = 16;
     pub const MAX_BINDS: usize = 16;

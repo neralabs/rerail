@@ -4419,6 +4419,7 @@ use rerail_blocks::vector::Vector;
     /// beside the program (`check`) and by the program alone (`off`).
     #[test]
     fn a_views_class_is_the_cpus_and_the_programs() {
+        // The walk's run (no device) by setfix's class too: its views read in place through the walk's reads.
         use crate::code_rule_dsl::facts::core::{self, Built};
         use crate::code_rule_dsl::facts::nearest::Binding;
         use crate::code_rule_dsl::facts::vtab::Source as _;
@@ -4495,10 +4496,17 @@ use rerail_blocks::vector::Vector;
             // The layered child by its parent, and the ids with no children.
             format!("pos {p} v0\npos {c} v0 v1 _\nhead v0 v1"),
             format!("pos {p} v0\nneg {c} v0 _ _\nhead v0 v0"),
+            // A witness past the head's slots: a node within a kind, itself within one (decision 0277).
+            format!("pos {q} v0\npos {h} v0 v1\npos {h} v1 _\nhead v0 v0"),
         ];
+        let witness = rules.len() - 1;
         for (k, rule) in rules.iter().enumerate() {
             let mut got = Vec::new();
-            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
+            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off")), (false, Some("setfix"))] {
+                // The walk's site, its class held to the walk at each call (it panics where they differ).
+                super::super::set_class_mode(if classes == Some("setfix") { 3 } else { 0 });
+                super::super::take_class_checks();
+                let _ = super::take_shapes();
                 let _switch = classes.filter(|&c| c != "on").map(|c| {
                     use crate::code_rule_dsl::logic::profile;
                     let mut now = (*profile::bound::<profile::Switches>().0).clone();
@@ -4515,6 +4523,15 @@ use rerail_blocks::vector::Vector;
                 super::super::open(&db, &spec.join("\n")).unwrap();
                 super::super::run(&db, "view_class", 0).unwrap();
                 let report = super::take_report();
+                if classes == Some("setfix") {
+                    let checked = super::super::take_class_checks();
+                    assert!(checked.iter().any(|c| c.split(',').any(|p| p.starts_with("View") || p == "Witness")), "rule {k}: setfix's class of its views, held to the walk: {checked:?}");
+                }
+                if classes == Some("on") {
+                    for (dev, sf) in super::take_shapes() {
+                        assert_eq!(dev, sf, "rule {k}: the device's shape and setfix's");
+                    }
+                }
                 if device {
                     let r = report.as_ref().expect("a device report");
                     assert!(r.refused.is_none(), "rule {k} classes {classes:?}: {r:?}");
@@ -4529,19 +4546,26 @@ use rerail_blocks::vector::Vector;
                 got.push((rows, counts, ranged, report.map_or(0, |r| r.class_views)));
             }
             assert!(got[0].0.len() > 5, "rule {k}: {} rows", got[0].0.len());
-            // Its view read in place by a view part (rule 0's is a relation in its block, scanned).
-            assert!(got[1].3 > 0, "rule {k}: its view read by a view part");
+            super::super::set_class_mode(0);
+            // Its view read in place by a view part (rule 0's is a relation in its block, scanned); the witness's
+            // through its witness part.
+            assert!(k == witness || got[1].3 > 0, "rule {k}: its view read by a view part");
             let mut wrong = Vec::new();
             for (who, g) in [("the class's", &got[1]), ("the check's", &got[2])] {
                 if g.1 != got[3].1 {
                     wrong.push(format!("{who} counts per step {:?}, the program's {:?}", g.1, got[3].1));
                 }
             }
+            if got[4].0 != got[0].0 || got[4].1 != got[0].1 {
+                wrong.push(format!("setfix's class {} rows, counts {:?}; the walk's {}, {:?}", got[4].0.len(), got[4].1, got[0].0.len(), got[0].1));
+            }
             for (who, g) in [("the class's", &got[1]), ("the check's", &got[2]), ("the program's", &got[3])] {
                 if g.0 != got[0].0 {
                     wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
                 }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+                // Past the tail the CPU counts one witness (decision 0229), the device's witness stage each candidate
+                // (decision 0277): its counts the program's alone.
+                if k != witness && let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
                     wrong.push(format!("{who} counts per step: {e}"));
                 }
             }

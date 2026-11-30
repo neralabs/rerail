@@ -15,6 +15,9 @@ pub trait Site {
     type Order<'a>: Copy;
     /// Where its rows go.
     type Sink<'a>;
+    /// A view a step reads (a view part's, `view::ViewSetup`), its reads where the view lies: the program's
+    /// `StageReader`, the walk's own.
+    type View<'a>: crate::view::ViewRead;
 
     /// Its rows: those a scan reads are `0..len`.
     fn len(r: Self::Rel<'_>) -> usize;
@@ -43,6 +46,7 @@ impl Site for ProgramSite {
     /// The relation's index, by its place among the relation's indexes.
     type Order<'a> = usize;
     type Sink<'a> = &'a Out;
+    type View<'a> = rerail_ukl_rust::join_program::StageReader<'a>;
 
     #[inline(always)]
     fn len(r: &Relation) -> usize {

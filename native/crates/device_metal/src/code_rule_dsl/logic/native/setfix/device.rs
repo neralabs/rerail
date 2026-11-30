@@ -435,14 +435,7 @@ fn as_program_stage(d: &mut mj::Stage) -> &mut rerail_ukl_rust::join_program::St
 /// axis, `within`) is read by the CPU a key at a time, and the device's upload would make every row of it. Read
 /// whole (no keys), the CPU makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
-    match &rel.view {
-        // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
-        // (decision 0353 step 5, `resident`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
-        Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
-        // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
-        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup".into()),
-        _ => Ok(()),
-    }
+    super::residence::readable(rel, keys)
 }
 
 /// Step `i`'s range into stage `d`, where the CPU's read takes only its rows (`JoinRule::range_read`): a candidate
@@ -487,16 +480,12 @@ fn range_of(j: &JoinRule, i: usize, d: &mut mj::Stage) -> Result<(), String> {
 /// with a fused program. Each binding needs one row of them, not all: the device's breadth-first stages would make
 /// every one (PostHog: 10.6 M rows for 7,086 documents' keys at one step). `None` for any other shape.
 fn witness_stage(j: &JoinRule, i: usize, bound: &[bool]) -> Option<PStage> {
-    if i < super::tail(j) {
+    if !super::residence::witness_at(j, i) {
         return None;
     }
     let Step::Atom { src: Src::In(rel, _), neg: false, keys, binds, tests } = &j.steps[i] else { return None };
     let rel = j.bound(rel);
     let rest = &j.steps[i + 1..];
-    if binds.is_empty() || fused_at(j, i).is_some() || rest.len() > mj::WITNESS_PROBES || keys.len() > mj::MAX_KEYS || tests.len() > mj::MAX_TESTS {
-        return None;
-    }
-    readable(rel, keys.len()).ok()?;
     let key_of = |d: &mut mj::Stage, k: usize, c: usize, key: Key| {
         d.key_rcol[k] = c as u32;
         match key {
@@ -519,17 +508,14 @@ fn witness_stage(j: &JoinRule, i: usize, bound: &[bool]) -> Option<PStage> {
     tests_of(&mut d, tests);
     range_of(j, i, &mut d).ok()?;
     let mut probes = Vec::new();
-    for (m, st) in rest.iter().enumerate() {
-        let Step::Atom { src: Src::In(r, _), neg, keys: bk, tests: bt, .. } = st else { return None };
+    for st in rest {
+        let Step::Atom { src: Src::In(r, _), neg, keys: bk, tests: bt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
         let r = j.bound(r);
-        if fused_at(j, i + 1 + m).is_some() || bk.len() > mj::MAX_KEYS || bt.len() > mj::MAX_TESTS || readable(r, bk.len()).is_err() {
-            return None;
-        }
         let mut b = mj::Stage { mode: if *neg { mj::ANTI } else { mj::SEMI }, ..mj::Stage::default() };
         for (k, &(c, key)) in bk.iter().enumerate() {
             key_of(&mut b, k, c, key);
             if let Key::Slot(s) = key && !bound.get(s).copied().unwrap_or(false) {
-                // A slot the first atom binds: its column of the candidate row.
+                // A slot the first atom binds (`witness_at`): its column of the candidate row.
                 let &(ca, _) = binds.iter().find(|&&(_, x)| x == s)?;
                 b.key_kind[k] = mj::ACOL;
                 b.key_slot[k] = ca as u32;
@@ -1503,14 +1489,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
 
 /// Whether `step` binds slot `x`.
 fn binds_slot(step: &Step, x: usize) -> bool {
-    match step {
-        Step::Atom { binds, neg: false, .. } => binds.iter().any(|&(_, s)| s == x),
-        Step::Scalar { out, bind, .. } | Step::StrJoin { out, bind, .. } => *bind && *out == x,
-        Step::Cat { out, bind, .. } | Step::Func { out, bind, .. } | Step::DocOf { out, bind, .. } => *bind && *out == x,
-        Step::Let { a, .. } => *a == x,
-        Step::Split { a, b, .. } => *a == Some(x) || *b == Some(x),
-        _ => false,
-    }
+    super::residence::binds_slot(step, x)
 }
 
 /// Whether `step` reads slot `x`.
@@ -1642,11 +1621,8 @@ fn copy_stage(first: usize, out: usize, a: Key, b: Key, form: u32, origin: &[Opt
 
 /// Column `c` of `rel` among its owner's columns: a whole view's, its source's.
 fn owner_col(rel: &InRel, c: usize) -> usize {
-    match &rel.view {
-        // A column the view reads none of (`SELECT 1`'s): no place (`mj::NONE`), as no stage reads it.
-        Some(v) if v.whole() && rel.ndead == 0 => v.column_read(c).unwrap_or(mj::NONE as usize),
-        _ => c,
-    }
+    // A column the view reads none of (`SELECT 1`'s): no place (`mj::NONE`), as no stage reads it.
+    super::residence::owner_col(rel, c).unwrap_or(mj::NONE as usize)
 }
 
 /// The screen of a stage of `rel` (decision 0488): the kept filter of the first of `d`'s keys' columns (the
@@ -1814,22 +1790,12 @@ struct Run<'p> {
     /// Its class job beside its stages (`RERAIL_JOIN_CLASSES=check`): a run of its own, its words and tables its own,
     /// held to this one's (`check_twins`) once their program is done.
     twin: Option<Box<Run<'p>>>,
-    /// Its chain of parts as `class_fits` found it (`fits`), or why it has none: its shape's name (`class::shape_name`),
+    /// Its chain of parts as its records' forms name it (`class::form_names`: no relation read, so a run whose data
+    /// fits no class still names its shape), or why no part is of one of them: its shape's name (`class::shape_name`),
     /// which its rule's setfix class must name the same (`shapes_agree`). None until `class_fits` runs.
     fit: Option<Result<Vec<&'static str>, String>>,
 }
 
-/// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
-/// dead rows' delta, `InBlock::dead`, which the kernels skip), or a whole view's source's (the vtab's `Relation`).
-fn placed(rel: &Arc<InRel>) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
-    match &rel.view {
-        // A source made on lookup numbers only the rows looked up so far; the relation it is bound by holds every pair
-        // (a layered axis's, its tape values' too, decision 0431 §8). A stage reads the view whole: a source whose rows
-        // are made later makes them (`in_block_whole`; a batch's matcher relations, before any other read made them).
-        Some(view) if view.whole() && rel.ndead == 0 => view.src.in_block_whole().filter(|b| b.rows as usize == rel.len() || view.src.made_on_lookup()).map(|b| (b, view.src.columns().len())),
-        _ => rel.in_block().map(|b| (b, rel.k)),
-    }
-}
 
 // A class's view part reads the device's stage record as the program's (`Run::descs`): the two are one layout.
 const _: () = assert!(size_of::<mj::Stage>() == size_of::<rerail_ukl_rust::join_program::Stage>());
@@ -1950,7 +1916,9 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         let by: Vec<usize> = cols.iter().map(|&c| owner_col(rel, c)).collect();
         crate::code_rule_dsl::prof::count_named_args(format_args!("device.bykind {src} by {by:?} whole {}", v.whole()), rel.len());
     }
-    if let Some(w) = rel.view.as_ref().filter(|_| walked).and_then(|v| v.src.has_walk()) {
+    use super::residence::Residence;
+    let residence = super::residence::residence(rel, cols, matches!(mode, mj::JOIN | mj::SEMI | mj::ANTI | mj::AGG | mj::WITNESS));
+    if let Residence::Walked(w) = residence {
         let dev = Rc::new(mj::DevRel::has(w.nodes, w.view, &w.kinds, w.axis).map_err(|e| format!("{e:?}: a has axis read off the tape"))?);
         rep.in_place += 1;
         crate::code_rule_dsl::prof::count(["device.view_read.has", "device.view_read.inside", "device.view_read.nearest", "device.view_read.within"][w.axis as usize], 1);
@@ -1960,8 +1928,8 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
     }
     // Rows in a block are read where they lie (decision 0325 step 3).
-    if let Some((b, ncols)) = placed(rel) {
-        let dev = Rc::new(mj::DevRel::in_block(&b, ncols).map_err(|e| format!("{e:?}: a relation in its block"))?);
+    if let Residence::Placed(b, ncols) = &residence {
+        let dev = Rc::new(mj::DevRel::in_block(b, *ncols).map_err(|e| format!("{e:?}: a relation in its block"))?);
         rep.in_place += 1;
         // Every column of the owner, at its own place.
         let place: Vector<u32> = (0..rel.k).map(|c| owner_col(rel, c) as u32).collect();
@@ -1979,10 +1947,8 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     // holds, it is uploaded as before.
     // A view of no source column for each of its relation's (`SELECT 1 ... WHERE`, a gate's: whether rows are there)
     // has no place to read each column at: it goes on below.
-    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= mj::MAX_KEYS)
-        && matches!(mode, mj::JOIN | mj::SEMI | mj::ANTI | mj::AGG | mj::WITNESS)
-        && let Some(d) = view.src.device_view()
-    {
+    if let Residence::Filtered(d) = residence {
+        let view = rel.view.as_ref().expect("a filtered view");
         let ncols = view.src.columns().len();
         let dev = Rc::new(mj::DevRel::view_in(d.home, ncols, d.rows, d.in_place).map_err(|e| format!("{e:?}: a filtered view read in place"))?);
         rep.in_place += 1;
@@ -2014,10 +1980,8 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     }
     // A view filtered by constants of a source in a block is read there whole (decision 0353 step 6), as a view the
     // device reads in place is: its constants keys its stage adds.
-    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= mj::MAX_KEYS)
-        && matches!(mode, mj::JOIN | mj::SEMI | mj::ANTI | mj::AGG | mj::WITNESS)
-        && let Some(b) = view.src.in_block().filter(|b| b.rows as usize == view.src.len())
-    {
+    if let Residence::FilteredInBlock(b) = residence {
+        let view = rel.view.as_ref().expect("a filtered view");
         let ncols = view.src.columns().len();
         let dev = Rc::new(mj::DevRel::in_block(&b, ncols).map_err(|e| format!("{e:?}: a filtered relation in its block"))?);
         rep.in_place += 1;
@@ -2030,11 +1994,10 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         index_counted(rel, &ix, rep);
         return Ok((dev, Some(ix), place, consts));
     }
-    let whole = matches!(&rel.view, Some(v) if v.whole() && rel.ndead == 0);
     let n = rel.len() - rel.ndead;
     // A whole view the device reads in place (decision 0353 step 4).
-    let made = match &rel.view {
-        Some(view) if whole => view.src.device_view().filter(|d| d.rows == n),
+    let made = match residence {
+        Residence::Whole(d) => Some(d),
         _ => None,
     };
     let (dev, held): (mj::DevRel, Vector<usize>) = match made.as_ref().map(|d| (d.view, d.in_place.clone(), d.home.clone())) {
@@ -2118,7 +2081,7 @@ pub fn column_stats(cols: &[StatColumn<'_>], k: usize) -> Result<(Vec<ColumnStat
         .map(|c| {
             let StatColumn::Rel(rel, col) = c else { return None };
             // A relation in its block: its column where it lies (decision 0478 step 1). Any other's is gathered.
-            let (b, ncols) = placed(rel)?;
+            let (b, ncols) = super::residence::placed(rel)?;
             let at = owner_col(rel, *col);
             (at < ncols).then(|| mj::DevRel::in_block(&b, ncols).ok().map(|d| (Rc::new(d), at))).flatten()
         })
@@ -2454,7 +2417,7 @@ impl<'p> Run<'p> {
                 let d: &rerail_ukl_rust::join_program::Stage = unsafe { &*(&bare[k] as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() };
                 let whole = match (&s.kind, &self.rels[k]) {
                     // `placed` last: asked of an axis walked on the tape, it solves it (its rows in a block), which no stage reads.
-                    (Kind::Atom { rel, .. }, Some((dev, ix))) if dev.view.is_none() && !dev.is_axis() && !dev.is_live() && dev.dead == 0 && dev.from == 0 && placed(rel).is_some() => {
+                    (Kind::Atom { rel, .. }, Some((dev, ix))) if dev.view.is_none() && !dev.is_axis() && !dev.is_live() && dev.dead == 0 && dev.from == 0 && super::residence::placed(rel).is_some() => {
                         let own = ix.as_ref().is_none_or(|ix| ix.walk() == 0 && std::ptr::eq(ix.of(dev), &**dev));
                         own.then(|| (dev.relation(), ix.as_ref().map_or(0, |ix| ix.index))).filter(|(r, _)| !r.continues())
                     }
@@ -2516,7 +2479,7 @@ impl<'p> Run<'p> {
                     Form::Map => MAP,
                     Form::Stage => 0,
                 }
-                | u64::from(d.auto.is_some()) * AUTO;
+                | (u64::from(d.auto.is_some()) * AUTO);
             let bare = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
             let (stage, r, rf) = match (&self.views[k], &self.rels[k]) {
                 (Some((st, r, rf)), _) => (**st, *r, *rf),
@@ -2624,8 +2587,11 @@ impl<'p> Run<'p> {
         }
         self.bind_records()?;
         let bare = self.bare();
-        let fit = rerail_join_classes::class::fits(&self.descs(&bare), &self.uniq_cols);
-        self.fit = Some(fit.clone());
+        let (form, fit) = {
+            let descs = self.descs(&bare);
+            (rerail_join_classes::class::form_names(&descs), rerail_join_classes::class::fits(&descs, &self.uniq_cols))
+        };
+        self.fit = Some(form);
         match fit {
             Err(why) => {
                 unfit(rep, why);
@@ -2918,7 +2884,7 @@ pub(in crate::code_rule_dsl) fn index_stages(plan: &Plan) -> Vec<(usize, String,
 /// the view's source and its constants, and the columns. Two strata's stages with one key read one index: it is built
 /// once (decision 0730).
 fn ahead_key(rel: &Arc<InRel>, cols: &[usize], mode: u32) -> String {
-    if let Some((b, _)) = placed(rel) {
+    if let Some((b, _)) = super::residence::placed(rel) {
         let by: Vec<usize> = cols.iter().map(|&c| owner_col(rel, c)).collect();
         return format!("block {:p}+{} rows {} by {by:?}", Arc::as_ptr(&b.facts), b.at, b.rows);
     }
@@ -2966,7 +2932,7 @@ fn filtered_in_place(rel: &Arc<InRel>, cols: &[usize]) -> bool {
 
 /// Whether a stage reads `rel` where it lies (`resident`): in its block, or a whole view its directory reads.
 fn read_in_place(rel: &Arc<InRel>) -> bool {
-    if placed(rel).is_some() {
+    if super::residence::placed(rel).is_some() {
         return true;
     }
     match &rel.view {
@@ -3552,7 +3518,14 @@ fn shapes_agree(r: &Run<'_>, j: &JoinRule) {
     let (dev, sf) = (rerail_join_classes::class::shape_name(fit), rerail_join_classes::class::shape_name(&super::class_names(j)));
     let what = match (&dev, &sf) {
         (a, b) if a == b => format!("device.class shape the same: {}", a.as_deref().unwrap_or("none")),
-        _ => format!("device.class shape differs: device {} setfix {}", dev.as_deref().unwrap_or("none"), sf.as_deref().unwrap_or("none")),
+        _ => {
+            let why = |n: &Option<String>, f: &Result<Vec<&str>, String>| match (n, f) {
+                (Some(n), _) => n.clone(),
+                (None, Err(e)) => format!("none ({})", e.chars().take(60).collect::<String>()),
+                (None, Ok(_)) => "none".to_owned(),
+            };
+            format!("device.class shape differs: device {} setfix {}", why(&dev, fit), why(&sf, &super::class_names(j)))
+        }
     };
     crate::code_rule_dsl::prof::count_named_args(format_args!("{what}"), 1);
     #[cfg(any(test, feature = "test-hooks"))]

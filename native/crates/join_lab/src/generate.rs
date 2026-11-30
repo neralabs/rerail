@@ -156,7 +156,7 @@ pub fn built(file: &str) -> Vec<Vec<String>> {
 }
 
 /// The parts that read their site's data (`Site`): a class names each at its site, `Scan<D>`.
-const SITED: &[&str] = &["Scan", "Probe", "Anti", "Semi", "Agg"];
+const SITED: &[&str] = &["Scan", "Probe", "Anti", "Semi", "Agg", "ViewScan", "ViewJoin", "ViewSemi", "ViewAnti", "Witness"];
 
 /// Each shape's name and its class's parts, or why it has none.
 pub type Report = Vec<(String, Result<Vec<&'static str>, String>)>;

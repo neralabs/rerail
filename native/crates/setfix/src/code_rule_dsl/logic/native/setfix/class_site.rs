@@ -28,6 +28,7 @@ use rerail_join_classes::few::Few;
 use rerail_join_classes::parts::{EmitSetup, FilterSetup, KEYS, Keys, MapSetup, Pairs, ProbeSetup, SCAN_COLS, STEPS_MOST, ScanSetup, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as From};
 use rerail_join_classes::site::Site;
+use rerail_join_classes::view::{ViewSetup, WKey, WitnessSetup};
 use rerail_ukl_rust::join_program::Stage as Record;
 use std::cell::{Cell, RefCell};
 
@@ -105,6 +106,81 @@ pub(super) struct Order<'a> {
     pairs: Option<RefCell<Groups>>,
 }
 
+impl Order<'_> {
+    /// The matches of a binding's keys `kv` (the step's, then its range's ends bound by slots), as the walk's probe
+    /// gives them: each live candidate whose key columns `cols` hold its keys, its id (a view's source row tagged), to
+    /// `f` until it returns false.
+    fn probe(&self, kv: &[i64], cols: &[usize], mut f: impl FnMut(u32) -> bool) {
+        let mut st = self.state.borrow_mut();
+        let (last, hints) = &mut *st;
+        let nk = self.keys.len();
+        let key = &kv[..nk];
+        let mut ends = [0i64; SLOTS];
+        let within: Within = self.range.and_then(|r| {
+            let mut e = nk;
+            for end in [r.lo, r.hi].into_iter().flatten() {
+                if let (Key::Slot(s), _) = end {
+                    ends[s] = kv[e];
+                    e += 1;
+                }
+            }
+            r.within(&ends, self.j.cells.as_deref())
+        });
+        let (rows, found) = cands::candidates(self.j, self.src, self.store, key, self.keys, hints, last, u64::MAX, within, false);
+        found.any(|id| {
+            if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == key[i]) {
+                return false;
+            }
+            !f(tagged(rows, id))
+        });
+    }
+}
+
+/// A view as the walk reads it (`Site::View`, a view part's reader): a probe's matches through its step's order
+/// (`Order::probe`), a scan's rows its first step's (`Held`, each window's as it runs), each its step's tests held;
+/// a match's column read where the view lies (`value`).
+pub(super) struct SetfixView<'a> {
+    rows: Rows<'a>,
+    held: Cell<Held<'a>>,
+    order: Option<&'a Order<'a>>,
+    /// The probe's key columns (the step's), then none for its range's ends.
+    cols: Few<usize, KEYS>,
+    tests: &'a [(usize, usize)],
+}
+
+impl SetfixView<'_> {
+    #[inline(always)]
+    fn tested(&self, id: u32) -> bool {
+        self.tests.iter().all(|&(a, b)| value(self.rows, id, a) == value(self.rows, id, b))
+    }
+}
+
+impl rerail_join_classes::view::ViewRead for SetfixView<'_> {
+    fn each(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let o = self.order.expect("a view probe's order");
+        let n = self.cols.len() + o.range.map_or(0, |r| [r.lo, r.hi].iter().flatten().filter(|e| matches!(e.0, Key::Slot(_))).count());
+        o.probe(&kv[..n], &self.cols, |id| !self.tested(id) || f(id));
+    }
+
+    fn scan(&self, _kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let h = self.held.get();
+        for p in 0..SetfixSite::len(h) as u32 {
+            let id = h.id(p);
+            if h.rows.dead(id) || !self.tested(id) {
+                continue;
+            }
+            if !f(id) {
+                return;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, r: u32, col: u32) -> i64 {
+        value(self.rows, r, col as usize)
+    }
+}
+
 /// A window of a level's pairs (`run_pairs`): its left rows' ids, each one's right rows from `at[g]` to `at[g + 1]`.
 #[derive(Default)]
 struct Groups {
@@ -154,6 +230,7 @@ impl Site for SetfixSite {
     type Rel<'a> = Held<'a>;
     type Order<'a> = &'a Order<'a>;
     type Sink<'a> = &'a Sink<'a>;
+    type View<'a> = SetfixView<'a>;
 
     #[inline(always)]
     fn len(r: Held<'_>) -> usize {
@@ -244,35 +321,18 @@ impl Site for SetfixSite {
             }
             return;
         }
-        let mut st = o.state.borrow_mut();
-        let (last, hints) = &mut *st;
         let nk = o.keys.len();
-        let mut key = [0i64; MAX_KEY];
-        let mut ends = [0i64; SLOTS];
+        let mut key = [0i64; KEYS];
         for (j, &p) in at.iter().enumerate() {
-            for (i, k) in key[..nk].iter_mut().enumerate() {
+            for (i, k) in key[..kv.len()].iter_mut().enumerate() {
                 *k = kv.get(i, j);
             }
-            let within: Within = o.range.and_then(|r| {
-                let mut e = nk;
-                for end in [r.lo, r.hi].into_iter().flatten() {
-                    if let (Key::Slot(s), _) = end {
-                        ends[s] = kv.get(e, j);
-                        e += 1;
-                    }
-                }
-                r.within(&ends, o.j.cells.as_deref())
-            });
-            let (rows, found) = cands::candidates(o.j, o.src, o.store, &key[..nk], o.keys, hints, last, u64::MAX, within, false);
-            found.any(|id| {
-                if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == key[i]) {
-                    return false;
-                }
-                pairs.push((p, tagged(rows, id)));
+            o.probe(&key[..kv.len()], &cols[..nk], |id| {
+                pairs.push((p, id));
                 if pairs.is_full() {
                     full(pairs);
                 }
-                first
+                !first
             });
         }
     }
@@ -341,6 +401,16 @@ pub fn set_mode(m: u8) {
     TEST_MODE.store(m, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Each class a check held to the walk since the last take (`take_checked`): its parts' names.
+#[cfg(any(test, feature = "test-hooks"))]
+static CHECKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The classes checks held to the walk since the last take, each its parts' names by commas (a test's).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn take_checked() -> Vec<String> {
+    core::mem::take(&mut *CHECKED.lock().unwrap())
+}
+
 thread_local! {
     /// A check's walk running (`check`): it, and every join it runs, walked.
     static WALK_ONLY: Cell<bool> = const { Cell::new(false) };
@@ -373,6 +443,15 @@ enum Kind {
     Anti,
     Filter,
     Map,
+    /// An atom of a view (or the first, by constants alone), read through the view (`SetfixView`) as the device's
+    /// stage reads it through its reader: a scan, a join, a semi- and an anti-join.
+    ViewScan,
+    ViewJoin,
+    ViewSemi,
+    ViewAnti,
+    /// The rest of the body as one witness per binding (`residence::witness_at`, the device's own choice): its first
+    /// atom's matches, each kept where its probes after hold, until one does.
+    Witness,
 }
 
 impl Kind {
@@ -384,6 +463,11 @@ impl Kind {
             Kind::Anti => "Anti",
             Kind::Filter => "Filter",
             Kind::Map => "Map",
+            Kind::ViewScan => "ViewScan",
+            Kind::ViewJoin => "ViewJoin",
+            Kind::ViewSemi => "ViewSemi",
+            Kind::ViewAnti => "ViewAnti",
+            Kind::Witness => "Witness",
         }
     }
 }
@@ -443,7 +527,14 @@ pub fn class_names(j: &JoinRule) -> std::result::Result<Vec<&'static str>, Strin
 }
 
 pub(super) fn plan(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
-    let p = plan_of(j, cut);
+    // A witness keeps a binding once: a walk that collects makes a row of each of its tail's matches.
+    // A witness keeps a binding once: a walk that collects makes a row of each of its tail's matches. A witness's
+    // first atom probes by its keys: never a class's first part (a scan).
+    let p = plan_of(j, cut).and_then(|p| match p.parts.iter().position(|p| p.kind == Kind::Witness) {
+        Some(0) => Err("a witness first".to_owned()),
+        Some(_) if !cut => Err("a witness, its rows collected".to_owned()),
+        _ => Ok(p),
+    });
     #[cfg(test)]
     if let Err(why) = &p && !why.starts_with(rerail_join_classes::class::UNBUILT) {
         PLANNED.lock().unwrap().insert(format!("unfit {why}"));
@@ -464,6 +555,11 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
     let mut i = 0;
     while i < n {
         let st = &j.steps[i];
+        // The rest as one witness per binding, where the device's plan takes it (`witness_at`).
+        if super::residence::witness_at(j, i) {
+            parts.push(PlanPart { kind: Kind::Witness, step: i, fused: n - i - 1, rec: None });
+            break;
+        }
         let kind = match st {
             Step::Atom { src, neg, binds, keys, tests, .. } => {
                 // A part's setup holds its step's record in place, as far as a stage record's fields go: binds (one
@@ -509,9 +605,20 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
             }
             _ => return Err(format!("a step {}", shape_token(st))),
         };
+        // An atom read through its view, as the device's stage reads it through its reader (`Run::bind_records`): a
+        // view's (an axis's too), or the first step's by constants alone.
+        let kind = match (kind, st) {
+            (Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti, Step::Atom { src, keys, binds, .. }) if viewed(j, i, kind, src, keys, binds) => match kind {
+                Kind::Scan => Kind::ViewScan,
+                Kind::Probe => Kind::ViewJoin,
+                Kind::Semi => Kind::ViewSemi,
+                _ => Kind::ViewAnti,
+            },
+            _ => kind,
+        };
         // A joined atom's filters after it, fused into its row program as the device's stage fuses them.
         let (fused, rec) = match (kind, st) {
-            (Kind::Scan | Kind::Probe, Step::Atom { tests, .. }) if let Some(f) = j.program_fusion(i) => {
+            (Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin, Step::Atom { tests, .. }) if let Some(f) = j.program_fusion(i) => {
                 // SAFETY: a record is plain integers and null pointers: all zeros is one, of no keys, binds or tests.
                 let mut d: Box<Record> = Box::new(unsafe { core::mem::zeroed() });
                 rowcode::encode_program(&mut d, &f, rerail_ukl_rust::join_program::rec::RIGHT)?;
@@ -541,6 +648,22 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
         return Err(format!("{}{}", rerail_join_classes::class::UNBUILT, names.join(",")));
     }
     Ok(plan)
+}
+
+/// Whether step `i`'s atom (its part `kind`, its source `src`, keys `keys` and binds `binds`) is read through its
+/// view, as the device's stage reads it (`Run::bind_records`): its relation read through its view's reader
+/// (`residence`, the device's own choice; an axis's walk is one), or the first step's, a join, by constants alone
+/// (`class::first_by_consts`).
+fn viewed(j: &JoinRule, i: usize, kind: Kind, src: &Src, keys: &[(usize, Key)], binds: &[(usize, usize)]) -> bool {
+    let first_by_consts = i == 0 && kind == Kind::Scan && !binds.is_empty() && !keys.is_empty() && keys.iter().all(|k| matches!(k.1, Key::Const(_)));
+    first_by_consts
+        || match src {
+            Src::In(rel, _) => {
+                let cols: Few<usize, KEYS> = keys.iter().map(|&(c, _)| c).collect();
+                super::residence::residence(j.bound(rel), &cols, true).through_view()
+            }
+            _ => false,
+        }
 }
 
 /// A test's rules' chains, as planned (those of no class built named so).
@@ -653,6 +776,22 @@ fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &JoinRule, b
                     s.prog = fused_prog(r, &keyed(&keys), bound).1;
                 }
             }
+            (Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v), Step::Atom { keys, .. }) => {
+                let range = v.reader().order.and_then(|o| o.range);
+                for (x, y) in v.keys_mut().iter_mut().zip(probe_keys(keys, range, bound).iter()) {
+                    *x = y.0;
+                }
+                if let Some(r) = &pp.rec {
+                    v.set_prog(fused_prog(r, &[], bound).1);
+                }
+            }
+            (Part::Witness(w), Step::Atom { keys, binds, .. }) => {
+                let range = j.ranges.get(pp.step).copied().flatten();
+                for (x, y) in w.keys_mut().iter_mut().zip(probe_keys(keys, range, bound).iter()) {
+                    *x = y.0;
+                }
+                w.set_probe_keys(|m| witness_keys(j, pp.step, binds, pp.step + 1 + m, bound));
+            }
             (Part::Scan(s), _) if let Some(r) = &pp.rec => {
                 let paired = s.prog.binds.last().copied().filter(|b| b.1 == j.nslots);
                 s.prog = fused_prog(r, &[], bound).1;
@@ -721,6 +860,40 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                         p.binds.push((Bind::Read(Read { src: From::Col(cols.len() - 1), doc: false }), j.nslots));
                     }
                     Part::Scan(ScanSetup::new(Held::of(rows0), &cols, p))
+                }
+                (Step::Atom { src, keys, binds, tests, .. }, Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti) => {
+                    let first = k == Kind::ViewScan;
+                    let o = if first { None } else { orders[i].as_ref() };
+                    let (rows, _) = if first { (rows0, cands0.clone()) } else { candidates_of_src(j, src, store) };
+                    let vkeys: Few<Val, 8> = match o {
+                        Some(o) => probe_keys(keys, o.range, &bound).iter().map(|k| k.0).collect(),
+                        None => Few::new(),
+                    };
+                    let exists = matches!(k, Kind::ViewSemi | Kind::ViewAnti);
+                    let (cols, p) = match &pp.rec {
+                        Some(r) => fused_prog(r, &[], &bound),
+                        None => prog(if exists { &[] } else { binds }, &[], 0),
+                    };
+                    let reader = SetfixView { rows, held: Cell::new(Held::of(rows0)), order: o, cols: keys.iter().map(|&(c, _)| c).collect(), tests };
+                    let v = ViewSetup::of(reader, &vkeys, &cols, p, &(0..SLOTS).collect::<Few<usize, SLOTS>>());
+                    match k {
+                        Kind::ViewScan => Part::ViewScan(v),
+                        Kind::ViewJoin => Part::ViewJoin(v),
+                        Kind::ViewSemi => Part::ViewSemi(v),
+                        _ => Part::ViewAnti(v),
+                    }
+                }
+                (Step::Atom { src, keys, binds, tests, .. }, Kind::Witness) => {
+                    let view = |m: usize| {
+                        let Step::Atom { src, keys, tests, .. } = &j.steps[m] else { unreachable!("a witness's atoms (`witness_at`)") };
+                        let o = orders[m].as_ref();
+                        SetfixView { rows: candidates_of_src(j, src, store).0, held: Cell::new(Held::of(rows0)), order: o, cols: keys.iter().map(|&(c, _)| c).collect(), tests }
+                    };
+                    let range = orders[i].as_ref().and_then(|o| o.range);
+                    let vkeys: Few<Val, 8> = probe_keys(keys, range, &bound).iter().map(|k| k.0).collect();
+                    let _ = (src, tests);
+                    let probes = (i + 1..nsteps).map(|m| (view(m), witness_keys(j, i, binds, m, &bound), matches!(j.steps[m], Step::Atom { neg: true, .. })));
+                    Part::Witness(WitnessSetup::of(view(i), &vkeys, probes.collect::<Vec<_>>()))
                 }
                 (Step::Atom { src, keys, binds, tests, .. }, _) => {
                     let o = orders[i].as_ref().expect("an atom's order");
@@ -842,9 +1015,12 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         let mut at = 0u32;
         while at < n {
             let w = (n - at).min(window);
-            if let Part::Scan(s) = &mut parts[0] {
-                // The rows the first step's read gave (a view's probe may give its source's).
-                s.rel = if listed { Held { rows, lo: 0, n: w, ids: Some((ids[at as usize..].as_ptr(), w)), pairs: false, _rows: core::marker::PhantomData } } else { Held { rows, lo: lo + at, n: w, ids: None, pairs: false, _rows: core::marker::PhantomData } };
+            // The rows the first step's read gave (a view's probe may give its source's).
+            let window = if listed { Held { rows, lo: 0, n: w, ids: Some((ids[at as usize..].as_ptr(), w)), pairs: false, _rows: core::marker::PhantomData } } else { Held { rows, lo: lo + at, n: w, ids: None, pairs: false, _rows: core::marker::PhantomData } };
+            match &mut parts[0] {
+                Part::Scan(s) => s.rel = window,
+                Part::ViewScan(v) => v.reader().held.set(window),
+                _ => unreachable!("a class's first part a scan"),
             }
             let counts: [Cell<u64>; STEPS_MOST] = Default::default();
             if !rerail_join_classes::classes::run(&parts, &counts, &clock, &emit) {
@@ -943,6 +1119,21 @@ fn step_counts(plan: &Plan, parts: &[Part<'_, SetfixSite>], counts: &[Cell<u64>;
         seen[k] = now;
     }
     work
+}
+
+/// A witness's probe's keys (step `m`'s, of a witness at step `i` whose first atom binds `binds`), as its stage's
+/// record holds them (`witness_stage`): a constant, or a slot `bound` presets, as its value; a slot bound before `i`
+/// as its slot; one the first atom binds as its candidate's column; then its range's ends bound by slots (as the
+/// walk's probe reads them, `Order::range`).
+fn witness_keys(j: &JoinRule, i: usize, binds: &[(usize, usize)], m: usize, bound: &[(usize, i64)]) -> Few<WKey, 8> {
+    let Step::Atom { keys, .. } = &j.steps[m] else { unreachable!("a witness's atoms") };
+    let key = |k: Key| match val(k, bound) {
+        Val::Const(v) => WKey::Const(v),
+        Val::Slot(s) if j.steps[..i].iter().any(|st| super::residence::binds_slot(st, s)) => WKey::Slot(s),
+        Val::Slot(s) => WKey::Col(binds.iter().find(|&&(_, x)| x == s).expect("a witness's key bound before it or by its first atom (`witness_at`)").0 as u32),
+    };
+    let ends = j.ranges.get(m).copied().flatten().into_iter().flat_map(|r| [r.lo, r.hi]).flatten().filter(|e| matches!(e.0, Key::Slot(_))).map(|e| e.0);
+    keys.iter().map(|&(_, k)| k).chain(ends).map(key).collect()
 }
 
 /// A probe's keys' relation columns, in order (a fused part's program reads its columns after them).
@@ -1155,6 +1346,8 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
         }
     }
     crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class checked: {}{}", plan.names().join(","), if paired.is_some() { " (pairs)" } else { "" }), 1);
+    #[cfg(any(test, feature = "test-hooks"))]
+    CHECKED.lock().unwrap().push(plan.names().join(","));
     Some(Ok(wn))
 }
 
