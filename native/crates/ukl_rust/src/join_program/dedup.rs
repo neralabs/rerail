@@ -177,7 +177,7 @@ impl SplitAt {
         let shards = if cx.d.seen == 0 {
             0
         } else {
-            let bytes = (u64::from(cx.d.hmask) + 1) * 4 * u64::from(dedup_lanes::slot_words(cx.d.sorted >> 4));
+            let bytes = (u64::from(cx.d.hmask) + 1) * 4 * u64::from(dedup_lanes::slot_words(codec(cx.d)));
             (bytes / SHARD_BYTES).min(u64::from(n / 8)).min(u64::from(PARTS_MAX)) as u32
         };
         // Its shards' parts a power of two at most theirs.
@@ -455,6 +455,53 @@ impl<const SLOT: u32> Within<RowKeys<SLOT>> for Claim {
     }
 }
 
+/// Rows `x0..x1`'s hashes kept where split `S` keeps them (`Split::hashes`): their low halves, then their high, by row;
+/// and the hash pass's estimates (`hash_stats`).
+unsafe fn keep_hashes<const SLOT: u32, S: Split>(cx: &Cx, x0: u32, x1: u32) {
+    let n = cx.n();
+    let (lo, hi) = S::hashes(cx);
+    let (mut x, end) = (x0.min(n), x1.min(n));
+    let first = x;
+    while x < end {
+        let m = (end - x).min(N as u32);
+        let rows = Rows::<N>::of(cx.d, cx.t, x, m, SLOT, cx.key);
+        let (l, h) = (rows.lo().to_array(), rows.fp().to_array());
+        core::ptr::copy_nonoverlapping(l.as_ptr(), lo.add(x as usize), m as usize);
+        core::ptr::copy_nonoverlapping(h.as_ptr(), hi.add(x as usize), m as usize);
+        x += m;
+    }
+    hash_stats(cx, lo, hi, first, end);
+}
+
+/// Each rule's rows distinct, and one rule into the head (`DEDUP_PROVEN`, the host's `makes_distinct_rows`): every
+/// candidate its key's first. No places claimed or cleared; its hashes kept for its held probe and its placing.
+pub(super) struct Proven;
+
+impl<const SLOT: u32> Within<RowKeys<SLOT>> for Proven {
+    unsafe fn clear(_: &Cx, _: u32, _: u32) {}
+    unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
+        keep_hashes::<SLOT, S>(cx, x0, x1);
+    }
+    #[inline(always)]
+    unsafe fn firsts(_: &Cx, _: u32, n: u32) -> Lanes {
+        first_lanes(n)
+    }
+}
+
+/// Every candidate the same row (`DEDUP_ONE`: a head of constants): its first alone kept. As `Proven`, no places.
+pub(super) struct One;
+
+impl<const SLOT: u32> Within<RowKeys<SLOT>> for One {
+    unsafe fn clear(_: &Cx, _: u32, _: u32) {}
+    unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
+        keep_hashes::<SLOT, S>(cx, x0, x1);
+    }
+    #[inline(always)]
+    unsafe fn firsts(_: &Cx, x: u32, n: u32) -> Lanes {
+        first_lanes(n.min(u32::from(x == 0)))
+    }
+}
+
 /// The rows' packed keys, sorted by the program's radix passes: a key is its run's first where it is not the one
 /// before it.
 pub(super) struct Sort;
@@ -607,10 +654,26 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     // the program's, no time).
     if prof {
         let now = crate::stage_prof::counts();
-        let read = cx.d.seen.min(3) | u32::from(cx.d.sorted & 15 == 1) << 2 | cx.d.ncols.min(15) << 4 | (cx.d.sorted >> 4).min(3) << 8;
+        let read = prof_read(cx.d);
         crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
         crate::stage_prof::add(PROF_HELD, read, now, held);
     }
+}
+
+/// A dedup's codec (`SET_*`: its `sorted` word's bits 4..8) and method (bits 0..4: 0 claim, 1 sort, 2 parts by hash,
+/// 3 `Proven`, 4 `One`; the kernels' `dedup_method`).
+#[inline(always)]
+pub(super) fn codec(d: &Words) -> u32 {
+    (d.sorted >> 4) & 15
+}
+pub(super) const DEDUP_PROVEN: u32 = 3;
+pub(super) const DEDUP_ONE: u32 = 4;
+
+/// A dedup's read word in `stage_prof`: held through a map (`seen`) at bits 0..2, sorted at 2, split at 3, its columns
+/// at 4..8, its codec at 8..10, its method at 12..16.
+pub(super) fn prof_read(d: &Words) -> u32 {
+    let m = d.sorted & 15;
+    d.seen.min(3) | u32::from(m == 1) << 2 | u32::from(m == 2) << 3 | d.ncols.min(15) << 4 | codec(d).min(3) << 8 | m << 12
 }
 
 /// `stage_prof`'s kinds for a mark's firsts and held hits (past the program's item kinds).
@@ -738,18 +801,8 @@ impl<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<SLOT>>> SetDedu
             }
             // Its rows' hashes kept, and its parts counted.
             PK_DEDUP_CLAIM => {
-                let (mut x, end) = (t0.min(n), t1.min(n));
-                let x0 = x;
-                while x < end {
-                    let m = (end - x).min(N as u32);
-                    let rows = Rows::<N>::of(cx.d, cx.t, x, m, SLOT, cx.key);
-                    let (lo, hi) = (rows.lo().to_array(), rows.fp().to_array());
-                    core::ptr::copy_nonoverlapping(lo.as_ptr(), sp.lo.add(x as usize), m as usize);
-                    core::ptr::copy_nonoverlapping(hi.as_ptr(), sp.hi.add(x as usize), m as usize);
-                    x += m;
-                }
-                hash_stats(cx, sp.lo, sp.hi, x0, end);
-                let h = hist(&sp, x0, end);
+                keep_hashes::<SLOT, ByHash>(cx, t0, t1);
+                let h = hist(&sp, t0.min(n), t1.min(n));
                 for p in 0..sp.parts as usize {
                     if h[p] > 0 {
                         super::at(sp.counts.add(p)).fetch_add(h[p], Ordering::Relaxed);
@@ -847,7 +900,7 @@ unsafe fn mark_part<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<
     count_held(cx, held);
     if prof && !rows.is_empty() {
         let now = crate::stage_prof::counts();
-        let read = cx.d.seen.min(3) | 8 | cx.d.ncols.min(15) << 4 | (cx.d.sorted >> 4).min(3) << 8;
+        let read = prof_read(cx.d);
         crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
         crate::stage_prof::add(PROF_HELD, read, now, held);
     }
@@ -856,7 +909,13 @@ unsafe fn mark_part<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<
 /// Phase `kind` of the dedup `cx` describes, for items `t0..t1`: its combination chosen by its words (the table in
 /// this module's comment), once a range.
 pub(super) unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
-    match (cx.d.sorted & 15, cx.d.sorted >> 4, cx.d.seen != 0) {
+    match (cx.d.sorted & 15, codec(cx.d), cx.d.seen != 0) {
+        (DEDUP_PROVEN, SET_P32, true) => Dedup::<Packed32, Whole, Proven, Map>::phase(kind, cx, t0, t1),
+        (DEDUP_PROVEN, SET_P64, true) => Dedup::<Packed64, Whole, Proven, Map>::phase(kind, cx, t0, t1),
+        (DEDUP_PROVEN, _, true) => Dedup::<IdFp, Whole, Proven, Map>::phase(kind, cx, t0, t1),
+        (DEDUP_ONE, SET_P32, true) => Dedup::<Packed32, Whole, One, Map>::phase(kind, cx, t0, t1),
+        (DEDUP_ONE, SET_P64, true) => Dedup::<Packed64, Whole, One, Map>::phase(kind, cx, t0, t1),
+        (DEDUP_ONE, _, true) => Dedup::<IdFp, Whole, One, Map>::phase(kind, cx, t0, t1),
         (0, _, false) => Dedup::<IdFp, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
         (0, SET_P32, true) => Dedup::<Packed32, Whole, Claim, Map>::phase(kind, cx, t0, t1),
         (0, SET_P64, true) => Dedup::<Packed64, Whole, Claim, Map>::phase(kind, cx, t0, t1),

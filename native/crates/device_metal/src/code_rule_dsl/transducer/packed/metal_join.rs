@@ -465,7 +465,7 @@ fn probed<'r>(rel: &'r DevRel, index: Option<&'r DevIndex>) -> &'r DevRel {
 
 /// The fewest rows a dedup is split for: `SPLIT_ROWS`, or a test build's `RERAIL_SPLIT_ROWS` (1: every dedup on the
 /// CPU, so the device's tests run the split).
-fn split_rows() -> usize {
+pub(in crate::code_rule_dsl) fn split_rows() -> usize {
     #[cfg(feature = "test-hooks")]
     if let Some(n) = std::env::var("RERAIL_SPLIT_ROWS").ok().and_then(|v| v.parse().ok()) {
         return n;
@@ -474,7 +474,7 @@ fn split_rows() -> usize {
 }
 
 /// Whether the join programs run on the CPU here (its Rust, `rerail_ukl_rust::join_program`).
-fn join_on_cpu() -> bool {
+pub(in crate::code_rule_dsl) fn join_on_cpu() -> bool {
     matches!(rerail_accel_gpu::gpu::join::device(), Ok(rerail_device::device::Device::Cpu(_)))
 }
 
@@ -2962,16 +2962,21 @@ impl Batch {
                 for (w, v) in [(26, r.at), (28, r.rows_at()), (30, map.at as u64)] {
                     (d[w], d[w + 1]) = (v as u32, (v >> 32) as u32);
                 }
-                // Its codec (decision 0747, step 3): in its method word's bits 4 on, a packed one's key its `HeadKeyP`.
+                // Its codec (decision 0747, step 3): in its method word's bits 4 on, a packed one's key its `HeadKeyP`;
+                // its method, its selector's (step 5), in bits 0..4.
                 assert_eq!(map.codec != SET_IDFP, map.key.is_some(), "a packed map's key");
-                d[25] |= map.codec << 4;
+                d[25] |= map.codec << 4 | map.method.bits();
                 Some((r, bound(map.home)?))
             }
             None => None,
         };
         // Split by its hashes (decision 0747, `Dedup<Cols, ByHash, Table, _>`): on the CPU, where its rows are many, its
-        // parts each one thread's.
-        let split = key.is_none() && table.room() >= split_rows() && join_on_cpu();
+        // parts each one thread's. A set head's as its selector chose (`LatMap::method`). Its scratch and its mark's
+        // threads are a split's (`h_place`, `Job::part`).
+        let split = key.is_none() && match held {
+            Some((_, map)) => map.method == SetMethod::Split,
+            None => table.room() >= split_rows() && join_on_cpu(),
+        };
         if split {
             d[25] |= 2;
         }
@@ -2983,6 +2988,9 @@ impl Batch {
             assert!((0..cols.len() as u32).all(|c| k.parts.iter().any(|p| p.0 == c)), "a sorted dedup's every column in its key");
             assert!(held.is_none(), "a sorted dedup less a map's rows");
         }
+        // Its method as its words hold it, the one its scratch and its mark's threads are sized for: a split's words
+        // with a claim's scratch overran it (decision 0747, step 5).
+        assert_eq!(d[25] & 15 == 2, split, "a dedup's words' method, its scratch's");
         // Less a bitmap's rows (`HeldBits`): its index bits in the map's mask word, its place in its block.
         let bb = match bits {
             Some(hb) => {
@@ -6961,6 +6969,34 @@ pub(in crate::code_rule_dsl) struct LatMap<'a> {
     /// packed one, its rows packed by `key` (`set_codec`).
     pub(in crate::code_rule_dsl) codec: u32,
     pub(in crate::code_rule_dsl) key: Option<&'a SortKey>,
+    /// A set head's dedup's method, its selector's (`SetMethod`).
+    pub(in crate::code_rule_dsl) method: SetMethod,
+}
+
+/// A set head's dedup's method, as its selector chose it (decision 0747, step 5: `setfix::device::choose`): its words'
+/// `sorted` bits 0..4 (the join program's `dedup::DEDUP_*`, the kernels' `dedup_method`). `Claim`: a table of places
+/// every candidate claims; `Split`: parts by its hashes, each one thread's (the CPU's); `Proven`: every candidate its
+/// key's first (each rule's rows distinct, one rule into the head); `One`: its first candidate alone (every row the
+/// same). The last two claim nothing: their hashes are kept for their held probe and their placing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::code_rule_dsl) enum SetMethod {
+    #[default]
+    Claim,
+    Split,
+    Proven,
+    One,
+}
+
+impl SetMethod {
+    /// Its words' `sorted` bits.
+    fn bits(self) -> u32 {
+        match self {
+            SetMethod::Claim => 0,
+            SetMethod::Split => 2,
+            SetMethod::Proven => 3,
+            SetMethod::One => 4,
+        }
+    }
 }
 
 /// A set head's map's codecs (the kernels' `SET_*`, the join program's `dedup_lanes::SET_*`): a row id and its hash's
@@ -6974,10 +7010,10 @@ pub(in crate::code_rule_dsl) fn set_slot(codec: u32) -> usize {
     if codec == SET_P32 { 1 } else { 2 }
 }
 
-/// A set head's map's codec for its key `key` (its bounds' packing, `HeadKey`): packed where its index fits 31 bits or
-/// 63, else a row id and its fingerprint.
-pub(in crate::code_rule_dsl) fn set_codec(key: Option<&SortKey>) -> u32 {
-    match key.map(SortKey::index_bits) {
+/// A set head's map's codec for its packed key's bits `bits` (its bounds' packing, `HeadKey`): packed where they fit 31
+/// or 63, else (none) a row id and its fingerprint.
+pub(in crate::code_rule_dsl) fn set_codec(bits: Option<u32>) -> u32 {
+    match bits {
         Some(b) if b <= 31 => SET_P32,
         Some(b) if b <= 63 => SET_P64,
         _ => SET_IDFP,

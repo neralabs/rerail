@@ -775,6 +775,163 @@ head v0 v2");
         (r.rows, r.rounds)
     }
 
+    /// A set dedup's facts with none that chooses (decision 0747, step 5): one table, a row id and fingerprint a place.
+    fn no_facts() -> super::DedupFacts {
+        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, batch_rows: 0, on_cpu: false }
+    }
+
+    /// Each fact of a set dedup's changes its choice, the others unchanged (decision 0747, step 5: a test per fact).
+    #[test]
+    fn a_set_dedups_held_bitmap_chooses_its_sort() {
+        use super::DedupMethod::*;
+        assert_eq!(super::choose(&no_facts()).method, Whole);
+        assert_eq!(super::choose(&super::DedupFacts { bitmap: true, ..no_facts() }).method, BitmapSort);
+    }
+
+    #[test]
+    fn a_set_dedups_one_row_a_round_chooses_one() {
+        use super::DedupMethod::*;
+        assert_eq!(super::choose(&super::DedupFacts { at_most_one: true, ..no_facts() }).method, One);
+    }
+
+    #[test]
+    fn a_set_dedups_rows_made_once_choose_proven() {
+        use super::DedupMethod::*;
+        assert_eq!(super::choose(&super::DedupFacts { proven: true, ..no_facts() }).method, Proven);
+    }
+
+    #[test]
+    fn a_set_dedups_key_bits_choose_its_codec() {
+        assert_eq!(super::choose(&no_facts()).codec, super::mj::SET_IDFP);
+        assert_eq!(super::choose(&super::DedupFacts { key_bits: Some(20), ..no_facts() }).codec, super::mj::SET_P32);
+        assert_eq!(super::choose(&super::DedupFacts { key_bits: Some(40), ..no_facts() }).codec, super::mj::SET_P64);
+    }
+
+    #[test]
+    fn a_set_dedups_large_round_chooses_parts_on_the_cpu() {
+        use super::DedupMethod::*;
+        let cpu = super::DedupFacts { on_cpu: true, ..no_facts() };
+        assert_eq!(super::choose(&cpu).method, Whole);
+        assert_eq!(super::choose(&super::DedupFacts { batch_rows: usize::MAX, ..cpu }).method, ByHash);
+    }
+
+    #[test]
+    fn a_set_dedups_large_round_on_a_gpu_is_one_table() {
+        use super::DedupMethod::*;
+        let large = super::DedupFacts { batch_rows: usize::MAX, ..no_facts() };
+        assert_eq!(super::choose(&large).method, Whole);
+        assert_eq!(super::choose(&super::DedupFacts { on_cpu: true, ..large }).method, ByHash);
+    }
+
+    /// A component of `e`'s rows (`seed`: them into `q`) and one join rule of `step` (its delta `d0`): `q`'s rows,
+    /// sorted, and its set head's dedups as chosen (`take_chosen`), or none where the device is not here.
+    fn one_rule_component(name: &str, e: &[(i64, i64)], step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>)> {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return None;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE q (c0, c1);").unwrap();
+        for &(a, b) in e {
+            db.execute("INSERT INTO e VALUES (?1, ?2)", [a, b]).unwrap();
+        }
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let seed = format!("pos {et} v0 v1\nhead v0 v1");
+        let spec = [format!("name {name}"), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(step))];
+        super::take_chosen();
+        super::super::open(&db, &spec.join("\n")).unwrap();
+        super::super::run(&db, name, 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        super::super::close(&db, name).unwrap();
+        let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        rows.sort_unstable();
+        Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect()))
+    }
+
+    /// A table of small values, each row twice and side by side (`(i, i + 1)` for `i < 40`), seeded on the CPU's join
+    /// program (`RERAIL_GPU=cpu`, `RERAIL_CPU_JOINS=program`): its seed's dedup sorted (`Dedup<Bitmap, Whole, Sort,
+    /// Bits>`), its keys' firsts each lane's against the key before it, the batch's first lanes too. Its rows, each once.
+    #[test]
+    fn a_sorted_dedups_first_lanes_keep_each_key_once_on_the_cpus_program() {
+        // SAFETY: this test's process alone (nextest runs each test in its own), before its device is opened.
+        unsafe {
+            std::env::set_var("RERAIL_GPU", "cpu");
+            std::env::set_var("RERAIL_CPU_JOINS", "program");
+        }
+        let e: Vec<(i64, i64)> = (0..40i64).flat_map(|i| [(i, i + 1), (i, i + 1)]).collect();
+        let Some((rows, chosen)) = one_rule_component("sorted_firsts", &e, "pos d0 v0 v1\nhead v0 v1") else { return };
+        assert!(chosen.first().is_some_and(|c| c.contains("Bitmap")), "its seed's dedup sorted: {chosen:?}");
+        let mut want = e.clone();
+        want.dedup();
+        assert_eq!(rows, want, "each row once");
+    }
+
+    /// A rule that binds no slot its head does not keep (`q(y, x) :- q(x, y)`): its rows made once each, its dedup
+    /// `Proven` (no places claimed), its rows held probed. Its rows: `e`'s and their swaps.
+    #[test]
+    fn a_set_heads_swap_rule_is_proven_and_its_rows_are_the_cpus() {
+        let e: Vec<(i64, i64)> = (0..3000i64).map(|i| (i * 7 + 1, i * 13 + 2)).collect();
+        let Some((rows, chosen)) = one_rule_component("swap", &e, "pos d0 v0 v1\nhead v1 v0") else { return };
+        let mut want: Vec<(i64, i64)> = e.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
+        want.sort_unstable();
+        want.dedup();
+        // Its seed's program (a table's rows, which may repeat) claims; its rule's, proven.
+        assert!(chosen.len() >= 2 && !chosen[0].contains("Proven") && chosen[1..].iter().all(|c| c.contains("Proven")), "chosen: {chosen:?}");
+        assert_eq!(rows, want);
+    }
+
+    /// A rule whose head is constants (`q(5, 6) :- q(x, y)`): one row a round, its dedup `One` (its first candidate
+    /// alone, probed). Its rows: `e`'s and the one.
+    #[test]
+    fn a_set_heads_rule_of_constants_is_one_and_its_rows_are_the_cpus() {
+        let e: Vec<(i64, i64)> = (0..3000i64).map(|i| (i * 7 + 1, i * 13 + 2)).collect();
+        let Some((rows, chosen)) = one_rule_component("consts", &e, "pos d0 v0 v1\nhead i:5 i:6") else { return };
+        let mut want = e.clone();
+        want.push((5, 6));
+        want.sort_unstable();
+        // Its seed's program (a table's rows, which may repeat) claims; its rule's, one row.
+        assert!(chosen.len() >= 2 && !chosen[0].contains("Proven") && chosen[1..].iter().all(|c| c.contains(", One,")), "chosen: {chosen:?}");
+        assert_eq!(rows, want);
+    }
+
+    /// A round of 64000 candidates, half of them twice (32 sources, each to two hubs, each hub to the same 1000
+    /// targets): on the CPU (`RERAIL_GPU=cpu`), its dedup split by its selector (`ByHash`, every round's:
+    /// `RERAIL_SPLIT_ROWS=1`; a program's room is its guess), 8 parts, its scratch and its mark's threads a split's.
+    /// Its rows the closure's, each once.
+    #[test]
+    fn a_set_heads_round_of_many_parts_is_its_closure() {
+        // SAFETY: this test's process alone (nextest runs each test in its own).
+        unsafe { std::env::set_var("RERAIL_SPLIT_ROWS", "1") };
+        let (hubs, targets) = ([1_000_000i64, 1_000_001], 2_000_000i64..2_001_000);
+        let mut e: Vec<(i64, i64)> = (0..32i64).flat_map(|s| hubs.map(|h| (s, h))).collect();
+        e.extend(hubs.iter().flat_map(|&h| targets.clone().map(move |t| (h, t))));
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let Some((rows, chosen)) = one_rule_component("parts", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
+        let mut want = e.clone();
+        want.extend((0..32i64).flat_map(|s| targets.clone().map(move |t| (s, t))));
+        want.sort_unstable();
+        if super::mj::join_on_cpu() {
+            assert!(chosen.iter().any(|c| c.contains("ByHash")), "chosen: {chosen:?}");
+        }
+        assert_eq!(rows.len(), want.len(), "the closure's rows, each once");
+        assert_eq!(rows, want);
+    }
+
+    /// A rule that binds a slot its head drops (the closure's `q(x, z) :- q(x, y), e(y, z)`): two bindings may make one
+    /// row, so not `Proven`, its rows claimed.
+    #[test]
+    fn a_set_heads_closure_is_not_proven() {
+        let e: Vec<(i64, i64)> = (0..200i64).map(|i| (i, i + 1)).chain((0..198).map(|i| (i, i + 2))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let Some((rows, chosen)) = one_rule_component("closure", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
+        assert!(!chosen.is_empty() && chosen.iter().all(|c| !c.contains("Proven") && !c.contains("One")), "chosen: {chosen:?}");
+        let want: Vec<(i64, i64)> = (0..200i64).flat_map(|a| (a + 1..=200).map(move |b| (a, b))).collect();
+        assert_eq!(rows, want);
+    }
+
     /// An own column of made texts (decision 0307) keyed by a constant and by a symbol, beside a node: probed by the
     /// node, the column compared with each as texts. Its rows are the CPU's.
     #[test]

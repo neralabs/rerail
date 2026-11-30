@@ -2172,7 +2172,16 @@ UKL_INLINE uint32_t fingerprint(uint64_t h) {
 #define SET_P64 2u
 #define SET_HIGH 0x80000000u
 UKL_INLINE uint32_t set_slot(uint32_t codec) { return codec == SET_P32 ? 1u : 2u; }
-UKL_INLINE uint32_t dedup_codec(DedupP d) { return d->sorted >> 4; }
+UKL_INLINE uint32_t dedup_codec(DedupP d) { return (d->sorted >> 4) & 15u; }
+
+// A dedup's method (its `sorted` word's bits 0..4, decision 0747, step 5: the host's selector's): 0 a claim of places,
+// 1 sorted keys, 2 parts by hash (the CPU's), and two that claim nothing, their hashes kept for their held probe and
+// their placing: `DEDUP_PROVEN`, every candidate its key's first (each rule's rows distinct and one rule into its
+// head, `setfix::device::makes_distinct_rows`); `DEDUP_ONE`, its first candidate alone (every row the same: a head of
+// constants).
+#define DEDUP_PROVEN 3u
+#define DEDUP_ONE 4u
+UKL_INLINE uint32_t dedup_method(DedupP d) { return d->sorted & 15u; }
 
 // A row's packed key (`SET_P32`, `SET_P64`): `held_index` of its values in the dedup's columns.
 UKL_INLINE uint64_t set_pack(DedupP d, Longs T, JSPACE const HeadKeyP* p, uint32_t x)
@@ -2282,6 +2291,8 @@ UKL_INLINE void dedup_clear_one(JSPACE uint32_t* P, JSPACE const uint32_t* total
     if (rows != 0u && st[ST_HASHED] != 0u && t < step) {
         for (uint32_t r = t; r < 256u; r += step) st[ST_REG + r] = 0u;
     }
+    // A method that claims no places clears none.
+    if (dedup_method(d) >= DEDUP_PROVEN) return;
     uint32_t mask = dedup_mask(totals, d);
     for (uint32_t k = 0; k < 4u; k++) {
         uint64_t i = 4ul * (uint64_t)t + k;
@@ -2303,6 +2314,7 @@ UKL_INLINE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE u
         hll_add(st, (uint32_t)h, fingerprint(h));
         if (st[ST_HFW] != 0u && filter_may(held_filter(st), st[ST_HFW], (uint32_t)h, fingerprint(h))) ukl_atomic_add(&st[ST_MAY], 1u);
     }
+    if (dedup_method(d) >= DEDUP_PROVEN) return;
     uint32_t at = (uint32_t)h & mask;
     // Bounded: a place at a time.
     for (uint32_t k = 0; k <= mask; k++) {
@@ -2390,9 +2402,14 @@ UKL_INLINE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE co
     if (x > d->cap) return;
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
     if (x >= n) { counts[x] = 0; return; }
-    // Its place (its claim's) holds the least of its equal rows.
-    uint32_t at = P[d->places + x];
-    uint32_t keep = (uint32_t)(at != NONE && P[at] == x);
+    // Its place (its claim's) holds the least of its equal rows; a method that claims none, every row or the first.
+    uint32_t method = dedup_method(d), keep;
+    if (method == DEDUP_PROVEN) keep = 1u;
+    else if (method == DEDUP_ONE) keep = (uint32_t)(x == 0u);
+    else {
+        uint32_t at = P[d->places + x];
+        keep = (uint32_t)(at != NONE && P[at] == x);
+    }
     if (keep != 0u && d->seen != 0u && dedup_held(T, P, R, HB, hk, d, x)) { keep = 0u; ukl_atomic_add(&st[ST_HELD], 1u); }
     counts[x] = keep;
 }
