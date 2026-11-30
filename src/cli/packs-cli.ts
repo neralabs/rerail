@@ -11,7 +11,8 @@ import { parseArguments } from "../daemon/daemon.js";
 import { shellWord } from "../engine/command-line.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
-import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
+import { physicalPath } from "../engine/catalog/checkout-control.js";
+import { repositoryIdentityLocation, repositoryName, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { checkoutStatus, lookupCheckout, lookupCheckoutAt } from "../engine/catalog/repository-registry.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
@@ -413,18 +414,29 @@ type Placement =
 type Holder = { readonly checkout: CheckoutContext } | { readonly root: string };
 
 /**
+ * What holds the folder at `location` (`checkoutHolding`): a checkout Rerail knows, the top folder of the Git
+ * repository it does not know that Git places it in, or `"outside"` for a folder outside Git it has not recorded, whose
+ * parent is asked next. Nothing holds a folder Git gave no answer for, nor one of a linked worktree whose Git folder is
+ * gone: its repository cannot be told, and no parent is taken in its place.
+ */
+function holderAt(database: RerailDatabase, location: RepositoryIdentityLocation): Holder | "outside" | undefined {
+  if (location.unanswered !== undefined) return undefined;
+  const checkout = lookupCheckoutAt(database, location);
+  if (checkout !== undefined) return { checkout };
+  if (location.git) return { root: physicalPath(location.workspaceRoot) };
+  return location.gitFolderGone === true ? undefined : "outside";
+}
+
+/**
  * What holds `path`. Inside Git that is the checkout Git places it in, known to Rerail or not: a folder in a clone or
  * submodule Rerail does not know is that repository's, never the one around it. Outside Git `lookupCheckout` takes a
  * folder for its own checkout, so the nearest parent folder Rerail recorded as one holds it, up to the first folder Git
- * places. Nothing holds a folder outside every checkout, nor one Git gave no answer for: no parent is taken in its place.
+ * places. Each folder up to that one is placed by Git, as `lookupCheckout` places it.
  */
 function checkoutHolding(database: RerailDatabase, path: string): Holder | undefined {
   for (let folder = path; ; folder = dirname(folder)) {
-    const location = repositoryIdentityLocation(folder);
-    if (location.unanswered !== undefined) return undefined;
-    const checkout = lookupCheckoutAt(database, location);
-    if (checkout !== undefined) return { checkout };
-    if (location.git) return { root: location.workspaceRoot };
+    const holder = holderAt(database, repositoryIdentityLocation(folder));
+    if (holder !== "outside") return holder;
     if (dirname(folder) === folder) return undefined;
   }
 }
