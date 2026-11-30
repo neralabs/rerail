@@ -620,7 +620,8 @@ fn the_pack_holds_the_converters_run_over_every_authored_file() {
         }
     }
     // Each merged program's `.global library …` names exactly the library relations it uses: none it does not use, and
-    // every relation it uses that the files its authored file includes declare.
+    // every relation it uses that the files its authored file includes declare. The pack's copy is compared with it
+    // below, line and all: the line decides which relations a combined run shares (`plan::corpus::scoping`).
     for (id, c) in &run {
         let file = authored().join(format!("{id}.rerail"));
         if !file.exists() {
@@ -637,14 +638,10 @@ fn the_pack_holds_the_converters_run_over_every_authored_file() {
         }
     }
     assert!(errors.is_empty(), "the merged programs' library lines:\n{}", errors.join("\n"));
-    // What the pack holds is compared without the `.global library` line: it is derived from the program (checked
-    // above), and an edit of an included library's relations no other rule reaches changes nothing else.
-    let compared = |text: &String| text.lines().filter(|l| !l.starts_with(&format!(".{} {}", crate::code_rule_dsl::logic::front::GLOBAL, crate::code_rule_dsl::logic::front::LIBRARY))).collect::<Vec<_>>().join("\n");
-    let stale: Vec<&String> =
-        fresh.keys().chain(committed.keys()).collect::<BTreeSet<_>>().into_iter().filter(|name| fresh.get(*name).map(compared) != committed.get(*name).map(compared)).collect();
+    let stale: Vec<&String> = fresh.keys().chain(committed.keys()).collect::<BTreeSet<_>>().into_iter().filter(|name| fresh.get(*name) != committed.get(*name)).collect();
     assert!(
         stale.is_empty(),
-        "{} differs from the converter's run (missing, extra or stale): {stale:?}. The pack's test data stays out of git: run `cargo test --lib convert_the_data_layer_pack -- --ignored`, which writes the run into the pulled data, then stage each file that differs under the tool-pack's `publish/` (packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/) for the publish workflow (docs/upstream.md, \"Publishing pack data\")",
+        "{} differs from the converter's run (missing, extra or stale): {stale:?}. The pack's test data stays out of git: run `cargo test --lib convert_the_data_layer_pack -- --ignored`, which writes the run into the pulled data, then `npm run fixtures:stage -- --pack data-layer --tool lint`, which stages each file that differs under the tool-pack's `publish/`, for the publish workflow (docs/upstream.md, \"Publishing pack data\")",
         out.display()
     );
 }
@@ -2236,13 +2233,15 @@ violation("{TARGET_ID}", "required-contracts", "SPTA001", p, 1) :- in_scope(d), 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A merged program's `.global library …` keeps only the relations it still uses (`library_line_used`): reading the
-/// authored file listed every relation its includes declare, and the line went with any edit of them.
+/// A merged program's `.global library …` keeps only the relations it still uses, sorted (`library_line_used`): reading
+/// the authored file listed every relation its includes declare, in their order, and the line went with any edit of them.
 #[test]
 fn a_merged_programs_library_line_names_only_the_relations_it_uses() {
-    let mut prog = crate::code_rule_dsl::logic::rr::parse(".decl a(x: symbol)\n.decl v(x: symbol)\nv(x) :- a(x).\n.output v\n").unwrap();
-    prog.settings.push((crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), format!("{} a, b, c", crate::code_rule_dsl::logic::front::LIBRARY)));
-    assert_eq!(library_line(&super::library_line_used(prog.clone())), Some(BTreeSet::from(["a".to_owned()])));
-    prog.settings.last_mut().unwrap().1 = format!("{} b, c", crate::code_rule_dsl::logic::front::LIBRARY);
+    let library = crate::code_rule_dsl::logic::front::LIBRARY;
+    let mut prog = crate::code_rule_dsl::logic::rr::parse(".decl a(x: symbol)\n.decl c(x: symbol)\n.decl v(x: symbol)\nv(x) :- a(x), c(x).\n.output v\n").unwrap();
+    prog.settings.push((crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), format!("{library} c, b, a")));
+    let kept = super::library_line_used(prog.clone());
+    assert_eq!(kept.settings.last(), Some(&(crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), format!("{library} a, c"))), "the used names, sorted");
+    prog.settings.last_mut().unwrap().1 = format!("{library} b, d");
     assert_eq!(library_line(&super::library_line_used(prog)), None, "no library relation used: no line");
 }
