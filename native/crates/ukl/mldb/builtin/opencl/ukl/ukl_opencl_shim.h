@@ -84,7 +84,8 @@ static inline uint __ukl_cl_lid(void)
 // A threadgroup's own storage, declared in a kernel's entry (a `SHARED` row, the SIMD group's scratch): `__local`.
 #define __UKL_LOCAL_STORAGE __local
 
-#if UKL_SIMD_WIDTH > 1 && !defined(UKL_OPENCL_SUBGROUPS)
+// NVIDIA's warps (`UKL_OPENCL_NVIDIA`, ukl/backend.h) are not emulated, and take no scratch.
+#if UKL_SIMD_WIDTH > 1 && !defined(UKL_OPENCL_SUBGROUPS) && !defined(UKL_OPENCL_NVIDIA)
 #define UKL_OPENCL_EMULATED_SG 1
 #define __UKL_PARAMS , __local uint* __ukl_sg
 #define __UKL_ARGS , __ukl_sg
@@ -313,6 +314,35 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 // rows' that no row names (decision 0440 step B). OpenCL 1.2 has no indirect launch: the host launches the caller's
 // bound of groups, and the groups past the counts return first, so a kernel sees the grid the counts give.
 #define GEN_OUTER_PARAMETER_GROUPS(Type, Name) __global const Type * Name, uint Name##_at
+#define __UKL_GROUPS_DECL
+#define __UKL_OUT_PARAM __global ulong * __ukl_out
+#define __UKL_OUT_DECL
+// A device whose kernels follow the host's addresses in place (`UKL_OPENCL_HOST_ADDRESSES`: NVIDIA's on a GB10,
+// whose GPU translates the host's addresses, as CUDA's kernels there read the host's memory): each buffer is its
+// host address, an integer, which the kernel takes as its pointer. The driver's own image of a buffer over host
+// pages is then never used, nor made current (`compute_kernel_opencl`'s `host`).
+#if defined(UKL_OPENCL_HOST_ADDRESSES)
+#undef GEN_OUTER_PARAMETER_RWBUFFER
+#undef GEN_OUTER_PARAMETER_ROBUFFER
+#undef GEN_OUTER_PARAMETER_CONSTBUFFER
+#undef GEN_OUTER_PARAMETER_GROUPS
+#undef PASS_INNER_ARG_RWBUFFER
+#undef PASS_INNER_ARG_ROBUFFER
+#undef PASS_INNER_ARG_CONSTBUFFER
+#undef __UKL_GROUPS_DECL
+#undef __UKL_OUT_PARAM
+#undef __UKL_OUT_DECL
+#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) ulong Name##__at, uint Name##_at
+#define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)Name)
+#define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)Name)
+#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)Name)
+#define __UKL_GROUPS_DECL __global const uint * __ukl_groups = (__global const uint *)__ukl_groups__at;
+#define __UKL_OUT_PARAM ulong __ukl_out__at
+#define __UKL_OUT_DECL __global ulong * __ukl_out = (__global ulong *)__ukl_out__at;
+#endif
 #define GEN_SHARED_DECL_SHARED(Type, Name, Bounds) __UKL_LOCAL_STORAGE Type Name[Bounds];
 
 #define GEN_OUTER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_OUTER_PARAMETER_, Access, Type, Name)
@@ -385,6 +415,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
     __kernel void Name ## __ukl_enqueue( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ), \
         uint __ukl_lx, uint __ukl_ly, uint __ukl_lz, uint __ukl_most ) \
     { \
+        __UKL_GROUPS_DECL \
         const uint __ukl_c0 = __ukl_groups[__ukl_groups_at], __ukl_c1 = __ukl_groups[__ukl_groups_at + 1u], \
                    __ukl_c2 = __ukl_groups[__ukl_groups_at + 2u]; \
         if (__ukl_c0 == 0u || __ukl_c1 == 0u || __ukl_c2 == 0u) \
@@ -444,8 +475,9 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
      __ukl_out[__ukl_k++] = sizeof(__ukl_v.Field), \
      __ukl_out[__ukl_k++] = __UKL_SCALAR_KIND(__ukl_v.Field))
 #define UKL_REFLECT_STRUCT(Type, ...) \
-    __kernel void Type ## __ukl_layout(__global ulong * __ukl_out) \
+    __kernel void Type ## __ukl_layout(__UKL_OUT_PARAM) \
     { \
+        __UKL_OUT_DECL \
         __constant char * __ukl_names = #__VA_ARGS__; \
         Type __ukl_v; \
         uint __ukl_k = 1u; \
@@ -463,8 +495,9 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
 // other kernel of the source is only its body, a static function nothing calls, which the compiler does not emit. An
 // OpenCL driver builds every kernel of a program, and Intel's spent 436 s on the 21 join stages of one source.
 #define __UKL_KERNEL_INFO(Name, ...) \
-    __kernel void Name ## __ukl_info(__global ulong * __ukl_out) \
+    __kernel void Name ## __ukl_info(__UKL_OUT_PARAM) \
     { \
+        __UKL_OUT_DECL \
         __constant char * __ukl_text = #__VA_ARGS__; \
         uint __ukl_k = 1u; \
         __UKL_FOREACH_QUAD_NOSEP(GEN_ROW_LAYOUT2, __VA_ARGS__) \
@@ -490,6 +523,7 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
     static void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) __UKL_PARAMS ); \
     __kernel __UKL_SG_ATTR void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ) ) \
     { \
+        __UKL_GROUPS_DECL \
         /* The re-dispatcher (decision 0674): OpenCL 1.2 has no indirect launch; a launched group runs the virtual */ \
         /* groups along x below the counts', its barrier between two. */ \
         if (__ukl_groups && (get_group_id(1) >= __ukl_groups[__ukl_groups_at + 1u] || get_group_id(2) >= __ukl_groups[__ukl_groups_at + 2u])) \

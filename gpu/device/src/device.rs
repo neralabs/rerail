@@ -1041,6 +1041,10 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             let buffer = Buffer::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? });
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
+        // OpenCL where its kernels read a wrap's address (`Device::has_addresses`): the host's pages wrapped, as
+        // macOS 15's Metal's are, each `map` a larger wrap at another address. Before, a fixed allocation of its first
+        // bytes: a program's arena past them could only run again.
+        Device::OpenCl(d) if d.has_addresses() => wrapped(),
         _ => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
     }
 }
@@ -1061,11 +1065,13 @@ impl Reserved {
     }
 
     /// Whether `map` grows it at its address: Metal's sparse buffer, the CPU backend's pages, CUDA's host memory at
-    /// the host's address. A wrapped reservation on Metal grows at another address (each `map` a new wrap), so what
-    /// holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
+    /// the host's address, OpenCL's where its kernels follow the host's addresses. A wrapped reservation on Metal or
+    /// another OpenCL device grows at another address (each `map` a new wrap, whose address its own: OpenCL's read by a
+    /// kernel), so what holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
     pub fn grows_in_place(&self) -> bool {
         match &self.kind {
             ReservedKind::Fixed(_) => false,
+            ReservedKind::Wrapped(_, Device::OpenCl(d), _) => d.host_addresses(),
             ReservedKind::Wrapped(..) => !cfg!(target_os = "macos"),
             _ => true,
         }

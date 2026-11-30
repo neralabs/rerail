@@ -781,19 +781,40 @@ on the Radeon, 3,000 the 192 it holds; the GB10's re-dispatcher launches its 1,5
 | leveled reach | 45.3 ms | 325.3 ms |
 | leveled dist (min) | 34.0 ms | 219.1 ms |
 
-Open: on the GB10's OpenCL the program's `join_phase` faults (`-9999`, after which the context is lost) at its first
-launch, in each of the join's tests; the fused joins' tests (`rerail-accel-gpu`, 22) pass there, following addresses
-through their tables. Ruled out on the way, each by a temporary check in one run of
-`stages_on_the_device_are_the_nested_loops_rows`:
-
-- Two wraps of the same host pages (NVIDIA's OpenCL keeps its own image of each, `synced`): none overlapped.
-- A buffer reached by address and never made current: with every live buffer made current at each submission, the
-  same fault.
-- A bad address in what the host wrote: every word of every live buffer's host pages, and of the launch's arguments,
-  that lies near this device's addresses is in a live buffer, and none is a host address.
-- A read or write past an allocation's end: every allocation 1 MiB longer, the same fault.
-
-Its buffers' addresses are 1 KiB past a page (`0x32b000400`, ...), where the Radeon's are its pages'. The GB10's
-OpenCL emulates SIMD groups (OpenCL C 1.2, no sub-groups), where the Radeon has AMD's waves: the program has run
-emulated nowhere before (`RERAIL_OPENCL_SIMD_WIDTH=1` does not build it: `agg_group`'s static assert).
+On the GB10's OpenCL the program's `join_phase` faulted (`-9999`, after which the context is lost) at its first
+launch, in each of the join's tests, while the fused joins' tests (`rerail-accel-gpu`, 22) passed there. Ruled out
+first, each by a temporary check in one run of `stages_on_the_device_are_the_nested_loops_rows`: two wraps of the
+same host pages (none overlapped); a buffer reached by address and never made current (every live buffer made current
+at each submission: the same fault); a bad address in what the host wrote (every word near the device's addresses in
+a live buffer); a read or write past an allocation's end (every allocation 1 MiB longer: the same fault).
 compute-sanitizer does not instrument OpenCL.
+
+### The join program on the GB10's OpenCL (2026-11-30)
+
+Two causes, each fixed; the join's 16 device tests pass there, three runs in parallel, as on the Radeon (16 of 16),
+and rerail-device's OpenCL tests on both (4).
+
+- **The emulated SIMD group.** NVIDIA's OpenCL has no sub-groups, so its SIMD groups were the shim's emulation, whose
+  exchange is the threadgroup's barrier: right only where every SIMD group of a threadgroup reaches each operation.
+  The program's are not: `row_strjoin` returns the groups past its rows (`if (sg >= groups) return;`) and each group
+  loops over its own (`for (row = sg; row < n; row += groups)`), its bitonic sort's shuffles inside, so the groups'
+  barriers pair wrongly. Now NVIDIA's warps are the groups (`Groups::Nvidia`, `UKL_OPENCL_NVIDIA`): their
+  shuffle and ballot in inline PTX (`shfl.sync`, `vote.sync`), each group's its own, as CUDA's; the device's opening
+  checks that a thread's warp lane is its index mod 32 and that a shuffle reads the lane it names (`nv_warps_are`).
+  With the emulation (`RERAIL_OPENCL_SUBGROUPS=0`) the fault is still there. A device with no SIMD group of its own
+  (Apple's OpenCL) still emulates, and does not run the program; one lane a group (`RERAIL_OPENCL_SIMD_WIDTH=1`)
+  is refused by `agg_group`'s staging (`JOIN_TG / SGW` groups' 12 words each).
+- **The driver's images.** NVIDIA's OpenCL keeps its own image of a buffer over host pages, made current at each
+  submission's edges by a map (`synced`): the end's map writes the whole image back over the host's pages, so a
+  descriptor another thread wrote into the same block meanwhile went back to its old bytes ("a relation's
+  descriptor overwritten while its index was built", Q265's check), in the tests run in parallel. The GB10's GPU
+  follows the host's own addresses (as CUDA's kernels there read the host's memory): an OpenCL kernel given one as an
+  integer reads and writes the host's pages, in the heap and in mapped pages, with no map. So on such a device
+  (`follows_host_addresses`, checked at the opening in a context of its own; `RERAIL_OPENCL_HOST_ADDRESSES=0` keeps
+  the images) no OpenCL buffer is made: every buffer is bound as its host address, which the kernel takes as an
+  integer and casts (`UKL_OPENCL_HOST_ADDRESSES`, the shim), and copied by a kernel (`ukl_copy`). Nothing is synced.
+
+A reservation (`device::reserve`) on OpenCL with addresses is the host's pages wrapped, as macOS 15's Metal's is: each
+`map` a larger wrap, at another address where buffers' addresses are probed (the Radeon), at the same where they are
+the host's (the GB10). Before, a fixed allocation, so a program's arena past its first bytes could only run again
+(`a_program_cut_from_one_that_parks_reads_its_rows` failed on OpenCL).
