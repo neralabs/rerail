@@ -44,15 +44,22 @@ async function readCalls(pending: string): Promise<KeptCall[]> {
 /**
  * The hook's input with a tool call id wherever Cursor left it out. Cursor sends a `postToolUseFailure` with an empty
  * `tool_use_id` (seen in its cloud agents, for a Read of a missing file), though its `preToolUse` named the call. Such a
- * failure takes the id of the latest open call it matches by tool and input (`recordToolCall` keeps them), so its
- * result ends that call. A failure that matches none gets an id of its own: its result is recorded, and the call it
- * failed ends with the turn, as an interrupted call does. It only reads the calls' file.
+ * failure ({@link pairsByMatch}) takes the id of the latest open call it matches by tool and input (`recordToolCall`
+ * keeps them), so its result ends that call. A failure that matches none gets an id of its own: its result is recorded,
+ * and the call it failed ends with the turn, as an interrupted call does. It only reads the calls' file: a caller that
+ * may run beside another such failure of the session holds the session's lock through this and `recordToolCall`, so
+ * the two never take the same call.
  */
 export async function withToolUseId(input: HookInput, pending: string): Promise<HookInput> {
-  if (input.hook_event_name !== "postToolUseFailure" || toolUseIdOf(input) !== undefined) return input;
+  if (!pairsByMatch(input)) return input;
   const key = callKey(input);
   const call = key === undefined ? undefined : (await readCalls(pending)).findLast(kept => kept.key === key);
   return { ...input, tool_use_id: call?.toolUseId ?? unpairedFailureId(input) };
+}
+
+/** Whether the hook is a failure without its call's id, which {@link withToolUseId} pairs with an open call. */
+export function pairsByMatch(input: HookInput): boolean {
+  return input.hook_event_name === "postToolUseFailure" && toolUseIdOf(input) === undefined;
 }
 
 /** Whether {@link recordToolCall} may change the calls' file for this hook, given its input with its id. */

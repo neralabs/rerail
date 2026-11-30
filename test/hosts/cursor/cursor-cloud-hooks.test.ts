@@ -250,6 +250,18 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
     }
     expect(results).toEqual(paths.map((_, index) => `t${index}`));
   });
+
+  // Such failures pair and forget their call in one step under the session's lock, so two that run side by side
+  // while the daemon is not reading never both take the latest call's id.
+  it("gives parallel id-less failures of the same tool and input that leave their events the ids of both calls", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    for (const id of ["t1", "t2"]) await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: id }, untakenLoop(), storage);
+    const loops = [untakenLoop(), untakenLoop()];
+    await Promise.all(loops.map(async loop => await handleCursorEvent(failure("missing.ts"), loop, storage)));
+    const results = loops.flatMap(loop => loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : [])));
+    expect(results.sort()).toEqual(["t1", "t2"]);
+  });
 });
 
 /** A code rule that steers every `print(` in a Python file. */

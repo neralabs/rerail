@@ -432,10 +432,9 @@ function waitedStartFailedLately(): boolean {
 /** A waiting hook's start of the daemon, which records its failure for {@link waitedStartFailedLately}, and clears it. */
 async function waitedStart(deadline: number | undefined): Promise<EngineEndpoint> {
   const failed = join(defaultRerailHome(), WAITED_START_FAILED_FILE);
+  let endpoint: EngineEndpoint;
   try {
-    const endpoint = await daemonEngineEndpoint(true, deadline);
-    rmSync(failed, { force: true });
-    return endpoint;
+    endpoint = await daemonEngineEndpoint(true, deadline);
   } catch (error) {
     // The start's own failure is what the hook reports; a home that cannot take this file only waits again next time.
     try {
@@ -445,6 +444,13 @@ async function waitedStart(deadline: number | undefined): Promise<EngineEndpoint
     }
     throw error;
   }
+  // The daemon answers: a mark that cannot be removed only skips the next minute's waits, never this hook's event.
+  try {
+    rmSync(failed, { force: true });
+  } catch {
+    // The mark lapses on its own (WAITED_START_RETRY_MS).
+  }
+  return endpoint;
 }
 
 /** What the hook failure log says of an event no daemon took, a hook's or the event stream's. */
