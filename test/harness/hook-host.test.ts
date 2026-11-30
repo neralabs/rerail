@@ -752,6 +752,23 @@ describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where
     }
   });
 
+  // A start is not cut at the hook's deadline: where the daemon fails to start, every tool call would wait through one.
+  it("answers at once for a minute after its start of the daemon failed, starting one in the background instead", async () => {
+    const root = await temporaryDirectory();
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
+    await markCursorCloud(daemonPath.databasePath);
+    await mkdir(process.env.RERAIL_HOME!, { recursive: true });
+    lookups.runningDaemonEngineEndpoint.mockClear().mockResolvedValueOnce({ status: "absent" }).mockResolvedValueOnce({ status: "absent" });
+    lookups.daemonEngineEndpoint.mockClear().mockRejectedValueOnce(new Error("the daemon exited at its start"));
+    lookups.autostartDaemon.mockClear().mockImplementationOnce(() => {});
+    await expect(runCursorHook(toolResult(root), daemonPath)).rejects.toThrow(/exited at its start/u);
+    expect(await runCursorHook(toolResult(root), daemonPath)).toEqual({});
+    expect(lookups.daemonEngineEndpoint).toHaveBeenCalledTimes(1);
+    expect(lookups.autostartDaemon).toHaveBeenCalledTimes(1);
+  });
+
   it("answers at once without the marker, logging the event lost and starting a daemon in the background", async () => {
     const root = await temporaryDirectory();
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);

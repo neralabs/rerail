@@ -18,10 +18,11 @@ export { CURSOR_FOLLOWUP_LOOP_LIMIT, cursorHookEvent, cursorHookOutput, handleCu
  * `cursorRelayedLine`).
  *
  * On a Cursor cloud agent's VM (`isCursorCloud`, the marker `rerail start --cursor-cloud` leaves beside the database),
- * Cursor fires no `sessionStart`, so every hook waits for the daemon as a session's start does
- * (`HookOptions.waitsForDaemon`), within the same deadline, and no event is lost while the daemon boots; and the
- * session's first hook records the start of the agent's own session, whose note its first `postToolUse` carries
- * (`handleCursorEvent`). Without the marker every hook runs as on a person's machine.
+ * Cursor fires no `sessionStart`, so a hook that finds no daemon starts one and waits for it as a session's start does
+ * (`HookOptions.waitsForDaemon`), so no event is lost while the daemon boots. That start is not cut at the hook's
+ * deadline; once one fails, the hooks of the next minute answer at once, as on a person's machine, while a daemon starts
+ * in the background. The session's first hook records the start of the agent's own session, whose note its first
+ * `postToolUse` carries (`handleCursorEvent`). Without the marker every hook runs as on a person's machine.
  */
 export async function runCursorHook(
   input: CursorHookInput,
