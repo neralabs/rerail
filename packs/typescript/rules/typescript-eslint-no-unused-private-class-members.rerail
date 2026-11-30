@@ -40,11 +40,15 @@ class_kind("class_declaration"). class_kind("class"). class_kind("abstract_class
 // and at node at, in the static or instance map (st).
 .decl member(c: node, m: node, k: symbol, x: symbol, at: node, st: symbol)
 member(c, m, k, k, at, st) :- kind(c, ck), class_kind(ck), field(c, "body", b), child(b, m, _), holder_key(m, at),
-    !ctor(m), member_key(at, k), (is_static(m), st = "static" ; !is_static(m), st = "instance").
+    !ctor(m), !ctor_signature(m), member_key(at, k), (is_static(m), st = "static" ; !is_static(m), st = "instance").
 member(c, p, x, x, n, "instance") :- kind(c, ck), class_kind(ck), field(c, "body", b), child(b, m, _), ctor(m),
     fn_param(m, p, _), field(p, "pattern", n), kind(n, "identifier"), text(n, x),
     (child(p, a, _), kind(a, "accessibility_modifier") ; ((kind(p, "required_parameter") ; kind(p, "optional_parameter")), op(p, "readonly")) ; child(p, o, _),
     kind(o, "override_modifier")).
+// ctor_signature(m): a constructor overload, `private constructor(x: T);`: a constructor, so no member.
+.decl ctor_signature(m: node)
+ctor_signature(m) :- kind(m, "method_signature"), child(c, m, _), kind(c, "class_body"), !op(m, "static"),
+    static_key(m, "constructor"), holder_key(m, k), !kind(k, "computed_property_name").
 // member_key(at, k): `x`, `#x`, `"x"`, `1`, `["x"]`, `[true]`, `[`x`]`; other computed keys have none.
 .decl member_key(at: node, k: symbol)
 member_key(at, k) :- (kind(at, "property_identifier") ; kind(at, "private_property_identifier")), text(at, k).
