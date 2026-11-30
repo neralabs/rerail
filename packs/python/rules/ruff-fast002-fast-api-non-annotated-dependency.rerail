@@ -8,7 +8,8 @@
 // annotation and a default that is a FastAPI marker: `Query`, `Path`, `Body`, `Cookie`, `Header`, `File`, `Form`
 // (called or not), or the dependency `Depends`/`Security`. FastAPI reads the marker from `Annotated[T, marker]`
 // as well, and the function then keeps a plain default. Reported at the parameter. Ruff's fix rewrites it to
-// the Annotated form (unsafe); not offered here.
+// the Annotated form (unsafe); not offered here. Ruff checks the def where it stands, so a method's default reads the
+// class body's names: `Depends = staticmethod(…)` there makes `Depends(dep)` no marker.
 //   @app.get("/items/")
 //   async def read(q: str = Query(""), db: Session = Depends(get_db)): …   ← FAST002 twice
 //   async def read(q: Annotated[str, Query()] = "", db: Annotated[Session, Depends(get_db)]): …   not reported
@@ -25,4 +26,11 @@ FAST002Marker(p, d, x, a) :- route_param(p, d, x, a, k), k != "Depends", k != "S
 FAST002Dependency(p, d, x, a) :- route_param(p, d, x, a, k), (k = "Depends" ; k = "Security").
 .decl route_param(p: node, d: node, x: symbol, a: node, k: symbol)
 route_param(p, d, x, a, k) :- fast_route(f, _), fast_param(f, p, x, a, d), !unset(a), !unset(d),
-    fast_dependency(d, k).
+    fast_dependency(d, k), !class_rebinds(f, d).
+// class_rebinds(f, d): default d (its callee when a call) is a name the class body around def f binds, other than
+// by an import.
+.decl class_rebinds(f: node, d: node)
+class_rebinds(f, d) :- fast_route(f, _), fast_param(f, _, _, _, d), !unset(d), nearest(f, c, scope),
+    kind(c, "class_definition"),
+    (kind(d, "call"), field(d, "function", g0), unparen(g0, g) ; !kind(d, "call"), g = d), kind(g, "identifier"),
+    text(g, x), binding(c, x, _, form), form != "import".

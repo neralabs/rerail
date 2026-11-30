@@ -37,8 +37,11 @@ resolved(n) :- builtin_ref(n, _).
 .decl type_part(n: node)
 type_part(n) :- kind(n, k), (k = "subscript" ; k = "generic_type" ; k = "type_parameter" ; k = "type" ; k = "tuple" ;
     k = "parenthesized_expression" ; k = "comment").
-.decl flat(e: node, x: symbol)  // comparison ignores whitespace, comments, grouping parentheses and trailing commas
+// flat(e, x): the comparison ignores whitespace, comments, grouping parentheses and the trailing comma of a list of
+// two or more; `List[Item,]` is a one-element tuple slice to Ruff, no `List[Item]`, so that comma stays as `(Item,)`.
+.decl flat(e: node, x: symbol)
 flat(e, x) :- plain_type(e), text(e, y), a = @replace_all(@replace_all(y, "#[^\\n]*", ""), "\\s", ""),
     b = @replace_all(a, "\\(([A-Za-z_][A-Za-z0-9_.]*)\\)", "$1"),
     c = @replace_all(b, "\\(([A-Za-z_][A-Za-z0-9_.]*)\\)", "$1"),
-    d = @replace_all(c, "\\(([A-Za-z_][A-Za-z0-9_.]*)\\)", "$1"), x = @replace_all(d, ",]", "]").
+    d = @replace_all(c, "\\(([A-Za-z_][A-Za-z0-9_.]*)\\)", "$1"),
+    x = @replace_all(@replace_all(d, "\\[([^\\[\\],]*),\\]", "[($1,)]"), ",]", "]").
