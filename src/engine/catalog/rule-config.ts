@@ -64,11 +64,14 @@ export function configureBundledCodeRule(ruleCatalog: RuleCatalog, ruleId: strin
   return outcome;
 }
 
+/** Why options for `ruleId`, a rule written in `.rerail` (a pack's, yours or a worktree's), do not apply. */
+export function rerailOptionsRefusal(ruleId: string): string {
+  return `config: ${ruleId} is written in .rerail, and options for a rule written in .rerail are not supported yet`;
+}
+
 /** {@link configureBundledCodeRule}, worked out: a rule written in `.rerail` takes no options yet. */
 function configuredOutcome(ruleCatalog: RuleCatalog, ruleId: string, config: RuleConfig): ConfiguredCodeRule {
-  if (ruleCatalog.documents.get(ruleId)?.kind === "rerail") {
-    return { ok: false, reason: `config: ${ruleId} is written in .rerail, and options for a rule written in .rerail are not supported yet` };
-  }
+  if (ruleCatalog.documents.get(ruleId)?.kind === "rerail") return { ok: false, reason: rerailOptionsRefusal(ruleId) };
   const source = ruleCatalog.sources.get(ruleId);
   if (source === undefined) return { ok: false, reason: `config applies to code rules by Rerail; ${ruleId} is not one` };
   try {

@@ -2,6 +2,7 @@
  * The rule library: rules people wrote ("Created by you"), stored once per machine and added to
  * repositories by attachments. A library rule can't take a By Rerail rule's id, and one id keeps one kind.
  */
+import { createHash } from "node:crypto";
 import { and, asc, eq, getTableColumns, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { RerailDatabase } from "../storage/database.js";
 import { nameOnce } from "../storage/stored-list.js";
@@ -12,7 +13,10 @@ import { storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { RuleCatalog, LibraryRule, RepositoryKey } from "./repository-model.js";
 import { assertEngineRegexes } from "./rule-regexes.js";
 import { parseConversationRule, type ConversationRule } from "./rule-schema.js";
-import type { JsonRuleDocument } from "./rule-store.js";
+import { ruleKindOf, type JsonRuleDocument, type RuleDocument, type StoredLibraryDocument } from "./rule-store.js";
+import {
+  createdRulesDirectory, readCreatedRerailRule, storedRerailRuleOf, storedRerailRuleSchema,
+} from "./rerail-rules/created-rerail-rule.js";
 import {
   libraryRules,
   repositories,
@@ -22,7 +26,7 @@ import {
   RULE_KINDS,
   type RuleKind,
 } from "../storage/schema.js";
-import { ruleDocumentDigest } from "../stable-json.js";
+import { ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 
 /** Quarantine owner label for library rows. */
 export const LIBRARY_OWNER = "library";
@@ -81,24 +85,29 @@ export function validateLibraryDocument(document: unknown, kind: RuleKind): Json
   return { kind, rule };
 }
 
-/** What a write keeps of the library row it replaces. */
-type ExistingRow = Pick<LibraryRow, "revision" | "copiedFromRuleId" | "createdAt">;
+/** What a write keeps of the library row it replaces, and whether that row's rule is written in `.rerail`. */
+type ExistingRow = Pick<LibraryRow, "revision" | "copiedFromRuleId" | "createdAt"> & { readonly rerail: boolean };
 
 /**
- * The library row a write of `id` replaces, without its document: the write replaces that, and one a damaged file left
- * must not stop the write that mends it.
+ * The library row a write of `id` replaces. Its document is read only for whether it is written in `.rerail`: the write
+ * replaces it, and one a damaged file left (`storedObject`'s string) must not stop the write that mends it.
  */
 function existingRow(db: Queries, id: string): ExistingRow | undefined {
-  return db.select({ revision: libraryRules.revision, copiedFromRuleId: libraryRules.copiedFromRuleId, createdAt: libraryRules.createdAt })
-    .from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  const row = db.select({
+    revision: libraryRules.revision, copiedFromRuleId: libraryRules.copiedFromRuleId, createdAt: libraryRules.createdAt, document: STORED_COLUMNS.document,
+  }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  if (row === undefined) return undefined;
+  const { document, ...kept } = row;
+  return { ...kept, rerail: typeof document !== "string" && document.kind === "rerail" };
 }
 
 /**
  * Locks `document`'s id to its kind (`rule_catalog_identities`) for a write, or throws: a By Rerail rule's id the library
  * does not hold already, or an id another kind holds.
  */
-function claimIdentity(db: Queries, ruleCatalog: RuleCatalog, document: JsonRuleDocument, write: { existing: boolean; shadowBundled: boolean }): void {
+function claimIdentity(db: Queries, ruleCatalog: RuleCatalog, document: RuleDocument, write: { existing: boolean; shadowBundled: boolean }): void {
   const id = document.rule.id;
+  const kind = ruleKindOf(document);
   // A library rule written before a release bundled its id wins over that By Rerail rule, so it stays editable.
   if (ruleCatalog.documents.has(id) && !write.existing && !write.shadowBundled) {
     throw new Error(`rule ${id} is a By Rerail rule id; give your rule another id`);
@@ -109,16 +118,16 @@ function claimIdentity(db: Queries, ruleCatalog: RuleCatalog, document: JsonRule
     db.delete(ruleCatalogIdentities)
       .where(and(eq(ruleCatalogIdentities.ruleId, id), notInArray(ruleCatalogIdentities.kind, [...RULE_KINDS]))).run();
   }
-  db.insert(ruleCatalogIdentities).values({ ruleId: id, kind: document.kind }).onConflictDoNothing().run();
+  db.insert(ruleCatalogIdentities).values({ ruleId: id, kind }).onConflictDoNothing().run();
   const identity = db.select().from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, id)).get();
-  if (identity?.kind !== document.kind) {
-    throw new Error(`rule ${id} exists with kind ${identity?.kind}; remove it before storing ${document.kind}`);
+  if (identity?.kind !== kind) {
+    throw new Error(`rule ${id} exists with kind ${identity?.kind}; remove it before storing ${kind}`);
   }
 }
 
-/** The revision a write stores: a code rule's own; a conversation rule's given, else one past the row it replaces. */
-function revisionOf(document: JsonRuleDocument, options: LibraryRuleWriteOptions, existing: ExistingRow | undefined): number {
-  if (document.kind === "code") return document.rule.revision;
+/** The revision a write stores: a code rule's own (a `.rerail` rule's `.policy` revision); a conversation rule's given, else one past the row it replaces. */
+function revisionOf(document: RuleDocument, options: LibraryRuleWriteOptions, existing: ExistingRow | undefined): number {
+  if (document.kind !== "conversation") return document.rule.revision;
   return options.revision ?? (existing === undefined ? 1 : existing.revision + 1);
 }
 
@@ -127,24 +136,49 @@ function copiedFromOf(options: LibraryRuleWriteOptions, existing: ExistingRow | 
   return options.copiedFromRuleId === undefined ? existing?.copiedFromRuleId ?? null : options.copiedFromRuleId;
 }
 
+/**
+ * What the library row of `document` holds: a JSON rule as it is; a rule written in `.rerail` as its file's text and the
+ * files it includes from beside it (`created-rerail-rule.ts`), never the paths the engine read it from.
+ */
+function storedDocumentOf(document: RuleDocument): StoredLibraryDocument {
+  return document.kind === "rerail" ? { kind: "rerail", rule: storedRerailRuleOf(document.rule) } : document;
+}
+
+/**
+ * The digest a library rule is approved at: a JSON rule's (`ruleDocumentDigest`); a `.rerail` rule's over what the
+ * library stores of it, its text and the files it includes from beside it. Core's library is not the person's rule: a
+ * core update leaves your approved `.rerail` rule approved, as it leaves your approved JSON rule.
+ */
+export function libraryRuleDigest(document: RuleDocument): string {
+  if (document.kind !== "rerail") return ruleDocumentDigest(document);
+  return `sha256:${createHash("sha256").update(stableJsonText(storedDocumentOf(document))!).digest("hex")}`;
+}
+
 /** The row a write of `document` stores, keeping the creation time of the row it replaces. */
-function storedRow(document: JsonRuleDocument, options: LibraryRuleWriteOptions, existing: ExistingRow | undefined): typeof libraryRules.$inferInsert {
+function storedRow(document: RuleDocument, options: LibraryRuleWriteOptions, existing: ExistingRow | undefined): typeof libraryRules.$inferInsert {
   const now = options.now ?? Date.now();
   return {
     ruleId: document.rule.id,
-    kind: document.kind,
-    document,
+    kind: ruleKindOf(document),
+    document: storedDocumentOf(document),
     revision: revisionOf(document, options, existing),
-    payloadHash: ruleDocumentDigest(document),
+    payloadHash: libraryRuleDigest(document),
     copiedFromRuleId: copiedFromOf(options, existing),
     createdAt: existing?.createdAt ?? options.createdAt ?? now,
     updatedAt: now,
   };
 }
 
-/** Write an already validated document; the caller owns the transaction. */
-export function writeLibraryRule(db: Queries, ruleCatalog: RuleCatalog, document: JsonRuleDocument, options: LibraryRuleWriteOptions = {}): void {
+/**
+ * Write an already validated document (a `.rerail` rule as the engine read it); the caller owns the transaction. A JSON
+ * rule never replaces a rule written in `.rerail`, whose file is the rule, as an edited copy's JSON body never does
+ * (`copyDocument`); a `.rerail` file may replace a JSON rule, which `rules add <file>.rerail` asks for by name.
+ */
+export function writeLibraryRule(db: Queries, ruleCatalog: RuleCatalog, document: RuleDocument, options: LibraryRuleWriteOptions = {}): void {
   const existing = existingRow(db, document.rule.id);
+  if (existing?.rerail === true && document.kind !== "rerail") {
+    throw new Error(`${document.rule.id} is written in .rerail: save your edit of its file with rerail rules add <file>.rerail, or remove it before storing a JSON rule under its id`);
+  }
   claimIdentity(db, ruleCatalog, document, { existing: existing !== undefined, shadowBundled: options.shadowBundled === true });
   const row = storedRow(document, options, existing);
   // A row written again keeps its id and creation time.
@@ -160,19 +194,24 @@ export function upsertLibraryRule(
   kind: RuleKind,
   options: LibraryRuleWriteOptions = {},
 ): LibraryRule {
-  const validated = validateLibraryDocument(document, kind);
+  return storeLibraryRule(db, ruleCatalog, validateLibraryDocument(document, kind), options);
+}
+
+/** Store `document`, already validated (a `.rerail` rule as the engine read it), and read it back. Throws on a By Rerail id or a kind change. */
+export function storeLibraryRule(db: RerailDatabase, ruleCatalog: RuleCatalog, document: RuleDocument, options: LibraryRuleWriteOptions = {}): LibraryRule {
   return db.transaction(tx => {
-    writeLibraryRule(tx, ruleCatalog, validated, options);
-    return readRequired(tx, validated.rule.id);
+    writeLibraryRule(tx, ruleCatalog, document, options);
+    return readRequired(tx, document.rule.id, db.$client.name);
   }, { behavior: "immediate" });
 }
 
 /**
  * A stored row read and validated; a row that fails validation, whose kind is unknown, or whose stored document is no
  * JSON object, is quarantined, never thrown. The last, which only a damaged file or a hand edit leaves, is also named
- * once in `named`'s log (`nameOnce`), since no validation of Rerail's own reports it.
+ * once in `named`'s log (`nameOnce`), since no validation of Rerail's own reports it. A rule written in `.rerail` is
+ * written out beside `databaseFile`, the database the row is in, and read by the engine there (`created-rerail-rule.ts`).
  */
-export function readLibraryRow(row: StoredLibraryRow, named?: StoredRowLog): LibraryRowRead {
+export function readLibraryRow(row: StoredLibraryRow, databaseFile: string, named?: StoredRowLog): LibraryRowRead {
   const stored = row.document;
   if (typeof stored === "string") {
     if (named !== undefined) sayUnreadDocument(named, row.ruleId, stored);
@@ -180,7 +219,7 @@ export function readLibraryRow(row: StoredLibraryRow, named?: StoredRowLog): Lib
   }
   const unknown = unknownRuleKind(row.kind, stored);
   if (unknown !== undefined) return quarantine(row, unknown.reason, unknown.kind);
-  const document = validDocument(row.kind, stored.rule);
+  const document = validDocument(row.kind, stored, databaseFile);
   if (typeof document === "string") return quarantine(row, document);
   const { revision, payloadHash, copiedFromRuleId, createdAt, updatedAt } = row;
   return { ok: true, rule: { document, revision, payloadHash, copiedFromRuleId, createdAt, updatedAt } };
@@ -191,17 +230,35 @@ function quarantine(row: StoredLibraryRow, reason: string, kind: RuleKind = row.
   return { ok: false, quarantined: { ruleId: row.ruleId, kind, owner: LIBRARY_OWNER, reason } };
 }
 
-/** A stored rule body of `kind` as a document, validated as a write validates it, or why it is not one. */
-function validDocument(kind: RuleKind, rule: unknown): JsonRuleDocument | string {
+/**
+ * A stored document of `kind` as a rule document, validated as a write validates it, or why it is not one. A code rule
+ * stored as written in `.rerail` is read by the engine from its files beside `databaseFile`.
+ */
+function validDocument(kind: RuleKind, stored: Record<string, unknown>, databaseFile: string): RuleDocument | string {
+  const rule = stored.rule;
+  if (kind === "code" && stored.kind === "rerail") return validRerailDocument(rule, databaseFile);
   if (kind === "code") {
     const read = readStoredCodeRule(rule);
     return read.ok ? { kind: "code", rule: read.rule } : read.reason;
   }
+  return validConversationDocument(rule);
+}
+
+/** A stored conversation rule, validated as a write validates it, or why it is not one. */
+function validConversationDocument(rule: unknown): RuleDocument | string {
   try {
     return { kind: "conversation", rule: parseConversationRule(rule) };
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+/** A stored `.rerail` rule read by the engine from its files beside `databaseFile`, or why it does not run. */
+function validRerailDocument(rule: unknown, databaseFile: string): RuleDocument | string {
+  const parsed = storedRerailRuleSchema.safeParse(rule);
+  if (!parsed.success) return `its .rerail rule is not stored as Rerail stores one: ${parsed.error.issues[0]?.message ?? "invalid"}`;
+  const read = readCreatedRerailRule(createdRulesDirectory(databaseFile), parsed.data);
+  return read.ok ? { kind: "rerail", rule: read.rule } : read.reason;
 }
 
 /** Names, once in `named`'s log, the library rule whose stored document is no JSON object, and why. */
@@ -212,9 +269,10 @@ function sayUnreadDocument({ file, log }: StoredRowLog, ruleId: string, why: str
     + `nowhere: the ${column} of its row is no JSON object (${why}), which only a damaged file or a hand edit leaves.\n`);
 }
 
-function readRequired(db: Queries, id: string): LibraryRule {
+/** The library rule `id` of the database at `databaseFile`, read in `db` (its transaction), which must read. */
+function readRequired(db: Queries, id: string, databaseFile: string): LibraryRule {
   const [row] = storedLibraryRows(db, eq(libraryRules.ruleId, id));
-  const read = row === undefined ? undefined : readLibraryRow(row);
+  const read = row === undefined ? undefined : readLibraryRow(row, databaseFile);
   if (read?.ok !== true) throw new Error(`library rule ${id} could not be read back`);
   return read.rule;
 }
@@ -222,7 +280,7 @@ function readRequired(db: Queries, id: string): LibraryRule {
 export function getLibraryRule(db: RerailDatabase, id: string): LibraryRule | undefined {
   const [row] = storedLibraryRows(db, eq(libraryRules.ruleId, id));
   if (row === undefined) return undefined;
-  const read = readLibraryRow(row, stderrRowLog(db));
+  const read = readLibraryRow(row, db.$client.name, stderrRowLog(db));
   return read.ok ? read.rule : undefined;
 }
 
@@ -230,7 +288,7 @@ export function getLibraryRule(db: RerailDatabase, id: string): LibraryRule | un
 export function listLibraryRules(db: RerailDatabase, query: LibraryRuleQuery = {}): LibraryRule[] {
   const named = stderrRowLog(db);
   return storedLibraryRows(db, query.kind === undefined ? undefined : eq(libraryRules.kind, query.kind)).flatMap(row => {
-    const read = readLibraryRow(row, named);
+    const read = readLibraryRow(row, db.$client.name, named);
     return read.ok ? [read.rule] : [];
   });
 }
@@ -238,7 +296,7 @@ export function listLibraryRules(db: RerailDatabase, query: LibraryRuleQuery = {
 export function quarantinedLibraryRules(db: RerailDatabase): QuarantinedRule[] {
   const named = stderrRowLog(db);
   return storedLibraryRows(db).flatMap(row => {
-    const read = readLibraryRow(row, named);
+    const read = readLibraryRow(row, db.$client.name, named);
     return read.ok ? [] : [read.quarantined];
   });
 }
@@ -255,12 +313,16 @@ export function removeLibraryRule(db: RerailDatabase, id: string): boolean {
   }, { behavior: "immediate" });
 }
 
-function freeCopyId(db: Queries, ruleCatalog: RuleCatalog, sourceId: string): string {
-  const taken = (id: string) => ruleCatalog.documents.has(id)
+/** Whether `id` is a By Rerail rule's, or the library holds or has locked it: a copy can't take it. */
+function copyIdTaken(db: Pick<Queries, "select">, ruleCatalog: RuleCatalog, id: string): boolean {
+  return ruleCatalog.documents.has(id)
     || db.select({ id: ruleCatalogIdentities.ruleId }).from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, id)).get() !== undefined
     || libraryHoldsId(db, id);
+}
+
+function freeCopyId(db: Pick<Queries, "select">, ruleCatalog: RuleCatalog, sourceId: string): string {
   let candidate = `${sourceId}-copy`;
-  for (let suffix = 2; taken(candidate); suffix += 1) candidate = `${sourceId}-copy-${suffix}`;
+  for (let suffix = 2; copyIdTaken(db, ruleCatalog, candidate); suffix += 1) candidate = `${sourceId}-copy-${suffix}`;
   return candidate;
 }
 
@@ -309,8 +371,9 @@ export function libraryHoldsId(db: Pick<Queries, "select">, id: string): boolean
 }
 
 /**
- * Store an edited By Rerail rule as a library copy, in one transaction: wherever the original is present in the
- * repository (its pack or the rule itself is attached), the copy is added at the same folder. The copy's first
+ * Store an edited By Rerail rule as a library copy, in one transaction (`edited`: a JSON rule's body, or a `.rerail`
+ * rule's file as a {@link RerailEdit}): wherever the original is present in the repository (its pack or the rule
+ * itself is attached), the copy is added at the same folder. The copy's first
  * approval switches the original off there (`approve` in `rule-approval.ts`); until then the original keeps running.
  * The original stays a reference to the rule catalog.
  */
@@ -324,8 +387,7 @@ export function copyRerailRuleToLibrary(
 ): CopiedRule {
   const original = ruleCatalog.documents.get(sourceId);
   if (original === undefined) throw new Error(`${sourceId} is not a By Rerail rule`);
-  if (original.kind === "rerail") throw new Error(`${sourceId} is written in .rerail; a rule created by you cannot be a copy of it yet`);
-  return storeCopy(db, ruleCatalog, original.kind, sourceId, edited, tx => rerailRuleFolders(tx, ruleCatalog, repositoryKey, sourceId), { repositoryKey, ...options });
+  return storeCopy(db, ruleCatalog, original, sourceId, edited, tx => rerailRuleFolders(tx, ruleCatalog, repositoryKey, sourceId), { repositoryKey, ...options });
 }
 
 /**
@@ -344,32 +406,66 @@ export function copyLibraryRuleToLibrary(
 ): CopiedRule {
   const original = getLibraryRule(db, sourceId);
   if (original === undefined) throw new Error(`${sourceId} is not a rule created by you`);
-  return storeCopy(db, ruleCatalog, original.document.kind, sourceId, edited, tx => libraryRuleFolders(tx, repositoryKey, sourceId), { repositoryKey, ...options });
+  return storeCopy(db, ruleCatalog, original.document, sourceId, edited, tx => libraryRuleFolders(tx, repositoryKey, sourceId), { repositoryKey, ...options });
 }
 
-/** Write `edited` as the copy of `sourceId`, and add it at the folders `foldersOf` reads in the same transaction. */
+/** How many times a copy is read again under a new id, when other writers keep taking the one it was read under. */
+const COPY_ATTEMPTS = 5;
+
+/**
+ * An edit of a rule written in `.rerail`, which names its id in its text: the rule as the engine reads it under the id
+ * `id`, with `.policy` naming it (`withPolicyId`). It throws where the engine refuses it.
+ */
+export type RerailEdit = (id: string) => RuleDocument;
+
+/**
+ * The copy of `original` an edit makes under `id`: a JSON rule's body (`edited`, an object) with that id, validated as
+ * a write validates it, of `original`'s kind; or a `.rerail` rule's file read under that id ({@link RerailEdit}), of a
+ * code rule. A JSON body of a `.rerail` rule is refused: its file is the rule.
+ */
+function copyDocument(original: RuleDocument, edited: unknown, id: string): RuleDocument {
+  const kind = ruleKindOf(original);
+  if (typeof edited === "function") {
+    if (kind !== "code") throw new Error(`${original.rule.id} is a ${kind} rule, and a rule written in .rerail is a code rule`);
+    return (edited as RerailEdit)(id);
+  }
+  if (original.kind === "rerail") throw new Error(`${original.rule.id} is written in .rerail: save your copy of its file with rerail rules add <file>.rerail`);
+  if (typeof edited !== "object" || edited === null) throw new Error("the edited rule must be an object");
+  return validateLibraryDocument({ ...edited, id }, kind);
+}
+
+/**
+ * Write `edited` as the copy of `original`, and add it at the folders `foldersOf` reads in the same transaction. The
+ * copy is read first, outside it: a `.rerail` copy is read by the engine and its tests run, which must not hold the
+ * database's write lock. A copy whose id another writer took meanwhile is read again under the next free one.
+ */
 function storeCopy(
   db: RerailDatabase,
   ruleCatalog: RuleCatalog,
-  kind: RuleKind,
+  original: RuleDocument,
   sourceId: string,
   edited: unknown,
   foldersOf: (tx: Queries) => string[],
   options: { readonly repositoryKey: RepositoryKey; readonly id?: string; readonly now?: number },
 ): CopiedRule {
-  if (typeof edited !== "object" || edited === null) throw new Error("the edited rule must be an object");
   const now = options.now ?? Date.now();
   const { repositoryKey } = options;
-  return db.transaction(tx => {
-    const id = options.id ?? freeCopyId(tx, ruleCatalog, sourceId);
-    const document = validateLibraryDocument({ ...edited, id }, kind);
-    writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now });
-    const folders = foldersOf(tx);
-    for (const folder of folders) {
-      tx.insert(ruleAttachments)
-        .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
-        .onConflictDoNothing().run();
-    }
-    return { rule: readRequired(tx, id), folders };
-  }, { behavior: "immediate" });
+  for (let attempt = 1; ; attempt += 1) {
+    const id = options.id ?? freeCopyId(db, ruleCatalog, sourceId);
+    const document = copyDocument(original, edited, id);
+    const stored = db.transaction(tx => {
+      if (options.id === undefined && copyIdTaken(tx, ruleCatalog, id)) return undefined;
+      writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now });
+      const folders = foldersOf(tx);
+      for (const folder of folders) {
+        tx.insert(ruleAttachments)
+          .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
+          .onConflictDoNothing().run();
+      }
+      return { rule: readRequired(tx, id, db.$client.name), folders };
+    }, { behavior: "immediate" });
+    if (stored !== undefined) return stored;
+    if (attempt === COPY_ATTEMPTS) throw new Error(`no free id for a copy of ${sourceId}: other writers took ${COPY_ATTEMPTS} in a row`);
+  }
 }
+
