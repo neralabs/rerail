@@ -1,5 +1,5 @@
 .policy "vitest-expect-expect" revision 3
-.description "A test whose function never calls `expect` or `assert`."
+.description "Add at least one expect or assert call to every Vitest test; a test without assertions passes no matter what the code does."
 .language typescript
 .mode steer
 .scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"

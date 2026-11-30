@@ -1,5 +1,5 @@
 .policy "vitest-no-focused-tests" revision 4
-.description "A focused test (`.only`), which makes Vitest skip every other test in the file."
+.description "Remove .only from Vitest tests and suites; a focused test makes Vitest skip every other test in the file."
 .language typescript
 .mode steer
 .scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"

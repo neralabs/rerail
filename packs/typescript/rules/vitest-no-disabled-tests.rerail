@@ -1,5 +1,5 @@
 .policy "vitest-no-disabled-tests" revision 4
-.description "A disabled test: `.skip`, `xit`, `xtest`, `xdescribe`, a test with no function, or `pending()`."
+.description "Fix or delete disabled Vitest tests, such as skipped tests, x-prefixed tests, pending() or tests with no function; they silently never run."
 .language typescript
 .mode steer
 .scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"
