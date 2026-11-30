@@ -17,4 +17,26 @@
     "Drop `as {a}` or use an UPPER_CASE alias for the constant `{x}`, and update its uses; keep the alias if `{x}` is really a class."
     suppress ruff "N811"
 N811(i, x, a) :- alias_import(i, x0, a0), x = @nfkc(x0), a = @nfkc(a0), pep8_cased_upper(i, x), !pep8_cased_upper(i, a),
-    (!match(".", x) ; !pep8_camel(i, a)), !pep8_ignored(i, x), !pep8_ignored(i, a).
+    (!match(".", x) ; !pep8_camel(i, a)), !pep8_ignored(i, x), !pep8_ignored(i, a), !statement_noqa(i).
+// Ruff sets the import statement as the finding's parent, so a `# noqa: N811` on the statement's first line also
+// silences an alias on a later line (the JSON rule's suppress.noqa.parent "statement"):
+//   from mod import (  # noqa: N811
+//       CONSTANT as constant,                not reported
+//   )
+.decl statement_noqa(i: node)
+statement_noqa(i) :- alias_statement(i, st), noqa(st, "N811").
+noqa_ask(st, "N811") :- alias_statement(_, st).
+.decl alias_statement(i: node, st: node)
+alias_statement(i, st) :- alias_import(i, _, _), (inside(i, st, "import_statement") ; inside(i, st, "import_from_statement")).
+
+.test a_noqa_on_the_import_statements_first_line_silences_its_aliases exactly
+    .fixture "a.py" ```
+        from mod import (  # noqa: N811
+            CONSTANT as constant,
+        )
+        from mod import (
+            OTHER as other,
+        )
+        ```
+    .expect "N811" at "a.py":5
+.end
