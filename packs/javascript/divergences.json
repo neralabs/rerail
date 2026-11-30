@@ -40,14 +40,6 @@
     "evidence": "Line 27 is `var eval = exports.parse.eval = function(content) {` at the top level; the label 27:5 is the ESLint test set's recorded finding, which only sourceType script reproduces: there the declaration's initializer is a write reference to the global `eval` variable, which no-eval reports (ESLint 10.11.0 `new Linter().verify`, only no-eval on: 12:13 and 27:5). At its defaults (espree 11.2.0, ecmaVersion latest, sourceType module) the pinned tool cannot parse the file (fatal `Binding eval in strict mode` at 27:5, no no-eval finding), and under sourceType commonjs it reports only 12:13. Rerail reads the file as Node does (no package.json type, no module syntax: CommonJS), where the top-level `var eval` is module-local and the port reports 12:13 as ESLint does; under a script unit language it reports 27:5 too (clause eval-declaration-write). The two cannot be compared on this line without the sourceType the test set chose. Remove when samples carry the sourceType they were labelled under."
   },
   {
-    "rule": "eslint-no-redeclare",
-    "source": "samples",
-    "path": "mobx-packages-eslint-plugin-mobx-preview-make-observable.js-422a37ed3bd0/packages/eslint-plugin-mobx/preview/make-observable.js",
-    "line": 94,
-    "kind": "not-comparable",
-    "evidence": "make-observable.js is a test input of eslint-plugin-mobx's make-observable rule and is deliberately not valid JavaScript: it has object-literal and class setters with no parameter (`set c() { },` at line 12), `@observable` decorators (line 134 on) and a body-less `constructor()` (line 151); line 94 is the labelled `class Exhaustive4 {`. The label is the ESLint test set's recorded finding (scripts/samples/convert-eslint-test-set.ts uses its findings as they are), which the pinned tool cannot reproduce: ESLint 10.11.0 at its defaults (espree 11.2.0, ecmaVersion latest, sourceType module) cannot parse the file: `espree.parse` throws `setter should have exactly one param` at 12:8 (sourceType script too), and `new Linter().verify` with only no-redeclare on returns that fatal parsing error and no no-redeclare finding. Rerail's tree-sitter JavaScript grammar does not read the file either (the run reports it as a syntax error at 151:3, T1), so neither the pinned tool nor the port has an answer on this line to compare. Remove when the sample converter drops files the pinned parser rejects."
-  },
-  {
     "rule": "eslint-no-useless-constructor",
     "source": "samples",
     "path": "babel-packages-babel-parser-src-util-expression-scope.js-071de1db78bd/packages/babel-parser/src/util/expression-scope.js",
