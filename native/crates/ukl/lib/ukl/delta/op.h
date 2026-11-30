@@ -26,7 +26,7 @@ typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
 #define DELTA_TURNS_AT (5u * DELTA_PHASES)
 #define DELTA_CTL_WORDS (6u * DELTA_PHASES)
 // The meter's words past the fronts: the refusal (`FAULT`), whether a claim or a reach overflowed, then each slot's
-// used body bytes as the launch ended (`delta_seal`'s).
+// used body bytes as the launch ended (`DELTA_SEAL`'s, 0 for none).
 #define DELTA_FAULT_AT (3u * MAX_SLOTS)
 #define DELTA_OVER_AT (3u * MAX_SLOTS + 1u)
 #define DELTA_SEALED_AT (3u * MAX_SLOTS + 2u)
@@ -275,20 +275,10 @@ UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
 #define U64(b, at) (*(CLIF_BLOCK_SPACE uint64_t*)((b) + (at)))
 #define I64(b, at) (*(CLIF_BLOCK_SPACE int64_t*)((b) + (at)))
 
-// A launch's last kernel (one thread; AD-003 A4's seal): each instance's slots' used body bytes, each body's first word
-// (its writer's), into its meter (`DELTA_SEALED_AT`), which the host reads back with the rest: what a block's freeze
-// keeps, with no read of the block.
-DELTA_ARGS(delta_seal, GID0, uint32_t, i, )
-{
-    if (i != 0u) return;
-    for (uint32_t j = 0u; j < ph.w; j++) {
-        UKL_GLOBAL uint32_t* m = meter + j * DELTA_STATE_WORDS;
-        for (uint32_t k = 0u; k < ph.ns; k++) {
-            uint64_t used = U64(blk(t, slots[j * ph.ns + k]), BODY_AT);
-            m[DELTA_SEALED_AT + k] = used > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)used;
-        }
-    }
-}
+// The body bytes slot `k`'s block holds as the launch ends, said by the operation that filled it, in its last phase
+// (AD-003 A4; the twins' `Ctx::seal`): what the block's freeze keeps, read back with the meter. 0: none said (a block
+// its operation sizes exactly, kept whole).
+#define DELTA_SEAL(k, used) (meter[DELTA_SEALED_AT + (k)] = (uint32_t)(used))
 
 // A block's reference table, written by the operation that fills it in its header phase (AD-003 A4; the twins'
 // `write_refs`): its mark, then each of the `n` pairs at `pairs` (a block id, then the offset in it) whose id is not
@@ -305,15 +295,39 @@ UKL_INLINE void delta_refer(Blk b, UKL_GLOBAL const uint32_t* pairs, uint32_t n)
     U32(b, REFS_AT + 4u) = k;
 }
 
-// A δ runs block begun (AD-003 A4: its first writer writes its header): empty, room for `cap` rows of the shape whose
-// words `shape` holds (`ShapeW`), its columns laid out as the twins' `init_runs` lays them, each at 64 bytes.
-UKL_INLINE void delta_begin_runs(Blk r, UKL_GLOBAL const uint32_t* shape, uint32_t cap) {
-    for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = shape[k];
+// Runs block `r`'s rows' shape, the layer `l`'s (its header's, where it lies): a `RUNS` row's `of` (AD-003 A4).
+UKL_INLINE void delta_runs_shape_of(Blk r, CBlk l) {
+    for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = U32(l, LAYER_SHAPE_AT + 4u * k);
+}
+
+// Where a runs block of `cap` rows of the `arity` columns its header's shape holds ends, from its start (the twins'
+// `runs_bytes` past `BODY_AT`): its columns, then its diffs, each at 64 bytes.
+UKL_INLINE uint64_t delta_runs_end(Blk r, uint32_t arity, uint64_t cap) {
+    uint64_t at = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u;
+    for (uint32_t c = 0u; c < arity; c++) at = (at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * cap + 63u) / 64u * 64u;
+    return (at + 4u * cap + 63u) / 64u * 64u;
+}
+
+// The rows of its header's shape a runs block of `len` bytes holds (the twins' `runs_cap`): the most that fit.
+UKL_INLINE uint32_t delta_runs_cap(Blk r, uint64_t len) {
+    uint32_t arity = U32(r, RUNS_SHAPE_AT + SHAPE_ARITY_AT);
+    uint64_t per = 4u;
+    for (uint32_t c = 0u; c < arity; c++) per += r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u;
+    uint64_t fixed = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u + 64u * (arity + 1u);
+    uint64_t cap = len > fixed ? (len - fixed) / per : 0u;
+    while (delta_runs_end(r, arity, cap + 1u) <= len) cap++;
+    return (uint32_t)cap;
+}
+
+// A δ runs block begun (AD-003 A4: by the launch that writes it first, its header phase), its rows' shape already in
+// its header (`delta_runs_shape_of`, or a shape its operation fixes): empty, room for the rows its `len` bytes hold,
+// its columns laid out as the twins' `init_runs` lays them, each at 64 bytes.
+UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
+    uint32_t cap = delta_runs_cap(r, len), arity = U32(r, RUNS_SHAPE_AT + SHAPE_ARITY_AT);
     U32(r, RUNS_MAGIC_AT) = RUNS_MAGIC;
     U32(r, RUNS_CAP_AT) = cap;
     U32(r, RUNS_CLAIMED_AT) = 0u;
     U32(r, RUNS_NEEDED_AT) = 0u;
-    uint32_t arity = shape[SHAPE_ARITY_AT / 4u];
     uint64_t at = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u;
     for (uint32_t c = 0u; c < MAX_COLS; c++) {
         U64(r, RUNS_COL_AT + 8u * c) = c < arity ? at : 0u;

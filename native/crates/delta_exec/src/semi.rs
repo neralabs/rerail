@@ -46,7 +46,7 @@ pub static REPLACE_ROWS: Signature = Signature::of(
     replace_facts,
 );
 
-pub fn replace_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn replace_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     runs_facts(bytes)
 }
 
@@ -62,11 +62,11 @@ fn parts_facts(bytes: &[u8]) -> Vec<Vec<i64>> {
     parts(bytes).map(|p| vec![p]).collect() // copy: derived (a check's reading of facts)
 }
 
-pub fn semi_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn semi_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::PARTS { parts_facts(bytes) } else { runs_facts(bytes) }
 }
 
-pub fn change_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn change_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::C_PARTS { parts_facts(bytes) } else { runs_facts(bytes) }
 }
 

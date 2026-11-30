@@ -50,6 +50,14 @@ pub struct ShapeW {
 unsafe impl Pod for ShapeW {}
 
 impl ShapeW {
+    /// Its words as a block holds them (native order): what a kernel's source writes for a shape its signature fixes
+    /// (`ukl::header_kernels`).
+    pub fn as_words(&self) -> &[u32] {
+        const { assert!(size_of::<ShapeW>().is_multiple_of(4) && align_of::<ShapeW>() >= 4) };
+        // SAFETY: `repr(C)` words and bytes with no padding (`Pod`), aligned to 4, a whole number of words.
+        unsafe { core::slice::from_raw_parts((self as *const ShapeW).cast::<u32>(), size_of::<ShapeW>() / 4) }
+    }
+
     pub fn arity(&self) -> usize {
         self.arity as usize
     }
@@ -141,6 +149,25 @@ fn runs_layout(shape: &ShapeW, cap: usize) -> ([u64; MAX_COLS], u64, usize) {
     (col_at, diff_at, at - BODY_AT)
 }
 
+/// The rows of `shape` a runs block of `len` bytes (the whole block's, as its descriptor gives them) holds: the most
+/// whose columns, each at 64 bytes, fit. What its first writer begins it with (AD-003 A4: the host reserves the block,
+/// and its room is the block's), and what its maker notes of it. The UKL's `delta_runs_cap`.
+pub fn runs_cap(shape: &ShapeW, len: usize) -> usize {
+    let per: usize = (0..shape.arity()).map(|c| shape.width(c)).sum::<usize>() + 4;
+    let fixed = round_up(BODY_AT + size_of::<RunsHead>(), 64) + 64 * (shape.arity() + 1);
+    let mut cap = len.saturating_sub(fixed) / per;
+    while BODY_AT + runs_bytes(shape, cap + 1) <= len {
+        cap += 1;
+    }
+    cap
+}
+
+/// A runs block begun in its block's bytes `bytes` (AD-003 A4: by its first writer): empty, rows of `shape`, as many
+/// as the block holds (`runs_cap`).
+pub fn begin_runs(bytes: &mut [u8], shape: &ShapeW) {
+    init_runs(bytes, shape, runs_cap(shape, bytes.len()));
+}
+
 /// Lays an empty runs block out in a write pin's bytes: `cap` rows of `shape`.
 pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
     let (col_at, diff_at, len) = runs_layout(shape, cap);
@@ -187,11 +214,11 @@ pub struct Runs<'a> {
 }
 
 impl<'a> Runs<'a> {
-    /// A runs block no writer has begun (AD-003 A4: its first writer writes its header) reads as empty: its header
-    /// all zero, no room and no claims.
+    /// The runs block `bytes`, begun by its first writer (AD-003 A4): a block nothing has begun is not one, and is
+    /// never read (its maker knows: `Directory::begun`).
     pub fn new(bytes: &'a [u8]) -> Runs<'a> {
         let head: RunsHead = word(bytes, BODY_AT);
-        assert!(head.magic == RUNS_MAGIC || head.magic == 0 && head.claimed == 0 && head.cap == 0, "a runs block");
+        assert_eq!(head.magic, RUNS_MAGIC, "a runs block, begun by its first writer");
         Runs { bytes, head }
     }
 

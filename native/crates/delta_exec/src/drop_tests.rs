@@ -22,7 +22,7 @@ fn the_live_rows_of_the_listed_partitions_through_every_layer() {
     assert_eq!(drop_parts(&reg, &mut dir, head, &parts, -1, runs).unwrap(), 3);
     parts.release(&mut dir);
     let l = dir.read("t", &[runs]).unwrap();
-    let got = crate::op::Facts::of(drop_facts(&l.table(), 2, l.block(0)));
+    let got = crate::op::Facts::of(drop_facts(&l.table(), 2, l.block(0), None));
     assert_eq!(got, crate::op::Facts::of([vec![1, 10, -1], vec![3, 30, -1], vec![3, 31, -1]]));
 }
 
@@ -32,14 +32,16 @@ fn past_its_room_the_claims_are_counted_as_needed() {
     let reg = crate::op::Runner::new().unwrap();
     let mut dir = Directory::default();
     let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], Some(0))).unwrap();
-    let pairs: Vec<(Vec<i64>, i32)> = (0..10).map(|v| (vec![1, v], 1)).collect();
-    let head = push_layer(&reg, &mut dir, &mut t, &pairs).unwrap();
+    // Its room is the block's (AD-003 A4: at least the 4 asked); the partition holds 6 rows past it.
     let runs = t.open(&mut dir, 4);
+    let n = dir.noted(runs) as i64 + 6;
+    let pairs: Vec<(Vec<i64>, i32)> = (0..n).map(|v| (vec![1, v], 1)).collect();
+    let head = push_layer(&reg, &mut dir, &mut t, &pairs).unwrap();
     let parts = Parts::write(&mut dir, 1, |put| put(1)).unwrap();
     drop_parts(&reg, &mut dir, head, &parts, 1, runs).unwrap();
     parts.release(&mut dir);
     let l = dir.read("t", &[runs]).unwrap();
     let r = Runs::new(l.block(0));
     assert!(r.needed() > 0);
-    assert_eq!(r.len() + r.needed(), 10);
+    assert_eq!((r.len() + r.needed()) as i64, n);
 }

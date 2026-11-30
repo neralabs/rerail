@@ -95,17 +95,33 @@ fn module_source(module: &str, text: &str) -> String {
 /// `<name>_header`, one item, each slot's references written from the params by `delta_refer`. Empty for an operation
 /// that declares none.
 pub fn header_kernels(sig: &Signature) -> String {
+    use crate::op::RunsShape;
     if !sig.has_header() {
         return String::new();
     }
-    let mut s = format!("\n// {}'s header phase (generated from its REFERS rows: `ukl::header_kernels`).\nDELTA_ONE({}_{})\n{{\n    DELTA_ITEM(one);\n", sig.name, sig.name, crate::op::HEADER);
+    let mut s = format!("\n// {}'s header phase (generated from its REFERS and RUNS rows: `ukl::header_kernels`).\nDELTA_ONE({}_{})\n{{\n    DELTA_ITEM(one);\n", sig.name, sig.name, crate::op::HEADER);
     for r in sig.refers {
         let at = crate::op::refers_at(sig, r);
         s += &format!("    delta_refer(SLOT({}), (UKL_GLOBAL const uint32_t*)(p + {at}u), {}u);\n", r.slot, r.n);
     }
-    for (k, &slot) in sig.runs.iter().enumerate() {
-        let at = crate::op::begins_at(sig) + crate::op::BEGIN_BYTES * k;
-        s += &format!("    if (U32(p, {at}u) != 0u) delta_begin_runs(SLOT({slot}), (UKL_GLOBAL const uint32_t*)(p + {}u), U32(p, {}u));\n", at + 8, at + 4);
+    let begins = crate::op::begins_at(sig);
+    for (k, r) in sig.runs.iter().enumerate() {
+        s += &format!("    if ((U32(p, {begins}u) >> {k}u) & 1u) {{\n");
+        match r.shape {
+            RunsShape::Of(f) => {
+                let field = sig.params.fields.iter().find(|x| x.name == f).expect("a params field (Registry::declare)");
+                let read = if field.c == "uint64_t" { format!("(uint32_t)U64(p, {}u)", field.at) } else { format!("U32(p, {}u)", field.at) };
+                s += &format!("        delta_runs_shape_of(SLOT({}), blk(t, {read}));\n", r.slot);
+            }
+            RunsShape::Fixed(n) => {
+                let shape = crate::op::fixed_shape(n).expect("a shape it fixes (Registry::declare)");
+                s += &format!("        // {n}'s shape, its words.\n");
+                for (w, x) in shape.as_words().iter().enumerate() {
+                    s += &format!("        U32(SLOT({}), RUNS_SHAPE_AT + {}u) = 0x{x:08x}u;\n", r.slot, 4 * w);
+                }
+            }
+        }
+        s += &format!("        delta_begin_runs(SLOT({0}), desc_row(t, slots[{0}])->len);\n    }}\n", r.slot);
     }
     s + "}\n"
 }
@@ -288,7 +304,7 @@ fn replace_rows_large_case(dir: &mut Directory) -> Case {
     push_layer(&cpu, dir, &mut t, &(0..200).map(|k| (vec![k, 10 * k, 100 * k], 1)).collect::<Vec<_>>()).expect("a layer");
     let head = push_layer(&cpu, dir, &mut t, &(0..200).step_by(5).flat_map(|k| [(vec![k, 10 * k, 100 * k], -1), (vec![k, 10 * k + 1, 100 * k], 1)]).collect::<Vec<_>>()).expect("a layer");
     let given = t.open(dir, 150);
-    let pin = dir.runs_pin(given, "given rows").expect("a write pin");
+    let pin = dir.runs_pin(given, t.shape(), "given rows").expect("a write pin");
     for k in (0..250).step_by(2).take(150) {
         let r = if k % 3 == 0 { [k, 10 * k, 100 * k] } else { [k, 10 * k + 3, 100 * k] };
         rerail_blocks::layer::RunsW::new(&pin).push(&r, 1).expect("room for the given rows");
@@ -340,7 +356,7 @@ fn replace_rows_case(dir: &mut Directory) -> Case {
     let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
     let head = push_layer(&cpu, dir, &mut t, &[(vec![1, 10, 100], 1), (vec![2, 20, 200], 1)]).expect("a layer");
     let given = t.open(dir, 3);
-    let pin = dir.runs_pin(given, "given rows").expect("a write pin");
+    let pin = dir.runs_pin(given, t.shape(), "given rows").expect("a write pin");
     for r in [[1, 10, 100], [2, 21, 200], [3, 30, 300]] {
         rerail_blocks::layer::RunsW::new(&pin).push(&r, 1).expect("room for the given rows");
     }
@@ -404,7 +420,7 @@ fn docs_of_large_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let blobs = blob_rows_of(&cpu, dir, 200);
     let rows = doc_trace().open(dir, 200);
-    let pin = dir.runs_pin(rows, "the selection").expect("a write pin");
+    let pin = dir.runs_pin(rows, doc_trace().shape(), "the selection").expect("a write pin");
     for d in 1..=200 {
         rerail_blocks::layer::RunsW::new(&pin).push(&doc_row(d), if d % 11 == 0 { -1 } else { 1 }).expect("room for the selection");
     }
@@ -434,7 +450,7 @@ fn docs_of_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let blobs = blob_rows(&cpu, dir);
     let rows = doc_trace().open(dir, 4);
-    let pin = dir.runs_pin(rows, "the selection").expect("a write pin");
+    let pin = dir.runs_pin(rows, doc_trace().shape(), "the selection").expect("a write pin");
     for (d, sign) in [(1, 1), (2, 1), (3, 1), (4, -1)] {
         rerail_blocks::layer::RunsW::new(&pin).push(&doc_row(d), sign).expect("room for the selection");
     }
@@ -560,7 +576,7 @@ fn k0_refused_large_case(dir: &mut Directory) -> Case {
 fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> Case {
     let runs = t.open(dir, pairs.len().max(1));
     {
-        let pin = dir.runs_pin(runs, "the run's pairs").expect("a write pin");
+        let pin = dir.runs_pin(runs, t.shape(), "the run's pairs").expect("a write pin");
         let w = rerail_blocks::layer::RunsW::new(&pin);
         for (r, d) in pairs {
             w.push(r, *d).expect("room for the pairs");
@@ -878,8 +894,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("ATOMS_TABLE_AT", offset_of!(AtomsRoot, table)),
         ("ATOMS_STRINGS_AT", offset_of!(AtomsRoot, strings)),
         // `rerail_delta_twins::intern`'s symbols block and the language's table, and the kinds it reads names by.
-        ("SYMS_N_AT", intern_twin::N_AT),
-        ("SYMS_LEN_AT", BODY_AT),
         ("GIVEN_PATH_LEN_AT", intern_twin::GIVEN_PATH_LEN_AT),
         ("GIVEN_MODULE_LEN_AT", intern_twin::GIVEN_MODULE_LEN_AT),
         ("GIVEN_AT", intern_twin::GIVEN_AT),
@@ -896,9 +910,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("RR_PER", rerail_rr_syntax::tape::lang().device().1 as usize),
         ("SYMS_PATH_SYM_AT", intern_twin::PATH_SYM_AT),
         ("SYMS_MODULE_SYM_AT", intern_twin::MODULE_SYM_AT),
-        ("SYMS_PATH_LEN_AT", intern_twin::PATH_LEN_AT),
-        ("SYMS_MODULE_LEN_AT", intern_twin::MODULE_LEN_AT),
-        ("SYMS_NAMES_AT", intern_twin::NAMES_AT),
+        ("SYMS_NODES_AT", intern_twin::NODES_AT),
         ("SYM_NEW", intern_twin::NEW as usize),
         ("SYM_FIND", intern_twin::FIND as usize),
         ("LANG_CODES_N_AT", intern_twin::LANG_CODES_N_AT),
@@ -910,7 +922,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("KIND_STRING", Kind::String as usize),
         ("FIRST_ANONYMOUS", rerail_rr_syntax::tape::FIRST_ANONYMOUS as usize),
         ("VIEW_WORDS", intern_twin::VIEW_WORDS),
-        ("SYMS_VIEW_AT", intern_twin::VIEW_AT),
         ("LANG_FIELD", intern_twin::LANG_FIELD as usize),
         ("KIND_NUMBER", Kind::Number as usize),
         ("KIND_WILDCARD", Kind::Wildcard as usize),

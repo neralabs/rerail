@@ -59,9 +59,9 @@ struct Entry {
     /// Its body's used bytes, as the last launch that wrote it reported them (the meter's `sealed`: AD-003 A4), what
     /// its freeze keeps; none before an operation wrote it.
     used: Cell<Option<usize>>,
-    /// A δ runs block made and not yet begun (`begin_runs`): its shape and room, what its first writer writes its
-    /// header from (AD-003 A4).
-    begin: Cell<Option<(rerail_blocks::layer::ShapeW, u32)>>,
+    /// Whether a δ runs block has been begun: by the launch that wrote it first (its header phase, `op::with_begins`), or
+    /// by the host filling it with its own rows (`runs_pin`). A block nothing began is not read.
+    begun: Cell<bool>,
     weak: Weak<Block>,
     /// Its body's bytes, as made: what a freeze trims to the body's used length.
     body: usize,
@@ -418,7 +418,7 @@ impl Directory {
             let b = Block::map_file(path, kind, true).map_err(|e| format!("{}: {e}", path.display()))?;
             let b = Arc::new(b);
             let weak = Arc::downgrade(&b);
-            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begin: Cell::new(None), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
+            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
             return Ok((BlockId(self.entries.len() as u32 - 1), false));
         }
         let b = Block::file(path, kind, reserve.max(BODY_AT + body + rerail_blocks::block::PAGE)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -461,7 +461,7 @@ impl Directory {
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
         let mut dir = Directory::default().with_kept(folder);
-        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begin: Cell::new(None), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
+        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
             let f = Block::open_file(p, kind)?;
             let e = &mut dir.entries[*id as usize];
@@ -471,7 +471,7 @@ impl Directory {
         }
         for (id, _) in &found {
             let Own::Frozen(f) = &dir.entries[*id as usize].own else { unreachable!("opened") };
-            let to: Vec<BlockId> = gens::refs(f.bytes(0, f.used())).iter().map(|r| BlockId(r.id)).collect();
+            let to: Vec<BlockId> = gens::refs(f.bytes(0, f.used())).unwrap_or_default().iter().map(|r| BlockId(r.id)).collect(); // a block its writer gave no table refers to nothing
             for t in to {
                 let Some(Own::Frozen(g)) = dir.entries.get(t.0 as usize).map(|e| &e.own) else {
                     return Err(format!("{}: block {id} refers to {t}, which is not kept there", folder.display()));
@@ -500,7 +500,7 @@ impl Directory {
         // Its reference table is its filler's (AD-003 A4): a new block's bytes are zero, which refers to nothing.
         let b = Arc::new(b);
         let weak = Arc::downgrade(&b);
-        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begin: Cell::new(None), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
+        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
     }
 
@@ -525,31 +525,26 @@ impl Directory {
         }
     }
 
-    /// Block `id`, a δ runs block just made, begins as one of `shape` with room for `cap` rows: its first writer writes
-    /// its header from these (AD-003 A4: an operation's header phase, `RUNS`; the host's own input, `runs_pin`).
-    pub fn begin_runs(&self, id: BlockId, shape: &rerail_blocks::layer::ShapeW, cap: u32) {
+    /// Whether δ runs block `id` has been begun (by its first writer).
+    pub fn begun(&self, id: BlockId) -> bool {
+        self.entries.get(id.0 as usize).is_some_and(|e| e.begun.get())
+    }
+
+    /// δ runs block `id` begun by a launch this launch's params name its first writer (`op::with_begins`).
+    pub(crate) fn set_begun(&self, id: BlockId) {
         if let Some(e) = self.entries.get(id.0 as usize) {
-            e.begin.set(Some((*shape, cap)));
+            e.begun.set(true);
         }
     }
 
-    /// The begin block `id` waits for, if it does: its shape and room (`begin_runs`).
-    pub fn pending_begin(&self, id: BlockId) -> Option<(rerail_blocks::layer::ShapeW, u32)> {
-        self.entries.get(id.0 as usize).and_then(|e| e.begin.get())
-    }
-
-    /// The begin block `id` waits for, taken by its first writer (a launch binding it: `op::with_begins`).
-    pub fn take_begin(&self, id: BlockId) -> Option<(rerail_blocks::layer::ShapeW, u32)> {
-        self.entries.get(id.0 as usize).and_then(|e| e.begin.take())
-    }
-
-    /// A δ runs block the host fills with its own inputs (AD-003 rule 4: the rows it originates), pinned to write; begun
-    /// in that write when no writer has begun it.
-    pub fn runs_pin(&self, id: BlockId, what: &'static str) -> Result<BlockPin, String> {
+    /// A δ runs block of rows of `shape` the host fills with its own inputs (AD-003 rule 4: the rows it originates),
+    /// pinned to write: begun in that write when nothing has begun it, the host its first writer.
+    pub fn runs_pin(&self, id: BlockId, shape: &rerail_blocks::layer::ShapeW, what: &'static str) -> Result<BlockPin, String> {
         let b = self.block(id).ok_or_else(|| format!("{what}: a runs block, held by nothing"))?;
         let mut w = pin_block(&b, what, true)?; // host point: launch (the host's own inputs, AD-003 rule 4)
-        if let Some((shape, cap)) = self.take_begin(id) {
-            rerail_blocks::layer::init_runs(w.bytes_mut().expect("a write pin"), &shape, cap as usize); // host point: launch (the host's own inputs, AD-003 rule 4)
+        if !self.begun(id) {
+            rerail_blocks::layer::begin_runs(w.bytes_mut().expect("a write pin"), shape); // host point: launch (the host's own inputs, AD-003 rule 4)
+            self.set_begun(id);
         }
         Ok(w)
     }

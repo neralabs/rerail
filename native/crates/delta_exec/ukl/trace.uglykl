@@ -896,6 +896,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
         TR;                                                                                                         \
         if (!refused(w)) phase_freeze(s, out);                                                                      \
         phase_seal(s, w, out, CONTROL);                                                                             \
+        if (!refused(w)) DELTA_SEAL(T_OUT, U64(out, LAYER_LEN_AT));                                                 \
         if (refused(w)) FAULT(DELTA_REFUSED | U32(w.b, W_REFUSED));                                                 \
     }
 

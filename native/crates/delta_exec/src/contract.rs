@@ -37,7 +37,7 @@ use crate::files::BlobRows;
 use crate::op::{Runner, Tiling};
 use crate::trace::{RollUp, Trace};
 use rerail_blocks::bistate::{Bistate, ColumnIndex, Read};
-use rerail_blocks::layer::{ColType, Runs, RunsW, Shape};
+use rerail_blocks::layer::{ColType, Runs, RunsW, Shape, ShapeW};
 use rerail_blocks::region::BlockPin;
 use rerail_blocks::relation::View;
 use rerail_delta_twins::cache as cache_twin;
@@ -264,6 +264,8 @@ impl<'t, P> At<'t, P> {
 /// result is its output trace's before"), read where it lies.
 pub struct Out<P> {
     runs: Vec<BlockId>,
+    /// Each port's rows' shape: its trace's.
+    shapes: Vec<ShapeW>,
     kept: Vec<Option<BlockId>>,
     of: PhantomData<fn() -> P>,
 }
@@ -298,7 +300,7 @@ impl<P> Asks<P> {
     /// does not ask of.
     pub fn writer(&self, dir: &Directory, port: PortIn<P>) -> Result<Writer, String> {
         let r = self.runs.get(port.0).copied().flatten().ok_or_else(|| format!("input port {} is not asked of (PortSet::ASKED)", port.0))?;
-        Ok(Writer { pin: dir.runs_pin(r, "an operator's asks")? })
+        Ok(Writer { pin: dir.runs_pin(r, &asks_shape().encode()?, "an operator's asks")? })
     }
 }
 
@@ -378,21 +380,21 @@ impl<P> Out<P> {
     /// run does not outgrow its runs and run again.
     pub fn room(&mut self, dir: &mut Directory, port: PortOut<P>, cap: usize) -> Result<(), String> {
         let (port, r) = (port.0, self.runs[port.0]);
-        // Nothing has written it while it waits for its begin (AD-003 A4): its shape and room are the directory's.
-        let Some((shape, room)) = dir.pending_begin(r) else {
+        // Nothing has begun it (AD-003 A4), and its room is the host's own note of it: nothing is read.
+        if dir.begun(r) {
             return Err(format!("port {port}'s room asked after a write"));
-        };
-        if room as usize >= cap {
+        }
+        if dir.noted(r) >= cap {
             return Ok(());
         }
-        self.runs[port] = crate::trace::open_runs(dir, &shape, cap);
+        self.runs[port] = crate::trace::open_runs(dir, &self.shapes[port], cap);
         dir.release(r);
         Ok(())
     }
 
     /// A writer of port `port`, pinned to write while it lives.
     pub fn writer(&self, dir: &Directory, port: PortOut<P>) -> Result<Writer, String> {
-        Ok(Writer { pin: dir.runs_pin(self.runs[port.0], "an operator's output")? })
+        Ok(Writer { pin: dir.runs_pin(self.runs[port.0], &self.shapes[port.0], "an operator's output")? })
     }
 }
 
@@ -682,7 +684,7 @@ impl Instance {
         let _held: Vec<_> = if l9 { outs_before.iter().flatten().filter_map(|&h| cx.dir.block(h)).collect() } else { Vec::new() }; // copy: not block data (handles held)
         loop {
             let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
-            let mut out = Out::<O::Ports> { runs, kept: self.heads(), of: PhantomData };
+            let mut out = Out::<O::Ports> { runs, shapes: self.outs.iter().map(|t| *t.shape()).collect(), kept: self.heads(), of: PhantomData };
             let mut asks = Asks::<O::Ports> { runs: self.asks.iter().zip(&ask_cap).map(|(t, &c)| t.as_ref().map(|t| t.open(cx.dir, c))).collect(), of: PhantomData };
             let release = |dir: &mut Directory, out: &Out<O::Ports>, asks: &Asks<O::Ports>| out.runs.iter().chain(asks.runs.iter().flatten()).for_each(|&r| dir.release(r));
             // After an attempt that outgrew its runs, a cache it wrote is open: it reads as ∅, and its first write
@@ -724,7 +726,8 @@ impl Instance {
                 cx.dir.account(op_name::<O>(), "host", again == 0, 1, host_reads.load(std::sync::atomic::Ordering::Relaxed));
             }
             let mut over = false;
-            for (k, &r) in out.runs.iter().enumerate() {
+            // A runs block nothing began holds no pair (AD-003 A4), and is not read.
+            for (k, &r) in out.runs.iter().enumerate().filter(|(_, r)| cx.dir.begun(**r)) {
                 let l = cx.dir.read("an operator's output", &[r])?;
                 let rr = Runs::new(l.block(0));
                 if rr.needed() > 0 {
@@ -733,7 +736,7 @@ impl Instance {
                 }
             }
             for (p, r) in asks.runs.iter().enumerate() {
-                let Some(r) = *r else { continue };
+                let Some(r) = r.filter(|r| cx.dir.begun(*r)) else { continue };
                 let l = cx.dir.read("an operator's asks", &[r])?;
                 let rr = Runs::new(l.block(0));
                 if rr.needed() > 0 {
@@ -858,7 +861,7 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
     let mut cap = vec![FIRST_RUNS; outs.len()];
     loop {
         let runs: Vec<BlockId> = outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
-        let mut out = Out::<O::Ports> { runs, kept: vec![None; outs.len()], of: PhantomData };
+        let mut out = Out::<O::Ports> { runs, shapes: outs.iter().map(|t| *t.shape()).collect(), kept: vec![None; outs.len()], of: PhantomData };
         {
             let heads: Vec<BlockId> = ins.iter().filter_map(|p| p.1).collect();
             let l = cx.dir.read("the reference's inputs", &heads)?;
@@ -867,7 +870,8 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
             op.run(cx, &At { ports: views, heads: ins.iter().map(|p| p.1).collect(), globals: globals.to_vec(), of: PhantomData }, &mut out)?;
         }
         let mut over = false;
-        for (k, &r) in out.runs.iter().enumerate() {
+        // A port's runs nothing began hold no pair (AD-003 A4).
+        for (k, &r) in out.runs.iter().enumerate().filter(|(_, r)| cx.dir.begun(**r)) {
             let l = cx.dir.read("the reference's output", &[r])?;
             let rr = Runs::new(l.block(0));
             if rr.needed() > 0 {
@@ -882,7 +886,7 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
         let mut rows = Vec::with_capacity(outs.len());
         for (t, &r) in outs.iter_mut().zip(&out.runs) {
             let head = t.commit(cx.ops, cx.dir, r, Tiling::WHOLE)?;
-            rows.push(oracle_rows(cx.dir, t, Some(head))?);
+            rows.push(oracle_rows(cx.dir, t, head)?);
         }
         return Ok(rows);
     }
@@ -1249,7 +1253,7 @@ pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Tr
 pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fill: impl FnOnce(&Directory, &Trace, &RunsW<'_>) -> Result<(), String>) -> Result<BlockId, String> {
     let id = t.open(dir, n.max(1));
     let filled = {
-        let pin = dir.runs_pin(id, "a layer's pairs")?;
+        let pin = dir.runs_pin(id, t.shape(), "a layer's pairs")?;
         let w = RunsW::new(&pin);
         fill(dir, t, &w)
     };
@@ -1257,7 +1261,7 @@ pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fil
         dir.release(id);
         return Err(e);
     }
-    t.commit(ops, dir, id, Tiling::WHOLE)
+    t.commit(ops, dir, id, Tiling::WHOLE)?.ok_or_else(|| "a layer's pairs, begun by their write: a head".to_string())
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1326,7 +1330,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         let rows_before = outs_of(&cx, &threaded).map_err(|e| fail("L1", k, e))?;
         let cache_before = {
             let l = cx.dir.read("the harness", &[threaded.cache.0]).map_err(setup)?;
-            crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0)))
+            crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0), None))
         };
         let w = move_want(&mut cx, &mut threaded, k).map_err(|e| fail("L1", k, e))?;
         let work = threaded.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L1", k, e))?;
@@ -1382,7 +1386,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
             }
             let cache_after = {
                 let l = cx.dir.read("the harness", &[threaded.cache.0]).map_err(setup)?;
-                crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0)))
+                crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0), None))
             };
             if cache_after != cache_before {
                 return Err(fail("L4", k, "every input the identity, and its cache changed".into()));

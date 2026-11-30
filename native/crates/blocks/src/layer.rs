@@ -32,7 +32,7 @@ use crate::relation::{Relation, View};
 
 // The shape's words, its bounds and the δ runs block: the floor's one definition (`rerail_delta_core::runs`).
 pub use rerail_delta_core::runs::{
-    IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, Runs, RunsHead, ShapeW, init_runs, runs_bytes, runs_claim_in, runs_set_in,
+    IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, Runs, RunsHead, ShapeW, begin_runs, init_runs, runs_bytes, runs_cap, runs_claim_in, runs_set_in,
 };
 // A layer's format and its reads: the floor's one definition (`rerail_delta_core::layer`).
 pub use rerail_delta_core::layer::{

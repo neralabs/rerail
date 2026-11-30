@@ -1017,7 +1017,10 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         head.digest = pr.ids().fold(0u64, |d, id| d.wrapping_add(pr.own(id, 1) as u64));
         head.blooms = blooms;
         (added, gone) = (u64::from(head.added), u64::from(head.ngone));
+        let len = head.len as usize;
         head.commit(c.pin_mut(OUT).bytes_mut().expect("a write pin"));
+        // The layer's body, which its freeze keeps (AD-003 A4: the operation says what it used).
+        c.seal(OUT, len);
     }
     if O::CONTROL {
         let ([], [ctl]) = c.views([], [CTL]);

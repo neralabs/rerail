@@ -206,16 +206,16 @@ fn k_form_rows_are_stored_in_32_bits() {
         let want: Rows = rows[i].iter().map(|r| r.to_vec()).collect();
         let runs = tr.open(dir, want.len().max(1));
         {
-            let pin = dir.runs_pin(runs, "k0").unwrap();
+            let pin = dir.runs_pin(runs, tr.shape(), "k0").unwrap();
             let w = RunsW::new(&pin);
             for r in &want {
                 w.push(r, 1).unwrap();
             }
         }
         let h = tr.commit(reg, dir, runs, Tiling::WHOLE).unwrap();
-        let l = tr.read(dir, &[Some(h)]).unwrap();
+        let l = tr.read(dir, &[h]).unwrap();
         let table = l.table();
-        let st = tr.state(&table, Some(h)).unwrap();
+        let st = tr.state(&table, h).unwrap();
         let got: Rows = st.scan().map(|id| ColumnIndex::all(*arity).map(|c| Read::get(&st, id, c)).collect()).collect();
         assert_eq!(got, want, "{name}");
     }
@@ -371,7 +371,7 @@ fn k0_rows(fx: &mut Fx, docs: &[crate::k0::K0Doc]) -> Result<Vec<Vec<Vec<i64>>>,
         .enumerate()
         .map(|(k, &r)| {
             let l = fx.dir.read("t", &[r]).unwrap();
-            crate::k0::k0_facts(&l.table(), rerail_delta_twins::k0::RUNS + k, l.block(0))
+            crate::k0::k0_facts(&l.table(), rerail_delta_twins::k0::RUNS + k, l.block(0), None)
         })
         .collect();
     runs.into_iter().for_each(|r| fx.dir.release(r));

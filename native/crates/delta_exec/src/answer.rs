@@ -220,7 +220,7 @@ pub fn room(len: usize) -> usize {
 }
 
 /// The doc δ facts by meaning: a row an item.
-fn load_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+fn load_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         FACTS => {
             let n = (bytes.len().saturating_sub(BODY_AT)) / (8 * FACT_WORDS);
@@ -322,7 +322,7 @@ fn parse_one(c: &mut Ctx<'_, '_, '_>, at: usize, len: usize) -> (i64, i64, i64) 
     }
 }
 
-fn parse_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+fn parse_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         P_CONTROL => {
             let n = word(bytes, 0) as usize;

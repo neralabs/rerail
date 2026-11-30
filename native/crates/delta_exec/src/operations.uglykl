@@ -39,7 +39,7 @@ DECLARE_KERNEL2(delta_exec, drop_parts,
     ROBUFFER, ukl_facts_block, head, "[block]",
     ROBUFFER, ukl_control_block, parts, "[block]",
     WOBUFFER, ukl_scratch_block, runs, "[block]",
-    RUNS, runs, "", "",
+    RUNS, runs, of, "head",
     ARGS, DropP, p, )
 
 // rerail_delta_exec::intern
@@ -68,14 +68,14 @@ DECLARE_KERNEL2(delta_exec, k0_pass,
     WOBUFFER, ukl_scratch_block, k_order, "[block]",
     RWBUFFER, ukl_cache_block, cache, "[block]",
     ROBUFFER, ukl_control_block, lang, "[block]",
-    RUNS, k_rule, "", "",
-    RUNS, k_step, "", "",
-    RUNS, k_arg, "", "",
-    RUNS, k_var, "", "",
-    RUNS, k_str, "", "",
-    RUNS, k_num, "", "",
-    RUNS, k_wild, "", "",
-    RUNS, k_order, "", "",
+    RUNS, k_rule, shape, "kform 0",
+    RUNS, k_step, shape, "kform 1",
+    RUNS, k_arg, shape, "kform 2",
+    RUNS, k_var, shape, "kform 3",
+    RUNS, k_str, shape, "kform 4",
+    RUNS, k_num, shape, "kform 5",
+    RUNS, k_wild, shape, "kform 6",
+    RUNS, k_order, shape, "kform 7",
     ARGS, K0P, p, )
 
 // rerail_delta_exec::k0
@@ -109,8 +109,8 @@ DECLARE_KERNEL2(delta_exec, semi_change,
     WOBUFFER, ukl_scratch_block, rows, "[block]",
     WOBUFFER, ukl_control_block, parts, "[block]",
     WOBUFFER, ukl_scratch_block, keys, "[block]",
-    RUNS, rows, "", "",
-    RUNS, keys, "", "",
+    RUNS, rows, of, "a_after",
+    RUNS, keys, shape, "asks",
     ARGS, SemiP, p, )
 
 // rerail_delta_exec::semi
@@ -118,7 +118,7 @@ DECLARE_KERNEL2(delta_exec, change_rows,
     ROBUFFER, ukl_facts_block, a, "[block]",
     WOBUFFER, ukl_scratch_block, rows, "[block]",
     WOBUFFER, ukl_control_block, parts, "[block]",
-    RUNS, rows, "", "",
+    RUNS, rows, of, "a_after",
     ARGS, SemiP, p, )
 
 // rerail_delta_exec::semi
@@ -126,7 +126,7 @@ DECLARE_KERNEL2(delta_exec, replace_rows,
     ROBUFFER, ukl_facts_block, state, "[block]",
     ROBUFFER, ukl_scratch_block, given, "[block]",
     WOBUFFER, ukl_scratch_block, runs, "[block]",
-    RUNS, runs, "", "",
+    RUNS, runs, of, "head",
     ARGS, ReplaceP, p, )
 
 // rerail_delta_exec::trace
@@ -136,7 +136,6 @@ DECLARE_KERNEL2(delta_exec, consolidate,
     RWBUFFER, ukl_control_block, control, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
     REFERS, facts, below, "1",
-    RUNS, delta_runs, "", "",
     ARGS, ConsolidateP, p, )
 
 // rerail_delta_exec::trace

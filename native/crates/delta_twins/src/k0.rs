@@ -240,9 +240,8 @@ pub fn put_doc(bytes: &mut [u8], i: usize, d: &DocAt) {
 
 /// The first document a blob of which no blobs' row names (`docs_of`'s), if any.
 pub fn docs_missing(bytes: &[u8]) -> Option<i64> {
-    // A docs block `docs_of` never opened (no rows to read) holds no document, none missing.
     let d = word::<i64>(bytes, DOCS_MISSING_AT);
-    (word::<u64>(bytes, DOCS_LEN_AT) != 0 && d != NO_DOC).then_some(d)
+    (d != NO_DOC).then_some(d)
 }
 
 /// A sealed docs block's documents' count, and its module at place `i`.
@@ -548,6 +547,7 @@ fn docs_of_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     seal_docs(docs, n);
     set_word::<u64>(docs, DOCS_NODES_AT, nodes);
     crate::drop::seal_parts(blocks, nb);
+    c.seal(D_DOCS, docs_bytes(n));
 }
 
 /// `docs_of`: one item.

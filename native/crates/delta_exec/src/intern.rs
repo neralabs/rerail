@@ -17,18 +17,16 @@ use rerail_delta_twins::intern::{self as twin, InternP};
 /// that fills it, the nodes' count among it), a hash build (shape 18: an item a node, each name probed in the atoms'
 /// hash table, found ids written in place; its count the head's), then a scan for new ids (shape 10: in node order,
 /// after the hash phase).
-static INTERN_PHASE: [Phase; 3] = [
-    Phase { name: "head", found: Found::Fixed, unit: Unit::Lane, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },
+static INTERN_PHASE: [Phase; 2] = [
     Phase { name: "hash", found: Found::Indirect, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },
     Phase { name: "scan", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Ordered, output: Output::ByScan, bounds: &[] },
 ];
 
 /// The UKL version's shape (`ukl/intern.uglykl`): the head one lane; the hash phase a lane a node; the scan one
 /// threadgroup, its items in rounds of the group's threads, in order.
-pub(crate) static INTERN_UKL: [Phase; 3] = [
-    INTERN_PHASE[0],
-    Phase { unit: Unit::Lane, ..INTERN_PHASE[1] },
-    Phase { inside: Inside::GroupMemory, ..INTERN_PHASE[2] },
+pub(crate) static INTERN_UKL: [Phase; 2] = [
+    Phase { unit: Unit::Lane, ..INTERN_PHASE[0] },
+    Phase { inside: Inside::GroupMemory, ..INTERN_PHASE[1] },
 ];
 
 /// `intern`: read the document's source and tape (their blocks, which may be one) · rw the atoms · rw the document's
@@ -42,7 +40,7 @@ pub static INTERN: Signature = Signature::of(
 );
 
 /// The written slots' facts by meaning: the atoms' strings by id (by their bytes), and the document's nodes' symbols.
-pub fn intern_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn intern_facts(_: &Table<'_>, slot: usize, bytes: &[u8], sealed: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::ATOMS => (1..1 + count_in(bytes)).map(|id| {
             let mut r = vec![i64::from(id)];
@@ -50,6 +48,8 @@ pub fn intern_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
             r
         }).collect(),
         _ => {
+            // The symbols block as its scan sealed it (its nodes', 8 bytes each).
+            let bytes = &bytes[..BODY_AT + sealed.expect("intern's scan seals its symbols block")];
             let (p, m) = twin::doc_syms(bytes);
             let mut rows = vec![vec![-1, i64::from(p), i64::from(m)]];
             rows.extend((0..twin::count(bytes)).map(|n| vec![n as i64, i64::from(twin::text(bytes, n)), i64::from(twin::value(bytes, n))]));
@@ -77,14 +77,17 @@ pub fn intern(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: At
 /// `intern` with its hash phase's items run in tiles of `tiling` (its scan is one item, in node order).
 #[allow(clippy::too_many_arguments)]
 pub fn intern_at(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: Atoms, src: Placed, tape: Placed, path: &str, module: &str, tiling: Tiling) -> Result<BlobId, String> {
-    let (id, slots, p, body) = launch(ops, dir, atoms, src, tape, path, module)?;
+    let (id, slots, p, _) = launch(ops, dir, atoms, src, tape, path, module)?;
     let made = (|| {
         let ran = ops.run(dir, &INTERN, &slots, &p, tiling);
         dir.release(slots[twin::NAMES]);
         ran?;
+        // Its blob is housed by its bytes (`house` reads them: a host point, which waits for the batch writing them,
+        // AD-002). So the batch is done first, and with it the scan's seal (its meter, read back with the batch): the
+        // block is frozen at that length, and housed at it.
+        dir.flush_for("house", &[id])?;
         dir.freeze(id)?;
-        // Its length the head phase wrote, as the launch's seal reported it (no read).
-        let len = dir.sealed_len(id).unwrap_or(body);
+        let len = dir.sealed_len(id).ok_or("intern's symbols block: its operation said no length")?;
         blobs.house(ops, dir, Placed { block: id, at: BODY_AT, len })
     })();
     match made {
@@ -102,15 +105,15 @@ pub fn intern_at(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms:
 }
 
 /// `intern`'s launch over the document at `src` and `tape`: its symbols block made (kept where the directory keeps
-/// what lasts: a pure answer, kept by key, D4, while the store's atoms keep their ids), its header left to the
-/// operation's head phase (AD-003 A4); the names the answer gives it, the host's own input; its slots, its params and
-/// the symbols block's body bytes. The caller lets the names block go once the launch is made.
+/// what lasts: a pure answer, kept by key, D4, while the store's atoms keep their ids), written whole by the
+/// operation (AD-003 A4); the names the answer gives it, the host's own input; its slots, its params and the symbols
+/// block's body bytes reserved. The caller lets the names block go once the launch is made.
 pub(crate) fn launch(ops: &Runner, dir: &mut Directory, atoms: Atoms, src: Placed, tape: Placed, path: &str, module: &str) -> Result<(BlockId, [BlockId; 6], [u8; InternP::SIZE], usize), String> {
     let lang = language(dir)?;
-    // Reserved from the lengths the host holds (AD-003 A4: the host reserves, the operation writes): the tape's bounds
-    // its nodes (each takes a byte of its codes at least), the names' their bytes. The head phase writes the body's
-    // length, and the freeze trims to it (the launch's seal).
-    let body = twin::NAMES_AT - BODY_AT + (path.len() + module.len()).next_multiple_of(8) + 8 * tape.len;
+    // Reserved from the length the host holds (AD-003 A4: the host reserves, the operation writes): the tape's bounds
+    // its nodes (each takes a byte of its codes at least), 8 bytes a node past the two symbols. The scan seals the body
+    // it used (`twin::syms_bytes` of the tape's node count), and the freeze keeps that.
+    let body = twin::NODES_AT - BODY_AT + 8 * tape.len;
     // The names block (`twin::NAMES`): the path's and the module's lengths, then their bytes.
     let names = ops.input(dir, kind::CONTROL, 8 + path.len() + module.len(), |b| {
         set_word::<u32>(b, twin::GIVEN_PATH_LEN_AT, path.len() as u32); // host point: launch (the host's own inputs, AD-003 rule 4)

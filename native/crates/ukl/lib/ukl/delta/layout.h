@@ -143,8 +143,6 @@
 #define ATOMS_HASHES_AT 72u
 #define ATOMS_TABLE_AT 80u
 #define ATOMS_STRINGS_AT 88u
-#define SYMS_N_AT 328u
-#define SYMS_LEN_AT 320u
 #define GIVEN_PATH_LEN_AT 320u
 #define GIVEN_MODULE_LEN_AT 324u
 #define GIVEN_AT 328u
@@ -159,11 +157,9 @@
 #define TAPE_TAIL_AT 48u
 #define RR_CUT 255u
 #define RR_PER 14641u
-#define SYMS_PATH_SYM_AT 336u
-#define SYMS_MODULE_SYM_AT 340u
-#define SYMS_PATH_LEN_AT 344u
-#define SYMS_MODULE_LEN_AT 348u
-#define SYMS_NAMES_AT 488u
+#define SYMS_PATH_SYM_AT 320u
+#define SYMS_MODULE_SYM_AT 324u
+#define SYMS_NODES_AT 328u
 #define SYM_NEW 4294967295u
 #define SYM_FIND 4294967294u
 #define LANG_CODES_N_AT 328u
@@ -175,7 +171,6 @@
 #define KIND_STRING 46u
 #define FIRST_ANONYMOUS 51u
 #define VIEW_WORDS 34u
-#define SYMS_VIEW_AT 352u
 #define LANG_FIELD 16u
 #define KIND_NUMBER 44u
 #define KIND_WILDCARD 43u

@@ -137,7 +137,7 @@ pub static MERGE: Signature = Signature::of(
 /// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), each
 /// column's statistics, its counts and the layer below; a control block's words. Where the block put each structure
 /// is not a fact.
-pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == 2 {
         return vec![(0..5).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
     }
@@ -191,16 +191,17 @@ fn refusal_of(code: u64) -> &'static str {
 
 /// Whether the runs block `runs` holds a pair.
 pub fn holds_rows(dir: &Directory, runs: BlockId) -> Result<bool, String> {
-    Ok(!Runs::new(dir.read("a runs block", &[runs])?.block(0)).is_empty())
+    Ok(dir.begun(runs) && !Runs::new(dir.read("a runs block", &[runs])?.block(0)).is_empty())
 }
 
-/// A δ runs block of rows of `shape`, with room for `cap` of them: reserved, and its begin noted (AD-003 A4). Its first
-/// writer writes its header, empty: an operation's header phase (its `RUNS` slots), or the host's write of its own
-/// inputs (`Directory::runs_pin`). Until then it reads as empty.
+/// A δ runs block of rows of `shape`, with room for `cap` of them at least: reserved, and its room noted, the rows the
+/// block's length holds (`runs_cap`, what its first writer begins it with). AD-003 A4: the host writes none of it; its
+/// first writer begins it, an operation's header phase (a `RUNS` slot) or the host filling it with its own rows
+/// (`Directory::runs_pin`). A block nothing begins is not read: its commit commits nothing (`Trace::commit_wide`).
 pub fn open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> BlockId {
     let id = dir.make(kind::SCRATCH, runs_bytes(shape, cap));
-    dir.begin_runs(id, shape, u32::try_from(cap).expect("a runs block's room fits 32 bits"));
-    dir.note(id, cap);
+    let len = dir.block(id).map_or(0, |b| b.reserved());
+    dir.note(id, rerail_blocks::layer::runs_cap(shape, len));
     id
 }
 
@@ -312,15 +313,30 @@ impl Trace {
     /// which is then frozen and becomes the head; then, by the trace's roll-up policy, the newest layers due to merge
     /// are merged (`roll_up`), and the merged layer is the head. The runs block is let go. Refused, with the head as it was, when
     /// the runs overflowed (rerun at the size it names) or `consolidate` refused the change.
-    pub fn commit(&mut self, ops: &Runner, dir: &mut Directory, runs: BlockId, tiling: Tiling) -> Result<BlockId, String> {
+    /// Its head after: none for a trace still empty (a runs block nothing began commits nothing).
+    pub fn commit(&mut self, ops: &Runner, dir: &mut Directory, runs: BlockId, tiling: Tiling) -> Result<Option<BlockId>, String> {
         Trace::commit_wide(ops, dir, &mut [(self, runs)], tiling)?;
-        Ok(self.head.expect("committed"))
+        Ok(self.head)
     }
 
     /// Commits each trace's runs as its new layer (`commit`), every one's `consolidate` in one launch (`run_wide`), the
     /// traces' layers independent; then each one's roll-up. Refused, every head as it was, when a runs block
     /// overflowed or `consolidate` refused a change; every runs block is let go.
     pub fn commit_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<(), String> {
+        // A runs block nothing began holds no pair (AD-003 A4: its first writer begins it; the directory's record, no
+        // read): its trace's commit is the identity, and nothing is launched for it.
+        let mut live: Vec<(&mut Trace, BlockId)> = Vec::with_capacity(items.len()); // copy: not block data (the traces committed)
+        for (t, r) in items.iter_mut() {
+            if dir.begun(*r) {
+                live.push((&mut **t, *r));
+            } else {
+                dir.release(*r);
+            }
+        }
+        if live.is_empty() {
+            return Ok(());
+        }
+        let items = &mut live[..];
         // Each runs block's room, its pairs' bound, as its maker noted it (`open_runs`): the new layer is made from it,
         // and nothing is read (AD-002). A runs block that outgrew its room is the commit's check's to refuse.
         let sizes: Vec<usize> = items.iter().map(|(_, r)| dir.noted(*r)).collect(); // copy: not block data (each runs block's room)
@@ -463,7 +479,7 @@ impl Trace {
                 r
             }
         };
-        let pin = dir.runs_pin(r, "a trace's open runs")?;
+        let pin = dir.runs_pin(r, &self.shape, "a trace's open runs")?;
         let w = rerail_blocks::layer::RunsW::new(&pin);
         for (row, diff) in pairs {
             w.push(row.as_ref(), *diff).ok_or("a trace's open runs, full")?;
@@ -719,7 +735,7 @@ pub fn consolidate_case<'r>(shape: &'r Shape, rows: &'r [(Vec<i64>, i32)]) -> im
         let t = Trace::new(shape).expect("a storable shape");
         let runs = t.open(dir, rows.len());
         {
-            let pin = dir.runs_pin(runs, "head").expect("unused");
+            let pin = dir.runs_pin(runs, t.shape(), "head").expect("unused");
             let w = rerail_blocks::layer::RunsW::new(&pin);
             for (r, d) in rows {
                 w.push(r, *d).expect("room");
@@ -746,13 +762,13 @@ pub fn merge_case<'r>(shape: &'r Shape, runs: &'r [Vec<(Vec<i64>, i32)>], count:
         for rows in runs {
             let id = t.open(dir, rows.len().max(1));
             {
-                let pin = dir.runs_pin(id, "case").expect("unused");
+                let pin = dir.runs_pin(id, t.shape(), "case").expect("unused");
                 let w = rerail_blocks::layer::RunsW::new(&pin);
                 for (r, d) in rows {
                     w.push(r, *d).expect("room");
                 }
             }
-            heads.push(t.commit(&ops, dir, id, Tiling::WHOLE).expect("a set change"));
+            heads.push(t.commit(&ops, dir, id, Tiling::WHOLE).expect("a set change").expect("a head"));
         }
         let head = *heads.last().expect("a layer");
         let below = heads.len().checked_sub(count as usize + 1).map(|i| heads[i]);

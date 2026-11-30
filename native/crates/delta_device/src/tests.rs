@@ -41,7 +41,7 @@ fn values_block(dir: &mut Directory, v: &[i64]) -> BlockId {
 }
 
 /// A values block's facts: `(position, value)`.
-fn values(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn values(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     samples::vals(b).iter().enumerate().map(|(i, &v)| vec![i as i64, v]).collect()
 }
 

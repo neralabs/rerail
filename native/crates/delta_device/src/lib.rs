@@ -342,7 +342,7 @@ impl GpuBound {
 
     /// The launch's state and arguments written, then each phase: its count kernel (which sizes its dispatch: every
     /// instance's grid, end to end), then each turn's dispatch, a round phase's each followed by its `again` kernel
-    /// (which sizes the next turn's, or none); then `delta_seal` (each slot's used bytes into the meter); in a batch,
+    /// (which sizes the next turn's, or none); in a batch,
     /// `delta_batch_in` first and `delta_batch_out` last. With
     /// `split` (a measurement), each phase its own command, waited for, its time printed (the same work, in order).
     #[allow(clippy::too_many_arguments)]
@@ -392,18 +392,6 @@ impl GpuBound {
                 eprintln!("delta-phase {name} {} us", at.elapsed().as_micros());
             }
         }
-        // The seal (AD-003 A4): each slot's used body bytes into the meter, read back with it.
-        let mut seal = launch(q, program.function("delta_seal")?)
-            .buffer_at("t", &self.table, self.at)
-            .buffer("slots", &self.slots)
-            .buffer("p", &self.params)
-            .value("ph", &PhaseP { k: phases.len() as u32, group: 0, w: w as u32, ns: ns as u32, ps: ps as u32, pad: 0 })
-            .buffer_at("ctl", &self.state, ctl_at)
-            .buffer_at("meter", &self.state, meter_at);
-        for r in &self.reached {
-            seal = seal.uses(r);
-        }
-        seal.run(&[1], &[one]).map_err(|e| format!("{entry} delta_seal: {e}"))?;
         edge(q, "delta_batch_out")
     }
 }
@@ -486,7 +474,7 @@ impl OnDevice for GpuBound {
             for (k, f) in meter.fronts.iter_mut().enumerate() {
                 *f = word(at + 2 * MAX_SLOTS + k) as usize;
             }
-            // Each slot's used body bytes (`delta_seal`'s, AD-003 A4).
+            // Each slot's used body bytes, as its operation said them (`DELTA_SEAL`, AD-003 A4; 0: none).
             for (k, s) in meter.sealed.iter_mut().enumerate() {
                 *s = word(at + 3 * MAX_SLOTS + 2 + k) as usize;
             }

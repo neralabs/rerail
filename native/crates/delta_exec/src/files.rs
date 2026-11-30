@@ -523,21 +523,20 @@ impl World {
         if old == Some(row) {
             return Ok(());
         }
-        // Not yet begun (AD-003 A4), it is empty, its room its begin's.
-        let (len, cap) = match dir.pending_begin(leaves.runs) {
-            Some((_, room)) => (0, room as usize),
-            None => {
-                let l = dir.read("the run's leaves", &[leaves.runs])?;
-                let r = Runs::new(l.block(0));
-                (r.len(), r.head.cap as usize)
-            }
+        // Not yet begun (AD-003 A4), it is empty, its room the host's own note of it.
+        let (len, cap) = if dir.begun(leaves.runs) {
+            let l = dir.read("the run's leaves", &[leaves.runs])?;
+            let r = Runs::new(l.block(0));
+            (r.len(), r.head.cap as usize)
+        } else {
+            (0, dir.noted(leaves.runs))
         };
         // Past its room: the layer so far committed, and the run's next leaves in a runs block twice the size.
         if len + 2 > cap {
             self.commit_leaves(ops, dir, LeavesW { runs: leaves.runs })?;
             leaves.runs = self.leaves.open(dir, 2 * cap);
         }
-        let pin = dir.runs_pin(leaves.runs, "the run's leaves")?;
+        let pin = dir.runs_pin(leaves.runs, self.leaves.shape(), "the run's leaves")?;
         let w = rerail_blocks::layer::RunsW::new(&pin);
         for (r, diff) in old.map(|r| (r, -1)).into_iter().chain([(row, 1)]) {
             w.push(&r, diff).ok_or("the run's leaves, full")?;
@@ -552,7 +551,7 @@ impl World {
 
     /// The run's leaves committed as a layer of the leaves trace (none when it read nothing new).
     pub fn commit_leaves(&mut self, ops: &Runner, dir: &mut Directory, leaves: LeavesW) -> Result<(), String> {
-        let n = Runs::new(dir.read("the run's leaves", &[leaves.runs])?.block(0)).len();
+        let n = if dir.begun(leaves.runs) { Runs::new(dir.read("the run's leaves", &[leaves.runs])?.block(0)).len() } else { 0 };
         if n == 0 {
             dir.release(leaves.runs);
             return Ok(());

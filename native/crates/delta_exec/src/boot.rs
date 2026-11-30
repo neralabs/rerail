@@ -267,7 +267,7 @@ impl DocSet {
         let release = |dir: &mut Directory| [given, opened].into_iter().for_each(|x| dir.release(x));
         let written = (|| {
             {
-                let pin = bench.dir.runs_pin(given, "the document set's answers")?;
+                let pin = bench.dir.runs_pin(given, self.tape.shape(), "the document set's answers")?;
                 let w = rerail_blocks::layer::RunsW::new(&pin);
                 for r in &rows {
                     w.push(r, 1).ok_or("the document set's answers, full")?;

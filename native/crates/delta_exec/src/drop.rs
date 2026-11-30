@@ -24,7 +24,7 @@ pub static DROP_PARTS: Signature = Signature::of(
 );
 
 /// The written slot's facts by meaning: its `(row, diff)`s, as they lie (compared as `Facts`).
-pub fn drop_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn drop_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let r = Runs::new(bytes);
     let arity = r.head.shape.arity();
     (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect() // copy: derived (a check's reading of facts)
@@ -119,7 +119,7 @@ pub fn drop_parts(ops: &Runner, dir: &mut Directory, head: BlockId, parts: &Part
     if parts.is_empty() {
         return Ok(0);
     }
-    let before = Runs::new(dir.read("drop_parts", &[runs])?.block(0)).head.claimed;
+    let before = if dir.begun(runs) { Runs::new(dir.read("drop_parts", &[runs])?.block(0)).head.claimed } else { 0 };
     let mut p = [0u8; DropP::SIZE];
     DropP { head: u64::from(head.0), diff: i64::from(diff) }.write(&mut p);
     ops.run(dir, &DROP_PARTS, &[head, parts.id(), runs], &p, Tiling::WHOLE)?;

@@ -298,7 +298,7 @@ impl ParamsLayout {
 /// The facts a written slot holds, read by meaning (F1): its rows as they lie, compared as a multiset (`Facts`), so
 /// two versions agree when they wrote the same facts, whatever their order or ids. Given the slot's index, its bytes
 /// and the launch's table.
-pub type FactsFn = fn(&Table<'_>, usize, &[u8]) -> Vec<Vec<i64>>;
+pub type FactsFn = fn(&Table<'_>, usize, &[u8], Option<usize>) -> Vec<Vec<i64>>;
 
 /// A slot's facts by meaning (F1): each row, with how many times the slot holds it, in no order. Two versions'
 /// facts compare without sorting either (the host sorts nothing).
@@ -363,9 +363,41 @@ pub struct Interface {
     pub slots: &'static [SlotSpec],
     /// Its slots' references (`REFERS` rows), which the operation writes in its header phase.
     pub refers: &'static [Refers],
-    /// Its δ runs slots (`RUNS` rows), each begun in its header phase where no writer has begun it.
-    pub runs: &'static [usize],
+    /// Its δ runs slots (`RUNS` rows), each begun in its header phase by the launch that writes it first.
+    pub runs: &'static [RunsSlot],
     pub params: &'static str,
+}
+
+/// A δ runs slot its operation begins, as its interface declares it (`RUNS, slot, of, "field"` or `RUNS, slot,
+/// shape, "name"`: AD-003 A4): the slot, and where its rows' shape comes from. Its header phase writes the header of
+/// the slot's block when the launch is its first writer (the directory's record, `Directory::begun`), the room the
+/// block's length in the descriptor table (`runs_cap`).
+#[derive(Clone, Copy, Debug)]
+pub struct RunsSlot {
+    pub slot: usize,
+    pub shape: RunsShape,
+}
+
+/// Where a runs slot's rows' shape comes from.
+#[derive(Clone, Copy, Debug)]
+pub enum RunsShape {
+    /// The shape of the layer a params field names by its block id (the trace the rows change: `semi_change`'s A, the
+    /// state `drop_parts` drops from). `NONE` there: no such layer, and the launch writes no rows: it does not begin
+    /// the block.
+    Of(&'static str),
+    /// A shape the operation fixes (`fixed_shape`): a K-form relation's, the asks'.
+    Fixed(&'static str),
+}
+
+/// A shape an operation fixes for a runs slot, by its name in a `RUNS` row: `kform K`, the K-form relation `K`'s
+/// (`kform::shape`); `asks`, an operator's asks' (`contract::asks_shape`).
+pub fn fixed_shape(name: &str) -> Option<rerail_blocks::layer::ShapeW> {
+    let shape = match name.split_once(' ') {
+        Some(("kform", k)) => crate::kform::shape(k.parse().ok()?),
+        None if name == "asks" => crate::contract::asks_shape(),
+        _ => return None,
+    };
+    shape.encode().ok()
 }
 
 /// A slot's references, as its operation's interface declares them (`REFERS, slot, field, "n"`: AD-003 A4): the
@@ -381,7 +413,7 @@ pub struct Refers {
 
 /// The table of interfaces: one an operation, read from `operations.uglykl` (`build.rs`).
 pub mod interfaces {
-    use super::{Interface, Mode, Refers, SlotSpec};
+    use super::{Interface, Mode, Refers, RunsShape, RunsSlot, SlotSpec};
     use rerail_blocks::block::kind;
     include!(concat!(env!("OUT_DIR"), "/interfaces.rs"));
 }
@@ -411,7 +443,7 @@ pub struct Signature {
     /// Its slots' references, written in its header phase (`Interface::refers`).
     pub refers: &'static [Refers],
     /// Its δ runs slots, begun in its header phase (`Interface::runs`).
-    pub runs: &'static [usize],
+    pub runs: &'static [RunsSlot],
     pub params: ParamsLayout,
     pub shape: &'static [Phase],
     pub independent: Independence,
@@ -444,7 +476,7 @@ impl Signature {
         name: &'static str,
         slots: &'static [SlotSpec],
         refers: &'static [Refers],
-        runs: &'static [usize],
+        runs: &'static [RunsSlot],
         params: ParamsLayout,
         shape: &'static [Phase],
         independent: Independence,
@@ -620,9 +652,16 @@ impl Registry {
                 return Err(format!("{}: REFERS {}: {} pairs from field {} past its params ({})", sig.name, r.slot, r.n, r.field, sig.params.name));
             }
         }
-        for &s in sig.runs {
-            if !sig.slots.get(s).is_some_and(|s| s.mode.writes() && s.kind == rerail_blocks::block::kind::SCRATCH) {
-                return Err(format!("{}: RUNS names slot {s}, which is not a scratch block it writes", sig.name));
+        for r in sig.runs {
+            if !sig.slots.get(r.slot).is_some_and(|s| s.mode.writes() && s.kind == rerail_blocks::block::kind::SCRATCH) {
+                return Err(format!("{}: RUNS names slot {}, which is not a scratch block it writes", sig.name, r.slot));
+            }
+            match r.shape {
+                RunsShape::Of(f) if !sig.params.fields.iter().any(|x| x.name == f && matches!(x.c, "uint32_t" | "uint64_t")) => {
+                    return Err(format!("{}: RUNS {}: the shape of {f}, which is not a block id among its params ({})", sig.name, r.slot, sig.params.name));
+                }
+                RunsShape::Fixed(n) if fixed_shape(n).is_none() => return Err(format!("{}: RUNS {}: {n} is not a shape it fixes", sig.name, r.slot)),
+                _ => {}
             }
         }
         Self::fits_bounds(sig, sig.shape)?;
@@ -813,9 +852,15 @@ pub fn written_facts(sig: &Signature, dir: &Directory, slots: &[BlockId]) -> Res
         if !matches!(spec.mode, Mode::Write | Mode::ReadWrite) {
             continue;
         }
+        // A runs slot its launch did not begin (it wrote no rows: AD-003 A4) has no facts.
+        if sig.runs.iter().any(|r| r.slot == i) && !dir.begun(id) {
+            out.push(Facts::of(Vec::new()));
+            continue;
+        }
         let mut l = dir.launch("facts", &[(id, false)])?;
         let (pins, table) = l.parts();
-        let mut facts = (sig.facts)(&table, i, pins[0].bytes());
+        // The block whole, and the body length its operation sealed (`Ctx::seal`), if it said one.
+        let mut facts = (sig.facts)(&table, i, pins[0].bytes(), dir.sealed_len(id));
         // The header its operation wrote (AD-003 A4), word by word: its reference table's mark, count and references.
         if sig.refers.iter().any(|r| r.slot == i) {
             let b = pins[0].bytes();
@@ -1239,11 +1284,10 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
                     }
                     let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
                     let drove = drive(sig, v, tiling, dir, slots, &mut runs)?;
-                    // The seal (AD-003 A4), the CPU's: each written slot's used body bytes, as `delta_seal` reports them.
-                    twin_seal(sig, &mut runs.ctx);
+                    // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).
                     let sealed = runs.ctx.meter.sealed;
                     for ((spec, &id), &used) in sig.slots.iter().zip(slots).zip(&sealed) {
-                        if spec.mode.writes() {
+                        if spec.mode.writes() && used > 0 {
                             dir.sealed_at(id, used);
                         }
                     }
@@ -1340,7 +1384,9 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
         for (((spec, &id), &front), &used) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed) {
             if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
                 b.claimed_to(front);
-                dir.sealed_at(id, used);
+                if used > 0 {
+                    dir.sealed_at(id, used);
+                }
             }
         }
     }
@@ -1495,7 +1541,9 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
                     for (((spec, &id), &front), &used) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed) {
                         if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
                             b.claimed_to(front);
-                            dir.sealed_at(id, used);
+                            if used > 0 {
+                                dir.sealed_at(id, used);
+                            }
                         }
                     }
                 }
@@ -1639,54 +1687,60 @@ fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
         let out = ctx.pin_mut(r.slot).bytes_mut().expect("a REFERS slot is written (Registry::declare)");
         rerail_blocks::gens::write_refs(out, &params[at..at + 8 * r.n]);
     }
-    // Each runs block no writer has begun, begun here: its header from its shape and room (`begins_at`).
-    for (k, &s) in sig.runs.iter().enumerate() {
-        let at = begins_at(sig) + BEGIN_BYTES * k;
-        if rerail_blocks::gens::word::<u32>(params, at) != 0 {
-            let cap = rerail_blocks::gens::word::<u32>(params, at + 4) as usize;
-            let shape = rerail_blocks::gens::word::<rerail_blocks::layer::ShapeW>(params, at + 8);
-            let out = ctx.pin_mut(s).bytes_mut().expect("a RUNS slot is written (Registry::declare)");
-            rerail_blocks::layer::init_runs(out, &shape, cap);
+    // Each runs block this launch writes first, begun here (`begins_at`): its rows' shape as its `RUNS` row says, its
+    // room the block's.
+    if sig.runs.is_empty() {
+        return;
+    }
+    let begins = rerail_blocks::gens::word::<u32>(params, begins_at(sig));
+    for (k, r) in sig.runs.iter().enumerate() {
+        if begins >> k & 1 == 0 {
+            continue;
         }
+        let shape = match r.shape {
+            RunsShape::Fixed(n) => fixed_shape(n).expect("a shape it fixes (Registry::declare)"),
+            RunsShape::Of(f) => {
+                let id = block_id_in(sig, params, f).expect("a layer the launch begins from (`with_begins`)");
+                let b = ctx.table.block(id).expect("the layer a RUNS row names, reached by the launch");
+                rerail_blocks::layer::Layer::new(b).expect("a RUNS row names a layer").head.shape
+            }
+        };
+        rerail_blocks::layer::begin_runs(ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)"), &shape);
     }
 }
 
-/// A runs block's begin in a launch's params' tail: a word set when the block waits for its first writer, its room,
-/// then its shape's words (`ShapeW`).
-pub const BEGIN_BYTES: usize = 8 + size_of::<rerail_blocks::layer::ShapeW>();
-
-/// Where the params' tail of runs begins starts (AD-003 A4): past the operation's params, at 8 bytes. A record a
-/// `RUNS` row, in their order.
+/// Where the runs slots' begins lie in a launch's params (AD-003 A4): a word past the operation's params, at 8 bytes,
+/// bit `k` set when the launch writes its `k`th `RUNS` slot's block first. The runner's (`with_begins`).
 pub const fn begins_at(sig: &Signature) -> usize {
     sig.params.size.next_multiple_of(8)
 }
 
-/// The params of an instance of `sig` over `slots`, with the tail of its runs slots' begins (`begins_at`): each
-/// runs block the directory made and no writer has begun, taken from the directory (`Directory::take_begin`), its
-/// first writer this launch.
-fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
-    let mut p = params.to_vec(); // copy: not block data (a launch's arguments)
-    p.resize(begins_at(sig) + BEGIN_BYTES * sig.runs.len(), 0);
-    for (k, &s) in sig.runs.iter().enumerate() {
-        if let Some((shape, cap)) = dir.take_begin(slots[s]) {
-            let at = begins_at(sig) + BEGIN_BYTES * k;
-            rerail_blocks::gens::set_word::<u32>(&mut p, at, 1); // host point: launch (its params)
-            rerail_blocks::gens::set_word::<u32>(&mut p, at + 4, cap); // host point: launch (its params)
-            rerail_blocks::gens::set_word(&mut p, at + 8, shape); // host point: launch (its params)
-        }
-    }
-    p
+/// The block id params field `field` holds, or none (`NONE`, of its width).
+fn block_id_in(sig: &Signature, params: &[u8], field: &str) -> Option<u32> {
+    let f = sig.params.fields.iter().find(|x| x.name == field)?;
+    let id = if f.c == "uint64_t" { rerail_blocks::gens::word::<u64>(params, f.at) } else { u64::from(rerail_blocks::gens::word::<u32>(params, f.at)) };
+    (id != u64::MAX && id != u64::from(u32::MAX)).then_some(id as u32)
 }
 
-/// The launch's seal on the CPU (AD-003 A4; `<ukl/delta/op.h>`'s `delta_seal`): each written slot's used body bytes,
-/// its body's first word, its writer's, into the meter.
-fn twin_seal(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
-    for (k, spec) in sig.slots.iter().enumerate() {
-        if spec.mode.writes() {
-            let used = rerail_blocks::gens::word::<u64>(ctx.pin_mut(k).bytes(), rerail_blocks::gens::BODY_AT);
-            ctx.meter.sealed[k] = usize::try_from(used).unwrap_or(usize::MAX).min(u32::MAX as usize);
+/// The params of an instance of `sig` over `slots`, with its begins (`begins_at`): each runs slot whose block the
+/// directory has not seen begun, and whose shape the launch has (a layer its `RUNS` row names, or a fixed one), is
+/// begun by this launch, its first writer; the directory notes it begun.
+fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
+    let mut p = params.to_vec(); // copy: not block data (a launch's arguments)
+    p.resize(begins_at(sig) + 8, 0);
+    let mut begins = 0u32;
+    for (k, r) in sig.runs.iter().enumerate() {
+        let has = match r.shape {
+            RunsShape::Fixed(_) => true,
+            RunsShape::Of(f) => block_id_in(sig, params, f).is_some(),
+        };
+        if has && !dir.begun(slots[r.slot]) {
+            dir.set_begun(slots[r.slot]);
+            begins |= 1 << k;
         }
     }
+    rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig), begins); // host point: launch (its params)
+    p
 }
 
 /// Where a `REFERS` row's pairs begin in its operation's params: its field's offset.

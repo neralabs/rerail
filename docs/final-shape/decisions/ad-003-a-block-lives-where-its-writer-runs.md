@@ -96,40 +96,50 @@ evicted (115 MB), one move more. With launches placed on the CPU or the device b
 ## A4: a block begins in the operation that fills it
 
 The host makes a block and names it in the launch's descriptor table; it no longer pins a new block to write its
-header. The operation that fills the block writes it.
+header. The operation that fills the block writes it, from its signature. Nothing is read from zeros: a block's state
+is what its writer wrote, and a reader asserts what it needs is there.
 
-**The header phase.** An operation's interface (`operations.uglykl`) declares what it begins, beside its slots:
-`REFERS, slot, field, "n"` (a slot's references, the params' pairs from `field` on) and `RUNS, slot` (a δ runs block it
-writes). For an operation with either, the runner adds a phase before its own (`op::HEADER`): on the CPU
-`twin_header`, on a device `<name>_header`, generated from the same rows (`ukl::header_kernels`, over
-`<ukl/delta/op.h>`'s `delta_refer` and `delta_begin_runs`). It is charged as any phase's turn.
+**The header phase.** An operation's interface (`operations.uglykl`) declares the headers it writes, beside its
+slots: `REFERS, slot, field, "n"` (a slot's references, the params' pairs from `field` on) and `RUNS, slot, of,
+"field"` or `RUNS, slot, shape, "name"` (a δ runs block it writes: its rows' shape that of the layer whose id params
+field `field` holds, or a fixed shape, `op::fixed_shape`: `kform K`, `asks`). `Registry::declare` checks each row: a
+written slot, a block-id field, a shape it knows. The runner adds the phase (`op::HEADER`) before the operation's own:
+on the CPU `twin_header`, on a device `<name>_header`, generated from the same rows (`ukl::header_kernels`, over
+`<ukl/delta/op.h>`'s `delta_refer`, `delta_runs_shape_of` and `delta_begin_runs`). It is charged as any phase's turn.
+An operation whose signature declares no header rows has an empty header phase, and nothing is dispatched for it.
 
 - **References.** `Directory::refer` keeps the directory's own record (the referred block held, frozen, fixed, at most
   `MAX_REFS`, 32-bit offsets) and writes nothing. The reference table is the operation's: `consolidate` and `merge`
   write their layer's reference to the layer below; `refs` (no phase but the header) writes a block's whole table
-  (`Runner::refer`: k0's holders, the docs block, the pins block). A new block reads zero, which refers to nothing, so
-  `adopt_new` writes no table: a host block is a fresh mapping, and `DeviceMemory` is zeroed by a device fill
-  (`Backing::reads_zero`).
-- **Runs blocks.** `open_runs` reserves the block and records its begin in the directory (`Directory::begin_runs`: its
-  shape and room). The first writer takes it: a launch whose `RUNS` slot it is carries it in its params' tail
-  (`op::with_begins`, `BEGIN_BYTES` a slot past `begins_at`), and its header phase writes the header. A runs block the
-  host fills with its own rows (RunsW pushes: AD-003 rule 4's inputs, which A5 moves into the plan block) is begun at
-  that write pin (`Directory::runs_pin`, marked `host point: launch`). A runs block nothing has begun reads as empty
-  (`Runs::new`: its header all zero), so an operator that cuts off launches nothing for its outputs. `Out::room` takes
-  the shape from the pending begin, with no read. The first design, an `open_runs` operation launched at each open,
-  was dropped: an identity run launched once per runs block, against the cut-off laws (L6).
+  (`Runner::refer`: k0's holders, the docs block, the pins block). `refs` reads a table only where its writer wrote
+  one (its mark), and says none otherwise (`Option`): a layer with a layer below and no table is refused
+  (`ChainError::Unreferenced`).
+- **Runs blocks.** `open_runs` reserves the block and notes its room (`runs_cap` of the block's length); it writes
+  nothing and records nothing else. The directory records whether a block was begun (`Directory::begun`). A launch
+  that writes a `RUNS` slot whose block is not begun begins it: a bit in its params' tail (`op::with_begins`, a word
+  at `begins_at`), and its header phase writes the header from the row's shape and the block's length (the
+  descriptor's). A runs block the host fills with its own rows (RunsW pushes: AD-003 rule 4's inputs, which A5 moves
+  into the plan block) is begun by its filler, at that write pin (`Directory::runs_pin(id, shape, ..)`, marked
+  `host point: launch`). `Runs::new` asserts the runs mark. A runs block nothing began is never read: its commit
+  commits nothing (`Trace::commit_wide`), and every reader asks `begun` first (an operator's output and asks,
+  `Out::room`, the leaves, L1's selection and runs, `drop_parts`, `facts`).
 - **Control and docs blocks.** The host's own inputs enter once, as a launch's input (`Runner::input`: the load plan,
   the parse control, intern's names). A control block an operation fills starts zero, as made (`answer_load`'s
-  counts). `docs_of` opens its docs block itself; a docs block it never opened (no rows) holds no document.
-- **intern's symbols header.** Its first phase (`head`, one item) writes the symbols block's header from the tape's own
-  header (the view, decoded where the tape lies: the twin's `view_of`, the kernel's `intern_head`) and the names block
-  the host gave. The host reads no tape.
+  counts). `docs_of` opens its docs block itself. With no rows, `DocsIn::launch` launches nothing and says so
+  (`DocsOf::opened`, `DocsIn::written`): the docs block is not read, and a `k0_pass` over it is refused.
+- **intern's symbols block** holds only what intern computes: the path's and module's symbols, then each node's
+  symbol (`PATH_SYM_AT`, `MODULE_SYM_AT`, `NODES_AT`, 8 bytes a node). It has no header of its own. The node count is
+  the tape's (its header's word, read where the tape lies), the names the names block's, the view the tape's: a
+  reader reads each in its own block. The host reserves `syms_bytes(n)` from the tape's node count.
 - **The validation word** is zeroed by the first count kernel (`delta_work_reset`), not by the host.
 
-**The seal.** A launch's last step reports each written slot's used body bytes (its body's first word, its writer's) in
-the meter (`delta_seal`; the CPU's `twin_seal`), and the directory records it (`Directory::sealed_at`). `freeze` trims
-to it with no read; with none reported (no operation wrote the block) it keeps the whole body. A host write pin clears
-the record. The freeze's 8-byte read of A2 is gone.
+**The seal is explicit.** A writer that knows its used length says it (`Ctx::seal`, `DELTA_SEAL(k, used)`: the
+meter's word for slot `k`): `consolidate`/`merge` the layer's length, `docs_of` the docs block's, intern the symbols
+block's. The directory records it (`Directory::sealed_at`), and `freeze` trims to it with no read; a block no writer
+sealed keeps its whole body. The freeze's 8-byte read of A2 is gone. A block's facts (the version check's) are read
+whole, with its seal beside it (`FactsFn`'s `sealed`): intern's symbols block counts its nodes by it; a layer's body is
+its header alone, its rows past it. The meter is the launch's word the runner reads
+already; A3's answer block takes these lengths into its let-go list.
 
 ## Tests
 
@@ -157,7 +167,12 @@ A4's (Relax, the twins; `delta_device`'s on the M5's Metal, and the CPU device's
   table; `Runner::refer` writes it in `refs`' header phase; a 31st reference is refused.
 - `delta_device::tests::every_ukl_version_checks_against_its_twin` (the header phases byte-equal on the twin and the
   UKL: `consolidate`'s and `merge`'s references, `refs`, the runs begun by `drop_parts`, `k0_pass`, `semi_change`,
-  `change_rows`, `replace_rows`; intern's head), `a_kernel_follows_references_through_the_device_table`.
+  `change_rows`, `replace_rows`, each from its `RUNS` row's shape; intern's symbols block, sealed),
+  `a_kernel_follows_references_through_the_device_table`.
+- `delta_core::tests::a_reference_table_read_in_place`: a block its writer gave no table has none.
+- `drop::tests::past_its_room_the_claims_are_counted_as_needed`,
+  `trace::tests::consolidate_refuses_what_is_not_a_set_change`: a runs block's room is its block's (at least what was
+  asked), and past it a push is counted.
 - `tests::one_k0_pass_launch_reads_every_document`: its header phase begins its eight runs blocks (5 turns).
 - `op_tests::a_block_a_device_wrote_stays_there_until_a_host_use_names_it`: the freeze moves nothing.
 - The cut-off laws (`contract::tests`, `l1::tests`, L6): an identity run launches nothing for runs it never writes.

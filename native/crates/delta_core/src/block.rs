@@ -31,14 +31,15 @@ pub struct Ref {
 // SAFETY: two u32s, no padding.
 unsafe impl Pod for Ref {}
 
-/// The reference table of a block, read in place: what it refers to, each a block id and an offset in it. A block
-/// without one refers to nothing.
-pub fn refs(bytes: &[u8]) -> &[Ref] {
+/// The reference table of a block, read in place: what it refers to, each a block id and an offset in it. None for a
+/// block whose writer wrote no table (a block's references are its writer's, AD-003 A4: nothing is read from zeros).
+pub fn refs(bytes: &[u8]) -> Option<&[Ref]> {
     if bytes.len() < BODY_AT || word::<u32>(bytes, REFS_AT) != REFS_MAGIC {
-        return &[];
+        return None;
     }
     let n = word::<u32>(bytes, REFS_AT + 4) as usize;
-    words::<Ref>(bytes, REFS_AT + 8, n.min(MAX_REFS))
+    assert!(n <= MAX_REFS, "a reference table of at most MAX_REFS references: {n}");
+    Some(words::<Ref>(bytes, REFS_AT + 8, n))
 }
 
 /// A block's reference table written by the operation that fills it, first, in its header phase (AD-003 A4; every

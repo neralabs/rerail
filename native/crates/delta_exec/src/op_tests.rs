@@ -19,12 +19,12 @@ fn lanes(name: &'static str, found: Found, across: Across, output: Output, bound
 }
 
 /// A values block's facts: `(position, value)`.
-fn values(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn values(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     samples::vals(b).iter().enumerate().map(|(i, &v)| vec![i as i64, v]).collect()
 }
 
 /// A visited set's facts: the nodes marked.
-fn marked(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn marked(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     samples::vals(b).iter().enumerate().filter(|&(_, &v)| v == 1).map(|(i, _)| vec![i as i64]).collect()
 }
 
@@ -269,7 +269,7 @@ fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
     // The directory's side alone: held, and nothing written in c.
     let d = dir.make(kind::FACTS, 64);
     dir.refer(d, b, BODY_AT).unwrap();
-    assert!(rerail_blocks::gens::refs(dir.read("probe", &[d]).unwrap().block(0)).is_empty(), "the directory writes no reference table");
+    assert!(rerail_blocks::gens::refs(dir.read("probe", &[d]).unwrap().block(0)).is_none(), "the directory writes no reference table");
     dir.release(d);
     ops.refer(&mut dir, c, &[(b, BODY_AT)]).unwrap();
     let e = ops.refer(&mut dir, b, &[(a, BODY_AT)]).unwrap_err();
@@ -285,7 +285,7 @@ fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
         let t = l.table();
         assert_eq!(t.rows().iter().map(|d| d.id).collect::<Vec<_>>(), vec![a.0, b.0, c.0], "the table: c and what it reaches");
         assert_eq!(samples::vals(t.block(a.0).unwrap()), &[1, 2, 3], "a reached block read by id, in place");
-        assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap()), &[Ref { id: b.0, at: BODY_AT as u32 }], "c's reference table names b, and where in it");
+        assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap()).expect("refs wrote its table"), &[Ref { id: b.0, at: BODY_AT as u32 }], "c's reference table names b, and where in it");
         assert_eq!(whole(&ab).region().cpu_reads(), 1, "reading c read-pinned a, which b refers to");
     }
     assert_eq!(whole(&ab).region().cpu_reads(), 0, "the launch's pins went with it");
@@ -298,7 +298,7 @@ fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
     assert_eq!(t.rows().iter().map(|d| d.id).collect::<Vec<_>>(), vec![a.0, b.0, c.0, out.0], "the table: its slots and what they reach");
     assert!(t.is_written(out.0) && !t.is_written(c.0));
     assert!(t.block(out.0).is_none(), "a written slot is read through its pin");
-    assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap())[0].id, b.0, "a slot read, by id");
+    assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap()).expect("refs wrote its table")[0].id, b.0, "a slot read, by id");
     assert_eq!(t.row(out.0).unwrap().addr, l.slots[1].addr() as u64, "the written slot's row is its pin's");
 }
 
@@ -750,7 +750,7 @@ fn append(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     rerail_blocks::gens::set_word::<u64>(b, BODY_AT + 8, n as u64);
 }
 
-fn appended(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn appended(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let (at, n) = (word::<u64>(b, BODY_AT) as usize, word::<u64>(b, BODY_AT + 8) as usize);
     (0..n).map(|k| vec![k as i64, i64::from_ne_bytes(b[at + 8 * k..at + 8 * k + 8].try_into().unwrap())]).collect()
 }
@@ -858,7 +858,7 @@ fn a_slot_past_its_capacity_is_refused_grown_or_run_again() {
                 r.unwrap();
                 assert!(dir.capacity(o) > 16_000, "{over:?}: grown to {}", dir.capacity(o));
                 let l = dir.read("t", &[o]).unwrap();
-                assert_eq!(appended(&l.table(), 1, l.block(0)), want, "{over:?}");
+                assert_eq!(appended(&l.table(), 1, l.block(0), None), want, "{over:?}");
             }
         }
         // Past the reservation: refused, naming it.

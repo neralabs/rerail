@@ -63,10 +63,10 @@ fn the_reference_is_both_sides_run_and_diffed() {
     let mut t = Trace::new(&in_shape()).unwrap().with_roll_up(RollUp::Never);
     let commit = |dir: &mut Directory, t: &mut Trace, pairs: &[(Vec<i64>, i32)]| {
         let id = t.open(dir, pairs.len());
-        let pin = dir.runs_pin(id, "test").unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "test").unwrap();
         pairs.iter().for_each(|(r, d)| assert!(RunsW::new(&pin).push(r, *d).is_some()));
         drop(pin);
-        t.commit(&reg, dir, id, Tiling::WHOLE).unwrap()
+        t.commit(&reg, dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
     };
     let h1 = commit(&mut dir, &mut t, &[(vec![1, 10], 1), (vec![2, 20], 1), (vec![3, 30], 1)]);
     let h2 = commit(&mut dir, &mut t, &[(vec![1, 10], -1), (vec![4, 40], 1), (vec![6, 60], 1)]);
@@ -84,18 +84,18 @@ fn an_identity_run_is_its_checks_alone() {
     let mut t = Trace::new(&in_shape()).unwrap().with_roll_up(RollUp::Never);
     let id = t.open(&mut dir, 2);
     {
-        let pin = dir.runs_pin(id, "test").unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "test").unwrap();
         assert!(RunsW::new(&pin).push(&[1, 10], 1).is_some());
     }
-    let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap();
+    let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let mut cx = Cx { ops: &reg, dir: &mut dir, blobs: &crate::files::BlobRows::new() };
     let mut inst = Instance::new(&Toy(Flaw::None), cx.dir).unwrap();
     inst.step(&Toy(Flaw::None), &mut cx, &[(&t, None, Some(h))], &[], None).unwrap();
-    let (heads, cache) = (inst.heads(), crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0))));
+    let (heads, cache) = (inst.heads(), crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0), None)));
     let w = inst.step(&Toy(Flaw::None), &mut cx, &[(&t, Some(h), Some(h))], &[], None).unwrap();
     assert!(w.is_checks_only(), "{w:?}");
     assert_eq!(inst.heads(), heads);
-    assert_eq!(crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0))), cache);
+    assert_eq!(crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0), None)), cache);
 }
 
 /// A run's cache reads as ∅ when its header was left open (a run that died part-way) or names another state than the

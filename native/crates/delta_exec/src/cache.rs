@@ -71,7 +71,7 @@ pub static ORDER: Signature = Signature::of(
 
 /// A cache's facts by meaning: its header's state, open mark and what the last open found; then each order it holds,
 /// by its layer and columns, as its ids and fences; and each document's sizes, by the document. Compared as `Facts`.
-pub fn cache_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn cache_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let mut out = vec![vec![-1, twin::state(bytes) as i64, i64::from(twin::is_open(bytes)), i64::from(twin::held(bytes))]];
     out.extend(
         twin::entries(bytes)

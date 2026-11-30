@@ -100,8 +100,8 @@ fn interface(decl: &str) -> Result<(String, String), String> {
     let rows: Vec<&[&str]> = rows.chunks(4).collect();
     let Some((last, slots)) = rows.split_last() else { return Err(format!("{name}: no rows")) };
     let ["ARGS", params, _, _] = **last else { return Err(format!("{name}: its last row is not its params' ARGS row")) };
-    // A slot's references (AD-003 A4), after its slots: `REFERS, slot, field, "n"`; a runs block it begins: `RUNS,
-    // slot, "", ""`.
+    // A slot's references (AD-003 A4), after its slots: `REFERS, slot, field, "n"`; a runs block it begins, and its
+    // rows' shape: `RUNS, slot, of, "field"` (the layer that params field names) or `RUNS, slot, shape, "name"`.
     let (slots, header): (Vec<&[&str]>, Vec<&[&str]>) = slots.iter().copied().partition(|r| r[0] != "REFERS" && r[0] != "RUNS");
     let (refers, runs): (Vec<&[&str]>, Vec<&[&str]>) = header.into_iter().partition(|r| r[0] == "REFERS");
     let mut code = format!("pub static {}: Interface = Interface {{\n    name: {name:?},\n    slots: &[\n", name.to_uppercase());
@@ -130,9 +130,15 @@ fn interface(decl: &str) -> Result<(String, String), String> {
     }
     writeln!(code, "    ],\n    runs: &[").unwrap();
     for row in runs {
-        let ["RUNS", slot, _, _] = *row else { unreachable!() };
+        let ["RUNS", slot, how, what] = *row else { unreachable!() };
         let at = slots.iter().position(|r| r[2] == slot).ok_or_else(|| format!("{name}: RUNS names {slot}, not a slot"))?;
-        writeln!(code, "        {at},").unwrap();
+        let what = what.trim_matches('"');
+        let shape = match how {
+            "of" => format!("RunsShape::Of({what:?})"),
+            "shape" => format!("RunsShape::Fixed({what:?})"),
+            _ => return Err(format!("{name}: RUNS {slot}: {how} is not where a shape comes from (of, shape)")),
+        };
+        writeln!(code, "        RunsSlot {{ slot: {at}, shape: {shape} }},").unwrap();
     }
     writeln!(code, "    ],\n    params: {params:?},\n}};\n").unwrap();
     Ok((name.to_string(), code))

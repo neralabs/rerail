@@ -12,7 +12,7 @@ use rerail_delta_twins::refs::{self as twin, RefsP};
 pub static REFS: Signature = Signature::of(&crate::op::interfaces::REFS, ParamsLayout::of::<RefsP>(), &[], Independence::Along("one block"), header_only);
 
 /// Its slot's facts: none but its header, which `written_facts` reads for every operation that writes one.
-pub fn header_only(_: &Table<'_>, _: usize, _: &[u8]) -> Vec<Vec<i64>> {
+pub fn header_only(_: &Table<'_>, _: usize, _: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     Vec::new()
 }
 

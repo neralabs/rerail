@@ -122,7 +122,7 @@ impl<'a> State<'a> {
                 return Err(ChainError::Arity { id, has: l.head.shape.arity(), want: arity });
             }
             if let Some((b, _)) = l.below()
-                && !refs(l.bytes).contains(&Ref { id: b, at: BODY_AT as u32 })
+                && !refs(l.bytes).is_some_and(|r| r.contains(&Ref { id: b, at: BODY_AT as u32 }))
             {
                 return Err(ChainError::Unreferenced { id, below: b });
             }

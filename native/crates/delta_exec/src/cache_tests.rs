@@ -23,13 +23,13 @@ fn layer(reg: &crate::op::Runner, dir: &mut Directory, n: i64) -> BlockId {
     let mut t = Trace::new(&shape()).unwrap().with_roll_up(RollUp::Never);
     let id = t.open(dir, n as usize);
     {
-        let pin = dir.runs_pin(id, "writer").unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "writer").unwrap();
         let w = RunsW::new(&pin);
         for k in 0..n {
             w.push(&[k % 7, (k * 7919) % 1000, k], 1).unwrap();
         }
     }
-    t.commit(reg, dir, id, Tiling::WHOLE).unwrap()
+    t.commit(reg, dir, id, Tiling::WHOLE).unwrap().expect("a head")
 }
 
 fn bytes(dir: &Directory, c: OpCache) -> (usize, usize, u64) {

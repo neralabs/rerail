@@ -124,6 +124,8 @@ struct Selected {
     parts: BlockId,
     /// Its parts' room: a bound on the partitions it retracts, the host's.
     parts_cap: usize,
+    /// Its rows' bound, the host's: the documents it may read (its runs block's room is at least this).
+    rows_cap: usize,
 }
 
 impl Selected {
@@ -135,7 +137,8 @@ impl Selected {
     /// Its parts, as the selection sealed them, read once its launch is done; refused where its rows outgrew their
     /// room (their bound is wrong).
     fn sealed(&self, dir: &Directory) -> Result<Parts, String> {
-        let r = Runs::new(dir.read("L1's selection", &[self.rows])?.block(0)).needed();
+        // Rows nothing began (A empty: the selection wrote none, AD-003 A4) outgrew nothing.
+        let r = if dir.begun(self.rows) { Runs::new(dir.read("L1's selection", &[self.rows])?.block(0)).needed() } else { 0 };
         if r > 0 {
             return Err(format!("L1's selection outgrew its room by {r} rows: its bound is wrong"));
         }
@@ -169,8 +172,8 @@ impl DeltaOp for L1 {
         let atoms = ins.global(L1Ports::ATOMS).block;
         let sel = self.select(cx, ins, want, asks)?;
         // The documents read: the selection's added rows, joined with the blobs' rows by `docs_of`, at most its room
-        // (its maker's note, `open_runs`): nothing read before the launches that read them are queued (AD-002).
-        let cap = cx.dir.noted(sel.rows);
+        // (the host's bound): nothing read before the launches that read them are queued (AD-002).
+        let cap = sel.rows_cap;
         let docs = match DocsIn::launch(cx.ops, cx.dir, sel.rows, cap, DOC_COLS, cx.blobs.head()) {
             Ok(d) => d,
             Err(e) => {
@@ -231,7 +234,7 @@ impl L1 {
         // Read after the launches that read it are queued (`Selected::sealed`, AD-002).
         let ran = semi::select(cx.ops, cx.dir, &a, b.as_ref().map(|(s, k)| (s, *k)), semi::How::RETRACTED, rows, parts);
         match ran {
-            Ok(()) => Ok(Selected { rows, parts, parts_cap: gone + want_gone }),
+            Ok(()) => Ok(Selected { rows, parts, parts_cap: gone + want_gone, rows_cap }),
             Err(e) => {
                 cx.dir.release(rows);
                 cx.dir.release(parts);
@@ -245,7 +248,7 @@ impl L1 {
     /// the selection, `cache_open` and `room_of` wrote is read at one host point, all four queued first (AD-002).
     #[allow(clippy::too_many_arguments)]
     fn retract_and_read(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: DocsOf, sel: &Selected, cache: &mut CacheW<Sizes>, out: &mut Out<L1Ports>, mut work: Work) -> Result<Work, String> {
-        if cx.dir.noted(sel.rows) == 0 && sel.parts_cap == 0 {
+        if sel.rows_cap == 0 && sel.parts_cap == 0 {
             // Only its demand moved (or a document no one wants): nothing to read or retract.
             docs.release(cx.dir);
             return Ok(work);
@@ -325,7 +328,7 @@ impl L1 {
         let runs: Vec<BlockId> = outs::<L1Ports>().map(|k| out.block(k)).collect(); // copy: not block data (the runs blocks' ids)
         let mut before = Vec::with_capacity(runs.len()); // copy: not block data (each runs block's rows so far)
         for &r in &runs {
-            before.push(Runs::new(cx.dir.read("L1's runs", &[r])?.block(0)).head.claimed);
+            before.push(if cx.dir.begun(r) { Runs::new(cx.dir.read("L1's runs", &[r])?.block(0)).head.claimed } else { 0 });
         }
         let counted = work.rows_written;
         for k in outs::<L1Ports>() {
@@ -340,7 +343,7 @@ impl L1 {
             cx.dir.check_after(Box::new(move |dir: &Directory| {
                 let _held = held;
                 let mut pushed = 0u64;
-                for (&r, &b) in runs.iter().zip(&before) {
+                for (&r, &b) in runs.iter().zip(&before).filter(|(r, _)| dir.begun(**r)) {
                     pushed += u64::from(Runs::new(dir.read("L1's runs", &[r])?.block(0)).head.claimed - b);
                 }
                 dir.add_late(0, pushed.saturating_sub(synced));
