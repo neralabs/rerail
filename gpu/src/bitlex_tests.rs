@@ -268,6 +268,11 @@ fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     if let Some(w) = &wg {
         defines.push(("UKL_T1_WG_WRITE", w));
     }
+    // The classes a byte a lane, by ballots (`RERAIL_T1_BALLOT`, `<ukl/warp.h>`'s `UKL_L_BALLOT`).
+    let bl = std::env::var("RERAIL_T1_BALLOT").ok();
+    if let Some(v) = &bl {
+        defines.push(("UKL_L_BALLOT", v));
+    }
     // The stored data's shape (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`: 0 the 32-bit lists).
     let sh = std::env::var("RERAIL_T1_SHAPE").ok();
     if let Some(v) = &sh {

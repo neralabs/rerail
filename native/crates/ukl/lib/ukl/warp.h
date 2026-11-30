@@ -121,6 +121,60 @@ UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0w, uint64_t b1w, ukl_lm cin, uint3
 #endif
 }
 
+// The classes a byte a lane (`UKL_L_BALLOT`, a measurement's switch; 0 where unset): a step's blocks read in
+// `UKL_LANE_BYTES` rounds, round `r` byte `r * UKL_SIMD_WIDTH + lane` of the step's (its lanes' blocks in order, each
+// lane past the chunk's last at the last's place, as its own load), and each class's mask the lanes' ballots of its
+// test, each lane taking its block's bits of the round that holds them. Else each lane's block's word arithmetic
+// (`ukl_l_*`). `ukl_g_rounds` gives the rounds' bytes (`UklL`, byte `r` round `r`'s); `v` the lane's own block.
+#ifndef UKL_L_BALLOT
+#define UKL_L_BALLOT 0
+#endif
+#if UKL_L_BALLOT && (!defined(UKL_SIMD_WIDTH) || UKL_SIMD_WIDTH < UKL_LANE_BITS)
+#error "UKL_L_BALLOT needs a SIMD group of at least UKL_LANE_BITS lanes"
+#endif
+UKL_INLINE UklL ukl_g_rounds(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint8_t* b, uint32_t lane, UklL v __UKL_PARAMS)
+{
+#if UKL_L_BALLOT
+    UKL_GLOBAL const uint8_t* base = (UKL_GLOBAL const uint8_t*)blk;
+    uint32_t off = (uint32_t)(b - base);
+    uint32_t first = ukl_sg_shuffle(off, 0u __UKL_ARGS), end = ukl_sg_shuffle(off, UKL_SIMD_WIDTH - 1u __UKL_ARGS);
+    UklL t;
+    for (uint32_t j = 0u; j < UKL_LW; j++) {
+        uint32_t w = 0u;
+        for (uint32_t k = 0u; k < 4u; k++) {
+            uint32_t g = (4u * j + k) * UKL_SIMD_WIDTH + lane;
+            uint32_t at = first + UKL_LANE_BYTES * (g / UKL_LANE_BYTES);
+            w |= (uint32_t)base[(at < end ? at : end) + g % UKL_LANE_BYTES] << (8u * k);
+        }
+        t.w[j] = w;
+    }
+    return t;
+#else
+    return v;
+#endif
+}
+// Round `r`'s byte (`ukl_g_rounds`').
+UKL_INLINE uint32_t ukl_g_round_byte(UklL t, uint32_t r) { return (t.w[r / 4u] >> (8u * (r % 4u))) & 255u; }
+// Mask `m` with the lane's bits of round `r`'s ballot of `p`, where the round holds its block.
+UKL_INLINE ukl_lm ukl_g_round_take(ukl_lm m, bool p, uint32_t r, uint32_t lane __UKL_PARAMS)
+{
+    uint64_t bal = (uint64_t)ukl_sg_ballot(p __UKL_ARGS);
+    uint32_t at = lane * UKL_LANE_BYTES;
+    return at / UKL_SIMD_WIDTH == r ? (ukl_lm)(bal >> (at % UKL_SIMD_WIDTH)) : m;
+}
+// Byte `c`'s mask (`ukl_l_eq_mask`), by ballots where `UKL_L_BALLOT`.
+UKL_INLINE ukl_lm ukl_g_eq_mask(UklL v, UklL t, uint32_t lane, uint32_t c __UKL_PARAMS)
+{
+#if UKL_L_BALLOT
+    ukl_lm m = (ukl_lm)0u;
+    for (uint32_t r = 0u; r < UKL_LANE_BYTES; r++)
+        m = ukl_g_round_take(m, ukl_g_round_byte(t, r) == c, r, lane __UKL_ARGS);
+    return m;
+#else
+    return ukl_l_eq_mask(v, c);
+#endif
+}
+
 // The records' stores (`rerail_simd8::warp`'s `put_exact`, `put_numbers`): the lane's records' starts (`base` plus each
 // bit of `bits`, numbered from `first`), or of records `all` those of `mine` (type `ty`) as their numbers (from `place`
 // in the list), the warp's a run of `total` from `at` in the block's part `dst`; `q` the lane's block. A warp of one

@@ -1586,6 +1586,13 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
             }
         }
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
+        if fname == "stage1_from_g" {
+            // The classes as the SIMD group's (`<ukl/warp.h>`'s `UKL_L_BALLOT`): each block's rounds beside it.
+            text = text.replace("UklL v = ukl_l_load(b);", "UklL v = ukl_l_load(b);\nUklL t = ukl_g_rounds(blk, b, lane, v);").replace("ukl_l_eq_mask(v, ", "ukl_g_eq_mask(v, t, lane, ");
+            for (name, _) in &classes {
+                text = text.replace(&format!("{p}{name}(v)"), &format!("{p}{name}_g(v, t, lane)"));
+            }
+        }
         out.push_str(&text);
         out.push_str("}\n\n");
         if fx.uni_on {
@@ -1788,8 +1795,11 @@ fn byte_classes(rust: &str, p: &str) -> Result<(String, Vec<(String, String)>), 
                     b = e + 1;
                 }
                 let test = if tests.is_empty() { "0u".to_string() } else { tests.join(" | ") };
+                // The same test of a byte, for the group pass's rounds (`<ukl/warp.h>`'s `UKL_L_BALLOT`).
+                let btest = byte_test(&set);
                 let body = format!("// Bit `i`: byte `i` of the lane's block is of class `c{c} & {bits:#04x}`, its bytes' runs a word at a time.\nUKL_INLINE ukl_lm {p}{name}(UklL v)\n{{\n    UklL a;\n    for (uint32_t j = 0u; j < UKL_LW; j++) {{\n        uint32_t x = v.w[j];\n        a.w[j] = {test};\n    }}\n    return ukl_l_gather_high(a);\n}}\n\n");
-                classes.push((name.clone(), body));
+                let gbody = format!("// The same, a byte a lane in the SIMD group's rounds where `UKL_L_BALLOT` (`<ukl/warp.h>`).\nUKL_INLINE ukl_lm {p}{name}_g(UklL v, UklL t, uint32_t lane)\n{{\n#if UKL_L_BALLOT\n    ukl_lm m = (ukl_lm)0u;\n    for (uint32_t r = 0u; r < UKL_LANE_BYTES; r++) {{\n        uint32_t x = ukl_g_round_byte(t, r);\n        m = ukl_g_round_take(m, {btest}, r, lane);\n    }}\n    return m;\n#else\n    return {p}{name}(v);\n#endif\n}}\n\n");
+                classes.push((name.clone(), body + &gbody));
             }
             text.replace_range(at..end + 3, &format!("{name}(v)"));
             k = at;
@@ -1801,6 +1811,25 @@ fn byte_classes(rust: &str, p: &str) -> Result<(String, Vec<(String, String)>), 
         }
     }
     Ok((text, classes))
+}
+
+/// Byte `x`'s test of being in `set` (C, `x` a `uint32_t`): each run a range or an equality.
+fn byte_test(set: &[bool]) -> String {
+    let mut tests = Vec::new();
+    let mut b = 0;
+    while b < 256 {
+        if !set[b] {
+            b += 1;
+            continue;
+        }
+        let mut e = b;
+        while e + 1 < 256 && set[e + 1] {
+            e += 1;
+        }
+        tests.push(if b == e { format!("(x == {b:#04x}u)") } else { format!("((x - {b:#04x}u) <= {:#04x}u)", e - b) });
+        b = e + 1;
+    }
+    if tests.is_empty() { "false".to_string() } else { tests.join(" | ") }
 }
 
 /// The line where function `f` starts (`fn f(` or `fn f<`).
