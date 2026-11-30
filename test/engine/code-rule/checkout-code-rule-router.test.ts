@@ -1448,7 +1448,7 @@ describe("repository settings that reach evaluation", () => {
       const catalog = catalogs.catalog(session);
       expect(catalog.snapshot().codeRules).toEqual([]);
       expect(catalog.quarantined()).toEqual([
-        expect.objectContaining({ ruleId: RULE, reason: expect.stringMatching(/`nope` is not an option this document declares/u) }),
+        expect.objectContaining({ ruleId: RULE, reason: expect.stringMatching(/`nope` is not an option this rule reads/u) }),
       ]);
     } finally {
       catalogs.close();

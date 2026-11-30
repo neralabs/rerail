@@ -178,19 +178,21 @@ describe("settleVerdicts", () => {
 
     /**
      * A copy in `folder` of the Python pack holding only the rules `ruleIds`, with their entries in its `pack.json` and
-     * their documents as the pack has them. Reading all of the pack's several hundred rule documents takes seconds on a
-     * loaded machine, past a test's 5 s, and no other rule of the pack bears on how these settle.
+     * their documents (and any parts) as the pack has them. Reading all of the pack's several hundred rule documents
+     * takes seconds on a loaded machine, past a test's 5 s, and no other rule of the pack bears on how these settle.
      */
     function pythonPackOf(folder: string, ruleIds: readonly string[]): string {
       const python = fileURLToPath(new URL("../../../../packs/python", import.meta.url));
       mkdirSync(join(folder, "rules"), { recursive: true });
-      const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: { id: string }[] };
-      writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules: pack.rules.filter(rule => ruleIds.includes(rule.id)) }));
-      for (const file of ["package.json", ...ruleIds.map(ruleId => join("rules", `${ruleId}.json`))]) copyFileSync(join(python, file), join(folder, file));
+      const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: { id: string; document: string; parts?: string[] }[] };
+      const rules = pack.rules.filter(rule => ruleIds.includes(rule.id));
+      writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules }));
+      for (const file of ["package.json", ...rules.flatMap(rule => [rule.document, ...(rule.parts ?? [])])]) copyFileSync(join(python, file), join(folder, file));
       return folder;
     }
 
-    it("keeps Python's B009 and B010 off under a Ruff config, noting it only where the config selects them by name or prefix", async () => {
+    // The rules are .rerail: reading them starts the engine's describe child, which takes seconds on a loaded machine.
+    it("keeps Python's B009 and B010 off under a Ruff config, noting it only where the config selects them by name or prefix", { timeout: 120_000 }, async () => {
       const temporary = await mkdtemp(join(tmpdir(), "rerail-held-off-"));
       try {
         const held = ["ruff-b009-get-attr-with-constant", "ruff-b010-set-attr-with-constant"];

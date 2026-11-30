@@ -60,6 +60,20 @@ function editJson(directory: string, file: string, edit: (value: Json) => Json):
   writeJson(path, edit(readJson(path)));
 }
 
+/**
+ * A copy of the complexity pack at `directory` with its Python rule as a JSON code rule (the rule as it was written
+ * before the pack shipped `.rerail`, fixtures/host/code-rule-dsl/): the cases below break or replace a JSON document.
+ */
+function withJsonPythonRule(directory: string): string {
+  cpSync(fixturesPath("host", "code-rule-dsl", `${PYTHON_RULE}.json`), join(directory, "rules", `${PYTHON_RULE}.json`));
+  rmSync(join(directory, "rules", `${PYTHON_RULE}.rerail`));
+  editJson(directory, "pack.json", pack => ({
+    ...pack,
+    rules: (pack.rules as Json[]).map(rule => (rule.id === PYTHON_RULE ? { ...rule, document: `rules/${PYTHON_RULE}.json` } : rule)),
+  }));
+  return directory;
+}
+
 const VALID = fixturesPath("packs", "valid");
 const COMPLEXITY = repositoryPath("packs", "complexity");
 /** This repository's complexity pack's version, which each pack release bumps. */
@@ -115,7 +129,7 @@ describe("the installed-pack catalog", () => {
     async function installBroken(breakPack: (directory: string) => void): Promise<{ home: string; installed: string }> {
       const home = await temporaryDirectory();
       installPackDirectory(VALID, "valid", home);
-      const directory = await copyPack(COMPLEXITY);
+      const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
       breakPack(directory);
       return { home, installed: installPackDirectory(directory, "complexity", home) };
     }
@@ -245,7 +259,7 @@ describe("the installed-pack catalog", () => {
 
   it("loads a pack whose rule reads a token a tape may leave out, an older pack's form: the rule is listed as not run, and the checkout catalog keeps it inactive, never a failure", async () => {
     // Python 2's `print >>f, x` as a published pack once asked for it: the `print` token, which a print statement implies.
-    const directory = await copyPack(COMPLEXITY);
+    const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
     writeJson(join(directory, "rules", `${PYTHON_RULE}.json`), {
       ...codeRule(PYTHON_RULE),
       clauses: [{
@@ -286,7 +300,7 @@ describe("the installed-pack catalog", () => {
 
   it("loads a pack with a relational rule while relational rules are off: the checkout catalog skips that rule alone, saying so", async () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_RELATIONAL_RULES", "0");
-    const directory = await copyPack(COMPLEXITY);
+    const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
     writeJson(join(directory, "rules", `${PYTHON_RULE}.json`), {
       ...codeRule(PYTHON_RULE),
       clauses: [{
