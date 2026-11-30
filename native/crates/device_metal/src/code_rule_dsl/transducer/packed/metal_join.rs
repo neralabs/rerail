@@ -572,6 +572,21 @@ fn probed<'r>(rel: &'r DevRel, index: Option<&'r DevIndex>) -> &'r DevRel {
     index.map_or(rel, |ix| ix.of(rel))
 }
 
+/// The fewest rows a dedup is split for: `SPLIT_ROWS`, or a test build's `RERAIL_SPLIT_ROWS` (1: every dedup on the
+/// CPU, so the device's tests run the split).
+fn split_rows() -> usize {
+    #[cfg(feature = "test-hooks")]
+    if let Some(n) = std::env::var("RERAIL_SPLIT_ROWS").ok().and_then(|v| v.parse().ok()) {
+        return n;
+    }
+    SPLIT_ROWS
+}
+
+/// Whether the join programs run on the CPU here (its Rust, `rerail_ukl_rust::join_program`).
+fn join_on_cpu() -> bool {
+    matches!(rerail_accel_gpu::gpu::join::device(), Ok(rerail_device::device::Device::Cpu(_)))
+}
+
 /// Whether the process has the device the stages run on.
 pub fn available() -> bool {
     rerail_accel_gpu::gpu::join::device().is_ok()
@@ -3575,6 +3590,12 @@ impl Batch {
             }
             None => None,
         };
+        // Split by its hashes (decision 0747, `Dedup<Cols, ByHash, Table, _>`): on the CPU, where its rows are many, its
+        // parts each one thread's.
+        let split = key.is_none() && table.room() >= split_rows() && join_on_cpu();
+        if split {
+            d[25] = 2;
+        }
         // Sorted (t58 increment A): its keys in the level's wide sort, no places.
         if let Some(k) = key {
             d[25] = 1;
@@ -3595,15 +3616,19 @@ impl Batch {
             None => None,
         };
         // Its places placed with its input where that is placed: twice its rows, a power of two (5d); and as many
-        // again past them, each row's place (`dedup_claim_one`'s, its mark's). A sorted one has none.
-        let p = self.scratch(if table.placed() || key.is_some() { 16 } else { 2 * 4 * places })?;
+        // again past them, each row's place (`dedup_claim_one`'s, its mark's), then its rows' hashes' low halves and
+        // high (its claim's, its mark's and its placing's: decision 0747). A sorted one has none. A split one's 9
+        // words a place (`dedup::SplitAt`).
+        let p = self.scratch(if table.placed() || key.is_some() { 16 } else { 4 * if split { 9 } else { 4 } * places })?;
         let n = table.room() + 1;
         let mut job = Job::new(JobKind::Dedup, 0, Stage::default());
         job.dedup = Some(d);
         job.dedup_map = held.and_then(|(_, m)| m.grows);
         job.reads_placed(table, &[(3, DD_CAP)]);
         job.makes_placed(out, &[(3, DD_OCAP)]);
-        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: 2 });
+        // 4 words a place (its places, its rows' places, their hashes' halves); a split one's 9: its parts' lists,
+        // hashes, slots and tables (`dedup::SplitAt`).
+        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: if split { 9 } else { 4 } });
         job.desc.l = table.reach_by(&mut job, false)?;
         job.desc.totals = totals.reach(&mut job, 0, true)?;
         job.desc.h = p.reach(&mut job, 0, true)?;
@@ -3627,6 +3652,7 @@ impl Batch {
         }
         // Its clear a thread for 4 places (`dedup_clear_one`); a sorted one's keys instead (`dedup_key_one`).
         (job.n, job.count, job.scatter, job.clear, job.claim) = if key.is_some() { (n, n, n, 0, 0) } else { (n, n, n, places / 4, table.room()) };
+        job.part = if split { table.room() } else { 0 };
         job.m = (Some(job.desc.totals + 4 * in_slot as u64), table.room());
         job.own_words.push(p);
         job.order(&reads, &writes);
@@ -3877,12 +3903,13 @@ impl Batch {
     /// map, every key placed again, its parameters the host's at a park (`Kit::grow_rooms`: none grows where its map
     /// did not); then a jump to the phase after the gate that parked, which the host writes. No phase reaches it but a
     /// park's release, so the program ends before it (`Ran::last`).
-    pub(in crate::code_rule_dsl) fn lattice_tail(&mut self, heads: &[(usize, &DevRel, usize, LatMap<'_>, usize)], round: &Words, one: &Words) -> Result<(), Error> {
+    /// A set head's map (`set`) grows by code 8: each place placed again from the hash it keeps (decision 0747).
+    pub(in crate::code_rule_dsl) fn lattice_tail(&mut self, heads: &[(usize, &DevRel, usize, LatMap<'_>, usize, bool)], round: &Words, one: &Words) -> Result<(), Error> {
         self.flush()?;
         self.program.rooms.tail = Some(Tail { first: self.program.phases.len() as u32, grows: Vec::new(), jump: None });
-        for &(h, r, nkeys, map, most) in heads {
+        for &(h, r, nkeys, map, most, set) in heads {
             // Its items as its map's places at most; its masks the host's (none grows until it writes them).
-            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: 0, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
+            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: if set { 8 } else { 0 }, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
                                 counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: map.at as u64 };
             let hb = bound(map.home)?;
             let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -4013,9 +4040,11 @@ impl Batch {
     /// threads as guessed), once
     /// `append_live` wrote them there. Its dedup read the map only (`Dedup::seen` 2), so a park before it grew the map
     /// with every row it held; a map that grows is re-pointed here too (`LatMap::grows`, `Rooms::folds`).
-    pub(in crate::code_rule_dsl) fn set_place(&mut self, r: &DevRel, cap: usize, count: (usize, &Words), map: LatMap<'_>) -> Result<(), Error> {
-        assert!(map.places.is_power_of_two() && r.cols <= 8);
-        let p = LatParams { top: 0, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: 0,
+    /// Its rows' hashes are its dedup's (`fresh`, its rows out, column `r.cols`: `dedup_less` of a map that grows writes
+    /// them there), so none is read or hashed again (decision 0747).
+    pub(in crate::code_rule_dsl) fn set_place(&mut self, r: &DevRel, fresh: &Table, cap: usize, count: (usize, &Words), map: LatMap<'_>) -> Result<(), Error> {
+        assert!(map.places.is_power_of_two() && r.cols <= 8 && fresh.slots > r.cols);
+        let p = LatParams { top: r.cols as i64, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: fresh.room() as u32, hmask: (map.places - 1) as u32, level: 0, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 4 * count.0 as u64 };
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -4023,15 +4052,18 @@ impl Batch {
         job.desc.s = job.reach(&r.wrap()?, 0, false)?;
         job.desc.vc = job.reach(&hb.buffer, 0, true)?;
         job.desc.g = count.1.reach(&mut job, 0, false)?;
-        for d in [&mut job.desc.l, &mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v] {
+        for d in [&mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v] {
             *d = job.desc.s;
         }
+        // Its rows' hashes' stride its room, or where it is placed its size script's.
+        job.reads_placed(fresh, &[(4, LP_PMASK)]);
+        job.desc.l = fresh.reach_by(&mut job, false)?;
         job.p = Some(lat_bytes(&p).to_vec());
         job.lat = map.grows.map(|h| (h, false));
         // Its items as many as the round's rows (its count's word on the device), `cap` its threads as guessed.
         job.rows = Some((job.desc.g + 4 * count.0 as u64, 0));
         (job.count, job.clear, job.lattice, job.set_place) = (0, 0, [0, 0], cap);
-        job.order(&[job.desc.s, job.desc.g], &[job.desc.vc]);
+        job.order(&[job.desc.s, job.desc.g, fresh.key(job.desc.l)], &[job.desc.vc]);
         job.own.push(hb);
         self.queue(job)
     }
@@ -4418,7 +4450,8 @@ impl Batch {
                         let n = if what == PK_ROW_TEXT { threads(j).div_ceil(rows_a_group).max(1) } else { groups(threads(j)) };
                         // Its items as many as its rows' count needs, where its kernel's threads past them do nothing;
                         // else all of them (`per` 0).
-                        let word = j.rows_word().filter(|_| ROWS_ITEMS.contains(&what)).or_else(|| clears[i].filter(|_| matches!(what, PK_DEDUP_CLEAR | PK_LAT_CLEAR | PK_LAT_MERGE))).or_else(|| tails[i].filter(|_| matches!(what, PK_LAT_HCLEAR | PK_LAT_REHASH)));
+                        // A split dedup's mark: a part a group, whatever its rows.
+                        let word = j.rows_word().filter(|_| ROWS_ITEMS.contains(&what) && !(what == PK_DEDUP_MARK && j.part > 0)).or_else(|| clears[i].filter(|_| matches!(what, PK_DEDUP_CLEAR | PK_LAT_CLEAR | PK_LAT_MERGE))).or_else(|| tails[i].filter(|_| matches!(what, PK_LAT_HCLEAR | PK_LAT_REHASH)));
                         let (count, per, plus) = match word {
                             Some((count, plus)) => (count, rerail_accel_gpu::gpu::join::GROUP as u32, plus),
                             None => (0, 0, 0),
@@ -4497,6 +4530,7 @@ impl Batch {
             (JobKind::Map, PK_MAP, |j| j.count),
         ]);
         job_phase(prog, &[(JobKind::Dedup, PK_DEDUP_CLAIM, |j| j.claim)]);
+        job_phase(prog, &[(JobKind::Dedup, PK_DEDUP_PART, |j| j.part)]);
         // The wide sort's passes (t58 increment A), as the index sort's: each pass's tiles' histograms, their scan,
         // its tiles' keys and places at their places.
         // Its region and its keys are its size script's (`SortWords::wide`, `n`): its pointers none.
@@ -4523,7 +4557,8 @@ impl Batch {
             (JobKind::ClassGrow, PK_CLASS_GROW, |j| j.count),
             (JobKind::Witness, PK_WITNESS_COUNT, |j| j.count),
             (JobKind::Row, PK_ROW_TEXT, |j| j.count),
-            (JobKind::Dedup, PK_DEDUP_MARK, |j| j.count),
+            // A split dedup's (`Job::part`), a part a group.
+            (JobKind::Dedup, PK_DEDUP_MARK, |j| if j.part > 0 { PARTS_MAX * rerail_accel_gpu::gpu::join::GROUP as usize } else { j.count }),
         ]);
         if total > 0 {
             let level = prog.scan_sized(total);
@@ -5979,6 +6014,13 @@ const PK_RADIX_HIST: u32 = 3;
 const PK_RADIX_SCATTER: u32 = 4;
 /// A sorted dedup's keys (t58 increment A, `dedup_key_one`).
 const PK_DEDUP_KEY: u32 = 32;
+/// A split dedup's rows into its parts' lists (decision 0747, the CPU's: `rerail_ukl_rust::join_program::dedup`), after
+/// the class items (the join program's 35 to 37): no kind of `join_stages.uglykl`.
+const PK_DEDUP_PART: u32 = 38;
+/// A split dedup's parts at most, and its mark's threads a part (each part a group, `GROUP`): the join program's.
+const PARTS_MAX: usize = 256;
+/// The fewest rows a dedup is split for (`dedup_with`).
+const SPLIT_ROWS: usize = 1 << 14;
 const PK_SET_PLACE: u32 = 33;
 /// A scan's candidates found once (`scan_prep_one`), before its level's size script.
 const PK_SCAN_PREP: u32 = 34;
@@ -6139,7 +6181,7 @@ const PK_CLASS_GROW: u32 = 37;
 /// The phases whose items are their jobs' rows' (`Job::rows_word`): each kernel's threads past its rows do nothing.
 /// Not a row's text (its SIMD groups stride its rows), an index (its sort is of every key), a clear, a fold's map or
 /// places, a scan's or a sort's tiles.
-const ROWS_ITEMS: [u32; 18] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
+const ROWS_ITEMS: [u32; 19] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_DEDUP_PART, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
                                PK_ROW_SCATTER, PK_DEDUP_SCATTER, PK_LAT_CLAIM, PK_LAT_BEST, PK_IX_KEY, PK_IX_PLACE, PK_IX_MARK];
 
 /// A job's items in a phase as many as a count on the device needs (`join_stages`' `Seg`).
@@ -6733,6 +6775,8 @@ struct Job {
     scatter: usize,
     clear: usize,
     claim: usize,
+    /// A split dedup's (`Dedup::sorted` 2, decision 0747): its rows into its parts' lists, a thread a row; 0: not one.
+    part: usize,
     /// An index's buckets, its keys' span in the level's sort.
     buckets: usize,
     /// A sorted dedup's (t58 increment A): its rows at most, its keys' span in the level's wide sort; and its key's
@@ -6858,6 +6902,7 @@ impl Job {
             scatter: 0,
             clear: 0,
             claim: 0,
+            part: 0,
             buckets: 0,
             wide: 0,
             key_bits: 0,

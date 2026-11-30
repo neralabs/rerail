@@ -2825,18 +2825,24 @@ UKL_INLINE uint32_t dedup_mask(JSPACE const uint32_t* totals, DedupP d)
     return (uint32_t)ukl_min(p - 1ul, (uint64_t)d->mask);
 }
 
+// A set's row hash (decision 0747): `rerail_blocks::bloom::key` of its columns, the filters' and sketches' hash (one
+// column's value hashed as a filter hashes it; several folded by the index's key hash first). Its low half is a
+// place's (a map's, a claim's), its high half the fingerprint a map's place keeps; a filter's bits are from its low
+// half and its word from its high, and a HyperLogLog register is its high half's top byte (`Sketch`'s format).
+UKL_INLINE uint64_t set_key_hash(UKL_PRIVATE const int64_t* key, uint32_t n) {
+    return clif_bloom_hash((JSPACE const uint8_t*)0, 0ul, n == 1u ? (uint64_t)key[0] : key_hash(key, n));
+}
+
 UKL_INLINE uint64_t row_key_hash(DedupP d, Longs T, uint32_t x) {
+    if (d->ncols == 1u) return clif_bloom_hash((JSPACE const uint8_t*)0, 0ul, (uint64_t)T[(uint64_t)d->cols[0] * d->cap + x]);
     uint64_t h = KEY_SEED;
     for (uint32_t c = 0; c < d->ncols && c < 16; c++) h = key_mix(h, T[(uint64_t)d->cols[c] * d->cap + x]);
-    return h;
+    return clif_bloom_hash((JSPACE const uint8_t*)0, 0ul, h);
 }
 
-UKL_INLINE uint32_t row_hash(DedupP d, Longs T, uint32_t x, uint32_t mask) {
-    return (uint32_t)row_key_hash(d, T, x) & mask;
-}
-
-// A row's fingerprint in a set's map (decision 0747): its key hash's high half, kept in its place's second word beside
-// its row, so a probe reads a row only where the fingerprints are equal.
+// A row's fingerprint in a set's map (decision 0747): its row hash's high half, kept in its place's second word beside
+// its row (and the low half in its third, a growth's: code 8), so a probe reads a row only where the fingerprints are
+// equal.
 UKL_INLINE uint32_t fingerprint(uint64_t h) {
     return (uint32_t)(h >> 32);
 }
@@ -2856,7 +2862,11 @@ UKL_LARGE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE ui
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
     if (x >= n) return;
     uint32_t mask = dedup_mask(totals, d);
-    uint32_t at = row_hash(d, T, x, mask);
+    // Its hash kept, past its places and its rows' places (its mark's, its placing's): low halves, then high.
+    uint64_t h = row_key_hash(d, T, x);
+    P[2u * d->places + x] = (uint32_t)h;
+    P[3u * d->places + x] = fingerprint(h);
+    uint32_t at = (uint32_t)h & mask;
     // Bounded: a place at a time.
     for (uint32_t k = 0; k <= mask; k++) {
         uint32_t seen = ukl_atomic_cas(&P[at], 0xffffffffu, x);
@@ -2868,12 +2878,11 @@ UKL_LARGE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE ui
 }
 
 // Whether the relation holds row `x` (`Dedup::seen`): its map's place for the row's key, and on, until an empty one; a
-// place's row read only where its fingerprint is the row's.
-UKL_INLINE bool dedup_held(Longs T, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, DedupP d, uint32_t x)
+// place's row read only where its fingerprint is the row's. Its hash as its claim kept it (`P`).
+UKL_INLINE bool dedup_held(Longs T, JSPACE const uint32_t* P, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, DedupP d, uint32_t x)
 {
     JSPACE const uint32_t* M = (JSPACE const uint32_t*)(HB + d->h_at);
-    uint64_t h = row_key_hash(d, T, x);
-    uint32_t at = (uint32_t)h & d->hmask, fp = fingerprint(h);
+    uint32_t at = P[2u * d->places + x] & d->hmask, fp = P[3u * d->places + x];
     for (uint32_t k = 0; k <= d->hmask; k++) {
         uint32_t r = M[3u * at];
         if (r == 0xffffffffu) return false;
@@ -2885,16 +2894,26 @@ UKL_INLINE bool dedup_held(Longs T, JSPACE const uint8_t* R, JSPACE const uint8_
     return false;
 }
 
-// Row `id` of the relation placed in its map (`Dedup::seen`): a new row, so a place of its own.
-UKL_INLINE void dedup_place(Longs T, JSPACE uint8_t* HB, DedupP d, uint32_t x, uint32_t id)
+// Row `id` placed in map `M` (`mask` its places less one), a place of its own from its hash's: its row, its hash's
+// high half (its fingerprint), its low half.
+UKL_INLINE void map_put(JSPACE uint32_t* M, uint32_t mask, uint32_t id, uint32_t lo, uint32_t hi)
 {
-    JSPACE uint32_t* M = (JSPACE uint32_t*)(HB + d->h_at);
-    uint64_t h = row_key_hash(d, T, x);
-    uint32_t at = (uint32_t)h & d->hmask;
-    for (uint32_t k = 0; k <= d->hmask; k++) {
-        if (ukl_atomic_cas(&M[3u * at], 0xffffffffu, id) == 0xffffffffu) { ukl_atomic_store(&M[3u * at + 1u], fingerprint(h)); return; }
-        at = (at + 1) & d->hmask;
+    uint32_t at = lo & mask;
+    for (uint32_t k = 0; k <= mask; k++) {
+        if (ukl_atomic_cas(&M[3u * at], 0xffffffffu, id) == 0xffffffffu) {
+            ukl_atomic_store(&M[3u * at + 1u], hi);
+            ukl_atomic_store(&M[3u * at + 2u], lo);
+            return;
+        }
+        at = (at + 1) & mask;
     }
+}
+
+// Row `id` of the relation placed in its map (`Dedup::seen`): a new row, so a place of its own, from its hash as its
+// claim kept it (`P`).
+UKL_INLINE void dedup_place(JSPACE const uint32_t* P, JSPACE uint8_t* HB, DedupP d, uint32_t x, uint32_t id)
+{
+    map_put((JSPACE uint32_t*)(HB + d->h_at), d->hmask, id, P[2u * d->places + x], P[3u * d->places + x]);
 }
 
 UKL_LARGE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE const uint32_t* P, JSPACE uint32_t* counts, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, DedupP d, uint32_t x)
@@ -2906,7 +2925,7 @@ UKL_LARGE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE con
     // Its place (its claim's) holds the least of its equal rows.
     uint32_t at = P[d->places + x];
     uint32_t keep = (uint32_t)(at != NONE && P[at] == x);
-    if (keep != 0u && d->seen != 0u && dedup_held(T, R, HB, d, x)) keep = 0u;
+    if (keep != 0u && d->seen != 0u && dedup_held(T, P, R, HB, d, x)) keep = 0u;
     counts[x] = keep;
 }
 
@@ -3011,7 +3030,7 @@ UKL_LARGE void dedup_scatter_sorted_one(JSPACE uint32_t* totals, JSPACE const ui
     }
 }
 
-UKL_LARGE void dedup_scatter_one(Longs T, JSPACE uint32_t* totals, JSPACE const uint32_t* offsets, JSPACE int64_t* O, JSPACE const uint8_t* R, JSPACE uint8_t* HB, DedupP d, uint32_t x)
+UKL_LARGE void dedup_scatter_one(Longs T, JSPACE uint32_t* totals, JSPACE const uint32_t* P, JSPACE const uint32_t* offsets, JSPACE int64_t* O, JSPACE const uint8_t* R, JSPACE uint8_t* HB, DedupP d, uint32_t x)
 {
     // Its offsets are its own: the level's scan's, less its first (`Batch::level`).
     uint32_t o0 = offsets[0];
@@ -3025,7 +3044,9 @@ UKL_LARGE void dedup_scatter_one(Longs T, JSPACE uint32_t* totals, JSPACE const 
     for (uint32_t c = 0; c < d->ncols && c < 16; c++) O[(uint64_t)c * d->ocap + at] = T[(uint64_t)d->cols[c] * d->cap + x];
     // The row it becomes: the relation's rows as the device holds them, and its place among the new ones
     // (`Batch::append_live` writes them there).
-    if (d->seen == 1u) dedup_place(T, HB, d, x, clif_rows_len(R, d->r_rows_at) + at);
+    if (d->seen == 1u) dedup_place(P, HB, d, x, clif_rows_len(R, d->r_rows_at) + at);
+    // Placed after its head's gate (code 7): its hash past its columns, the placing's (a derived fact, written once).
+    if (d->seen == 2u) O[(uint64_t)d->ncols * d->ocap + at] = (int64_t)((uint64_t)P[2u * d->places + x] | ((uint64_t)P[3u * d->places + x] << 32));
 }
 
 // ---- A batch's jobs (decisions 0601, 0603): its levels' work, run by its program (`join_run`). ----
@@ -3241,12 +3262,23 @@ UKL_LARGE void lat_hclear_one(JSPACE uint8_t* HB, JSPACE const LatP* pp, uint32_
 
 // The old map's slot `s` (at `h0_at` in `OB`, `omask + 1` slots) into the new one (grown: every key placed again, its
 // changes and round with it); its key read in `R`'s row.
-// Code 4 (a set's map, `Dedup::seen`): row `s` of the relation's first `n` placed instead, each row a key of its own.
+// Code 4 (a set's map, `Dedup::seen`): row `s` of the relation's first `n` placed instead, each row a key of its own,
+// by its row hash (`set_key_hash`).
 // Code 6 (a set's held bitmap): row `s`'s bit set, at its index under the key past `pp` (`held_index`).
-UKL_LARGE void lat_rehash_one(JSPACE const uint8_t* R, JSPACE const uint8_t* OB, JSPACE uint8_t* HB, JSPACE const LatP* pp, uint32_t s)
+// Code 7: a round's new row `s` placed after its head's gate, from its hash as its dedup wrote it: column `top` of its
+// rows out `L` (`pmask` their room). No row read, none hashed again.
+// Code 8 (a set's map grown): the old map's slot `s` placed again from the hash's low half it keeps. No row read.
+UKL_LARGE void lat_rehash_one(JSPACE const uint8_t* R, Longs L, JSPACE const uint8_t* OB, JSPACE uint8_t* HB, JSPACE const LatP* pp, uint32_t s)
 {
     LatP p;
     clif_struct(LatP, p, pp);
+    if (p.code == 8u) {
+        if (s > p.omask || p.omask == 0xffffffffu) return;
+        JSPACE const uint32_t* O = (JSPACE const uint32_t*)(OB + p.h0_at);
+        if (O[3 * s] == 0xffffffffu) return;
+        map_put((JSPACE uint32_t*)(HB + p.h_at), p.hmask, O[3 * s], O[3 * s + 2], O[3 * s + 1]);
+        return;
+    }
     if (p.code == 6u) {
         if (s >= p.n) return;
         uint64_t vals[8];
@@ -3256,24 +3288,19 @@ UKL_LARGE void lat_rehash_one(JSPACE const uint8_t* R, JSPACE const uint8_t* OB,
         return;
     }
     // Code 7: a round's new rows written past the relation's rows (`append_live`), as many as the word at `h0_at` of
-    // `OB` holds (at most `n`), placed as code 4's, after its head's gate.
-    if (p.code == 4u || p.code == 7u) {
-        uint32_t row = s;
-        if (p.code == 7u) {
-            if (s >= ukl_min(*(JSPACE const uint32_t*)(OB + p.h0_at), p.n)) return;
-            row = clif_rows_len(R, p.r_rows_at) + s;
-        } else if (s >= p.n) {
-            return;
-        }
-        JSPACE uint32_t* M = (JSPACE uint32_t*)(HB + p.h_at);
+    // `OB` holds (at most `n`), after its head's gate.
+    if (p.code == 7u) {
+        if (s >= ukl_min(*(JSPACE const uint32_t*)(OB + p.h0_at), p.n)) return;
+        uint64_t h = (uint64_t)L[(uint64_t)p.top * p.pmask + s];
+        map_put((JSPACE uint32_t*)(HB + p.h_at), p.hmask, clif_rows_len(R, p.r_rows_at) + s, (uint32_t)h, fingerprint(h));
+        return;
+    }
+    if (p.code == 4u) {
+        if (s >= p.n) return;
         int64_t key[8];
-        for (uint32_t c = 0; c < p.nkeys && c < 8; c++) key[c] = lat_r(R, &p, row, c);
-        uint64_t h = key_hash(key, p.nkeys);
-        uint32_t at = (uint32_t)h & p.hmask;
-        for (uint32_t k = 0; k <= p.hmask; k++) {
-            if (ukl_atomic_cas(&M[3 * at], 0xffffffffu, row) == 0xffffffffu) { ukl_atomic_store(&M[3 * at + 1], fingerprint(h)); return; }
-            at = (at + 1) & p.hmask;
-        }
+        for (uint32_t c = 0; c < p.nkeys && c < 8; c++) key[c] = lat_r(R, &p, s, c);
+        uint64_t h = set_key_hash(key, p.nkeys);
+        map_put((JSPACE uint32_t*)(HB + p.h_at), p.hmask, s, (uint32_t)h, fingerprint(h));
         return;
     }
     if (s > p.omask || p.omask == 0xffffffffu) return;
@@ -3919,13 +3946,13 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
                 JSPACE const HeadKeyP* hk = (JSPACE const HeadKeyP*)jr_P;
                 dedup_scatter_sorted_one(jr_totals, c, O, jr_dd, jr_VC, hk, WIDE_KEYS(H, hk->total, hk->odd), JOB_WORD(jw, eb), t);
             }
-            else dedup_scatter_one(L, jr_totals, c, O, (JSPACE const uint8_t*)jr_S, jr_VC, jr_dd, t);
+            else dedup_scatter_one(L, jr_totals, H, c, O, (JSPACE const uint8_t*)jr_S, jr_VC, jr_dd, t);
             break;
         // A fold's buffers: `L` its rows, `A` its places, `totals` the best row a place, `H` its flags, `S` the relation's
         // block, `VC` its key map's, `G` the old map's, `O` the changed rows, `counters` theirs, `V` the arena.
         case PK_LAT_HCLEAR: lat_hclear_one(jr_VC, (JSPACE const LatP*)jr_P, t); break;
-        case PK_LAT_REHASH: lat_rehash_one((JSPACE const uint8_t*)jr_S, jr_G, jr_VC, (JSPACE const LatP*)jr_P, t); break;
-        case PK_SET_PLACE: lat_rehash_one((JSPACE const uint8_t*)jr_S, jr_G, jr_VC, (JSPACE const LatP*)jr_P, t); break;
+        case PK_LAT_REHASH: lat_rehash_one((JSPACE const uint8_t*)jr_S, L, jr_G, jr_VC, (JSPACE const LatP*)jr_P, t); break;
+        case PK_SET_PLACE: lat_rehash_one((JSPACE const uint8_t*)jr_S, L, jr_G, jr_VC, (JSPACE const LatP*)jr_P, t); break;
         case PK_LAT_CLEAR: lat_clear_one(LA, LT, H, (JSPACE const LatP*)jr_P, t); break;
         case PK_LAT_CLAIM: lat_claim_one(L, LA, jr_cnt, (JSPACE const LatP*)jr_P, t); break;
         case PK_LAT_BEST: lat_best_one(L, LA, LT, H, (JSPACE uint32_t*)V, jr_cnt, (JSPACE const LatP*)jr_P, t); break;

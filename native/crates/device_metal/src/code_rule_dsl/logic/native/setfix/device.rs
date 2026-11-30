@@ -6216,13 +6216,13 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
         for &h in &growing {
             let map = lp.lattices[&h].map.as_ref().expect("its key map");
             let most = (2 * live[&h].bound).next_power_of_two().max(16);
-            tail.push((h, &*lp.own.total[&h], store.rels[h].k - 1, map_at(map), most));
+            tail.push((h, &*lp.own.total[&h], store.rels[h].k - 1, map_at(map), most, false));
         }
         // A set head's map: its rows a key of all its columns (code 4's).
         for &h in &set_growing {
             let map = lp.sets[&h].map.as_ref().expect("its map");
             let most = (2 * live[&h].bound).next_power_of_two().max(16);
-            tail.push((h, &*lp.own.total[&h], store.rels[h].k, map_at(map), most));
+            tail.push((h, &*lp.own.total[&h], store.rels[h].k, map_at(map), most, true));
         }
         batch.lattice_tail(&tail, &round_word, &one).map_err(e)?;
         kept.words.extend([round_word, one]);
@@ -6474,7 +6474,9 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
         // Made distinct, less the rows its relation holds (its map's, `SetHead::map`): its new rows, their count the
         // words' third, which the head gate reads.
         let all: Vec<usize> = (0..k).collect();
-        let fresh = batch.table(k, cap).map_err(e)?;
+        // A map that grows is placed after the gate from its new rows' hashes, which the dedup writes past their
+        // columns (`mj::Batch::set_place`).
+        let fresh = batch.table(k + usize::from(set_grows(lp, live, h)), cap).map_err(e)?;
         let set = lp.sets.get(&h).ok_or("a set head")?;
         // Sorted, less its held bitmap's rows (`SetHead::bits`): one rule's rows come in its order already, made
         // distinct by its run's sort under the same bounds (`run_key`).
@@ -6552,7 +6554,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
                 batch.append_live(mj::Rows::Table(&fresh), cap, (2, &end.words), &ident, &total).map_err(e)?;
                 if set_grows(lp, live, h) {
                     let map = mj::LatMap { grows: Some(h), ..map_at(lp.sets[&h].map.as_ref().expect("its map")) };
-                    batch.set_place(&total, cap, (2, &end.words), map).map_err(e)?;
+                    batch.set_place(&total, &fresh, cap, (2, &end.words), map).map_err(e)?;
                 }
                 batch.place_rows(mj::Rows::Table(&fresh), cap, Some(2), &end.words, &ident, into(h)?, 0).map_err(e)?;
                 kept.tables.push(fresh);

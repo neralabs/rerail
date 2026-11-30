@@ -56,6 +56,9 @@ const PK_SET_PLACE: u32 = 33;
 /// A scan's candidates found once (`scan_prep`), before its level's size script: its counts, their scan and its items
 /// are as many as its candidates, not its relation's rows.
 const PK_SCAN_PREP: u32 = 34;
+/// A split dedup's rows into its parts' lists (`dedup::ByHash`, the CPU's), after the class items: no kind of the UKL
+/// source.
+const PK_DEDUP_PART: u32 = 38;
 const PK_DEDUP_CLEAR: u32 = 6;
 const PK_DEDUP_CLAIM: u32 = 7;
 const PK_MAP: u32 = 8;
@@ -3688,9 +3691,9 @@ unsafe fn lat_rows(p: &LatP, cnt: *const u32) -> u32 {
 }
 
 /// A lattice's map grown: place `s` of the old map moved to the new. A set's codes (4, 6, 7) are
-/// `dedup::place_range`'s.
+/// `dedup::place_range`'s, and its growth (8) `dedup::grow_range`'s.
 unsafe fn lat_rehash_one(r: *const u8, ob: *const u8, hb: *mut u8, p: &LatP, s: u32) {
-    debug_assert!(!dedup::places(p.code), "a set's rows are placed in lanes (`dedup::place_range`)");
+    debug_assert!(!dedup::places(p.code) && p.code != 8, "a set's rows are placed in lanes (`dedup::place_range`, `dedup::grow_range`)");
     if s > p.omask || p.omask == NONE {
         return;
     }
@@ -5562,7 +5565,7 @@ impl Prog {
         }
         // A dedup's: held through a map (`seen`) or sorted, at bits 0 and 2, its columns at bit 4; its rows in at its
         // mark's first group, its rows kept at its scatter's.
-        if matches!(kind, PK_DEDUP_CLAIM | PK_DEDUP_MARK | PK_DEDUP_SCATTER | PK_DEDUP_KEY) {
+        if matches!(kind, PK_DEDUP_CLAIM | PK_DEDUP_MARK | PK_DEDUP_SCATTER | PK_DEDUP_KEY | PK_DEDUP_PART) {
             let j = &(*self.jobs.add(x as usize)).job();
             let d = &*j.dd;
             let rows = match kind {
@@ -5570,7 +5573,7 @@ impl Prog {
                 PK_DEDUP_SCATTER if it.group == 0 => u64::from(*j.totals.add(d.out_slot as usize)),
                 _ => 0,
             };
-            return (kind, d.seen.min(3) | d.sorted.min(1) << 2 | d.ncols.min(15) << 4, rows);
+            return (kind, d.seen.min(3) | u32::from(d.sorted == 1) << 2 | u32::from(d.sorted == 2) << 3 | d.ncols.min(15) << 4, rows);
         }
         if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
             return (kind, 0, 0);
@@ -5756,7 +5759,7 @@ impl Prog {
             PK_IX_OFFS => ix_offs_range(b.l as *const u8, b.v as *const u32, j.a, &*(j.p as *const IxP), b.kb, b.eb, t0, t1),
             PK_IX_MARK => ix_mark_range(b.l as *const u8, j.rf, b.v as *const u32, j.vc as *const u32, j.a, j.counters, &*(j.p as *const IxP), b.kb, b.eb, t0, t1),
             // A set's dedup (`dedup`): its composition, by its words. A sorted one's `h` is its wide sort's region.
-            PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
+            PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_PART | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
                 let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb };
                 dedup::phase(kind, &cx, t0, t1)
             }
@@ -5779,7 +5782,9 @@ impl Prog {
             // thread has a place to move, so the range is skipped whole rather than thread by thread.
             PK_LAT_REHASH if lat().omask == NONE => {}
             // A set's held rows placed, in lanes (`dedup::place_range`).
-            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, j.g, j.vc, lat(), t0, t1),
+            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, b.l, j.g, j.vc, lat(), t0, t1),
+            // A set's map grown, from its places' kept hashes (`dedup::grow_range`).
+            PK_LAT_REHASH if lat().code == 8 => dedup::grow_range(j.g, j.vc, lat(), t0, t1),
             PK_LAT_CLEAR => lat_clear_range(b.la, b.lt, b.h, lat(), t0, t1),
             PK_SUM if t0 == 0 && t1 > 0 => sum_one(j.p as *const SumP),
             PK_ROUND if t0 == 0 && t1 > 0 => round_one(j.p as *const RoundP, self.ctl),
