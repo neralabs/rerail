@@ -818,3 +818,24 @@ A reservation (`device::reserve`) on OpenCL with addresses is the host's pages w
 `map` a larger wrap, at another address where buffers' addresses are probed (the Radeon), at the same where they are
 the host's (the GB10). Before, a fixed allocation, so a program's arena past its first bytes could only run again
 (`a_program_cut_from_one_that_parks_reads_its_rows` failed on OpenCL).
+
+### A device with no SIMD group of its own: two spikes (2026-11-30)
+
+The emulated SIMD group is wrong for the join program (above), so two forms were tried on the GB10's OpenCL, which
+can lose only its own context to a fault.
+
+- **One lane a group** (`RERAIL_OPENCL_SIMD_WIDTH=1`): no exchange, no barrier, right for any program. It was refused
+  by one sizing only: `agg_group` staged every SIMD group's fold at once in the radix's counts (2,048 words), and at
+  one lane a group of 256 threads is 256 groups of 12 words. Now it stages `AGG_SLOTS` (64) at a time, every thread
+  joining each round's: one round at 8 groups of 32 lanes, as before; four at one lane. With that the join's 16 device
+  tests pass at one lane, in parallel, twice; and with NVIDIA's warps, on CUDA, and on Metal (M1 Max, M3). The Rust
+  join program folds sequentially, so only its digests changed. Not measured: a one-lane group's speed, and which of
+  the program's per-group bounds (`row_strjoin`'s matches a lane each, `k == SGW`) send more rows to their overflow
+  paths at one lane.
+- **One SIMD group a threadgroup** (`JOIN_TG` 32 and the host's `join::GROUP` 32, a switch in the spike): the
+  emulation's barrier is then the group's. 1 of 16 tests passed: the radix tile runs `UKL_RADIX_THREADS` (256) threads'
+  work, and a GPU's narrower group only its first (`UKL_RADIX_VT_MAX` 1: the CPU's groups take 8 a thread), so an
+  index's histogram was partial and its build did not run. With `UKL_RADIX_VT_MAX` 8, 0 of 16, faulting: the host sizes
+  the scan's and the sort's tiles for 256 threads (`SCAN_TILE`, `SORT_TILE`: 1,024 values; the size scripts'
+  `Late::Abs(256)`), the kernels' at 32 threads 128, so their tile counts pass the buffers sized for them. The spike's
+  code is not kept.
