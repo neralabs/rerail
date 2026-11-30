@@ -4062,12 +4062,17 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
-    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread.
+    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread, and the
+    // test's run context (`run_state::Carry`): its own store among it. Without it a thread is no test's, its runs used
+    // the process's store, the one every other test process's unnamed threads used too, and waited on their leases
+    // (a lowering of half a second held for minutes once the crate's tests ran together).
     let object = crate::code_rule_dsl::logic::profile::shared_here();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 let _within = crate::code_rule_dsl::logic::profile::within(std::sync::Arc::clone(&object));
+                let _carried = carry.enter();
                 loop {
                     let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(item) = items.get(at) else { break };

@@ -109,3 +109,59 @@ fn the_first_of_each_group_is_ws_loops_on_a_large_group() {
         }
     }
 }
+
+/// Decision 0741: a lattice stratum (here a group's least, `low`, folded by `min`) is issued as any native stratum is,
+/// and runs in a job when its producers end, not on the loop's thread when the walk reaches it. Its input is bound in
+/// place, so no stratum of the run has a reason to run on the loop's thread.
+#[test]
+fn a_lattice_stratum_runs_in_a_job() {
+    let src = ".decl m(q: number, f: number)\n.input m\n.decl low(q: number, f: number)\n.output low\n\
+               low(q, f) :- m(q, f), !later(q, f).\n.decl later(q: number, f: number)\nlater(q, f) :- m(q, f), m(q, g), f > g.\n\
+               .decl seen(q: number, f: number)\n.output seen\nseen(q, f) :- low(q, f), f > 0.\n";
+    let p = crate::code_rule_dsl::logic::rr::parse_version(src).unwrap_or_else(|e| panic!("{e}"));
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
+    assert!(p.lattice().contains_key("low"), "low is a lattice: {:?}", p.lattice().keys().collect::<Vec<_>>());
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            crate::code_rule_dsl::logic::profile::set(false);
+        }
+    }
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    let _off = Off;
+    crate::code_rule_dsl::logic::profile::set(true);
+    crate::code_rule_dsl::logic::profile::reset();
+    let path = crate::code_rule_dsl::fixtures::temp();
+    let store = ContentStore::open(&path).unwrap();
+    let python = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
+    let lowered = lower::lowered(p, python, &mut |s| store.intern_atoms(s).map_err(|e| Error::Plan(e.to_string()))).unwrap();
+    let db = Connection::open(&path).unwrap();
+    super::super::native::register(&db).unwrap();
+    super::super::native::register_symbols(&db).unwrap();
+    let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+    let (q, f): (Vec<i64>, Vec<i64>) = (0..400).map(|i| (i % 40, (i * 7919) % 1000 - 3)).unzip();
+    let source = super::super::native::component::columns_source(vec![sql_col("m", 0), sql_col("m", 1)], vec![Some(q.iter().copied().collect::<rerail_blocks::vector::Vector<i64>>()), Some(f.iter().copied().collect::<rerail_blocks::vector::Vector<i64>>())]);
+    let mut stats = Stats::empty_of_lowered(&lowered).unwrap();
+    stats.measured("m", crate::code_rule_dsl::facts::vtab::syntax::statistics(source.as_ref()).into_iter().map(|(c, n, d, q, qd)| (c, [n, d, q, qd])), []);
+    modules.bind(&db, "m", source).unwrap();
+    let got = run_atoms_native_hooked(&lowered, &db, "main", stats, BTreeSet::new(), "program", Hooks::default()).unwrap();
+    let mut want: BTreeMap<i64, i64> = BTreeMap::new();
+    for (&q, &f) in q.iter().zip(&f) {
+        let e = want.entry(q).or_insert(f);
+        *e = (*e).min(f);
+    }
+    let shown = got.shown();
+    let mut low = shown["low"].clone();
+    low.sort();
+    let mut want_low: Vec<Vec<String>> = want.iter().map(|(q, f)| vec![q.to_string(), f.to_string()]).collect();
+    want_low.sort();
+    assert_eq!(low, want_low, "one row a group, its least");
+    let mut seen = shown["seen"].clone();
+    seen.sort();
+    let mut want_seen: Vec<Vec<String>> = want.iter().filter(|(_, f)| **f > 0).map(|(q, f)| vec![q.to_string(), f.to_string()]).collect();
+    want_seen.sort();
+    assert_eq!(seen, want_seen);
+    let issued: Vec<String> = crate::code_rule_dsl::logic::profile::decisions().into_keys().filter(|(t, _)| t == "strata issued ahead (decision 0113)").map(|(_, x)| x).collect();
+    assert!(issued.iter().any(|x| x.contains("here: 0,") && !x.contains("members: 0,")), "every stratum ran in a job: {issued:?}");
+    assert!(got.native.iter().any(|k| k.split('/').any(|r| r == "low")), "low ran native: {:?}", got.native);
+}

@@ -103,6 +103,15 @@ So:
    those holds 7.5 strata of other runs and 1.4 AST matcher waves ran on average. The pool was full, so holding the
    start was right. Of the 544 starts the floor held, 159 were held by a floor the workers' start latency had raised
    above the prior.
+10. **The oldest run first** (`stream::Streams`). The streams open on an executor are ranked by when they opened.
+   A corpus run's chunks are each a planner run with its own stream, and the chunks are filed in order from the
+   front of a bounded flight, so the oldest run in flight is the one the others wait behind. A stream that holds a
+   start back for others' jobs asks for a thread; a younger stream's worker, between two jobs, gives its thread
+   instead of claiming the next one, and wakes the older stream's waiter, which starts a worker. Over the rules on
+   `all` (two runs each, the same 20-thread Linux machine), the younger runs gave 2,211 and 1,286 threads. Wall:
+   34.28 s and 33.09 s before, 34.00 s and 32.84 s after. Spans: 36.65 s and 34.11 s before, 37.85 s and
+   33.98 s after. That is within the runs' own spread: the planner runs cover about 16 s of the 33 s, and three or
+   more ran at once for only 3 to 5 s of those.
 
 ## What changes
 

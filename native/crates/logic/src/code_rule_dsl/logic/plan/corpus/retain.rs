@@ -1078,10 +1078,11 @@ impl Retained {
     pub(in crate::code_rule_dsl) fn relations(&self) -> usize {
         self.rels.len()
     }
-    /// Whether the part keeps nothing: no relation held, and its frames (if read from them) keep no input and no
-    /// derived relation. A part's first run (a cold run's) keeps nothing, so there is nothing to maintain.
+    /// Whether the part keeps no derived relation's rows, in memory (held, or kept late) or in the store's frames: its
+    /// part's first run (a cold run's), every stratum derived again (`again::FIRST_RUN`), so a level driver would
+    /// maintain nothing (decision 0736). Frames that keep inputs alone keep nothing to maintain either.
     pub(in crate::code_rule_dsl) fn keeps_nothing(&self) -> bool {
-        self.rels.is_empty() && self.frames.as_ref().is_none_or(|f| f.inputs.is_empty() && f.derived.is_empty())
+        self.rels.is_empty() && self.late.borrow().is_empty() && self.frames.as_ref().is_none_or(|f| f.derived.is_empty())
     }
     pub(in crate::code_rule_dsl) fn bytes(&self) -> usize {
         self.rels.values().map(Kept::bytes).sum()
@@ -3282,6 +3283,8 @@ impl Retained {
         let whole: Vec<(&str, &Kept)> = derived.iter().copied()
             .filter(|rel| was.names.contains_key(*rel) && !cut.clean.contains(*rel) && !(unchanged.contains(*rel) && was.derived.contains_key(*rel)))
             .filter(|rel| !self.by_delta(was, rel, deltas))
+            // One handed off, or put as its last reader ended (its rows held to the run's end), has its digest.
+            .filter(|rel| !handed.contains_key(*rel))
             .filter_map(|rel| self.framed(rel).map(|k| (rel, k)))
             .collect();
         let mut made: HashMap<&str, u64> = {

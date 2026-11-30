@@ -852,6 +852,9 @@ impl Fused {
                     // Fused only where the source reads rows by their own id (`view_test`).
                     let answered = v.src.read_own_batch(v.by, &ids, &v.reads, &mut got, &mut found, &mut s.cursors[t]);
                     assert!(answered, "a view keyed by its node's column reads its rows in a batch");
+                    // A node read a batch at a time, as a walk's batch of a node read is (decision 0706 E1): its rows
+                    // counted with those (`kinds::count_for_tests`, decision 0742): a fused step's view reads come here.
+                    super::kinds::count_for_tests(ids.len());
                     // A lookup's columns, out while they are written: (program column, its read, the atom's column).
                     let mut looks: Vec<(usize, usize, usize, Vector<i64>)> = v.looks.iter().map(|&(c, at)| {
                         let k = self.columns.iter().position(|&x| x == Word::Look(t, c)).expect("a lookup's column");
