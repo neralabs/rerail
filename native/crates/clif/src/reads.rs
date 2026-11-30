@@ -161,6 +161,9 @@ pub const READS: &[Read] = &[
     Read { family: Family::View, name: "view_field_first", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_first },
     Read { family: Family::View, name: "view_field_next", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_next },
     Read { family: Family::View, name: "view_end", params: &[I32], ret: I32, hot: false, body: crate::view_reads::end },
+    Read { family: Family::View, name: "view_unit_root", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_root },
+    Read { family: Family::View, name: "view_unit_wrapped", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_wrapped },
+    Read { family: Family::View, name: "view_unit_step", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_step },
     // `tape`, `ast_depth` and `node_order` read in place (decision 0353 step 6: they were uploaded from the host).
     Read { family: Family::View, name: "view_tape", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tape },
     Read { family: Family::View, name: "view_depth", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::depth },
@@ -219,6 +222,15 @@ pub const READS: &[Read] = &[
     // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
     // hop). Last, so no other read's number moves.
     Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
+    // A numbered node's kind flags (`granules::kind_flags`: a unit's, `name`'s), its code's byte in its language's
+    // table in its entry's `unit_flags`: what `@rr_node_name` reads of its kind. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_kind_flags", params: &[I32], ret: I32, hot: false, body: crate::view_reads::kind_flags },
+    // A numbered node's operator at a place (`op_at`'s, `@rr_node_op_at` on the device): a walk of its tape children by
+    // their codes' `KIND_OPERATOR`, its name atom. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_op_at", params: &[I32, I32], ret: I32, hot: false, body: crate::view_reads::op_at },
+    // A numbered node's value's atom (`value`'s, `@rr_node_value` on the device), its local id's in its entry's
+    // `values`. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_value", params: &[I32], ret: I32, hot: false, body: crate::view_reads::value },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

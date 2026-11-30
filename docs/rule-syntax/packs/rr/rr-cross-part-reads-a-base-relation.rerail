@@ -29,9 +29,10 @@
 // xb_key(d, k): document d's rules are program k's, named `program <its path>`. A name, not the path: the split
 // today reads a path column as placing its row in that file (decision 0665's path keys, which 0729 step 4 deletes).
 .decl xb_key(d: doc, k: symbol)
-// A scratch tree (`tmp/`, a build's `target/`: copies of other trees' rule files, git-ignored) is no program: its
+// A scratch tree (`tmp/`, a build's `target/`, a tool pack's fetched `upstream/*/authored/`: copies of other trees'
+// rule files, git-ignored) is no program: its
 // declarations would be seen by the tree's own files through their includes, by name.
-xb_key(d, k) :- doc(d, p, _), !match("(?:.*/)?(?:tmp|target)/.*", p), k = cat("program ", p).
+xb_key(d, k) :- doc(d, p, _), !match("(?:.*/)?(?:tmp|target)/.*", p), !match("(?:.*/)?packs/[^/]+/upstream/[^/]+/authored/.*", p), k = cat("program ", p).
 
 // xb_lib(k): program k is a library file's.
 .decl xb_lib(k: symbol)
@@ -68,8 +69,9 @@ xb_decl_staged(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r),
 
 // ---- the base relations ----------------------------------------------------------------------------------------
 
-// xb_base(r): a document's own facts: what core.rerail lists as `.input`, but the repository's facts and the
-// functions of strings (`parse_of`, `split_dot`), which are no document's.
+// xb_base(r): a document's own facts: what core.rerail lists as `.input`, but the repository's facts, the functions
+// of strings (`parse_of`, `split_dot`) and the searches of the graphs they are given (`dfs_first`), which are no
+// document's.
 .decl xb_base(r: symbol) staged
 xb_base(r) :- kind(io, "io_directive"), text(io, s), match("\\.input.*", s), field(io, "relation", ir),
     field(ir, "name", n), text(n, r), docof(io, d), doc(d, p, _), match("(?:.*/)?lib/core\\.rerail", p),
@@ -101,6 +103,8 @@ xb_repository("parse_of").
 xb_repository("unparse_of").
 xb_repository("splice_of").
 xb_repository("split_dot").
+xb_repository("dfs_first").
+xb_repository("dfs_first_memo").
 
 // ---- what is cross-file ----------------------------------------------------------------------------------------
 
@@ -130,11 +134,13 @@ xb_seen(k, r) :- xb_head(k, r), xb_sees(k, o), xb_declared(o, r).
 
 // ---- the finding -----------------------------------------------------------------------------------------------
 
-// xb_base_read(c, a, k, h, r): atom a, of base relation r, is in the body of clause c of program k, with head h.
+// xb_base_read(c, a, k, h, r): atom a, of base relation r, is in the body of clause c of program k, with head h. A
+// relation of core's name the program derives or states itself (`name("impl/x_async").`) is its own, no base relation,
+// as the engine reads it (`rr::document_rules`: a base relation the program does not derive).
 .decl xb_base_read(c: node, a: node, k: symbol, h: symbol, r: symbol)
 xb_base_read(c, a, k, h, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h),
     field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", an), text(an, r), docof(c, d),
-    xb_key(d, k), xb_base(r), !xb_tested(c).
+    xb_key(d, k), xb_base(r), !xb_head(k, r), !xb_tested(c).
 
 .violation cross_base_read(at: node, h: symbol, r: symbol) code "RR301"
     "A cross-file relation's rule reads this base relation: the cross part reads none (decision 0727). Read the document's facts in its file's own rules and join what they derive (a relation of names or of document keys)"

@@ -13,6 +13,7 @@
 //! - [`packed`]: a packed map of u32s, a byte an entry (the numbering's most asked answers);
 //! - [`views`]: a batch's views' entries (`ViewDoc`), its directory (`ViewDir`, `ViewRow`, `ViewHome`) and the
 //!   directory's searches, and the codes' directory's runs;
+//! - [`units`]: a node's definition unit (`def_unit`), read once over a tree's few steps (`UnitTree`);
 //! - [`view_reads`]: a document's views' rows (`Doc`), read through its entry, tape, line index and source where
 //!   they lie: the host executor's reads and the CPU's join program's.
 pub mod aux;
@@ -20,6 +21,7 @@ pub mod ids;
 pub mod packed;
 pub mod lines;
 pub mod tape;
+pub mod units;
 pub mod view;
 pub mod view_reads;
 pub mod views;

@@ -196,6 +196,7 @@ pub(super) struct Merged {
     lattice: BTreeMap<String, front::ast::LatticeDecl>,
     qualifiers: BTreeMap<String, BTreeSet<String>>,
     tapes: BTreeMap<String, BTreeSet<usize>>,
+    docs: BTreeMap<String, BTreeSet<usize>>,
     natives: BTreeMap<String, front::ast::Native>,
     demand: Vec<String>,
     policies: Vec<serde_json::Value>,
@@ -217,6 +218,7 @@ impl Merged {
             lattice: BTreeMap::new(),
             qualifiers: BTreeMap::new(),
             tapes: BTreeMap::new(),
+            docs: BTreeMap::new(),
             natives: BTreeMap::new(),
             demand: Vec::new(),
             policies: Vec::new(),
@@ -253,6 +255,9 @@ impl Merged {
         }
         for (rel, cols) in prog.tapes() {
             self.tapes.entry(rename(&rel)).or_default().extend(cols);
+        }
+        for (rel, cols) in prog.docs() {
+            self.docs.entry(rename(&rel)).or_default().extend(cols);
         }
         for (rel, mut native) in prog.natives() {
             native.rename_reads(rename);
@@ -328,6 +333,9 @@ impl Merged {
         }
         if !self.tapes.is_empty() {
             all.set_field(Field::Tapes(&self.tapes));
+        }
+        if !self.docs.is_empty() {
+            all.set_field(Field::Docs(&self.docs));
         }
         if !self.natives.is_empty() {
             all.set_field(Field::Natives(&self.natives));

@@ -474,6 +474,12 @@ impl LayoutFact {
         }
     }
 
+    /// The fact with each column `by` places on: a relation's own facts on a form of it with `by` columns first (a
+    /// per-file relation keyed by its document, `doc_key`).
+    pub fn shifted(&self, by: usize) -> Result<LayoutFact, String> {
+        LayoutFact::of_placed(&self.show(&|c| format!("${}", c + by)))
+    }
+
     /// The relations the fact names besides its own (`by walk(r)`), which `combine` renames.
     pub fn rename(&mut self, to: &dyn Fn(&str) -> String) {
         if let LayoutFact::By(Algo::Walk(r)) = self {

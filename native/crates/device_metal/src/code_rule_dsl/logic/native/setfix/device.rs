@@ -299,6 +299,10 @@ fn text_function(name: &str) -> Option<(u32, usize, usize)> {
         RxGroup | RxExtract => mj::TEXTFN_RX_GROUP,
         Replace => mj::TEXTFN_REPLACE,
         JoinNonempty => mj::TEXTFN_JOIN_NONEMPTY,
+        Nfkc => mj::TEXTFN_NFKC,
+        NodeName => mj::TEXTFN_NODE_NAME,
+        NodeOpAt => mj::TEXTFN_NODE_OP_AT,
+        NodeValue => mj::TEXTFN_NODE_VALUE,
         Trim => mj::TEXTFN_TRIM,
         LTrim => mj::TEXTFN_LTRIM,
         TrimSet => mj::TEXTFN_TRIM_SET,
@@ -1583,7 +1587,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 d.bind_slot[0] = target as u32;
                 // A node's text: read through the run's binding of the nodes (`texts`), whose batch's `node` view the
                 // stage reads it by (decision 0287 §2).
-                let node_text = matches!(f, mj::TEXTFN_NODE_TEXT_ANY | mj::TEXTFN_NODE_TEXT);
+                let node_text = matches!(f, mj::TEXTFN_NODE_TEXT_ANY | mj::TEXTFN_NODE_TEXT | mj::TEXTFN_NODE_NAME | mj::TEXTFN_NODE_OP_AT | mj::TEXTFN_NODE_VALUE);
                 let nodes = if node_text {
                     let nodes = texts.as_ref().and_then(|h| match &**j.plan.bound(h) {
                         super::NodeTexts::Held(n) => Some(Arc::clone(n)),
@@ -2351,6 +2355,11 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         if let Some(ix) = batch.by_own(&dev, &by).map_err(|e| format!("{e:?}: a probe by own id"))? {
             return Ok((dev, Some(Rc::new(ix)), place, consts));
         }
+        // `def_unit` by its unit: the unit's nodes off the tape, the constants checked on each.
+        if let Some(ix) = batch.by_unit(&dev, &by).map_err(|e| format!("{e:?}: a probe by unit"))? {
+            crate::code_rule_dsl::prof::count("device.view_walk.unit", 1);
+            return Ok((dev, Some(Rc::new(ix)), place, consts));
+        }
         let keyed: Vec<usize> = by.iter().copied().chain(consts.iter().map(|&(c, _)| c as usize)).collect();
         // `node` by its kind (a constant's or a key's): its batches' lists, the others checked on each (decision 0706
         // step 0).
@@ -2445,6 +2454,11 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     }
     // By its own id: its one row, no index of the view.
     if let Some(ix) = batch.by_own(&dev, &by).map_err(|e| format!("{e:?}: a probe by own id"))? {
+        return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
+    }
+    // `def_unit` by its unit: the unit's nodes off the tape, no index of the view.
+    if let Some(ix) = batch.by_unit(&dev, &by).map_err(|e| format!("{e:?}: a probe by unit"))? {
+        crate::code_rule_dsl::prof::count("device.view_walk.unit", 1);
         return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
     }
     // `node` by its kind: its batches' lists, no index of the view (decision 0706 step 0).

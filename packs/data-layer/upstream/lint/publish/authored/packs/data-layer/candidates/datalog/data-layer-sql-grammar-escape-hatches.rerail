@@ -13,9 +13,9 @@
 .decl esc_forbidden(s: symbol)
 .decl esc_found(clause: symbol, path: symbol, line: number)
 .decl esc_gate(d: number)
-.decl esc_n_class(k: number)
-.decl esc_n_param(k: number)
-.decl esc_n_usage(k: number)
+.decl esc_n_class(k: number) cross_file staged
+.decl esc_n_param(k: number) cross_file staged
+.decl esc_n_usage(k: number) cross_file staged
 .decl esc_report(x: number)
 .decl esc_usage_witness(clause: symbol, n: node)
 .decl field(p: node, f: symbol, c: node)
@@ -569,9 +569,14 @@ esc_usage_witness("usage-5", n) :- usage_5_current(_, n).
 esc_usage_witness("usage-6", n) :- usage_6_current(_, n).
 esc_usage_witness("usage-7", n) :- usage_7_current(_, n).
 esc_usage_witness("usage-8", n) :- usage_8_current(_, n).
-esc_n_class(k) :- report_when_gt(_), k = count : { forbidden_class_hit(_, _) }.
-esc_n_param(k) :- report_when_gt(_), k = count : { unsafe_group(_, _, _) }.
-esc_n_usage(k) :- report_when_gt(_), k = count : { esc_usage_witness(_, _) }.
+// The totals over every file (decision 0729, RR324): each file's counts, by its document, summed in the cross part and
+// staged for the report each file reads.
+.decl esc_counts(d: doc, a: number, b: number, c: number)
+esc_counts(d, a, b, c) :- report_when_gt(_), doc(d, _, _), a = count : { forbidden_class_hit(d, _) },
+    b = count : { unsafe_group(d, _, _) }, c = count : { esc_usage_witness(_, n), docof(n, d) }.
+esc_n_class(k) :- report_when_gt(_), k = sum a : { esc_counts(d, a, _, _) }.
+esc_n_param(k) :- report_when_gt(_), k = sum b : { esc_counts(d, _, b, _) }.
+esc_n_usage(k) :- report_when_gt(_), k = sum c : { esc_counts(d, _, _, c) }.
 esc_report(1) :- esc_found(_, _, _), !report_when_gt(_).
 esc_report(1) :- report_when_gt(g), esc_n_class(a), esc_n_param(b), esc_n_usage(c), k = @add(@add(a, b), c), k > g.
 violation("data-layer-sql-grammar-escape-hatches", "forbidden-class", "escape_hatch", p, l) :- esc_found("forbidden-class", p, l), esc_report(1).

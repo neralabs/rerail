@@ -1621,6 +1621,17 @@ pub(crate) fn with_cone_version(program: &std::sync::Arc<super::program_image::V
     if lattice.len() != n {
         b.fields().set_field(Field::Lattice(&lattice));
     }
+    // And its qualifiers: a library relation's placement (`cross_file`, `staged`, decision 0729) and `extensible` are its
+    // declaration's, the program's copy's too. Without them a combined run's request copy (`q<k>_ratchet_sig`) was a
+    // per-file output of no document (RR323) where the library declared it `cross_file`.
+    let mut qualifiers = ProgramFields::qualifiers(&**program);
+    let before = qualifiers.clone();
+    for (rel, words) in ProgramFields::qualifiers(&**library).into_iter().filter(|(r, _)| take.contains(r)) {
+        qualifiers.entry(rel).or_default().extend(words);
+    }
+    if qualifiers != before {
+        b.fields().set_field(Field::Qualifiers(&qualifiers));
+    }
     b.finish_overlay()
 }
 

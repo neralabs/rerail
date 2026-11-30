@@ -2132,28 +2132,25 @@ fn run_observed_within(
     let mut shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     drop(combining);
-    // A flag over every file that only gates per-file work is applied last (decision 0686): each file derives the
-    // relations above it under each of its values, and the cross-file part takes each row from its document's value.
-    if let Some(gated) = phases::flags_last(&v, options)? {
-        v = gated;
-        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-    }
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
-    let _stage = match phases::stage(&v, options)? {
-        Some((left, held)) => {
-            v = left;
-            shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-            Some(held)
-        }
-        None => None,
-    };
+    // A stage's layers (decision 0729 rule 4): a staged relation over a per-file relation that reads another staged one
+    // is the next stage's, cut from the program the first left, which reads the first's exports as inputs.
+    let mut _stages = Layers(Vec::new());
+    while let Some((left, held)) = phases::stage(&v, options, !_stages.0.is_empty())? {
+        v = left;
+        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
+        _stages.0.push(held);
+    }
     // The per-file relations the stage and the program both derive and read, derived in the stage's run alone
-    // (decision 0734): the stage's run holds them in its entries, and the program's chunks read them there.
-    let _shared = match &_stage {
-        Some(st) if !st.shared.is_empty() && !st.exports.is_empty() && std::env::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off") => Some(crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(Some(Arc::new(calls::Shared {
+    // (decision 0734): the stage's run holds them in its entries, and the program's chunks read them there. Where the
+    // stages are layers (0729 rule 4), a later stage's run reads an earlier one's exports as the program does, and
+    // would be taken for the program's run (`shared_role`): the program derives them itself, as with
+    // `RERAIL_STAGE_SHARED=off`.
+    let _shared = match _stages.0.as_slice() {
+        [st] if !st.shared.is_empty() && !st.exports.is_empty() && std::env::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off") => Some(crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(Some(Arc::new(calls::Shared {
             stage: st.name.clone(),
             rels: st.shared.clone(),
             inner: Default::default(),
@@ -2995,8 +2992,6 @@ fn run_observed_within(
             let domains = lower::domains_of(&version)?;
             let _step = crate::code_rule_dsl::logic::profile::span(|| "split the file-local and cross-file parts".into());
             let split = crate::code_rule_dsl::typing::file_local::programs_of(version.clone()).map_err(Error::Plan)?;
-            // No relation is cross-file without a declaration (decision 0652).
-            crate::code_rule_dsl::typing::file_local::crossings_checked(&split).map_err(Error::Plan)?;
             // A callable's requests are the cross part's to make: made in each file, they never reach a call, and the
             // file's own rows (a router's table of its own module alone) route them.
             if let Some((req, by)) = requests.iter().find(|(r, _)| split.file_local.contains(r)) {
@@ -3313,7 +3308,10 @@ fn run_observed_within(
     // run left every file's entry. None otherwise: the program derives them, as without a stage.
     let shared_taken: BTreeSet<String> = match &shared_role {
         Some((true, sh)) => {
-            let here: BTreeSet<String> = sh.rels.iter().filter(|r| per_file(r) && same_ids(r) && !split.exports.contains(*r)).cloned().collect();
+            // Each as its run's program names it: a per-file relation keyed by its document (decision 0729 rule 2,
+            // `doc_key`) has its rows in its keyed form, and the program's run is prepared alike.
+            let named = |r: &String| if local_v.columns_of(r).is_some() { r.clone() } else { preparation::doc_key::keyed_name(r) };
+            let here: BTreeSet<String> = sh.rels.iter().map(named).filter(|r| per_file(r) && same_ids(r) && !split.exports.contains(r)).collect();
             asked_held_rels.extend(here.iter().cloned());
             let mut inner = sh.inner.lock();
             inner.held = here.iter().map(|r| (r.clone(), local_v.columns_of(r))).collect();
@@ -3427,10 +3425,7 @@ fn run_observed_within(
     };
     let memoised = memoised && w_graph.is_none();
     crate::code_rule_dsl::logic::profile::decision("per-file memo", || match (&located, memoised) {
-        (_, true) => format!("each file's file-local rows are memoised under its content, path and the run's plan; {} relations given a document column; {}", located.as_ref().map_or(0, Vec::len), match prepared_placed.fields().map(|f| crate::code_rule_dsl::typing::file_local::moved_in(&f)).unwrap_or_default() {
-            m if m.is_empty() => "none moved to the cross-file part".to_owned(),
-            m => format!("moved to the cross-file part, their rows naming no document (decision 0290): {m:?}"),
-        }),
+        (_, true) => format!("each file's file-local rows are memoised under its content, path and the run's plan; {} relations given a document column", located.as_ref().map_or(0, Vec::len)),
         (Err(blocked), _) => format!("off: rows of {blocked:?} name no document"),
         _ => format!("off ({})", if memo.is_none() { "no persistent store" } else if t.is_some() { "T's facts" } else if unlocated.is_empty() { "typing, RERAIL_CORPUS_MEMO=off or the run's `memo: off`" } else { return format!("off (relations without a location column: {unlocated:?})") }),
     });
@@ -13525,5 +13520,15 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
         for (c, v) in row.iter().enumerate() {
             cols[c].push(*v);
         }
+    }
+}
+
+/// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the
+/// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
+struct Layers(Vec<phases::Staged>);
+
+impl Drop for Layers {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
     }
 }

@@ -194,6 +194,24 @@ pub(in crate::code_rule_dsl) const TEXTFN_RTRIM_SET: u32 = 21;
 const _: () = assert!(crate::code_rule_dsl::facts::vtab::syntax::core_rr::TEXT_INLINE == 256);
 /// `join_nonempty(s, y, z)`: Y (key 2) and Z (key 4) joined by X, the separator; the other alone where one is empty.
 pub(in crate::code_rule_dsl) const TEXTFN_JOIN_NONEMPTY: u32 = 22;
+/// `nfkc(x)`: X whole where it is ASCII (NFKC's own form of it); past ASCII the host's (`TEXTFN_HOST`), as `lower`'s.
+pub(in crate::code_rule_dsl) const TEXTFN_NFKC: u32 = 23;
+/// `rr_node_name(n)`: key 5's node's name (`core_rr::node_name`), its kind's flags read in its entry (`view_kind_flags`):
+/// a `KIND_VARIABLE` kind's text whole, a `KIND_NAME` kind's less its spaces where it holds only a name's bytes; no row
+/// for another kind, a line, or a text of other bytes; past ASCII the host's (`TEXTFN_HOST`), entries with no flags too
+/// (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_NAME: u32 = 24;
+/// `rr_node_op_at(n, i)`: key 5's node's operator at place key 6 (`tree::node_operators`), its name atom read in its
+/// entry (`view_op_at`: its tape children by their codes' `KIND_OPERATOR`) and its bytes in the atoms directory; empty
+/// past its last; no row for a line; the host's where the entry holds no flags or names (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_OP_AT: u32 = 25;
+/// `rr_node_value(n)`: key 5's node's value as W reads it, its atom read in its entry (`view_value`: `ViewDoc::values`)
+/// and its bytes in the atoms directory; no row for a node with no value or a line; the host's where the entry holds no
+/// values (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_VALUE: u32 = 26;
+const _: () = assert!(rerail_reads::views::OP_UNHELD == 0xffff_fffe && rerail_reads::views::VALUE_UNHELD == 0xffff_fffe && rerail_reads::views::NO_ROW == u32::MAX);
+// `join_stages.uglykl`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`.
+const _: () = assert!(rerail_reads::views::KIND_NAME == 64 && rerail_reads::views::KIND_VARIABLE == 128 && rerail_reads::views::KIND_UNHELD == 0x10000 && rerail_reads::views::KIND_OPERATOR == 256);
 pub(in crate::code_rule_dsl) const TEXTFN_HOST: u32 = 2;
 /// A `ROW_VERDICT` stage met a symbol the atoms directory does not hold: the stratum runs on the host.
 pub(in crate::code_rule_dsl) const TEXTFN_UNHELD: u32 = 4;
@@ -857,9 +875,10 @@ impl DevRel {
 
     /// `words` 64-bit words a raw mode reads (not a relation), given by `fill`.
     pub(in crate::code_rule_dsl) fn words(words: usize, fill: impl FnOnce(&mut [i64])) -> Result<DevRel, Error> {
-        let buffer = Held::new(8 * words.max(1))?;
+        let mut buffer = Held::new(8 * words.max(1))?;
         // SAFETY: the buffer holds at least `words` values, and nothing else refers to it yet.
         fill(unsafe { std::slice::from_raw_parts_mut(buffer.buffer.contents().cast::<i64>(), words) });
+        buffer.wrote(8 * words);
         Ok(DevRel::raw(buffer, words))
     }
 
@@ -1205,6 +1224,11 @@ pub(in crate::code_rule_dsl) struct Screen {
     pub(in crate::code_rule_dsl) key: u32,
 }
 
+/// `def_unit`'s slot in a document's first rows (`views::UNIT_VIEW`, the last), which `join_stages.uglykl`'s
+/// `UNIT_VIEW` (20) names and the join program's Rust reads (`join_program::UNIT_VIEW`).
+const UNIT_VIEW: usize = rerail_reads::views::UNIT_VIEW;
+const _: () = assert!(UNIT_VIEW == 20 && matches!(rerail_reads::views::VIEWS[UNIT_VIEW].as_bytes(), b"view_unit"));
+
 /// Where a walked axis's stage holds its axis (`HasWalk::axis`): its set size's (`Stage::v_nset`) top two bits, as
 /// the join programs read it (`HAS_AXIS`).
 pub(in crate::code_rule_dsl) const HAS_AXIS: u32 = 30;
@@ -1226,10 +1250,12 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
         // row by its id (4).
         // The `node` view by its kind (5): its batches' lists, by its table (`KindTable`, in the directory's block).
+        // `def_unit` by its unit (6): the unit's nodes.
         stage.v_parent = match ix.walk {
             1 => 1,
             4 => 2,
             5 => 3,
+            6 => 4,
             _ => 0,
         };
         if ix.walk == 5 {
@@ -1493,6 +1519,11 @@ impl Table {
         Ok(Table { buffer: std::sync::Arc::new(Held::new((8 * slots.max(1) * cap.max(1)).max(8))?), at: 0, cap: cap.max(1), slots, place: None })
     }
 
+    /// Its buffer's first `bytes` written by the host (`Held::wrote`): a table of its own, new, held by nothing else.
+    fn wrote(&mut self, bytes: usize) {
+        std::sync::Arc::get_mut(&mut self.buffer).expect("a new table's buffer, held by it alone").wrote(bytes);
+    }
+
     /// Whether its batch's programs place it (`Batch::table`), its batch not done: its rows' room is the device's.
     pub(in crate::code_rule_dsl) fn placed(&self) -> bool {
         self.place.as_ref().is_some_and(|p| !p.fixed.get())
@@ -1550,10 +1581,11 @@ impl Table {
     /// A table of `n` rows its maker writes on the host (`write`: its values, a slot's `cap` of them after another's,
     /// and `cap`): a class's rows (`setfix::device::run_classes`), where the program would have written them.
     pub(in crate::code_rule_dsl) fn written(slots: usize, n: usize, write: impl FnOnce(&mut [i64], usize)) -> Result<Table, Error> {
-        let t = Table::new(slots, n.max(1))?;
+        let mut t = Table::new(slots, n.max(1))?;
         // SAFETY: the buffer holds `slots.max(1) * cap` values, and nothing else refers to it yet (not placed, no job).
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots.max(1) * t.cap) };
         write(out, t.cap);
+        t.wrote(8 * slots.max(1) * t.cap);
         Ok(t)
     }
 
@@ -1561,7 +1593,8 @@ impl Table {
     #[cfg(test)]
     pub(in crate::code_rule_dsl) fn of_rows(slots: usize, rows: &[i64]) -> Result<Table, Error> {
         let n = rows.len() / slots;
-        let t = Table::new(slots, n)?;
+        let mut t = Table::new(slots, n)?;
+        t.wrote(8 * slots * t.cap);
         // SAFETY: the buffer holds `slots * cap` values, and nothing else refers to it yet.
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots * t.cap) };
         for (i, row) in rows.chunks(slots).enumerate() {
@@ -1674,8 +1707,9 @@ impl WordsSlab {
 
 impl Words {
     pub(in crate::code_rule_dsl) fn zeroed(len: usize) -> Result<Words, Error> {
-        let held = std::sync::Arc::new(Held::new((4 * len).max(4))?);
-        let w = Words { held, at: 0, len };
+        let mut held = Held::new((4 * len).max(4))?;
+        held.wrote(4 * len);
+        let w = Words { held: std::sync::Arc::new(held), at: 0, len };
         if len > 0 {
             // SAFETY: the buffer's `len` words, new: no command buffer uses them yet.
             unsafe { std::ptr::write_bytes(w.word(0), 0, len) };
@@ -1692,6 +1726,12 @@ impl Words {
     fn whole(&self) -> &Buffer {
         assert_eq!(self.at, 0, "a slab's words bound as a buffer of their own");
         &self.held.buffer
+    }
+
+    /// Its held buffer, bound whole (`whole`), as a launch's capture reads it (`join_capture::Reached`).
+    fn held_whole(&self) -> &Held {
+        assert_eq!(self.at, 0, "a slab's words bound as a buffer of their own");
+        &self.held
     }
 
     /// Its byte `off`'s place in its buffer.
@@ -2753,22 +2793,37 @@ impl Batch {
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 1, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
-    /// `rel`, the `node` or `child` view read in place, probed by its id (column 1, with any others): no index of it is
+    /// `rel`, the `node`, `child` or `def_unit` view read in place, probed by its id (column 1, `def_unit`'s 0, with any
+    /// others): no index of it is
     /// built, as a stage finds the id's document and node (`view_number`) and its one row there, the others checked on
     /// it, as the host's probe by a node's own id (`Batch::node_hint`). A `Loc` view (`line`, `end_line`, `col`,
     /// `docof`) by its id (column 0): the id's position (`view_loc_number`), its one row (decision 0706 step 0: `docof`
     /// by `n`, or by `n` and `d`, is `d = file(n)`, read). `None` for any other relation or key.
     pub(in crate::code_rule_dsl) fn by_own(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
-        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE};
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE, VIEW_UNIT, read_kind};
         let Some(v) = &rel.view else { return Ok(None) };
         let loc = (1 + VIEW_LOC_LINE..=1 + VIEW_LOC_DOCOF).contains(&v.kind);
         // A `field` row's own id is its child's (column 2): its one row (`view_field_row`).
-        let own = if loc { 0 } else if v.kind == 1 + VIEW_FIELD { 2 } else { 1 };
-        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD || v.kind == 1 + VIEW_FIELD || loc) || !cols.contains(&own) || rel.is_has() {
+        let unit = v.kind == read_kind(VIEW_UNIT);
+        let own = if loc || unit { 0 } else if v.kind == 1 + VIEW_FIELD { 2 } else { 1 };
+        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD || v.kind == 1 + VIEW_FIELD || loc || unit) || !cols.contains(&own) || rel.is_has() {
             return Ok(None);
         }
         let home = rel.home.clone().expect("a view's relation of no columns");
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 4, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
+    }
+
+    /// `rel`, the `def_unit` view read in place, probed by its unit (column 1) alone: no index of it is built, as a
+    /// stage walks the unit's nodes on the tape (the kernels' `by_unit`, `join_program::St::by_unit`), as the host's
+    /// probe by a unit (`units::each_of_unit`). `None` for any other relation or key.
+    pub(in crate::code_rule_dsl) fn by_unit(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_UNIT, read_kind};
+        let Some(v) = &rel.view else { return Ok(None) };
+        if v.kind != read_kind(VIEW_UNIT) || cols != [1] || rel.is_has() {
+            return Ok(None);
+        }
+        let home = rel.home.clone().expect("a view's relation of no columns");
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 6, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
     /// `rel`, the `node` view read in place, probed by its kind (column 2, with any others but its id: `by_own`'s): no
@@ -4198,7 +4253,7 @@ impl Batch {
         let mut relocs: Vec<u64> = Vec::new();
         {
             for (j, at) in jobs.iter().zip(&placed) {
-                let views: Vec<u64> = std::iter::once(&*j.stage).chain(j.write.iter().map(|w| &**w)).chain(j.probes.iter().flatten()).flat_map(|s| [s.v_dir, s.v_set, s.n_dir]).filter(|&a| a != 0).collect();
+                let views: Vec<u64> = std::iter::once(&*j.stage).chain(j.write.iter().map(|w| &**w)).chain(j.probes.iter().flat_map(|p| p.iter())).flat_map(|s| [s.v_dir, s.v_set, s.n_dir]).filter(|&a| a != 0).collect();
                 let lens = [
                     Some(j.stage.bytes().len()),
                     j.write.as_ref().map(|w| w.bytes().len()),
@@ -4828,9 +4883,9 @@ impl Batch {
                 let reached = super::join_capture::Reached {
                     typed,
                     reached: &kit.reached,
-                    binds: [("descs", &kit.descs.buffer), ("items", &kit.items.buffer), ("phases", &kit.phases.buffer), ("segs", &kit.segs.buffer), ("scans", &kit.scans.buffer), ("sorts", &kit.sorts.buffer), ("script", &kit.script.buffer), ("ctl", r.ctl.whole()), ("counts", &kit.counts.buffer), ("bases", &kit.binds.table.buffer)],
-                    top: kit.top.as_ref().map(|t| t.whole()),
-                    holds: kit.hold.iter().map(|h| &h.buffer).collect(),
+                    binds: [("descs", &kit.descs), ("items", &kit.items), ("phases", &kit.phases), ("segs", &kit.segs), ("scans", &kit.scans), ("sorts", &kit.sorts), ("script", &kit.script), ("ctl", r.ctl.held_whole()), ("counts", &*kit.counts), ("bases", &kit.binds.table)],
+                    top: kit.top.as_ref().map(|t| t.held_whole()),
+                    holds: kit.hold.iter().collect(),
                     text: text.as_ref(),
                     table: table.as_ref(),
                     uses,

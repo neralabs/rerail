@@ -243,7 +243,8 @@ fn positive_scalar_sources_restore_identical_inputs_and_later_deltas() {
 fn empty_native_inputs_clear_nonscalar_caches_without_losing_scalar_cursors() {
     let (_dir,mut e)=executor();
     e.bind_snapshot(json!({"files":(0..1000).map(|i|json!({"path":format!("f{i}.py"),"language":"python","source":format!("def f{i}(x):\n    return x\n")})).collect::<Vec<_>>()} ).to_string()).unwrap();
-    let p=".decl name(n:node,s:symbol)\n.input name\n.decl labels(s:symbol)\nlabels(@cat(s,\"!\")) :- name(_,s).\nlabels(s) :- labels(s).\n.decl total(n:number)\ntotal(n) :- n=count : {name(_,_)}.\n.output labels,total\n";
+    // Every file's names counted: each file's count, by its document, summed in the cross part (decision 0729 rules 2, 3).
+    let p=".decl name(n:node,s:symbol)\n.decl docof(n:node,d:number)\n.input name,docof\n.decl labels(s:symbol)\nlabels(@cat(s,\"!\")) :- name(_,s).\nlabels(s) :- labels(s).\n.decl named(d:doc,k:number)\nnamed(d,k) :- docof(_,d), k=count : {name(x,_), docof(x,d)}.\n.decl total(n:number) cross_file\ntotal(n) :- n=sum k : {named(_,k)}.\n.output labels,total\n";
     e.run(p.into(),"python".into(),None).unwrap();
     let (result,work)=super::scaling::profile(&mut e,|e|e.apply_file_changes(json!({"delete":(0..1000).map(|i|format!("f{i}.py")).collect::<Vec<_>>()} ).to_string(),None));
     result.unwrap();

@@ -186,12 +186,12 @@ fn solve(trees: &Trees<'_>, sets: &[Vector<i64>], binding: Binding) -> StoreResu
 }
 
 mod on_version;
-pub use on_version::{FLAG_COPY, FileLocal, LastFlags, flag_copy};
+pub use on_version::FileLocal;
 pub use on_version::reads_a_node;
 mod node_crossings;
 pub use node_crossings::{MAKES_A_NODE, NodeColumns, NodeCrossing, crossing_chain, crossings_under, node_crossings, nodes_checked, regex_group_only};
 mod passes;
-pub use passes::{FactorCaches, FactorizeExports, Locate, MoveCrossFile, PushLocalJoins, RequestsFileLocal, factorize_intermediates, locate_all};
+pub use passes::{FactorCaches, FactorizeExports, Locate, PushLocalJoins, RequestsFileLocal, factorize_intermediates, locate_all};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use passes::Readers;
 pub mod export_demand;
@@ -368,10 +368,6 @@ pub struct Programs {
     /// The cross part's position reads (decision 0649): `(rule's head, position relation)`, outside the rules that
     /// place a finding.
     pub positions: Vec<(String, String)>,
-    /// The split's undeclared crossings (`FileLocal::crossings`, decision 0652).
-    pub crossings: std::collections::BTreeMap<String, String>,
-    /// The moved relations that are unions of one document's rows (`FileLocal::moved_unions`, decision 0680).
-    pub moved_unions: std::collections::BTreeSet<String>,
     /// The cross part's relations that hold or read a node id (decision 0677, `node_crossings`).
     pub nodes: Vec<NodeCrossing>,
 }
@@ -386,9 +382,11 @@ pub const POSITIONS: &[&str] = &["visit_index", "node_order", "line", "col", "en
 /// (`violation_at`, `fl…_violation_at`).
 fn position_reads(cross: &crate::code_rule_dsl::logic::program_image::Version, outputs: &std::collections::BTreeSet<&str>) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let readers = node_crossings::readers_of(cross);
+    let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
     let placing = |h: &str| {
         let h = h.strip_suffix("_at").filter(|r| cross.rel(r).is_some()).unwrap_or(h);
-        outputs.contains(h) || lowering_source(cross, h).is_some_and(|s| outputs.contains(s.as_str()))
+        outputs.contains(h) || lowering_source_in(cross, h, &readers).is_some_and(|s| outputs.contains(s.as_str()))
     };
     for r in cross.rules() {
         let head = cross.rel_name(r.head().rel());
@@ -438,8 +436,6 @@ pub fn programs_of(version: std::sync::Arc<crate::code_rule_dsl::logic::program_
     let (local, constants) = split.found();
     let mut programs = assemble(version, local, constants, split.views(), split.locations.clone(), split.same_doc.clone())?;
     programs.causes = split.causes.clone();
-    programs.crossings = split.crossings.clone();
-    programs.moved_unions = split.moved_unions.clone();
     crossings_under(&programs.program, &mut programs.nodes, &programs.causes);
     nodes_checked(&programs.nodes)?;
     Ok(programs)
@@ -464,12 +460,13 @@ pub fn assemble(
     let in_cross = |rel: &str| !is_local(rel) || projected.contains(rel);
     // Each part's inputs and outputs; its rules and other fields are a view of the program's version (below), an
     // overlay over it (decision 0244).
-    let local_outputs: Vec<String> = f.outputs().filter(|o| is_local(o)).map(str::to_owned).chain(exports.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    // An output the cross part derives its own of (`projected`: a constant's) is its to write, once.
+    let local_outputs: Vec<String> = f.outputs().filter(|o| is_local(o) && !projected.contains(*o)).map(str::to_owned).chain(exports.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let local_inputs: Vec<String> = f.inputs().map(str::to_owned).collect();
     // An output the cross part reads too (an export: a pack's `rr_found_through` over a file-local finding) is handed
     // on by it, read where its input is bound: the file-local part keeps its exports in the engine for the cross part,
     // not decoded, so an exported output is the cross part's to write.
-    let cross_outputs: Vec<String> = f.outputs().filter(|o| !is_local(o) || exports.iter().any(|x| x == o)).map(str::to_owned).collect();
+    let cross_outputs: Vec<String> = f.outputs().filter(|o| !is_local(o) || exports.iter().any(|x| x == o) || projected.contains(*o)).map(str::to_owned).collect();
     let cross_inputs: Vec<String> = base_read.into_iter().chain(exports.iter().cloned()).collect();
     let versions = {
         use crate::code_rule_dsl::logic::program_image::PartFields;
@@ -499,7 +496,7 @@ pub fn assemble(
         let _step = crate::code_rule_dsl::logic::profile::span(|| "the cross-file part's node ids (decision 0677)".into());
         node_crossings(&version, &f, &versions.cross, &local)
     };
-    Ok(Programs { exports, base, locations, same_doc, file_local: local, constants, views, versions, program: version, causes: Default::default(), positions, crossings: Default::default(), moved_unions: Default::default(), nodes })
+    Ok(Programs { exports, base, locations, same_doc, file_local: local, constants, views, versions, program: version, causes: Default::default(), positions, nodes })
 }
 
 /// Whether the factorized store is on (decision 0099): it is, unless `RERAIL_FACTORIZE=off` or the run's option
@@ -539,20 +536,16 @@ pub fn helper_name(prefix: &str, rel: &str, content: &str, existing: impl Fn(&st
 const FACTOR_RULES: usize = 4;
 const FACTOR_COPIES: usize = 8;
 
-/// The qualifier of a cross-file relation: declared (`.decl r(...) cross_file`, decision 0652), or given by
-/// `locate_all` to a relation whose rows name no document (decision 0290). The split holds it cross-file.
+/// The qualifier of a cross-file relation, declared (`.decl r(...) cross_file`, decisions 0652, 0729): the split holds
+/// it cross-file, unless it is `staged`.
 pub const CROSS_FILE: &str = "cross_file";
 
 /// The qualifier declaring a relation a stage's (decision 0729 rule 4): made before the program, and read by each file
 /// as a placeless input. Its rows may name documents (`later(d: doc, t)`), which its readers join with their own.
 pub const STAGED: &str = "staged";
 
-/// The qualifier `locate_all` gives a relation it moved, beside `CROSS_FILE`: a move, not a declaration (0652).
-pub const MOVED_CROSS_FILE: &str = "moved_cross_file";
-
 /// The qualifier `locate` gives a relation the cross-file part reads back from its located form (`r(…) :- r_at(_,
-/// …)`, decision 0665): a union of the chunks' rows, cross-file by what it is for, though a path it keeps (a column
-/// `FileLocal::path_keys` names) would place it in one file. Neither a declaration nor a move (0652).
+/// …)`, decision 0665): a union of the chunks' rows, held in the cross part.
 pub const READ_LOCATED: &str = "read_located";
 
 /// The qualifier `locate` gives each located form it makes, `q_at(d, …)` beside `q(…)` (decision 0680): its rows are
@@ -565,67 +558,7 @@ pub const LOCATED_FORM: &str = "located_form";
 /// chunk it is the chunk's choice.
 pub const STRATEGY: &str = "strategy";
 
-/// The relations `locate_all` moved to the cross-file part (`MOVED_CROSS_FILE`), read from the program's version.
-pub fn moved_in<'v>(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'v>) -> Vec<&'v str> {
-    f.decls_by_name().into_iter().map(|(r, _)| r).filter(|r| f.qualified(r, MOVED_CROSS_FILE)).collect()
-}
-
-/// The run's split checked (decision 0652): the split's undeclared crossings (`FileLocal::crossings`), and the
-/// relations `locate` moved whose rows are read on (not only written, as a finding placed by `@place` is). The error
-/// names each, with its cause and its rule, and for a relation the lowering made, the source relation reading it.
-pub fn crossings_checked(p: &Programs) -> Result<(), String> {
-    let v = &p.program;
-    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(v.clone());
-    let f = placed.fields().map_err(|e| e.to_string())?;
-    // A helper the lowering made shares its source relation's declaration: a pooled negation's set (`rr_not…`) or a
-    // deferred join's factor of a relation declared `cross_file`. A `@place` finding's relation (`rr_place_…`, a path
-    // and a line) is about the corpus by what `@place` says, as 0290 moves it.
-    let declared = |rel: &str| f.qualified(rel, CROSS_FILE) && !f.qualified(rel, MOVED_CROSS_FILE);
-    // A stage's probe (decision 0709 §3) found cross-file keys no entry: its export is read whole.
-    let meant = |rel: &str| {
-        rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
-            || lowering_source(v, rel).is_some_and(|s| s.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE))
-            || (rel.starts_with("rr_place_") && placement_only(v, &f, rel))
-            || declared(rel)
-            || lowering_source(v, rel).is_some_and(|s| declared(&s))
-    };
-    // Each with why it is cross-file, read down the split's causes, as a node crossing is shown (`node_crossings`).
-    let why_cross = |rel: &str| -> String { node_crossings::crossing_chain(rel, &p.causes).iter().map(|l| format!("\n      cross-file because {l}")).collect() };
-    let mut refused: Vec<String> =
-        p.crossings.iter().filter(|(rel, _)| !meant(rel)).map(|(rel, why)| crossing_shown(v, rel, &format!("{why}{}", why_cross(rel)))).collect();
-    for rel in moved_in(&f) {
-        // A function of strings (`match_all`) moved for a cross-file reader joins no documents.
-        let functional = f.native(rel).is_some_and(|nat| matches!(nat.spec, crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec::MatchAll { .. })) || f.qualified(rel, STRATEGY);
-        // A union of one document's rows whose documents no read names (decision 0680) is where it was before: no
-        // crossing.
-        if !functional && !placement_only(v, &f, rel) && !meant(rel) && !p.moved_unions.contains(rel) {
-            refused.push(crossing_shown(v, rel, "its rows name no document (moved by `locate`), and are read on"));
-        }
-    }
-    if refused.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "the split: {} relation(s) are cross-file without a declaration (decision 0652). Join each rule's reads through a location \
-         (a node, `docof`, `earlier`), or declare the relation `cross_file` if it is meant to span files:\n{}",
-        refused.len(),
-        refused.join("\n")
-    ))
-}
-
-/// Whether `rel`'s rows are only written: an output, or read by outputs' rules alone.
-fn placement_only(v: &crate::code_rule_dsl::logic::program_image::Version, f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, rel: &str) -> bool {
-    f.is_output(rel)
-        || v.rules().filter(|r| r.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == rel)).all(|r| f.is_output(v.rel_name(r.head().rel())))
-}
-
-/// One refused relation: its name, the relation of the source that reads it when the lowering made it (`rr_…`), and
-/// why, with its rule.
-fn crossing_shown(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, why: &str) -> String {
-    crossing_shown_with(lowering_source(v, rel).as_deref(), rel, why)
-}
-
-/// A refused relation shown (`crossing_shown`), its lowering's source relation `source` found.
+/// A refused relation shown, its lowering's source relation `source` found.
 fn crossing_shown_with(source: Option<&str>, rel: &str, why: &str) -> String {
     let of = match source {
         Some(s) => format!(" (made by the lowering of {s})"),
@@ -634,13 +567,28 @@ fn crossing_shown_with(source: Option<&str>, rel: &str, why: &str) -> String {
     format!("  {rel}{of}: {why}")
 }
 
-/// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
-/// did not make; `None` for a relation of the source.
-fn lowering_source(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str) -> Option<String> {
-    lowering_source_in(v, rel, &|r: &str| v.rules().filter(|x| x.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == r)).map(|x| v.rel_name(x.head().rel()).to_owned()).collect())
+/// Whether `rel` is one a context's pass made (decision 0597, `.pass <name> of <host> roots …`): an instance of one of
+/// its relations (`rr_pass_<name>_…`), its fresh or kept roots (`rr_fresh_roots_<name>`, `rr_kept_roots_<name>`), or
+/// the host's read of a frontier relation (`rr_read_<name>_…`, rule 8), under any prefix. Each is the pass's, over its
+/// guests' documents or its host's file, whatever reads it: no reader's placement is its (decision 0729 rule 3).
+fn of_a_pass(passes: &[String], rel: &str) -> bool {
+    passes.iter().any(|p| {
+        rel.contains(&format!("rr_pass_{p}_"))
+            || rel.contains(&format!("rr_read_{p}_"))
+            || rel.ends_with(&format!("rr_fresh_roots_{p}"))
+            || rel.ends_with(&format!("rr_kept_roots_{p}"))
+    })
 }
 
-/// `lowering_source`, each relation's readers' heads given by `readers` (an index made once, for many relations).
+/// The names of the passes program `v` was made into (its `.pass` settings, as `passes_made::made` reads them).
+fn pass_names(v: &crate::code_rule_dsl::logic::program_image::Version) -> Vec<String> {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields as _;
+    v.setting_values("pass").iter().filter_map(|t| t.split_whitespace().next().map(str::to_owned)).collect()
+}
+
+/// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
+/// did not make; `None` for a relation of the source. Each relation's readers' heads are given by `readers`, an index
+/// made once for many relations (`node_crossings::readers_of`): scanned per relation, the rules were read once for each.
 fn lowering_source_in(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, readers: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
     // `rr_…` under a program's prefix (`p3_rr_…`), and the passes' helpers by their hashed prefixes (`helper_name`):
     // a factor `fz…_`, its key `fzk…_`, a pushed join's `fl…_`, an export's `xd_`.

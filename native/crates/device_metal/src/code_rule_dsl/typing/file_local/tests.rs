@@ -22,8 +22,6 @@ fn unrefused(version: Arc<Version>) -> Programs {
     let (local, constants) = split.found();
     let mut p = assemble(version, local, constants, split.views(), split.locations.clone(), split.same_doc.clone()).unwrap();
     p.causes = split.causes.clone();
-    p.crossings = split.crossings.clone();
-    p.moved_unions = split.moved_unions.clone();
     crossings_under(&p.program, &mut p.nodes, &split.causes);
     p
 }
@@ -49,13 +47,8 @@ fn pushed(v: Arc<Version>) -> (Arc<Version>, Vec<String>) {
 /// `v` with every row the chunks hand on located (`locate_all`), and the relations located.
 fn located(v: Arc<Version>) -> (Arc<Version>, Result<Vec<String>, Vec<String>>) {
     let mut p = Pipeline::new("test", v);
-    let found = locate_all(&mut p, &mut crate::code_rule_dsl::typing::file_local::PushLocalJoins::default());
+    let found = locate_all(&mut p);
     (p.finish().unwrap().0, found)
-}
-
-/// The relations `locate_all` moved to the cross-file part (`CROSS_FILE`).
-fn moved(v: &Version) -> Vec<String> {
-    ProgramFields::qualifiers(v).into_iter().filter(|(_, w)| w.contains(CROSS_FILE)).map(|(r, _)| r).collect()
 }
 
 /// `v` with each string written as a branded atom's tag (`"#k12"`, `"#n0"`) made that atom (decision 0270), as a
@@ -96,6 +89,14 @@ fn qualified(v: Arc<Version>, words: &[(&str, &str)]) -> Arc<Version> {
     p.finish().unwrap().0
 }
 
+/// `v` with `rels` declared `cross_file` (decision 0729: placement is declared), as the lowering's programs carry it:
+/// the rule text of a cross-file relation that reads base relations or holds a node is refused at load (RR301, RR321),
+/// and these tests give the split such programs, as the engine's own passes make them.
+fn crossing(v: Arc<Version>, rels: &[&str]) -> Arc<Version> {
+    let words: Vec<(&str, &str)> = rels.iter().map(|r| (*r, CROSS_FILE)).collect();
+    qualified(v, &words)
+}
+
 /// `v`'s rules for `head`.
 fn rules_of<'v>(v: &'v Version, head: &str) -> Vec<RuleRef<'v>> {
     v.rules().filter(|r| v.rel_name(r.head().rel()) == head).collect()
@@ -125,37 +126,6 @@ fn source_relations_keep_their_document_location() {
     }
 }
 
-/// A relation of values whose rows a rule places in a document (`spot(at)`, a place in a file that may be a node or not,
-/// as node's `unpublished_bin(at)` of `program_start(d, at)`; `owner(d)` names its document), handed on to a
-/// cross-file reader (`found`, a count over every file) and read by a file-local rule too (`seen`, through `docof`),
-/// stays per-file (decision 0680, amending 0290's move): its located twin (`spot_at`) is made beside it for the
-/// cross-file part's reads of it, and `seen` keeps reading `spot` in its own file. Nothing moves. A count is no such
-/// read: it reads the union of the chunks' rows.
-#[test]
-fn a_relation_of_values_read_across_files_and_per_file_is_relayed_not_moved() {
-    let text = ".decl doc(d: number, p: symbol, x: number)\n.input doc\n.decl node(d: number, n: node, k: symbol, p: node, e: number)\n.input node\n\
-                .decl docof(n: place, d: number)\n.input docof\n.decl owner(d: number)\nowner(d) :- doc(d, \"a.py\", _).\n\
-                .decl first(d: number, at: place)\nfirst(d, n) :- node(d, n, \"program\", _, _).\nfirst(d, @place(p, 1)) :- doc(d, p, _), !node(d, _, \"program\", _, _).\n\
-                .decl spot(at: place)\nspot(at) :- owner(d), first(d, at).\n.decl seen(d: number)\nseen(d) :- spot(v), docof(v, d).\n.output seen\n\
-                .decl found(k: number)\nfound(n) :- n = count : { spot(_) }.\n.output found\n";
-    let v = read(text);
-    assert!(split_of(&v).local.contains("spot"), "spot is file-local: {:?}", split_of(&v).local);
-    let (v, found) = located(v);
-    let found = found.expect("every row the chunks hand on located");
-    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
-    assert!(found.iter().any(|r| r == "spot"), "spot is located: {found:?}");
-    let parts = split_of(&v);
-    assert!(parts.local.contains("spot") && parts.local.contains("spot_at") && parts.local.contains("seen") && !parts.local.contains("found"), "{:?}", parts.local);
-    assert!(rules_of(&v, "seen").iter().all(|r| reads(&v, *r).contains(&"spot".to_owned())), "seen reads spot in its own file");
-    // The count reads the chunks' rows of `spot` as their union: a count over the twin would count a value once per
-    // document holding it.
-    assert!(rules_of(&v, "found").iter().all(|r| reads(&v, *r) == ["spot"]), "the count reads spot:\n{}", v.show());
-    // Located again, nothing more moves.
-    let (v, found) = located(v);
-    found.unwrap();
-    assert!(moved(&v).is_empty(), "{:?}", moved(&v));
-}
-
 /// A derived relation's column that every rule fills from a document column names a row's document as `doc`'s does
 /// (`owner(d)` of `doc(d, …)`, as node's `pkg_bin_file(d)` and an existence read's `exists_N(d)`): `aware()`, which
 /// binds `d` through it, is located by it, and nothing moves. Moved instead, node's `unpublished_bin` carried its
@@ -164,9 +134,8 @@ fn a_relation_of_values_read_across_files_and_per_file_is_relayed_not_moved() {
 fn a_relation_over_a_derived_document_column_is_located() {
     let text = ".decl doc(d: number, p: symbol, x: number)\n.input doc\n.decl owner(d: number)\nowner(d) :- doc(d, \"a.py\", _).\n\
                 .decl aware()\naware() :- owner(d), d > 0.\n.decl found(k: number)\nfound(1) :- owner(_), !aware().\n.output found\n";
-    let (v, found) = located(read(text));
+    let (v, found) = located(crossing(read(text), &["found"]));
     let found = found.expect("every row the chunks hand on located");
-    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
     assert!(found.iter().any(|r| r == "aware"), "aware is located: {found:?}");
     // Per-file as a relation of values (decision 0680): read back from its located form, which the chunks hand on.
     let parts = split_of(&v);
@@ -185,11 +154,10 @@ fn a_relation_over_a_derived_document_column_is_located() {
 fn a_relation_over_nodes_no_document_names_is_located_through_docof() {
     let text = ".decl text(n: node, s: symbol)\n.input text\n.decl owner(n: node)\nowner(n) :- text(n, \"a\").\n\
                 .decl aware()\naware() :- owner(n), text(n, \"b\").\n.decl found(k: number)\nfound(1) :- owner(_), !aware().\n.output found\n";
-    let v = read(text);
+    let v = crossing(read(text), &["found"]);
     assert!(split_of(&v).local.contains("aware"), "the case: aware is file-local before locate");
     let (v, found) = located(v);
     assert!(found.as_ref().is_ok_and(|l| l.iter().any(|r| r == "aware")), "aware is located: {found:?}");
-    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
     assert!(rules_of(&v, "aware_at").iter().all(|r| reads(&v, *r).contains(&"docof".to_owned())), "located through docof:\n{}", v.show());
     let parts = split_of(&v);
     assert!(!parts.local.contains("aware") && parts.local.contains("aware_at") && parts.local.contains("owner") && !parts.local.contains("found"), "{:?}", parts.local);
@@ -197,7 +165,6 @@ fn a_relation_over_nodes_no_document_names_is_located_through_docof() {
     refused_for(Arc::clone(&v), &["owner"]);
     let (v, found) = located(v);
     found.unwrap();
-    assert!(moved(&v).is_empty());
 }
 
 /// An earlier phase's export is placeless (decision 0709, amending 0083 §2.3): a rule that joins it is file-local, and
@@ -213,123 +180,6 @@ fn a_rule_joining_a_phase_export_or_an_option_is_file_local() {
     let parts = split_of(&v);
     assert!(parts.local.contains("opted"), "an option is placeless: {:?}", parts.local);
     assert!(parts.local.contains("typed"), "a phase's export is placeless: {:?} {:?}", parts.local, parts.causes);
-}
-
-/// A file's path names its document (decision 0665): a relation keyed by `doc`'s path, joined with another by that
-/// path, stays per-file, and `locate` finds its rows' document through the path. A path is no location: the
-/// published locations (which a memo reads a document off) leave it out, and the path is a key. A path written out
-/// names one document too, the same in every atom that writes it (a policy about a named file, `bcgp_block("a.py",
-/// …)`); two paths are two. A setting's path is not one (`package_for`, bound whole beside every chunk, holds every
-/// file's row): two files of one package is a setting, and a per-file rule reading another file's row by it is
-/// per-file only by its own document.
-#[test]
-fn a_join_by_a_files_own_path_stays_per_file() {
-    let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl src_line(d: number, l: number, sp: place)\n.input src_line\n\
-                .decl package_for(path: symbol, dir: symbol)\n.input package_for\n\
-                .decl line_of(p: symbol, l: number)\nline_of(p, l) :- doc(d, p, _), document_line(d, Rr_line3), line_number(Rr_line3, l).\n\
-                .decl last(p: symbol, k: number)\nlast(p, k) :- line_of(p, _), k = max l : { line_of(p, l) }.\n\
-                .decl lead(p: symbol, l: number)\nlead(p, l) :- last(p, k), line_of(p, l), l < k.\n.output lead\n\
-                .decl same_pkg(p: symbol, q: symbol)\nsame_pkg(p, q) :- package_for(p, dir), package_for(q, dir), p != q.\n.output same_pkg\n\
-                .decl named(l: number)\nnamed(l) :- line_of(\"a.py\", l), last(\"a.py\", k), l < k.\n.output named\n\
-                .decl shared(p: symbol)\nshared(p) :- line_of(p, l), line_of(q, l), p != q.\n.output shared\n";
-    let both = ".decl both(l: number)\nboth(l) :- line_of(\"a.py\", l), line_of(\"b.py\", l).\n.output both\n";
-    let split = split_of(&read(&format!("{text}{both}")));
-    assert!(!split.local.contains("both"), "two paths: {:?}", split.local);
-    assert!(split.causes["both"].starts_with("joins 2 documents"), "{}", split.causes["both"]);
-    let v = read(text);
-    let split = split_of(&v);
-    for rel in ["line_of", "last", "lead"] {
-        assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
-        assert_eq!(split.locations[rel], Vec::<usize>::new(), "{rel}: a path is no location: {:?}", split.locations);
-        assert_eq!(split.path_keys.get(rel).map(|c| c.as_slice()), Some(&[0][..]), "{rel}: its path is a key: {:?}", split.path_keys);
-    }
-    assert!(split.constants.contains("same_pkg"), "settings alone: {:?} {:?}", split.constants, split.causes);
-    assert!(split.local.contains("named"), "one path written twice: {:?} {:?}", split.local, split.causes);
-    // Located: `lead` is derived with its document, found through its path.
-    let (out, found) = located(v);
-    assert!(found.as_ref().is_ok_and(|f| f.iter().any(|r| r == "lead") && f.iter().any(|r| r == "named")), "{found:?}");
-    let made: Vec<String> = out.rules().filter(|r| out.rel_name(r.head().rel()).starts_with("lead_at")).flat_map(|r| reads(&out, r)).collect();
-    assert!(made.iter().any(|r| r == "doc"), "the located rule reads its document off its path: {made:?}");
-    // `line_of`, read by per-file rules and by the cross-file `shared`, stays, and is relayed: `shared` reads its
-    // located form, of documents found through its path.
-    assert!(found.as_ref().is_ok_and(|f| f.iter().any(|r| r == "line_of")), "{found:?}");
-    assert!(!moved(&out).iter().any(|r| r == "line_of"), "{:?}", moved(&out));
-    let shared: Vec<String> = out.rules().filter(|r| out.rel_name(r.head().rel()) == "shared").flat_map(|r| reads(&out, r)).collect();
-    assert!(!shared.is_empty() && shared.iter().all(|r| r.starts_with("line_of_at")), "{shared:?}");
-    let split = split_of(&out);
-    assert!(split.local.iter().any(|r| r.starts_with("lead_at")) && split.local.contains("line_of"), "{:?} {:?}", split.local, split.causes);
-    // What the cross part reads back from a located form stays there, though its path would place it in one file.
-    assert!(!split.local.contains("lead") && !split.local.contains("named"), "{:?}", split.local);
-    // Located again (a later round), nothing is relayed twice.
-    let (again, _) = located(out.clone());
-    assert_eq!(again.rules().count(), out.rules().count(), "located once");
-    let relay = split.local.iter().find(|r| r.starts_with("line_of_at")).expect("the relay is per-file");
-    assert_eq!(split.locations[relay], vec![0], "the relay's rows name their document: {:?}", split.locations);
-}
-
-/// A name built from a file's path names its document too (decision 0665): a module from the path (a named group of a
-/// whole-path pattern, its separators replaced), a symbol the module leads (`cat(m, ".", q)`). A relation keyed by
-/// such a symbol, and an aggregate over it (eager-resolve's `er_last_def`: the last def of each symbol), stay
-/// per-file; the symbol is a key, no location. A symbol the module does not lead is no file's name: the aggregate
-/// over it is cross-file.
-#[test]
-fn a_symbol_built_from_a_files_module_stays_per_file() {
-    let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n\
-                .decl qual(f: node, q: symbol)\n.input qual\n.decl docof(n: node, d: number)\n.input docof\n.decl line(n: node, l: number)\n.input line\n\
-                .decl mod_of(d: number, m: symbol)\nmod_of(d, @replace_all(m, \"/\", \".\")) :- doc(d, p, _), match(\"(?<m>.*)\\\\.py\", p).\n\
-                .decl sym(f: node, s: symbol)\nsym(f, cat(m, \".\", q)) :- qual(f, q), docof(f, d), mod_of(d, m).\n\
-                .decl last_def(s: symbol, f: node)\nlast_def(s, f) :- sym(f, s), node_line_number(f, l), l = max a : { sym(g, s), node_line_number(g, a) }.\n.output last_def\n\
-                .decl tail(f: node, s: symbol)\ntail(f, cat(q, \".\", m)) :- qual(f, q), docof(f, d), mod_of(d, m).\n\
-                .decl last_tail(s: symbol, f: node)\nlast_tail(s, f) :- tail(f, s), node_line_number(f, l), l = max a : { tail(g, s), node_line_number(g, a) }.\n.output last_tail\n";
-    let split = split_of(&read(text));
-    for rel in ["mod_of", "sym", "last_def"] {
-        assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
-    }
-    assert_eq!(split.path_keys.get("sym").map(|c| c.as_slice()), Some(&[1][..]), "the symbol is a key: {:?}", split.path_keys);
-    assert_eq!(split.locations["sym"], vec![0], "and no location: {:?}", split.locations);
-    assert!(!split.local.contains("last_tail"), "a symbol the module does not lead: {:?}", split.local);
-}
-
-/// A name built from a file's path (`cat(p, "::", q)`) places a row in that file, but `doc` holds no such name, so
-/// `locate` finds a row's document by a key that is the path as it is (`FileLocal::paths`, decision 0665). A relation
-/// keyed by both, which per-file rules and a cross-file rule read, is relayed by its path: by the built name, every
-/// row was looked up in `doc` and found in no document, and the cross-file part read none (data-layer's
-/// `plp_find_k`, 0677 fix 3f). One keyed by the built name alone is not relayed by it: as a relation of values one
-/// file's rows make, it stays per-file and its located twin is made from the relay (decision 0680; before 0680 it
-/// moved to the cross-file part and read the relay there, eager-resolve's `er_edge`).
-#[test]
-fn a_row_is_located_by_its_path_not_a_name_built_from_it() {
-    let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl qual(f: node, q: symbol)\n.input qual\n\
-                .decl docof(n: node, d: number)\n.input docof\n\
-                .decl keyed(k: symbol, p: symbol)\nkeyed(cat(p, \"::\", q), p) :- qual(f, q), docof(f, d), doc(d, p, _).\n\
-                .decl copied(k: symbol, p: symbol)\ncopied(k, p) :- keyed(k, p).\n\
-                .decl mine(p: symbol)\nmine(p) :- copied(_, p).\n.output mine\n\
-                .decl pair(k: symbol, j: symbol)\npair(k, j) :- copied(k, _), copied(j, _), k != j.\n.output pair\n\
-                .decl kpair(k: symbol, j: symbol)\nkpair(k, j) :- keyed(k, _), keyed(j, _), k != j.\n.output kpair\n\
-                .decl built(k: symbol)\nbuilt(k) :- keyed(k, _).\n\
-                .decl own(k: symbol)\nown(k) :- built(k).\n.output own\n\
-                .decl any(k: symbol)\nany(k) :- built(k), built(j), k != j.\n.output any\n";
-    let v = read(text);
-    let split = split_of(&v);
-    for rel in ["keyed", "copied"] {
-        assert_eq!(split.path_keys.get(rel).map(|c| c.as_slice()), Some(&[0, 1][..]), "{rel}: both place its row: {:?}", split.path_keys);
-        assert_eq!(split.paths.get(rel).map(|c| c.as_slice()), Some(&[1][..]), "{rel}: the path alone is one: {:?}", split.paths);
-    }
-    assert_eq!(split.path_keys.get("built").map(|c| c.as_slice()), Some(&[0][..]), "{:?}", split.path_keys);
-    assert!(!split.paths.contains_key("built"), "a built name is no path: {:?}", split.paths);
-    let (out, found) = located(v);
-    let relay: Vec<String> = out.rules().filter(|r| out.rel_name(r.head().rel()).starts_with("copied_at")).map(|r| out.show_rule(r)).collect();
-    assert!(found.is_ok() && relay.len() == 1, "{found:?} {relay:?}");
-    assert!(relay[0].contains("doc($__located_d, $__c1"), "found through the path, column 1: {relay:?}");
-    // Not relayed by the built name: `built` is a relation of values one file's rows make, so it stays per-file and its
-    // located twin is made beside it (decision 0680), each row's document found through `keyed`'s relay, by its path.
-    let shown: Vec<String> = out.rules().map(|r| out.show_rule(r)).collect();
-    assert!(!moved(&out).iter().any(|r| r == "keyed" || r == "copied" || r == "built"), "relayed, not moved: {:?}", moved(&out));
-    assert!(!rules_of(&out, "built").is_empty(), "built stays per-file: {shown:#?}");
-    let twin: Vec<Vec<String>> = rules_of(&out, "built_at").into_iter().map(|r| reads(&out, r)).collect();
-    assert!(!twin.is_empty() && twin.iter().all(|r| r.iter().any(|a| a.starts_with("keyed_at"))), "its twin reads the relay: {twin:?}\n{shown:#?}");
-    let any: Vec<Vec<String>> = rules_of(&out, "any").into_iter().map(|r| reads(&out, r)).collect();
-    assert!(any.iter().all(|r| r.iter().all(|a| a.starts_with("built_at"))), "the cross part reads the twin: {any:?}");
 }
 
 /// Module resolution handed on by a phase (decision 0665, tsx/names.rerail over the phase `tsx_names`): the phase's
@@ -348,13 +198,12 @@ fn a_rule_resolving_through_a_phases_names_stays_per_file() {
     for rel in ["target", "sym"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    assert!(!split.local.contains("near"), "another file's path, joined in the run: {:?}", split.local);
 }
 
 /// The project's settings (decision 0665: a package's `package.json` fields, its tsconfig, the run's environment) are
 /// read like the run's options: a per-file rule that joins them stays per-file, and a relation derived from them alone
-/// is a constant, derived in both parts. A rule that reads another file's rows, or the tree's list of files (no
-/// configuration), is cross-file.
+/// is a constant, derived in both parts. A rule that reads another file's rows is cross-file, and one that reads the
+/// tree's list of files (no configuration) is declared so.
 #[test]
 fn a_rule_reading_a_setting_stays_per_file_and_one_reading_another_files_rows_does_not() {
     let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl kind(n: node, k: symbol)\n.input kind\n\
@@ -366,7 +215,7 @@ fn a_rule_reading_a_setting_stays_per_file_and_one_reading_another_files_rows_do
                 .decl pkg_dep(dir: symbol, m: symbol)\npkg_dep(dir, m) :- package_field(dir, \"dependencies/react\", m).\n\
                 .decl reactish(d: number)\nreactish(d) :- doc(d, p, _), package_for(p, dir), pkg_dep(dir, _).\n.output reactish\n\
                 .decl elsewhere(d: number)\nelsewhere(d) :- doc(d, _, _), kind(n, \"if_statement\"), docof(n, e), e != d.\n.output elsewhere\n\
-                .decl listed(d: number)\nlisted(d) :- doc(d, _, _), file(\"setup.py\").\n.output listed\n\
+                .decl listed(p: symbol) cross_file\nlisted(p) :- file(p), p = \"setup.py\".\n.output listed\n\
                 .decl dep_list(l: symbol)\ndep_list(\"dependencies\"). dep_list(\"peerDependencies\").\n\
                 .decl dep_package(m: symbol, r: symbol)\ndep_package(\"react\", \"react\"). dep_package(\"vue\", \"other\").\n\
                 .decl package_dep(dir: symbol, l: symbol, m: symbol)\npackage_dep(dir, l, m) :- dep_list(l), dep_package(m, _), package_field(dir, cat(l, \"/\", @replace_all(m, \"/\", \"~1\")), _).\n\
@@ -379,9 +228,14 @@ fn a_rule_reading_a_setting_stays_per_file_and_one_reading_another_files_rows_do
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     assert!(split.constants.contains("pkg_dep"), "derived from settings alone: {:?}", split.constants);
-    assert!(!split.local.contains("elsewhere"), "{:?}", split.local);
+    // The tree's files are no setting: their reader is declared `cross_file`, and undeclared it is refused, not moved
+    // (decision 0729, RR323).
     assert!(!split.local.contains("listed"), "the tree's files are no setting: {:?}", split.local);
-    assert_eq!(split.causes["listed"], "reads file with no location");
+    assert_eq!(split.causes["listed"], "declared `cross_file`");
+    let undeclared = text.replace(".decl listed(p: symbol) cross_file\nlisted(p) :- file(p), p = \"setup.py\".", ".decl listed(d: number)\nlisted(d) :- doc(d, _, _), file(\"setup.py\").");
+    assert_ne!(undeclared, text);
+    let refused = crate::code_rule_dsl::logic::rr::parse_version(&undeclared).map(|v| manager::analysis::<FileLocal>(&v).map(|_| ()).map_err(|e| e.to_string())).map_err(|e| e.to_string());
+    assert!(matches!(&refused, Ok(Err(e)) | Err(e) if e.contains("RR323") && e.contains("`listed`")), "{refused:?}");
 }
 
 /// A nullable location tested set places its row (decision 0708): `sig_param`'s default is a node of the parameter's
@@ -409,16 +263,14 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     assert_eq!(split.locations["bad"], [0], "the default, tested set, is a location: {:?}", split.locations);
     let (v, found) = located(v);
     found.unwrap();
-    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
 }
 
-/// A negated atom over a nullable location's document (`!skip(sd), sd = @doc(d)`, `d` a default that may be unset):
-/// the numbered check and the text's agree that the rule is per-file, the text's reading the negation's variables by
-/// the row's anchor, as the numbered one does (decision 0649's `nullable_row`). The text's read `d` as a location of
-/// its own and found the rule cross-file, against the numbered check (its `debug_assert`; the data layer's
-/// `p23_lao_txn` of 2026-11-27, `sig_param`'s default).
+/// A negated atom over a nullable location's document (`!skip(sd), sd = @doc(d)`, `d` a default that may be unset) is
+/// per-file: the check reads the negation's variables by the row's anchor (decision 0649's `nullable_row`), and the
+/// rule is located. Read as a location of its own, `d` made the rule cross-file (the data layer's `p23_lao_txn` of
+/// 2026-11-27, `sig_param`'s default).
 #[test]
-fn a_negation_over_a_nullable_locations_document_is_per_file_to_both_checks() {
+fn a_negation_over_a_nullable_locations_document_is_per_file() {
     let text = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl child(p: node, c: node, i: number)
@@ -436,104 +288,8 @@ bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
     let v = read(text);
     let split = split_of(&v);
     assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
-    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
-}
-
-/// A pair cache's guard chooses how its readers are evaluated, not their rows (decision 0652's `strategy`): a chunk's
-/// guard is the chunk's choice. A cross-file reader of it (`far`, declared) does not make it an export, which `locate`
-/// could not place and would move with every reader (Ruff's `local_class`: RUF049, ctypes): the cross-file part
-/// derives its own guard, and its own pairs, from the factors it reads (decision 0708).
-#[test]
-fn a_guard_read_across_files_is_each_parts_own() {
-    let text = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.input node, child, text
-.decl fa(e: node, m: node)
-fa(e, m) :- node(_, e, "name", _, _), child(e, m, 0).
-.decl fb(k: node, m: node)
-fb(k, m) :- node(_, k, "class", _, _), child(k, m, 1).
-.decl small(u: number)
-small(1) :- a = count : { fa(_, _) }, b = count : { fb(_, _) }, a * b < 100.
-.decl pairs(e: node, k: node)
-pairs(e, k) :- small(1), fa(e, m), fb(k, m).
-.decl lc(e: node, k: node)
-lc(e, k) :- fa(e, m), fb(k, m), !small(1).
-lc(e, k) :- pairs(e, k).
-.decl used(e: node)
-used(e) :- lc(e, _).
-.decl far(f: node, k: node) cross_file
-far(f, k) :- node(_, f, "call", _, _), text(f, x), node(_, k, "class", _, _), text(k, x), fa(f, m), fb(k, m), !small(1).
-far(f, k) :- node(_, f, "call", _, _), text(f, x), node(_, k, "class", _, _), text(k, x), pairs(f, k).
-.output used, far
-"#;
-    let v = qualified(read(text), &[("small", STRATEGY)]);
-    let (v, found) = located(v);
-    found.unwrap();
-    let moved_by_locate: Vec<String> = ProgramFields::qualifiers(&*v).into_iter().filter(|(_, w)| w.contains(MOVED_CROSS_FILE)).map(|(r, _)| r).collect();
-    assert!(moved_by_locate.is_empty(), "the guard is not moved: {moved_by_locate:?}");
-    let split = split_of(&v);
-    for rel in ["small", "lc", "used"] {
-        assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
-    }
-    // `far` holds its nodes in the cross part, which the split refuses (decision 0727); its guard is still its own.
-    let p = refused_for(v, &["far", "fa", "fb"]);
-    assert!(!p.exports.iter().any(|x| x == "small"), "the cross-file part's guard is its own: {:?}", p.exports);
-    crossings_checked(&p).unwrap();
-}
-
-/// A reader's demand (`rr_reader_demand_…`, the restriction product demand installs on a relation's producers) whose
-/// rules are each on one document, guarding a per-file relation every reader of which is per-file, is each file's own
-/// (decision 0692): its rules are its readers' prefixes, so in each file it holds every key the file's readers ask for.
-/// Read as a test, it leaves `callee` and its readers per-file, though its rows (`alias`'s names) name no document.
-/// One guarding a relation a cross-file rule reads (`far`, through `callee2`) is every file's, as before: that reader
-/// may join one file's prefix with another's rows. That reader holds a node in the cross-file part, which the split
-/// refuses (decision 0677): the test reads the split short of the refusal.
-#[test]
-fn a_readers_demand_guarding_per_file_readers_is_each_files_own() {
-    let text = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.input node, child, text
-.decl alias(i: node, x: symbol)
-alias(i, x) :- node(_, i, "alias", _, _), text(i, x).
-.decl rr_reader_demand_callee(x: symbol)
-rr_reader_demand_callee("Target").
-rr_reader_demand_callee(x) :- alias(_, x).
-.decl callee(f: node, x: symbol)
-callee(f, x) :- rr_reader_demand_callee(x), node(_, f, "name", _, _), text(f, x).
-.decl ctor(c: node)
-ctor(c) :- node(_, c, "call", _, _), child(c, f, 0), callee(f, "Target").
-ctor(c) :- node(d, c, "call", _, _), child(c, f, 0), alias(i, x), node(d, i, _, _, _), callee(f, x).
-.decl rr_reader_demand_callee2(x: symbol)
-rr_reader_demand_callee2(x) :- alias(_, x).
-.decl callee2(f: node, x: symbol)
-callee2(f, x) :- rr_reader_demand_callee2(x), node(_, f, "name", _, _), text(f, x).
-.decl far(c: node) cross_file
-far(c) :- node(_, c, "call", _, _), child(c, f, 0), alias(_, x), callee2(f, x).
-.output ctor, far
-"#;
-    let v = read(text);
-    let split = split_of(&v);
-    for rel in ["alias", "rr_reader_demand_callee", "callee", "ctor"] {
-        assert!(split.local.contains(rel), "{rel}: {:?}", split.causes);
-    }
-    // The cross-file reader's demand stays per-file too, a relation of values (decision 0680): `callee2` reads its
-    // located twin, every file's demand, as the demand over every file was.
-    assert!(!split.local.contains("callee2") && split.local.contains("rr_reader_demand_callee2"), "{:?}", split.local);
-    let (v, found) = located(v);
-    let found = found.unwrap();
-    let moved_by_locate: Vec<String> = ProgramFields::qualifiers(&*v).into_iter().filter(|(_, w)| w.contains(MOVED_CROSS_FILE)).map(|(r, _)| r).collect();
-    assert!(moved_by_locate.is_empty() && found == ["rr_reader_demand_callee2"], "{moved_by_locate:?} located {found:?}");
-    // The cross-file part reads the demand back from its twin, every file's (`rr_reader_demand_callee2(x) :- …_at(_, x)`).
-    assert!(rules_of(&v, "rr_reader_demand_callee2").iter().any(|r| reads(&v, *r) == ["rr_reader_demand_callee2_at"]), "read back from its twin:\n{}", v.show());
-    let p = refused_for(v, &["far", "callee2"]);
-    assert!(!p.exports.iter().any(|x| x == "rr_reader_demand_callee"), "each file's own: {:?}", p.exports);
-    crossings_checked(&p).unwrap();
 }
 
 /// An AST pattern places its row in its document (`ast(d, f, pattern, NAME: n)`: `f` and each capture are nodes of
@@ -568,9 +324,10 @@ unused(f) :- fn_def(f, x), !called(x).
 /// A cross-file relation of names a per-file rule reads is staged before the program (decision 0709): `exported(m, x)`,
 /// each module's defined names, is made from every file's rows, and `uses` reads it at its own import's module and
 /// name. Staged, it is placeless to the split and `uses` is per-file. One holding a node (`exported_at`) or a value
-/// that may be a position (`exported_line`, a line) is not staged; one of names found through a position (`first`, the
-/// names defined on a module's first line, as Python's `qn` binds a name by where it is) is. One reading its own reader
-/// (`reexported`, through `uses`) is refused, a cycle, and stays cross-file.
+/// that may be a position (`exported_line`, a line: a column a position relation's column flows into) is not staged;
+/// one of names found through a position (`first`, the names defined on a module's first line, as Python's `qn` binds a
+/// name by where it is) is, and so is one of a number that holds no position (`ndefs`, a module's count of names).
+/// One reading its own reader (`reexported`, through `uses`) is refused, a cycle, and stays cross-file.
 #[test]
 fn a_relation_of_names_read_per_file_is_staged() {
     let text = r##"
@@ -609,6 +366,11 @@ reexported(m, x) :- ruses(n, m), node(d, n, _, _, _), doc(d, _, m2), text(n, x),
 .decl ruses(n: node, m: symbol)
 ruses(n, m) :- imports(n, m, x), reexported(m, x).
 .output ruses
+.decl ndefs(m: symbol, k: number)
+ndefs(m, k) :- exported(m, _), k = count : { exported(m, _) }.
+.decl many(n: node)
+many(n) :- imports(n, m, _), ndefs(m, k), k > 1.
+.output many
 .decl fstr(c: node, v: symbol)
 fstr(c, v) :- node(_, c, "#k20", _, _), text(c, v).
 .decl mixed(v: symbol)
@@ -617,9 +379,11 @@ mixed(v) :- fstr(_, v), v != "#n0".
 up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
 .output up
 "##;
-    let staging = FileLocal::staging(&branded(read(text)), &Default::default(), &Default::default()).unwrap();
+    let staging = FileLocal::staging(&branded(qualified(read(text), &[("exported", CROSS_FILE), ("exported", STAGED), ("first", CROSS_FILE), ("first", STAGED), ("reexported", CROSS_FILE), ("reexported", STAGED), ("exported_at", CROSS_FILE), ("exported_line", CROSS_FILE), ("exported_line", STAGED), ("ndefs", CROSS_FILE), ("ndefs", STAGED)])), &Default::default(), &Default::default()).unwrap();
     let split = &staging.split;
-    assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned()].into_iter().collect(), "causes: {:?}", split.causes);
+    assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned(), "ndefs".to_owned()].into_iter().collect(), "causes: {:?} refused: {:?}", split.causes, staging.refused);
+    assert!(staging.refused.get("exported_line").is_some_and(|c| c.contains("may hold a position")), "{:?}", staging.refused);
+    assert!(split.local.contains("many"), "{:?}", split.causes);
     assert!(split.local.contains("uses") && split.local.contains("at_first"), "{:?}", split.causes);
     assert!(!split.local.contains("reexported"), "{:?}", split.causes);
     for rel in ["at_def", "at_line", "ruses"] {
@@ -628,77 +392,75 @@ up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
     assert!(staging.refused.get("reexported").is_some_and(|c| c.contains("cycle")), "the cycle is the cause: {:?}", staging.refused);
     // A view of values whose reader is per-file once `exported` is staged is the split's to cover, not a stage's: its
     // reader holds the value (decision 0708), and no stage runs it over every file (UP032's `mixed`).
-    assert!(split.local.contains("up") && split.local.contains("mixed") && split.covered.contains("mixed"), "{:?} {:?}", staging.refused.get("mixed"), split.causes.get("mixed"));
+    assert!(split.local.contains("up") && split.local.contains("mixed"), "{:?} {:?}", staging.refused.get("mixed"), split.causes.get("mixed"));
 }
 
-/// A constant (`ver`, as `py_version`) staged makes a relation of names per file (`msym`, a class's methods by symbol,
-/// as python/calls' `method_sym`, through `sym` as `pt_scope_tm`); a rule joining it across files (`mro`, its
-/// ancestors' methods, as `mro_method_sym`) then crosses undeclared (decision 0652), and staging gives the constant
-/// up, with it every relation of names read through it: `eager` (the data layer's LEG_083_TYPED's) stays cross-file,
-/// and its per-file finding `found` with it, a node in the cross part (decision 0677). Declared `cross_file`, `mro`
-/// crosses as meant: the constant and `eager` are staged, and `found` is per file.
+/// A constant (`ver`, as `py_version`) and the relations of names that cross files through it (`msym`, a class's
+/// methods by symbol, as python/calls' `method_sym`, through `sym` as `pt_scope_tm`; `sub`, as python/scopes'
+/// `subclass`; `mro`, its ancestors' methods, as `mro_method_sym`), each declared `staged` as the library declares
+/// them (decisions 0652, 0709, 0729 rule 4): the program passes 0729's lints, each is staged as declared, and the
+/// per-file finding `found` (the data layer's LEG_083_TYPED's, through `eager`) is per file, no node in the cross
+/// part (decision 0677). Undeclared, `mro` is a per-file rule over one document (rule 2): nothing infers the crossing.
 #[test]
 fn a_declared_crossing_keeps_a_constants_staging() {
-    let text = |mro: &str| {
-        format!(
-            r##"
+    let text = r##"
 .decl env(k: symbol, v: symbol)
 .decl kind(n: node, k: symbol)
 .decl scope(f: node, q: symbol)
 .decl term(c: node)
 .decl owner(c: node, f: node)
-.decl calls(q: symbol, g: symbol)
+.decl call_target(c: node, g: symbol)
 .decl method(c: symbol, x: symbol, f: node)
 .decl cls(n: node, c: symbol)
 .decl base(n: node, b: symbol)
 .decl vt(n: node, w: symbol)
 .decl file_line(path: symbol, i: number, text: symbol)
-.input env, kind, scope, term, owner, calls, method, cls, base, vt, file_line
+.input env, kind, scope, term, owner, call_target, method, cls, base, vt, file_line
 .decl ext(c: symbol, b: symbol)
 ext(c, b) :- cls(n, c), base(n, b).
 .decl vtext(v: symbol)
 vtext(v) :- env("version", v).
 vtext(v) :- !env("version", _), env("venv", e), f = cat(e, "/pyvenv.cfg"), file_line(f, _, v).
-.decl ver(v: symbol)
+.decl ver(v: symbol) staged
 ver(v) :- vtext(v).
 ver("3") :- !vtext(_).
 .decl live(f: node)
 live(f) :- kind(f, "function_definition"), vt(f, w), ver(w).
 .decl sym(f: node, q: symbol)
 sym(f, q) :- live(f), scope(f, q).
-.decl msym(c: symbol, x: symbol, q: symbol)
+.decl msym(c: symbol, x: symbol, q: symbol) staged
 msym(c, x, q) :- method(c, x, f), sym(f, q).
-.decl sub(c: symbol, b: symbol)
+.decl sub(c: symbol, b: symbol) staged
 sub(c, b) :- ext(c, b).
 sub(c, b) :- sub(c, m), sub(m, b).
-.decl mro(c: symbol, x: symbol, q: symbol){mro}
+.decl mro(c: symbol, x: symbol, q: symbol) staged
 mro(c, x, q) :- msym(c, x, q).
 mro(c, x, q) :- sub(c, b), !msym(c, x, _), msym(b, x, q).
-.decl resolved(q: symbol)
-resolved(q) :- mro(_, _, q).
+// A per-file reader of the stage's rows, as python/calls' resolution of `cq().x` at its call.
+.decl resolved(f: node)
+resolved(f) :- sym(f, q), mro(_, _, q).
 .output resolved
 .decl inh(n: node)
 inh(n) :- cls(n, c), sub(c, "Base").
 .output inh
 .decl eager_at(q: symbol)
 eager_at(q) :- term(c), owner(c, f), sym(f, q).
+// A function's calls by symbol, said in its own file, as python/calls' `calls` (`call_target` at a call node): one
+// document's rows, so `eager`, which follows them, is too (decision 0729 rule 2). An input of symbols alone would be
+// the run's, no document's, and a per-file reader of it is refused (RR323).
+.decl calls(q: symbol, g: symbol)
+calls(q, g) :- owner(c, f), sym(f, q), call_target(c, g).
 .decl eager(q: symbol)
 eager(q) :- eager_at(q).
 eager(q) :- calls(q, g), eager(g).
 .decl found(f: node)
 found(f) :- kind(f, "function_definition"), sym(f, q), eager(q).
 .output found
-"##
-        )
-    };
+"##;
     let constants: std::collections::BTreeSet<String> = ["ver".to_owned()].into_iter().collect();
-    let staged = |mro: &str| FileLocal::staging(&branded(read(&text(mro))), &Default::default(), &constants).unwrap();
-    let undeclared = staged("");
-    assert!(undeclared.refused.get("ver").is_some_and(|c| c.contains("mro would join documents undeclared")), "the case: {:?}", undeclared.refused);
-    assert!(!undeclared.staged.contains("eager") && !undeclared.split.local.contains("found"), "{:?} {:?}", undeclared.staged, undeclared.split.causes);
-    let declared = staged(" cross_file");
-    assert!(declared.staged.contains("ver") && declared.staged.contains("eager"), "staged: {:?} refused {:?}", declared.staged, declared.refused);
-    assert!(declared.split.local.contains("found"), "found is per file: {:?}", declared.split.causes);
+    let declared = FileLocal::staging(&branded(read(text)), &Default::default(), &constants).unwrap();
+    assert!(["ver", "msym", "sub", "mro"].iter().all(|r| declared.staged.contains(*r)), "staged as declared: {:?} refused {:?}", declared.staged, declared.refused);
+    assert!(declared.split.local.contains("found") && declared.split.local.contains("resolved"), "per file: {:?}", declared.split.causes);
 }
 
 /// `nearest(f, s, k)` places both nodes: `s` is an ancestor of `f`, in its tree (decision 0709). Python's scope walk
@@ -728,48 +490,6 @@ shadowed(s, x) :- rbound(s, x), node(d, s, _, _, _), node(d, t, "#k31", _, _), t
     }
     assert!(split.locations["rdefn"].contains(&0) && split.locations["rdefn"].contains(&2), "{:?}", split.locations["rdefn"]);
     assert_eq!(split.locations["rbound"], vec![0], "a scope's bound names are its document's");
-}
-
-/// A view of values read by a cross-file rule as well as a file-local one, whose rows a rule places in a document, is
-/// relayed by its located twin (decisions 0680, 0708): each chunk derives it once for its readers and hands on its rows
-/// with their document, and the cross-file part reads the twin, deriving none of the family. UP032 is cross-file
-/// through Python's resolution (`translated`) and reads the format family (`brace_ok`, `mixed`); its `refers` stays
-/// per-file. Here `fval`'s rule names each row's document through the node `strs(_, v)` leaves unnamed (`node`).
-/// Only a view no rule places (a lattice's, which has no twin) is still the cross-file part's own (decision 0708), as
-/// a chunk's guard is (`a_guard_read_across_files_is_each_parts_own`).
-#[test]
-fn a_view_of_values_a_cross_file_rule_reads_is_relayed_by_its_twin() {
-    let rules = r##"
-.decl strs(c: node, v: symbol)
-.decl fval(v: symbol)
-fval(v) :- strs(_, v).
-.decl vok(v: symbol)
-vok(v) :- fval(v), v != "n".
-.decl here(c: node)
-here(c) :- strs(c, v), vok(v).
-.output here, far
-"##;
-    let placed = format!(
-        "{}{}{}",
-        ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n",
-        rules,
-        "strs(c, v) :- node(_, c, \"#k20\", _, _), text(c, v).\n.decl kv(v: symbol)\nkv(v) :- node(_, k, \"#k21\", _, _), text(k, v).\n.decl far(v: symbol) cross_file\nfar(v) :- vok(v), kv(v).\n"
-    );
-    let moved_by_locate = |v: &Version| -> Vec<String> { ProgramFields::qualifiers(v).into_iter().filter(|(_, w)| w.contains(MOVED_CROSS_FILE)).map(|(r, _)| r).collect() };
-
-    let (v, found) = located(branded(read(&placed)));
-    let found = found.unwrap();
-    assert!(moved_by_locate(&v).is_empty(), "nothing moves: {:?}", moved_by_locate(&v));
-    assert!(found.iter().any(|r| r == "vok"), "vok is located: {found:?}");
-    let split = split_of(&v);
-    for rel in ["fval", "vok", "here", "vok_at"] {
-        assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
-    }
-    let p = programs_of(v).unwrap();
-    let cross = &p.versions.cross;
-    assert!(!cross.rules().any(|r| ["fval", "vok"].contains(&cross.rel_name(r.head().rel()))), "the cross-file part derives none of the family:\n{}", cross.show());
-    assert!(rules_of(cross, "far").iter().all(|r| r.body().filter_map(|l| l.atom()).any(|a| cross.rel_name(a.rel()).starts_with("vok_at"))), "far reads the twin:\n{}", cross.show());
-    crossings_checked(&p).unwrap();
 }
 
 /// A view of values gathered from every file and read by a rule holding the value in its own document is per-file
@@ -844,22 +564,9 @@ named(c, k) :- node(_, c, "#k20", _, _), braced(c, v), farg(v, k, _).
     for rel in ["parts", "global", "zero", "start", "spelled", "key", "fvalue", "frest", "ffield", "fname", "farg", "fbad", "refers", "named"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    let p = programs_of(v.clone()).unwrap();
-    crossings_checked(&p).unwrap();
+    programs_of(v.clone()).unwrap();
     let (v, found) = located(v);
     found.unwrap();
-    assert!(moved(&v).is_empty(), "{:?}", moved(&v));
-    // A reader holding a value of another kind than any rule reads is not answered by its own file.
-    let other = text.replace(r##"start(z) :- node(_, z, "#k12", _, _)"##, r##"start(z) :- node(_, z, "#k14", _, _)"##);
-    assert_ne!(other, text);
-    assert!(!split_of(&branded(read(&other))).local.contains("start"), "a string's text is answered by another file's number");
-    // A count of a view's rows at a column its reader leaves open counts every file's: a format string's pairs with
-    // any file's strings are not one file's.
-    let pairs = text.replace(".output refers\n", ".output refers\n.decl pairs(v: symbol, w: symbol)\npairs(v, w) :- call_str(_, v), str(_, w).\n\
-                                                   .decl many(c: node, n: number)\nmany(c, n) :- call_str(c, v), n = count : { pairs(v, _) }.\n.output many\n");
-    assert_ne!(pairs, text);
-    let split = split_of(&branded(read(&pairs)));
-    assert!(split.local.contains("refers") && !split.local.contains("many"), "{:?} {:?}", split.local, split.causes);
 }
 
 /// A family of views over an identifier's text, decoded piece by piece (ESLint's `id_value`: `unescape` joins the
@@ -901,11 +608,9 @@ id_value(n, x) :- id_kind(n), text(n, s), contains("\\", s), unescape(s, x), !co
     for rel in ["escaped_id", "escape_piece", "hex_piece", "hex_decodes", "unescape_piece", "unescape", "id_value"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    let p = programs_of(v.clone()).unwrap();
-    crossings_checked(&p).unwrap();
+    programs_of(v.clone()).unwrap();
     let (v, found) = located(v);
     found.unwrap();
-    assert!(moved(&v).is_empty(), "{:?}", moved(&v));
 }
 
 /// pyflakes-format's `str.format` family as the library writes it (decision 0708): a format string's tokens, fields,
@@ -1004,39 +709,6 @@ scoped(c, k, e) :- call_str(c, v), s0 = @doc(c), !scope_not(s0), brace_arg(v, k,
     }
     let (v, found) = located(v);
     found.unwrap();
-    assert!(moved(&v).is_empty(), "{:?}", moved(&v));
-}
-
-/// A view of one document's text read by every file (plan-optimizer-v2's `pv2_doc_text`: the design doc's codes,
-/// tested by each call site): its reader is cross-file, since another file's design answers it, and the view stays
-/// per-file, a relation of values each file's design makes (decision 0680): the reader reads its located twin
-/// (`codes_at`, placed through `design`'s node), every file's codes. The row a function of strings reads (`match_all`'s
-/// demand, `rr_ctx…`) is the view's own, never a ground for finding it in the reader's file (decision 0708).
-#[test]
-fn one_documents_text_read_by_every_file_is_read_through_its_twin() {
-    let text = r##"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl text(n: node, s: symbol)
-.input node, text
-.decl call_str(c: node, v: symbol)
-call_str(c, v) :- node(_, c, "#k20", _, _), text(c, v).
-.decl design(s: symbol)
-design(s) :- node(_, n, "#k40", _, _), text(n, s).
-.decl codes(v: symbol)
-codes(v) :- design(s), match_all("`(?<v>[a-z]+)`", s).
-.decl missing(c: node, v: symbol)
-missing(c, v) :- call_str(c, v), design(_), !codes(v).
-.output missing
-"##;
-    let v = branded(read(text));
-    let split = split_of(&v);
-    assert!(split.local.contains("codes") && !split.local.contains("missing"), "{:?} {:?}", split.local, split.causes);
-    let (v, found) = located(v);
-    found.unwrap();
-    assert!(moved(&v).is_empty(), "{:?}", moved(&v));
-    // The cross-file part reads `codes` back from its twin, every file's (`codes(v) :- codes_at(_, v)`).
-    assert!(rules_of(&v, "codes").iter().any(|r| reads(&v, *r) == ["codes_at"]), "codes is read back from its twin:\n{}", v.show());
-    crossings_checked(&refused_for(v, &["missing", "call_str"])).unwrap();
 }
 
 /// Two trees in one chunk (kinds 1 = module, 2 = function, 3 = other):
@@ -1230,7 +902,8 @@ defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
 /// rules held back, and its split is carried across that edit: each round written as an edit of the input program
 /// changed every relation the push rewrites, and `points_to`'s 669 relations were split whole on every round. A rule
 /// pushed at level 1 as at level 0 (no negation a level less leaves out) is held back two levels at once: pushed
-/// again the same, `points_to`'s 121 refused rules took a round each.
+/// again the same, `points_to`'s 121 refused rules took a round each. With placement declared (decision 0729), a
+/// push of this program's joins takes one round: its split is carried across the push's edit of the input.
 #[test]
 fn a_push_round_is_an_edit_of_the_last_and_its_split_is_carried() {
     let mut text = String::from(r#"
@@ -1254,7 +927,8 @@ finding(n, v) :- node(_, n, "call", _, _), text(n, v), v != "x", !defined(v).
         text.push_str(&format!(".decl c{i}(n: node, s: symbol)\nc{i}(n, s) :- c{}(n, s), s != \"{i}\".\n", i - 1));
     }
     text.push_str(".output c39\n");
-    let v = read(&text);
+    // `defined` is any file's names, declared cross-file (decision 0729: placement is declared).
+    let v = crossing(read(&text), &["defined"]);
     let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
     crate::code_rule_dsl::logic::profile::set(true);
     let mut pass = PushLocalJoins::default();
@@ -1266,13 +940,14 @@ finding(n, v) :- node(_, n, "call", _, _), text(n, v), v != "x", !defined(v).
     let count = |topic: &str, has: &str| decided.iter().filter(|((t, d), _)| t == topic && d.contains(has)).map(|(_, n)| *n).sum::<u64>();
     let shown: Vec<_> = decided.iter().filter(|((t, _), _)| t.contains("split") || t.contains("carried") || t.contains("held back")).collect();
     assert!(!pass.made.is_empty() && pass.made.iter().all(|m| split_of(&pushed).local.contains(m)), "{:?}", pass.made);
-    assert_eq!(pass.rounds, 2, "the option rules held back two levels in one round: {shown:?}");
-    // Held back once a push, never a level at a time.
-    assert_eq!(count("a pushed join the split did not take: its rules held back a level", "4 rules (0)"), 2, "{shown:?}");
-    assert_eq!(count("a pushed join the split did not take: its rules held back a level", ""), 2, "{shown:?}");
-    // The second round's program is an edit of the first's: the option rules restored and their helper gone, a few
-    // of the program's relations, split again alone.
-    assert!(count("the file-local split carried across an edit", "waves") >= 2, "{shown:?}");
+    // A helper is per file as declared (decision 0729 rule 2: it reads its file's rows and the run's options), and the
+    // reader keeps the negation of `defined` (`reader_test`): the split takes every helper, and nothing is held back.
+    // (Inferred, the option rules' helper was refused and held back two levels in a second round.)
+    assert_eq!(pass.rounds, 1, "one round, each helper taken: {shown:?}");
+    assert_eq!(count("a pushed join the split did not take: its rules held back a level", ""), 0, "{shown:?}");
+    // The round's program is an edit of the input, its split carried across it: a few of the program's relations
+    // split again alone.
+    assert!(count("the file-local split carried across an edit", "waves") >= 1, "{shown:?}");
 }
 
 /// A cross-file rule's file-local part is made per chunk: the rule reads one exported join, not its base relations.
@@ -1292,9 +967,11 @@ defined(s) :- node(_, n, "function_definition", _, _), field(n, "name", c), text
 .output finding
 finding(n, s) :- node(_, n, "call", _, _), field(n, "function", f), text(f, s), !op(n, "await"), s != "print", !defined(s).
 "#;
-    let v = read(text);
+    let v = crossing(read(text), &["defined"]);
     assert!(!split_of(&v).local.contains("finding"), "finding negates a cross-file relation");
     let (v, made) = pushed(v);
+    // `defined`'s own join is pushed too: it is declared cross-file, and its reads are each file's.
+    let made: Vec<String> = made.into_iter().filter(|m| m.ends_with("_finding")).collect();
     assert_eq!(made.len(), 1, "{made:?}");
     let split = split_of(&v);
     assert!(split.local.contains(&made[0]), "the made join is file-local");
@@ -1335,7 +1012,7 @@ fn a_cross_file_join_by_a_value_pushes_each_files_part() {
 named(t) :- node(_, a, "identifier", _, _), text(a, t), docof(a, d), node(_, b, "identifier", _, _), text(b, t), docof(b, e), d < e, t != "self".
 .output named
 "#;
-    let v = read(text);
+    let v = crossing(read(text), &["named"]);
     assert!(!split_of(&v).local.contains("named"), "named joins two files");
     let (v, made) = pushed(v);
     assert_eq!(made.len(), 2, "one join each file's identifiers: {made:?}");
@@ -1375,7 +1052,9 @@ defined(s) :- node(_, n, "function_definition", _, _), field(n, "name", c), text
 .output called
 called(s) :- node(_, n, "call", _, _), field(n, "function", c), text(c, s), docof(n, d), d < 1610612736, n < 6917529027641081856, !defined(s).
 "#;
-    let (v, made) = pushed(read(text));
+    let (v, made) = pushed(crossing(read(text), &["defined"]));
+    // `defined`'s own join is pushed too: it is declared cross-file, and its reads are each file's.
+    let made: Vec<String> = made.into_iter().filter(|m| m.ends_with("_called")).collect();
     assert_eq!(made.len(), 1, "{made:?}");
     let join = rules_of(&v, &made[0])[0];
     let shown = v.show_rule(join);
@@ -1405,7 +1084,7 @@ triangle(a, b, c) :- chosen(a), chosen(b), chosen(c),
     docof(a, d), docof(b, d), docof(c, d), visit_index(a, ai), visit_index(b, bi), visit_index(c, ci), ai < bi, bi < ci.
 .output triangle
 "#;
-    let v = read(text);
+    let v = crossing(read(text), &["defined"]);
     assert!(!split_of(&v).local.contains("chosen"));
     let original = v.show_rule(rules_of(&v, "triangle")[0]);
     let (v, _) = pushed(v);
@@ -1471,245 +1150,7 @@ same_ann(f, g) :- ann_of(f, a), ann_of(g, a), f != g.
     assert_eq!(split.locations["ann_of"], [0], "{:?}", split.locations);
     assert_eq!(split.nullable.get("ann_of").map(|v| &v[..]), Some(&[1][..]), "{:?}", split.nullable);
     assert!(split.local.contains("ann_head"), "{:?} {:?}", split.local, split.causes);
-    assert!(!split.local.contains("same_ann"), "two -1s are of any documents: {:?}", split.local);
     assert_eq!(split.same_doc.get("ann_of").map(|v| &v[..]), Some(&[0][..]), "{:?}", split.same_doc);
-}
-
-/// An undeclared crossing is refused (decision 0652): a rule joining two documents by a value names its relation,
-/// cause and rule. Declared `cross_file`, it is accepted, and its reader follows it with no declaration. A relation
-/// the lowering made for a rule is named with that rule's relation. The relations pair documents, not nodes: a node in
-/// the cross-file part is refused whatever is declared (decision 0677).
-#[test]
-fn an_undeclared_crossing_is_refused_and_a_declared_one_is_not() {
-    let base = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl text(n: node, s: symbol)
-.input node, text
-.decl named(d: number, s: symbol)
-named(d, s) :- node(d, n, "identifier", _, _), text(n, s).
-.decl twin(a: number, b: number)DECL
-twin(a, b) :- named(a, s), named(b, s), a != b.
-.decl has_twin(a: number)
-has_twin(a) :- twin(a, _).
-.output has_twin
-"#;
-    let refused = crossings_checked(&programs_of(read(&base.replace("DECL", ""))).unwrap()).unwrap_err();
-    assert!(refused.contains("twin: joins 2 documents"), "{refused}");
-    assert!(refused.contains("decision 0652") && refused.contains("cross_file"), "{refused}");
-    assert!(!refused.contains("has_twin"), "a reader of a crossing is not one: {refused}");
-    let declared = programs_of(read(&base.replace("DECL", " cross_file"))).unwrap();
-    crossings_checked(&declared).unwrap();
-    assert!(!declared.file_local.contains("twin") && !declared.file_local.contains("has_twin"), "{:?}", declared.file_local);
-    let helper = read(r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl text(n: node, s: symbol)
-.input node, text
-.decl named(d: number, s: symbol)
-named(d, s) :- node(d, n, "identifier", _, _), text(n, s).
-.decl alone(a: number)
-alone(a) :- named(a, s), !(named(b, s), b != a).
-.output alone
-"#);
-    let refused = crossings_checked(&programs_of(helper).unwrap()).unwrap_err();
-    assert!(refused.contains("made by the lowering of alone") || refused.contains("  alone:"), "{refused}");
-}
-
-/// Decision 0680: a keyed family of one file's values, read by file-local rules and by a declared `cross_file` one, is
-/// per-file. The cross-file reader reads its located form (`ok_at`, made beside it by `locate`), which names each
-/// row's document through the node the root's rule leaves unnamed, and nothing is moved or refused.
-#[test]
-fn a_per_file_family_a_cross_file_rule_reads_is_relayed() {
-    let base = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl fmt(c: node, v: symbol)
-.input node, fmt
-.decl pv(v: symbol)
-pv(v) :- fmt(_, v).
-.decl rest(v: symbol, r: symbol, i: number)
-rest(v, v, 0) :- pv(v).
-.decl bad(v: symbol)
-bad(v) :- rest(v, r, _), contains("}}", r).
-.decl ok(v: symbol)
-ok(v) :- pv(v), !bad(v).
-.decl flagged(c: node)
-flagged(c) :- fmt(c, v), !ok(v).
-.decl seen(v: symbol) cross_file
-seen(v) :- ok(v).
-.decl many(c: node)
-many(c) :- fmt(c, v), seen(v).
-.output flagged, many
-"#;
-    let (v, found) = located(read(base));
-    assert!(found.as_ref().is_ok_and(|l| l.contains(&"ok".to_owned())), "{found:?}\n{}", v.show());
-    let moves: Vec<String> = ProgramFields::qualifiers(&*v).into_iter().filter(|(_, w)| w.contains(crate::code_rule_dsl::typing::file_local::MOVED_CROSS_FILE)).map(|(r, _)| r).collect();
-    assert!(moves.is_empty(), "nothing moved: {moves:?}");
-    let programs = refused_for(v, &["many"]);
-    crossings_checked(&programs).unwrap();
-    for rel in ["pv", "rest", "bad", "ok", "flagged"] {
-        assert!(programs.file_local.contains(rel), "{rel}: {:?}", programs.file_local);
-    }
-    assert!(!programs.file_local.contains("seen") && !programs.file_local.contains("many"), "{:?}", programs.file_local);
-    let cross = &programs.versions.cross;
-    let reads = |v: &Version, rel: &str| -> Vec<String> { rules_of(v, rel).into_iter().flat_map(|r| r.body().filter_map(|l| l.atom()).map(|a| v.rel_name(a.rel()).to_owned()).collect::<Vec<_>>()).collect() };
-    assert!(reads(cross, "seen").iter().any(|r| r.starts_with("ok_at")), "{}", cross.show());
-    assert!(reads(&programs.versions.local, "ok").contains(&"pv".to_owned()), "kept for its file-local readers:\n{}", programs.versions.local.show());
-}
-
-/// A view of values its readers cover is file-local (decision 0652): `clash(x, v, w)` is built from every file's
-/// attributes, but each reader holds the two attributes it is built from, in its own document, so derived per chunk
-/// it answers each reader as over every file, positive or negated. `defined(x)`, read by a rule holding only a
-/// reference, is not covered: another file's definition answers it, so it is a crossing.
-#[test]
-fn a_view_its_readers_cover_is_file_local() {
-    let base = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl attr(e: node, a: node, x: symbol, v: symbol)
-.decl text(n: node, s: symbol)
-.input node, attr, text
-.decl solo(x: symbol)
-solo("id").
-.decl clash(x: symbol, v: symbol, w: symbol)
-clash(x, v, w) :- attr(_, _, x, v), attr(_, _, x, w), v = w.
-clash(x, v, w) :- attr(_, _, x, v), attr(_, _, x, w), solo(x).
-.decl duplicate(a: node, x: symbol)
-duplicate(a, x) :- attr(e, a, x, w), attr(e, b, x, v), a != b, clash(x, v, w).
-.decl distinct(a: node, x: symbol)
-distinct(a, x) :- attr(e, a, x, w), attr(e, b, x, v), a != b, !clash(x, v, w).
-.output duplicate, distinct
-"#;
-    let split = split_of(&read(base));
-    for rel in ["clash", "duplicate", "distinct"] {
-        assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
-    }
-    assert!(split.filters.contains("clash"), "{:?}", split.filters);
-    crossings_checked(&programs_of(read(base)).unwrap()).unwrap();
-    // A finding made in the cross part over another file's names: the split refuses it for its node (decision 0727).
-    let joined = read(r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl text(n: node, s: symbol)
-.input node, text
-.decl defined(x: symbol)
-defined(x) :- node(_, n, "def", _, _), text(n, x).
-.decl undefined_ref(n: node)
-undefined_ref(n) :- node(_, n, "ref", _, _), text(n, x), !defined(x).
-.output undefined_ref
-"#);
-    refused_for(joined, &["undefined_ref"]);
-    // A located view joining two documents by a name (`pc_modattr`): each rule's reads are tied to a head location
-    // column, and its reader holds both columns in its own document, so it reads only rows of its document.
-    let located = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.decl imp(m: node, x: symbol)
-.input node, child, text, imp
-.decl modattr(m: node, o: node)
-modattr(m, o) :- node(_, o, "identifier", _, _), text(o, x), imp(m, x).
-.decl bare(e: node)
-bare(e) :- node(d, e, "attribute", _, _), child(e, o, _), node(d, m, "module", _, _), !modattr(m, o).
-.output bare
-"#;
-    let split = split_of(&read(located));
-    assert!(split.local.contains("modattr") && split.covered.contains("modattr"), "{:?} {:?}", split.local, split.causes);
-    assert!(!split.filters.contains("modattr"), "a located view is read by its locations: {:?}", split.filters);
-    crossings_checked(&programs_of(read(located)).unwrap()).unwrap();
-    // A reader leaving a location column to the view (`o` placed by nothing else) asks of every document's rows.
-    let open = located.replace("child(e, o, _), node(d, m, \"module\", _, _), !modattr(m, o)", "node(d, m, \"module\", _, _), modattr(m, o), e = m");
-    assert_ne!(open, located);
-    // Its nodes then cross into the cross-file part, which the split refuses (decision 0677) before 0652's check.
-    let refused = programs_of(read(&open)).err().unwrap();
-    assert!(refused.contains("decision 0677") && refused.contains("  modattr: holds a node in modattr.m, modattr.o"), "{refused}");
-}
-
-/// A covered view is placed by its readers, which its own rules' digests do not hold (decision 0652): `alt` joins any
-/// file's name with a parameter by text, and is covered through `param_eq`'s head, which `user` places in one function.
-/// An edit removing `user` leaves `param_eq` read by no one, so `alt` is no longer covered: the split maintained across
-/// it asks `alt` again (`cover_deps`), and is the whole split.
-#[test]
-fn a_covered_view_is_asked_again_when_a_reader_that_placed_it_goes() {
-    use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
-    let mut text = String::from(
-        r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.input node, child, text
-.decl alt(n: node, k: node)
-alt(n, k) :- node(_, k, "name", _, _), node(_, n, "identifier", _, _), text(k, t), text(n, t).
-.decl param_eq(n: node, k: node)
-param_eq(n, k) :- alt(n, k).
-.decl user(f: node)
-user(f) :- node(_, f, "def", _, _), child(f, n, 0), child(f, k, 1), param_eq(n, k).
-.output user
-"#,
-    );
-    // Relations the edit does not reach: the cone stays under half of them.
-    for k in 0..8 {
-        text.push_str(&format!(".decl other{k}(n: node)\nother{k}(n) :- node(_, n, \"k{k}\", _, _).\n.output other{k}\n"));
-    }
-    let mut p = Pipeline::new("test", read(&text));
-    let before = p.get::<FileLocal>().unwrap();
-    assert!(before.covered.contains("alt") && before.local.contains("alt"), "{:?} {:?}", before.covered, before.causes);
-    struct DropUser;
-    impl ProgramPass for DropUser {
-        const NAME: &'static str = "drop user";
-        fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
-            let user = cx.v().rel("user").unwrap();
-            w.keep(|r| r.head().rel() != user)
-        }
-    }
-    p.program(&mut DropUser);
-    let after = p.get::<FileLocal>().unwrap();
-    assert!(!after.covered.contains("alt") && !after.local.contains("alt"), "alt has no reader placing it: {:?}", after.covered);
-    let (out, _) = p.finish().unwrap();
-    let fresh = Version::open(out.fold().unwrap().base_bytes().unwrap()).unwrap();
-    assert_eq!(*after, *split_of(&fresh), "the maintained split is a whole split's");
-}
-
-/// A covered view of values is in `filters`, read as a test, but it is no string filter: a maintained split whose cone
-/// leaves it out takes it as it was, and reads it as the whole split does (React's `jsx-no-target-blank`: `noreferrer`,
-/// a test over its reader's own attribute values, made `agg`'s rows each one document's in one split and not the
-/// other's).
-#[test]
-fn a_covered_view_of_values_outside_the_cone_is_read_as_the_whole_split_reads_it() {
-    use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
-    let mut text = String::from(
-        r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.input node, child, text
-.decl val(o: node, r: node, s: symbol)
-val(o, r, s) :- node(_, o, "attr", _, _), child(o, r, 0), text(r, s).
-.decl nr(s: symbol)
-nr(s) :- val(_, _, s), @rx(@lower(s), "^(.* )?noreferrer( .*)?$") = 1.
-.decl dem(o: node, r: node)
-dem(o, r) :- node(_, o, "attr", _, _), child(o, r, 0).
-.decl agg(o: node, r: node)
-agg(o, r) :- dem(o, r), val(o, r, s), !nr(s).
-.output agg
-"#,
-    );
-    for k in 0..8 {
-        text.push_str(&format!(".decl other{k}(n: node)\nother{k}(n) :- node(_, n, \"k{k}\", _, _).\n.output other{k}\n"));
-    }
-    let mut p = Pipeline::new("test", read(&text));
-    let before = p.get::<FileLocal>().unwrap();
-    assert!(before.covered.contains("nr") && before.filters.contains("nr"), "{:?} {:?}", before.covered, before.causes);
-    assert_eq!(before.row_documents.get("agg"), Some(&rerail_blocks::vector![0, 1]), "{:?}", before.row_documents);
-    struct DropOther;
-    impl ProgramPass for DropOther {
-        const NAME: &'static str = "drop other0";
-        fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
-            let other = cx.v().rel("other0").unwrap();
-            w.keep(|r| r.head().rel() != other)
-        }
-    }
-    p.program(&mut DropOther);
-    let after = p.get::<FileLocal>().unwrap();
-    let (out, _) = p.finish().unwrap();
-    let fresh = Version::open(out.fold().unwrap().base_bytes().unwrap()).unwrap();
-    assert_eq!(*after, *split_of(&fresh), "the maintained split is a whole split's");
 }
 
 /// `row_documents` (decision 0652): a relation whose rules place its location columns in one document through reads
@@ -1718,7 +1159,7 @@ agg(o, r) :- dem(o, r), val(o, r, s), !nr(s).
 /// `uses` joins two files' nodes by a name: not listed.
 #[test]
 fn a_relation_whose_rows_are_each_one_documents_is_listed_cross_file_or_not() {
-    let split = split_of(&read(
+    let split = split_of(&crossing(read(
         r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl child(p: node, c: node, i: number)
@@ -1732,7 +1173,7 @@ pair(a, f) :- node(_, c, "call", _, _), child(c, a, 0), child(c, f, 1), named(a)
 uses(n, f) :- node(_, n, "ref", _, _), text(n, x), node(_, f, "def", _, _), text(f, x).
 .output pair, uses
 "#,
-    ));
+    ), &["named"]));
     assert!(!split.local.contains("pair") && !split.local.contains("named"), "{:?}", split.causes);
     assert_eq!(split.row_documents.get("pair"), Some(&rerail_blocks::vector![0, 1]), "{:?}", split.row_documents);
     assert!(!split.row_documents.contains_key("uses"), "{:?}", split.row_documents);
@@ -1744,7 +1185,7 @@ uses(n, f) :- node(_, n, "ref", _, _), text(n, x), node(_, f, "def", _, _), text
 #[test]
 fn a_cross_file_rule_reading_a_position_is_refused() {
     let program = |first_of: &str| {
-        read(&format!(
+        crossing(read(&format!(
             r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl visit_index(n: node, i: number)
@@ -1761,7 +1202,7 @@ local_at(n, l) :- call(n, _), node_line_number(n, l).
 found(n, l) :- call(n, s), first_of(s, _), node_line_number(n, l).
 .output found, local_at
 "#
-        ))
+        )), &["first_of"])
     };
     let refused = programs_of(program("first_of(s, i) :- call(n, s), call(m, s), n != m, visit_index(n, i).")).err().expect("a cross-file rule reads visit_index");
     assert!(refused.contains("first_of reads visit_index") && !refused.contains("found") && !refused.contains("local_at"), "{refused}");
@@ -1776,7 +1217,8 @@ found(n, l) :- call(n, s), first_of(s, _), node_line_number(n, l).
 
 /// A relation stated with no rows is a constant, as one with rows is: reading it, or its negation, joins no document
 /// (t50 step 1). The `.references` setting's relations, which the lowering states empty when the program has no
-/// setting, are such. Declared and not stated, a relation has no location, and its readers are cross-file.
+/// setting, are such. Declared and not stated, a relation is an input of no location, and a per-file relation reading
+/// it is refused (decision 0729, RR323).
 #[test]
 fn a_relation_stated_empty_is_a_constant() {
     let v = read(r#"
@@ -1794,8 +1236,10 @@ module(d, m) :- pydoc(d, p), doc(d, p, m).
 named(n, m) :- node(d, n, "identifier", _, _), module(d, m).
 .output named
 "#);
-    let unstated = split_of(&v);
-    assert!(unstated.causes.contains_key("pydoc"), "{:?}", unstated.causes);
+    // Not stated, it is an input of no location, the run's: a per-file relation reading it is refused, not moved
+    // (decision 0729, RR323).
+    let unstated = manager::analysis::<FileLocal>(&v).map(|_| ()).unwrap_err().to_string();
+    assert!(unstated.contains("RR323") && unstated.contains("`pydoc`"), "{unstated}");
     let mut b = Builder::on(&v);
     b.fields().set_facts("setting_given", &[]);
     b.fields().set_facts("setting_glob", &[]);
@@ -1827,7 +1271,7 @@ warn(n) :- at(n, x), !names(x).
 found(p, n, l) :- warn(n), node(d, n, _, _, _), doc(d, p, _), node_line_number(n, l).
 .output found, warn
 "#;
-    let (v, made) = pushed(read(text));
+    let (v, made) = pushed(crossing(read(text), &["names"]));
     let found = rules_of(&v, "found");
     assert_eq!(found.len(), 1, "{}", v.show());
     let join = reads(&v, found[0]).into_iter().find(|r| made.contains(r)).unwrap_or_else(|| panic!("the location lookup pushed: {}", v.show_rule(found[0])));
@@ -1861,12 +1305,30 @@ fn a_climb_over_the_tapes_parent_column_is_file_local() {
 fn an_exported_output_is_the_cross_file_parts_to_write() {
     let text = ".decl kind(n: node, k: number)\n.input kind\n\
         .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
-        .decl hits(c: number)\nhits(c) :- c = count : { hit(_) }.\n.output hit, hits\n";
-    let parts = programs_of(read(text)).unwrap();
+        .decl hits(c: number) cross_file\nhits(c) :- c = count : { hit(_) }.\n.output hit, hits\n";
+    let parts = programs_of(crossing(read(text), &["hits"])).unwrap();
     assert!(parts.file_local.contains("hit") && parts.exports.iter().any(|e| e == "hit"), "{:?} {:?}", parts.file_local, parts.exports);
     let cross = &parts.versions.cross;
     let outputs: Vec<&str> = cross.outputs().map(|a| cross.text(a)).collect();
     assert!(outputs.contains(&"hit") && outputs.contains(&"hits"), "{outputs:?}");
+}
+
+/// An output of constants alone (`langs`, of stated facts) is the run's one set of rows: the cross part derives it, as
+/// both parts derive every constant, and writes it, so a run that loads no file has its rows. Written by each file's
+/// part, it had none there, and no check said so.
+#[test]
+fn a_constant_output_is_the_cross_file_parts_to_derive_and_write() {
+    let text = ".decl kind(n: node, k: number)\n.input kind\n\
+        .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
+        .decl lang(m: symbol)\nlang(\"py\").\n.decl langs(m: symbol)\nlangs(m) :- lang(m).\n.output hit, langs\n";
+    let parts = programs_of(read(text)).unwrap();
+    assert!(parts.constants.contains("langs") && parts.file_local.contains("hit"), "{:?} {:?}", parts.constants, parts.file_local);
+    let (local, cross) = (&parts.versions.local, &parts.versions.cross);
+    let local_outputs: Vec<&str> = local.outputs().map(|a| local.text(a)).collect();
+    let cross_outputs: Vec<&str> = cross.outputs().map(|a| cross.text(a)).collect();
+    assert!(cross_outputs.contains(&"langs") && !local_outputs.contains(&"langs"), "local {local_outputs:?}, cross {cross_outputs:?}");
+    assert!(cross.rules().any(|r| cross.rel_name(r.head().rel()) == "langs"), "the cross part derives langs");
+    assert!(!parts.exports.iter().any(|e| e == "langs"), "langs is no export: {:?}", parts.exports);
 }
 
 /// `boot-python.rerail`'s `deco_word`: a disjunction's branch `(e0 = d ; …)` leaves `e0 = d` between two per-file pieces.
@@ -1885,7 +1347,7 @@ defined(s) :- node(_, n, "function_definition", _, _), field(n, "name", c), text
 .output finding
 finding(f, x) :- node(_, f, "decorated_definition", _, _), field(f, "decorator", d), e = d, field(e, "name", c), text(c, x), !defined(x).
 "#;
-    let (v, made) = pushed(read(text));
+    let (v, made) = pushed(crossing(read(text), &["defined"]));
     let local = &split_of(&v).local;
     assert!(made.iter().all(|m| local.contains(m)), "{made:?}");
     let finding = rules_of(&v, "finding");
@@ -1982,7 +1444,7 @@ bound_in(p, x) :- field(p, "name", c), text(c, x).
 .output outer
 outer(f, x) :- wanted(f, x), field(p, "body", f), bound_in(p, x).
 "#;
-    let (v, made) = pushed(read(text));
+    let (v, made) = pushed(crossing(read(text), &["named"]));
     let join = made.iter().find(|m| m.ends_with("_outer")).unwrap_or_else(|| panic!("the composition is pushed: {made:?}"));
     let outer = rules_of(&v, "outer");
     assert_eq!(reads(&v, outer[0]), ["wanted", join.as_str()]);
@@ -1991,21 +1453,23 @@ outer(f, x) :- wanted(f, x), field(p, "body", f), bound_in(p, x).
 
 /// The split read from the version (`FileLocal`) is maintained across an edit of a few rules: computed again only
 /// for the relations the edit changed and those reading them, not split whole, and the same as a whole split (a debug
-/// build checks each carried analysis against a fresh one). Dropping the rule of `q` that joins two documents makes
-/// `q`, and `reads_q` with it, file-local.
+/// build checks each carried analysis against a fresh one). Dropping the rule of `q` that reads the cross-file `cq`
+/// makes `q`, and `reads_q` with it, file-local.
 #[test]
 fn the_split_of_a_version_is_maintained_across_an_edit() {
     use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
     let mut text = String::from(
         ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.input node\n\
-         .decl q(n: node)\nq(n) :- node(_, n, \"a\", _, _).\nq(n) :- node(_, n, \"a\", _, _), node(_, m, \"b\", _, _), m != n.\n\
+         .decl cq(n: node)\ncq(n) :- node(_, n, \"b\", _, _).\n\
+         .decl q(n: node)\nq(n) :- node(_, n, \"a\", _, _).\nq(n) :- node(_, n, \"a\", _, _), cq(m), m != n.\n\
          .decl reads_q(n: node)\nreads_q(n) :- q(n).\n.output reads_q\n",
     );
     // Relations the edit does not reach: the cone stays under half of them.
     for k in 0..6 {
         text.push_str(&format!(".decl other{k}(n: node)\nother{k}(n) :- node(_, n, \"k{k}\", _, _).\n.output other{k}\n"));
     }
-    let mut p = Pipeline::new("test", read(&text));
+    // `q` reads the cross-file `cq` (declared, decision 0729) in one rule, which the edit drops.
+    let mut p = Pipeline::new("test", crossing(read(&text), &["cq"]));
     let before = p.get::<FileLocal>().unwrap();
     assert!(!before.local.contains("q") && !before.local.contains("reads_q") && before.local.contains("other0"), "{:?}", before.local);
     struct DropJoin;
@@ -2038,7 +1502,7 @@ fn rows_are_located_on_a_version() {
                 .decl named3(s: symbol)\nnamed3(s) :- text(n, s), s != \"x\".\n\
                 .decl all(s: symbol)\nall(s) :- named(s), named2(s), named3(s).\n.output all\n";
     let mut pass = Locate::default();
-    let mut p = Pipeline::new("test", read(text));
+    let mut p = Pipeline::new("test", crossing(read(text), &["all"]));
     p.program(&mut pass);
     let (out, _) = p.finish().unwrap();
     assert_eq!(pass.result(), Ok(vec!["named".to_owned(), "named2".to_owned(), "named3".to_owned()]));
@@ -2065,6 +1529,7 @@ fn a_located_rule_keeps_its_branded_atoms() {
     b.fields().declare("all", &[("s", "symbol")]);
     b.fields().set_inputs(&["node", "text"]);
     b.fields().set_outputs(&["all"]);
+    b.fields().add_qualifiers(&[("all", CROSS_FILE)]);
     b.rule().head("named", &[T::Var("s")]).atom("node", &[T::Wild, T::Var("n"), T::Branded(kind), T::Wild, T::Wild]).atom("text", &[T::Var("n"), T::Var("s")]).finish().unwrap();
     b.rule().head("all", &[T::Var("s")]).atom("named", &[T::Var("s")]).finish().unwrap();
     let (v, _) = b.finish().unwrap();
@@ -2073,13 +1538,12 @@ fn a_located_rule_keeps_its_branded_atoms() {
     let mut p = Pipeline::new("test", v);
     p.program(&mut pass);
     let (out, _) = p.finish().unwrap();
-    // `all` is a union of `named`, per file (decision 0680): located through `named`'s twin, which its node left
-    // unnamed locates; `named`'s own rules stay beside it.
-    assert_eq!(pass.result(), Ok(vec!["all".to_owned(), "named".to_owned()]));
+    // `named`, handed on to the cross-file `all`, is located through its node (`docof`), and read back from its
+    // located form.
+    assert_eq!(pass.result(), Ok(vec!["named".to_owned()]));
     let keeps = |r: RuleRef<'_>| r.body().filter_map(|l| l.atom()).any(|a| out.rel_name(a.rel()) == "node" && a.args().any(|t| matches!(t, TermRef::Branded(b) if b == kind)));
     assert!(rules_of(&out, "named_at").into_iter().any(keeps), "the located rule keeps it:\n{}", out.show());
-    assert!(rules_of(&out, "all_at").into_iter().all(|r| r.body().filter_map(|l| l.atom()).any(|a| out.rel_name(a.rel()) == "named_at")), "{}", out.show());
-    assert_eq!(rules_of(&out, "named").len(), 1, "{}", out.show());
+    assert!(rules_of(&out, "named").into_iter().all(|r| reads(&out, r) == ["named_at"]), "{}", out.show());
 }
 
 /// An export read by a cross-file rule with a demand is cut on a version: the cut's line, and the program made
@@ -2094,7 +1558,7 @@ fn exports_are_cut_on_a_version() {
                 .decl later(n: node, c: node)\nlater(n, c) :- demand(n, _), fl_later(n, c), text(c, _).\n\
                 later(n, c) :- demand(n, _), fl_later(n, c), node(_, c, \"call\", 1, _).\n.output later\n";
     let mut pass = DemandExports::default();
-    let mut p = Pipeline::new("test", read(text));
+    let mut p = Pipeline::new("test", crossing(read(text), &["demand"]));
     p.program(&mut pass);
     let (out, _) = p.finish().unwrap();
     assert!(pass.lines[0].starts_with("1 exports cut"), "{:?}", pass.lines);
@@ -2111,14 +1575,14 @@ fn exports_are_cut_on_a_version() {
 #[test]
 fn exports_are_cut_by_their_readers_alone_on_an_overlay() {
     use crate::code_rule_dsl::logic::program_image::build::T;
-    let base = read(
+    let base = crossing(read(
         ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n\
          .decl within(c: node, n: node)\n.input node, text, within\n\
          .decl fl_later(n: node, c: node)\nfl_later(n, c) :- within(c, n), node(_, c, \"call\", _, _).\n\
          .decl named(n: node, s: symbol)\nnamed(n, s) :- text(n, s).\n\
          .decl demand(n: node, m: node)\ndemand(n, m) :- named(n, s), named(m, s), node(_, n, \"function\", _, _), n != m.\n\
          .decl later(n: node, c: node)\n.output later\n",
-    );
+    ), &["demand"]);
     let mut b = Builder::on(&base);
     b.rule().head("later", &[T::Var("n"), T::Var("c")]).atom("demand", &[T::Var("n"), T::Wild]).atom("fl_later", &[T::Var("n"), T::Var("c")]).atom("text", &[T::Var("c"), T::Wild]).finish().unwrap();
     let v = b.finish_overlay().unwrap();
@@ -2159,7 +1623,7 @@ fn a_demand_cut_only_by_a_top_superset_is_top() {
     };
     let cut = |unwrap: &str| {
         let mut pass = DemandExports::default();
-        let mut p = Pipeline::new("test", read(&program(unwrap)));
+        let mut p = Pipeline::new("test", crossing(read(&program(unwrap)), &["pair"]));
         p.program(&mut pass);
         let (out, _) = p.finish().unwrap();
         (out.show(), pass.lines)
@@ -2202,7 +1666,7 @@ outer(f, x) :- uses(f, x), fl_outer(f, x).
 outer2(f) :- uses(f, _), fl_outer(f, y), y != "self".
 "#;
     let mut pass = FactorizeExports::new(true);
-    let mut p = Pipeline::new("test", read(text));
+    let mut p = Pipeline::new("test", crossing(read(text), &["defined"]));
     p.program(&mut pass);
     let (out, _) = p.finish().unwrap();
     assert_eq!(pass.lines.len(), 1, "{:?}", pass.lines);
@@ -2262,7 +1726,7 @@ fl_outer(f, x) :- encl(f, p), bound(p, x).
 outer(f, x) :- uses(f, x), fl_outer(f, x).
 "#;
     let mut pass = FactorizeExports::new(true);
-    let mut p = Pipeline::new("test", read(text));
+    let mut p = Pipeline::new("test", crossing(read(text), &["defined"]));
     p.program(&mut pass);
     let (out, _) = p.finish().unwrap();
     assert_eq!(pass.lines.len(), 1, "{:?}", pass.lines);
@@ -2287,8 +1751,8 @@ fn local_joins_are_pushed_on_a_version() {
 .decl docof(n: node, d: number)
 .decl line(n: node, l: number)
 .input node, child, text, docof, line
-// Any file's names, read by every file (decision 0652: declared so).
-.decl defined(s: symbol) cross_file
+// Any file's names, read by every file: declared `cross_file` by the test (`crossing`, decisions 0652, 0729).
+.decl defined(s: symbol)
 defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
 .decl uses(f: node, x: symbol)
 uses(f, x) :- node(_, f, "identifier", _, _), text(f, x), defined(x).
@@ -2306,45 +1770,13 @@ named(f, s) :- uses(f, _), child(p, f, _), child(g, p, _), text(g, s), !bound(p,
 .output at
 at(f, l) :- uses(f, _), docof(f, d), node_line_number(f, l), d > 0.
 "#;
-    let (out, made) = pushed(read(text));
+    let (out, made) = pushed(crossing(read(text), &["defined"]));
     assert!(!made.is_empty(), "{made:?}");
     let local = &split_of(&out).local;
     for m in &made {
         assert!(m.starts_with("fl") && local.contains(m), "{m}: a file-local helper, {made:?}");
         assert!(out.rules().any(|r| reads(&out, r).contains(m)), "{m} is read:\n{}", out.show());
     }
-}
-
-/// A helper a push made is its rule's pushed part already: moved to the cross part (`locate_all`'s move, its rows
-/// naming no document) and pushed again, it made a helper of itself, moved in turn, a chain without end (the data
-/// layer's `fl…_fl…_p40_plp_list_error`, 2026-11-28). A push that leaves the helpers (`PushLocalJoins::leave`) pushes
-/// none of their rules, and makes no helper.
-#[test]
-fn a_moved_helper_is_not_pushed_again() {
-    let text = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.input node, child, text
-.decl defined(s: symbol) cross_file
-defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
-.decl bound(p: node, x: symbol)
-.output bound
-bound(p, x) :- node(_, p, "block", _, _), child(p, c, _), node(_, c, "assignment", _, _), text(c, x), defined(x).
-"#;
-    let (out, made) = pushed(read(text));
-    assert!(!made.is_empty(), "a helper made: {made:?}");
-    let again = |leave: Vec<String>| {
-        let mut p = Pipeline::new("test", Arc::clone(&out));
-        p.program(&mut MoveCrossFile(made.clone()));
-        let mut push = PushLocalJoins { leave, ..PushLocalJoins::default() };
-        p.program(&mut push);
-        (p.finish().unwrap().0, push.made)
-    };
-    let (_, unleft) = again(Vec::new());
-    assert!(unleft.iter().any(|m| made.iter().any(|h| m.ends_with(h.as_str()) && m != h)), "pushed again, a helper of a helper: {unleft:?} of {made:?}");
-    let (left, none) = again(made.clone());
-    assert!(none.is_empty(), "leaving the helpers, none made: {none:?}\n{}", left.show());
 }
 
 /// A pushed join hands on only what the cross part reads (p297's `effect`, the 300-file bench): a bound of a variable
@@ -2373,7 +1805,7 @@ lead(d) :- node(_, i, "future_import_statement", _, _), docof(i, d).
 .output late
 late(e) :- refers(_, e), docof(e, d), lead(d).
 "#;
-    let (out, made) = pushed(read(text));
+    let (out, made) = pushed(crossing(read(text), &["refers"]));
     let helpers: Vec<_> = out.rules().filter(|r| { let h = out.rel_name(r.head().rel()); h.starts_with("fl") && h.ends_with("_effect") }).collect();
     assert_eq!(helpers.len(), 1, "effect's join is pushed: {made:?}\n{}", out.show());
     assert_eq!(helpers[0].head().args().count(), 1, "its helper hands on `e` alone:\n{}", out.show());
@@ -2402,7 +1834,7 @@ named(o, x) :- node(_, o, "identifier", _, _), text(o, x), defined(x).
 .output tagged
 tagged(o, x) :- lit(o, s), "Literal" = @rr_node_text_any(s), named(o, x).
 "#;
-    let (out, made) = pushed(read(text));
+    let (out, made) = pushed(crossing(read(text), &["defined"]));
     let helpers: Vec<&String> = made.iter().filter(|m| m.ends_with("_tagged")).collect();
     assert_eq!(helpers.len(), 1, "tagged's component is a helper: {made:?}\n{}", out.show());
     let shown = out.show();
@@ -2427,7 +1859,7 @@ fn a_local_join_can_export_a_node_bound_by_equality() {
     // The version pass alone (0276 step 6: the tree twin it was compared with is gone). `push_equal_columns`'s
     // switch, read as it reads it (the test is compiled in crates that see only `rerail-logic`'s public items).
     let equal_columns = push_equal_columns();
-    let (result, made) = pushed(read(text));
+    let (result, made) = pushed(crossing(read(text), &["excluded"]));
     for m in &made {
         assert!(result.rules().any(|r| reads(&result, r).contains(m)), "{m} is read:\n{}", result.show());
     }
@@ -2462,16 +1894,16 @@ named(f, s) :- uses(f, _), child(p, f, _), node(_, p, "call", _, _), text(p, s).
 "#
         )
     };
-    let made = |c: i64| pushed(read(&program(c))).1;
+    let made = |c: i64| pushed(crossing(read(&program(c)), &["defined"])).1;
     let (before, after) = (made(1), made(2));
     let of = |m: &[String], head: &str| m.iter().find(|r| r.ends_with(&format!("_{head}"))).cloned().unwrap_or_else(|| panic!("{head} in {m:?}"));
     assert_ne!(of(&before, "first"), of(&after, "first"), "the edited rule's helper is renamed");
     assert_eq!(of(&before, "named"), of(&after, "named"), "another rule's is not");
 }
 
-/// A base relation read before it is declared (a tree axis, `rr_inside_<set>`, which lowering declares) has no
-/// location columns of its own, so its reader is cross-file for reading it: the version's split asked for its
-/// columns' types and stopped, on any program with `inside(n, a, "kind")` (ep2's combine).
+/// A base relation read before it is declared (a tree axis, `rr_inside_<set>`, which lowering declares): the version's
+/// split asked for its columns' types and stopped, on any program with `inside(n, a, "kind")` (ep2's combine). An axis
+/// is read off its document's tape, where it is read: its reader is per-file (decision 0729).
 #[test]
 fn the_split_of_a_version_reads_an_undeclared_axis() {
     let text = ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.input node\n\
@@ -2486,8 +1918,7 @@ fn the_split_of_a_version_reads_an_undeclared_axis() {
     }
     let (v, _) = b.finish().unwrap();
     let split = split_of(&v);
-    assert!(!split.local.contains("out"), "{:?}", split.local);
-    assert!(axes.iter().any(|a| split.causes.get("out").is_some_and(|why| why.contains(a.as_str()))), "{:?}", split.causes);
+    assert!(split.local.contains("out"), "an axis is read off the document's tape: {:?}", split.causes);
 }
 
 /// A pushed join the split does not take holds back every rule that reads it in one round, not one reader a round
@@ -2540,7 +1971,6 @@ unsetd(f) :- spare(f, -1).
         assert!(split.local.contains(rel), "{rel}: {:?}", split.causes.get(rel));
     }
     // A root's row is any file's root: its reader joins two documents, the one crossing.
-    assert_eq!(split.crossings.keys().collect::<Vec<_>>(), ["root"], "{:?}", split.crossings);
 }
 
 /// A rule whose comparison of two constants fails derives nothing (`-1 != -1`, a branch the patterns' lowering wrote
@@ -2564,96 +1994,6 @@ mark(at) :- kind(at, "call"), "a" = "b".
     assert!(split.local.contains("rx_at") && split.local.contains("mark"), "{:?}", split.causes);
     assert_eq!(split.locations.get("rx_at").map(|c| &c[..]), Some(&[0, 1][..]), "{:?}", split.locations.get("rx_at"));
     assert_eq!(split.locations.get("mark").map(|c| &c[..]), Some(&[0][..]), "{:?} {:?}", split.locations.get("mark"), split.nullable.get("mark"));
-    assert!(split.crossings.is_empty(), "{:?}", split.crossings);
-}
-
-/// Decision 0686: a flag over every file that only gates per-file work is applied last. `docin(d)` (as
-/// pure-lazy-runtime-purity's `plp_docin`: the candidate files, else every file when there is none) is cross-file, and
-/// every rule reading it reads it at its own document. Each file derives the relations above it twice, once under each
-/// of its values (`flag_copy`), and the cross-file part takes, for each row read outside them, the copy of its
-/// document's value: `inrec`'s copies, `colored`'s, `an`'s and `found`'s are per-file, a negated read of one
-/// (`!colored`), an aggregate over one, and a rule the flag does not gate (`an(n, 2)`) among them. A nullary flag read
-/// directly (`!any()`) is applied last too. A reader of the flag at another document (`remote`, at document 0) keeps
-/// it from being applied last.
-#[test]
-fn a_flag_over_every_file_gating_per_file_work_is_applied_last() {
-    let program = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl doc(d: number, p: symbol, m: symbol)
-.decl docof(n: node, d: number)
-.decl named(n: node, x: symbol)
-.decl option(k: symbol, v: symbol)
-.input node, doc, docof, named, option
-.decl shared(n: node) cross_file
-shared(n) :- named(n, x), named(m, x), n != m.
-.decl cand(d: number)
-cand(d) :- shared(n), docof(n, d).
-.decl any()
-any() :- cand(_).
-.decl docin(d: number)
-docin(d) :- cand(d).
-docin(d) :- doc(d, _, _), !any().
-.decl inrec(n: node)
-inrec(n) :- node(d, n, "def", _, _), docin(d).
-.decl colored(n: node)
-colored(n) :- inrec(n), named(n, "seed").
-colored(m) :- colored(n), node(d, n, _, _, _), node(d, m, "def", _, _), inrec(m).
-.decl an(n: node, s: number)
-an(n, 0) :- colored(n).
-an(n, 1) :- inrec(n), !colored(n).
-an(n, 2) :- option("mode", "src"), node(_, n, "def", _, _).
-.decl found(n: node, s: number)
-found(n, s) :- an(n, s), k = count : { an(n, _) }, k = 1.
-.decl lonely(n: node)
-lonely(n) :- node(_, n, "def", _, _), !any().
-.decl both(n: node)
-both(n) :- found(n, _), shared(n).
-.decl either(n: node)
-either(n) :- found(n, _).
-either(n) :- either(m), shared(n), named(n, x), named(m, x).
-.output found, lonely, both, either
-"#;
-    let v = read(program);
-    let whole = split_of(&v);
-    for r in ["inrec", "colored", "an", "found", "lonely"] {
-        assert!(!whole.local.contains(r), "the case: {r} is cross-file through the flag: {:?}", whole.causes);
-    }
-    let (gated, last) = FileLocal::flags_applied_last(&v).unwrap();
-    let gated = gated.expect("a flag is applied last");
-    let set = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<std::collections::BTreeSet<String>>();
-    assert_eq!(last.flags.get("docin"), Some(&set(&["inrec", "colored", "an", "found"])), "{:?} {:?}", last.flags, last.refused);
-    assert_eq!(last.flags.get("any"), Some(&set(&["lonely"])), "{:?} {:?}", last.flags, last.refused);
-    assert_eq!(last.flags.len(), 2, "{:?}", last.flags);
-    let split = split_of(&gated);
-    for r in ["inrec", "colored", "an", "found", "lonely"] {
-        for b in [false, true] {
-            let copy = flag_copy(r, b);
-            // A copy no rule derives under its value is stated empty: a fact.
-            let derived = gated.rules().any(|q| gated.rel_name(q.head().rel()) == copy);
-            assert!(if derived { split.local.contains(&copy) } else { !split.causes.contains_key(&copy) }, "{copy} is per-file: {:?}", split.causes.get(&copy));
-        }
-    }
-    // Under `docin` false, `inrec` has no rule: it is stated empty, and `an(n, 2)` alone derives.
-    assert!(!gated.rules().any(|r| gated.rel_name(r.head().rel()) == flag_copy("inrec", false)), "inrec under false has no rule");
-    assert!(gated.rules().any(|r| gated.rel_name(r.head().rel()) == flag_copy("an", false)), "an(n, 2) under false");
-    // The outputs keep their names, taken in the cross-file part from the copy of the flag's value.
-    for r in ["found", "lonely"] {
-        assert!(!split.local.contains(r), "{r} is the cross-file part's choice");
-        assert!(gated.rules().filter(|q| gated.rel_name(q.head().rel()) == r).all(|q| reads(&gated, q).iter().any(|x| x == "docin" || x == "any")), "{r} reads the flag");
-    }
-    assert_eq!(split.crossings.keys().collect::<Vec<_>>(), whole.crossings.keys().collect::<Vec<_>>(), "no crossing made");
-    // A rule reading a flag's choice and another cross-file relation is named cross-file by the other: it is so
-    // whatever the flag.
-    assert_eq!(split.causes.get("both").map(String::as_str), Some("reads cross-file shared"), "{:?}", split.causes.get("both"));
-    // And a relation one rule of which reads only a flag's choice, another itself and a cross-file relation: named by
-    // the cross-file relation.
-    assert_eq!(split.causes.get("either").map(String::as_str), Some("reads cross-file shared"), "{:?}", split.causes.get("either"));
-
-    // A reader of the flag at another document than its own: no flag applied last.
-    let remote = format!("{program}.decl remote(n: node)\nremote(n) :- node(_, n, \"def\", _, _), docin(0).\n.output remote\n");
-    let (_, last) = FileLocal::flags_applied_last(&read(&remote)).unwrap();
-    assert!(!last.flags.contains_key("docin"), "{:?}", last.flags);
-    assert!(last.refused.get("docin").is_some_and(|c| c.contains("remote")), "{:?}", last.refused);
 }
 
 /// `core.rerail` and program text `rules` after it, as a version.
@@ -2689,131 +2029,6 @@ resolved(n, s) :- kind(n, "identifier"), text(n, x), nearest(n, s, scope), bound
     for rel in ["rd", "bound", "resolved"] {
         assert!(split.local.contains(rel), "{rel}: {:?}", split.causes);
     }
-    crossings_checked(&programs_of(v).unwrap()).unwrap();
-}
-
-/// A view of values read at values its readers make (`canon_number(t, r) :- num_source(t), …`, `num_source` the
-/// numbers' texts of every file): each reader holds the body of one of `num_source`'s rules, tests and all, at the
-/// value it asks, so `num_source` holds there in the reader's own chunk and the view derived per chunk answers it as
-/// over every file. A reader asking at a value no rule of `num_source` makes in it (a string's text), or one whose
-/// body lacks a rule's test (the `j` suffix), asks of other files' rows: the view and its readers are cross-file.
-#[test]
-fn a_value_view_read_where_its_readers_make_its_values_is_per_file() {
-    let base = r#"
-.decl src(t: symbol)
-src(v) :- kind(e, "float"), text(e, v).
-src(b) :- kind(e, "integer"), text(e, t), match("(?<b>[\\s\\S]*)[jJ]", t).
-.decl canon(t: symbol, r: symbol)
-canon(t, r) :- src(t), r = @replace_all(t, "_", "").
-.decl num(e: node, r: symbol)
-num(e, r) :- kind(e, "float"), text(e, v), canon(v, r).
-num(e, r) :- kind(e, "integer"), text(e, t), match("(?<b>[\\s\\S]*)[jJ]", t), canon(b, r).
-.output num
-"#;
-    let v = with_core(base);
-    let split = split_of(&v);
-    assert!(split.covered.contains("canon") && split.local.contains("num"), "{:?} {:?}", split.covered, split.causes);
-    crossings_checked(&programs_of(v).unwrap()).unwrap();
-    for (other, why) in [
-        ("num(e, r) :- kind(e, \"string\"), text(e, v), canon(v, r).", "a value no rule of src makes in the reader"),
-        ("num(e, r) :- kind(e, \"integer\"), text(e, t), canon(t, r).", "a reader without src's test"),
-    ] {
-        let split = split_of(&with_core(&format!("{base}{other}\n")));
-        assert!(!split.covered.contains("canon") && !split.local.contains("num"), "{why}: {:?}", split.causes);
-    }
-}
-
-/// A view whose rules are a disjunction's branches over two reads (`negate(a, b) :- (number(_, a, _) ;
-/// number(_, _, a)), …`): a reader holding one read covers the other branch too, since both test the head's values
-/// alike. Where the branches test differently (`a != "0"` in one only), the other is not covered: cross-file.
-#[test]
-fn a_views_branches_cover_each_other_where_they_test_alike() {
-    let base = r#"
-.decl val(e: node, a: symbol, b: symbol)
-val(e, a, b) :- kind(e, "pair"), field(e, "l", l), text(l, a), field(e, "r", r), text(r, b).
-.decl neg(a: symbol, b: symbol)
-neg(a, b) :- (val(_, a, _) ; val(_, _, a)), b = cat("-", a).
-.decl out(e: node, x: symbol)
-out(e, x) :- val(e, a, _), neg(a, x).
-.output out
-"#;
-    let v = with_core(base);
-    let split = split_of(&v);
-    assert!(split.covered.contains("neg") && split.local.contains("out"), "{:?} {:?}", split.covered, split.causes);
-    crossings_checked(&programs_of(v).unwrap()).unwrap();
-    let apart = base.replace("(val(_, a, _) ; val(_, _, a))", "(val(_, a, _), a != \"0\" ; val(_, _, a))");
-    assert_ne!(apart, base);
-    let split = split_of(&with_core(&apart));
-    assert!(!split.covered.contains("neg") && !split.local.contains("out"), "{:?}", split.causes);
-}
-
-/// A keyed family of values (`brace_value(v)` and the parse of each format string `v`: `brace_rest(v, r, i)`,
-/// `!brace_bad(v)`, `count : { brace_arg(v, …) }`): each member's rows at a key follow from its root's row there, the
-/// root a file-local relation of one column (`fval(v) :- call_fmt(c, v)`). A reader that
-/// holds the root's row at the key it reads (`call_fmt(c, v)`) reads the family per chunk as over every file,
-/// aggregates included. One that reads it at a value no root rule makes in it (a string's text) does not.
-#[test]
-fn a_keyed_family_read_where_its_root_holds_is_per_file() {
-    let base = r#"
-.decl call_fmt(c: node, v: symbol)
-call_fmt(c, v) :- kind(c, "call"), field(c, "function", f), text(f, v).
-.decl fval(v: symbol)
-fval(v) :- call_fmt(c, v).
-.decl rest(v: symbol, r: symbol, i: number)
-rest(v, v, 0) :- fval(v).
-rest(v, x, i + 1) :- rest(v, r, i), match("[^{]*\\{(?<x>[\\s\\S]*)", r).
-.decl bad(v: symbol)
-bad(v) :- rest(v, r, _), contains("}}", r).
-.decl ok(v: symbol)
-ok(v) :- fval(v), !bad(v).
-.decl pieces(c: node, n: number)
-pieces(c, n) :- call_fmt(c, v), ok(v), n = count : { rest(v, _, _) }.
-.output pieces
-"#;
-    let split = split_of(&with_core(base));
-    assert!(split.local.contains("fval"), "{:?}", split.causes);
-    for rel in ["rest", "bad", "ok"] {
-        assert!(split.covered.contains(rel), "{rel}: {:?} {:?}", split.covered, split.causes);
-    }
-    assert!(split.local.contains("pieces"), "{:?}", split.causes);
-    let other = format!("{base}.decl odd(c: node)\nodd(c) :- kind(c, \"string\"), text(c, v), ok(v).\n.output odd\n");
-    let split = split_of(&with_core(&other));
-    assert!(!split.covered.contains("ok") && !split.local.contains("odd"), "{:?}", split.causes);
-}
-
-/// Decision 0680: a keyed family's reads at one key place one document, a negated one where a positive one holds
-/// the key: its members joined at the key are per-file, read or not. Two families at one key are not.
-#[test]
-fn a_keyed_familys_reads_at_one_key_are_one_document() {
-    // The shape of `%`-format parsing (`pct_*`): a root of one file's values, members recursive through each other,
-    // and members joining two of the family at the key, one by a negated read. Nothing reads `conv` or `stuck`.
-    let base = r#"
-.decl call_fmt(c: node, v: symbol)
-call_fmt(c, v) :- kind(c, "call"), field(c, "function", f), text(f, v).
-.decl pv(v: symbol)
-pv(v) :- call_fmt(_, v).
-.decl rest(v: symbol, r: symbol, i: number)
-.decl spec(v: symbol, i: number, k: symbol, r: symbol)
-rest(v, v, 0) :- pv(v).
-rest(v, r, i + 1) :- spec(v, i, _, r).
-spec(v, i, k, x) :- rest(v, r, i), match("%(?<k>[a-z])(?<x>[\s\S]*)", r).
-.decl conv(v: symbol, i: number, k: symbol)
-conv(v, i, k) :- spec(v, i, k, _), rest(v, r, i), contains("%", r).
-.decl stuck(v: symbol, i: number)
-stuck(v, i) :- rest(v, r, i), contains("%", r), !spec(v, i, _, _).
-.decl bad(c: node)
-bad(c) :- call_fmt(c, v), stuck(v, _).
-.output bad
-"#;
-    let split = split_of(&with_core(base));
-    for rel in ["pv", "rest", "spec", "conv", "stuck", "bad"] {
-        assert!(split.local.contains(rel), "{rel}: {:?}", split.causes);
-    }
-    assert!(split.crossings.is_empty(), "{:?}", split.crossings);
-    // Two families at one key are two documents: a string of one file's calls and of another's attributes.
-    let other = format!("{base}.decl av(v: symbol)\nav(v) :- kind(a, \"attribute\"), text(a, v).\n.decl both(v: symbol)\nboth(v) :- pv(v), av(v).\n.output both\n");
-    let split = split_of(&with_core(&other));
-    assert!(!split.local.contains("both"), "{:?}", split.causes);
 }
 
 /// Decision 0680: a relation of values derived from one file's rows each (`pv(v) :- call_fmt(_, v)`, a union) is
@@ -2833,10 +2048,6 @@ upper(v) :- pv(v), match("[A-Z]+", v).
     for rel in ["pv", "upper"] {
         assert!(split.local.contains(rel), "{rel}: {:?}", split.causes);
     }
-    // A string's text joined with the calls' values of any file: two documents, cross-file and declared.
-    let other = format!("{base}.decl named(s: node)\nnamed(s) :- kind(s, \"string\"), text(s, v), upper(v).\n.output named\n");
-    let split = split_of(&with_core(&other));
-    assert!(!split.local.contains("named"), "{:?}", split.causes);
 }
 
 
@@ -2861,14 +2072,14 @@ fn a_node_carried_into_the_cross_file_part_is_named() {
 def_name(n, s) :- node(_, n, "def", _, _), text(n, s).
 .decl ref_name(n: node, s: symbol)
 ref_name(n, s) :- node(_, n, "ref", _, _), text(n, s).
-.decl target(r: node, d: node) cross_file
+.decl target(r: node, d: node)
 target(r, d) :- ref_name(r, s), def_name(d, s).
 .decl callee(d: node)
 callee(d) :- target(_, d).
 .decl uncalled(d: node)
 uncalled(d) :- def_name(d, _), !callee(d).
 .output uncalled
-.decl resolved(s: symbol) cross_file
+.decl resolved(s: symbol)
 resolved(s) :- ref_name(_, s), def_name(_, s).
 .decl unresolved(r: node)
 unresolved(r) :- ref_name(r, s), !resolved(s).
@@ -2878,13 +2089,13 @@ placed(n) :- resolved(s), def_name(n, s).
 .decl used_def(n: node)
 used_def(n) :- placed(n), node(_, n, _, _, _).
 .output used_def
-.decl keyed(k: number) cross_file
+.decl keyed(k: number)
 keyed(k) :- def_name(d, s), ref_name(_, s), k = d + 1.
-.decl in_node_doc(d: number) cross_file
+.decl in_node_doc(d: number)
 in_node_doc(d) :- def_name(n, s), ref_name(_, s), d = @doc(n).
 .decl def_doc(d: number, s: symbol)
 def_doc(d, s) :- def_name(n, s), d = @doc(n).
-.decl in_doc(d: number) cross_file
+.decl in_doc(d: number)
 in_doc(d) :- def_doc(d, s), ref_name(_, s).
 .decl key_doc(k: number, d: number)
 key_doc(k, d) :- keyed(k), in_doc(d), in_node_doc(d).
@@ -2895,7 +2106,7 @@ counted(s) :- key_doc(_, _), resolved(s).
 sig_at(n, f) :- text(n, f), types__sig(f, n).
 .output sig_at
 "#;
-    let version = read(text);
+    let version = crossing(read(text), &["target", "resolved", "keyed", "in_node_doc", "in_doc"]);
     let p = unrefused(Arc::clone(&version));
     let named: std::collections::BTreeMap<&str, &str> = p.nodes.iter().map(|c| (c.rel.as_str(), c.why.as_str())).collect();
     assert!(named.get("target").is_some_and(|w| w.contains("target.r") && w.contains("target.d") && w.contains("reads ref_name's column 0")), "{named:#?}");
@@ -2931,9 +2142,9 @@ fn a_node_path_crosses_and_the_node_it_decodes_is_named() {
 def_path(@node_path(n), s) :- node(_, n, "def", _, _), text(n, s).
 .decl ref_name(n: node, s: symbol)
 ref_name(n, s) :- node(_, n, "ref", _, _), text(n, s).
-.decl target(p: node_path) cross_file
+.decl target(p: node_path)
 target(p) :- def_path(p, s), ref_name(_, s).
-.decl decoded(n: node) cross_file
+.decl decoded(n: node)
 decoded(n) :- target(p), n = @path_node(p).
 .decl hit(p: node_path)
 hit(p) :- target(p).
@@ -2941,7 +2152,7 @@ hit(p) :- target(p).
 .decl seen(n: node)
 seen(n) :- decoded(n), node(_, n, _, _, _).
 .output seen
-.decl decoded_in_head(n: node) cross_file
+.decl decoded_in_head(n: node)
 decoded_in_head(@path_node(p)) :- target(p).
 .decl seen2(n: node)
 seen2(n) :- decoded_in_head(n), node(_, n, _, _, _).
@@ -2949,7 +2160,7 @@ seen2(n) :- decoded_in_head(n), node(_, n, _, _, _).
 "#;
     // A decoded node is a node id in the cross-file part: the split refuses it (decision 0677), naming each, and the
     // report is read from the split short of that.
-    let v = read(text);
+    let v = crossing(read(text), &["target", "decoded", "decoded_in_head"]);
     let refused = programs_of(Arc::clone(&v)).err().unwrap();
     assert!(refused.contains("  decoded: holds a node in decoded.n") && !refused.contains("  target:"), "{refused}");
     let p = unrefused(v);

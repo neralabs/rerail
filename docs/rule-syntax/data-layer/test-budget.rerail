@@ -73,42 +73,43 @@ lb_in(d, n) :- doc(d, _, _), n = count : { lb_function(f), docof(f, d) } + count
 .decl base_sig(s: symbol)
 .input base_sig(IO=json, filename=".test-budget-baseline.json", path="/_metadata/signature")
 
-// counts.get(key, 0): an absent count is 0, in the message and in the comparison.
-.decl total(n: number)
+// counts.get(key, 0): an absent count is 0, in the message and in the comparison. The baseline's counts are the run's
+// (an artifact's file, no document's), so they are the cross part's (decision 0729 rule 3), with the findings.
+.decl total(n: number) cross_file
 total(n) :- base_total(n).
 total(0) :- file(".test-budget-baseline.json"), !base_total(_).
-.decl skipped(n: number)
+.decl skipped(n: number) cross_file
 skipped(n) :- base_skipped(n).
 skipped(0) :- file(".test-budget-baseline.json"), !base_skipped(_).
-.decl signed_ok()
+.decl signed_ok() cross_file
 signed_ok() :- base_sig(s), s != "", total(t), skipped(k),
     m = cat("{\"total_skipped\": ", to_string(k), ", \"total_tests\": ", to_string(t), "}"),
     count : { nera_key(key), @ed25519_ok(key, m, s) = 1 } > 0.
 
 // The script's three early returns, in its order; each is the whole report. A malformed file reads as missing
 // (load_baseline returns None).
-.violation missing_baseline(at: node) "test budget baseline file not found"
+.violation missing_baseline(at: node) cross_file "test budget baseline file not found"
 missing_baseline(@place(".test-budget-baseline.json", 1)) :- !file(".test-budget-baseline.json").
 missing_baseline(@place(".test-budget-baseline.json", 1)) :- input_error(".test-budget-baseline.json", k, _),
     k != "missing".
-.violation unsigned_baseline(at: node) "test budget baseline has no signature"
+.violation unsigned_baseline(at: node) cross_file "test budget baseline has no signature"
 unsigned_baseline(@place(".test-budget-baseline.json", 1)) :- file(".test-budget-baseline.json"),
     !input_error(".test-budget-baseline.json", _, _), count : { base_sig(s), s != "" } = 0.
-.violation invalid_signature(at: node) "test budget baseline signature is invalid"
+.violation invalid_signature(at: node) cross_file "test budget baseline signature is invalid"
 invalid_signature(@place(".test-budget-baseline.json", 1)) :- base_sig(s), s != "", !signed_ok().
 .gate missing_baseline, unsigned_baseline, invalid_signature
 
 // The ceiling, from a verified baseline only. The drop is measured against the observed total, the sum of
 // by_directory when it is a non-empty object of numbers, since the signed ceiling may be set higher on purpose.
-.decl ceiling(n: number)
+.decl ceiling(n: number) cross_file
 ceiling(n) :- signed_ok(), total(n).
-.decl observed(n: number)
+.decl observed(n: number) cross_file
 observed(n) :- ceiling(_), count : { base_dir(_, _) } > 0, n = sum c : { base_dir(_, c) }.
 observed(n) :- ceiling(n), count : { base_dir(_, _) } = 0.
 
 // ---- 4. the findings ---------------------------------------------------------------------------------------------
 // One code, budget_exceeded, at the baseline's first line; the message says which case.
-.violation budget_exceeded(at: node, why: symbol) "{why}"
+.violation budget_exceeded(at: node, why: symbol) cross_file "{why}"
 // The static bound is over: the script reports this without running pytest. This rule does not read the
 // artifact, so it reports on a laptop too.
 budget_exceeded(@place(".test-budget-baseline.json", 1), why) :- static_tests(n), ceiling(c), n > c,
@@ -125,7 +126,7 @@ budget_exceeded(@place(".test-budget-baseline.json", 1), why) :- collected_total
 
 // A failed collection fails the check, as the script exits 1. Not when the static bound is already over:
 // the script would not have collected.
-.violation collection_failed(at: node, why: symbol) "pytest collection failed: {why}"
+.violation collection_failed(at: node, why: symbol) cross_file "pytest collection failed: {why}"
 collection_failed(@place(".test-budget-baseline.json", 1), why) :-
     input_error("artifact:test_collection", "failed", why), ceiling(c), static_tests(n), n <= c.
 

@@ -26,6 +26,7 @@
 //!   `strata.txt`: what each stratum a captured launch ran made, by its identity across runs (a label's last word):
 //!   the scalar replay runs the run again with the scalar joins and compares its strata's (`setfix::replay`).
 
+use rerail_accel_gpu::gpu::join::Held;
 use rerail_device::device::Buffer;
 use rerail_reads::views::ViewDir;
 use std::collections::HashMap;
@@ -105,6 +106,9 @@ struct Region {
     source: String,
     /// Whether the launch may write it: its bytes after it are kept too.
     written: bool,
+    /// Its first bytes its holder wrote before the launch (`Held::written`; a block's, all): a word past them is a
+    /// previous lease's, never read as an address (every kernel writes its scratch before reading it).
+    held: usize,
 }
 
 impl Region {
@@ -135,13 +139,13 @@ pub(in crate::code_rule_dsl) struct Pending {
 
 /// The program's own buffers a launch binds, in `join_run`'s order, and the rest it reaches.
 pub(in crate::code_rule_dsl) struct Reached<'a> {
-    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer); 10],
+    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Held); 10],
     /// The words of its own buffers that hold addresses by their structures: each its buffer's role and offset.
     pub(in crate::code_rule_dsl) typed: Vec<(&'static str, u64)>,
     /// The addresses its jobs reach (`Job::reach`): a word of its parameters (`hold`) that holds one is an address.
     pub(in crate::code_rule_dsl) reached: &'a [u64],
-    pub(in crate::code_rule_dsl) top: Option<&'a Buffer>,
-    pub(in crate::code_rule_dsl) holds: Vec<&'a Buffer>,
+    pub(in crate::code_rule_dsl) top: Option<&'a Held>,
+    pub(in crate::code_rule_dsl) holds: Vec<&'a Held>,
     pub(in crate::code_rule_dsl) text: Option<&'a Buffer>,
     pub(in crate::code_rule_dsl) table: Option<&'a Buffer>,
     /// Blocks and leases its jobs reach by address, each with whether it is written.
@@ -281,7 +285,7 @@ const DIR_SPANS: [(usize, usize); 3] = [(16, 8), (32, 1), (48, 8)];
 fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {
     let name = format!("r{n}");
     if p.kind == 0 {
-        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w });
+        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, held: p.end - p.start });
     }
     // Its used bytes: its top, or past it where it was laid out by its own writes, not bumped (an atoms block's
     // directory and atoms: its top its header's), to its last written page.
@@ -298,17 +302,17 @@ fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n
             source
         }
     };
-    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w })
+    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, held: len })
 }
 
-/// A buffer of the program's own as a region (`<name>.zst`), once.
-fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer) {
+/// A buffer of the program's own as a region (`<name>.zst`), once, its first `held` bytes its holder's.
+fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer, held: usize) {
     let (base, len) = (b.contents() as usize, b.length() as usize);
     if len == 0 || regions.iter().any(|r| r.base == base && r.len == len) {
         return;
     }
     let dev = b.device_address().map_or(base, |a| a as usize);
-    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true });
+    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true, held: held.min(len) });
 }
 
 /// The region whose device range holds `a`.
@@ -327,19 +331,19 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     rerail_blocks::mapped::make_folder(&cfg.dir.join("blocks"))?;
     let mut regions: Vec<Region> = Vec::new();
     for (role, b) in reach.binds {
-        own(&mut regions, role.to_owned(), role, b);
+        own(&mut regions, role.to_owned(), role, &b.buffer, b.written());
     }
     if let Some(t) = reach.top {
-        own(&mut regions, "top".into(), "top", t);
+        own(&mut regions, "top".into(), "top", &t.buffer, t.written());
     }
     for (i, h) in reach.holds.iter().enumerate() {
-        own(&mut regions, format!("hold{i}"), "hold", h);
+        own(&mut regions, format!("hold{i}"), "hold", &h.buffer, h.written());
     }
     if let Some(t) = reach.text {
-        own(&mut regions, "text".into(), "text", t);
+        own(&mut regions, "text".into(), "text", t, t.length() as usize);
     }
     if let Some(t) = reach.table {
-        own(&mut regions, "table".into(), "table", t);
+        own(&mut regions, "table".into(), "table", t, t.length() as usize);
     }
     // Its words that hold addresses (region, offset): its table of bases's (decision 0737), where every reference its
     // records hold resolves. No other word is read as one: a pair of 32-bit values may look like an address inside a
@@ -355,7 +359,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // The blocks and leases its jobs reach (each buffer with its host and device addresses), and those its words
     // reach: a word holds a device address, the host's only where the device's memory is the host's (the CPU
     // device's), where the ledger finds what holds it.
-    let identity = reach.binds[0].1.device_address().is_none_or(|a| a as usize == reach.binds[0].1.contents() as usize);
+    let identity = reach.binds[0].1.buffer.device_address().is_none_or(|a| a as usize == reach.binds[0].1.buffer.contents() as usize);
     let mut targets: Vec<(usize, usize, bool)> = reach.uses.iter().map(|(b, w)| (b.contents() as usize, b.device_address().map_or(b.contents() as usize, |a| a as usize), *w)).collect();
     if identity {
         targets.extend(refs.iter().map(|&(i, o)| word(&regions[i], o)).chain(reach.reached.iter().map(|&a| a as usize)).filter(|&a| a >= 1 << 32).map(|a| (a, a, false)));
@@ -514,12 +518,25 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // which a replay would read or write in the engine's memory. A capture holds none.
     let bound: std::collections::HashSet<(usize, usize)> = refs.iter().copied().collect();
     let mut unbound = 0u64;
+    // Each region's unbound words: their count, and the first few as (offset, the region they point into).
+    let mut unbound_in: Vec<(usize, u64, Vec<(usize, usize)>)> = Vec::new();
     for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts") {
         for (at, n) in r.runs() {
-            for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
+            for o in (at.next_multiple_of(8)..(at + n).min(r.held) / 8 * 8).step_by(8) {
                 let a = word(r, o);
-                if a >= 1 << 32 && !bound.contains(&(i, o)) && regions.iter().any(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len) {
+                if a < 1 << 32 || bound.contains(&(i, o)) {
+                    continue;
+                }
+                if let Some(t) = regions.iter().position(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len) {
                     unbound += 1;
+                    if unbound_in.last().is_none_or(|u| u.0 != i) {
+                        unbound_in.push((i, 0, Vec::new()));
+                    }
+                    let u = unbound_in.last_mut().expect("its entry");
+                    u.1 += 1;
+                    if u.2.len() < 4 {
+                        u.2.push((o, t));
+                    }
                 }
             }
         }
@@ -547,6 +564,10 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     for (i, n, some) in &unresolved_in {
         let some: Vec<String> = some.iter().map(|(o, a)| format!("{o}:{a:#x}")).collect();
         writeln!(w, "unresolved_in {} {n} {}", regions[*i].name, some.join(" "))?;
+    }
+    for (i, n, some) in &unbound_in {
+        let some: Vec<String> = some.iter().map(|&(o, t)| format!("{o:#x}:{}", regions[t].name)).collect();
+        writeln!(w, "unbound_in {} {n} {}", regions[*i].name, some.join(" "))?;
     }
     for l in labels {
         writeln!(w, "label {} {} {} {:016x} {}", l.shape, l.rule.replace(' ', "_"), l.work, l.stratum, l.records)?;

@@ -306,10 +306,10 @@
 .decl reference_def(n: node, s: symbol) extensible  // derived only by python/references-defs.rerail (`rr::DERIVED_BY`)
 // reference_edge(f, g, "self"): definition f's body refers to definition g, here as `self.g`, f and g their
 // symbols; via is how: name, bare, unqualified, self, super, field, param_type, late or sibling.
-.decl reference_edge(src: symbol, dst: symbol, via: symbol) extensible  // as reference_def, by the graph's file
+.decl reference_edge(src: symbol, dst: symbol, via: symbol) cross_file staged extensible  // as reference_def, by the graph's file
 // reference_open(f): definition f refers to something no static name denotes, or f's file does not parse: what f
 // reaches is not all known.
-.decl reference_open(s: symbol) extensible  // as reference_edge
+.decl reference_open(s: symbol) cross_file staged extensible  // as reference_edge
 // All three are rules, not inputs (decision 0483): a program that reads them includes python/references.rerail, which
 // derives the graph, or python/references_w.rerail, W's Rust graph (`RERAIL_REFERENCES`); both include
 // python/references-defs.rerail, which derives reference_def. Those files alone may add to them (`rr::DERIVED_BY`,

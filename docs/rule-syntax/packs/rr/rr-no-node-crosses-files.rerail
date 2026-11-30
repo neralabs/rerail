@@ -28,42 +28,47 @@
 // each finding is made in its clause's own file. No relation of nodes reads one of them through a recursion.
 
 // ---- what the declarations say (names) -------------------------------------------------------------------------
+// Each a relation of names over every file's declarations, `cross_file staged` (decision 0729 rule 4): a stage makes
+// it from each file's rows, and the per-file rules below read it as a route. Undeclared, each was one file's, and a
+// relation another file declares with a node (`provider(o: node)` in a react pack) was taken for one of no location.
 
 // node_col(rel, i): rel's column i is declared a node, line, match or token.
-.decl node_col(rel: symbol, i: number)
+.decl node_col(rel: symbol, i: number) cross_file staged
 node_col(rel, i) :- (kind(d, "declaration") ; kind(d, "violation_declaration")), field(d, "name", n), text(n, rel),
     field(d, "columns", cl), child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t),
     (t = "node" ; t = "line" ; t = "match" ; t = "token").
 
 // holds_node(rel): some column of rel is one.
-.decl holds_node(rel: symbol)
+.decl holds_node(rel: symbol) cross_file staged
 holds_node(rel) :- node_col(rel, _).
 
-// located_col(rel): some column of rel is a node, or a document key (a number named `d`, `doc` or `document`, as
-// the libraries name them): a read of it can be placed. Any number was too loose: `holds(rel, i, k)`'s `i` is a
-// column's index, and its recursion was not found.
-.decl located_col(rel: symbol)
+// located_col(rel): some column of rel is a node, or a document key: a column of type `doc` (decision 0729 rule 1),
+// or a number named `d`, `doc` or `document`, as the libraries named them before it: a read of it can be placed. Any
+// number was too loose: `holds(rel, i, k)`'s `i` is a column's index, and its recursion was not found.
+.decl located_col(rel: symbol) cross_file staged
 located_col(rel) :- holds_node(rel).
+located_col(rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel), field(d, "columns", cl), child(cl, col, _),
+    field(col, "type", ty), field(ty, "name", tn), text(tn, "doc").
 located_col(rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel), field(d, "columns", cl), child(cl, col, _),
     field(col, "type", ty), field(ty, "name", tn), text(tn, "number"), field(col, "name", cn), text(cn, x),
     (x = "d" ; x = "doc" ; x = "document").
 
 // input_rel(rel): a `.input` directive names rel.
-.decl input_rel(rel: symbol)
+.decl input_rel(rel: symbol) cross_file staged
 input_rel(rel) :- kind(io, "io_directive"), text(io, s), match("\\s*\\.input\\b.*", s), child(io, r, _), kind(r, "io_relation"),
     text(r, rel).
 
 // nowhere_input(rel): an input none of whose columns places a row (`npm_ignored(path: symbol)`): every reader of it
 // reads it with no location. Not core.rerail's own (`option`, `unset`, `file`, …): the run binds those once, as
 // constants or functions, and a rule reading one joins no document by it.
-.decl nowhere_input(rel: symbol)
+.decl nowhere_input(rel: symbol) cross_file staged
 nowhere_input(rel) :- input_rel(rel), kind(d, "declaration"), field(d, "name", n), text(n, rel), !located_col(rel),
     !core_decl(rel), !bound_by_run(rel).
 // bound_by_run(rel): an input the run binds once beside every chunk, as core's are, though a library declares it:
 // the selected tree (`phased::SELECTION`), the host's grammar registry, a program image's kind sets (`view::Given`).
-.decl bound_by_run(rel: symbol)
+.decl bound_by_run(rel: symbol) cross_file staged
 bound_by_run("git_inventory_selection"). bound_by_run("git_inventory_host_registry"). bound_by_run("img_kindset").
-.decl core_decl(rel: symbol)
+.decl core_decl(rel: symbol) cross_file staged
 core_decl(rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel), docof(d, f), doc(f, p, _),
     match("(?:.*/)?core\\.rerail", p).
 
@@ -99,20 +104,23 @@ reach(f, y, x) :- unplaced_read(f, y), reads_in(f, y, x).
 reach(f, y, x) :- reach(f, y, z), reads_in(f, z, x).
 
 // declared(rel): a `.decl` names rel (an undeclared name is a library's or an error, which the checker reports).
-.decl declared(rel: symbol)
+.decl declared(rel: symbol) cross_file staged
 declared(rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel).
 
 // plain_node_col(rel, i): node_col from a `.decl`: a relation a rule reads on, not a finding (a finding's `@place`
 // is placed by its path, as `.violation` says).
-.decl plain_node_col(rel: symbol, i: number)
+.decl plain_node_col(rel: symbol, i: number) cross_file staged
 plain_node_col(rel, i) :- node_col(rel, i), kind(d, "declaration"), field(d, "name", n), text(n, rel).
 
 // ---- the findings (each in its clause's file) ------------------------------------------------------------------
 
 .violation cross_node(at: node, rel: symbol) code "RR301"
     "`{rel}` is declared cross_file and holds a node, line, match or token (decision 0727): derive a relation of names in the cross part, and join the file's nodes to it in a per-file rule"
+// The declaration's own columns: by name, a `cross_file` relation was charged with another file's node column of the
+// same name (`declared` here, `declared(…, n: node)` elsewhere).
 cross_node(q, rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel), child(d, q, _), kind(q, "identifier"),
-    text(q, "cross_file"), q != n, node_col(rel, _).
+    text(q, "cross_file"), q != n, field(d, "columns", cl), child(cl, col, _), field(col, "type", ty), field(ty, "name", tn),
+    text(tn, t), (t = "node" ; t = "line" ; t = "match" ; t = "token").
 
 .violation place_in_node(at: node, rel: symbol, i: number) code "RR302"
     "`@place` in `{rel}`'s column {i}, declared a node: a place names no document, so the relation is moved to the cross-file part with its nodes (decision 0727). Keep the rule's node there, or give the place a relation of its own"

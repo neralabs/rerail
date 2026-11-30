@@ -1376,6 +1376,11 @@ impl<L: Layout> Parser<'_, L> {
         self.id()?;
         self.field(Field::Name);
         self.columns()?;
+        // `cross_file` (decision 0729 rule 3): its findings are the run's, as a `.decl`'s qualifier says.
+        if self.is_word_at(0, b"cross_file") {
+            self.bump_as(Kind::Identifier);
+            self.field(Field::Modifier);
+        }
         loop {
             if self.is_id(W_CODE) && self.kind_at(1) == STR {
                 self.implied();

@@ -194,14 +194,22 @@ impl<'v> Printer<'v> {
         let builtin = BUILTINS.contains(&rel) && !self.v.declares(rel);
         // An engine read the program does not derive (a T program derives its own `docof`) by its typed name.
         let derived = self.v.rel(rel).is_some_and(|r| self.v.heads(r).next().is_some());
+        // A regex read over a place (`match_all(re, x, m)`, `match_group`): the lowering holds `line_regex_match`'s and
+        // `node_regex_match`'s alike, and the untyped name is refused (0724 §4). It prints by its subject's type
+        // (`line_regex_match`), else by the typed name that takes any place (`place_regex_match`).
+        let regex = match rel {
+            "match_all" if a.arity() == 3 => Some("place_regex_match"),
+            "match_group" => Some("place_regex_group"),
+            _ => None,
+        };
         let name = match super::place_type::printed_name(rel).filter(|_| !derived) {
             Some(typed) => typed.to_owned(),
-            // Over a place a regex is typed by its subject's type (decision 0724 §4): `line_regex_match` lowers to
-            // `match_all`, which a `.rerail` program may not write over a place.
-            None if builtin => match self.subject_type(r, a) {
-                Some(t) => format!("{t}_regex_{}", if rel == "match_all" { "match" } else { "group" }),
-                None => rel.to_owned(),
+            None if builtin => match (self.subject_type(r, a), regex) {
+                (Some(t), Some(_)) => format!("{t}_regex_{}", if rel == "match_all" { "match" } else { "group" }),
+                (None, Some(any)) => any.to_owned(),
+                _ => rel.to_owned(),
             },
+            None if regex.is_some() && !derived => regex.unwrap_or_default().to_owned(),
             None => relation(rel),
         };
         Ok(format!("{bang}{name}({})", self.args(r, a)?))
@@ -399,6 +407,7 @@ fn print_written(v: &Version) -> Result<String, Error> {
     }
     let lattice = ProgramFields::lattice(v);
     let tapes = ProgramFields::tapes(v);
+    let docs = ProgramFields::docs(v);
     // A relation's qualifiers the source states (`.decl r(…) cross_file`, decision 0652; 0099's `inline`, …), so the
     // text reads back as the version: the words a pass adds (`strategy`, a part's) are not source and stay out.
     let qualifiers = ProgramFields::qualifiers(v);
@@ -430,6 +439,7 @@ fn print_written(v: &Version) -> Result<String, Error> {
                 // `core.rerail`'s `docof` over every place stays an input (`lower::projections`).
                 _ if i == 0 && name == "docof" && inputs.iter().any(|r| r == "docof") => printed.push(format!("{c}: place")),
                 _ if tapes.get(&name).is_some_and(|cols| cols.contains(&i)) => printed.push(format!("{c}: tape")),
+                _ if docs.get(&name).is_some_and(|cols| cols.contains(&i)) => printed.push(format!("{c}: doc")),
                 // A program's own place column: the lowering holds every place as a node (`lower::ty`, decision 0724
                 // §3), so which place it held is not known here; `place` lowers to the same column, and the type check
                 // takes it for the one type its rows' other columns give.

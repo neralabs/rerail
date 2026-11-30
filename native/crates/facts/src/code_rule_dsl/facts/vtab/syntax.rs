@@ -617,28 +617,18 @@ impl LongTexts {
     }
 
     /// Node `n`'s value as W reads it (`value(n, v)`, the plain reading), read off its document's tape: the
-    /// document's values are read at its first request, and only those asked for are interned. None for a node with no
+    /// document's values are read once, interned, into its projection's block (`tape_rows::values`), the run the
+    /// device reads too (`view_value`). None for a node with no
     /// value, a document of a language W reads no values of (its literals are `rr_value_lit`'s), or one not in the
     /// batch. It answers `value`'s requests (decision 0174).
     pub fn value_any(&self, n: i64) -> Option<String> {
-        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
-        let i = doc;
-        let p = &self.batch.docs[i];
-        let valued = self.batch.valued.get(i)?.as_ref()?;
-        let local = p.local_of(low)?;
-        let values = valued.values.get_or_init(|| {
-            let mut values = HashMap::new();
-            if let (Some(reader), Some((tape, file))) = (crate::code_rule_dsl::facts::core::value_reader(), &self.batch.docs.input(i).tape) {
-                reader.values(&in_batch(tape, self.batch.docs.cache()), file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
-                    let local = p.local_of_node(ordinal);
-                    if !followed && local != NONE && let Some(v) = v {
-                        values.insert(local, v);
-                    }
-                });
-            }
-            values
-        });
-        values.get(&local).cloned()
+        let (i, low) = self.batch.cell_at(n, &mut 0)?;
+        let local = self.batch.docs[i].local_of(low)?;
+        let atom = *tape_rows::values(&self.batch, i)?.get(local as usize)?;
+        if atom == NONE {
+            return None;
+        }
+        self.batch.atoms.value(atom).ok().flatten()
     }
 
     /// Node `n`'s preorder key, `node_order(n, k)`'s `k` (`view_reads::Doc::order_row`): its document's key and its
@@ -919,12 +909,10 @@ impl<S: Source + ?Sized> PythonBatch for S {
 /// derives it.
 pub const VALUE_REQ: &str = "rr_value_req";
 
-/// The values W reads off a document's tape (`ValueReader`), read at the first request.
-pub(crate) struct Valued {
-    /// Read off its document's tape at the first request (`value_any`): the document is made by then (its node's
-    /// projection is read), and a pending one is not made for it before (Q332).
-    values: OnceLock<HashMap<u32, String>>,
-}
+/// A document whose values W reads off its tape (`ValueReader`): its values are its projection's derived column
+/// (`tape_rows::values`), read at the first request or before a device reads its entry (`tape_rows::derive`); the
+/// document is made by then (its node's projection is read), and a pending one is not made for it before (Q332).
+pub(crate) struct Valued;
 
 /// The relation a program's guest settings are facts of (`.on guest_error`; decision 0055; `.guests` is retired, 0523):
 /// `guest_policy("errors" | "errors:GRAMMAR", "skip" | "partial")`.
@@ -1539,6 +1527,14 @@ impl Numbering {
         let (p, _) = self.p.as_ref()?;
         p.local_of(low).filter(|&l| l < p.len())
     }
+    /// The path (decision 0722) of the node whose id's low 32 bits are `low`, in the document at `path`, as its parts
+    /// (`DocPaths::spelled`): what names it whatever an edit above it renumbered. `None` where ids are not by
+    /// definition, or no path reaches the node.
+    pub fn node_path(&self, path: &str, low: u32) -> Option<(String, u64)> {
+        let (p, dialect) = self.p.as_ref()?;
+        let x = p.node(self.local(low)?);
+        paths::DocPaths::new(p, dialect, path)?.spelled(p, dialect, x)
+    }
     /// The node whose id's low 32 bits are `low`: its local id, core id and kind.
     pub fn at(&self, low: u32) -> Option<(u32, u32, &'static str)> {
         let (p, dialect) = self.p.as_ref()?;
@@ -1764,20 +1760,24 @@ impl Dialect {
         let values = crate::code_rule_dsl::language::base(crate::code_rule_dsl::language::Family::of(dialect)).reads_values();
         let names: Vec<&'static str> = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).unwrap_or("")).collect();
         let classes = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(Class::Other, Class::of)).collect();
-        let granule_kinds = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(0, granules::kind_flags)).collect();
+        let family = Family::of(from_tape_tag(tag).and_then(crate::code_rule_dsl::language::label));
+        let granule_kinds = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(0, |kind| granules::kind_flags(kind) | core_rr::name_flags(family, kind))).collect();
         let canonical: Vector<u16> = (0..catalog.kind_count() as u16)
             .map(|k| match catalog.kind_name(k) {
                 Some(name) if catalog.kind_is_named(k) => Some(catalog.kind_id(name)).filter(|&c| c != 0).unwrap_or(k),
                 _ => k,
             })
             .collect();
-        let family = Family::of(from_tape_tag(tag).and_then(crate::code_rule_dsl::language::label));
         let grammar = crate::code_rule_dsl::tape::tokens::TokenGrammar::of_dialect(dialect);
         let path_tables = crate::code_rule_dsl::language::base(crate::code_rule_dsl::language::Family::of(dialect)).path_tables();
         let paths = paths::Codes::new(path_tables, &names, &|f| catalog.field_id(f), catalog.field_count());
         Ok(Self { tag, family, catalog, names, classes, granule_kinds, operator: catalog.field_id("operator"), operators: catalog.field_id("operators"), canonical, values, paths, path_tables, grammar })
     }
     /// What kind code `code` is to the granules (`granules::kind_flags`); ERROR and an unknown code are nothing.
+    /// Its language's family (`core_rr::name_flags`' and `literal`'s).
+    pub fn family(&self) -> Family {
+        self.family
+    }
     pub fn granule_kind(&self, code: u16) -> u8 {
         self.granule_kinds.get(usize::from(code)).copied().unwrap_or(0)
     }
@@ -2889,8 +2889,10 @@ pub struct Batch {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     kind_table: OnceLock<u64>,
     /// For each tape tag of `kinds`, its codes' granule flags by tape code, a byte each, in the batch's block, made where
-    /// its program reads `def_unit` (`tape_rows::unit_flags`): every document's entry of the tag points at them.
-    unit_flags: Vec<(u8, OnceLock<Option<Cells<u8>>>)>,
+    /// its program reads `def_unit`, `name` or `op_at` (`tape_rows::unit_flags`): every document's entry of the tag
+    /// points at them. Two bytes a code: its kind's granule and `name` flags, and `KIND_OPERATOR` for a code of its
+    /// language's `operator` or `operators` field.
+    unit_flags: Vec<(u8, OnceLock<Option<Cells<u16>>>)>,
     /// The `field` view's rows by field (decision 0706 E4), built ahead of the seed scans of a field (`field(_, #f, _)`)
     /// in one walk of every document's fielded nodes, when the run has seen a chunk's scans walk them for several
     /// fields (`Source::build_value_index`). None until then: a scan walks the field column (`filter_eq`).
@@ -3625,7 +3627,10 @@ struct Extra {
     /// in no node's space, so its rows are these, never a node read's.
     match_reads: MatchReads,
     /// A line's own reads (decision 0724 §3, step 3), in core.rerail's shape: `line_number`, `line_document`,
-    /// `line_text`. A line's id is its number in its document (0 its whole source, `source`), in no node's space.
+    /// `line_text`. A line's id is its number in its document (0 its whole source, `source`) with its kind, the line
+    /// slot (decision 0724 §3: slot, line number, kind), in no node's space; so its text is read off the source by its
+    /// id where a rule binds it (`text_any`, decision 0353 row 7), on the host and the device alike, and these rows are
+    /// made only where a rule still reads it as rows.
     line_reads: LineReads,
     sources: Vector<[i64; 2]>,
     src_lines: Vector<[i64; 3]>,
@@ -3995,12 +4000,10 @@ impl Extra {
         self.file = i64::from(p.file());
         let key = i64::from(p.key());
         use granules::ExtraSpan;
-        // A line's id is its number where its reads are its own (decision 0724 §3), else a span's.
-        let own_lines = self.line_reads.own;
-        let span = |kind: ExtraSpan, i: usize| match kind {
-            ExtraSpan::Line if own_lines => Ok(rerail_blocks::located::Located::of(key, u32::try_from(i).unwrap_or(u32::MAX)).0),
-            _ => extra_span(key, kind, u32::try_from(i).unwrap_or(u32::MAX)),
-        };
+        // A line's id is its number with its kind, the line slot (decision 0724 §3), whether its reads are its own or
+        // its node counterparts': its text is then read in place by its id (`text_any`, decision 0353 row 7). As its bare
+        // number (`Located::of(key, l)`, 7622dea3e2), no reader could tell it from node l, and its text was made as rows.
+        let span = |kind: ExtraSpan, i: usize| extra_span(key, kind, u32::try_from(i).unwrap_or(u32::MAX));
         let source = f.source.as_str();
         self.later = 0;
         if self.comment && let Some(dialect) = dialect {
@@ -4638,7 +4641,7 @@ impl Batch {
         // W's values on request (decision 0174): the documents W reads values of, a dialect's with values, each read off
         // its tape when first asked (`Valued`): none made for it here (a `Pending` stays so, Q332).
         let added_valued: Vec<Option<Arc<Valued>>> = if projection.derived.contains(VALUE_REQ) {
-            documents.iter().map(|d| dialects.get(d.tag()).is_some_and(|x| x.values).then(|| Arc::new(Valued { values: OnceLock::new() }))).collect()
+            documents.iter().map(|d| dialects.get(d.tag()).is_some_and(|x| x.values).then(|| Arc::new(Valued))).collect()
         } else {
             Vec::new()
         };
@@ -4662,7 +4665,7 @@ impl Batch {
             host: grown.host.clone(),
             lines_of: Arc::clone(&grown.lines_of),
             failure: Default::default(),
-            names: projection.wants("op").then(|| store.atoms_handle()),
+            names: (projection.wants("op") || projection.wants("op_at")).then(|| store.atoms_handle()),
             ids: Arc::clone(grown.ids.get_or_insert_with(|| Arc::new(made::Ids::new(&block)))),
         };
         let mut renewed_at: Option<Vec<Option<usize>>> = None;

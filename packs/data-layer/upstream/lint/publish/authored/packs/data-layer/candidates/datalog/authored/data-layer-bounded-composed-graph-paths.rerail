@@ -26,7 +26,8 @@
 
 // ---- files: present, whole text, N's lines -------------------------------------------------------------------
 .decl text_contract_anchor(k: symbol)
-.decl text_contract_present(p: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_present(p: symbol) cross_file staged
 text_contract_present(p) :- doc(d, p, _), in_scope(d).
 .decl text_contract_src(p: symbol, t: symbol)
 text_contract_src(p, t) :- doc(d, p, _), in_scope(d), document_source(d, sp), line_text(sp, t).
@@ -89,7 +90,8 @@ text_contract_word_first(k, p, l) :- text_contract_word(k, p, _), l = min x : { 
 text_contract_hdr(p, c, l) :- text_contract_clsspec(p, c), text_contract_line(p, l, u), x = cat("class ", cat(c, "(?:\\[.*\\])?(?:\\(.*\\))?:.*")), match(x, u).
 .decl text_contract_cls(p: symbol, c: symbol, l: number)
 text_contract_cls(p, c, l) :- text_contract_hdr(p, c, _), l = min x : { text_contract_hdr(p, c, x) }.
-.decl text_contract_has_cls(p: symbol, c: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_has_cls(p: symbol, c: symbol) cross_file staged
 text_contract_has_cls(p, c) :- text_contract_cls(p, c, _).
 // The header's own match (`\A(class C(?:\[[^\n]*\])?(?:\([^\n]*\))?:)`, greedy): the text after it on line h is the
 // group `rest` (a class name is a whole identifier: `class C` is followed by `[`, `(` or `:`).
@@ -124,7 +126,8 @@ text_contract_deco(k, l) :- text_contract_decospec(k, dc), text_contract_cmspec(
 .decl text_contract_dchain(k: symbol, l: number)
 text_contract_dchain(k, j) :- text_contract_deco(k, l), text_contract_cmspec(k, p, c, _), text_contract_next(p, l, j), text_contract_cin(p, c, j, _).
 text_contract_dchain(k, j) :- text_contract_dchain(k, l), text_contract_cmspec(k, p, c, _), text_contract_cin(p, c, l, u), match("    @.+", u), text_contract_next(p, l, j), text_contract_cin(p, c, j, _).
-.decl text_contract_dok(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_dok(k: symbol) cross_file staged
 text_contract_dok(k) :- text_contract_dchain(k, l), text_contract_cdef(k, l).
 
 // ---- fields in a class block: '(?m)^    FIELD\s*:\s*([^\n=]+)(?:\s*=\s*([^\n]+))?' -------------------------------
@@ -175,7 +178,8 @@ text_contract_mcross(k, a, j) :- text_contract_mspec(k, p, nm), text_contract_li
 .decl text_contract_mhdr(k: symbol, a: number)
 text_contract_mhdr(k, a) :- text_contract_mspec(k, p, nm), text_contract_line(p, a, u), x = cat("    (?:async )?def ", cat(nm, "(?:\\[.*\\])?[\\s\\x1c-\\x1f]*\\(.*")), match(x, u).
 text_contract_mhdr(k, a) :- text_contract_mcross(k, a, _).
-.decl text_contract_has_m(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_has_m(k: symbol) cross_file staged
 text_contract_has_m(k) :- text_contract_mhdr(k, _).
 .decl text_contract_m0(k: symbol, a: number)
 text_contract_m0(k, a) :- text_contract_mhdr(k, _), a = min x : { text_contract_mhdr(k, x) }.
@@ -198,10 +202,12 @@ text_contract_min(k, l, u) :- text_contract_m0(k, l0), !text_contract_mquirk(k),
 .decl text_contract_mhead(k: symbol, s: symbol)
 text_contract_mhead(k, u) :- text_contract_mquirk(k), text_contract_m0(k, a), text_contract_mcross(k, a, _), text_contract_mspec(k, p, _), text_contract_line(p, a, u).
 text_contract_mhead(k, h) :- text_contract_mquirk(k), text_contract_m0(k, a), !text_contract_mcross(k, a, _), text_contract_mspec(k, p, _), text_contract_span(p, a, sp), place_regex_group("\\A(?P<head>    (?:async )?def (?P<n>[A-Za-z0-9_]+)(?:\\[[^\\n]*\\])?[\\s\\x1c-\\x1f]*\\()(?P<rest>.*)\\z", sp, m, "head", gh), match_text(gh, h).
-.decl text_contract_mok(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_mok(k: symbol) cross_file staged
 
 // ---- all-present: every regex matches the whole text ------------------------------------------------------------
-.decl text_contract_all(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_all(k: symbol) cross_file staged
 
 // ---- facts -------------------------------------------------------------------------------------------------------
 text_contract_anchor("text-contract-0").

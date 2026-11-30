@@ -11,7 +11,8 @@
 .decl source(d: number, sp: node)
 .decl src_line(d: number, l: number, sp: node)
 .decl text(n: node, s: symbol)
-.decl text_contract_all(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_all(k: symbol) cross_file staged
 .decl text_contract_anchor(k: symbol)
 .decl text_contract_blank(p: symbol, l: number)
 .decl text_contract_cafter(p: symbol, c: symbol, l: number)
@@ -31,7 +32,8 @@
 .decl text_contract_def_back(k: symbol, p: symbol, l: number)
 .decl text_contract_def_first(k: symbol, p: symbol, l: number)
 .decl text_contract_defspec(k: symbol, p: symbol, name: symbol)
-.decl text_contract_dok(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_dok(k: symbol) cross_file staged
 .decl text_contract_empty(p: symbol, l: number)
 .decl text_contract_fcolon(k: symbol, a: number, b: number, pre: symbol)
 .decl text_contract_ffirst(k: symbol, a: number)
@@ -42,8 +44,10 @@
 .decl text_contract_fx(k: symbol, j: number, xp: symbol)
 .decl text_contract_g1none(k: symbol)
 .decl text_contract_g2none(k: symbol)
-.decl text_contract_has_cls(p: symbol, c: symbol)
-.decl text_contract_has_m(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_has_cls(p: symbol, c: symbol) cross_file staged
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_has_m(k: symbol) cross_file staged
 .decl text_contract_hdr(p: symbol, c: symbol, l: number)
 .decl text_contract_line(p: symbol, l: number, u: symbol)
 .decl text_contract_m0(k: symbol, a: number)
@@ -54,7 +58,8 @@
 .decl text_contract_mhdr(k: symbol, a: number)
 .decl text_contract_mhead(k: symbol, s: symbol)
 .decl text_contract_min(k: symbol, l: number, u: symbol)
-.decl text_contract_mok(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_mok(k: symbol) cross_file staged
 .decl text_contract_mquirk(k: symbol)
 .decl text_contract_mspec(k: symbol, p: symbol, name: symbol)
 .decl text_contract_mtop(p: symbol, l: number)
@@ -63,7 +68,8 @@
 .decl text_contract_next(p: symbol, l: number, j: number)
 .decl text_contract_nonword(c: symbol)
 .decl text_contract_paren(p: symbol, j: number, j2: number)
-.decl text_contract_present(p: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_present(p: symbol) cross_file staged
 .decl text_contract_span(p: symbol, l: number, sp: line)
 .decl text_contract_src(p: symbol, t: symbol)
 .decl text_contract_top(p: symbol, l: number)

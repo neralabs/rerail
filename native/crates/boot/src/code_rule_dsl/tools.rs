@@ -2920,7 +2920,9 @@ outside_browser(d) :- dl_doc(d, _).
     /// findings at nodes to the cross part (decision 0727, `file_local::Locate`): `violation`'s rules that name their
     /// document are located (`violation_at`) in their files, and the gate's stays with `violation`, moved to the cross
     /// part. Before, the gate's rule blocked all of `violation`, which was moved whole, and with a guest read (findings
-    /// placed through a string) the cross part read `rr_placed_line`, a per-file relation of nodes (PHA000).
+    /// placed through a string) the cross part read `rr_placed_line`, a per-file relation of nodes (PHA000). Under
+    /// decision 0729 nothing is moved: the findings stay as declared, per file and the gate's. Its plan once never
+    /// ended (the planner explained a fixed order by planning it again, `plan_inner_in`), a stack overflow.
     #[test]
     fn a_finding_no_file_places_leaves_the_findings_at_nodes_in_their_files() {
         let dir = tempfile::tempdir().unwrap();

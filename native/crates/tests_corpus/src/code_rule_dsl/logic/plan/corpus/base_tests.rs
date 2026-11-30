@@ -475,7 +475,7 @@ fn a_computed_pattern_is_matched_per_row() {
     let dir = corpus("computed-pattern", &[("a.py", source)]);
     let program = r#"
 .decl name(n: node, s: symbol)
-.decl named(s: symbol)
+.decl named(s: symbol) staged
 named(s) :- name(_, s).
 .decl twin(s: symbol, t: symbol) cross_file
 twin(s, t) :- named(s), named(t), x = cat(s, "_[a-z]+"), match(x, t).
@@ -1207,7 +1207,8 @@ fn an_unbound_relation_is_named() {
         super::run(program, &dir, None, &dir.join(out), "program", Binding::Cpu, 1 << 18).err().map(|e| e.to_string()).unwrap_or_default()
     };
     // `git_tracked` is a functor now (`@git_tracked`); `signed_list` is still a core.rerail input no producer binds (O80).
-    let e = fails(".out-signed", ".decl v(p: symbol, e: symbol)\nv(p, e) :- signed_list(p, e).\n.output v\n");
+    // `v` holds no document (decision 0729 rule 3): declared the cross part's, it is refused for its unbound read alone.
+    let e = fails(".out-signed", ".decl v(p: symbol, e: symbol) cross_file\nv(p, e) :- signed_list(p, e).\n.output v\n");
     assert!(e.contains("signed_list is read, and nothing derives it or binds it"), "{e}");
     let e = fails(".out-str", ".decl v(n: node)\nv(n) :- str_part(n, 0, _, _, _).\n.output v\n");
     assert!(e.contains("str_part is read") && e.contains("CPython"), "{e}");
@@ -1458,15 +1459,16 @@ fn a_demanded_relation_read_with_constants_alone() {
     let program = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl text(n: place, s: symbol)
-.decl ident(s: symbol)
-ident(s) :- node(_, n, "identifier", _, _), text(n, s).
+.decl ident(d: doc, s: symbol)
+ident(d, s) :- node(d, n, "identifier", _, _), text(n, s).
 .decl other(s: symbol)
 other("f").
-.decl missing(s: symbol)
-missing("f") :- !ident("f").
-missing("g") :- !ident("g").
-missing("h") :- !other("h"), !ident("h").
-missing("x") :- !other("x"), !ident("x").
+// No file's identifier: every file's rows, the cross part's (decision 0729, RR324).
+.decl missing(s: symbol) cross_file
+missing("f") :- !ident(_, "f").
+missing("g") :- !ident(_, "g").
+missing("h") :- !other("h"), !ident(_, "h").
+missing("x") :- !other("x"), !ident(_, "x").
 .output missing
 "#;
     let got = run(&dir, program, &["missing"]);
@@ -1757,9 +1759,7 @@ fn str_answered_on_request_holds_the_eager_rows() {
 /// negated, a node a row holds and one bound before, a kind constant and a kind another atom bound.
 #[test]
 fn a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program() {
-    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
-    // program, 08e90dd9bf).
-    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    on_the_cpu_walk();
     let dir = corpus("view-tests", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -2027,12 +2027,14 @@ chained_probed(n, k) :- pair(n, p), up(p, g), kinds(g, k).
 /// Decision 0706 E1: a kind test after the first step (`kind(n, K)` and `!kind(n, K)`, the node bound) is tested a
 /// batch of rows at a time, by the source's batch test, and gives the rows each row's test gives: the call children
 /// that are identifiers (every line of `a.py` calls one, and lines 2 and 4 of `b.py`), and the statements' children
-/// that are not calls (`a.py`'s assignments, its odd lines).
+/// that are not calls (`a.py`'s assignments, its odd lines). Without row programs: a rule keyed by its document (0729
+/// rule 2) walks from `doc`, and its node steps after it are fused into one, whose kind tests the row program reads
+/// (`a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program`); here they are the walk's steps.
 #[test]
 fn kind_tests_in_batches_give_each_rows_rows() {
-    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
-    // program, 08e90dd9bf).
-    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    on_the_cpu_walk();
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("RERAIL_NO_ROW_PROGRAMS", "1") };
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = f{i}(a{i}, b{i}) + g(c{i})\nprint(x{i})\n")).collect();
     let files = [("a.py", body.as_str()), ("b.py", "def h(q):\n    return q(1, 2)\n\nh(len)\n")];
@@ -2175,8 +2177,7 @@ targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), no
 /// `kind` unbound, so `kind` is the view, not rows made on demand for the tested nodes.
 #[test]
 fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
-    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
-    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    on_the_cpu_walk();
     use crate::code_rule_dsl::logic::native::component::value_bit_tests;
     let sources: Vec<(String, String)> = (0..80).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
@@ -2210,8 +2211,7 @@ kinds(k) :- kind(_, k).
 /// identifiers by name, those named `hit`, and the pairs of lines that name one identifier.
 #[test]
 fn node_texts_read_as_term_atoms_give_the_texts_rows() {
-    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
-    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    on_the_cpu_walk();
     use crate::code_rule_dsl::logic::native::component::node_text_term_atoms;
     let names = ["alpha", "hit", "beta", "hit", "gamma_long_enough_to_pass_the_inline_bound_of_text", "alpha"];
     let source: String = names.iter().map(|n| format!("{n}\n")).collect();
@@ -2220,14 +2220,13 @@ fn node_texts_read_as_term_atoms_give_the_texts_rows() {
 .decl doc(d: number, path: symbol, module: symbol)
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl node_text(n: node, s: symbol)
-.decl line(n: node, l: number)
-.input doc, node, node_text, line
+.input doc, node, node_text
 .decl ids(l: number, s: symbol)
-ids(l, s) :- node(_, n, "identifier", _, _), node_text(n, s), line(n, l).
+ids(l, s) :- node(_, n, "identifier", _, _), node_text(n, s), node_line_number(n, l).
 .decl hits(l: number)
-hits(l) :- node(_, n, "identifier", _, _), node_text(n, "hit"), line(n, l).
+hits(l) :- node(_, n, "identifier", _, _), node_text(n, "hit"), node_line_number(n, l).
 .decl same(a: number, b: number)
-same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "identifier", _, _), node_text(m, s), n != m, line(n, a), line(m, b).
+same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "identifier", _, _), node_text(m, s), n != m, node_line_number(n, a), node_line_number(m, b).
 .output ids, hits, same
 "#;
     let before = node_text_term_atoms();
@@ -2405,18 +2404,33 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
     assert_eq!(sets(&on), sets(&off));
 }
 
+/// Keeps the test's strata on the CPU walk: a test of the walk's batches, row programs or term reads counts what the
+/// walk did. A per-file stratum (decision 0729 rule 2) may be placed on the device (`RERAIL_DEVICE_JOINS=off` keeps it
+/// off), and a CPU-bound one runs the device's join program on the host (`placement::host_joins`;
+/// `RERAIL_CPU_JOINS=scalar` keeps it on the walk): in neither does any of it run.
+fn on_the_cpu_walk() {
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe {
+        std::env::set_var("RERAIL_DEVICE_JOINS", "off");
+        std::env::set_var("RERAIL_CPU_JOINS", "scalar");
+    }
+}
+
 /// Decision 0706 E5: `within(n, f)` with both nodes bound, and its negation, is asked a batch of pairs at a time
 /// (`within`'s interval walk). The rows are the same as each pair asked as it comes, and every identifier of a
-/// function's body is inside it, none outside.
+/// function's body is inside it, none outside. `held_out`'s pairs are the batched ones: each identifier on a function's
+/// line, its name and four parameters (500 pairs). `held_in`, with its candidates inlined in the per-file rule (0729
+/// rule 2), is planned as `within`'s walk from the bound function, not as the 40,000 pairs of `cand`. The batches are
+/// the CPU walk's: the per-file strata are kept off the device (`RERAIL_DEVICE_JOINS=off`), where `held_out_rr_dk`
+/// was placed and its pairs asked in the device's join.
 #[test]
 fn within_pairs_in_batches_give_each_pairs_rows() {
     // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
     // program, 08e90dd9bf).
     let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
-    // The scalar joins' keyed batches are what this measures: the CPU binding's default is the join program.
-    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
-    let body: String = (0..100).map(|i| format!("def f{i}(a):\n    return a + b{i}\n")).collect();
+    on_the_cpu_walk();
+    let body: String = (0..100).map(|i| format!("def f{i}(a, c, e, g):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
     let (dir_off, dir_on) = (corpus("within-pairs-off", &[("a.py", body.as_str())]), corpus("within-pairs-on", &[("a.py", body_on.as_str())]));
     let program = r#"

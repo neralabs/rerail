@@ -3852,7 +3852,15 @@ impl Model {
         if !ordered && !lifted {
             return Ok((plan, explained));
         }
-        let explained = if explain { self.explain_order(pf, b, first, &plan.0) } else { explained };
+        // The order as reordered, explained once: an explanation of a given order (`explain_order`, `fixed`) is
+        // made of it as it is, not ordered again. Through `explain_order`, each explanation planned the order again,
+        // which `tests_ordered` changed again, without end (a stack overflow: 0729's keyed bodies, a gate beside a
+        // policy's findings at nodes).
+        let explained = match (explain, fixed) {
+            (false, _) => explained,
+            (true, None) => self.explain_order(pf, b, first, &plan.0),
+            (true, Some(_)) => self.plan_inner_searched(pf, b, first, Some(&plan.0), true, cx)?.1,
+        };
         Ok((plan, explained))
     }
 

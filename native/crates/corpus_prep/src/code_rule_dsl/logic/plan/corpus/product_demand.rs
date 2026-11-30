@@ -208,6 +208,7 @@ fn may_have_products(version: &Version) -> bool {
                 }
                 _ => continue,
             }
+            group.retain(|x| version.text(rule.var(*x)) != super::preparation::doc_key::DOC);
             groups.retain_mut(|other| {
                 if group.is_disjoint(other) { return true; }
                 group.append(other);
@@ -482,12 +483,16 @@ fn disconnected_nodes(rule: RuleRef<'_>, program: &Program<'_>, varies: &BTreeSe
             Lit::Cmp { op: CmpOp::Eq, .. } => false,
             _ => continue,
         };
-        connect(&mut groups, Part::Lit(i), lit_vars(literal), reads_input);
+        // The document key (decision 0729 rule 2) ties a rule to one document: a file's nodes, paired, are a product
+        // still.
+        let vars = VarSet::of(lit_vars(literal).iter().filter(|&x| v.text(rule.var(x)) != super::preparation::doc_key::DOC));
+        connect(&mut groups, Part::Lit(i), vars, reads_input);
     }
     groups.iter().filter(|group| group.reads_input && group.vars.iter().any(|x| node_vars.contains(&x))).take(2).count() == 2
 }
 
 fn refusal(relation: &str, reason: impl std::fmt::Display) -> String {
+    let relation = relation.strip_suffix(super::preparation::doc_key::KEYED).unwrap_or(relation);
     let source = crate::code_rule_dsl::logic::profile::author_joins::source_name(relation, None);
     format!("unbounded node Cartesian product in `{source}`: {reason}")
 }
@@ -556,9 +561,10 @@ pub fn write_demand(v: &Version, r: RuleRef<'_>, b: &mut Builder<'_>, rel: &str,
             Part::Lit(i) => rb.lit(v, r, body[i]),
         };
     }
-    // `@doc(x) = @doc(y)`: the two are of one document (`upstream::same_document_ties`).
+    // `@doc(x) = @doc(y)`, or `d = @doc(y)` for a document column: the two are of one document (each side as the
+    // caller wrote it, `upstream::same_document_ties`).
     for (x, y) in ties {
-        rb = rb.cmp(T::Call("doc", vec![x.clone()]), CmpOp::Eq, T::Call("doc", vec![y.clone()]));
+        rb = rb.cmp(x.clone(), CmpOp::Eq, y.clone());
     }
     rb.finish().map(drop)
 }

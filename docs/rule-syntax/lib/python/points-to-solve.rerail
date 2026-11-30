@@ -107,8 +107,8 @@
 // host's file's, whose part holds the guest's nodes (0722 §7). The relations of a file's terms are asked by term
 // (`.callable R PATTERN by pt_tm_file C`), each ask answered in its term's file; the split writes the terms asked as
 // `pt_tm_file__ask`. The router reads every file's path (`cross_file`): a file's own table names its path alone. It
-// reads them as a file's rows (`pt_tm_file_path`), as the cone of requests reads exports, not a base relation.
-.decl pt_tm_file_path(p: symbol, d: number) staged
+// reads them as a file's rows (`pt_tm_file_path`), by its document (decision 0729 rule 3), not a base relation.
+.decl pt_tm_file_path(p: symbol, d: doc)
 pt_tm_file_path(p, d) :- doc(d, p, _).
 .decl pt_tm_file__ask(t: node_path)
 .decl pt_tm_file(t: node_path, d: number) cross_file

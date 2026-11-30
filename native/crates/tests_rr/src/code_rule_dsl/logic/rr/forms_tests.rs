@@ -106,8 +106,10 @@ reached(k, s, e) :- down(n), node(_, n, k, s, e).
 .output reached
 "#;
 
-/// A form whose demand is made from what it makes is made whole, out of its readers' recursion, and gives its rules'
-/// rows.
+/// A form whose demand is made from what it makes is made out of its readers' recursion, once, and gives its rules'
+/// rows (the planner refuses a form in a recursive stratum). Made whole where its demand reads its readers; with
+/// `down` keyed by its document (decision 0729 rule 2, `down_rr_dk`), the demand leaves that recursive read out (an
+/// extra kept only while the program stays stratifiable, `magic::KeyDemand`), and asks every child.
 #[test]
 fn a_form_asked_from_its_own_rows_is_made_whole() {
     let dir = corpus("form-recursive");
@@ -118,7 +120,8 @@ fn a_form_asked_from_its_own_rows_is_made_whole() {
     let made = decided(&prof, "Rust form result");
     let ruled = rows(&format!("{RULES}{RECURSIVE}"), &corpus("form-recursive-rules"), "reached");
     assert_eq!(formed, ruled);
-    assert!(made.iter().any(|l| l.contains("all keys")), "{made:?}");
+    assert!(formed.len() > 1, "{formed:?}");
+    assert_eq!(made.iter().filter(|l| l.starts_with("same: form tape.same_span")).count(), 1, "made once, out of the recursion: {made:?}");
 }
 
 /// A form whose columns are not its relation's is refused, naming both.
@@ -680,7 +683,8 @@ fn a_nearest_of_form_gives_its_rules_rows() {
 
 /// python/points-to-file's `pt_walk`: a name's walk out through its scopes, class scopes skipped, to the first that
 /// binds it, from its nearest scope (`near`) or, for a name in a call of `f` (standing in for a guest's),
-/// from the module (`far`).
+/// from the module (`far`). The module is the name's nearest (`modscope`): under decision 0729 a file's nodes paired by
+/// their document alone (`docof(n, d), kind(m, "module"), docof(m, d)`) are a product the checker refuses.
 const WALK: &str = r#"#include "core.rerail"
 .decl scope(kind: symbol)
 scope("module"). scope("function_definition"). scope("class_definition"). scope("lambda").
@@ -692,8 +696,10 @@ ref(n, x) :- kind(n, "identifier"), text(n, x), !field(_, "attribute", n), !fiel
 hosted(n, c) :- kind(c, "call"), field(c, "function", g), text(g, "f"), within(n, c).
 .decl near(n: node, x: symbol, s: node)
 near(n, x, s) :- ref(n, x), nearest(n, s, scope), !hosted(n, _).
+.decl modscope(kind: symbol)
+modscope("module").
 .decl far(n: node, x: symbol, s: node)
-far(n, x, m) :- ref(n, x), hosted(n, _), docof(n, d), kind(m, "module"), docof(m, d).
+far(n, x, m) :- ref(n, x), hosted(n, _), nearest(n, m, modscope).
 .decl bound(s: node, x: symbol)
 bound(s, x) :- kind(f, "function_definition"), field(f, "name", n), text(n, x), nearest(f, s, scope).
 bound(f, x) :- kind(f, "function_definition"), field(f, "parameters", ps), child(ps, p, _), kind(p, "identifier"), text(p, x).

@@ -101,11 +101,16 @@ fn pass_of(rel: &str, names: &BTreeSet<String>) -> Option<Pass> {
 /// Each made pass's instance relations of `v`, by what they read (0597 rule 8): those whose rows are a function of the
 /// pass's own tape (their rules read views, base relations, the pass's node set and its other such relations), and
 /// those that read a host's (`host_node`/`guest_of`, or any derived relation not the pass's). The node set is neither.
+/// An input that is no tape's is not a base relation: an earlier phase's export (a stage's, `staged_…__defined`,
+/// decision 0709), the runner's own inputs and a setting are rows of the run, and a relation reading one is not kept
+/// by its value's text. Kept so, a context's `resolved(x) :- …, defined(x)` over a stage's `defined` kept its row
+/// for the annotation's text after the class it named was renamed.
 pub fn tape_local(v: &Version) -> BTreeMap<Pass, (BTreeSet<String>, BTreeSet<String>)> {
     let names: BTreeSet<String> = made(v).into_iter().map(|(n, ..)| n).collect();
     let views = crate::code_rule_dsl::logic::plan::corpus::hiding::VIEWS;
     let derived = |x: &str| v.rel(x).is_some_and(|id| v.heads(id).next().is_some());
     let is_nodes = |rel: &str, p: &Pass| rel == p.nodes() || rel == p.instance(HELD);
+    let not_tape = |x: &str| !derived(x) && (crate::code_rule_dsl::logic::plan::phased::is_phased(x) || crate::code_rule_dsl::typing::file_local::setting_input(x));
     let rels: BTreeMap<String, Pass> = v.rules().map(|r| v.rel_name(r.head().rel()).to_owned()).filter_map(|h| pass_of(&h, &names).map(|p| (h, p))).collect();
     let mut own: BTreeSet<String> = rels.iter().filter(|(r, p)| !is_nodes(r, p)).map(|(r, _)| r.clone()).collect();
     loop {
@@ -115,7 +120,7 @@ pub fn tape_local(v: &Version) -> BTreeMap<Pass, (BTreeSet<String>, BTreeSet<Str
             v.heads(v.rel(rel).expect("a head")).all(|r| {
                 r.reads().all(|a| {
                     let x = v.rel_name(a.rel());
-                    if HOSTS_NODE.contains(&x) {
+                    if HOSTS_NODE.contains(&x) || not_tape(x) {
                         return false;
                     }
                     if !derived(x) || views.contains(&x) {

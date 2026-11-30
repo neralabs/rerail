@@ -35,13 +35,17 @@ start(n, s) :- node(_, n, _, s, _).
 // ("" for the root's). From a file's directory, climbing while each directory is a package, the highest reached is
 // the package root; the module is the path below the root's parent, the file by its stem, with dots. Outside a
 // package, or where the climb reaches the root's own package, it is the stem.
-.decl dl_package(x: symbol)
-dl_package(x) :- doc(_, p), @rx_matches(p, "(^|/)__init__[.]py$") = 1, x = @rx_replace(p, "/?__init__[.]py$", "").
-.decl dl_package_root(x: symbol, r: symbol)
+// A file's package is another file's `__init__.py`, so the packages and their roots are every file's (decision 0729
+// rule 3: declared `cross_file`), of directory names alone; each file reads its roots from their stage (rule 4).
+.decl dl_init(d: doc, x: symbol)
+dl_init(d, x) :- doc(d, p), @rx_matches(p, "(^|/)__init__[.]py$") = 1, x = @rx_replace(p, "/?__init__[.]py$", "").
+.decl dl_package(x: symbol) cross_file
+dl_package(x) :- dl_init(_, x).
+.decl dl_package_root(x: symbol, r: symbol) cross_file staged
 dl_package_root(x, x) :- dl_package(x), x != "", y = @rx_replace(x, "(^|/)[^/]*$", ""), !dl_package(y).
 dl_package_root(x, r) :- dl_package(x), x != "", y = @rx_replace(x, "(^|/)[^/]*$", ""), y != "", dl_package(y),
     dl_package_root(y, r).
-.decl dl_rooted(x: symbol)
+.decl dl_rooted(x: symbol) cross_file staged
 dl_rooted(x) :- dl_package_root(x, _).
 .decl dl_module_file(d: number, p: symbol, x: symbol)
 dl_module_file(d, p, x) :- doc(d, p), @rx_matches(p, "[.]pyi?$") = 1, x = @rx_replace(p, "(^|/)[^/]*$", "").

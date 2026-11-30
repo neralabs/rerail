@@ -696,6 +696,22 @@ unsafe fn vrow_dir(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     Row::View(d, lo, k.min(reads::LAST_VIEW), i)
 }
 
+/// `def_unit`'s view (`views::VIEWS`, the last).
+const UNIT_VIEW: u32 = reads::LAST_VIEW;
+
+/// The column of view `k` that is its row's own id (`by_own`): a `Loc` view's and `def_unit`'s first, `field`'s its
+/// child's (2), `node`'s and `child`'s second.
+#[inline(always)]
+fn own_col(k: u32) -> u32 {
+    if (5..=8).contains(&k) || k == UNIT_VIEW {
+        0
+    } else if k == 2 {
+        2
+    } else {
+        1
+    }
+}
+
 /// The document a walk's view reads last found (`Row::get`): its directory, its row there and its reads (one `Doc`,
 /// which keeps the node it last selected). A walk's rows come in order, most of them in the document of the row
 /// before: such a row neither searches the directory again nor makes the document's reads again, and the row after
@@ -704,22 +720,32 @@ struct Found<'a> {
     d: *const ViewDir,
     lo: u32,
     doc: Option<rerail_reads::view_reads::Doc<'a>>,
+    /// The walk of its document's units (`Doc::unit_walked`), reset when another document is found.
+    units: rerail_reads::units::UnitWalk,
 }
 
 impl<'a> Found<'a> {
     /// None found yet.
     fn new() -> Self {
-        Found { d: core::ptr::null(), lo: NONE, doc: None }
+        Found { d: core::ptr::null(), lo: NONE, doc: None, units: rerail_reads::units::UnitWalk::new() }
     }
 
     /// Directory `d`'s document `lo`'s reads: the one found, else made (and kept).
     #[inline]
     unsafe fn doc(&mut self, d: *const ViewDir, lo: u32) -> &rerail_reads::view_reads::Doc<'a> {
+        unsafe { self.doc_units(d, lo).0 }
+    }
+
+    /// `doc`, and the walk of its units.
+    #[inline]
+    unsafe fn doc_units(&mut self, d: *const ViewDir, lo: u32) -> (&rerail_reads::view_reads::Doc<'a>, &mut rerail_reads::units::UnitWalk) {
         if self.d != d || self.lo != lo || self.doc.is_none() {
-            *self = Found { d, lo, doc: Some(doc(d, view_rows(d).add(lo as usize))) };
+            (self.d, self.lo) = (d, lo);
+            self.doc = Some(doc(d, view_rows(d).add(lo as usize)));
+            self.units.reset();
         }
         match &self.doc {
-            Some(doc) => doc,
+            Some(doc) => (doc, &mut self.units),
             None => unreachable!("made just above"),
         }
     }
@@ -738,7 +764,10 @@ impl Row {
     #[inline(always)]
     unsafe fn get(&self, col: u32, f: &mut Found<'_>) -> i64 {
         match *self {
-            Row::View(d, lo, k, i) => reads::col(f.doc(d, lo), k, i, col) as i64,
+            Row::View(d, lo, k, i) => {
+                let (doc, units) = f.doc_units(d, lo);
+                reads::col(doc, units, k, i, col) as i64
+            }
             Row::Rel(t, a0, r, far) => rel_get(t, a0, r, col, far) as i64,
         }
     }
@@ -1231,9 +1260,11 @@ impl St<'_> {
     }
 
     /// Whether a walk's candidates hold the binding's only key by their making: a parent's children (walks 2 and 6, a
-    /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe.
+    /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe; a unit's
+    /// nodes (walk 8, `by_unit`), whose unit column (`def_unit`'s 1) is the unit's id, checked once by the probe.
     fn parent_known(&self, how: u32) -> bool {
-        (how == 2 || how == 6) && self.s.nkeys == 1 && self.s.key_rcol[0] == 0
+        let s = self.s;
+        s.nkeys == 1 && (((how == 2 || how == 6) && s.key_rcol[0] == 0) || (how == 8 && s.key_rcol[0] == 1))
     }
 
     /// Whether row `r`'s keys are `kv`: the column the walk holds by its making (`known`) not read again.
@@ -1243,15 +1274,14 @@ impl St<'_> {
     }
 
     /// The key column walk `how`'s candidates hold by their making (`known`): the parent's (column 0) for a parent's
-    /// children (walks 2 and 6, its parent's id checked by the probe), the id's for a node's own row (`by_own`).
+    /// children (walks 2 and 6, its parent's id checked by the probe), the unit's (1) for a unit's nodes (walk 8), the
+    /// id's for a node's own row (`by_own`).
     fn known_col(&self, how: u32) -> u32 {
         let s = self.s;
         match (how, s.v_parent) {
             (2 | 6, 1) => 0,
-            (0, 2) if s.v_has == 0 => {
-                let k = s.r_view.wrapping_sub(1);
-                if (5..=8).contains(&k) { 0 } else if k == 2 { 2 } else { 1 }
-            }
+            (8, 4) => 1,
+            (0, 2) if s.v_has == 0 => own_col(s.r_view.wrapping_sub(1)),
             _ => NONE,
         }
     }
@@ -1285,9 +1315,7 @@ impl St<'_> {
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
         let k = s.r_view - 1;
         let loc = (5..=8).contains(&k);
-        // A `field` row's own id is its child's (column 2).
-        let own = if loc { 0 } else if k == 2 { 2 } else { 1 };
-        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == own) else { return none };
+        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == own_col(k)) else { return none };
         if loc {
             return self.by_own_loc(k, kv[i]);
         }
@@ -1314,10 +1342,50 @@ impl St<'_> {
         if k == 1 && l == 0 {
             return none;
         }
-        let local = l - k;
+        // A `child` row's node is its number past the root's; a `node` or `def_unit` row's, its number.
+        let local = if k == 1 { l - 1 } else { l };
         let r = (*e).rows[k as usize].wrapping_add(local);
         self.seat(r, a, k, local, l, x, NONE);
         Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 }
+    }
+
+    /// `def_unit` probed by its unit (`Stage::v_parent` 4, `Batch::by_unit`): the unit's nodes, walked on the tape
+    /// (`each`'s walk 8 from the unit's own row, `units::each_of_unit`), as the host's probe by a unit; their key is
+    /// theirs by the walk (`parent_known`). Unit -1, the roots' (a document's root has none): every row, each one's
+    /// unit read (`matches`).
+    unsafe fn by_unit(&self, kv: &[i64; 8]) -> Walk {
+        let s = self.s;
+        let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
+        if kv[0] == -1 {
+            return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+        }
+        let Some((e, l)) = self.doc_node(kv[0]) else { return none };
+        let d = self.dir;
+        let a = e.offset_from(view_rows(d)) as u32;
+        if self.found.borrow_mut().doc(d, a).node_id(l) != kv[0] {
+            return none;
+        }
+        let r = (*e).rows[UNIT_VIEW as usize].wrapping_add(l);
+        Walk { lo: r, hi: r.wrapping_add(1), how: 8, tag: 0 }
+    }
+
+    /// A unit's walk (`how` 8, `by_unit`) from `def_unit` row `q`, the unit's own: each node of the unit in preorder
+    /// (`units::each_of_unit_while`, on a document's reads of its own: a candidate's columns are read through `Found`),
+    /// its row given to `f` until it returns false, each kept as the stage's last (`row`).
+    unsafe fn walk_unit(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
+        let d = self.dir;
+        let k = UNIT_VIEW;
+        let a = {
+            let fd = self.found.borrow();
+            ViewDir::doc_of_row(d, k, q, if fd.d == d { fd.lo } else { NONE })
+        };
+        let first = (*view_rows(d).add(a as usize)).rows[k as usize];
+        let walk = doc(d, view_rows(d).add(a as usize));
+        rerail_reads::units::each_of_unit_while(&walk, q.wrapping_sub(first), |l| {
+            let r = first.wrapping_add(l);
+            self.last.set((r, Some(Row::View(d, a, k, l))));
+            f(r)
+        });
     }
 
     /// `by_own` of `Loc` view `k` by id `key`: its document, its position there, its one row.
@@ -1336,7 +1404,7 @@ impl St<'_> {
         let dd = fd.doc(d, a);
         let p = dd.loc_number(ViewDir::pos_of_cell(d, key));
         let past = if a + 1 < (*d).ndocs { (*e.add(1)).rows[k as usize] } else { (*d).ends[k as usize] };
-        if p == NONE || p >= past.wrapping_sub((*e).rows[k as usize]) || reads::col(dd, k, p, 0) as i64 != key {
+        if p == NONE || p >= past.wrapping_sub((*e).rows[k as usize]) || reads::col(dd, &mut rerail_reads::units::UnitWalk::new(), k, p, 0) as i64 != key {
             return none;
         }
         let r = (*e).rows[k as usize].wrapping_add(p);
@@ -1347,7 +1415,8 @@ impl St<'_> {
 
     /// The candidates of keys `kv`: [lo, hi) and how they are walked (0 rows, 1 an index's entries, 2 a parent's
     /// children by their next siblings, 3 a node's numbered ancestors, 4 `nearest`'s subtree less what lies below a
-    /// nearer member, 5 a kind's candidates (`by_kind`), 6 a parent's field rows, 7 a subtree's rows in order).
+    /// nearer member, 5 a kind's candidates (`by_kind`), 6 a parent's field rows, 7 a subtree's rows in order, 8 a unit's nodes from its own
+    /// `def_unit` row `lo`).
     unsafe fn probe(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         if s.nkeys == 0 {
@@ -1430,6 +1499,9 @@ impl St<'_> {
         }
         if s.v_parent == 3 {
             return self.by_kind(kv);
+        }
+        if s.v_parent == 4 {
+            return self.by_unit(kv);
         }
         if s.v_parent != 0 {
             // `child` by its parent: its numbered tape children (walk 2); `field` by its parent: its fielded tape
@@ -1657,6 +1729,10 @@ impl St<'_> {
             if q < w.hi {
                 self.walk_subtree(w.how, q, w.hi, |r| f(r, r, known));
             }
+            return;
+        }
+        if w.how == 8 {
+            self.walk_unit(q, |r| f(r, r, known));
             return;
         }
         // The walk's last place of the tag: none (0), its key `kv` (1), another (2).
@@ -2130,6 +2206,87 @@ unsafe fn node_txt(d: *const ViewDir, key: i64, lines: bool) -> Result<Txt, NoTe
 pub unsafe fn node_text<'a>(s: &Stage, key: i64) -> Option<&'a [u8]> {
     let ndir = if s.n_dir.0 == 0 { s.v_dir.0 } else { s.n_dir.0 } as *const ViewDir;
     node_txt(ndir, key, true).ok().map(|x| if x.al == 0 { &[][..] } else { core::slice::from_raw_parts(x.a, x.al as usize) })
+}
+
+/// Node `key`'s text and whether its name is the text whole (`KIND_VARIABLE`), as `@rr_node_name` reads it
+/// (`TEXTFN_NODE_NAME`, `reads::node_name_span`): `NoText::Line` (no row) for a node of no `name` kind or a line's span,
+/// `NoText::Unheld` (the host's) for a node the node view's directory does not hold or whose kind's flags its entry has none of.
+unsafe fn node_name_txt(d: *const ViewDir, key: i64) -> Result<(Txt, bool), NoText> {
+    use rerail_reads::views::{KIND_NAME, KIND_UNHELD, KIND_VARIABLE};
+    if key < 0 || d.is_null() || (*d).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_cell(d, key, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    match reads::node_name_span(d, m, ViewDir::pos_of_cell(d, key)) {
+        None => Err(NoText::Unheld),
+        Some((_, _, KIND_UNHELD)) => Err(NoText::Unheld),
+        Some((p, n, f)) if f & u32::from(KIND_VARIABLE) != 0 => Ok((Txt::raw(p, n), true)),
+        Some((p, n, f)) if f & u32::from(KIND_NAME) != 0 => Ok((Txt::raw(p, n), false)),
+        Some(_) => Err(NoText::Line),
+    }
+}
+
+/// Node `key`'s operator at place `i` as `@rr_node_op_at` reads it (`TEXTFN_NODE_OP_AT`, `reads::node_op_at`): its name's
+/// bytes through the atoms directory `d`, empty past its last (or at a place below 0), as the host's `""`; `NoText::Line`
+/// (no row) for a line's span; `NoText::Unheld` (the host's) for a node the directory does not hold, an entry with no
+/// flags or names, or a name no atom of `d` is.
+unsafe fn node_op_txt(v: *const ViewDir, d: *const u8, key: i64, i: i64) -> Result<Txt, NoText> {
+    use rerail_reads::views::{NO_ROW, OP_UNHELD};
+    if key < 0 || v.is_null() || (*v).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_cell(v, key, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    let Ok(i) = u32::try_from(i) else { return Ok(Txt::raw(d, 0)) };
+    match reads::node_op_at(v, m, ViewDir::pos_of_cell(v, key), i) {
+        Err(true) => Err(NoText::Line),
+        Err(false) | Ok(OP_UNHELD) => Err(NoText::Unheld),
+        Ok(NO_ROW) => Ok(Txt::raw(d, 0)),
+        Ok(atom) => {
+            let mut unheld = false;
+            let (p, n) = sym_text(d, i64::from(atom), &mut unheld);
+            if unheld { Err(NoText::Unheld) } else { Ok(Txt::raw(p, n)) }
+        }
+    }
+}
+
+/// Node `key`'s value as `@rr_node_value` reads it (`TEXTFN_NODE_VALUE`, `reads::node_value`): its atom's bytes through
+/// the atoms directory `d`; `NoText::Line` (no row) for a line's span or a node with no value, as the host's none;
+/// `NoText::Unheld` (the host's) for a node the directory does not hold, an entry with no values, or a value no atom of
+/// `d` is.
+unsafe fn node_value_txt(v: *const ViewDir, d: *const u8, key: i64) -> Result<Txt, NoText> {
+    use rerail_reads::views::{NO_ROW, VALUE_UNHELD};
+    if key < 0 || v.is_null() || (*v).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_cell(v, key, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    match reads::node_value(v, m, ViewDir::pos_of_cell(v, key)) {
+        Err(true) | Ok(NO_ROW) => Err(NoText::Line),
+        Err(false) | Ok(VALUE_UNHELD) => Err(NoText::Unheld),
+        Ok(atom) => {
+            let mut unheld = false;
+            let (p, n) = sym_text(d, i64::from(atom), &mut unheld);
+            if unheld { Err(NoText::Unheld) } else { Ok(Txt::raw(p, n)) }
+        }
+    }
+}
+
+/// A byte of a name (`core_rr::name_of_text`, ASCII's): a letter or digit, `_`, `$`, `.`, `:`, `\\`.
+fn name_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.' | b':' | b'\\')
+}
+
+/// An ASCII byte `char::is_whitespace` holds of: tab to carriage return, and the space.
+fn name_space(c: u8) -> bool {
+    matches!(c, 9..=13 | 32)
 }
 
 /// Mode 7's test of pattern `x`'s bytes [xs, xs + lx) against subject `y`: by op 0 equal, 1 a prefix, 2 a suffix.
@@ -2711,7 +2868,7 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
             let (a, b) = substr_range(f, n0, n1, x.chars() as i64);
             (x.char_byte(a), x.char_byte(b), false)
         }
-        0 => (0, n, x.any_high()),
+        0 | 23 => (0, n, x.any_high()),
         _ => (0, n, false),
     }
 }
@@ -3083,7 +3240,7 @@ impl St<'_> {
         let s = self.s;
         let kv = self.scan_keys();
         let rows = if *j.totals.add(s.in_slot as usize) == 0 { 0 } else { self.rows() };
-        if s.nkeys == 0 || s.v_parent == 1 || s.v_has != 0 || rows == 0 {
+        if s.nkeys == 0 || s.v_parent == 1 || s.v_parent == 4 || s.v_has != 0 || rows == 0 {
             return ScanCands { lo: s.r_from, n: rows, tag: 0, how: 0 };
         }
         // Its keys' index group, a node's own row (`by_own`), or a kind's candidates (`by_kind`).
@@ -4659,16 +4816,44 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     }
     // The regex group's thread lists (`rx_group_range`), grown to its program's states.
     let mut rx_scratch = Vec::new();
-    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`): X is key 5's node's, read where its source lies.
+    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`; `TEXTFN_NODE_NAME`'s, with its kind's flags): X is key
+    // 5's node's, read where its source lies.
     let fnk = (s.agg[0] >> 16) & 255;
-    let node_text = op == 4 && (fnk == 15 || fnk == 16);
+    let node_name = op == 4 && fnk == 24;
+    let node_op = op == 4 && fnk == 25;
+    let node_value = op == 4 && fnk == 26;
+    let node_text = op == 4 && (fnk == 15 || fnk == 16 || fnk == 24 || fnk == 25 || fnk == 26);
     let mut row = sg;
     while row < n {
         let r = row;
         row += groups;
         let mut unheld = false;
-        let x = if node_text {
-            match node_txt(st.ndir, st.key_value(r, 5), fnk == 15) {
+        let mut whole = false;
+        let x = if node_name {
+            match node_name_txt(st.ndir, st.key_value(r, 5)) {
+                Ok((x, w)) => {
+                    whole = w;
+                    x
+                }
+                Err(NoText::Unheld) => {
+                    unheld = true;
+                    Txt::raw(d, 0)
+                }
+                Err(NoText::Line) => {
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 0;
+                    continue;
+                }
+            }
+        } else if node_text {
+            let read = if node_op {
+                node_op_txt(st.ndir, d, st.key_value(r, 5), st.key_value(r, 6))
+            } else if node_value {
+                node_value_txt(st.ndir, d, st.key_value(r, 5))
+            } else {
+                node_txt(st.ndir, st.key_value(r, 5), fnk == 15)
+            };
+            match read {
                 Ok(x) => x,
                 Err(NoText::Unheld) => {
                     unheld = true;
@@ -4730,6 +4915,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             Lit(Txt, Txt),
             Join(u32, Txt, Txt),
             Range(u32),
+            /// A name's text less its spaces (`TEXTFN_NODE_NAME`).
+            Name,
         }
         let (make, len) = if op <= 1 {
             let dot = (op == 0 && lx > 0) as u32;
@@ -4805,6 +4992,33 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 continue;
             }
             (Make::Range(0), lx)
+        } else if f == 24 {
+            // name(n): a `KIND_VARIABLE` node's text whole; a `KIND_NAME` node's less its spaces, where every other
+            // byte is a name's (`name_byte`) and one is; no row where one is not or none is. Past ASCII the host's
+            // (Unicode's letters and spaces).
+            if whole {
+                (Make::Range(0), lx)
+            } else {
+                let (mut kept, mut bad, mut high) = (0, false, false);
+                for i in 0..lx {
+                    let c = x.byte(i);
+                    high |= c >= 0x80;
+                    bad |= c < 0x80 && !name_space(c) && !name_byte(c);
+                    kept += u32::from(!name_space(c));
+                }
+                if high {
+                    counter(2);
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 1;
+                    continue;
+                }
+                if bad || kept == 0 {
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 0;
+                    continue;
+                }
+                (if kept == lx { Make::Range(0) } else { Make::Name }, kept)
+            }
         } else if (17..=21).contains(&f) {
             // The trims: spaces (17 both ends, 18 its start) or the characters of y (19 both ends, 20 its start, 21 its
             // end), a byte at a time; a set past ASCII is the host's (its characters, not its bytes).
@@ -4833,8 +5047,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             (Make::Lit(y, z), len)
         } else {
             let (from, to, high) = text_range(f, &x, st.key_value(r, 5), st.key_value(r, 6));
-            if f == 0 && high {
-                // `lower` past ASCII: Unicode's mapping is the host's.
+            if (f == 0 || f == 23) && high {
+                // `lower` or `nfkc` past ASCII: Unicode's mapping is the host's.
                 counter(2);
                 *vv.add(r as usize) = -1;
                 *counts.add(r as usize) = 1;
@@ -4855,6 +5069,16 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 }
                 Make::Rx(y) => {
                     rx_replace_txt(g, &x, &y, Some(o));
+                }
+                Make::Name => {
+                    let mut k = 0;
+                    for i in 0..lx {
+                        let c = x.byte(i);
+                        if !name_space(c) {
+                            *o.add(k) = c;
+                            k += 1;
+                        }
+                    }
                 }
                 Make::Lit(y, z) => {
                     lit_replace_txt(&x, &y, &z, Some(o));

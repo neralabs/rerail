@@ -37,11 +37,6 @@ pub struct PushLocalJoins {
     pub reads_base: bool,
     /// The rounds the last push took (`push_with`): a rule held back a level a round, at most two levels each.
     pub rounds: usize,
-    /// Relations whose rules it pushes none of: an earlier push's helpers (`locate_all`'s push after a move). A helper
-    /// is its rule's pushed part already; one the moves made cross-file (its rows name no document) pushed again made
-    /// a helper of the helper, moved in turn, a chain without end (the data layer's `p40_plp_list_error`,
-    /// 2026-11-28: `fl…_fl…_p40_plp_list_error`, a push of 5 to 8 s a round).
-    pub leave: Vec<String>,
 }
 
 /// A node's attributes (and a document's, `doc`): a row a node, read by its key. `text(n, s)` is one: a component of
@@ -159,7 +154,9 @@ fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'
         if f.columns(v.rel_name(atom.rel())).is_none() {
             continue;
         }
-        let mut nodes = place_vars(v, f, rule, *atom, places);
+        // A document a group's nodes share joins no two of them: three nodes of one file (`docof(a, d), docof(b, d)`) are
+        // three groups, whose product the chunk would make whole.
+        let mut nodes: BTreeSet<String> = place_vars(v, f, rule, *atom, places).into_iter().filter(|x| !documents.contains(x)).collect();
         if nodes.is_empty() {
             let own: BTreeSet<String> = atom.args().filter_map(|t| t.var()).map(|s| name(v, rule, s)).filter(|x| !documents.contains(x)).collect();
             let met = atoms.iter().enumerate().any(|(bi, b)| bi != ai && b.args().any(|t| matches!(t, TermRef::Var(s) if own.contains(&name(v, rule, s)))));
@@ -181,7 +178,51 @@ fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'
         separate.push(connected);
         groups = separate;
     }
-    groups
+    // Groups one document holds (a document variable both read) are one group where a value joins them: an equality (`l = @rr_node_text_any(o)`, the
+    // import's alias and a member's object) or a value two of their atoms read (`text(c, x), text(e, x)`). The document
+    // alone, or a comparison of positions (`ai < bi`), joins none: their product is every node pair of the file.
+    // Two groups of no common document are two files' (a cross-file join by a value), whatever joins them.
+    let mut reach: Vec<BTreeSet<String>> = groups.clone();
+    let mut docs: Vec<BTreeSet<String>> = vec![BTreeSet::new(); groups.len()];
+    for atom in atoms {
+        let all: BTreeSet<String> = atom.args().filter_map(|t| t.var()).map(|s| name(v, rule, s)).collect();
+        let own: BTreeSet<String> = all.iter().filter(|x| !documents.contains(*x)).cloned().collect();
+        if let Some(at) = groups.iter().position(|g| !g.is_disjoint(&own)) {
+            reach[at].extend(own);
+            docs[at].extend(all.into_iter().filter(|x| documents.contains(x)));
+        }
+    }
+    let equalities: Vec<BTreeSet<String>> = rule
+        .body()
+        .filter(|l| matches!(l.view(), L::Cmp { op: CmpOp::Eq, .. }))
+        .map(|l| lit_vars(v, rule, l).into_iter().filter(|x| !documents.contains(x)).collect())
+        .collect();
+    let mut at: Vec<usize> = (0..groups.len()).collect();
+    loop {
+        let mut merged = false;
+        for i in 0..groups.len() {
+            for j in i + 1..groups.len() {
+                if at[i] == at[j] {
+                    continue;
+                }
+                let joined = !docs[i].is_disjoint(&docs[j])
+                    && (!reach[i].is_disjoint(&reach[j]) || equalities.iter().any(|e| !e.is_disjoint(&reach[i]) && !e.is_disjoint(&reach[j])));
+                if joined {
+                    let (from, to) = (at[i].max(at[j]), at[i].min(at[j]));
+                    at.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+                    merged = true;
+                }
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+    let mut out: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    for (i, g) in groups.into_iter().enumerate() {
+        out.entry(at[i]).or_default().extend(g);
+    }
+    out.into_values().collect()
 }
 
 /// `comp` (its literals, of `body`, and their variables), one component of each of its independent node groups
@@ -301,7 +342,7 @@ fn placeless(split: &FileLocal) -> BTreeSet<String> {
 /// `rounds`: the rounds it took, each a split of the whole program.
 /// `after`: the last push's candidate, its first round's program written as an edit of it (`candidate_after`).
 #[allow(clippy::too_many_arguments)]
-fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unrestricted: bool, leave: &[String], rounds: &mut usize, after: Option<super::Candidate>) -> Result<Option<Pushed<'v>>, String> {
+fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unrestricted: bool, rounds: &mut usize, after: Option<super::Candidate>) -> Result<Option<Pushed<'v>>, String> {
     let local = &split.local;
     let rules: Vec<RuleRef<'v>> = v.rules().collect();
     let heads: HashSet<&str> = rules.iter().map(|r| v.rel_name(r.head().rel())).collect();
@@ -338,7 +379,7 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
             let at = level.get(&i).copied().unwrap_or(0);
             let keep = |program: &mut Vec<Made<'v>>| program.push(Made { src: rule, head: None, body: Vec::new(), kept: true });
             let head_rel = v.rel_name(rule.head().rel());
-            if local.contains(head_rel) || at >= 2 || leave.iter().any(|l| l == head_rel) {
+            if local.contains(head_rel) || at >= 2 {
                 keep(&mut program);
                 continue;
             }
@@ -402,6 +443,12 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
                     continue;
                 }
                 if node_groups(v, f, rule, &atoms, &equal, &split.same_doc).len() > 1 {
+                    continue;
+                }
+                // Each file relation's atom of a join names where it is (a node, a document): two joined by a value
+                // alone (`key(q) :- imp(_, q), defined(_, q)`) are of any two files, and a chunk would find only its own
+                // file's pairs. Placement is declared (decision 0729): no split after the push finds the crossing.
+                if atoms.len() > 1 && atoms.iter().any(|a| local.contains(rel(a)) && !split.constants.contains(rel(a)) && place_vars(v, f, rule, *a, &split.same_doc).is_empty()) {
                     continue;
                 }
                 // The comparisons and negations the component takes with it (those over its variables alone): they
@@ -677,16 +724,13 @@ fn cross_reads_base(v: &Version, inputs: &BTreeSet<&str>, local: &BTreeSet<Strin
 
 impl ProgramPass for PushLocalJoins {
     const NAME: &'static str = "push the file-local joins into the chunks";
-    fn settings(&self) -> Vec<u8> {
-        self.leave.join("\n").into_bytes()
-    }
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v: &Arc<Version> = cx.v();
         let d = cx.get::<FieldsData>()?;
         let f = Fields::over(v, &d);
         let split = cx.get::<FileLocal>()?;
         let inputs: BTreeSet<&str> = f.inputs().collect();
-        let first = push_with(v, f, &split, false, &self.leave, &mut self.rounds, None)?;
+        let first = push_with(v, f, &split, false, &mut self.rounds, None)?;
         let reads_base = match &first {
             Some(p) => cross_reads_base(&p.candidate.v, &inputs, &p.local),
             None => cross_reads_base(v, &inputs, &split.local),
@@ -704,8 +748,8 @@ impl ProgramPass for PushLocalJoins {
         let mode = if f.qualified(PART_WHOLE, PUSH_DECIDED) { f.qualified(PART_WHOLE, PUSH_BASE) } else { reads_base };
         // The second push's first round is written as an edit of the first push's program.
         let pushed = match first {
-            Some(p) if mode => push_with(v, f, &split, true, &self.leave, &mut self.rounds, Some(p.candidate))?,
-            None if mode => push_with(v, f, &split, true, &self.leave, &mut self.rounds, None)?,
+            Some(p) if mode => push_with(v, f, &split, true, &mut self.rounds, Some(p.candidate))?,
+            None if mode => push_with(v, f, &split, true, &mut self.rounds, None)?,
             first => first,
         };
         if let Some(p) = pushed {

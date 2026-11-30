@@ -2955,6 +2955,7 @@ impl ProgramPass for ProjectAll {
             by_head.entry(v.rel_name(r.head().rel())).or_default().push(r);
         }
         let mut keep_of: HashMap<String, Vector<usize>> = HashMap::new();
+        let docs = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(&**v);
         for (&rel, rules) in &by_head {
             if kept(&f, rel) || f.nullary(rel) || f.answer(rel) {
                 continue;
@@ -2968,8 +2969,11 @@ impl ProgramPass for ProjectAll {
             }
             let Some(Some(cols)) = self.read.get(rel) else { continue };
             let Some(n) = f.arity(rel) else { continue };
-            let mut keep: Vector<usize> = (0..n).filter(|c| cols.contains(c)).collect();
-            // A location stays though no reader reads it: the split partitions a file-local relation's rows by one,
+            // A keyed relation's document (decision 0729 rule 2), its key column or its own `doc` column, is kept.
+            let own = docs.get(rel);
+            let mut keep: Vector<usize> = (0..n).filter(|c| cols.contains(c) || (*c == 0 && rel.ends_with(super::doc_key::KEYED)) || own.is_some_and(|o| o.contains(c))).collect();
+            // A per-file relation's document stays (decision 0729 rule 2, `doc_key`): it keys the rule's rows by their
+            // document, and its name says column 0 holds it. A location stays though no reader reads it: the split partitions a file-local relation's rows by one,
             // and a load hands on a document's rows by it (`py_docmod(d, p, q)`, read as `py_docmod(_, p, q)`). One
             // is enough: the first, when no column read is one.
             if !keep.iter().any(|&c| location_column(v, &f, rel, rules, c))
