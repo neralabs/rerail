@@ -2962,6 +2962,35 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                 c.blocks.push(b);
                 part
             }
+            Kind::Agg => {
+                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { return Err("an aggregate's part of no aggregate") };
+                let Src::In(rel, _) = src else { return Err("an aggregate over a component's rows (the device reads inputs in blocks)") };
+                let rel = j.bound(rel);
+                if rel.ndead > 0 {
+                    return Err("an input of dead rows");
+                }
+                let (b, _) = super::device_placed(rel).ok_or("an input in no block")?;
+                // Its probe's columns: its keys', its tests', then the value's (the CPU's `AggSetup`'s).
+                let (mut cols, prog) = prog_of(keys, &[], tests);
+                let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+                    cols.push(c);
+                    cols.len() - 1
+                }));
+                let owned: Vec<usize> = cols.iter().map(|&x| super::owner_col(rel, x)).collect();
+                let nk = keys.len();
+                let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
+                let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
+                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
+                let kind = match kind {
+                    ScalarKind::Count => 0,
+                    ScalarKind::Min => 2,
+                    ScalarKind::Max => 3,
+                    _ => return Err("an aggregate of no fold the device has"),
+                };
+                let part = ClassPart::agg(b.at as u64, index, &kv, &owned[nk..], &prog, kind, col, bind, out)?;
+                c.blocks.push(b);
+                part
+            }
             _ => return Err("a part the device has no form of"),
         };
         c.parts.push(part);

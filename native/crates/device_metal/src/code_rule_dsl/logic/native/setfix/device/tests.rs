@@ -117,8 +117,8 @@ use rerail_blocks::vector::Vector;
     }
 
     /// Decision 0724 step 4: strata the device's join classes have forms of (a scan and a filter; a scan and a
-    /// probe; a scan, a probe and a negation; a scan and a map; and the four rules of one head together, their rows
-    /// made distinct across them) run as their classes (`Report::classes`, each its class's one chain of launches),
+    /// probe; a scan, a probe and a negation; a scan and a map; aggregates, bound and tested; and the rules of one
+    /// head together, their rows made distinct across them) run as their classes (`Report::classes`, each its class's one chain of launches),
     /// their rows the CPU's: with the head empty, and holding rows before the run (some derived again, some not), less
     /// those.
     #[test]
@@ -153,6 +153,12 @@ use rerail_blocks::vector::Vector;
             format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"),
             format!("pos {a} v0 v1\npos {b} v1 v2\nneg {c} v2\nhead v0 v2"),
             format!("pos {a} v0 v1\neq v2 v1\nhead v2 v0"),
+            // h0(x, n) :- c(x), n = count : { a(x, _) }.
+            format!("pos {c} v0\ncount {a} v0 _ v1\nhead v0 v1"),
+            // h0(z, m) :- b(y, z), m = min x : { a(x, y) }: by another key; a key with no rows has no minimum.
+            format!("pos {b} v0 v1\nmin {a} _ v0 0 v2\nhead v1 v2"),
+            // h0(x, y) :- a(x, y), y = max y2 : { a(x, y2) }: the value tested, not bound.
+            format!("pos {a} v0 v1\nmax {a} v0 _ 1 v1\nhead v0 v1"),
         ];
         let strata: Vec<Vec<&String>> = rules.iter().map(|r| vec![r]).chain([rules.iter().collect()]).collect();
         for (r, stratum) in strata.iter().enumerate() {
@@ -185,7 +191,7 @@ use rerail_blocks::vector::Vector;
                     rows.sort_unstable();
                     got.push(rows);
                 }
-                assert!(got[0].len() > 300, "rule {r}: {} rows", got[0].len());
+                assert!(got[0].len() > 100, "stratum {r}: {} rows", got[0].len());
                 assert_eq!(got[0], got[1], "rule {r}: the classes' rows are the CPU's (held: {held})");
             }
         }
