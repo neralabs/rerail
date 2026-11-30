@@ -122,6 +122,16 @@ pub struct Directory {
     pub(crate) language: Option<BlockId>,
     /// The validation mode's (`validate`): each operation's work, measured inside its launches.
     work: Work,
+    /// The open batch (AD-001): the device launches queued into one command, flushed when the host reaches a block
+    /// they use (`settle`).
+    batch: RefCell<Option<Batch>>,
+}
+
+/// An open batch (AD-001): its device, the launches queued (in order) and every block they pin.
+pub(crate) struct Batch {
+    pub(crate) device: std::rc::Rc<dyn crate::op::Kernels>,
+    pub(crate) queued: Vec<crate::op::Queued>,
+    touched: std::collections::HashSet<BlockId>,
 }
 
 /// One operation's phase's work over the launches since the ledger was last taken (`Directory::take_work`): its
@@ -437,6 +447,9 @@ impl Directory {
     /// documents share a slab; each room in it is written once, then sealed (`seal`), and read in place by every
     /// reader, and by a reference, while the slab takes more.
     pub fn slab_room(&mut self, kind: u32, need: usize) -> Result<(BlockId, Arc<Block>), String> {
+        if let Some(id) = self.slab {
+            self.flush_for("slab_room", &[id])?;
+        }
         if let Some(id) = self.slab
             && let Some(b) = self.block(id)
             && b.reserved().saturating_sub(b.used()) >= need
@@ -500,6 +513,7 @@ impl Directory {
 
     /// Seals slab `id`'s rooms written so far: fixed from now on.
     pub fn seal(&self, id: BlockId) -> Result<(), String> {
+        self.flush_for("seal", &[id])?;
         let e = self.entry(id)?;
         if e.sealed.get() == 0 {
             return Err(format!("{id} is no slab"));
@@ -539,6 +553,7 @@ impl Directory {
     /// Freezes block `id`: its body trimmed to the length its writer left in its first word, then read-only. Refused
     /// while anything else holds it (a pin, a region).
     pub fn freeze(&mut self, id: BlockId) -> Result<(), String> {
+        self.flush_for("freeze", &[id])?;
         let body = self.entry(id)?.body;
         let e = &mut self.entries[id.0 as usize];
         // Its replicas are the open block's: they go with its region (the frozen block is placed again as it is read).
@@ -637,17 +652,88 @@ impl Directory {
         self.pin(op, &[], ids)
     }
 
+    /// A device launch queued in the open batch (AD-001): its slots and every block it reaches pinned as `launch`'s,
+    /// behind the batch's queued GPU uses of them (`pin_block_queued`), and recorded as the batch's.
+    pub(crate) fn launch_queued(&self, op: &'static str, slots: &[(BlockId, bool)]) -> Result<Launch, String> {
+        let l = self.pin_as(op, slots, &[], true)?;
+        if let Some(b) = self.batch.borrow_mut().as_mut() {
+            b.touched.extend(l.ids.iter().copied());
+        }
+        Ok(l)
+    }
+
+    /// Opens a batch on `device` (AD-001): from now on its UKL launches are queued into one command, flushed when the
+    /// host reaches a block one of them uses, and at `close_batch`.
+    pub fn open_batch(&self, device: std::rc::Rc<dyn crate::op::Kernels>) {
+        let mut b = self.batch.borrow_mut();
+        if b.is_none() {
+            *b = Some(Batch { device, queued: Vec::new(), touched: Default::default() });
+        }
+    }
+
+    /// Flushes the open batch and closes it.
+    pub fn close_batch(&self) -> Result<(), String> {
+        let r = crate::op::flush(self);
+        *self.batch.borrow_mut() = None;
+        r
+    }
+
+    /// The open batch's device, when one is open and the launch may queue (the validation mode runs each alone).
+    pub(crate) fn batching(&self) -> Option<std::rc::Rc<dyn crate::op::Kernels>> {
+        if self.validating() {
+            return None;
+        }
+        self.batch.borrow().as_ref().map(|b| std::rc::Rc::clone(&b.device))
+    }
+
+    /// Keeps a queued launch's record in the open batch.
+    pub(crate) fn queue(&self, q: crate::op::Queued) {
+        self.batch.borrow_mut().as_mut().expect("a batch open").queued.push(q);
+    }
+
+    /// The open batch's queued launches, taken (the batch stays open, empty), with its device.
+    pub(crate) fn take_queued(&self) -> Option<(std::rc::Rc<dyn crate::op::Kernels>, Vec<crate::op::Queued>)> {
+        let mut b = self.batch.borrow_mut();
+        let b = b.as_mut()?;
+        b.touched.clear();
+        Some((std::rc::Rc::clone(&b.device), std::mem::take(&mut b.queued)))
+    }
+
+    /// The open batch flushed when a queued launch uses one of `ids`: the host reaches them after (`why`: the host
+    /// operation or the launch reaching them, logged under `RERAIL_KERNEL_TIMES`: each a host point of the run).
+    pub fn flush_for(&self, why: &str, ids: &[BlockId]) -> Result<(), String> {
+        let due = self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty() && ids.iter().any(|id| b.touched.contains(id)));
+        if !due {
+            return Ok(());
+        }
+        if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
+            let b = self.batch.borrow();
+            let names: Vec<&str> = b.as_ref().map_or(Vec::new(), |b| b.queued.iter().map(|q| q.name()).collect()); // copy: not block data (a log line's names)
+            eprintln!("delta-flush by {why}: {}", names.join(", "));
+        }
+        crate::op::flush(self)
+    }
+
     fn pin(&self, op: &'static str, slots: &[(BlockId, bool)], read: &[BlockId]) -> Result<Launch, String> {
+        self.pin_as(op, slots, read, false)
+    }
+
+    fn pin_as(&self, op: &'static str, slots: &[(BlockId, bool)], read: &[BlockId], queued: bool) -> Result<Launch, String> {
+        // Every block the launch can reach, its slots among them (O§2), each a row. A slot pinned to write is its
+        // pin's row alone; every other block is pinned to read here (a slot read is pinned to read twice: a reader
+        // beside a reader). The host reaching a block a queued launch uses waits for the batch (AD-001).
+        let from: Vec<BlockId> = slots.iter().map(|s| s.0).chain(read.iter().copied()).collect();
+        let all = self.reach(&from);
+        if !queued {
+            self.flush_for(op, &all)?;
+        }
+        let pin_one = |b: &Arc<Block>, write: bool| if queued { rerail_blocks::region::pin_block_queued(b, op, write) } else { pin_block(b, op, write) };
         let mut pins = Vec::with_capacity(slots.len());
         for (i, &(id, write)) in slots.iter().enumerate() {
             let b = self.block(id).ok_or_else(|| format!("{op} could not start: slot {i}: {id} is held by nothing"))?;
-            pins.push(pin_block(&b, op, write).map_err(|e| format!("{op} could not start: slot {i} ({id}): {e}"))?);
+            pins.push(pin_one(&b, write).map_err(|e| format!("{op} could not start: slot {i} ({id}): {e}"))?);
         }
-        // Every block the launch can reach, its slots among them (O§2), each a row. A slot pinned to write is its
-        // pin's row alone; every other block is pinned to read here (a slot read is pinned to read twice: a reader
-        // beside a reader).
-        let from: Vec<BlockId> = slots.iter().map(|s| s.0).chain(read.iter().copied()).collect();
-        let all = self.reach(&from);
+        let ids = all.clone(); // copy: not block data (the blocks the launch pins, ids)
         let mut reach = Vec::with_capacity(all.len());
         let mut rows = Vec::with_capacity(all.len());
         let mut written = Vec::new();
@@ -659,7 +745,7 @@ impl Directory {
                 written.push(p.addr() as u64);
                 continue;
             }
-            let p = pin_block(&b, op, false).map_err(|e| format!("{op} could not start: {id}, reached: {e}"))?;
+            let p = pin_one(&b, false).map_err(|e| format!("{op} could not start: {id}, reached: {e}"))?;
             rows.push(Desc { id: id.0, kind: b.header().kind, version: p.version(), addr: p.addr() as u64, len: p.len() as u64 });
             reach.push(p);
         }
@@ -671,7 +757,7 @@ impl Directory {
             gens::write_table(&mut w.bytes_mut().expect("a write pin")[at..], &rows);
         }
         let table_pin = pin_block(&table, op, false).expect("the table is the launch's");
-        Ok(Launch { slots: pins, reach, written, table: table_pin, at, read: read.to_vec() })
+        Ok(Launch { slots: pins, reach, written, table: table_pin, at, read: read.to_vec(), ids })
     }
 }
 
@@ -712,6 +798,8 @@ pub struct Launch {
     table: BlockPin,
     at: usize,
     read: Vec<BlockId>,
+    /// Every block it pins, by id.
+    ids: Vec<BlockId>,
 }
 
 impl Launch {

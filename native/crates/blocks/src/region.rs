@@ -599,14 +599,43 @@ pub fn pin_block(block: &Arc<Block>, op: &'static str, write: bool) -> Result<Bl
             r.end_write();
             return Err(says(&r, format!("a CPU write by {op}: {e}")));
         }
-        Ok(BlockPin { r, write: true, id: 0, handed: false })
+        Ok(BlockPin { r, write: true, id: 0, handed: false, queued: false })
     } else {
         let id = r.try_begin_read(by).map_err(|e| says(&r, e))?;
         if let Err(e) = block.ledger().try_cpu(0, r.len, false) {
             r.end_read(id);
             return Err(says(&r, format!("a CPU read by {op}: {e}")));
         }
-        Ok(BlockPin { r, write: false, id, handed: false })
+        Ok(BlockPin { r, write: false, id, handed: false, queued: false })
+    }
+}
+
+/// `pin_block` for a launch queued behind others on one in-order device command (AD-001, a batch): the GPU uses
+/// queued on it already are earlier in that command, so they are no conflict; a CPU use is. Made only to be handed to
+/// a fence (`BlockPin::to_fence`) in the domain of those uses: its bytes are never the host's (none are read through
+/// it: they may be behind the GPU's).
+pub fn pin_block_queued(block: &Arc<Block>, op: &'static str, write: bool) -> Result<BlockPin, String> {
+    let r = whole(block).r;
+    let by = By::Op(op);
+    let mut a = r.lock();
+    if write && r.is_frozen() {
+        drop(a);
+        return Err(says(&r, format!("a queued write by {op} of a frozen block")));
+    }
+    if a.write.is_some() || (write && !a.reads.is_empty()) {
+        let e = format!("a queued {} by {op} while {}", if write { "write" } else { "read" }, a.says());
+        drop(a);
+        return Err(says(&r, e));
+    }
+    if write {
+        a.write = Some(by);
+        drop(a);
+        Ok(BlockPin { r, write: true, id: 0, handed: false, queued: true })
+    } else {
+        let id = a.id();
+        a.reads.push((id, by));
+        drop(a);
+        Ok(BlockPin { r, write: false, id, handed: false, queued: true })
     }
 }
 
@@ -617,6 +646,9 @@ pub struct BlockPin {
     id: u64,
     /// Handed to a fence (`to_fence`): its use is the GPU's now, and its drop ends nothing.
     handed: bool,
+    /// Made to be handed to a fence behind queued GPU uses (`pin_block_queued`): dropped unhanded, it ends its CPU use
+    /// and nothing more (the host's bytes did not become the latest).
+    queued: bool,
 }
 
 impl BlockPin {
@@ -713,7 +745,9 @@ impl Drop for BlockPin {
         if self.handed {
             return;
         }
-        if self.write {
+        if self.queued && self.write {
+            self.r.lock().write = None;
+        } else if self.write {
             self.r.end_write();
         } else {
             self.r.end_read(self.id);

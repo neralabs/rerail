@@ -34,14 +34,14 @@ static K0_PHASES: [Phase; 4] = [
 
 /// The UKL version's shape (`ukl/k0.uglykl`): its statements listed first, a threadgroup a document (counted, then
 /// listed from the document's start), then count a lane a statement, the scan one threadgroup (its statements in
-/// rounds), place a lane a statement, keep one item.
+/// rounds), place a lane a statement, keep one threadgroup (a lane a document).
 pub(crate) static K0_UKL: [Phase; 6] = [
     Phase { name: "docs", inside: Inside::GroupMemory, ..K0_PHASES[0] },
     Phase { name: "stmts", inside: Inside::GroupMemory, ..K0_PHASES[0] },
     Phase { unit: Unit::Lane, ..K0_PHASES[0] },
     Phase { inside: Inside::GroupMemory, ..K0_PHASES[1] },
     Phase { unit: Unit::Lane, ..K0_PHASES[2] },
-    Phase { unit: Unit::Lane, ..K0_PHASES[3] },
+    Phase { inside: Inside::GroupMemory, ..K0_PHASES[3] },
 ];
 
 /// `k0_pass`: read the documents (a docs block, their tape and symbols blocks by reference) and the atoms · rw

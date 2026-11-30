@@ -59,11 +59,11 @@ DELTA_GROUPS(docs_of_docs_of)
         n += e.total;
     }
     ukl_tg_barrier_device();
+    parts_seal(blocks, 3u * n, lid, lsz, scratch __UKL_ARGS);
     if (lid != 0u) return;
     if (missing != NONE && I64(docs, DOCS_MISSING_AT) == NO_DOC) I64(docs, DOCS_MISSING_AT) = runs_get(rows, missing, q.module);
     docs_seal(docs, n);
     U64(docs, DOCS_NODES_AT) = nodes;
-    parts_seal(blocks, 3u * n);
 }
 
 // Whether node `n` of document `r` is a statement: a counted child of the root.
@@ -141,9 +141,8 @@ DELTA_GROUPS(named_blocks_named_blocks)
         nm += m.total;
     }
     ukl_tg_barrier_device();
-    if (lid != 0u) return;
-    parts_seal(blocks, nb);
-    parts_seal(missing, nm);
+    parts_seal(blocks, nb, lid, lsz, scratch __UKL_ARGS);
+    parts_seal(missing, nm, lid, lsz, scratch __UKL_ARGS);
 }
 
 // ---- k0_pass -------------------------------------------------------------------------------------------------------
@@ -469,50 +468,140 @@ UKL_INLINE uint32_t k0_start(CBlk control, uint32_t nd, uint32_t items, uint32_t
 }
 
 
-// `keep`: one item. L1's cache: the documents gone let go of their entries, then each document's sizes (the rows its
-// statements were given by relation), over its entry, a let-go one, or appended at the cursor, room asked past the
-// cache's capacity. A refused run, or one whose runs were too small, keeps no size.
-DELTA_ONE(k0_pass_keep)
+// `keep` (one threadgroup). L1's cache: the documents gone let go of their entries (by one thread: the change's few),
+// then each document's sizes (the rows its statements were given by relation), a lane a document a round: over its
+// own entry where it has one; else over a let-go one (the list's first, taken for the round by one thread) or appended
+// at the cursor, at its place by a scan. The index is made again once, before any entry is written, large enough for
+// every key the run adds (`k0_index_for`), and a new entry takes its slot by a CAS. Room is asked past the cache's
+// capacity before anything is written. A refused run, or one whose runs were too small, keeps no size.
+UKL_INLINE uint32_t k0_index_for(CBlk h, uint32_t fresh) {
+    uint32_t n = cache_slots(h), filled = (uint32_t)U64(h, CACHE_FILLED_AT);
+    if (fresh == 0u || 2u * (filled + fresh) <= n) return n;
+    n = n > CACHE_INDEX_LEAST / 2u ? 2u * n : CACHE_INDEX_LEAST;
+    while (2u * (filled + fresh) > n) n *= 2u;
+    return n;
+}
+
+// A new index of `n` slots at the cursor, of every live entry in the cache's order (`cache_reindex`'s, at the size the
+// run needs): its slots cleared by the group, the entries walked by one thread.
+UKL_INLINE void k0_reindex(Blk b, uint32_t n, uint32_t lid, uint32_t lsz) {
+    uint32_t at = CACHE_ENTRIES_AT + (uint32_t)U64(b, CACHE_USED_AT);
+    for (uint32_t k = lid; k < n; k += lsz) U32(b, at + CACHE_ENTRY_BYTES + 4u * k) = 0u;
+    ukl_tg_barrier_device();
+    if (lid == 0u) {
+        U32(b, at) = 0u;
+        U32(b, at + 4u) = CACHE_INDEX_COLS;
+        for (uint32_t k = 0u; k < 4u; k++) *(CLIF_BLOCK_SPACE uint16_t*)(b + at + 8u + 2u * k) = 0u;
+        U32(b, at + 24u) = n;
+        U32(b, at + 28u) = 0u;
+        U64(b, CACHE_USED_AT) = at + CACHE_ENTRY_BYTES + 4u * n - CACHE_ENTRIES_AT;
+        U64(b, CACHE_INDEX_AT) = at;
+        U64(b, CACHE_FILLED_AT) = 0u;
+        for (uint32_t e = CACHE_ENTRIES_AT; e < at; e = cache_next(b, e))
+            if (U32(b, e + 4u) <= 4u && U32(b, e) != CACHE_DEAD) cache_index_one(b, e);
+    }
+    ukl_tg_barrier_device();
+}
+
+// The entry at `at` indexed by its key: the first empty slot from its key's, taken by a CAS (the group's entries at
+// once).
+UKL_INLINE void k0_index_one(Blk b, uint32_t at) {
+    uint32_t n = cache_slots(b), s = cache_slots_at(b), cols[4] = {0u, 0u, 0u, 0u};
+    for (uint32_t i = cache_hash(U32(b, at), 0u, cols) & (n - 1u);; i = (i + 1u) & (n - 1u))
+        if (ukl_atomic_cas((UKL_GLOBAL uint32_t*)(b + s + 4u * i), 0u, at) == 0u) return;
+}
+
+// The let-go entries of `R` sizes at the head of the cache's list, at most `most` (one thread: a call).
+UKL_INLINE uint32_t k0_free_count(CBlk h, uint32_t most) {
+    uint32_t n = 0u;
+    for (uint32_t fr = (uint32_t)U64(h, CACHE_FREE_AT); fr != 0u && n < most && U32(h, fr + 24u) == R; fr = U32(h, fr + 8u)) n++;
+    return n;
+}
+
+// Document `d`'s own entry of `R` sizes, or NONE.
+UKL_INLINE uint32_t k0_own(CBlk h, uint32_t d) {
+    uint32_t own = cache_sizes(h, d);
+    return own != NONE && U32(h, own + 24u) == R ? own : NONE;
+}
+
+DELTA_COUNT(k0_pass_keep_items) { return 1u; }
+DELTA_GROUPS(k0_pass_keep)
 {
-    DELTA_ITEM(one);
+    DELTA_GROUP_ITEM(one);
     CBlk control = SLOT(K0_CONTROL);
     if (U64(control, K0_REFUSED_NODE_AT) != 0xFFFFFFFFFFFFFFFFull) return;
     Blk h = SLOT(K0_CACHE);
     CBlk gone = SLOT(K0_GONE);
-    for (uint32_t g = 0u; g < parts_len(gone); g++) {
-        uint32_t at = cache_sizes(h, (uint32_t)parts_get(gone, g));
-        if (at == NONE) continue;
-        // Let go, on the let-go list through its columns' words (a sizes entry has none).
-        U32(h, at) = CACHE_DEAD;
-        U32(h, at + 8u) = (uint32_t)U64(h, CACHE_FREE_AT);
-        U64(h, CACHE_FREE_AT) = at;
+    if (lid == 0u) {
+        for (uint32_t g = 0u; g < parts_len(gone); g++) {
+            uint32_t at = cache_sizes(h, (uint32_t)parts_get(gone, g));
+            if (at == NONE) continue;
+            // Let go, on the let-go list through its columns' words (a sizes entry has none).
+            U32(h, at) = CACHE_DEAD;
+            U32(h, at + 8u) = (uint32_t)U64(h, CACHE_FREE_AT);
+            U64(h, CACHE_FREE_AT) = at;
+        }
     }
+    ukl_tg_barrier_device();
     for (uint32_t r = 0u; r < R; r++)
         if (U32(control, K0_ENDS_AT + 4u * r) == K0_UNCLAIMED) return;
     CBlk docs = k0_docs(t, p);
-    uint32_t nd = docs_len(docs), items = k0_total(control, nd), first = 0u;
-    for (uint32_t k = 0u; k < nd; k++) {
-        uint32_t n = U32(control, K0_DOCN_AT + 4u * k), d = (uint32_t)docs_module(docs, k);
-        // Its own entry (by the index), else the first let-go one, else one appended; a new key's index room first.
-        uint32_t len = CACHE_ENTRY_BYTES + 4u * R, own = cache_sizes(h, d), fr = (uint32_t)U64(h, CACHE_FREE_AT);
-        if (own != NONE && U32(h, own + 24u) != R) own = NONE;
-        uint32_t free = own == NONE && fr != 0u && U32(h, fr + 24u) == R ? fr : NONE;
-        uint32_t room = own != NONE ? 0u : cache_index_room(h) + (free != NONE ? 0u : len);
-        if (room > 0u && !REACH(K0_CACHE, CACHE_ENTRIES_AT + (uint32_t)U64(h, CACHE_USED_AT) + room)) return;
-        if (own == NONE) cache_reindex(h);
-        if (free != NONE) U64(h, CACHE_FREE_AT) = U32(h, free + 8u);
-        bool append = own == NONE && free == NONE;
-        uint32_t at = own != NONE ? own : free != NONE ? free : CACHE_ENTRIES_AT + (uint32_t)U64(h, CACHE_USED_AT);
-        U32(h, at + 4u) = 0u;
-        for (uint32_t c = 0u; c < 4u; c++) *(CLIF_BLOCK_SPACE uint16_t*)(h + at + 8u + 2u * c) = 0u;
-        U32(h, at + 24u) = R;
-        U32(h, at + 28u) = 0u;
-        for (uint32_t x = 0u; x < R; x++) U32(h, at + CACHE_ENTRY_BYTES + 4u * x) = k0_start(control, nd, items, first + n, x) - k0_start(control, nd, items, first, x);
-        // The document named last, and an appended entry counted last.
-        U32(h, at) = d;
-        if (append) U64(h, CACHE_USED_AT) = at + len - CACHE_ENTRIES_AT;
-        if (own == NONE) cache_index_one(h, at);
-        first += n;
+    uint32_t nd = docs_len(docs), items = k0_total(control, nd), len = CACHE_ENTRY_BYTES + 4u * R, fresh = 0u;
+    for (uint32_t base = 0u; base < nd; base += lsz) {
+        uint32_t k = base + lid;
+        bool isnew = k < nd && k0_own(h, (uint32_t)docs_module(docs, k)) == NONE;
+        fresh += ukl_tg_sum(isnew ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+    }
+    fresh = ukl_tg_agree(fresh, lid, scratch);
+    // The let-go entries the new ones take (the list's first, of `R` sizes), counted by one thread.
+    uint32_t counted = 0u;
+    if (lid == 0u) counted = k0_free_count(h, fresh);
+    uint32_t nfree = ukl_tg_agree(counted, lid, scratch), n = k0_index_for(h, fresh);
+    uint32_t ixroom = n != cache_slots(h) ? CACHE_ENTRY_BYTES + 4u * n : 0u;
+    bool fits = REACH(K0_CACHE, CACHE_ENTRIES_AT + (uint64_t)U64(h, CACHE_USED_AT) + ixroom + (uint64_t)(fresh - nfree) * len);
+    if (ukl_tg_agree(ukl_tg_min(fits ? 1u : 0u, lid, lsz, scratch __UKL_ARGS), lid, scratch) == 0u) return;
+    if (ixroom != 0u) k0_reindex(h, n, lid, lsz);
+    uint32_t tail = CACHE_ENTRIES_AT + (uint32_t)U64(h, CACHE_USED_AT), first = 0u, made = 0u;
+    for (uint32_t base = 0u; base < nd; base += lsz) {
+        uint32_t k = base + lid, d = 0u, own = NONE, docn = 0u;
+        if (k < nd) {
+            d = (uint32_t)docs_module(docs, k);
+            own = k0_own(h, d);
+            docn = U32(control, K0_DOCN_AT + 4u * k);
+        }
+        bool isnew = k < nd && own == NONE;
+        UklScan nr = ukl_tg_exclusive_sum(isnew ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        UklScan fs = ukl_tg_exclusive_sum(docn, lid, lsz, scratch __UKL_ARGS);
+        // The round's let-go entries, popped in order by one thread.
+        uint32_t take = made < nfree ? (nfree - made < nr.total ? nfree - made : nr.total) : 0u;
+        if (lid == 0u) {
+            for (uint32_t j = 0u; j < take; j++) {
+                uint32_t fr = (uint32_t)U64(h, CACHE_FREE_AT);
+                sh[1u + j] = fr;
+                U64(h, CACHE_FREE_AT) = U32(h, fr + 8u);
+            }
+        }
+        ukl_tg_barrier_device();
+        if (k < nd) {
+            uint32_t rank = made + nr.exclusive;
+            uint32_t at = own != NONE ? own : rank < nfree ? sh[1u + nr.exclusive] : tail + (rank - nfree) * len;
+            uint32_t from = first + fs.exclusive;
+            U32(h, at + 4u) = 0u;
+            for (uint32_t c = 0u; c < 4u; c++) *(CLIF_BLOCK_SPACE uint16_t*)(h + at + 8u + 2u * c) = 0u;
+            U32(h, at + 24u) = R;
+            U32(h, at + 28u) = 0u;
+            for (uint32_t x = 0u; x < R; x++) U32(h, at + CACHE_ENTRY_BYTES + 4u * x) = k0_start(control, nd, items, from + docn, x) - k0_start(control, nd, items, from, x);
+            // The document named last.
+            U32(h, at) = d;
+            if (isnew) k0_index_one(h, at);
+        }
+        made += nr.total;
+        first += fs.total;
+        ukl_tg_barrier_device();
+    }
+    if (lid == 0u) {
+        U64(h, CACHE_FILLED_AT) = U64(h, CACHE_FILLED_AT) + fresh;
+        if (fresh > nfree) U64(h, CACHE_USED_AT) = tail + (fresh - nfree) * len - CACHE_ENTRIES_AT;
     }
 }
 #undef R

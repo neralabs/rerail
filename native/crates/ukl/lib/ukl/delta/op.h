@@ -187,6 +187,53 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
     ukl_tg_barrier();                                                                                               \
     if (k##_out) return
 
+// ---- a batch: a run's launches queued as one command (AD-001) ----------------------------------------------------
+//
+// The batch's words (`batch`, u32s): its stop word (an earlier launch overflowed or faulted); each launch's skipped
+// word; the fronts table, a word a block the batch writes; then each launch's map, a word an instance's slot: its
+// block's place in the fronts table, or NONE (a slot read). `BatchP`: the launch's width, its slots an instance, its
+// place in the batch and its map's first word.
+#define BATCH_STOP_AT 0u
+#define BATCH_SKIPPED_AT 1u
+#define BATCH_LAUNCHES 64u
+#define BATCH_FRONTS_AT (BATCH_SKIPPED_AT + BATCH_LAUNCHES)
+#define BATCH_FRONTS 4096u
+#define BATCH_MAPS_AT (BATCH_FRONTS_AT + BATCH_FRONTS)
+
+// A launch's first kernel in a batch (one thread): each written slot's front from the fronts table, where the launches
+// before it left it; when the batch stopped, each instance stopped (its phases do nothing) and the launch skipped.
+UKL_DEFINE_KERNEL(delta_exec, delta_batch_in, ARGS, BatchP, bp, , RWBUFFER, uint32_t, meter, "[meter]", RWBUFFER, uint32_t, batch, "[batch]",
+                  GID0, uint32_t, i, )
+{
+    if (i != 0u) return;
+    bool stop = batch[BATCH_STOP_AT] != 0u;
+    if (stop) batch[BATCH_SKIPPED_AT + bp.launch] = 1u;
+    for (uint32_t j = 0u; j < bp.w; j++) {
+        UKL_GLOBAL uint32_t* m = meter + j * DELTA_STATE_WORDS;
+        if (stop) m[DELTA_OVER_AT] = 1u;
+        for (uint32_t k = 0u; k < bp.ns; k++) {
+            uint32_t f = batch[bp.map_at + j * bp.ns + k];
+            if (f != NONE) m[2u * MAX_SLOTS + k] = batch[BATCH_FRONTS_AT + f];
+        }
+    }
+}
+
+// A launch's last kernel in a batch (one thread): each written slot's front back into the fronts table; an instance
+// that overflowed or faulted stops the batch (every later launch skipped: it may read what this one did not write).
+UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uint32_t, meter, "[meter]", RWBUFFER, uint32_t, batch, "[batch]",
+                  GID0, uint32_t, i, )
+{
+    if (i != 0u) return;
+    for (uint32_t j = 0u; j < bp.w; j++) {
+        UKL_GLOBAL uint32_t* m = meter + j * DELTA_STATE_WORDS;
+        if (delta_stopped(m)) batch[BATCH_STOP_AT] = 1u;
+        for (uint32_t k = 0u; k < bp.ns; k++) {
+            uint32_t f = batch[bp.map_at + j * bp.ns + k];
+            if (f != NONE) batch[BATCH_FRONTS_AT + f] = m[2u * MAX_SLOTS + k];
+        }
+    }
+}
+
 // A phase of one item (its count kernel, then the item's lane).
 #define DELTA_ONE(name)                                                                                             \
     DELTA_COUNT(name##_items) { return 1u; }                                                                        \

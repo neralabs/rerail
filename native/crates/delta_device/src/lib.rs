@@ -22,7 +22,9 @@ use rerail_delta_exec::op::{DevicePhase, Devices, Instance, Kernels, MAX_SLOTS, 
 use rerail_gpu::device::{Buffer, ComputeQueue, Device, alloc_uninitialized_array_sync, transfer_to_host_sync};
 use rerail_gpu::kernels::{Program, launch};
 use rerail_gpu::shared::Shared;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What every version's source starts with, after the backend and the descriptor table's reads: a kernel's phase
@@ -30,6 +32,8 @@ use std::sync::Arc;
 pub const PRELUDE: &str = r#"
 typedef struct PhaseP { uint32_t k; uint32_t group; uint32_t w; uint32_t ns; uint32_t ps; uint32_t pad; } PhaseP;
 UKL_REFLECT_STRUCT(PhaseP, k, group, w, ns, ps, pad)
+typedef struct BatchP { uint32_t w; uint32_t ns; uint32_t launch; uint32_t map_at; } BatchP;
+UKL_REFLECT_STRUCT(BatchP, w, ns, launch, map_at)
 "#;
 
 /// A kernel's phase argument: the phase, whether an item is a threadgroup's, and the launch's width: its instances, and
@@ -94,19 +98,53 @@ pub fn program_text(source: &str, group: u32) -> String {
 pub struct Gpu {
     shared: &'static Shared,
     domain: u32,
+    /// Its open batch (AD-001): the command a run's launches are queued into, shared with each launch bound on it.
+    batch: Rc<RefCell<Option<Batch>>>,
 }
+
+/// A batch's command (AD-001): its queue, its words (`<ukl/delta/op.h>`'s `BATCH_*`: the stop word, each launch's
+/// skipped word, the fronts table, the launches' maps), the launches queued, each written block's place in the fronts
+/// table, and the next map's first word.
+struct Batch {
+    q: ComputeQueue,
+    words: Buffer,
+    launches: u32,
+    fronts: HashMap<u32, u32>,
+    maps_at: u32,
+}
+
+/// `<ukl/delta/op.h>`'s batch words.
+const BATCH_SKIPPED_AT: usize = 1;
+const BATCH_LAUNCHES: usize = 64;
+const BATCH_FRONTS_AT: usize = BATCH_SKIPPED_AT + BATCH_LAUNCHES;
+const BATCH_FRONTS: usize = 4096;
+const BATCH_MAPS_AT: usize = BATCH_FRONTS_AT + BATCH_FRONTS;
+const BATCH_WORDS: usize = BATCH_MAPS_AT + BATCH_LAUNCHES * MAX_WIDE * MAX_SLOTS;
+
+/// A launch's batch argument (`<ukl/delta/op.h>`'s `BatchP`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BatchP {
+    w: u32,
+    ns: u32,
+    launch: u32,
+    map_at: u32,
+}
+
+// SAFETY: u32s, no padding.
+unsafe impl rerail_gpu::Pod for BatchP {}
 
 impl Gpu {
     /// The process's device in the host's memory domain (0): each block read where it lies.
     pub fn host() -> Option<Gpu> {
-        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0 })
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, batch: Rc::default() })
     }
 
     /// The process's device in memory domain `domain` (1 and up) of its own: each block a kernel reads a replica there
     /// (`replicate`).
     pub fn discrete(domain: u32) -> Option<Gpu> {
         assert_ne!(domain, 0, "a device domain of its own (the host's is `host`)");
-        Some(Gpu { shared: rerail_gpu::shared::get()?, domain })
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain, batch: Rc::default() })
     }
 
     /// Places block `id` in the device's domain: a copy of it in the device's memory (`region::DeviceCopy`), kept by
@@ -131,7 +169,25 @@ impl Kernels for Gpu {
         self.domain
     }
 
-    fn bind(&self, launch: &Launch, fence: &Arc<Fence>, wide: &[Instance<'_>], rooms: &[Meter]) -> Result<Box<dyn OnDevice + '_>, String> {
+    fn batch_room(&self, w: usize, ns: usize) -> bool {
+        self.batch.borrow().as_ref().is_none_or(|b| {
+            (b.launches as usize) < BATCH_LAUNCHES && b.fronts.len() + w * ns <= BATCH_FRONTS && b.maps_at as usize + w * ns <= BATCH_WORDS
+        })
+    }
+
+    fn flush_batch(&self) -> Result<Vec<bool>, String> {
+        let Some(mut b) = self.batch.borrow_mut().take() else { return Ok(Vec::new()) };
+        let began = std::time::Instant::now();
+        b.q.flush().await_().map_err(|e| format!("a batch of {} launches: {e}", b.launches))?;
+        if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
+            eprintln!("delta-command {} launches {} us", b.launches, began.elapsed().as_micros());
+        }
+        let words = transfer_to_host_sync::<u64>(&b.words, (BATCH_SKIPPED_AT + BATCH_LAUNCHES).div_ceil(2));
+        let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
+        Ok((0..b.launches as usize).map(|i| word(BATCH_SKIPPED_AT + i) != 0).collect())
+    }
+
+    fn bind(&self, launch: &Launch, fence: &Arc<Fence>, wide: &[Instance<'_>], rooms: &[Meter]) -> Result<Box<dyn OnDevice>, String> {
         let t = launch.table();
         let pins = launch.pins();
         let ns = wide.first().map_or(0, |w| w.slots.len());
@@ -166,7 +222,7 @@ impl Kernels for Gpu {
         let slots_b = words(slots.len().div_ceil(2));
         let params_b = words(params.len().div_ceil(8));
         let state = words(state_words(wide.len()).div_ceil(2));
-        Ok(Box::new(GpuBound { shared: self.shared, table, at, reached, slots: slots_b, params: params_b, state, wide: (wide.len(), ns, ps), args: (slots, params), programs: HashMap::new() }))
+        Ok(Box::new(GpuBound { shared: self.shared, table, at, reached, slots: slots_b, params: params_b, state, wide: (wide.len(), ns, ps), args: (slots, params), programs: HashMap::new(), batch: Rc::clone(&self.batch) }))
     }
 }
 
@@ -197,29 +253,26 @@ struct GpuBound {
     /// The slots' ids and the params' bytes, written into `slots` and `params` by the program's command.
     args: (Vec<u32>, Vec<u8>),
     programs: HashMap<usize, &'static Program>,
+    /// The device's batch, which `encode` queues the launch into.
+    batch: Rc<RefCell<Option<Batch>>>,
 }
 
-impl OnDevice for GpuBound {
-    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String> {
-        if phases.len() > PHASES {
-            return Err(format!("{entry}: {} phases, past the device's {PHASES}", phases.len()));
+impl GpuBound {
+    /// The program of `source`, compiled once for the process.
+    fn program_of(&mut self, source: &'static str, entry: &str) -> Result<&'static Program, String> {
+        if let Some(p) = self.programs.get(&(source.as_ptr() as usize)) {
+            return Ok(*p);
         }
-        let (w, ns, ps) = self.wide;
-        if rooms.len() != w {
-            return Err(format!("{entry}: {} meters for {w} instances", rooms.len()));
-        }
-        let program = match self.programs.get(&(source.as_ptr() as usize)) {
-            Some(p) => *p,
-            None => {
-                let text = program_text(source, group_on(&self.shared.device));
-                let p = rerail_gpu::kernels::program(&format!("delta_{entry}.uglykl"), &text)?;
-                self.programs.insert(source.as_ptr() as usize, p);
-                p
-            }
-        };
-        // Each instance's meter: capacities (a block past 4 GiB held to 4 GiB), no need yet, the fronts, no refusal;
-        // every phase set to run.
-        let mut state = vec![0u32; state_words(w)]; // copy: not block data (the launch's state words)
+        let text = program_text(source, group_on(&self.shared.device));
+        let p = rerail_gpu::kernels::program(&format!("delta_{entry}.uglykl"), &text)?;
+        self.programs.insert(source.as_ptr() as usize, p);
+        Ok(p)
+    }
+
+    /// The launch's state words to start from: each instance's meter (capacities, a block past 4 GiB held to 4 GiB;
+    /// no need yet; the fronts; no refusal) and every phase set to run.
+    fn start_state(&self, entry: &str, rooms: &[Meter]) -> Result<Vec<u32>, String> {
+        let mut state = vec![0u32; state_words(self.wide.0)]; // copy: not block data (the launch's state words)
         for (j, room) in rooms.iter().enumerate() {
             let st = &mut state[j * STATE_WORDS..(j + 1) * STATE_WORDS];
             for (r, &c) in st.iter_mut().zip(&room.capacity) {
@@ -232,25 +285,35 @@ impl OnDevice for GpuBound {
                 *go = 1;
             }
         }
-        let began = std::time::Instant::now();
-        let mut q = ComputeQueue::new(&self.shared.queue);
-        q.enqueue_copy_from_host(&self.state, 0, as_bytes(&state));
+        Ok(state)
+    }
+
+    /// The launch's state and arguments written, then each phase: its count kernel (which sizes its dispatch: every
+    /// instance's grid, end to end), then each turn's dispatch, a round phase's each followed by its `again` kernel
+    /// (which sizes the next turn's, or none); in a batch, `delta_batch_in` first and `delta_batch_out` last. With
+    /// `split` (a measurement), each phase its own command, waited for, its time printed (the same work, in order).
+    #[allow(clippy::too_many_arguments)]
+    fn queue(&self, q: &mut ComputeQueue, program: &'static Program, entry: &str, phases: &[DevicePhase], state: &[u32], batch: Option<(&Buffer, BatchP)>, split: bool) -> Result<(), String> {
+        let (w, ns, ps) = self.wide;
+        q.enqueue_copy_from_host(&self.state, 0, as_bytes(state));
         q.enqueue_copy_from_host(&self.slots, 0, as_bytes(&self.args.0));
         if !self.args.1.is_empty() {
             q.enqueue_copy_from_host(&self.params, 0, &self.args.1);
         }
         let (meter_at, ctl_at) = (0u64, 4 * CTL_AT as u64);
-        // Each phase: its count kernel (which sizes its dispatch: every instance's grid, end to end), then each turn's
-        // dispatch, a round phase's each followed by its `again` kernel (which sizes the next turn's, or none).
-        // A measurement: each phase its own command, waited for, its time printed (the same work, in order).
-        let split = std::env::var_os("RERAIL_DELTA_SPLIT").is_some();
+        let (threads, one) = (u64::from(group_on(&self.shared.device)), if matches!(self.shared.device, Device::Cpu(_)) { u64::from(cpu_group()) } else { 1 });
+        let edge = |q: &ComputeQueue, name: &str| -> Result<(), String> {
+            let Some((words, bp)) = batch else { return Ok(()) };
+            launch(q, program.function(name)?).value("bp", &bp).buffer_at("meter", &self.state, meter_at).buffer("batch", words).run(&[1], &[one]).map_err(|e| format!("{entry} {name}: {e}"))
+        };
+        edge(q, "delta_batch_in")?;
         for (k, ph) in phases.iter().enumerate() {
             let name = format!("{entry}_{}", ph.name);
-            let (threads, one) = (u64::from(group_on(&self.shared.device)), if matches!(self.shared.device, Device::Cpu(_)) { u64::from(cpu_group()) } else { 1 });
             let at = std::time::Instant::now();
             {
+                let qr: &ComputeQueue = q;
                 let kernel = |name: &str, k: usize, group: bool| -> Result<_, String> {
-                    let mut run = launch(&q, program.function(name)?)
+                    let mut run = launch(qr, program.function(name)?)
                         .buffer_at("t", &self.table, self.at)
                         .buffer("slots", &self.slots)
                         .buffer("p", &self.params)
@@ -276,11 +339,73 @@ impl OnDevice for GpuBound {
                 eprintln!("delta-phase {name} {} us", at.elapsed().as_micros());
             }
         }
+        edge(q, "delta_batch_out")
+    }
+}
+
+impl OnDevice for GpuBound {
+    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String> {
+        self.check(entry, phases, rooms)?;
+        let program = self.program_of(source, entry)?;
+        let state = self.start_state(entry, rooms)?;
+        let began = std::time::Instant::now();
+        let mut q = ComputeQueue::new(&self.shared.queue);
+        let split = std::env::var_os("RERAIL_DELTA_SPLIT").is_some();
+        self.queue(&mut q, program, entry, phases, &state, None, split)?;
         let encoded = began.elapsed();
         q.flush().await_().map_err(|e| format!("{entry}: {e}"))?;
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
-            eprintln!("delta-launch {entry} {} us (encoded in {} us, {w} wide, {} buffers reached)", began.elapsed().as_micros(), encoded.as_micros(), self.reached.len());
+            eprintln!("delta-launch {entry} {} us (encoded in {} us, {} wide, {} buffers reached)", began.elapsed().as_micros(), encoded.as_micros(), self.wide.0, self.reached.len());
         }
+        self.read_back(entry, phases, rooms)
+    }
+
+    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool]) -> Result<(), String> {
+        self.check(entry, phases, rooms)?;
+        let program = self.program_of(source, entry)?;
+        let state = self.start_state(entry, rooms)?;
+        let (w, ns, _) = self.wide;
+        let batch = Rc::clone(&self.batch);
+        let mut open = batch.borrow_mut();
+        if open.is_none() {
+            let words = alloc_uninitialized_array_sync::<u64>(&self.shared.device, BATCH_WORDS.div_ceil(2));
+            let q = ComputeQueue::new(&self.shared.queue);
+            // The stop word and every launch's skipped word, 0.
+            q.enqueue_copy_from_host(&words, 0, as_bytes(&[0u32; BATCH_FRONTS_AT]));
+            *open = Some(Batch { q, words, launches: 0, fronts: HashMap::new(), maps_at: BATCH_MAPS_AT as u32 });
+        }
+        let b = open.as_mut().expect("just opened");
+        if b.launches as usize >= BATCH_LAUNCHES || b.maps_at as usize + w * ns > BATCH_WORDS {
+            return Err(format!("{entry}: a batch past its room (Kernels::batch_room is asked first)"));
+        }
+        // Each instance's written slots' places in the fronts table: a block's first, its top now (no launch of the
+        // batch wrote it before), staged in the command in order.
+        let mut map = vec![u32::MAX; w * ns]; // copy: not block data (the launch's map of fronts, an argument)
+        for (j, room) in rooms.iter().enumerate() {
+            for k in (0..ns).filter(|&k| written[k]) {
+                let id = self.args.0[j * ns + k];
+                let next = b.fronts.len() as u32;
+                let f = *b.fronts.entry(id).or_insert(next);
+                if f == next {
+                    if f as usize >= BATCH_FRONTS {
+                        return Err(format!("{entry}: a batch past its fronts (Kernels::batch_room is asked first)"));
+                    }
+                    let top = u32::try_from(room.fronts[k]).map_err(|_| format!("{entry}: a slot's front past 4 GiB"))?;
+                    b.q.enqueue_copy_from_host(&b.words, 4 * (BATCH_FRONTS_AT as u64 + u64::from(f)), as_bytes(&[top]));
+                }
+                map[j * ns + k] = f;
+            }
+        }
+        let bp = BatchP { w: w as u32, ns: ns as u32, launch: b.launches, map_at: b.maps_at };
+        b.q.enqueue_copy_from_host(&b.words, 4 * u64::from(b.maps_at), as_bytes(&map));
+        b.launches += 1;
+        b.maps_at += (w * ns) as u32;
+        let words = b.words.clone();
+        self.queue(&mut b.q, program, entry, phases, &state, Some((&words, bp)), false)
+    }
+
+    fn read_back(&mut self, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String> {
+        let w = self.wide.0;
         let words = transfer_to_host_sync::<u64>(&self.state, state_words(w).div_ceil(2));
         let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
         // Each phase's turns run, the most of any instance's (its count kernel's); a round phase still going after its
@@ -309,6 +434,18 @@ impl OnDevice for GpuBound {
             }
         }
         Ok((turns, items))
+    }
+}
+
+impl GpuBound {
+    fn check(&self, entry: &str, phases: &[DevicePhase], rooms: &[Meter]) -> Result<(), String> {
+        if phases.len() > PHASES {
+            return Err(format!("{entry}: {} phases, past the device's {PHASES}", phases.len()));
+        }
+        if rooms.len() != self.wide.0 {
+            return Err(format!("{entry}: {} meters for {} instances", rooms.len(), self.wide.0));
+        }
+        Ok(())
     }
 }
 

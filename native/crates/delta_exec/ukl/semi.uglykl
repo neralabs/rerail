@@ -180,7 +180,7 @@ UKL_INLINE void semi_group(CBlk t, UKL_GLOBAL const SemiP* q, bool with_b, Blk r
         prun += pe.total;
     }
     ukl_tg_barrier_device();
-    if (lid == 0u) parts_seal(ps, prun);
+    parts_seal(ps, prun, lid, lsz, scratch __UKL_ARGS);
 }
 
 DELTA_COUNT(semi_change_semi_items) { return 1u; }
