@@ -193,6 +193,9 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix/device.rs", "BINDER"),
     // This thread's run's binding (CPU or Metal).
     ("code_rule_dsl/logic/plan/placement.rs", "DEVICE"),
+    // The guests this thread's runs make while a `Recording` lives (decision 0725), read back to place their
+    // findings in the file: state of the run in progress, gone when the recording ends.
+    ("code_rule_dsl/logic/plan/corpus/guests.rs", "RECORDED"),
     // Profiling: the placements a recording run made, and the writer's jobs by kind.
     ("code_rule_dsl/logic/plan/placement.rs", "RECORDED"),
     ("content_store/write_back.rs", "BY_KIND"),
