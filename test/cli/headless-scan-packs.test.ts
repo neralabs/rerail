@@ -373,9 +373,9 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     expect(configured.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: COMPLEXITY_VERSION, from: "npm", config: { ceiling: 10 } }]);
   }, COMPLEXITY_SCANS_TIMEOUT);
 
-  // The pack's rules are written in `.rerail`, which declares no option type: a rule is given any value an `option` fact
-  // holds (text, a number, true, false or null, or a list of them), and refuses one that is none.
-  it.each([[{ min: 1 }], [[10, { min: 1 }]]])("fails the scan for a ceiling of %j, naming the file, the pack and the option", async ceiling => {
+  // 0, 1.5 and "10" are no ceiling (a whole number of at least 1); an object, or a list holding one, is no value an
+  // `option` fact holds at all.
+  it.each([[0], [1.5], ["10"], [{ min: 1 }], [[10, { min: 1 }]]])("fails the scan for a ceiling of %j, naming the file, the pack and the option", async ceiling => {
     const root = complexityCheckout([complexityPack({ ceiling })]);
     await expect(scanIn(freshHome(), root)).rejects.toThrow(
       `.rerail/packs.json sets config.ceiling for @neralabs/rerail-pack-complexity@${COMPLEXITY_VERSION} to ${JSON.stringify(ceiling)}, which complexity-cyclomatic-`,
