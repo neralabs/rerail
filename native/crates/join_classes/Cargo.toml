@@ -10,6 +10,7 @@ description = "Join shapes' classes (the join lab's design, §4): a shape's join
 test-hooks = ["rerail-blocks/test-hooks"]
 
 [dependencies]
+foldhash = "=0.2.0"
 rerail-blocks = { path = "../blocks" }
 rerail-ukl-rust = { path = "../ukl_rust" }
 

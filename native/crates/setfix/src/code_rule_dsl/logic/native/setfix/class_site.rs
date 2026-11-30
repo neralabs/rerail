@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
+use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
 use rerail_join_classes::view::{ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
@@ -333,6 +334,9 @@ enum Form<'a> {
     /// An input's rows of its one key column's value by its value-keyed index in the rows' block (`Csr::by_value`, the
     /// walk's read of a key no order, keyed column or block index finds): none where it has none.
     ByValue(&'a InRel, &'a Csr),
+    /// A probe with no key whose rows a later comparison's range narrows: each row's those the walk's probe reads
+    /// under the range (`cands::candidates`, `within`), a relation's own rows (no view's: `part_at`).
+    Ranged(&'a JoinRule, &'a Store, &'a Src),
     /// No index and no rows.
     None,
 }
@@ -437,6 +441,21 @@ impl Probed for Ordered<'_> {
                     }
                 }
             }
+            &Form::Ranged(jr, store, src) => {
+                let r = self.range.as_ref().expect("a ranged probe's range");
+                let mut hints = self.hints.borrow_mut();
+                let mut ids = Vec::new();
+                for j in 0..n {
+                    let (lo, hi) = r.ends(nkeys, kv, j);
+                    let (_, cands) = super::cands::candidates(jr, src, store, &[], &[], &mut hints, &mut LastProbe::default(), 0, Some((r.col, lo, hi)), false);
+                    ids.clear();
+                    cands.any(|id| {
+                        ids.push(id);
+                        false
+                    });
+                    self.push_ids(j as u16, &ids, spans);
+                }
+            }
             Form::None => {}
         }
     }
@@ -450,6 +469,9 @@ pub(super) struct Heads<'a> {
 
 struct HeadState<'a> {
     terms: Vec<Out>,
+    /// Where a term is a made text (`Out::Made`): the run's book, its texts' atoms so far (by their places in it),
+    /// and the walk's interner they are interned by, as the walk's `text_value` interns a text the head reads.
+    made: Option<(Texts, Vec<i64>, &'a mut Interner)>,
     fresh: &'a mut [Fresh],
     head: usize,
     rel: Option<&'a Rel>,
@@ -462,11 +484,13 @@ struct HeadState<'a> {
     aside: Option<Vec<i64>>,
 }
 
-/// A head term as the class reads it: a slot of its row, or a constant (a preset slot's too).
+/// A head term as the class reads it: a slot of its row, a constant (a preset slot's too), or a slot holding a made
+/// text (its place in the run's book), its atom the head's.
 #[derive(Clone, Copy)]
 enum Out {
     Slot(usize),
     Const(i64),
+    Made(usize),
 }
 
 impl Sink for Heads<'_> {
@@ -484,6 +508,21 @@ impl Sink for Heads<'_> {
                 st.row.push(match *t {
                     Out::Slot(s) => c.cols[s][r],
                     Out::Const(v) => v,
+                    Out::Made(s) => {
+                        // Each text of the book interned once a run, the first row that reads it: the walk's
+                        // `syms.id` of it (a morsel's deferred value where the walk defers).
+                        let (book, atoms, syms) = st.made.as_mut().expect("a made text's book");
+                        let at = c.cols[s][r] as usize;
+                        if atoms.len() <= at {
+                            atoms.resize(at + 1, i64::MIN);
+                        }
+                        if atoms[at] == i64::MIN {
+                            // SAFETY: the book's texts are its own (setfix's book holds every text it makes).
+                            let b = unsafe { book.borrow().get(at as i64) }.unwrap_or(&[]);
+                            atoms[at] = syms.id(std::str::from_utf8(b).expect("a made text of texts"));
+                        }
+                        atoms[at]
+                    }
                 });
             }
             st.n += 1;
@@ -531,6 +570,12 @@ enum Kind {
     /// The rest of the steps past the tail as one witness per binding (`device::witness_stage`, decision 0277): an
     /// atom over an input that binds, then its probes (`witness_at`).
     Witness,
+    /// A text a row makes (a cat, `str_concat`, a text function: `TextPart::Made`), as the device's `ROWTEXT` stage.
+    MadeText,
+    /// The text a `MadeText` just made, compared with a symbol (`TextPart::Is`), as the device's `TEXTOP` after it.
+    TextIs,
+    /// Two texts compared, a held cat's or a symbol's (`TextPart::Op`), as the device's `TEXTOP`.
+    TextOp,
 }
 
 impl Kind {
@@ -549,6 +594,9 @@ impl Kind {
             Kind::ViewSemi => "ViewSemi",
             Kind::ViewAnti => "ViewAnti",
             Kind::Witness => "Witness",
+            Kind::MadeText => "MadeText",
+            Kind::TextIs => "TextIs",
+            Kind::TextOp => "TextOp",
         }
     }
 }
@@ -567,6 +615,42 @@ pub(super) struct Plan {
     before: Vec<Vec<usize>>,
     steps: Vec<(usize, usize)>,
     fused: Vec<Option<rowcode::Fused>>,
+    /// Each part's text, where it is a text part (`Kind::MadeText`, `TextIs`, `TextOp`).
+    texts: Vec<Option<TextPart>>,
+    /// The head's slots that hold a made text (its place in the run's book), interned at the head (`Out::Made`).
+    made_head: Vec<usize>,
+}
+
+/// A text a text part reads, as the device's operand (`Opnd`): a symbol (a slot's or a constant), a held cat of two
+/// (dotted or not, read from its parts where it is read), or a text a part made (its slot's place in the run's book).
+#[derive(Clone, Copy, Debug)]
+enum TOp {
+    Sym(Key),
+    Cat(Key, Key, bool),
+    Made(usize),
+}
+
+/// How a made text is made of its X (`Make`'s): X whole, a cat of X and Y, X between Y and Z (`str_between`), Y's every
+/// place in X replaced by Z (`sql_replace`), a number's digits (`rr_to_string`, `zero_pad`'s width).
+#[derive(Clone, Copy, Debug)]
+enum TMake {
+    Copy,
+    Cat { dot: bool, y: TOp },
+    Between { y: TOp, z: TOp },
+    LitReplace { y: Key, z: Key },
+    Digits { n: Key, width: Option<Key> },
+}
+
+/// A text part's text, as the device stages the step: a text made into slot `to` (its place in the run's book, or,
+/// `found`, the atom it is, no row where none is: the walk's `PROBE_OUT`); a made text in slot `range` compared with
+/// symbol `y`; two texts compared, or (`split`) a literal text test, X its patterns (a set, split at its separator,
+/// as the walk's `strings::test` splits it), Y its subject. `op`: the two equal (0), X Y's prefix (1), its suffix (2).
+/// `keep`: rows whose verdict holds kept (`eq`, a test wanted), else those whose does not (`ne`).
+#[derive(Clone, Copy, Debug)]
+enum TextPart {
+    Made { x: TOp, make: TMake, to: usize, found: bool },
+    Is { range: usize, y: Key, keep: bool },
+    Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
 }
 
 /// The slots `step` binds.
@@ -574,7 +658,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
     match step {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
-        Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } | Step::Scalar { out, bind: true, .. } => vec![*out],
+        Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } | Step::Scalar { out, bind: true, .. } | Step::Cat { out, bind: true, .. } => vec![*out],
         _ => Vec::new(),
     }
 }
@@ -636,7 +720,7 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 /// step that binds a semi-join); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
-    let Chain { kinds, cut, before, steps: spans, fused } = chain(j)?;
+    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head } = chain(j)?;
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -658,7 +742,7 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     if cut.is_none() && all.is_none() && pcut.is_none() && pall.is_none() {
         return Err("no class of its parts built");
     }
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused })
+    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -670,6 +754,8 @@ struct Chain {
     before: Vec<Vec<usize>>,
     steps: Vec<(usize, usize)>,
     fused: Vec<Option<rowcode::Fused>>,
+    texts: Vec<Option<TextPart>>,
+    made_head: Vec<usize>,
 }
 
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
@@ -686,8 +772,9 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         return Err("a joined head");
     }
     let cut = tail(j);
-    let (mut kinds, mut before, mut spans, mut fuseds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
+    let mut ts = TextState { held: Vec::new(), made: Vec::new(), extra: j.nslots, last: None };
     // Where the steps past the tail are one witness, as the device stages them: its part's place, and its step.
     let mut witness: Option<(usize, usize)> = None;
     let mut whole = true;
@@ -696,24 +783,42 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         if witness.is_none() && i > 0 && witness_at(j, i, &bound) {
             witness = Some((kinds.len(), i));
         }
-        before.push(bound.clone());
-        let (kind, span, fused) = match part_at(j, i, &bound) {
+        // A text step's parts (`text_step`, the device's staging of it), else the step's part.
+        let made = match text_step(j, i, &bound, &mut ts) {
+            Some(r) => r.map(|ps| ps.into_iter().map(|(k, n, t)| (k, n, None, t)).collect::<Vec<_>>()),
+            None => part_at(j, i, &bound, &ts).map(|(k, n, f)| vec![(k, n, f, None)]),
+        };
+        let made = match made {
             Ok(p) => p,
             // The walk that offers its rows runs the witness; one that collects walks.
             Err(_) if witness.is_some() => {
+                before.push(bound.clone());
                 whole = false;
                 break;
             }
             Err(e) => return Err(e),
         };
+        if made.iter().all(|p| p.3.is_none()) {
+            ts.last = None;
+        }
+        let mut span = 0;
+        for (kind, n, fused, text) in made {
+            before.push(bound.clone());
+            kinds.push(kind);
+            spans.push((i + span, n));
+            fuseds.push(fused);
+            texts.push(text);
+            span += n;
+        }
         for s in &steps[i..i + span] {
             bound.extend(binds_of(s));
         }
-        kinds.push(kind);
-        spans.push((i, span));
-        fuseds.push(fused);
         i += span;
     }
+    if ts.extra > SLOTS {
+        return Err("its size");
+    }
+    let made_head = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
     let c = if let Some((p, w)) = witness {
         // Its part's slots bound before it, its first step (the rest its probes), no program.
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
@@ -721,10 +826,12 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             before.truncate(p + 1);
             spans.truncate(p);
             fuseds.truncate(p);
+            texts.truncate(p);
             spans.push((w, 1));
             fuseds.push(None);
+            texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds }
+        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
@@ -741,7 +848,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             }
         }
         let cut = one.then_some(k);
-        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds }
+        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head }
     };
     Ok(c)
 }
@@ -785,11 +892,235 @@ fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(
     Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) }
 }
 
-/// Step `i`'s part, `bound` the slots bound before it: its kind, how many steps it spans, and its fused program.
-/// Why none: a step no part is of.
-fn part_at(j: &JoinRule, i: usize, bound: &[usize]) -> Result<(Kind, usize, Option<rowcode::Fused>), &'static str> {
+/// The texts a chain's steps so far hold (`text_step`): the held cats (a slot's two parts and whether dotted, read
+/// where they are read, the device's `deferred`), the slots holding a made text (their places in the run's book, the
+/// device's arena texts), the next slot of the class's own (past the rule's: a made text compared, not bound), and
+/// the slot the part just before made a text into (a `TextIs` reads it there).
+struct TextState {
+    held: Vec<(usize, (Key, Key, bool))>,
+    made: Vec<usize>,
+    extra: usize,
+    last: Option<usize>,
+}
+
+impl TextState {
+    fn held(&self, x: usize) -> Option<(Key, Key, bool)> {
+        self.held.iter().find(|&&(s, _)| s == x).map(|&(_, h)| h)
+    }
+    fn is_made(&self, x: usize) -> bool {
+        self.made.contains(&x)
+    }
+    /// Whether slot `x` holds a text no symbol is (a held cat's or a made text).
+    fn texty(&self, x: usize) -> bool {
+        self.is_made(x) || self.held(x).is_some()
+    }
+    /// Key `k` as a text part reads it.
+    fn op(&self, k: Key) -> TOp {
+        match k {
+            Key::Slot(x) if self.is_made(x) => TOp::Made(x),
+            Key::Slot(x) => match self.held(x) {
+                Some((a, b, dot)) => TOp::Cat(a, b, dot),
+                None => TOp::Sym(k),
+            },
+            Key::Const(_) => TOp::Sym(k),
+        }
+    }
+    fn mentions_text(&self, step: &Step) -> bool {
+        self.made.iter().chain(self.held.iter().map(|(s, _)| s)).any(|&x| step.mentions(x))
+    }
+}
+
+/// A text made of two names (`cat`'s, dotted; `str_concat`'s, not), unless it is bound already: its slot, its two
+/// parts, whether it binds, and whether dotted (the device's `joined`).
+fn joined(step: &Step) -> Option<(usize, Key, Key, bool, bool)> {
+    match step {
+        Step::Cat { out, a, b, bind } => Some((*out, *a, *b, *bind, true)),
+        Step::Func { name, args, out, bind, .. } if name.as_str() == "str_concat" && args.len() == 2 => Some((*out, args[0], args[1], *bind, false)),
+        _ => None,
+    }
+}
+
+/// The literal text tests (the device's `literal_test`).
+fn literal_test(op: &str) -> bool {
+    matches!(op, "equals" | "prefix" | "suffix")
+}
+
+/// Whether `s` reads a held cat in slot `out` where it is (the device's `held_reader`): what the device holds a cat
+/// for rather than make it.
+fn held_reader(s: &Step, out: usize) -> bool {
+    use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn};
+    let me = |k: &Key| matches!(k, Key::Slot(x) if *x == out);
+    matches!(s, Step::Eq { .. } | Step::Ne { .. })
+        || matches!(s, Step::Func { name, bind: true, .. } if matches!(name.as_str(), "str_cmp" | "rr_strlen"))
+        || matches!(s, Step::Test { op, .. } if literal_test(op))
+        || matches!(s, Step::Test { p, matcher: rerail_section::ArchivedOption::Some(_), .. } if !me(p))
+        || matches!(s, Step::Func { name, args, bind: true, .. } if caps::device_fn(name) == Some(DeviceFn::RegexReplace) && args.len() == 3 && me(&args[0]) && !args[1..].iter().any(me))
+        || matches!(s, Step::Func { name, args, bind: true, .. } if name.as_str() == "str_between" && args.len() == 3 && args[1..].iter().any(me) && !me(&args[0]))
+        || joined(s).is_some_and(|(o, ..)| o != out)
+}
+
+/// Whether the class reads a held cat in slot `out` as `s` does: compared (`TextOp`), a cat's part, or a
+/// `str_between`'s prefix or suffix (its operands).
+fn held_read_here(s: &Step, out: usize) -> bool {
+    matches!(s, Step::Eq { .. } | Step::Ne { .. })
+        || matches!(s, Step::Test { op, .. } if literal_test(op))
+        || matches!(s, Step::Func { name, args, bind: true, .. } if name.as_str() == "str_between" && args.len() == 3 && !matches!(args[0], Key::Slot(x) if x == out))
+        || joined(s).is_some_and(|(o, ..)| o != out)
+}
+
+/// A text function a text part makes (`TMake`): `str_between`, `sql_replace`, `rr_to_string`, `zero_pad`, as the
+/// device's `ROWTEXT` makes them (`text_function`), its text and number arguments.
+fn made_fn(name: &str) -> Option<(usize, usize)> {
+    use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, TextFn};
+    match caps::device_fn(name)? {
+        DeviceFn::Text { f: TextFn::StrBetween | TextFn::Replace | TextFn::ToString | TextFn::ZeroPad, texts, nums } => Some((texts, nums)),
+        _ => None,
+    }
+}
+
+/// Why the class cannot read slot `x`'s made text as each step after step `i` reads it (none: it can): a cat of
+/// it, a text function of it, a comparison of it (`text_step` checks the form of each). The head reads it as its
+/// atom (`Out::Made`).
+fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
+    for s in j.steps[i + 1..].iter().filter(|s| s.mentions(x)) {
+        let ok = match s {
+            Step::Eq { .. } | Step::Ne { .. } => true,
+            Step::Test { op, p, .. } => literal_test(op) && !matches!(p, Key::Slot(y) if *y == x),
+            _ if joined(s).is_some() => true,
+            Step::Func { name, .. } => made_fn(name).is_some(),
+            _ => false,
+        };
+        if !ok {
+            return Err("a made text read otherwise than as a text");
+        }
+    }
+    Ok(())
+}
+
+/// Step `i`'s parts where it makes or compares texts, as the device stages it (`device::compile`'s cats, text
+/// functions and comparisons of texts), `bound` the slots bound before it and `ts` the texts the steps before hold:
+/// `None` where it is no such step. A cat read only as text is held (`Pass`); one read otherwise, a text function,
+/// and a cat of a made text are made (`MadeText`), compared with a bound slot where not bound (a slot of the class's
+/// own, then `TextIs`); a comparison of a held cat is `TextOp`. Why none: a form the device has none of, or the class.
+fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Option<Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str>> {
+    let step = &j.steps[i];
+    let unbound = |k: &Key| matches!(k, Key::Slot(x) if !bound.contains(x));
+    let in_head = |x: usize| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x));
+    let finds = |bind: bool| bind && j.probes.get(i).is_some_and(|p| p & super::PROBE_OUT != 0);
+    // A made text, compared with bound slot `out` (`bind` false): into a slot of the class's own, then compared.
+    let made = |ts: &mut TextState, x: TOp, make: TMake, out: usize, bind: bool| -> Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str> {
+        if bind {
+            let found = finds(true);
+            if !found {
+                made_readers(j, i, out)?;
+                ts.made.push(out);
+            }
+            ts.last = Some(out);
+            return Ok(vec![(Kind::MadeText, 1, Some(TextPart::Made { x, make, to: out, found }))]);
+        }
+        if ts.texty(out) {
+            return Err("a made text compared with a text no symbol is");
+        }
+        let to = ts.extra;
+        ts.extra += 1;
+        ts.made.push(to);
+        ts.last = None;
+        Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false })), (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(out), keep: true }))])
+    };
+    if let Some((out, a, b, bind, dot)) = joined(step) {
+        if i == 0 || unbound(&a) || unbound(&b) {
+            return Some(Err("a cat of an unbound slot"));
+        }
+        let of_made = [a, b].iter().any(|k| matches!(*k, Key::Slot(x) if ts.texty(x)));
+        let r = if of_made {
+            let (x, y) = (ts.op(a), ts.op(b));
+            made(ts, x, TMake::Cat { dot, y }, out, bind)
+        } else if bind && !in_head(out) && j.steps[i + 1..].iter().filter(|s| s.mentions(out)).all(|s| held_reader(s, out)) {
+            // Held: read where it is read, from its parts (the device's `deferred`).
+            if j.steps[i + 1..].iter().filter(|s| s.mentions(out)).any(|s| !held_read_here(s, out)) {
+                return Some(Err("a held cat read otherwise than compared or as a text's part"));
+            }
+            ts.held.push((out, (a, b, dot)));
+            ts.last = None;
+            Ok(vec![(Kind::Pass, 1, None)])
+        } else if bind {
+            made(ts, TOp::Cat(a, b, dot), TMake::Copy, out, true)
+        } else {
+            if ts.texty(out) {
+                return Some(Err("a cat compared with a text no symbol is"));
+            }
+            ts.last = None;
+            Ok(vec![(Kind::TextOp, 1, Some(TextPart::Op { x: TOp::Cat(a, b, dot), y: TOp::Sym(Key::Slot(out)), op: 0, keep: true, split: false }))])
+        };
+        return Some(r);
+    }
+    match step {
+        Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
+            use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
+            let (nt, nn) = made_fn(name).expect("a made text's function");
+            if i == 0 || args.len() != nt + nn || args.iter().any(unbound) || kinds.len() != args.len() || kinds[..nt].iter().any(|k| *k != Of::Text) || kinds[nt..].iter().any(|k| *k != Of::Number) {
+                return Some(Err("a text function of other arguments"));
+            }
+            if args[nt..].iter().any(|k| matches!(*k, Key::Slot(x) if ts.texty(x))) {
+                return Some(Err("a text function of a text where a number is"));
+            }
+            let make = match name.as_str() {
+                "str_between" => TMake::Between { y: ts.op(args[1]), z: ts.op(args[2]) },
+                "sql_replace" if args[1..].iter().any(|k| matches!(*k, Key::Slot(x) if ts.texty(x))) => return Some(Err("a replacement of made texts")),
+                "sql_replace" => TMake::LitReplace { y: args[1], z: args[2] },
+                "rr_to_string" => TMake::Digits { n: args[0], width: None },
+                _ => TMake::Digits { n: args[0], width: Some(args[1]) },
+            };
+            let x = if nt > 0 { ts.op(args[0]) } else { TOp::Sym(Key::Const(0)) };
+            Some(made(ts, x, make, *out, *bind))
+        }
+        Step::Eq { a, b } | Step::Ne { a, b } if [a, b].iter().any(|k| matches!(**k, Key::Slot(x) if ts.texty(x))) => {
+            let keep = matches!(step, Step::Eq { .. });
+            let r = match (*a, *b) {
+                // The text the part before made, compared with a symbol.
+                (Key::Slot(x), y) if ts.is_made(x) => {
+                    if ts.last != Some(x) || matches!(y, Key::Slot(s) if ts.texty(s)) {
+                        Err("a made text compared apart from its making")
+                    } else {
+                        Ok(vec![(Kind::TextIs, 1, Some(TextPart::Is { range: x, y, keep }))])
+                    }
+                }
+                (x, y) => Ok(vec![(Kind::TextOp, 1, Some(TextPart::Op { x: ts.op(x), y: ts.op(y), op: 0, keep, split: false }))]),
+            };
+            ts.last = None;
+            Some(r)
+        }
+        // A literal text test of a bound pattern, or of a held or made text (the device's `TEXTOP`): its patterns X,
+        // its subject Y. A pattern made by the rule is none the device reads.
+        Step::Test { op, s: subj, p, want, .. } if literal_test(op) && (matches!(p, Key::Slot(_)) || [subj, p].iter().any(|k| matches!(**k, Key::Slot(x) if ts.texty(x)))) => {
+            ts.last = None;
+            if i == 0 || unbound(subj) || unbound(p) {
+                return Some(Err("a text test of an unbound slot"));
+            }
+            if matches!(*p, Key::Slot(x) if ts.is_made(x)) {
+                return Some(Err("a text test of a made pattern"));
+            }
+            let o = match &**op {
+                "equals" => 0,
+                "prefix" => 1,
+                _ => 2,
+            };
+            Some(Ok(vec![(Kind::TextOp, 1, Some(TextPart::Op { x: ts.op(*p), y: ts.op(*subj), op: o, keep: *want, split: true }))]))
+        }
+        _ => None,
+    }
+}
+
+/// Step `i`'s part, `bound` the slots bound before it: its kind, how many steps it spans, and its fused program;
+/// none of them reads a text `ts` holds (a filter's run stops before one). Why none: a step no part is of.
+fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(Kind, usize, Option<rowcode::Fused>), &'static str> {
     let steps = &j.steps;
     let step = &steps[i];
+    if ts.mentions_text(step) {
+        return Err("a made text read otherwise than as a text");
+    }
+    // The steps a filter's run or an atom's fused filters may take: up to the first that reads a held text.
+    let stop = (i..steps.len()).find(|&k| ts.mentions_text(&steps[k])).unwrap_or(steps.len());
     // A fused program's fit to a record, its reads aside.
     let fits = |f: &rowcode::Fused, filter: bool| record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default());
     Ok(match step {
@@ -832,10 +1163,18 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize]) -> Result<(Kind, usize, Opti
                     _ if viewed => Kind::ViewJoin,
                     _ => Kind::Probe,
                 };
+                // A scan or a probe with no key of a view a range narrows reads the view's source's rows
+                // (`scan_within`): it walks.
+                if matches!(kind, Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti) && keys.is_empty() && j.ranges.get(i).copied().flatten().is_some() && matches!(src, Src::In(rel, _) if j.bound(rel).view.is_some()) {
+                    return Err("a view with no key a range narrows");
+                }
                 let fused = match kind {
                     Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => j.device_fused_at(i).map(std::borrow::Cow::into_owned),
                     _ => None,
                 };
+                if fused.as_ref().is_some_and(|f| i + 1 + f.steps > stop) {
+                    return Err("a made text read otherwise than as a text");
+                }
                 if let Some(f) = &fused {
                     fits(f, false)?;
                 }
@@ -843,11 +1182,11 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize]) -> Result<(Kind, usize, Opti
             }
             Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } if i > 0 => {
                 // The filters over the bindings, every slot bound so far a column of its own (the device's).
-                let mut slots = bound.to_vec();
+                let mut slots: Vec<usize> = bound.iter().copied().filter(|&s| !ts.texty(s)).collect();
                 slots.sort_unstable();
                 slots.dedup();
                 let slots: Vec<(usize, usize)> = slots.into_iter().map(|s| (s, s)).collect();
-                let f = rowcode::fused(&slots, &steps[i..], false, &[]).filter(|f| f.steps > 0).ok_or("a filter with no row program")?;
+                let f = rowcode::fused(&slots, &steps[i..stop], false, &[]).filter(|f| f.steps > 0).ok_or("a filter with no row program")?;
                 fits(&f, true)?;
                 (Kind::Filter, f.steps, Some(f))
             }
@@ -860,7 +1199,7 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize]) -> Result<(Kind, usize, Opti
             Step::Unused { .. } if i > 0 => (Kind::Pass, 1, None),
             Step::Let { .. } | Step::DocOf { bind: true, .. } if i > 0 => {
                 // Consecutive binds of slots: one map, as many as a record binds.
-                let n = steps[i..].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
+                let n = steps[i..stop].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
                 (Kind::Map, n, None)
             }
             _ => return Err(unparted(step)),
@@ -995,6 +1334,9 @@ pub(super) struct Args<'a, 'c> {
     pub collect: Option<&'c mut Vector<i64>>,
     /// A level's pairs of the first two steps (`level::Paired`): the class's source in their place.
     pub paired: Option<&'a level::Paired>,
+    /// The walk's interner: its atoms' texts read where they lie (a run's directory of them), a made text the head
+    /// reads interned by it.
+    pub syms: &'a mut Interner,
 }
 
 /// How a class runs over its bindings, the walk's entry forms: once; for each value `next` gives (`each`: their
@@ -1044,6 +1386,7 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
+        _ if kcols.is_empty() && range.is_some() => Form::Ranged(j, store, src),
         _ if kcols.is_empty() => Form::All(lo, hi),
         (Src::In(r, x), _) if let (rel, ix) = j.src_in(r, x) && let Some(v) = &rel.view => {
             match &ix.block {
@@ -1079,6 +1422,7 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
     // The range narrows a key's rows where the order holds its column after the key's: the walk's (`probe_at`).
     let range = range.filter(|r| match &form {
         Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.cols.get(perm.len()) == Some(&r.col),
+        Form::Ranged(..) => true,
         _ => false,
     });
     Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), range }
@@ -1172,6 +1516,38 @@ impl First<'_, '_> {
     }
 }
 
+/// A first scan with no key whose rows a later comparison's range narrows (`Ranged`, the walk's `within`): its rows
+/// for each binding those the walk's first step reads (`cands::candidates`, its range's ends read from the preset
+/// slots and the binding's), less those a cut's rerun does not read again.
+struct RangedFirst<'a, 'l> {
+    j: &'a JoinRule,
+    store: &'a Store,
+    src: &'a Src,
+    ranged: Ranged,
+    preset: &'a [(usize, i64)],
+    only: Option<&'l Rows0>,
+}
+
+impl RangedFirst<'_, '_> {
+    fn ids(&self, ys: &[usize], vals: &[i64]) -> Vec<u32> {
+        let mut slots = vec![0i64; self.j.nslots.max(1)];
+        for &(s, v) in self.preset.iter().chain(ys.iter().copied().zip(vals.iter().copied()).collect::<Vec<_>>().iter()) {
+            slots[s] = v;
+        }
+        let within = self.ranged.within(&slots);
+        let mut hints = [0; runs::HINTS];
+        let (_, cands) = super::cands::candidates(self.j, self.src, self.store, &[], &[], &mut hints, &mut LastProbe::default(), 0, within, false);
+        let mut ids = Vec::new();
+        cands.any(|id| {
+            if self.only.is_none_or(|o| o.has(id)) {
+                ids.push(id);
+            }
+            false
+        });
+        ids
+    }
+}
+
 /// A level's pairs as a scan (`PairRows`), in place of the first two steps, as the walk takes them
 /// (`run_join_in_each_unframed`): each pair's right row checked by its step's keys and tests, its left row's
 /// slots and the preset ones read, and not dead; each pair that passes a place, its left row's columns and its
@@ -1222,7 +1598,15 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 }
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
-    let Args { j, head, store, fresh, preset, collect, paired } = a;
+    let Args { j, head, store, fresh, preset, collect, paired, syms } = a;
+    // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
+    // now, their blocks held while it runs: every row it reads holds atoms from before it.
+    let book: Option<Texts> = plan.texts.iter().any(Option::is_some).then(Book::of_ids);
+    let dir = book.as_ref().map(|_| {
+        let (runs, blocks): (Vec<_>, Vec<_>) = syms.atoms.runs().into_iter().unzip();
+        (rerail_blocks::atoms::AtomsDir::host(&runs), blocks)
+    });
+    let atoms = dir.as_ref().map_or(std::ptr::null(), |d| d.0.root());
     // From a level's pairs, the class's source stands for the first two steps.
     let shift = usize::from(paired.is_some());
     let kinds = if paired.is_some() { plan.paired_kinds(collecting) } else { plan.kinds(collecting) }.expect("a class of the walk's form");
@@ -1241,6 +1625,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Val::Const(v) => Err(v),
     };
     let mut first: Option<First<'_, '_>> = None;
+    let mut ranged_first: Option<RangedFirst<'_, '_>> = None;
     let mut lefts = 0u64;
     // Each part's steps (the first, how many): from a level's pairs, the pairs' scan the second step's part's.
     // A witness's part its first step and the rest (its probes).
@@ -1313,6 +1698,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             Kind::Pass => {
                 parts.push(Part::Pass);
+                continue;
+            }
+            Kind::MadeText | Kind::TextIs | Kind::TextOp => {
+                let text = plan.texts[q + shift].expect("a text part's text (`text_step`)");
+                let book = book.clone().expect("a text part's book");
+                let op = |o: TOp| match o {
+                    TOp::Sym(k) => Opnd::Sym(val(k)),
+                    TOp::Cat(a, b, dot) => Opnd::Cat(val(a), val(b), dot),
+                    TOp::Made(x) => Opnd::Made(Val::Slot(x)),
+                };
+                parts.push(match text {
+                    TextPart::Made { x, make, to, found } => {
+                        let make = match make {
+                            TMake::Copy => Make::Copy,
+                            TMake::Cat { dot, y } => Make::Cat { dot, y: op(y) },
+                            TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
+                            TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
+                            TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                        };
+                        let m = MadeTextSetup::new(atoms, book, op(x), make, to);
+                        Part::MadeText(if found { m.found(atom_hash) } else { m })
+                    }
+                    TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
+                    TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
+                });
                 continue;
             }
             Kind::Witness => {
@@ -1412,7 +1822,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src);
             // A run going on from a cut reads the rows it left (decision 0206), in their order where it has one.
             let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
-            let ids = if keys.is_empty() {
+            let ranged = j.ranges.first().copied().flatten().filter(|_| keys.is_empty());
+            let ids = if let Some(ranged) = ranged {
+                // Its rows those the walk's first step reads under the range, a binding's at a time.
+                ranged_first = Some(RangedFirst { j, store, src, ranged, preset, only });
+                None
+            } else if keys.is_empty() {
                 only.map(|o| match &o.order {
                     Some(order) => order.iter().copied().filter(|id| (lo..hi).contains(id)).collect(),
                     None => (lo..hi).filter(|&id| o.has(id)).collect::<Vec<u32>>(),
@@ -1453,12 +1868,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         });
     }
     let terms = j.out.iter().map(|t| match *t {
+        Term::Slot(s) if plan.made_head.contains(&s) => Out::Made(s),
         Term::Slot(s) => preset_of(s).map_or(Out::Slot(s), Out::Const),
         Term::Const(v) => Out::Const(v),
         Term::Cat(..) => unreachable!("no class makes a joined head"),
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
-    let st = HeadState { terms, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new) };
+    let made = (!plan.made_head.is_empty()).then(|| (book.clone().expect("a made text's book"), Vec::new(), syms));
+    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new) };
     let heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
@@ -1509,6 +1926,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Part::Scan(scan) => {
                     scan.rel.bind.copy_from_slice(&vals);
                     if let Some(f) = &first {
+                        scan.rel.ids = Some(f.ids(ys, &vals));
+                    } else if let Some(f) = &ranged_first {
                         scan.rel.ids = Some(f.ids(ys, &vals));
                     }
                     total = scan.rel.total();
@@ -1580,6 +1999,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Some(e) => Err(e),
         None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent }),
     }
+}
+
+/// The store's hash of a made text (`rerail_atoms::hash_str`, its atoms' tables'), by which its atom is found.
+fn atom_hash(b: &[u8]) -> u64 {
+    std::str::from_utf8(b).map_or(0, rerail_atoms::hash_str)
 }
 
 /// The walk's counts (`arrive_at`) of a class's run so far, a step's rows in and out: its first step entered once a

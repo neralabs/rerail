@@ -188,6 +188,8 @@ impl<const S: usize> Step<S> for TextIs {
     fn run<N: FnMut(&mut Chunk<S>)>(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
+        // A site of atoms' ids: a `y` no atom is equals no text (the walk compares the ids).
+        let ids = s.book.as_ref().is_some_and(|b| b.borrow().ids);
         for &r in &at[..n] {
             let r = r as usize;
             let y = match s.y_text {
@@ -208,6 +210,12 @@ impl<const S: usize> Step<S> for TextIs {
                 atom(s.atoms, c.cols[s.src][r]).map(|t| &t[a..a + len])
             };
             let (Some(x), Some(y)) = (x, y) else {
+                if ids {
+                    if s.keep {
+                        c.live[r / 64] &= !(1 << (r % 64));
+                    }
+                    continue;
+                }
                 c.live[r / 64] &= !(1 << (r % 64));
                 s.unheld.set(s.unheld.get() + 1);
                 continue;
@@ -284,8 +292,10 @@ mod tests {
 pub struct Book {
     texts: Vec<(*const u8, usize)>,
     held: Vec<Box<[u8]>>,
-    by_text: std::collections::HashMap<&'static [u8], i64>,
+    by_text: std::collections::HashMap<&'static [u8], i64, foldhash::fast::FixedState>,
     arena: Option<ClassArena>,
+    /// A site whose symbols are ids of its atoms, read as its walk reads them (`of_ids`).
+    pub ids: bool,
 }
 
 /// The book a class's text parts share (`class::parts` makes one a run).
@@ -299,6 +309,23 @@ impl Book {
     /// `ar`'s arena (and its canonical table, where canonical) is live while the book is.
     pub unsafe fn in_arena(ar: ClassArena) -> Texts {
         std::rc::Rc::new(core::cell::RefCell::new(Book { arena: Some(ar), ..Default::default() }))
+    }
+
+    /// The book of a site whose symbols are its atoms' ids, read as its walk reads them (setfix's `with_name`): a
+    /// value no atom is reads as no text, where a text is made of it, and equals no text, where one is compared with
+    /// it. Nothing is flagged `unheld`: no stratum goes elsewhere for it.
+    pub fn of_ids() -> Texts {
+        std::rc::Rc::new(core::cell::RefCell::new(Book { ids: true, ..Default::default() }))
+    }
+
+    /// Its texts so far (their values `0..`).
+    pub fn len(&self) -> usize {
+        self.texts.len()
+    }
+
+    /// Whether it holds no text.
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty()
     }
 
     fn put(&mut self, b: &'static [u8]) -> i64 {
@@ -394,13 +421,22 @@ pub struct MadeTextSetup {
     pub to: usize,
     /// Kept in the store's rolling cache (`ROW_KEPT`): the cache, its functions' id and the source symbol (key 7).
     pub kept: Option<(*const u8, u32, Val)>,
+    /// Found among the atoms (decision 0666, the program's `ROW_FIND`): its value the atom the text is, found in the
+    /// atoms' directory by the store's hash of it (this function), and no row where no atom is.
+    pub found: Option<fn(&[u8]) -> u64>,
     pub unheld: core::cell::Cell<u64>,
     buf: core::cell::RefCell<Vec<u8>>,
 }
 
 impl MadeTextSetup {
     pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
-        MadeTextSetup { atoms, book, x, make, to, kept: None, unheld: Default::default(), buf: Default::default() }
+        MadeTextSetup { atoms, book, x, make, to, kept: None, found: None, unheld: Default::default(), buf: Default::default() }
+    }
+
+    /// Its value the atom its text is, found by the store's hash `hash` (`found`), no row where none is.
+    pub fn found(mut self, hash: fn(&[u8]) -> u64) -> Self {
+        self.found = Some(hash);
+        self
     }
 
     /// Its texts kept as `kept` says (`MadeTextSetup::kept`'s).
@@ -474,6 +510,8 @@ impl<const S: usize> Step<S> for MadeText {
         let n = c.live_rows(&mut at);
         let mut buf = s.buf.borrow_mut();
         let mut yz = Vec::new();
+        // A site of atoms' ids: an unheld symbol read as no text (the walk's), nothing flagged.
+        let ids = s.book.borrow().ids;
         for &r in &at[..n] {
             let r = r as usize;
             // A text kept by (functions, symbol): copied, not made (`row_text`'s `text_find`).
@@ -522,7 +560,7 @@ impl<const S: usize> Step<S> for MadeText {
                     held &= s.put(z, c, r, &mut yz);
                     let (py, pz) = yz.split_at(ly);
                     // No row: an unheld Y or Z is then not flagged (the program's), an unheld X is (below).
-                    if held_x && (buf.len() < py.len() + pz.len() || !buf.starts_with(py) || !buf.ends_with(pz)) {
+                    if (held_x || ids) && (buf.len() < py.len() + pz.len() || !buf.starts_with(py) || !buf.ends_with(pz)) {
                         c.live[r / 64] &= !(1 << (r % 64));
                         continue;
                     }
@@ -531,12 +569,20 @@ impl<const S: usize> Step<S> for MadeText {
                     buf.drain(..py.len());
                 }
             }
-            if !held {
+            if !held && !ids {
                 s.unheld.set(s.unheld.get() + 1);
             } else if let Some((vc, fns, sym)) = ksym {
                 // Made: kept for the next reader (`row_text`'s `text_open`), at most 4096 bytes.
                 // SAFETY: as the read's.
                 unsafe { rerail_ukl_rust::join_program::keep_text(vc, fns, sym as u32, &buf) };
+            }
+            if let Some(hash) = s.found {
+                // SAFETY: the run's atoms' directory, its blocks mapped while the class runs.
+                match unsafe { rerail_blocks::atoms::find_in(s.atoms, &buf, hash(&buf)) } {
+                    Some(a) => c.cols[s.to][r] = i64::from(a),
+                    None => c.live[r / 64] &= !(1 << (r % 64)),
+                }
+                continue;
             }
             c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
         }
@@ -673,11 +719,25 @@ impl<const S: usize> Step<S> for TextOp {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let (mut x, mut y) = (Vec::new(), Vec::new());
+        // A site of atoms' ids: compared (not `split`), a symbol no atom is equals no text (the walk compares the
+        // ids); otherwise, and a cat's part, it reads as no text (the walk's `with_name`); nothing flagged.
+        let ids = s.book.borrow().ids;
         for &r in &at[..n] {
             let r = r as usize;
             x.clear();
             y.clear();
-            let mut flagged = !(opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, &mut y));
+            let (hx, hy) = (opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x), opnd_bytes(s.atoms, &s.book, s.y, c, r, &mut y));
+            // A comparison's (not a test's, `split`: its texts read as the walk reads them, none as no text).
+            if ids && !s.split {
+                let lone = (!hx && matches!(s.x, Opnd::Sym(_))) || (!hy && matches!(s.y, Opnd::Sym(_)));
+                if lone && s.keep {
+                    c.live[r / 64] &= !(1 << (r % 64));
+                }
+                if lone {
+                    continue;
+                }
+            }
+            let mut flagged = !ids && !(hx & hy);
             let one = |p: &[u8]| match s.op {
                 0 => p == &y[..],
                 1 => y.starts_with(p),

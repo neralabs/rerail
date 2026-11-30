@@ -4372,6 +4372,7 @@ dependencies = [
 name = "rerail-join-classes"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "rerail-blocks",
  "rerail-join-classes",
  "rerail-ukl-rust",
