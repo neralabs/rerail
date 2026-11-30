@@ -95,6 +95,19 @@ where
         let least = U::splat(u64::from(part[2]) | u64::from(part[3]) << 32);
         x = x << U::splat(u64::from(w)) | (v[part[0] as usize].cast::<u64>() - least);
     }
+    // A key on a key of its head (decision 0747, step 3: `KeyOf`): its other columns (`pad[1]`, a mask) hashed to 32
+    // bits below its parts, so a second row of a key with other columns is another key.
+    let rest = k.pad[1];
+    if rest != 0 {
+        let mut h = U::splat(0x9E37_79B9_7F4A_7C15);
+        for c in 0..16 {
+            if rest >> c & 1 != 0 {
+                h = (h ^ v[c].cast::<u64>()) * U::splat(0xFF51_AFD7_ED55_8CCD);
+                h ^= h >> U::splat(29);
+            }
+        }
+        x = x << U::splat(32) | h >> U::splat(32);
+    }
     x
 }
 

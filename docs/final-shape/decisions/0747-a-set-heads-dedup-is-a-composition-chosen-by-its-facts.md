@@ -70,23 +70,29 @@ engine's facts about a head, only its columns' bounds were read.
   relations. `One`'s fact is a head of constants: `at_most_one`'s other sources are not read.
 - **`Filtered` is decided each round, on the device, by that round's `ST_MAY`.** The host's choice (a map of 4 MiB
   or more with a held filter) only lets it run.
-- **`SortedRun` probes the map with its sorted keys.** It does not merge them with a sorted copy of the held rows,
-  which would be a second structure of them (0353). It runs on the CPU only.
+- **`SortedRun`'s held run is made from the map at each round's start, not kept across rounds.** The map holds every
+  row of the head, whichever rule's dedup or gate placed it, so a run made from it is whole. A run kept and merged
+  across rounds would also have to take the gate's rows from other rules, which come in no order. The run's
+  buffer holds as many keys as the map may grow to within the submission (16 times its places at most). Past that,
+  the round looks its firsts up in the map instead. It runs on the CPU only.
 - **The held rows from before the round size the map; they are not read by `choose`.** The exception is
   `SortedRun`'s eighth.
 - **The profile's "set dedup" list keeps its top lines only**, so rarely chosen facts can fall off it.
-- **`KeyOf` (a key on a functional dependency's columns) is not built.** setfix takes the keys the layouts give it
-  as claims and checks them as rows are written (decision 0361 step 6, `check_keys`, `key_breaks`). A run that finds
-  a key broken drops it from the model's facts. A dedup on the key's columns alone keeps the first row of a key and
-  drops the others before that check sees them, so a broken key would lose rows without being reported, and the
-  false fact would stay. The page's "rows are equal exactly when their keys are equal" holds only of a key that is
-  never checked. The spec carries no such key, and comparing the other columns on every hit costs what the
-  narrower code saves.
-- **The kept column filters (`bloom::Kept`, the sketches') are not read.** A one-column head's filter holds the same
-  values as its held filter, but it is hashed by value, while the map's hash is of the packed key (its value less
-  its bound). Reading the column filter in place needs the dedup to hash a one-column key as the sketch does. It
-  would replace the held filter only for one-column heads, and the held filter's hits already give the overlap
-  each round.
+- **`KeyOf` hashes the columns outside its key below the key's bits.** setfix checks the keys the layouts give it as
+  rows are written (decision 0361 step 6) and keeps them only while they hold. A dedup on the key's columns alone
+  would drop a second row of a key before that check saw it. With the other columns' 32-bit hash below the key,
+  such a row is another key: it is kept and its write reports the break. Where the key holds, the hash is its key's,
+  and the code is exact. It is chosen where the whole row packs in no 63 bits and a key packs in 31, its map then
+  `Packed64` with no row read, and only where the CPU's program places the rows (`device host`): the GPU's placed
+  rows are not checked. **It is off in the product** (`key_of_on`). Under Relax, a keyed closure's dedups took 13%
+  more CPU than with row ids and fingerprints with 6,400 rows held, and 6.2 s against 3.7 s with 131,072: its placing
+  packs and hashes each kept row, where `IdFp` places from the hashes it kept. Relax's build of the program's item
+  loop left the dedup's inlines out, so a profiling build's measure decides.
+- **The kept column filters (`bloom::Kept`, the sketches') are not read by the dedup.** A sketch takes a relation's
+  rows as they are indexed (`indexed_to_n`), and the rows a device component writes are indexed when it ends. During
+  its rounds a column's filter holds only the rows from before them, so it cannot rule a row out. The held filter is
+  made from the map and added to at every placing, so it is current, and its hits in each round's hash pass decide
+  `Filtered` for that round.
 
 ## Measured
 

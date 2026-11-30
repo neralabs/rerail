@@ -3380,7 +3380,7 @@ fn run_key(plan: &Plan, uniq_cols: &[usize], rel: &super::Rel, bounds: &[[i64; 2
         }
     }
     let tagged = hk.tagged && plan.head[order[0]].is_none();
-    Some(mj::SortKey { tagged, parts, bits: hk.bits, presorted: false })
+    Some(mj::SortKey { tagged, parts, bits: hk.bits, presorted: false, rest: 0 })
 }
 
 /// The rows under which a head's room is reserved whole (`place_first`): a few pages.
@@ -3484,6 +3484,7 @@ fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], stor
             parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
             bits: hk.bits,
             presorted: false,
+            rest: 0,
         });
         // Made distinct: one rule's rows are already, and in the first order where its run sorted them (`run_key`).
         let one_sorted = from.len() == 1 && runs[from[0]].key.is_some();
@@ -3987,9 +3988,10 @@ fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32
         }
         let (order, tagged) = rel.first_order();
         let hk = HeadKey::of(order, tagged, bounds?)?;
-        let key = mj::SortKey { tagged: hk.tagged, parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits, presorted: false };
+        let key = mj::SortKey { tagged: hk.tagged, parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits, presorted: false, rest: 0 };
         (order.len() == rel.k && key.index_bits() <= 63 && key.parts.iter().all(|&(_, w, _)| w < 64)).then_some(key)
-    })();
+    })()
+    .or_else(|| key_of(rel, bounds?));
     #[cfg(feature = "test-hooks")]
     match SET_CODEC.get() {
         Some("idfp") => return (None, None),
@@ -3997,6 +3999,46 @@ fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32
         _ => {}
     }
     (key.as_ref().map(mj::SortKey::index_bits), key)
+}
+
+/// A set head's map's key on a key of its own (decision 0747, step 3: `KeyOf`, the CPU's join program's), where its
+/// whole row packs in no 63 bits: a key its layout gives it (`key` lines, checked as its rows are written) whose
+/// columns pack in 31 bits by its bounds, a 32-bit hash of its other columns below them (`SortKey::rest`). Where the
+/// key holds, its other columns are its key's, so two rows of one key are one; a second row of a key with other
+/// columns hashes apart, is kept, and its write reports the break (`key_breaks`). Its codec `SET_P64`, its key 63 bits.
+fn key_of(rel: &super::Rel, bounds: &[[i64; 2]]) -> Option<mj::SortKey> {
+    if !key_of_on() || !rerail_accel::gpu::shared::is_on_host() || rel.folds() || rel.k > 8 {
+        return None;
+    }
+    rel.key_cols().filter_map(|cols| {
+        let hk = HeadKey::of(cols, false, bounds)?;
+        let key = mj::SortKey { tagged: false, parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits + 32, presorted: false,
+                                rest: (0..rel.k).filter(|c| !cols.contains(c)).fold(0u32, |m, c| m | 1 << c) };
+        (hk.bits <= 31 && key.rest != 0 && key.parts.iter().all(|&(_, w, _)| w < 32)).then_some(key)
+    }).min_by_key(|k| k.bits)
+}
+
+/// Whether a set head's map may be keyed on a key of its own (`key_of`). Off in the product: under Relax the keyed
+/// closures' dedups took 13% more CPU than row ids and fingerprints with 6,400 rows held, and 6.2 s against 3.7 s
+/// with 131,072 (decision 0747); a profiling build's measure decides. A test thread's `set_key_of` turns it on.
+fn key_of_on() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if KEY_OF.get() {
+        return true;
+    }
+    false
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// A test thread whose set heads' maps may be keyed on their keys (`set_key_of`).
+    static KEY_OF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A test thread's set heads' maps keyed on their keys where they may be (`key_of`).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_key_of(on: bool) {
+    KEY_OF.set(on);
 }
 
 /// What the engine knows of a set head's dedup as its program is encoded (decision 0747, step 5). `choose` reads it
@@ -4015,6 +4057,9 @@ struct DedupFacts {
     /// Its packed key sorts (its tag and index within 64 bits, `mj::SortKey::bits`): a round's keys may be sorted and
     /// its map probed by them (`SortedRun`).
     sortable: bool,
+    /// Its map's key is on a key of its head, its other columns hashed below it (`key_of`, `KeyOf`): its codec packed
+    /// where its whole row is not.
+    key_of: bool,
     /// Its relation's rows: now, or as an earlier chunk's component of it ended (`set_rows_before`), the more.
     held_rows: usize,
     /// Its last round's counts (its statistics' words, `dedup_stats`'s), where one had rows: its rounds are alike, so
@@ -4091,6 +4136,7 @@ struct DedupChoice {
     method: DedupMethod,
     codec: u32,
     filtered: bool,
+    key_of: bool,
 }
 
 /// The dedups a set head's may be (the join program's `Dedup<C, S, W, H>`, page "Set Dedup Traits").
@@ -4118,6 +4164,7 @@ impl DedupChoice {
             mj::SET_P64 => "Packed64",
             _ => "IdFp",
         };
+        let c = if self.key_of { format!("KeyOf<{c}>") } else { c.to_owned() };
         let h = if self.filtered { "Filtered<Map>" } else { "Map" };
         match self.method {
             DedupMethod::BitmapSort => "Dedup<Bitmap, Whole, Sort, Bits>".to_owned(),
@@ -4147,7 +4194,7 @@ impl DedupChoice {
 /// else as its plans expect, else its room. Its codec its key's (`mj::set_codec`); its held filter read before its map
 /// where its map is far past a core's cache (`filter_map_bytes`), as its rounds' hash passes estimate (`Filtered`).
 fn choose(f: &DedupFacts) -> DedupChoice {
-    let DedupFacts { at_most_one, proven, bitmap, key_bits, sortable, held_rows, last, planned_rows, room, map_bytes, held_filter, on_cpu } = *f;
+    let DedupFacts { at_most_one, proven, bitmap, key_bits, sortable, key_of, held_rows, last, planned_rows, room, map_bytes, held_filter, on_cpu } = *f;
     let batch_rows = last.map(|l| l.rows_in as usize).or(planned_rows).unwrap_or(room);
     let method = if bitmap {
         DedupMethod::BitmapSort
@@ -4163,7 +4210,7 @@ fn choose(f: &DedupFacts) -> DedupChoice {
         DedupMethod::Whole
     };
     let filtered = !matches!(method, DedupMethod::BitmapSort | DedupMethod::SortedRun) && held_filter && map_bytes >= filter_map_bytes();
-    DedupChoice { method, codec: mj::set_codec(key_bits), filtered }
+    DedupChoice { method, codec: mj::set_codec(key_bits), filtered, key_of }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -4191,7 +4238,8 @@ fn sortable(key: Option<&mj::SortKey>) -> bool {
     if SORTED_RUN_OFF.get() {
         return false;
     }
-    key.is_some_and(|k| k.bits <= 64)
+    // A key on a key of its head (`KeyOf`) holds no row: none is decoded from it.
+    key.is_some_and(|k| k.bits <= 64 && k.rest == 0)
 }
 
 /// A test's thread's set heads' maps made as their rows come, not at an earlier run's rows (`set_rows_before`).
@@ -4273,7 +4321,7 @@ fn set_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> Option<mj::SortK
     }
     let (order, tagged) = rel.first_order();
     let hk = HeadKey::of(order, tagged, bounds?)?;
-    let key = mj::SortKey { tagged: hk.tagged, parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits, presorted: false };
+    let key = mj::SortKey { tagged: hk.tagged, parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits, presorted: false, rest: 0 };
     (order.len() == rel.k && key.index_bits() <= mj::HELD_BITS_MAX).then_some(key)
 }
 
@@ -5428,6 +5476,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             bitmap: set.bits.is_some() && sorted_key.is_some(),
             key_bits: set.key_bits,
             sortable: sortable(set.key.as_ref()),
+            key_of: set.key.as_ref().is_some_and(|k| k.rest != 0),
             held_rows: live[&h].len.max(set_rows_before(&store.rels[h])),
             last: set.stats.as_ref().and_then(LastRound::of),
             planned_rows: planned.map(|p| p.max(0.0).min(usize::MAX as f64) as usize),

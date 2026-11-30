@@ -5259,6 +5259,10 @@ pub(in crate::code_rule_dsl) struct SortKey {
     pub parts: Vec<(u32, u32, i64)>,
     pub bits: u32,
     pub presorted: bool,
+    /// A map's key on a key of its head (decision 0747, step 3: `KeyOf`, the CPU's): the columns outside its parts
+    /// (a mask of the dedup's), a 32-bit hash of them packed below its parts (`dedup_lanes::pack`). 0: every column a
+    /// part.
+    pub rest: u32,
 }
 
 impl SortKey {
@@ -5276,6 +5280,7 @@ impl SortKey {
         for (i, &(c, bits, lo)) in self.parts.iter().enumerate() {
             w[4 + 4 * i..8 + 4 * i].copy_from_slice(&[c, bits, lo as u64 as u32, (lo as u64 >> 32) as u32]);
         }
+        w[71] = self.rest;
         w
     }
 }

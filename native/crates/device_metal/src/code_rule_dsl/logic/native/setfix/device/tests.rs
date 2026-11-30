@@ -774,7 +774,7 @@ head v0 v2");
 
     /// A set dedup's facts with none that chooses (decision 0747, step 5): one table, a row id and fingerprint a place.
     fn no_facts() -> super::DedupFacts {
-        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, sortable: false, held_rows: 0, last: None, planned_rows: None, room: 0, map_bytes: 0, held_filter: false, on_cpu: false }
+        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, sortable: false, key_of: false, held_rows: 0, last: None, planned_rows: None, room: 0, map_bytes: 0, held_filter: false, on_cpu: false }
     }
 
     /// Each fact of a set dedup's changes its choice, the others unchanged (decision 0747, step 5: a test per fact).
@@ -916,6 +916,14 @@ head v0 v2");
         assert_eq!(rows[0].len(), 7260);
     }
 
+    /// A map's key on a key of its head (`KeyOf`): named so, its codec its key's bits' (63: `Packed64`).
+    #[test]
+    fn a_set_dedups_key_on_a_key_names_its_codec() {
+        let f = super::DedupFacts { key_bits: Some(42), key_of: true, ..no_facts() };
+        assert_eq!(super::choose(&f).name(), "Dedup<KeyOf<Packed64>, Whole, Claim, Map>");
+        assert_eq!(super::choose(&super::DedupFacts { key_of: false, ..f }).name(), "Dedup<Packed64, Whole, Claim, Map>");
+    }
+
     /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
     #[test]
     fn a_set_dedups_large_map_with_a_held_filter_is_filtered() {
@@ -953,6 +961,13 @@ head v0 v2");
     /// `one_rule_component`, its head's table `head` (its own: the run's memo keeps a head's rows by its table,
     /// `joins::set_rows`), with its device report.
     fn one_rule_run(name: &str, head: &str, e: &[(i64, i64)], step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>, super::Report)> {
+        one_rule_keyed(name, head, e, None, step).map(|(rows, chosen, r, _)| (rows, chosen, r))
+    }
+
+    /// `one_rule_run`, its seed from `seed`'s rows (else `e`'s), its head keyed by its first column where `seed` is
+    /// given (`key 0 0`), with the keys its rows broke (`key_breaks`).
+    #[allow(clippy::type_complexity)]
+    fn one_rule_keyed(name: &str, head: &str, e: &[(i64, i64)], seed: Option<&[(i64, i64)]>, step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>, super::Report, Vec<(usize, Vec<usize>)>)> {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return None;
         }
@@ -960,22 +975,121 @@ head v0 v2");
         drop(crate::content_store::ContentStore::open(&store).unwrap());
         let db = Connection::open(&store).unwrap();
         crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        db.execute_batch(&format!("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE {head} (c0, c1);")).unwrap();
+        db.execute_batch(&format!("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE s (c0, c1); CREATE TEMP TABLE {head} (c0, c1);")).unwrap();
         for &(a, b) in e {
             db.execute("INSERT INTO e VALUES (?1, ?2)", [a, b]).unwrap();
         }
-        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
-        let seed = format!("pos {et} v0 v1\nhead v0 v1");
-        let spec = [format!("name {name}"), "device".into(), format!("rel {head} is empty"), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(step))];
+        for &(a, b) in seed.unwrap_or_default() {
+            db.execute("INSERT INTO s VALUES (?1, ?2)", [a, b]).unwrap();
+        }
+        let st = format!("t:x:{}:{}:ii", hex(if seed.is_some() { "temp.s" } else { "temp.e" }), hex("c0, c1"));
+        let seed_rule = format!("pos {st} v0 v1\nhead v0 v1");
+        // Keyed, on this CPU: the join program here places its rows (`device host`, as the planner says it), its keys
+        // checked where they are written (decision 0361 step 6).
+        let device = if seed.is_some() && crate::code_rule_dsl::transducer::packed::metal_join::join_on_cpu() { "device host" } else { "device" };
+        let mut spec = vec![format!("name {name}"), device.into(), format!("rel {head} is empty")];
+        if seed.is_some() {
+            spec.push("key 0 0".into());
+        }
+        spec.extend([format!("seed 0 {}", hex(&seed_rule)), format!("join 0 0 {}", hex(step))]);
         super::take_chosen();
         super::super::open(&db, &spec.join("\n")).unwrap();
         super::super::run(&db, name, 0).unwrap();
         let r = super::take_report().expect("a device report");
         assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        let broke = super::super::key_breaks(&db, name).unwrap().into_iter().map(|(i, c)| (i, c.to_vec())).collect();
         super::super::close(&db, name).unwrap();
         let mut rows: Vec<(i64, i64)> = db.prepare(&format!("SELECT c0, c1 FROM temp.{head}")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         rows.sort_unstable();
-        Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect(), r))
+        Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect(), r, broke))
+    }
+
+    /// Chains of nodes, each chain's last labelled (labels 2^54 apart: a row packs in no 63 bits, its node in 10),
+    /// each node's label its chain's, carried back along its edges (each given 40 times): its head keyed by its node
+    /// (`key 0 0`). On the CPU's join program its map's key is its key's, its label hashed below it
+    /// (`KeyOf<Packed64>`). `cross`: an edge from chain 0's first node into chain 1, which breaks its key.
+    fn labelled_chains(name: &str, cross: bool) -> Option<(Vec<(i64, i64)>, Vec<String>, Vec<(usize, Vec<usize>)>, Vec<(i64, i64)>)> {
+        labelled_chains_of(name, cross, 4, 150)
+    }
+
+    /// `labelled_chains`, of `chains` chains of `len` nodes.
+    #[allow(clippy::type_complexity)]
+    fn labelled_chains_of(name: &str, cross: bool, chains: i64, len: i64) -> Option<(Vec<(i64, i64)>, Vec<String>, Vec<(usize, Vec<usize>)>, Vec<(i64, i64)>)> {
+        // SAFETY: this test's process alone (nextest runs each test in its own), before its device is opened.
+        unsafe {
+            std::env::set_var("RERAIL_GPU", "cpu");
+            std::env::set_var("RERAIL_CPU_JOINS", "program");
+        }
+        let label = |c: i64| (c + 1) << 54;
+        let mut base: Vec<(i64, i64)> = (0..chains).flat_map(|c| (0..len - 1).map(move |i| (c * len + i, c * len + i + 1))).collect();
+        // Into chain 1's node 10: chain 1's label reaches node 0 nine rounds before chain 0's, so its second row meets
+        // the first held in its map (not in one round's claim).
+        if cross {
+            base.push((0, len + 10));
+        }
+        let e: Vec<(i64, i64)> = (0..40).flat_map(|_| base.iter().copied()).collect();
+        let seed: Vec<(i64, i64)> = (0..chains).map(|c| (c * len + len - 1, label(c))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let step = format!("pos d0 v1 v2\npos {et} v0 v1\nhead v0 v2");
+        // Its rounds the join program's on this CPU (`device host`): not the closure form's, which a host's run takes
+        // for a closure's shape (decision 0098 §1).
+        super::super::closure::semi_naive_here(true);
+        super::set_key_of(true);
+        let got = one_rule_keyed(name, &format!("q_{name}"), &e, Some(&seed), &step);
+        super::super::closure::semi_naive_here(false);
+        let (rows, chosen, _, broke) = got?;
+        let mut want: Vec<(i64, i64)> = (0..chains).flat_map(|c| (0..len).map(move |i| (c * len + i, label(c)))).collect();
+        if cross {
+            want.push((0, label(1)));
+        }
+        want.sort_unstable();
+        Some((rows, chosen, broke, want))
+    }
+
+    /// The keyed closure of 16 chains of 400 nodes, its map keyed by its key (`KeyOf<Packed64>`) and by row id and
+    /// fingerprint (`set_codec_forced` idfp), each 3 times, their best wall times printed (`--ignored --nocapture`; a
+    /// measure, `RERAIL_STAGE_PROF` splits its phases). Their rows the same.
+    #[test]
+    #[ignore]
+    fn a_keyed_set_heads_key_of_against_row_ids() {
+        super::set_rows_off(true);
+        let mut rows = Vec::new();
+        for (way, force) in [("KeyOf", None), ("IdFp", Some("idfp"))] {
+            super::set_codec_forced(force);
+            let mut best = f64::MAX;
+            for i in 0..3 {
+                let t = std::time::Instant::now();
+                let Some((r, chosen, broke, want)) = labelled_chains_of(&format!("k{way}{i}"), false, 16, 400) else { return };
+                best = best.min(t.elapsed().as_secs_f64());
+                assert!(chosen.iter().any(|c| c.contains(way)), "chosen: {chosen:?}");
+                assert!(broke.is_empty() && r == want);
+                rows.push(r);
+            }
+            println!("{way}: {:.1} ms (best of 3)", best * 1e3);
+        }
+        super::set_codec_forced(None);
+    }
+
+    /// A keyed head whose row packs in no 63 bits, its key in 31: its map keyed by its key (`KeyOf<Packed64>`), its
+    /// rows each node's label once, no key broken.
+    #[test]
+    fn a_keyed_set_heads_map_is_keyed_by_its_key() {
+        super::set_rows_off(true);
+        let Some((rows, chosen, broke, want)) = labelled_chains("keyof", false) else { return };
+        assert!(chosen.iter().any(|c| c.contains("KeyOf<Packed64>")), "chosen: {chosen:?}");
+        assert_eq!(broke, vec![]);
+        assert_eq!(rows, want);
+    }
+
+    /// The same head, one node reaching two chains' labels: a second row of its key, with another label, hashes to
+    /// another key in its map: both rows kept, and its key reported broken where they were written.
+    #[test]
+    fn a_keyed_set_heads_second_row_of_a_key_is_kept_and_breaks_it() {
+        super::set_rows_off(true);
+        let Some((rows, chosen, broke, want)) = labelled_chains("keyof_broken", true) else { return };
+        assert!(chosen.iter().any(|c| c.contains("KeyOf<Packed64>")), "chosen: {chosen:?}");
+        assert_eq!(rows, want, "both rows of node 0");
+        assert_eq!(broke, vec![(0, vec![0])]);
     }
 
     /// A set head's map grown as a closure's rows come, then, run again (a later chunk's component of the same head),

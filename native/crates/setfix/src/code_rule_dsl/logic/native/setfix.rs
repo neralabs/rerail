@@ -754,6 +754,10 @@ impl Rel {
               sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: Default::default(), from: None,
               level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, stats_dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new() }
     }
+    /// The keys its layout gives it (`key` lines, decision 0361 step 6) that no row has broken: each one's columns.
+    pub fn key_cols(&self) -> impl Iterator<Item = &[usize]> + '_ {
+        self.keyed.iter().map(|k| &k.cols[..]).filter(|c| !self.broke.iter().any(|b| &b[..] == *c))
+    }
     /// Its first order's columns and whether it leads with the leading column's tag (`runs::tagged`): the order its
     /// rows are noted sorted in (`Sorted::note`), which a device writes a head's rows in.
     pub fn first_order(&self) -> (&[usize], bool) {
