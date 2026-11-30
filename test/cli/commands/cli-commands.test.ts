@@ -47,7 +47,7 @@ function rerail(args: readonly string[], { cwd = checkout, environment = {} }: {
     cwd,
     encoding: "utf8",
     input: "",
-    env: { ...inherited, RERAIL_HOME: home, HOME: home, RERAIL_AUTOSTART: "0", ...environment },
+    env: { ...inherited, RERAIL_HOME: home, HOME: home, USERPROFILE: home, RERAIL_AUTOSTART: "0", ...environment },
   });
 }
 
