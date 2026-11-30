@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseRuleDraft, runRuleDraftCommand, testRrFile, testRuleDraft } from "../../src/cli/rule-draft.js";
+import { parseRuleDraft, runRuleDraftCommand, testRerailRuleFile, testRuleDraft } from "../../src/cli/rule-draft.js";
 import { CLAUSE_KINDS, LANGUAGE_REGISTRY } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
@@ -117,8 +117,12 @@ describe("rerail-create skill, the rule format it teaches", () => {
   it.runIf(rerailDrafts.length > 0).each(rerailDrafts)("$name passes its own tests", async ({ name, text }) => {
     const file = join(repo, `${name.replace(/\W+/gu, "-")}.rerail`);
     await writeFile(file, text);
-    expect(testRrFile(file).filter(result => result.status !== "pass")).toEqual([]);
-  });
+    const report = await testRerailRuleFile(file, repo);
+    expect(report.valid).toBe(true);
+    // `rules add` refuses what `rules test` reports a refusal for, so a draft the agent copies must have none.
+    expect(report.refusal).toBeUndefined();
+    expect(report.tests?.filter(result => result.status !== "pass")).toEqual([]);
+  }, 120_000);
 });
 
 /** How the skill names each language a person's code rule can set, by its registry id. */

@@ -163,7 +163,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    It runs the file's tests, then the rule over the repository (a JSON draft: its cases, then the same repo pass). Then
    apply the gates in [references/rule-quality.md](references/rule-quality.md#gates):
-   - Every test passes (a JSON draft: every case comes out right; one marked not checked, `notChecked`, is not right).
+   - Every test in `tests` passes (a JSON draft: every one of `cases` comes out right; one marked not checked,
+     `notChecked`, is not right).
    - Read every match in `repository.matches`, and decide whether each is a real violation. A match with no `line` is the
      file's path. A rule across files reports one side: check the other side is there for each match.
    - `repository.folders` are the folders the repo pass covered: where `rules add` would have the rule run (`""` is the
@@ -171,10 +172,11 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - `refusal`, when the report has one, is why `rules add` would refuse the draft as it is. Fix the draft and test it
      again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
      say so on the card.
-   - **A run that did not complete** (past its deadline or memory budget) found nothing you can count on: it is never a
-     pass. The rule costs too much: make it cheaper ([Cost](references/rule-quality.md#cost)) and test again.
-   - `repository.unchecked` names what the rule could not check: for a `.rerail` rule, it counts for the whole rule, not
-     per file. `repository.leftOut` counts files and folders the repo pass did not read: hidden, secret-named, or ignored
+   - **`repository.notCompleted`**: the run stopped past its deadline or memory budget, or failed, and says why. It lists
+     no match and is never a pass. Past a budget, the rule costs too much: make it cheaper
+     ([Cost](references/rule-quality.md#cost)) and test again.
+   - `repository.unchecked` is what the rule could not check: per file for a JSON draft (`unchecked.files`), for the
+     whole rule for a `.rerail` one (`unchecked.unattributed`). `repository.leftOut` counts files and folders the repo pass did not read: hidden, secret-named, or ignored
      by Git. Its matches say nothing about those. `repository.binary` counts files in scope it skipped as binary.
    - A rule that matches hundreds of places fights the repo's convention.
    - The message passes the harmful-steering check.
@@ -196,7 +198,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
      Applies to       All of <this repo's name> | This worktree only (<its folder name>)
-     What happens     Steer: Rerail tells me as I work, and I fix it. I'm not stopped.
+     What happens     Steer, once you approve it: Rerail tells me as I work, and I fix it. Until then it runs in Log.
      How often        Every time | The first time only
      Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
 
@@ -211,7 +213,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      they will find in the dashboard.
      Applies to is "All of <repo>" unless the person asked for this worktree, branch or experiment only; repo is the
      name `rules test` and `rules add` use (the checkout's folder name). Where it runs names the
-     excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", and both sides of a rule across
+     excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
+     under .venv/)", and both sides of a rule across
      files: "When I edit a module in src/cli/ or its test in test/cli/". How often is "Every time" for a code
      rule; for a command rule it follows `repeat.mode` (`always`: Every time, `once`: The first time only).
    - **Tested.** Names the places: "Would have caught 2 places in this repo (src/api/refunds.ts:2, …)"; with none,
@@ -222,6 +225,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      rule gets no repo pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is
      no reason for `Not sure`.
    - **Log rules.** The What happens row reads "Log: Rerail only records it, for you to review. I'm not told."
+   - **This worktree only.** Before the card, check it can run here: `rerail state` must print `started` and `rerail state
+     --set-up` must print `set-up`. Otherwise put one line above the card: the rule will not run until Rerail is started
+     here and the repo set up (`/rerail-start` does both).
    - **Rows you are unsure of.** Mark the row `Not sure`. Below the card, show one line from this repo that the rule catches and
      one that it misses, and set the rule to Log.
    - **Architecture rules.** Put the history result above the card in one line: `Checked against history: caught the first
@@ -244,9 +250,6 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    `rerail manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
 
    For this worktree only, write the rule into the worktree's own rules folder instead; there is nothing to add:
-   - Check it can run: `rerail state` must print `started` and `rerail state --set-up` must print `set-up`. Otherwise say the
-     rule will not run until Rerail is started here and the repo set up (`/rerail-start` does both), and ask whether to write it
-     anyway.
    - Copy the rule file, tests and all, to `<worktree top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
      --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
      the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.

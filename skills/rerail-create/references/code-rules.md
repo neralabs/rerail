@@ -42,7 +42,7 @@ ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.
 - **`.violation`** declares what the rule reports, and its message: see [Writing the message](#writing-the-message). The
   rules below it say when: `ConsoleLog(c) :- …` reports node `c` wherever the body after `:-` holds. Its line is the
   finding's line.
-- **`.test`** blocks are the rule's cases. See [Tests](#tests).
+- **`.test`** blocks are the rule's cases; `rules test --json` reports them in `tests`. See [Tests](#tests).
 - **`#include "<language>/<file>.rerail"`** brings in a library of core's, such as `python/ast.rerail`. Core's library ships
   with Rerail: see [More](#more).
 
@@ -293,8 +293,10 @@ The string mentioning `console.log(x)` passes. A regex over the file's text woul
 .scope include "**/*.py"
 .scope exclude "**/.venv/**"
 
+// The function a call runs in: a def, or a lambda, whose body is never async.
 .decl fdef(k: symbol)
 fdef("function_definition").
+fdef("lambda").
 
 .violation BlockingSleep(at: node) "Replace time.sleep with `await asyncio.sleep(...)`; it blocks the event loop inside async code."
 BlockingSleep(c) :- c ~ `time.sleep($$$ARGS)`, nearest(c, f, fdef), op(f, "async").
@@ -330,12 +332,16 @@ BlockingSleep(c) :- c ~ `time.sleep($$$ARGS)`, nearest(c, f, fdef), op(f, "async
             def worker():
                 time.sleep(1)
             return worker
+
+        async def offload(loop):
+            await loop.run_in_executor(None, lambda: time.sleep(1))
         ```
 .end
 ```
 
-`nearest` finds the call's own function, so the last function is the near miss: a sync worker defined inside an async
-function may sleep.
+`nearest` finds the call's own function, so the last two functions are the near misses: a sync worker defined inside an
+async function may sleep, and so may a lambda handed to a thread, where `await` cannot go. It does not see `sleep`
+imported another way (`from time import sleep`): add a rule for each spelling the repo uses.
 
 ### A module without its test, across files
 

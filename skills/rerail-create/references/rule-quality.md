@@ -15,14 +15,14 @@ A draft goes to the read-back only when it passes all of these.
 | Tests | Every test passes, each marked `exactly`; at least 2 places reported and 2 let through, one of them a near miss (a JSON draft: every case `ok`, none `notChecked`) | Fix the rule, or the fixture if it does not parse: a file that does not parse is withheld, and reads as let through |
 | Evidence | The code or command the person corrected is a place the rule reports | The rule does not catch what was asked for: rework it |
 | Across files | A rule that reads one file against another has a test holding both a file with its pair and one without | Without it, nothing but the repo pass shows the pairing works: add that test. A JSON `require_each` or `budget` clause cannot have one (its cases are single files), so read its repo pass in full |
-| Completed | The repo pass completed | A run past its deadline or memory budget found nothing you can count on, and is never a pass: make the rule cheaper ([Cost](#cost)), and test again |
+| Completed | The report has no `repository.notCompleted` | The run stopped past its deadline or memory budget, or failed, listed no match, and is never a pass: past a budget, make the rule cheaper ([Cost](#cost)), and test again |
 | Repo matches | You read every match in `repository.matches`, and each is a real violation | Narrow the rule, and add the false positive to a test it must let through |
 | Repo agreement | Matches in no more than about 25 files | Many matches mean the repo's convention says otherwise. Show the person 2 or 3, and ask whether the existing code is wrong. If not, narrow the rule or drop it. If it is but fixing is not the agent's job now, use Log. |
 | Command rules | No repo pass runs; the cases carry the proof, so include the tools of every agent (`Edit`, `write`, `apply_patch`, `bash`) | — |
 | Zero matches | Fine when the person asked for it, a standard states it, or the evidence shows the agent breaking it: the repo already follows it | With none of those, the rule may be aimed at nothing: mark the Tested row `Not sure` |
 | Standard vs. safety | Following the steer is safe everywhere in the scope | A written standard can still be unsafe in part of its scope (a Node-only logger steered into browser components). Narrow the scope to where it is safe and say so in the read-back |
 | History (architecture rules) | Reports the first draft the maintainers sent back; nothing in the merge; quiet on recent merged work in its scope, as in [architecture-rules.md](architecture-rules.md#check-it-against-history) | Rework the rule. A rule that reports the accepted merge steers against the maintainers' own design |
-| Unchecked | `repository.unchecked` is empty, or names files the rule does not care about. For a `.rerail` rule it counts for the whole rule, not per file | A JSON rule ran out of its work budget on those files, and they have no matches whatever they hold: make the rule cheaper ([Cost](#cost)), or say in the read-back that it cannot check them |
+| Unchecked | `repository.unchecked` is empty, or names files the rule does not care about. A `.rerail` rule's counts for the whole rule (`unchecked.unattributed`), not per file | A JSON rule ran out of its work budget on those files, and they have no matches whatever they hold: make the rule cheaper ([Cost](#cost)), or say in the read-back that it cannot check them |
 | Left out | `repository.leftOut` is 0, or the rule's scope is not about hidden, secret-named or Git-ignored files | The repo pass does not read those files; Rerail enforces this in code. Hidden and secret-named files are never read; Git-ignored ones are read only after a person turns the repository's Follow .gitignore off. Zero matches then says nothing about them: mark the Tested row `Not sure` and say the repo pass could not check them |
 | Safe to obey | No item in [Harmful steering](#harmful-steering) applies | Use the fix ladder below, or Log |
 
@@ -87,8 +87,8 @@ it runs.
 
 **The sign of a rule that costs too much** is its repo pass:
 
-- **A `.rerail` rule:** the run does not complete. It stops at its deadline or memory budget, the report says it did not
-  complete, and it found nothing you can count on. After edits, Rerail gives such a run up the same way and records a
+- **A `.rerail` rule:** the run does not complete. It stops at its deadline or memory budget (`RERAIL_RR_DEADLINE_MS`,
+  `RERAIL_RR_MEMORY_MB`), and the report gives `repository.notCompleted` with why, and no match. After edits, Rerail gives such a run up the same way and records a
   `budget-exceeded` failure for the rule instead of its findings, so the agent is never steered by it.
 - **A JSON rule:** wall time is not the sign. A rule whose matcher grows with each file (`utils` that each search every
   descendant, chained) stops at its per-file work budget at about the same time, and the files it gave up on grow in
