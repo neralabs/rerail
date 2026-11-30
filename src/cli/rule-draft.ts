@@ -8,6 +8,7 @@ import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { packCompileChecks } from "../engine/catalog/pack-compile-checks.js";
 import { RULE_PACK_RULE_ID } from "../engine/catalog/rule-packs.js";
 import {
   AUDIT_MAX_FILES,
@@ -455,11 +456,13 @@ function repositoryFollowsGitignore(root: string): boolean {
 /**
  * The installed packs' rules as their manifests list them, read without compiling: compiling every installed pack's
  * rules (`loadRuleCatalog`) would cost each `rules test` seconds. So a rule of a pack the engine refuses counts as a
- * By Rerail rule here, though `rules add` would neither copy it nor refuse a draft over it.
+ * By Rerail rule here, though `rules add` would neither copy it nor refuse a draft over it. The engine's readings of
+ * the packs' `.rerail` rules are those kept in the home (`packCompileChecks`), so a pack read before starts no engine
+ * child; nothing is written back, which would drop the compile verdicts this read does not use.
  */
 function listedRuleCatalog(): RuleCatalog {
   const home = defaultRerailHome();
-  return readRuleCatalog(installedPackDirectories(home), { coreVersion: activeCoreVersion(home) });
+  return readRuleCatalog(installedPackDirectories(home), { coreVersion: activeCoreVersion(home), compileChecks: packCompileChecks(home) });
 }
 
 /** What `rules add` would do with a draft in a repository, as far as `rules test` reads it. */

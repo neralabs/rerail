@@ -178,7 +178,10 @@ export interface RuleCatalogOptions {
    * nothing is compiled here; the checkout catalog quarantines such rules.
    */
   readonly compile?: boolean;
-  /** With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its own. */
+  /**
+   * With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its
+   * own. With or without it, the engine's kept readings of the packs' `.rerail` rules answer for those unchanged.
+   */
   readonly compileChecks?: PackCompileChecks;
   /** The folder or tarball a pack directory was installed from, where it was (`localSources`). */
   readonly localSources?: ReadonlyMap<string, RulePackLocalSource>;
