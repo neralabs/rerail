@@ -21,8 +21,10 @@
     suppress eslint "@typescript-eslint/consistent-generic-constructors"
     suppress oxlint "consistent-generic-constructors"
     fix safe move_arguments "Move the type arguments"
+// The constructor-mode message is the JSON rule's tailored steer: an exported declaration under isolatedDeclarations
+// needs its annotation (TS9010), which the rule cannot see unless the option is set.
 consistent_generic_constructors(h, "preferConstructor",
-    "The generic type arguments should be specified as part of the constructor type arguments.") :-
+    "Move the type arguments from the annotation onto the `new` call, unless isolatedDeclarations needs them on this export.") :-
     !option("option", "type-annotation"), !option("isolatedDeclarations", "true"), init_new(h, _, n, _),
     annotated(h, _, a), !field(n, "type_arguments", _).
 consistent_generic_constructors(h, "preferTypeAnnotation",
@@ -64,3 +66,22 @@ move_arguments(h, "preferConstructor", _) :- annotated(h, _, _), field(h, "type"
 args_gap(n, w) :- init_new(_, _, n, _), field(n, "arguments", _), match("(?s)new\\s+[A-Za-z0-9_$]+(?<w>\\s+)\\(.*", n).
 move_arguments(h, "preferTypeAnnotation", _) :- init_new(h, id, n, c), field(n, "type_arguments", a)
     => delete(a), insert_after(id, `: $c$a`).
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// An exported const keeps the steer that names isolatedDeclarations, with arguments, without and with empty ones.
+.test an_exported_const_is_steered_with_isolated_declarations exactly
+    .fixture "a.ts" ```
+        export const state: Map<string, Set<Chunk>> = new Map(entries);
+        ```
+    .fixture "b.ts" ```
+        export const state: Map<string, Set<Chunk>> = new Map;
+        ```
+    .fixture "c.ts" ```
+        export const state: Map<string, Set<Chunk>> = new Map();
+        ```
+    .expect "@typescript-eslint/consistent-generic-constructors" at "a.ts":1
+    .expect "@typescript-eslint/consistent-generic-constructors" at "b.ts":1
+    .expect "@typescript-eslint/consistent-generic-constructors" at "c.ts":1
+    .expect consistent_generic_constructors(_, "preferConstructor", "Move the type arguments from the annotation onto the `new` call, unless isolatedDeclarations needs them on this export.")
+.end
