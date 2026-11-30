@@ -1036,6 +1036,10 @@ impl Source for Layered {
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.base.statistics()
     }
+    /// The base's, while no value admitted holds rows of it: those lie past the base's rows.
+    fn placed(&self) -> Option<Arc<crate::code_rule_dsl::facts::vtab::Relation>> {
+        if self.has_parts() { None } else { self.base.placed() }
+    }
     fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.base.estimated_statistics()
     }

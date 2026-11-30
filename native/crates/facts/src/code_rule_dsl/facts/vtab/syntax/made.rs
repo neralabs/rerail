@@ -2633,6 +2633,12 @@ impl Source for MadeRows {
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.done().and_then(|t| t.statistics())
     }
+    /// The made relation, where it is counted where it lies: made, as a count reads every row.
+    fn placed(&self) -> Option<Arc<Relation>> {
+        self.target();
+        let made = &self.batch.rows.complete.get()?[self.rel];
+        made.is_counted_in_place().then(|| Arc::clone(made))
+    }
     /// The made relation's, or before its rows are made, its sample's (`sampled`).
     fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         match self.done() {

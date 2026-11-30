@@ -6150,11 +6150,11 @@ fn run_observed_within(
             let _s = crate::code_rule_dsl::logic::profile::span(|| "the base relations counted".into());
             // The documents handed on to the corpus batch that this chunk counts: its files, and each guest no chunk
             // counted before it.
-            let mine: rustc_hash::FxHashSet<i64> = documents.iter().map(|d| i64::from(d.key)).collect();
-            let counting: rustc_hash::FxHashSet<i64> = {
+            let mine: Arc<rustc_hash::FxHashSet<i64>> = Arc::new(documents.iter().map(|d| i64::from(d.key)).collect());
+            let counting: Arc<rustc_hash::FxHashSet<i64>> = Arc::new({
                 let mut claimed = counted_docs_claimed.lock();
                 documents.iter().map(|d| i64::from(d.key)).filter(|k| claimed.insert(*k)).collect()
-            };
+            });
             // A text test's rows are strings, which name no document: its distinct values, unioned as chunks are filed.
             let unions: Vec<(String, Vec<i64>)> = cross_bound
                 .iter()
@@ -6171,9 +6171,17 @@ fn run_observed_within(
                 .iter()
                 .filter(|(rel, _)| !unions.iter().any(|(u, _)| u == rel))
                 .filter_map(|(rel, source)| {
+                    // Counted where it lies: handed on, its columns' orders read by the run's count (`placed_stats`).
+                    if let Some(placed) = source.placed() {
+                        let columns = source.columns();
+                        let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
+                        let from: Vec<usize> = (0..columns.len()).filter(|&c| names.contains(&columns[c])).collect();
+                        let names = from.iter().map(|&c| columns[c].clone()).collect();
+                        return Some((rel.clone(), Some(Counted::Placed(Placed { rel: placed, names, from, mine: Arc::clone(&mine), own: Arc::clone(&counting) }))));
+                    }
                     let _s = crate::code_rule_dsl::logic::profile::span(|| format!("count {rel}"));
                     let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
-                    Some((rel.clone(), chunk_base_count(source.as_ref(), &names, &mine, &counting)))
+                    Some((rel.clone(), chunk_base_count(source.as_ref(), &names, &mine, &counting).map(Counted::Kept)))
                 })
                 .collect();
             ChunkCounted { files: own_files.len(), counts, unions }
@@ -11357,7 +11365,7 @@ fn value_runs(rows: &dyn crate::code_rule_dsl::facts::vtab::Source, c: usize, do
 /// cross part's batch holds (a run with memo hits counts as before).
 #[derive(Default)]
 struct ChunkCounts {
-    by: HashMap<String, (usize, Option<super::statkeep::RelStats>)>,
+    by: HashMap<String, (usize, Option<Pending>)>,
     /// A text test's rows (`strtest_<k>(s)`): the distinct strings of the batch that pass it, the union of the chunks'
     /// (an atom is the store's, the same in every chunk), not their sum. `None` past `UNION_MOST`.
     unions: HashMap<String, (usize, Option<rustc_hash::FxHashSet<i64>>)>,
@@ -11367,7 +11375,7 @@ struct ChunkCounted {
     /// The files counted.
     files: usize,
     /// Each relation's counts (`None`: not countable here).
-    counts: Vec<(String, Option<super::statkeep::RelStats>)>,
+    counts: Vec<(String, Option<Counted>)>,
     /// Each text test's distinct values.
     unions: Vec<(String, Vec<i64>)>,
 }
@@ -11384,6 +11392,115 @@ impl std::ops::Deref for Owners<'_> {
             Owners::One(f) => f,
         }
     }
+}
+
+/// A chunk's count of a relation: counted into statistics of its own, or its relation handed on where it lies.
+enum Counted {
+    Kept(super::statkeep::RelStats),
+    Placed(Placed),
+}
+/// A relation counted where it lies (`Source::placed`): the run's count reads its columns' orders (`placed_stats`).
+struct Placed {
+    rel: std::sync::Arc<crate::code_rule_dsl::facts::vtab::Relation>,
+    /// The columns counted (the cross part's), and where each lies in the relation.
+    names: Vec<String>,
+    from: Vec<usize>,
+    /// The chunk's documents, and those of them it counts (`chunk_base_count`'s `mine` and `own`).
+    mine: std::sync::Arc<rustc_hash::FxHashSet<i64>>,
+    own: std::sync::Arc<rustc_hash::FxHashSet<i64>>,
+}
+/// A relation's chunks' counts so far: those counted, merged, and those handed on where they lie.
+#[derive(Default)]
+struct Pending {
+    counted: Option<super::statkeep::RelStats>,
+    placed: Vec<Placed>,
+}
+impl Pending {
+    fn of(c: Counted) -> Self {
+        let mut p = Pending::default();
+        p.add(c);
+        p
+    }
+    /// `false` where the counts do not add (other columns).
+    fn add(&mut self, c: Counted) -> bool {
+        match c {
+            Counted::Kept(b) => match &mut self.counted {
+                Some(a) => a.merge(&b),
+                None => {
+                    self.counted = Some(b);
+                    true
+                }
+            },
+            Counted::Placed(p) => {
+                if self.placed.first().is_some_and(|q| q.names != p.names) {
+                    return false;
+                }
+                self.placed.push(p);
+                true
+            }
+        }
+    }
+    /// The relation's statistics over every chunk's: those placed read together, and the counted merged in.
+    fn stats(&self) -> Option<super::statkeep::RelStats> {
+        if self.placed.is_empty() {
+            return self.counted.clone();
+        }
+        let mut s = placed_stats(&self.placed)?;
+        match &self.counted {
+            Some(c) => s.merge(c).then_some(s),
+            None => Some(s),
+        }
+    }
+}
+
+/// The statistics of the relations the chunks handed on where they lie (`Placed`), over the documents each counts:
+/// every column's values read in value order across them all (each one's index, merged), so a value two chunks hold
+/// is one value, with every row's document (`RelStats::from_postings`). `None` where a relation holds a row of
+/// another chunk's document (as `chunk_base_count`).
+fn placed_stats(placed: &[Placed]) -> Option<super::statkeep::RelStats> {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    use std::cmp::Reverse;
+    let first = |p: &Placed, r: usize| Source::value(p.rel.as_ref(), r, 0);
+    let mut rows = 0i64;
+    for p in placed {
+        for r in 0..p.rel.len() {
+            let d = super::statkeep::document_of(first(p, r));
+            if !p.mine.contains(&d) {
+                return None;
+            }
+            rows += i64::from(p.own.contains(&d));
+        }
+    }
+    let mut firsts: Vec<i64> = Vec::new();
+    let mut s = super::statkeep::RelStats::from_postings(placed[0].names.clone(), rows, &mut |c, visit| {
+        let mut its: Vec<_> = placed
+            .iter()
+            .map(|p| p.rel.in_value_order(p.from[c]).filter(move |&(_, r)| p.own.contains(&super::statkeep::document_of(first(p, r)))).peekable())
+            .collect();
+        let mut heap: std::collections::BinaryHeap<Reverse<(i64, usize)>> = its.iter_mut().enumerate().filter_map(|(i, it)| it.peek().map(|&(v, _)| Reverse((v, i)))).collect();
+        while let Some(&Reverse((v, _))) = heap.peek() {
+            firsts.clear();
+            while let Some(&Reverse((w, i))) = heap.peek() {
+                if w != v {
+                    break;
+                }
+                heap.pop();
+                while let Some(&(_, r)) = its[i].next_if(|&(x, _)| x == v).as_ref() {
+                    firsts.push(first(&placed[i], r));
+                }
+                if let Some(&(x, _)) = its[i].peek() {
+                    heap.push(Reverse((x, i)));
+                }
+            }
+            visit(v, &firsts);
+        }
+        true
+    })?;
+    // Kept as a count's are (`RelStats::new`): no (document, value) sketch.
+    for col in s.cols_mut() {
+        col.pairs = None;
+    }
+    Some(s)
 }
 
 /// The most strings a text test's union holds before it is given up (counted off the batch instead).
@@ -11404,13 +11521,13 @@ impl ChunkCounts {
         for (rel, k) in counts {
             match self.by.entry(rel) {
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert((files, k));
+                    e.insert((files, k.map(Pending::of)));
                 }
                 std::collections::hash_map::Entry::Occupied(mut e) => {
                     let (n, have) = e.get_mut();
                     *n += files;
-                    let merged = match (have.as_mut(), &k) {
-                        (Some(a), Some(b)) => a.merge(b),
+                    let merged = match (have.as_mut(), k) {
+                        (Some(a), Some(b)) => a.add(b),
                         _ => false,
                     };
                     if !merged {
@@ -11440,7 +11557,7 @@ impl ChunkCounts {
             k.documents(&flat, 1, 1);
             return Some(k);
         }
-        self.by.get(rel).filter(|(n, _)| *n == files).and_then(|(_, k)| k.clone())
+        self.by.get(rel).filter(|(n, _)| *n == files).and_then(|(_, k)| k.as_ref()?.stats())
     }
 }
 
@@ -11785,6 +11902,39 @@ pub use own::{OWN_DOCS, OWN_EDGES, OWN_FIELDS, OWN_KINDS, OWN_POSTINGS, Own, STA
 
 #[cfg(test)]
 pub mod tests {
+    /// A relation its chunks hand on where it lies (`Placed`) is counted as the chunks' own counts merge
+    /// (`chunk_base_count`, `RelStats::merge`): a value two chunks hold is one value, a document key column and an
+    /// atom column, and a document one chunk made but another counts (a guest claimed first elsewhere) left out.
+    #[test]
+    fn relations_counted_where_they_lie_are_counted_as_the_chunks_count_them() {
+        use crate::code_rule_dsl::facts::vtab::Relation;
+        use rustc_hash::FxHashSet;
+        use std::sync::Arc;
+        let rel = |rows: &[[i64; 2]]| Arc::new(Relation::from_rows(&["d", "t"], &mut rows.iter().map(|r| r.iter().copied().collect())).counted_in_place());
+        // Two chunks: documents 1, 2 and 2, 3 (2 a guest both made, counted by the first), tapes 7 and 8 in both.
+        let a = rel(&[[1, 7], [1, 8], [2, 7]]);
+        let b = rel(&[[2, 7], [3, 7], [3, 8], [3, 9]]);
+        let set = |d: &[i64]| Arc::new(d.iter().copied().collect::<FxHashSet<i64>>());
+        let chunks = [(a, set(&[1, 2]), set(&[1, 2])), (b, set(&[2, 3]), set(&[3]))];
+        let names = vec!["d".to_owned(), "t".to_owned()];
+        let mut want: Option<super::super::statkeep::RelStats> = None;
+        let mut got = super::Pending::default();
+        for (r, mine, own) in &chunks {
+            let k = super::chunk_base_count(r.as_ref(), &names, mine, own).expect("countable");
+            match &mut want {
+                Some(w) => assert!(w.merge(&k)),
+                None => want = Some(k),
+            }
+            assert!(got.add(super::Counted::Placed(super::Placed { rel: Arc::clone(r), names: names.clone(), from: vec![0, 1], mine: Arc::clone(mine), own: Arc::clone(own) })));
+        }
+        let (want, got) = (want.unwrap(), got.stats().expect("placed"));
+        assert_eq!(got.statistics(&|_| true), want.statistics(&|_| true));
+        assert_eq!(got, want);
+        // A row of a document not the chunk's: not counted here.
+        let stray = super::Placed { rel: rel(&[[4, 7]]), names, from: vec![0, 1], mine: set(&[1]), own: set(&[1]) };
+        assert!(super::placed_stats(&[stray]).is_none());
+    }
+
     /// The chunks' totals give the planner every column's moments, but per value only what it reads (Q89): the
     /// values the program tests (`binding_domains`' lookups by constant), and every value of a column of few
     /// (`small_values`). Held whole, every distinct value of every export column was 118 MB of the cross part's

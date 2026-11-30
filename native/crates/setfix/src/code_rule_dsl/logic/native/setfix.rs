@@ -6491,15 +6491,23 @@ impl Csr {
             }
             // A hashed index in the relation's block (`block`): no two live rows of a bucket share the key. A bucket of
             // more rows than `BUCKET` is taken to hold a key's several (a measure, not a search).
-            if let Some((ib, i)) = &self.block {
+            let distinct = |ib: &crate::code_rule_dsl::facts::rows::InBlock, i: usize| {
                 const BUCKET: usize = 64;
-                let r = ib.relation();
-                return r.buckets(*i).all(|b| {
+                ib.relation().buckets(i).all(|b| {
                     let live: rerail_blocks::frame::InlineVec<u32, { BUCKET + 1 }> = b.iter().copied().filter(|&id| !is_dead(&rel.dead, id)).take(BUCKET + 1).collect();
                     live.len() <= BUCKET && live.iter().enumerate().all(|(x, &a)| live[..x].iter().all(|&b| self.cols.iter().any(|&c| rel.at(a as usize).at(c) != rel.at(b as usize).at(c))))
-                });
+                })
+            };
+            if let Some((ib, i)) = &self.block {
+                return distinct(ib, *i);
             }
-            let Some(index) = self.runs(rel) else { return false };
+            // No order of it to read: a device-bound rule's probe (`join_rule_bound`, `index` false), its stage's
+            // index the device's own. The index in the relation's block (`block_index`), found or built there as the
+            // host's probe builds it (`InRel::index`), the one the device's stage then finds: whether its key is a
+            // lookup is the relation's, not whether a build ahead reached its block first.
+            let Some(index) = self.runs(rel) else {
+                return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| distinct(&ib, i));
+            };
             let m = index.cols.iter().take_while(|c| self.cols.contains(c)).count();
             if m == 0 {
                 return false;
@@ -11122,6 +11130,59 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }
     /// Step `i`'s call (`Step::Func`) of the arguments in `slots`: its value, `None` where it has none (no row holds
     /// it). The walk's step, and a fused chunk's (`rowcode::Word::Call`), evaluate it here.
+    /// Step `i`'s split at its last "." (`Step::Split::last`) of the row `slots` hold: its parts' values (a part a
+    /// slot does not bind, 0), or none (no split: a "." first; a part looked up and not held; a tested part not its
+    /// key's). One split a row, as `cat` makes it: at the last "." with a part before it, or `""` and the whole with
+    /// none. The walk's step and a fused one's calls (`rowcode::Call::part`) split so.
+    fn last_split(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<[i64; 2]> {
+        let j = cx.j;
+        let Step::Split { whole, a, b, ka, kb, .. } = &j.steps[i] else { unreachable!("a split") };
+        let probe = j.probes[i];
+        // The whole's text, and each part's atom where the part is only looked up (`PROBE_A`, `PROBE_B`), read under
+        // one read of the arena. `Err`: not known in memory, looked up after (`held`). A part not in memory where a
+        // miss is final has no atom (`Atoms::misses_are_final`).
+        type Part = Result<Option<i64>, ()>;
+        let at = |w: &str| -> Option<Option<usize>> {
+            match w.rfind('.') {
+                None => Some(None),
+                Some(0) => None,
+                Some(p) => Some(Some(p)),
+            }
+        };
+        let (pa, pb) = (a.is_some() && probe & PROBE_A != 0 && probe & UNREAD_A == 0, b.is_some() && probe & PROBE_B != 0 && probe & UNREAD_B == 0);
+        let fin = cx.syms.atoms.misses_are_final();
+        let read = crate::content_store::atoms::Sym::try_from(val(slots, *whole)).ok().and_then(|id| cx.syms.atoms.in_memory(|m| {
+            let w = m.str(id)?;
+            let look = |t: &str| -> Part { match m.get(t) { Some(v) => Ok(Some(i64::from(v))), None if fin => Ok(None), None => Err(()) } };
+            let part = at(w).map(|p| {
+                let (x, y) = p.map_or(("", w), |p| (&w[..p], &w[p + 1..]));
+                (p, if pa { look(x) } else { Err(()) }, if pb { look(y) } else { Err(()) })
+            });
+            Some((w.to_owned(), part))
+        }));
+        let (w, part) = read.unwrap_or_else(|| {
+            let w = cx.syms.name(val(slots, *whole));
+            let part = at(&w).map(|p| (p, Err(()), Err(())));
+            (w, part)
+        });
+        let (p, ax, by) = part?;
+        let (x, y) = p.map_or(("", w.as_str()), |p| (&w[..p], &w[p + 1..]));
+        let held = |cx: &mut Ctx<'_, '_>, part: Part, t: &str| match part { Ok(v) => v, Err(()) => cx.syms.before_walk(cx.syms.held(t)) };
+        let va = match a {
+            Some(_) if probe & UNREAD_A != 0 => 0,
+            Some(_) if probe & PROBE_A != 0 => held(cx, ax, x)?,
+            Some(_) => cx.syms.id(x),
+            None => if cx.syms.with_name(val(slots, *ka), |t| t == x) { 0 } else { return None },
+        };
+        let vb = match b {
+            Some(_) if probe & UNREAD_B != 0 => 0,
+            Some(_) if probe & PROBE_B != 0 => held(cx, by, y)?,
+            Some(_) => cx.syms.id(y),
+            None => if cx.syms.with_name(val(slots, *kb), |t| t == y) { 0 } else { return None },
+        };
+        Some([va, vb])
+    }
+
     fn func_value(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<i64> {
         let j = cx.j;
         let Step::Func { name, kinds, args, bind, texts, kept, .. } = &j.steps[i] else { unreachable!("a call") };
@@ -11800,7 +11861,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                     for &(slot, b) in &call.args {
                                         slots[slot] = match b { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] };
                                     }
-                                    func_value(cx, i + 1 + call.at, slots)
+                                    match call.part {
+                                        None => func_value(cx, i + 1 + call.at, slots),
+                                        Some(p) => last_split(cx, i + 1 + call.at, slots).map(|v| v[usize::from(p)]),
+                                    }
                                 });
                                 let counts = &cx.counts;
                                 f.program(s, |m, n| if m + 1 < f.steps { bump(counts, m + 1, n); added.set(added.get() + n) })
@@ -12110,6 +12174,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 };
                 if *bind { slots[*out] = v } else if slots[*out] != v { return }
                 go(cx, i + 1, slots);
+            }
+            Step::Split { a, b, last: true, .. } => {
+                if let Some([va, vb]) = last_split(cx, i, slots) {
+                    if let Some(s) = a { slots[*s] = va; }
+                    if let Some(s) = b { slots[*s] = vb; }
+                    go(cx, i + 1, slots);
+                }
             }
             Step::Split { whole, a, b, ka, kb, last } => {
                 // As `cat` makes it: `"" . w`, or at each "." with a part before it; with `last`, only the split whose

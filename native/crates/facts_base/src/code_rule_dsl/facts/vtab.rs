@@ -706,6 +706,11 @@ pub trait Source: Send + Sync {
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         None
     }
+    /// Its rows' relation, made, where it is counted where it lies (`Relation::counted_in_place`): its chunk hands
+    /// it to the run's count, which reads its columns' orders, and counts nothing of its own.
+    fn placed(&self) -> Option<Arc<Relation>> {
+        None
+    }
     /// The planner's statistics: `statistics`, or before them an estimate made with no row of the whole made (a
     /// sample of its documents, `made::MadeRows::sampled`). Only a plan reads them: the chunks' counts and the kept
     /// statistics read `statistics`, and took a sample's for a count (a text test's passing strings went unioned by
@@ -2015,6 +2020,8 @@ pub struct Relation {
     /// Per column, whether its builder writes atoms there (`with_atoms`): a `u32` whatever rows come, so a source
     /// that makes it later bounds it before its rows are made.
     atoms: Box<[bool]>,
+    /// Counted where it lies (`counted_in_place`).
+    in_place: bool,
 }
 /// A column's sorted order, in the relation's block (t56 step 3), searched by the orders' one search
 /// (`rerail_blocks::order`): its rows in value order (then row), the value at every `FENCE`th, and each row's print of
@@ -2102,6 +2109,7 @@ impl Relation {
             grows: false,
             bounds: OnceLock::new(),
             atoms: columns.iter().map(|_| false).collect(),
+            in_place: false,
         }
     }
 
@@ -2111,6 +2119,29 @@ impl Relation {
         self.atoms = atoms.into();
         self
     }
+    /// This relation, counted where it lies: a batch's base relation, made once and fixed (the guests'), whose
+    /// chunk hands it to the run's count (`Source::placed`) rather than counting it into statistics of its own. Each
+    /// column's index is its values' postings, sorted; the run reads the chunks' together (`in_value_order`).
+    pub fn counted_in_place(mut self) -> Self {
+        self.in_place = true;
+        self
+    }
+
+    /// Whether it is counted where it lies (`counted_in_place`).
+    pub fn is_counted_in_place(&self) -> bool {
+        self.in_place
+    }
+
+    /// Column `column`'s values in value order (then row), each with its row: its index's order (`index`), the
+    /// postings of each value one run, read where they lie.
+    pub fn in_value_order(&self, column: usize) -> impl Iterator<Item = (i64, usize)> + '_ {
+        let ix = self.index(column);
+        (0..self.len()).map(move |p| {
+            let r = ix.row(p) as usize;
+            (self.value(r, column), r)
+        })
+    }
+
     /// Whether column `column` holds atoms (`with_atoms`).
     pub fn atom_column(&self, column: usize) -> bool {
         self.atoms.get(column).copied().unwrap_or(false)
@@ -2168,6 +2199,7 @@ impl Relation {
             bounds: OnceLock::new(),
             // A column of atoms where every run's relation writes atoms there.
             atoms: (0..k).map(|c| !runs.is_empty() && runs.iter().all(|(r, _)| r.atoms.get(c).copied().unwrap_or(false))).collect(),
+            in_place: !runs.is_empty() && runs.iter().all(|(r, _)| r.in_place),
         }
     }
 
@@ -2189,6 +2221,7 @@ impl Relation {
             grows: true,
             bounds: OnceLock::new(),
             atoms: self.atoms.clone(),
+            in_place: self.in_place,
         };
         let Relation { staged, cells, rows, .. } = more;
         match cells.into_inner() {
