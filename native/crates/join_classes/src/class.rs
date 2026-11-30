@@ -155,7 +155,7 @@ impl<D: Site> Part<'_, D> {
 
     /// Its stage's counters (the program's `stage_count_one`'s): its matches, then each passed count; none for a part
     /// that counts none.
-    fn passed(&self) -> Few<u64, PASSED> {
+    pub fn passed(&self) -> Few<u64, PASSED> {
         match self {
             Part::Scan(s) => s.passed.borrow().clone(),
             Part::Probe(s) => s.passed.borrow().clone(),
@@ -319,6 +319,13 @@ fn row_prog<'a>(d: &Desc<'a>, keyed: &[usize], tested: bool) -> Result<(Few<usiz
         return Err(format!("a stage's program of columns past a part's {SCAN_COLS}"));
     }
     Ok((cols, p))
+}
+
+/// A row program of stage record `s` (`row_prog`'s, its tests its own), its relation's columns read after its keys'
+/// (`keyed`): what a site's part runs of a record the site encoded itself (setfix's fused atoms,
+/// `rowcode::encode_program`), read where the record lies.
+pub fn record_prog<'a>(s: &'a Stage, keyed: &[usize]) -> Result<(Few<usize, SCAN_COLS>, RowProg<'a>), String> {
+    row_prog(&crate::desc!(s, None, 0), keyed, true)
 }
 
 /// The slots stages `..upto` bind, in order.

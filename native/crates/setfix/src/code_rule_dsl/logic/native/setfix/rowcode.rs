@@ -151,6 +151,99 @@ pub enum Bind {
     Param(usize),
 }
 
+/// A fused program's columns, parameters, operations, outputs and passed counts, into stage record `d` (the join
+/// program's: what the device's stage runs and a class's part reads, `class::record_prog`); the source of a column
+/// (`Word::Col(c)`) is `kind` (`rec::RIGHT`, a candidate's column, or `rec::LEFT`, the binding's slot `c`). One
+/// encoding, the device's and the walk's classes'.
+pub fn encode_program(d: &mut rerail_ukl_rust::join_program::Stage, f: &Fused, kind: u32) -> Result<(), String> {
+    use rerail_ukl_rust::join_program::rec::*;
+    if f.columns.len() > MAX_COLS || f.params.len() > MAX_PARAMS || f.program.ops().len() > MAX_OPS || f.program.outputs().len() > MAX_OUTPUTS || f.steps > MAX_OUTPUTS || f.binds.len() > MAX_BINDS {
+        return Err("a row program larger than a stage holds".into());
+    }
+    for (k, w) in f.columns.iter().enumerate() {
+        let (c, doc) = match *w {
+            Word::Col(c) => (c, 0),
+            Word::Doc(c) => (c, 1),
+            Word::Held(_) | Word::Look(..) | Word::Bound { .. } => return Err("a fusion that asks an input or spans rows (`JoinRule::program_fusion`'s are neither)".into()),
+        };
+        d.col_kind[k] = kind;
+        d.col_idx[k] = c as u32;
+        d.col_doc[k] = doc;
+    }
+    d.ncols = f.columns.len() as u32;
+    for (k, p) in f.params.iter().enumerate() {
+        match p.key {
+            Key::Slot(s) => {
+                d.par_kind[k] = SLOT;
+                d.par_slot[k] = s as u32;
+            }
+            Key::Const(c) => {
+                d.par_kind[k] = CONST;
+                d.par_const[k] = c;
+            }
+        }
+        d.par_doc[k] = u32::from(p.doc);
+    }
+    d.nparams = f.params.len() as u32;
+    for (x, op) in f.program.ops().iter().enumerate() {
+        d.ops[x] = match *op {
+            BlockOp::Cmp { col, op, rhs, width } => {
+                let b = match rhs {
+                    Rhs::Col(c) => u32::from(c),
+                    Rhs::Param(p) => RHS_PARAM | u32::from(p),
+                };
+                let o = match op {
+                    CmpOp::Eq => 0,
+                    CmpOp::Ne => 1,
+                    CmpOp::Lt => 2,
+                    CmpOp::Le => 3,
+                };
+                [OP_CMP, u32::from(col), b, o | (u32::from(width) << 8)]
+            }
+            BlockOp::Const(0) => [OP_CONST, 0, 0, 0],
+            BlockOp::Const(u64::MAX) => [OP_CONST, 1, 0, 0],
+            BlockOp::Not(a) => [OP_NOT, u32::from(a), 0, 0],
+            BlockOp::And(a, b) => [OP_AND, u32::from(a), u32::from(b), 0],
+            BlockOp::Or(a, b) => [OP_OR, u32::from(a), u32::from(b), 0],
+            BlockOp::Xor(a, b) => [OP_XOR, u32::from(a), u32::from(b), 0],
+            BlockOp::AndNot(a, b) => [OP_ANDNOT, u32::from(a), u32::from(b), 0],
+            other => return Err(format!("a row program's {other:?}")),
+        };
+    }
+    d.nops = f.program.ops().len() as u32;
+    for (k, &o) in f.program.outputs().iter().enumerate() {
+        d.outputs[k] = u32::from(o);
+    }
+    d.noutputs = f.program.outputs().len() as u32;
+    for (m, p) in f.passed.iter().enumerate() {
+        d.passed[m] = p.map_or(NONE, |k| k as u32);
+    }
+    d.npassed = f.steps as u32;
+    d.last = f.last as u32;
+    Ok(())
+}
+
+/// The binds of a fused program, into stage record `d` (`encode_program`'s); an identity bind of a slot to itself, a
+/// filter's (`filter`), is left out.
+pub fn encode_binds(d: &mut rerail_ukl_rust::join_program::Stage, f: &Fused, filter: bool) {
+    use rerail_ukl_rust::join_program::rec::{BIND_COLUMN, BIND_PARAM};
+    let mut n = 0;
+    for &(slot, b) in &f.binds {
+        let (kind, idx) = match b {
+            Bind::Column(k) => (BIND_COLUMN, k),
+            Bind::Param(k) => (BIND_PARAM, k),
+        };
+        if filter && kind == BIND_COLUMN && f.columns[idx] == Word::Col(slot) {
+            continue;
+        }
+        d.bind_slot[n] = slot as u32;
+        d.bind_kind[n] = kind;
+        d.bind_idx[n] = idx as u32;
+        n += 1;
+    }
+    d.nbinds = n as u32;
+}
+
 /// Program assembly: the inputs interned, the operations in order.
 #[derive(Default)]
 struct Build {

@@ -28,6 +28,7 @@ use rerail_join_classes::few::Few;
 use rerail_join_classes::parts::{EmitSetup, FilterSetup, KEYS, Keys, MapSetup, Pairs, ProbeSetup, SCAN_COLS, STEPS_MOST, ScanSetup, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as From};
 use rerail_join_classes::site::Site;
+use rerail_ukl_rust::join_program::Stage as Record;
 use std::cell::{Cell, RefCell};
 
 /// The walk's site.
@@ -387,16 +388,49 @@ impl Kind {
     }
 }
 
-/// A rule's class: each step's part, in order (the first a scan), or why it has none.
-#[derive(Clone, Debug)]
+/// A rule's class: its parts, in order (the first a scan), or why it has none.
+#[derive(Clone)]
 pub struct Plan {
-    kinds: Vec<Kind>,
+    parts: Vec<PlanPart>,
+}
+
+/// A part of a rule's class: its kind, the step it reads (`step`), and the steps after it fused into its row program
+/// (`fused`, as the device's stage fuses them: `JoinRule::program_fusion`), that program's stage record where it has
+/// one (`rec`).
+#[derive(Clone)]
+struct PlanPart {
+    kind: Kind,
+    step: usize,
+    fused: usize,
+    rec: Option<Rec>,
+}
+
+/// A fused atom's stage record, as `rowcode::encode_program` writes it (the device's stage's, its part's program
+/// read where it lies, `class::record_prog`): made once with its rule's class.
+struct Rec(Box<Record>);
+
+// SAFETY: its pointers are null (its encoder writes none): it holds nothing another thread could see changed.
+unsafe impl Send for Rec {}
+// SAFETY: as `Send`'s; it is never written once made.
+unsafe impl Sync for Rec {}
+
+impl Clone for Rec {
+    fn clone(&self) -> Self {
+        // SAFETY: a record is plain integers and null pointers, nothing it owns: its bytes are another.
+        Rec(Box::new(unsafe { core::ptr::read(&*self.0) }))
+    }
+}
+
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.names()).finish()
+    }
 }
 
 impl Plan {
     /// Its chain's parts' names, as the class catalogue names them.
     pub fn names(&self) -> Vec<&'static str> {
-        self.kinds.iter().map(|k| k.name()).collect()
+        self.parts.iter().map(|p| p.kind.name()).collect()
     }
 }
 
@@ -426,8 +460,10 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
         return Err(format!("{} slots past a class's {SLOTS}", j.nslots));
     }
     let cut_from = if cut { tail(j) } else { usize::MAX };
-    let mut kinds = Vec::with_capacity(n);
-    for (i, st) in j.steps.iter().enumerate() {
+    let mut parts = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let st = &j.steps[i];
         let kind = match st {
             Step::Atom { src, neg, binds, keys, tests, .. } => {
                 // A part's setup holds its step's record in place, as far as a stage record's fields go: binds (one
@@ -473,14 +509,31 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
             }
             _ => return Err(format!("a step {}", shape_token(st))),
         };
-        kinds.push(kind);
+        // A joined atom's filters after it, fused into its row program as the device's stage fuses them.
+        let (fused, rec) = match (kind, st) {
+            (Kind::Scan | Kind::Probe, Step::Atom { tests, .. }) if let Some(f) = j.program_fusion(i) => {
+                // SAFETY: a record is plain integers and null pointers: all zeros is one, of no keys, binds or tests.
+                let mut d: Box<Record> = Box::new(unsafe { core::mem::zeroed() });
+                rowcode::encode_program(&mut d, &f, rerail_ukl_rust::join_program::rec::RIGHT)?;
+                rowcode::encode_binds(&mut d, &f, false);
+                for (k, &(a, b)) in tests.iter().enumerate() {
+                    d.test_a[k] = a as u32;
+                    d.test_b[k] = b as u32;
+                }
+                d.ntests = tests.len() as u32;
+                (f.steps, Some(Rec(d)))
+            }
+            _ => (0, None),
+        };
+        parts.push(PlanPart { kind, step: i, fused, rec });
+        i += 1 + fused;
     }
     // A slot past the chunk's columns.
     let past = |s: usize| s >= SLOTS;
     if j.out.iter().any(|t| match *t { Term::Slot(s) => past(s), Term::Cat(a, b) => past(a) || past(b), Term::Const(_) => false }) {
         return Err("a head slot past a class's".to_owned());
     }
-    let plan = Plan { kinds };
+    let plan = Plan { parts };
     let names = plan.names();
     #[cfg(test)]
     PLANNED.lock().unwrap().insert(if rerail_join_classes::class::built(&names) { names.join(",") } else { format!("unbuilt {}", names.join(",")) });
@@ -556,7 +609,7 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
     };
     // The pairs' second step a probe (the walk takes each pair on, none ending its loop), and a slot for the left
     // row's place (`PAIR`).
-    if paired.is_some() && (plan.kinds.get(1) != Some(&Kind::Probe) || j.nslots >= SLOTS) {
+    if paired.is_some() && (plan.parts.get(1).is_none_or(|p| p.kind != Kind::Probe || p.step != 1) || j.nslots >= SLOTS) {
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a level's pairs, the second step no probe"), 1);
         }
@@ -586,14 +639,24 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
 }
 
 /// Each probe's keys and each comparison's sides as `bound` holds the slots it presets (a value of `each`).
-fn patch(parts: &mut [Part<'_, SetfixSite>], j: &JoinRule, bound: &[(usize, i64)]) {
+fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &JoinRule, bound: &[(usize, i64)]) {
     let read = |k: Key| Read { src: match val(k, bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false };
-    for (part, st) in parts.iter_mut().zip(j.steps.iter()) {
+    for (part, pp) in parts.iter_mut().zip(&plan.parts) {
+        let st = &j.steps[pp.step];
         match (part, st) {
             (Part::Probe(s) | Part::Semi(s) | Part::Anti(s), Step::Atom { keys, .. }) => {
-                for (x, y) in s.keys.iter_mut().zip(probe_keys(keys, s.order.range, bound)) {
+                let keys = probe_keys(keys, s.order.range, bound);
+                for (x, y) in s.keys.iter_mut().zip(&keys) {
                     x.0 = y.0;
                 }
+                if let Some(r) = &pp.rec {
+                    s.prog = fused_prog(r, &keyed(&keys), bound).1;
+                }
+            }
+            (Part::Scan(s), _) if let Some(r) = &pp.rec => {
+                let paired = s.prog.binds.last().copied().filter(|b| b.1 == j.nslots);
+                s.prog = fused_prog(r, &[], bound).1;
+                s.prog.binds.extend(paired);
             }
             (Part::Filter(f), Step::Eq { a, b } | Step::Ne { a, b } | Step::Lt { a, b, .. }) => f.prog.cols = Few::of(&[read(*a), read(*b)]),
             (Part::Map(m), Step::Let { a, b }) => m.binds = Few::of(&[(read(*b), *a)]),
@@ -641,44 +704,54 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             _ => None,
         })
         .collect();
-    let mut parts: Few<Part<'_, SetfixSite>, STEPS_MOST> = j
-        .steps
+    let mut parts: Few<Part<'_, SetfixSite>, STEPS_MOST> = plan
+        .parts
         .iter()
-        .zip(&plan.kinds)
-        .enumerate()
-        .map(|(i, (st, k))| match (st, k) {
-            (Step::Atom { binds, tests, .. }, Kind::Scan) => {
-                let mut binds = binds.to_vec();
-                if paired.is_some() {
-                    binds.push((PAIR, j.nslots));
+        .map(|pp| {
+            let (i, st, k) = (pp.step, &j.steps[pp.step], pp.kind);
+            match (st, k) {
+                (Step::Atom { binds, tests, .. }, Kind::Scan) => {
+                    let (mut cols, mut p) = match &pp.rec {
+                        Some(r) => fused_prog(r, &[], &bound),
+                        None => prog(binds, tests, 0),
+                    };
+                    if paired.is_some() {
+                        // The left row's place, a column of its own (`PAIR`), into the slot past the rule's.
+                        cols.push(PAIR);
+                        p.binds.push((Bind::Read(Read { src: From::Col(cols.len() - 1), doc: false }), j.nslots));
+                    }
+                    Part::Scan(ScanSetup::new(Held::of(rows0), &cols, p))
                 }
-                let (cols, p) = prog(&binds, tests, 0);
-                Part::Scan(ScanSetup::new(Held::of(rows0), &cols, p))
+                (Step::Atom { src, keys, binds, tests, .. }, _) => {
+                    let o = orders[i].as_ref().expect("an atom's order");
+                    let (rows, _) = candidates_of_src(j, src, store);
+                    let mut keys = probe_keys(keys, o.range, &bound);
+                    if o.pairs.is_some() {
+                        keys.push((Val::Slot(j.nslots), END));
+                    }
+                    let exists = matches!(k, Kind::Semi | Kind::Anti);
+                    let (cols, p) = match &pp.rec {
+                        Some(r) => fused_prog(r, &keyed(&keys), &bound),
+                        None => prog(if exists { &[] } else { binds }, tests, keys.len()),
+                    };
+                    let s = ProbeSetup::new(Held::of(rows), o, &keys, &cols, p);
+                    match k {
+                        Kind::Probe => Part::Probe(s),
+                        Kind::Semi => Part::Semi(s),
+                        _ => Part::Anti(s),
+                    }
+                }
+                (Step::Eq { a, b }, _) => Part::Filter(compare(*a, *b, 0, &bound)),
+                (Step::Ne { a, b }, _) => Part::Filter(compare(*a, *b, 1, &bound)),
+                (Step::Lt { a, b, or_eq }, _) => Part::Filter(compare(*a, *b, if *or_eq { 3 } else { 2 }, &bound)),
+                // `a = b`: the slot set to the value, every row (the walk's `Let`).
+                (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: Few::of(&[(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)]) }),
+                _ => unreachable!("a planned step"),
             }
-            (Step::Atom { src, keys, binds, tests, .. }, _) => {
-                let o = orders[i].as_ref().expect("an atom's order");
-                let (rows, _) = candidates_of_src(j, src, store);
-                let mut keys = probe_keys(keys, o.range, &bound);
-                if o.pairs.is_some() {
-                    keys.push((Val::Slot(j.nslots), END));
-                }
-                let exists = matches!(k, Kind::Semi | Kind::Anti);
-                let (cols, p) = prog(if exists { &[] } else { binds }, tests, keys.len());
-                let s = ProbeSetup::new(Held::of(rows), o, &keys, &cols, p);
-                match k {
-                    Kind::Probe => Part::Probe(s),
-                    Kind::Semi => Part::Semi(s),
-                    _ => Part::Anti(s),
-                }
-            }
-            (Step::Eq { a, b }, _) => Part::Filter(compare(*a, *b, 0, &bound)),
-            (Step::Ne { a, b }, _) => Part::Filter(compare(*a, *b, 1, &bound)),
-            (Step::Lt { a, b, or_eq }, _) => Part::Filter(compare(*a, *b, if *or_eq { 3 } else { 2 }, &bound)),
-            // `a = b`: the slot set to the value, every row (the walk's `Let`).
-            (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: Few::of(&[(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)]) }),
-            _ => unreachable!("a planned step"),
         })
         .collect();
+    // Each fused part's passed counts so far (`Part::passed`, a run's): its steps' rows out are their growth.
+    let mut seen: Vec<Few<u64, { rerail_join_classes::parts::PASSED }>> = vec![Few::new(); plan.parts.len()];
     let emit = EmitSetup::<'_, SetfixSite> { slots: Few::new(), out: &sink };
     // Profiled: each part's CPU into the join's (`JoinRule::step_ns`), as the walk's clock charges its steps.
     let clock = Timed(StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)).map(RefCell::new));
@@ -693,7 +766,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
     let mut hints = [0u32; runs::HINTS];
     let mut last = LastProbe::for_steps(1).pop().flatten().expect("a probe state");
     if let Some(p) = paired {
-        run_pairs(p, &mut parts, orders[1].as_ref().expect("the pairs' second step"), rows0, &clock, &emit, &sink, &mut walk_counts, &mut work);
+        run_pairs(p, plan, &mut parts, &mut seen, orders[1].as_ref().expect("the pairs' second step"), rows0, &clock, &emit, &sink, &mut walk_counts, &mut work);
     }
     while paired.is_none() {
         if let Some((_, next)) = &mut each {
@@ -707,7 +780,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                 b.1 = v;
             }
             sink.out.borrow_mut().preset.clone_from(&bound);
-            patch(&mut parts, j, &bound);
+            patch(&mut parts, plan, j, &bound);
         }
         walk_counts[0][0] += 1;
         work += 1;
@@ -777,14 +850,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             if !rerail_join_classes::classes::run(&parts, &counts, &clock, &emit) {
                 unreachable!("a planned chain's class is built");
             }
-            for i in 0..nsteps {
-                let c = counts[i].get();
-                walk_counts[i][1] += c;
-                if i + 1 < nsteps {
-                    walk_counts[i + 1][0] += c;
-                }
-                work += c;
-            }
+            work += step_counts(plan, &parts, &counts, &mut seen, &mut walk_counts);
             at += w;
             if sink.out.borrow().error.is_some() {
                 stop = true;
@@ -851,13 +917,72 @@ impl rerail_join_classes::parts::Clock for Timed {
     }
 }
 
+/// A run's rows out of each part (`counts`, a call of the class) as the walk's steps' counts (in and out), into
+/// `walk_counts`: a part's its step's, a fused part's each of its steps' (its passed counts, as the device's stage
+/// counts them: the matches, then each fused step's, `seen` the counts so far); the steps entered, the work.
+fn step_counts(plan: &Plan, parts: &[Part<'_, SetfixSite>], counts: &[Cell<u64>; STEPS_MOST], seen: &mut [Few<u64, { rerail_join_classes::parts::PASSED }>], walk_counts: &mut [[u64; 2]]) -> u64 {
+    let nsteps = walk_counts.len();
+    let mut work = 0;
+    let mut add = |at: usize, c: u64| {
+        walk_counts[at][1] += c;
+        if at + 1 < nsteps {
+            walk_counts[at + 1][0] += c;
+        }
+        work += c;
+    };
+    for (k, pp) in plan.parts.iter().enumerate() {
+        if pp.fused == 0 {
+            add(pp.step, counts[k].get());
+            continue;
+        }
+        let now = parts[k].passed();
+        let was = &seen[k];
+        for m in 0..=pp.fused {
+            add(pp.step + m, now.get(m).copied().unwrap_or(0) - was.get(m).copied().unwrap_or(0));
+        }
+        seen[k] = now;
+    }
+    work
+}
+
+/// A probe's keys' relation columns, in order (a fused part's program reads its columns after them).
+fn keyed(keys: &[(Val, usize)]) -> Few<usize, KEYS> {
+    keys.iter().map(|&(_, c)| c).collect()
+}
+
+/// A fused part's row program, of its stage record `r` (`class::record_prog`), its columns read after its keys'
+/// (`keyed`), a slot `bound` presets read as its value.
+fn fused_prog<'r>(r: &'r Rec, keyed: &[usize], bound: &[(usize, i64)]) -> (Few<usize, SCAN_COLS>, RowProg<'r>) {
+    let (cols, mut p) = rerail_join_classes::class::record_prog(&r.0, keyed).expect("a fused atom's record, as its plan checked it");
+    preset(&mut p, bound);
+    (cols, p)
+}
+
+/// Each read of a slot `bound` presets as its value (a preset slot has no column in the chunk).
+fn preset(p: &mut RowProg<'_>, bound: &[(usize, i64)]) {
+    let at = |x: &mut Read| {
+        if let From::Slot(s) = x.src
+            && let Some(&(_, v)) = bound.iter().find(|b| b.0 == s)
+        {
+            x.src = From::Const(v);
+        }
+    };
+    p.cols.iter_mut().for_each(at);
+    p.pars.iter_mut().for_each(at);
+    for (b, _) in p.binds.iter_mut() {
+        if let Bind::Read(r) = b {
+            at(r);
+        }
+    }
+}
+
 /// A level's pairs (`level::Paired`) by the class: each left row once (its first atom's slots bound, as the walk
 /// binds them), its group of right rows the second step's (`Order::pairs`), a window of `CHUNK` left rows at a time,
 /// in the pairs' order. Counted as the walk counts them.
 #[allow(clippy::too_many_arguments)]
-fn run_pairs<'a>(p: &level::Paired, parts: &mut [Part<'a, SetfixSite>], o: &Order<'_>, rows0: Rows<'a>, clock: &Timed, emit: &EmitSetup<'_, SetfixSite>, sink: &Sink<'_>, walk_counts: &mut [[u64; 2]], work: &mut u64) {
+fn run_pairs<'a>(p: &level::Paired, plan: &Plan, parts: &mut [Part<'a, SetfixSite>], seen: &mut [Few<u64, { rerail_join_classes::parts::PASSED }>], o: &Order<'_>, rows0: Rows<'a>, clock: &Timed, emit: &EmitSetup<'_, SetfixSite>, sink: &Sink<'_>,
+                 walk_counts: &mut [[u64; 2]], work: &mut u64) {
     let g = o.pairs.as_ref().expect("the pairs' step");
-    let nsteps = walk_counts.len();
     walk_counts[0][0] += 1;
     *work += 1;
     let mut it = p.pairs.iter().peekable();
@@ -895,14 +1020,7 @@ fn run_pairs<'a>(p: &level::Paired, parts: &mut [Part<'a, SetfixSite>], o: &Orde
         if !rerail_join_classes::classes::run(parts, &counts, clock, emit) {
             unreachable!("a planned chain's class is built");
         }
-        for i in 0..nsteps {
-            let c = counts[i].get();
-            walk_counts[i][1] += c;
-            if i + 1 < nsteps {
-                walk_counts[i + 1][0] += c;
-            }
-            *work += c;
-        }
+        *work += step_counts(plan, parts, &counts, seen, walk_counts);
         if sink.out.borrow().error.is_some() {
             return;
         }

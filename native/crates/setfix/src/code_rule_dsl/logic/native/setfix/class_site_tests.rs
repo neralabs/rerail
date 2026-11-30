@@ -129,13 +129,14 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
     assert_eq!(checked.0, walked.0);
 }
 
-/// Every rule's chain is one a class is built of: none of them is walked.
+/// Every rule's chain is one a class is built of: none of them is walked. A joined atom's filters after it are its
+/// part's (fused, as the device's stage fuses them: `JoinRule::program_fusion`), so the chain is the device's.
 #[test]
 fn each_rule_of_the_component_has_a_class() {
     ran(2, None);
     let planned = class_site::PLANNED.lock().unwrap().clone();
     let want: std::collections::BTreeSet<String> =
-        ["Scan,Probe", "Scan,Semi,Anti", "Scan,Probe,Probe", "Scan,Probe,Semi", "Scan,Filter,Filter,Filter,Probe", "Scan,Probe,Anti", "Scan,Map,Semi,Probe,Filter"].iter().map(|s| s.to_string()).collect();
+        ["Scan,Probe", "Scan,Semi,Anti", "Scan,Probe,Probe", "Scan,Probe,Semi", "Scan,Probe,Anti", "Scan,Map,Semi,Probe"].iter().map(|s| s.to_string()).collect();
     assert_eq!(planned, want);
 }
 

@@ -108,6 +108,44 @@ pub struct ClassP {
 
 // ---- The records, as the source lays them out (its sizes and offsets asserted there, and here). ----
 
+/// A stage record's field values, as its encoders write them (setfix's `rowcode::encode_program`, the device's
+/// `metal_join`) and the program and the classes read them: one definition.
+pub mod rec {
+    /// No output or step: `Stage::last`, `Stage::passed`.
+    pub const NONE: u32 = u32::MAX;
+    /// The most keys, column tests, program columns, parameters, binds, operations and outputs a stage holds.
+    pub const MAX_KEYS: usize = 8;
+    pub const MAX_TESTS: usize = 8;
+    pub const MAX_COLS: usize = 16;
+    pub const MAX_PARAMS: usize = 16;
+    pub const MAX_BINDS: usize = 16;
+    pub const MAX_OPS: usize = 64;
+    pub const MAX_OUTPUTS: usize = 16;
+    /// A program column's or a bind's source: a candidate's column, or the binding's slot.
+    pub const RIGHT: u32 = 0;
+    pub const LEFT: u32 = 1;
+    /// A bind's value: a program column, a parameter, or a candidate's column as it is.
+    pub const BIND_COLUMN: u32 = 0;
+    pub const BIND_PARAM: u32 = 1;
+    pub const BIND_RIGHT: u32 = 2;
+    /// A bind's value computed by integer arithmetic (`Stage::arith[bind_idx]`): a row where it has no value (an
+    /// overflow, a zero divisor) is dropped, as the CPU's `Func` step drops it.
+    pub const BIND_ARITH: u32 = 3;
+    /// A key's or a parameter's source: a slot of the binding, or a constant.
+    pub const SLOT: u32 = 1;
+    pub const CONST: u32 = 0;
+    /// An operation's kind (`Stage::ops`, `[kind, a, b, c]`).
+    pub const OP_CMP: u32 = 0;
+    pub const OP_CONST: u32 = 1;
+    pub const OP_NOT: u32 = 2;
+    pub const OP_AND: u32 = 3;
+    pub const OP_OR: u32 = 4;
+    pub const OP_XOR: u32 = 5;
+    pub const OP_ANDNOT: u32 = 6;
+    /// A comparison's right side is a parameter when this bit is set in its `b`.
+    pub const RHS_PARAM: u32 = 0x8000_0000;
+}
+
 /// A stage's record, as the host lays it out (`metal_join::Stage`): read by the join lab through `records`.
 #[repr(C)]
 pub struct Stage {

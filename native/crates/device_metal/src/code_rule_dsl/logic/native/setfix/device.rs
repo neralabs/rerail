@@ -409,83 +409,26 @@ pub(in crate::code_rule_dsl) fn arith_op(name: &str) -> Option<u32> {
     })
 }
 
-/// A step's fusion as the device runs it: the filters after its atom, not the tests of an input the CPU's walk asks
-/// in the chunk (`rowcode::Test`).
+/// A step's fusion as the device runs it (`JoinRule::program_fusion`).
 fn fused_at(j: &JoinRule, i: usize) -> Option<std::borrow::Cow<'_, rowcode::Fused>> {
-    let f = j.fused_at(i)?;
-    if f.tests.is_empty() {
-        return Some(std::borrow::Cow::Borrowed(f));
-    }
-    let Step::Atom { binds, .. } = &j.steps[i] else { return None };
-    rowcode::fused(binds, &j.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
+    j.program_fusion(i)
 }
 
-/// The program's columns, parameters, operations and outputs of a fused row program, into `d`; the source of a
-/// column (`Word::Col(c)`) is `kind` (a candidate's column, or the binding's slot `c`).
+/// The program's columns, parameters, operations and outputs of a fused row program, into `d`
+/// (`rowcode::encode_program`, the one encoding).
 fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32) -> Result<(), String> {
-    use rerail_compiler::block::{BlockOp, CmpOp, Rhs};
-    if f.columns.len() > mj::MAX_COLS || f.params.len() > mj::MAX_PARAMS || f.program.ops().len() > mj::MAX_OPS || f.program.outputs().len() > mj::MAX_OUTPUTS || f.steps > mj::MAX_OUTPUTS || f.binds.len() > mj::MAX_BINDS {
-        return Err("a row program larger than a stage holds".into());
-    }
-    for (k, w) in f.columns.iter().enumerate() {
-        let (c, doc) = match *w { rowcode::Word::Col(c) => (c, 0), rowcode::Word::Doc(c) => (c, 1), rowcode::Word::Held(_) | rowcode::Word::Look(..) | rowcode::Word::Bound { .. } => unreachable!("the device's fusion asks no input and spans no rows (`fused_at`)") };
-        d.col_kind[k] = kind;
-        d.col_idx[k] = c as u32;
-        d.col_doc[k] = doc;
-    }
-    d.ncols = f.columns.len() as u32;
-    for (k, p) in f.params.iter().enumerate() {
-        match p.key {
-            Key::Slot(s) => { d.par_kind[k] = mj::SLOT; d.par_slot[k] = s as u32; }
-            Key::Const(c) => { d.par_kind[k] = mj::CONST; d.par_const[k] = c; }
-        }
-        d.par_doc[k] = u32::from(p.doc);
-    }
-    d.nparams = f.params.len() as u32;
-    for (x, op) in f.program.ops().iter().enumerate() {
-        d.ops[x] = match *op {
-            BlockOp::Cmp { col, op, rhs, width } => {
-                let b = match rhs { Rhs::Col(c) => u32::from(c), Rhs::Param(p) => mj::RHS_PARAM | u32::from(p) };
-                let o = match op { CmpOp::Eq => 0, CmpOp::Ne => 1, CmpOp::Lt => 2, CmpOp::Le => 3 };
-                [mj::OP_CMP, u32::from(col), b, o | (u32::from(width) << 8)]
-            }
-            BlockOp::Const(0) => [mj::OP_CONST, 0, 0, 0],
-            BlockOp::Const(u64::MAX) => [mj::OP_CONST, 1, 0, 0],
-            BlockOp::Not(a) => [mj::OP_NOT, u32::from(a), 0, 0],
-            BlockOp::And(a, b) => [mj::OP_AND, u32::from(a), u32::from(b), 0],
-            BlockOp::Or(a, b) => [mj::OP_OR, u32::from(a), u32::from(b), 0],
-            BlockOp::Xor(a, b) => [mj::OP_XOR, u32::from(a), u32::from(b), 0],
-            BlockOp::AndNot(a, b) => [mj::OP_ANDNOT, u32::from(a), u32::from(b), 0],
-            other => return Err(format!("a row program's {other:?}")),
-        };
-    }
-    d.nops = f.program.ops().len() as u32;
-    for (k, &o) in f.program.outputs().iter().enumerate() {
-        d.outputs[k] = u32::from(o);
-    }
-    d.noutputs = f.program.outputs().len() as u32;
-    for (m, p) in f.passed.iter().enumerate() {
-        d.passed[m] = p.map_or(mj::NONE, |k| k as u32);
-    }
-    d.npassed = f.steps as u32;
-    d.last = f.last as u32;
-    Ok(())
+    rowcode::encode_program(as_program_stage(d), f, kind)
 }
 
-/// The binds of a fused program, into `d` (an identity bind of a slot to itself, a filter's, is left out).
+/// The binds of a fused program, into `d` (`rowcode::encode_binds`).
 fn binds(d: &mut mj::Stage, f: &rowcode::Fused, filter: bool) {
-    let mut n = 0;
-    for &(slot, b) in &f.binds {
-        let (kind, idx) = match b { rowcode::Bind::Column(k) => (mj::BIND_COLUMN, k), rowcode::Bind::Param(k) => (mj::BIND_PARAM, k) };
-        if filter && kind == mj::BIND_COLUMN && f.columns[idx] == rowcode::Word::Col(slot) {
-            continue;
-        }
-        d.bind_slot[n] = slot as u32;
-        d.bind_kind[n] = kind;
-        d.bind_idx[n] = idx as u32;
-        n += 1;
-    }
-    d.nbinds = n as u32;
+    rowcode::encode_binds(as_program_stage(d), f, filter);
+}
+
+/// A device stage record as the join program's: one layout (asserted at `descs`).
+fn as_program_stage(d: &mut mj::Stage) -> &mut rerail_ukl_rust::join_program::Stage {
+    // SAFETY: the two records are one `repr(C)` layout, every field a plain integer or pointer.
+    unsafe { &mut *(d as *mut mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() }
 }
 
 /// Whether the device can read `rel` whole for an atom with `keys` bound: a source that makes its rows on lookup (an

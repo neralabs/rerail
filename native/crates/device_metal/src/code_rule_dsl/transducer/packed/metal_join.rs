@@ -50,16 +50,11 @@ use rerail_device::device::Buffer;
 use std::sync::Arc;
 
 
-/// No output or step: `Stage::last`, `Stage::passed`.
-pub(in crate::code_rule_dsl) const NONE: u32 = u32::MAX;
-/// The most keys, column tests, program columns, parameters, binds and operations a stage holds.
-pub(in crate::code_rule_dsl) const MAX_KEYS: usize = 8;
-pub(in crate::code_rule_dsl) const MAX_TESTS: usize = 8;
-pub(in crate::code_rule_dsl) const MAX_COLS: usize = 16;
-pub(in crate::code_rule_dsl) const MAX_PARAMS: usize = 16;
-pub(in crate::code_rule_dsl) const MAX_BINDS: usize = 16;
-pub(in crate::code_rule_dsl) const MAX_OPS: usize = 64;
-pub(in crate::code_rule_dsl) const MAX_OUTPUTS: usize = 16;
+/// A stage record's field values: the program's definition (`join_program::rec`), one for its every encoder and reader.
+pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::{
+    BIND_ARITH, BIND_COLUMN, BIND_PARAM, BIND_RIGHT, CONST, LEFT, MAX_BINDS, MAX_COLS, MAX_KEYS, MAX_OPS, MAX_OUTPUTS, MAX_PARAMS, MAX_TESTS, NONE, OP_AND, OP_ANDNOT,
+    OP_CMP, OP_CONST, OP_NOT, OP_OR, OP_XOR, RHS_PARAM, RIGHT, SLOT,
+};
 
 /// A stage's mode.
 pub(in crate::code_rule_dsl) const JOIN: u32 = 0;
@@ -217,16 +212,6 @@ pub(in crate::code_rule_dsl) const NODE_TEXT: u32 = 2;
 /// An arena text's value: the sign bit, its offset from bit 24, its length in the low 24 bits.
 pub(in crate::code_rule_dsl) const ARENA_TEXT: i64 = i64::MIN;
 
-/// A program column's or a bind's source: a candidate's column, or the binding's slot.
-pub(in crate::code_rule_dsl) const RIGHT: u32 = 0;
-pub(in crate::code_rule_dsl) const LEFT: u32 = 1;
-/// A bind's value: a program column, a parameter, or a candidate's column as it is.
-pub(in crate::code_rule_dsl) const BIND_COLUMN: u32 = 0;
-pub(in crate::code_rule_dsl) const BIND_PARAM: u32 = 1;
-pub(in crate::code_rule_dsl) const BIND_RIGHT: u32 = 2;
-/// A bind's value computed by integer arithmetic (`Stage::arith[bind_idx]`): a row where it has no value (an
-/// overflow, a zero divisor) is dropped, as the CPU's `Func` step drops it.
-pub(in crate::code_rule_dsl) const BIND_ARITH: u32 = 3;
 /// The most arithmetic binds a stage holds.
 pub(in crate::code_rule_dsl) const MAX_ARITH: usize = 8;
 /// An arithmetic bind's operation (`Stage::arith[j][0]`), and its operands' sources (`[j][3]`: bit 0 the first is a
@@ -242,19 +227,6 @@ pub(in crate::code_rule_dsl) const ARITH_MIN: u32 = 6;
 /// the stage's node view (`v_dir`), its numbered node's order there. A node the view does not number has none, as the
 /// host's read (`LongTexts::order_any`, through the same chunk and values) has none.
 pub(in crate::code_rule_dsl) const ARITH_NODE_ORDER: u32 = 7;
-/// A key's or a parameter's source: a slot of the binding, or a constant.
-pub(in crate::code_rule_dsl) const SLOT: u32 = 1;
-pub(in crate::code_rule_dsl) const CONST: u32 = 0;
-/// An operation's kind (`Stage::ops`, `[kind, a, b, c]`).
-pub(in crate::code_rule_dsl) const OP_CMP: u32 = 0;
-pub(in crate::code_rule_dsl) const OP_CONST: u32 = 1;
-pub(in crate::code_rule_dsl) const OP_NOT: u32 = 2;
-pub(in crate::code_rule_dsl) const OP_AND: u32 = 3;
-pub(in crate::code_rule_dsl) const OP_OR: u32 = 4;
-pub(in crate::code_rule_dsl) const OP_XOR: u32 = 5;
-pub(in crate::code_rule_dsl) const OP_ANDNOT: u32 = 6;
-/// A comparison's right side is a parameter when this bit is set in its `b`.
-pub(in crate::code_rule_dsl) const RHS_PARAM: u32 = 0x8000_0000;
 
 /// Field `f` (a path: `at.base`) of record type `T` as a `WordAt`: a compile error unless it is a `u32`.
 macro_rules! word_at {

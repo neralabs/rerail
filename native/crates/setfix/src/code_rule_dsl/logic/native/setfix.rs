@@ -9944,6 +9944,17 @@ impl JoinRule {
         self.plan.fused.get(i)?.as_ref().map(|h| &**self.plan.bound(h))
     }
 
+    /// Step `i`'s fusion as a stage record holds it (the device's stage, a class's part): the filters after its
+    /// atom (`fused_at`), with no test of an input asked in the chunk (`rowcode::Test`, the walk's alone).
+    pub fn program_fusion(&self, i: usize) -> Option<std::borrow::Cow<'_, rowcode::Fused>> {
+        let f = self.fused_at(i)?;
+        if f.tests.is_empty() {
+            return Some(std::borrow::Cow::Borrowed(f));
+        }
+        let Step::Atom { binds, .. } = &self.steps[i] else { return None };
+        rowcode::fused(binds, &self.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
+    }
+
     /// Step `i`'s range (`Ranged`) where its read takes only the rows in it, every run: an input's whose index is an
     /// order on the range's column after its keys (`index_then`, read by `cands::candidates`). Another step's range
     /// narrows its candidates only as its relation's orders stand when it runs (a component's own: rows pushed since
