@@ -227,8 +227,10 @@ export async function handleCursorEvent(
   const input = await keptBy(lock, async () => await withToolUseId(received, path));
   const event = cursorHookEvent(input);
   const descriptor = event.session ?? cursorSession(input);
-  const startLeft = cloud && hook !== "sessionStart" && await keptBy(lock, async () => await cloudSessionStart(descriptor, eventLoop, path));
-  const transcriptOwnsText = hook !== "sessionStart" && await keptBy(lock, transcriptStep(input, descriptor, eventLoop, storageRoot));
+  const startLeft = cloud && hook !== "sessionStart" && await keptBy(lock, async () => await cloudSessionStart(hook, descriptor, eventLoop, storageRoot));
+  // A cloud session's start left untaken records that the session sends its own text only once its event is left
+  // (`leftAnswer`): its transcript carries none of it already.
+  const transcriptOwnsText = hook !== "sessionStart" && !startLeft && await keptBy(lock, transcriptStep(input, descriptor, eventLoop, storageRoot));
   const deliveries = transcriptOwnsText && (hook === "afterAgentResponse" || hook === "stop")
     ? []
     : await eventLoop.ingest(event);
@@ -242,15 +244,15 @@ export async function handleCursorEvent(
  * session sends its own text (`transcriptCarriesText`), with its event left already: such a hook holds no session lock,
  * so it takes the lock for that write alone, and a lock it is not given fails the hook with its event kept. So does a
  * Cursor cloud session's first hook, which left the session's start before its own event (`startLeft`), to record
- * that start with the note it still owes (`recordLeftCloudStart`). A `sessionEnd` removes the held steers' file, as one
- * the daemon answered does: no later hook of the session reads it.
+ * that start with the note it still owes, and that the session sends its own text (`recordLeftCloudStart`). A
+ * `sessionEnd` removes the held steers' file, as one the daemon answered does: no later hook of the session reads it.
  */
 async function leftAnswer(input: CursorHookInput, descriptor: AdapterSession, storageRoot: string, startLeft: boolean): Promise<CursorHookOutput> {
   const hook = requiredText(input, "hook_event_name");
   const path = pendingPath(storageRoot, "cursor", descriptor.sessionId);
   if (hook === "beforeSubmitPrompt" || startLeft) {
     await withSessionLock(storageRoot, "cursor", descriptor.sessionId, async () => {
-      if (startLeft) await recordLeftCloudStart(path);
+      if (startLeft) await recordLeftCloudStart(storageRoot, descriptor.sessionId);
       if (hook === "beforeSubmitPrompt") await transcriptCarriesText(input, descriptor, storageRoot);
     });
   }

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codeRuleSchema, defaultRerailDatabasePath, sessionStartNote, type AdapterDelivery, type AdapterEvent, type RerailEventLoop } from "../../../src/engine/index.js";
+import { CLOUD_PROMPT_NOT_CAPTURED } from "../../../src/hosts/cursor/cursor-cloud-session.js";
 import { markCursorCloud } from "../../../src/hosts/cursor/cursor-cloud.js";
 import { handleCursorEvent, runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
 import type { HookInput, HookOptions, HookOutput } from "../../../src/harness/index.js";
@@ -50,6 +51,25 @@ function cloudRun(sessionId: string, cwd: string) {
   };
 }
 
+/** The stand-in a cloud session's start records for the prompt that started it, which fired no hook. */
+function placeholder(sessionId: string, cwd: string): AdapterEvent {
+  return {
+    kind: "user-prompt",
+    eventId: `${sessionId}:prompt:not-captured`,
+    sessionId,
+    session: { host: "cursor", sessionId, cwd },
+    text: CLOUD_PROMPT_NOT_CAPTURED,
+    captured: false,
+  };
+}
+
+/** A transcript at `path` holding one prompt as Cursor writes it, which a hook naming it would read. */
+async function transcriptWithPrompt(path: string, prompt: string): Promise<string> {
+  const text = `<timestamp>now</timestamp>\n<user_query>\n${prompt}\n</user_query>`;
+  await writeFile(path, `${JSON.stringify({ role: "user", message: { content: [{ type: "text", text }] } })}\n`);
+  return path;
+}
+
 describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessionStart", () => {
   it("records the agent's own session start once, before its first hook's event, and gives the note with its first postToolUse only", async () => {
     const root = await temporaryDirectory({ started: false });
@@ -58,10 +78,12 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
 
     const call = daemonLoop();
     expect(await handleCursorEvent(run.call, call, storage, undefined, true)).toEqual({ permission: "allow" });
-    // The same start Cursor's sessionStart hook sends locally, under the agent's own session id.
-    expect(call.events.map(event => [event.kind, event.eventId])).toEqual([
-      ["session-start", "cloud-session:session-start"],
-      ["call", "cloud-session:tool-call:t1:Shell"],
+    // The same start Cursor's sessionStart hook sends locally, under the agent's own session id, then a stand-in for the
+    // prompt that started the session, which reached the agent before the VM ran any hook.
+    expect(call.events).toEqual([
+      expect.objectContaining({ kind: "session-start", eventId: "cloud-session:session-start" }),
+      placeholder("cloud-session", root),
+      expect.objectContaining({ kind: "call", eventId: "cloud-session:tool-call:t1:Shell" }),
     ]);
     expect(call.events[0]).toMatchObject({ session: { host: "cursor", sessionId: "cloud-session", cwd: root } });
 
@@ -100,7 +122,8 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
 
     const left = untakenLoop();
     expect(await handleCursorEvent(run.call, left, storage, undefined, true)).toEqual({ permission: "allow" });
-    expect(left.events.map(event => event.kind)).toEqual(["session-start", "call"]);
+    expect(left.events.map(event => event.kind)).toEqual(["session-start", "user-prompt", "call"]);
+    expect(left.events[1]).toEqual(placeholder("left-session", root));
     // Left untaken too, the result has no answer to carry the note: it stays owed.
     const leftResult = untakenLoop();
     expect(await handleCursorEvent(run.result, leftResult, storage, undefined, true)).toEqual({});
@@ -124,6 +147,39 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     const result = daemonLoop();
     expect(await handleCursorEvent(run.result, result, storage, undefined, true)).toEqual({});
     expect(result.events.map(event => event.kind)).toEqual(["result"]);
+  });
+
+  it("records no stand-in where the session's first hook is its prompt's own beforeSubmitPrompt", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const prompt = { conversation_id: "prompted-session", generation_id: "g1", cwd: root, hook_event_name: "beforeSubmitPrompt", prompt: "Add a users page" };
+    const loop = daemonLoop();
+    await handleCursorEvent(prompt, loop, storage, undefined, true);
+    expect(loop.events.map(event => [event.kind, event.eventId])).toEqual([
+      ["session-start", "prompted-session:session-start"],
+      ["user-prompt", "prompted-session:prompt:g1"],
+    ]);
+    expect(loop.events[1]).toMatchObject({ text: "Add a users page" });
+    expect(loop.events[1]).not.toHaveProperty("captured");
+  });
+
+  it("treats the session as sending its own text from its start, as its beforeSubmitPrompt would have, so a transcript is never read for it", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const transcript = await transcriptWithPrompt(join(root, "transcript.jsonl"), "Add a users page");
+    const reply = (sessionId: string) => ({ conversation_id: sessionId, generation_id: "g1", cwd: root, hook_event_name: "afterAgentResponse", text: "Done.", transcript_path: transcript });
+
+    for (const [sessionId, first] of [["answered-session", daemonLoop()], ["left-session", untakenLoop()]] as const) {
+      const storage = join(root, sessionId);
+      await handleCursorEvent(cloudRun(sessionId, root).call, first, storage, undefined, true);
+      const later = daemonLoop();
+      await handleCursorEvent(reply(sessionId), later, storage, undefined, true);
+      expect(later.events.map(event => event.kind)).toEqual(["assistant-message"]);
+    }
+
+    // On a person's machine, a session that sent no prompt of its own has its prompt read from the transcript.
+    const local = daemonLoop();
+    await handleCursorEvent(reply("local-session"), local, join(root, "local"));
+    expect(local.events.map(event => event.kind)).toEqual(["user-prompt"]);
   });
 });
 
@@ -205,7 +261,7 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
     const database = new Database(defaultRerailDatabasePath(), { readonly: true });
     try {
       const rows = database.prepare<[string], { kind: string }>(
-        "SELECT kind FROM events WHERE session_id = ? AND kind IN ('session-start', 'call', 'result', 'turn-end') ORDER BY sequence",
+        "SELECT kind FROM events WHERE session_id = ? AND kind IN ('session-start', 'user-prompt', 'call', 'result', 'turn-end') ORDER BY sequence",
       ).all(sessionId);
       return { answers, kinds: rows.map(row => row.kind) };
     } finally {
@@ -220,7 +276,8 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
 
     const { answers: [first, stop, second], kinds } = await editRun(repository, "cloud-session", options);
 
-    expect(kinds).toEqual(["session-start", "call", "result", "turn-end", "result"]);
+    // The prompt that started the session fired no hook: a stand-in for it follows the start.
+    expect(kinds).toEqual(["session-start", "user-prompt", "call", "result", "turn-end", "result"]);
     expect(String(first!.additional_context)).toMatch(/^Rerail is on in this repo/u);
     expect(JSON.stringify(second)).not.toContain("Rerail is on in this repo");
     expect(JSON.stringify([first, stop, second])).toContain("test:no-print");

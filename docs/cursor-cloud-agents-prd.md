@@ -137,6 +137,11 @@ When the marker is there:
 - Every hook waits for the daemon the way `sessionStart` does now (`startsSession` behavior in `hookDaemon`), so no
   event is dropped while the daemon boots or restarts.
 - Events keep the agent's own session id (`session_id`, else `conversation_id`), as today.
+- The prompt that starts a new agent, or that boots a new VM, fires no `beforeSubmitPrompt` (CC-6). When a session's
+  start is recorded by any other hook, a placeholder prompt follows it, saying Rerail could not record that prompt.
+  The placeholder is marked `captured: false`: conversation rules don't check it, it never becomes the session's
+  title, and rule evidence never reads it as a correction. The session is set up as a `beforeSubmitPrompt` would set
+  it up: its text comes from its hooks, never from a transcript.
 
 ### R3. Session note
 
@@ -335,7 +340,7 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-3 | Without `sessionStart`, the first hooks find no daemon and their events are dropped while it boots | R1.4, R2 | Open |
 | CC-4 | The session note is only sent at `sessionStart`, so a cloud agent never gets it | R3 | Open |
 | CC-5 | Hook entries hold machine-specific absolute paths, so they can't be committed for both cloud and local use | R1.2, R1.3 (VM-only file) | Open |
-| CC-6 | A new cloud agent's opening prompt never reaches the VM: `beforeSubmitPrompt` doesn't fire for it. Prompts in a continuing chat do | Open question 2 | Confirmed, no fix in Rerail: `transcript_path` is `null`, so the transcript can't stand in |
+| CC-6 | A new cloud agent's opening prompt never reaches the VM: `beforeSubmitPrompt` doesn't fire for it. Prompts in a continuing chat do | Open question 2; R2: a placeholder prompt stands in for it on the dashboard | Confirmed; the prompt's text can't be recovered (`transcript_path` is `null`), so Rerail records a placeholder in its place |
 | CC-7 | Set-up in a script needs several `npx` runs: session agreement uses up the one `--answer`, and every run stops at the next question | R6 | Open |
 | CC-8 | No steer reached the agent for a planted violation (runs A and E: `// TODO: localize` in `notes.ts`, rule `scan-test-no-todo`, each a new agent's opening prompt) | Cause unknown. A new agent's opening prompt fires `afterFileEdit`, which Rerail doesn't register, and whether it fires `postToolUse` for the edit, which carries steers, is not known. Rerun with the edit and the checks in one turn, in a new agent and in a continuing chat | Open, test pending |
 | CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each `preToolUse`'s id by its tool and input, and such a failure takes the latest match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |

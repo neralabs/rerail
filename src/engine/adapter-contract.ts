@@ -238,7 +238,15 @@ type ContextualAdapterEvent = {
 export type AdapterEvent =
   | { kind: "session-start"; eventId: string; session: AdapterSession }
   | (ContextualAdapterEvent & { kind: "session-end" })
-  | (ContextualAdapterEvent & { kind: "user-prompt"; text: string })
+  | (ContextualAdapterEvent & {
+      kind: "user-prompt";
+      text: string;
+      /**
+       * False for a prompt the host never sent Rerail, whose `text` stands in for it: a Cursor cloud agent's prompt
+       * that started its session or booted its VM (`CLOUD_PROMPT_NOT_CAPTURED`). Absent for a prompt as the person wrote it.
+       */
+      captured?: false | undefined;
+    })
   | (ContextualAdapterEvent & {
       kind: "assistant-delta";
       messageId: string;

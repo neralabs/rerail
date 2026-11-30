@@ -158,8 +158,9 @@ nothing there. Set Rerail up in `install`, and run `rerail start --cursor-cloud`
 `rerail start --cursor-cloud` writes Rerail's hooks into the repository's `.cursor/hooks.json` on that VM only, and
 keeps the file out of Git there, so an agent's pull request never carries it. It then starts the daemon, before the
 agent's first hook. The agent's session is recorded from its first hook, and the note a session's start gives comes
-with its first tool result. A new agent's opening prompt never reaches the VM, so it is not recorded and rules on what
-the person writes don't see it; the agent's work on it is. Prompts later in the chat are recorded.
+with its first tool result. A new agent's opening prompt, and a prompt that boots a new VM, never reach the VM: the
+session shows a placeholder saying Rerail could not record that prompt, and rules on what the person writes don't see
+it; the agent's work on it is recorded. Prompts later in the chat are recorded.
 
 ## Update
 

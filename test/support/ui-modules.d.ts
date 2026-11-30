@@ -75,6 +75,7 @@ declare module "*/ui/poll.js" {
   /** Two missed beats of the change stream: the status stops saying Live, and the stream is opened again. */
   export const LIVE_MS: number;
   export function titleFromPrompts(prompts: readonly string[]): string | null;
+  export function titleFromEvents(events: ReadonlyArray<{ kind: string; payload?: { text?: unknown; captured?: unknown } }>): string | null;
   /** What each poll loads for a repository in scope, by need name (`NEEDS` in poll.js). */
   export function setNeeds(needs: () => Iterable<string>): void;
   export function attachedPacksOf(

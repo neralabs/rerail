@@ -1,10 +1,32 @@
 import { dirname } from "node:path";
 import { z } from "zod/v4";
-import { answeredFacts, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop } from "../../engine/adapter-contract.js";
+import {
+  answeredFacts, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
+} from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { persistPending } from "../../harness/hook-adapter.js";
+import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
+import { recordSendsOwnText } from "./cursor-transcript.js";
+
+/**
+ * The text Rerail records for a Cursor cloud agent's prompt it never received: the prompt that starts a new agent, or
+ * one that boots a new VM for it, reaches the agent before Rerail's hooks run there, so no `beforeSubmitPrompt` sends it.
+ */
+export const CLOUD_PROMPT_NOT_CAPTURED =
+  "Rerail could not record this prompt: Cursor sent it before the cloud agent's VM was running, so no hook received it.";
+
+/** The stand-in for the prompt a Cursor cloud session's start had no hook for (`CLOUD_PROMPT_NOT_CAPTURED`). */
+function notCapturedPrompt(descriptor: AdapterSession): AdapterEvent {
+  return {
+    kind: "user-prompt",
+    eventId: `${descriptor.sessionId}:prompt:not-captured`,
+    sessionId: descriptor.sessionId,
+    session: descriptor,
+    text: CLOUD_PROMPT_NOT_CAPTURED,
+    captured: false,
+  };
+}
 
 /**
  * What a Cursor cloud session's hooks record of its start, beside its held steers' file (`<pending>.cloud-start`, read
@@ -38,38 +60,59 @@ async function writeCloudStart(pending: string, start: CloudStart): Promise<void
 
 /**
  * On a Cursor cloud agent's VM (`isCursorCloud`), where Cursor fires no `sessionStart`, records the start of the
- * agent's own session at its first hook. Rerail does not start or open a Cursor session: Cursor's agent started it,
- * and this sends the daemon the same start event Cursor's `sessionStart` hook sends locally (`cursorHookEvent`), once,
- * before that first hook's own event. The note the start's answer carries is kept in the session's sidecar until the
- * first `postToolUse` the daemon answers, the first hook whose answer Cursor lets carry it to the model
+ * agent's own session at its first hook, `hook`. Rerail does not start or open a Cursor session: Cursor's agent started
+ * it, and this sends the daemon the same start event Cursor's `sessionStart` hook sends locally (`cursorHookEvent`),
+ * once, before that first hook's own event. The note the start's answer carries is kept in the session's sidecar until
+ * the first `postToolUse` the daemon answers, the first hook whose answer Cursor lets carry it to the model
  * (`owedCloudNote`). Steers the start's answer brings are held for the next hook that can carry them.
+ *
+ * The prompt that started the session fired no `beforeSubmitPrompt`, unless that hook is this one: Cursor sent it before
+ * the VM ran Rerail's hooks. The start is then followed by a stand-in for it (`CLOUD_PROMPT_NOT_CAPTURED`, recorded
+ * `captured: false`), so the session's first turn shows a prompt Rerail could not record rather than none; steers its
+ * answer brings are held as the start's are. The session is put where a `beforeSubmitPrompt` would have put it: it
+ * sends its own text (`recordSendsOwnText`).
  *
  * A later hook finds the sidecar and sends no start, so the daemon is never sent one for a session it already holds
  * open from an earlier hook; a session the idle sweep closed is opened again by its next event, as everywhere. The
  * caller keeps the session's lock through this (`SessionLock.kept`), so a parallel first hook waits for the record
- * rather than sending a second start. While the daemon is not reading (`RerailEventLoop.untaken`) the start is left
- * for it as the hook's own event is, the hook holds no lock, and the start is recorded once that event is left
- * (`recordLeftCloudStart`): returns true then.
+ * rather than sending a second start. While the daemon is not reading (`RerailEventLoop.untaken`) the start and the
+ * stand-in are left for it as the hook's own event is, the hook holds no lock, and the start is recorded once that
+ * event is left (`recordLeftCloudStart`): returns true then.
  */
-export async function cloudSessionStart(descriptor: AdapterSession, eventLoop: RerailEventLoop, pending: string): Promise<boolean> {
+export async function cloudSessionStart(hook: string, descriptor: AdapterSession, eventLoop: RerailEventLoop, storageRoot: string): Promise<boolean> {
+  const pending = pendingPath(storageRoot, "cursor", descriptor.sessionId);
   if (await readCloudStart(pending) !== undefined) return false;
   // One id for every hook's start of the session, so a start two parallel hooks both left is recorded once.
   const start: AdapterEvent = { kind: "session-start", eventId: `${descriptor.sessionId}:session-start`, session: descriptor };
-  const deliveries = await eventLoop.ingest(start);
+  const started = await heldSteers(eventLoop, start);
+  const prompted = hook === "beforeSubmitPrompt" ? [] : (await heldSteers(eventLoop, notCapturedPrompt(descriptor))).held;
   if (eventLoop.untaken === true) return true;
-  const answered = answeredFacts(eventLoop);
-  // A steer held for a later event keeps this answer's links, so that event's answer need carry none.
-  await persistPending(pending, linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), answered));
-  await writeCloudStart(pending, { owedNote: await presentedSessionStartNote(descriptor, answered) });
+  await persistPending(pending, [...started.held, ...prompted]);
+  await recordSendsOwnText(storageRoot, descriptor.sessionId);
+  await writeCloudStart(pending, { owedNote: await presentedSessionStartNote(descriptor, started.answered) });
   return false;
 }
 
 /**
- * Records a start `cloudSessionStart` left for a daemon that was not reading, owing a note its answer never gave, unless
- * another hook of the session recorded one meanwhile. The caller holds the session's lock.
+ * `event` ingested, with the facts its own answer carried and the steers it brings to hold for a later hook, each keeping
+ * that answer's links, so that hook's answer need carry none.
  */
-export async function recordLeftCloudStart(pending: string): Promise<void> {
-  if (await readCloudStart(pending) === undefined) await writeCloudStart(pending, { owedNote: null });
+async function heldSteers(eventLoop: RerailEventLoop, event: AdapterEvent): Promise<{ held: AdapterDelivery[]; answered: EventAnswerFacts }> {
+  const deliveries = await eventLoop.ingest(event);
+  const answered = answeredFacts(eventLoop);
+  return { held: linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), answered), answered };
+}
+
+/**
+ * Records a start `cloudSessionStart` left for a daemon that was not reading, owing a note its answer never gave, unless
+ * another hook of the session recorded one meanwhile, and that the session sends its own text. The caller holds the
+ * session's lock.
+ */
+export async function recordLeftCloudStart(storageRoot: string, sessionId: string): Promise<void> {
+  const pending = pendingPath(storageRoot, "cursor", sessionId);
+  if (await readCloudStart(pending) !== undefined) return;
+  await recordSendsOwnText(storageRoot, sessionId);
+  await writeCloudStart(pending, { owedNote: null });
 }
 
 /**

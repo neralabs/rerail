@@ -336,6 +336,23 @@ describe("rerail rules evidence", () => {
     expect(more.statements).toBe(fewer.statements);
   });
 
+  it("counts a prompt Rerail could not record as the session's task, and never reads its text as a correction", async () => {
+    const repo = await repository();
+    const { databasePath, store } = await sessionDatabase(repo);
+    try {
+      store.openSession({ host: "cursor", sessionId: "cloud", cwd: repo }, NOW - HOUR);
+      store.append({ sessionId: "cloud", kind: "user-prompt", payload: { text: "Add the logging", captured: false }, observedAt: NOW - HOUR + MINUTE });
+      store.append({ sessionId: "cloud", kind: "call", payload: { toolName: "Edit", input: { file_path: "src/a.ts" } }, observedAt: NOW - HOUR + 2 * MINUTE });
+      store.append({ sessionId: "cloud", kind: "user-prompt", payload: { text: "Don't stop now", captured: false }, observedAt: NOW - HOUR + 3 * MINUTE });
+      store.append({ sessionId: "cloud", kind: "user-prompt", payload: { text: "Don't use console.log" }, observedAt: NOW - HOUR + 4 * MINUTE });
+    } finally {
+      store.close();
+    }
+    const result = await collectRuleEvidence(repo, { databasePath, now: NOW, days: 1 });
+    expect(result.window.prompts).toBe(3);
+    expect(result.corrections.map(correction => correction.text)).toEqual(["Don't use console.log"]);
+  });
+
   it("takes a session's event written last as its newest, whatever time the clock gave it", async () => {
     /** A session that started before a 1-day window and worked in it, then wrote calls stamped `lastStamps`. */
     const evidenceWith = async (lastStamps: readonly number[]) => {
