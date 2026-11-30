@@ -563,8 +563,8 @@ pub(super) fn plan(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String>
 
 fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
     let n = j.steps.len();
-    if n == 0 || n + 1 > STEPS_MOST {
-        return Err(format!("{n} steps"));
+    if n == 0 {
+        return Err("no steps".to_owned());
     }
     if j.nslots > SLOTS {
         return Err(format!("{} slots past a class's {SLOTS}", j.nslots));
@@ -625,11 +625,11 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
                 }
                 Kind::Agg
             }
-            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } | Step::Let { .. } => {
+            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } | Step::Doc { .. } | Step::DocOf { .. } | Step::In { .. } | Step::Let { .. } => {
                 if i == 0 {
                     return Err("a first step not an atom".to_owned());
                 }
-                if matches!(st, Step::Let { .. }) { Kind::Map } else { Kind::Filter }
+                if mapped(st) { Kind::Map } else { Kind::Filter }
             }
             _ => return Err(format!("a step {}", shape_token(st))),
         };
@@ -675,22 +675,30 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
                 (0, Some(Rec(Box::new(plain_record(&[], tests)))))
             }
             (Kind::Filter, _) => {
-                // A comparison as the device's filter stage encodes it: its slots columns of their own (`LEFT`).
-                let slots: Vec<(usize, usize)> = match st {
-                    Step::Eq { a, b } | Step::Ne { a, b } | Step::Lt { a, b, .. } => [a, b].iter().filter_map(|k| if let Key::Slot(x) = k { Some((*x, *x)) } else { None }).collect(),
-                    _ => Vec::new(),
-                };
-                let f = rowcode::fused(&slots, std::slice::from_ref(st), false, &[]).filter(|f| f.steps == 1).ok_or_else(|| format!("a step {} of no row program", shape_token(st)))?;
+                // The filters from here as the device's filter stage fuses them (`rowcode::fused`, a `let` after them
+                // too): every slot bound so far a column of its own (`LEFT`).
+                let slots: Vec<(usize, usize)> = (0..j.nslots).filter(|&x| j.steps[..i].iter().any(|b| super::residence::binds_slot(b, x))).map(|x| (x, x)).collect();
+                let f = rowcode::fused(&slots, &j.steps[i..], false, &[]).filter(|f| f.steps >= 1).ok_or_else(|| format!("a step {} of no row program", shape_token(st)))?;
                 // SAFETY: a record is plain integers and null pointers: all zeros is one, of no keys, binds or tests.
                 let mut d: Box<Record> = Box::new(unsafe { core::mem::zeroed() });
                 rowcode::encode_program(&mut d, &f, rerail_ukl_rust::join_program::rec::LEFT)?;
                 rowcode::encode_binds(&mut d, &f, true);
-                (0, Some(Rec(d)))
+                (f.steps - 1, Some(Rec(d)))
+            }
+            (Kind::Map, _) => {
+                // Consecutive binds of slots, one map as the device's (each reading the slots as those before it left
+                // them), a record's binds at most.
+                let more = j.steps[i + 1..].iter().take(rerail_ukl_rust::join_program::rec::MAX_BINDS - 1).take_while(|s| mapped(s)).count();
+                (more, None)
             }
             _ => (0, None),
         };
         parts.push(PlanPart { kind, step: i, fused, rec });
         i += 1 + fused;
+    }
+    // A part a stage: as many as the device's run holds (`class::each_spec`).
+    if parts.len() + 1 > STEPS_MOST {
+        return Err(format!("{} parts, past a class's {}", parts.len(), STEPS_MOST - 1));
     }
     // A slot past the chunk's columns.
     let past = |s: usize| s >= SLOTS;
@@ -726,6 +734,24 @@ fn viewed(j: &JoinRule, i: usize, kind: Kind, src: &Src, keys: &[(usize, Key)], 
 /// A test's rules' chains, as planned (those of no class built named so).
 #[cfg(test)]
 pub(super) static PLANNED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `st` is a map's (a bind of a slot to a slot's value, or its document's: the device's map stage).
+fn mapped(st: &Step) -> bool {
+    matches!(st, Step::Let { .. } | Step::DocOf { bind: true, .. })
+}
+
+/// A map's binds: each of its steps' (`mapped`), its value read as a part reads it, its slot.
+fn map_binds(steps: &[Step], bound: &[(usize, i64)]) -> Few<(Read, usize), 16> {
+    let read = |k: Key, doc: bool| Read { src: match val(k, bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc };
+    steps
+        .iter()
+        .map(|st| match *st {
+            Step::Let { a, b } => (read(b, false), a),
+            Step::DocOf { out, n, .. } => (read(n, true), out),
+            _ => unreachable!("a map's step (`mapped`)"),
+        })
+        .collect()
+}
 
 /// A key's value as a part reads it: a slot's (a preset one's value), or a constant.
 fn val(k: Key, preset: &[(usize, i64)]) -> Val {
@@ -805,7 +831,6 @@ fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &JoinRule, b
     for &(x, v) in bound {
         pre.set(x, Some(v));
     }
-    let read = |k: Key| Read { src: match val(k, bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false };
     for (part, pp) in parts.iter_mut().zip(&plan.parts) {
         let st = &j.steps[pp.step];
         match (part, st) {
@@ -833,7 +858,7 @@ fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &JoinRule, b
                 }
                 w.set_probe_keys(|m| witness_keys(j, pp.step, binds, pp.step + 1 + m, bound));
             }
-            (Part::Map(m), Step::Let { a, b }) => m.binds = Few::of(&[(read(*b), *a)]),
+            (Part::Map(m), _) => m.binds = map_binds(&j.steps[pp.step..=pp.step + pp.fused], bound),
             _ => {}
         }
     }
@@ -970,9 +995,9 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                     };
                     Part::Agg(AggSetup { probe: ProbeSetup::new(Held::of(candidates_of_src(j, src, store).0), o, &keys, &cols, p), kind, col, bind: *bind, slot: *out, over: Default::default() })
                 }
-                (Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. }, _) => Part::Filter(FilterSetup::new(prog_of(rec(pp), &[], &pre).1)),
+                (_, Kind::Filter) => Part::Filter(FilterSetup::new(prog_of(rec(pp), &[], &pre).1)),
                 // `a = b`: the slot set to the value, every row (the walk's `Let`).
-                (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: Few::of(&[(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)]) }),
+                (_, Kind::Map) => Part::Map(MapSetup { binds: map_binds(&j.steps[pp.step..=pp.step + pp.fused], &bound) }),
                 _ => unreachable!("a planned step"),
             }
         });
@@ -1166,14 +1191,20 @@ fn step_counts(plan: &Plan, parts: &[Part<'_, SetfixSite>], counts: &[Cell<u64>;
         work += c;
     };
     for (k, pp) in plan.parts.iter().enumerate() {
-        if pp.fused == 0 {
-            add(pp.step, counts[k].get());
+        if pp.fused == 0 || pp.kind == Kind::Map {
+            // A map passes every row: each of its steps' rows out are the part's.
+            for m in 0..=pp.fused {
+                add(pp.step + m, counts[k].get());
+            }
             continue;
         }
+        // A fused atom's counters are its matches, then each filter's passed; a filter part's, its rows in, then each
+        // of its steps' passed.
+        let from = usize::from(pp.kind == Kind::Filter);
         let now = parts[k].passed();
         let was = &seen[k];
         for m in 0..=pp.fused {
-            add(pp.step + m, now.get(m).copied().unwrap_or(0) - was.get(m).copied().unwrap_or(0));
+            add(pp.step + m, now.get(from + m).copied().unwrap_or(0) - was.get(from + m).copied().unwrap_or(0));
         }
         seen[k] = now;
     }

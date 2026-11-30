@@ -628,7 +628,7 @@ impl Within {
         };
         // Per batch, per node row its first row in the relation (past the batches' before).
         let (mut starts, mut len) = (Vec::with_capacity(all.len()), 0u32);
-        for (w, f) in all.iter().zip(&found) {
+        for f in found.iter().take(all.len()) {
             let mut start = Vector::with_capacity(f.len() + 1);
             for v in 0..f.len() {
                 start.push(len);
