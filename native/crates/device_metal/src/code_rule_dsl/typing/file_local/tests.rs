@@ -869,6 +869,31 @@ defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
     assert!(pass.rounds <= 2 * 2, "{} rounds for {} readers", pass.rounds, kinds.len());
 }
 
+/// A join that reads no document (here the run's options; an earlier phase's exports the same) stays in its
+/// cross-file rule: pushed, it is a constant of the run, its every row made before the first chunk, though the rule's
+/// other reads bind it to a few. `flow0`'s join of `dead_traits` with itself by a name, pushed once 0729 staged
+/// `dead_traits`, was 20 M rows for the 2.5 M the cross part's `flowd` binds.
+#[test]
+fn a_join_that_reads_no_document_stays_in_its_cross_file_rule() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl option(k: symbol, v: symbol)
+.input node, text, option
+// Any file's names: no location column, so cross-file.
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl pair(a: symbol, b: symbol)
+.output pair
+pair(a, b) :- defined(x), option(x, a), option(a, b).
+"#;
+    let v = crossing(read(text), &["defined"]);
+    let (v, made) = pushed(v);
+    assert!(!made.iter().any(|m| rules_of(&v, m).iter().any(|r| reads(&v, *r).iter().any(|x| x == "option"))), "no helper over `option`: {made:?}");
+    let pair = rules_of(&v, "pair");
+    assert_eq!(reads(&v, pair[0]), ["defined", "option", "option"], "{}", v.show_rule(pair[0]));
+}
+
 /// A cross-file rule's file-local part is made per chunk: the rule reads one exported join, not its base relations.
 #[test]
 fn a_cross_file_rules_local_join_is_pushed_into_the_chunks() {

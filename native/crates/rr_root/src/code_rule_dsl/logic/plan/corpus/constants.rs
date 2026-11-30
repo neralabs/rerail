@@ -113,11 +113,12 @@ pub(super) fn foldable_of(v: &std::sync::Arc<Version>) -> Result<BTreeSet<String
     // A relation the run states whole (`run_stated`: its settings, its options once stated) is given, none or some:
     // `py_version_text` of a run with no `env` row is the default's (decision 0665).
     let fact = |rel: &str| !heads.contains_key(rel) && (v.find(rel).is_some_and(|a| v.facts(a).is_some()) || run_stated(rel)) && !inputs.contains(rel);
-    let mut fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
-    // Only those that read the world: the split's constants (`file_local::FileLocal::constants`: facts, the run's
-    // options and phases' exports, no request) are derived in both parts already.
-    let constant = fixpoint(&|rel| option_input(rel) || (super::phases::is_phased(rel) && inputs.contains(rel)) || fact(rel), false);
-    fold.retain(|r| !constant.contains(r));
+    // Every relation made from no document is the run's (the run placement): derived once, here, and given to both
+    // parts as facts. Left to the split, one was derived again in every chunk and in the cross part, and under decision
+    // 0729 rule 2 an output of them was a per-file relation, which a run of no chunks made empty
+    // (`relations_named_like_sql_keywords_run`). One reading an earlier phase's export is not here: its rows are known
+    // once that phase has run.
+    let fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
     let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(v).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(v)));
     let read_outside: BTreeSet<&str> =
         shape.reads_of.iter().filter(|(h, _)| !fold.contains(h.as_str())).flat_map(|(_, reads)| reads.iter().map(String::as_str)).chain(outputs.iter().map(String::as_str)).collect();

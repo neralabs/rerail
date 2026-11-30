@@ -1165,6 +1165,18 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
     parse(&printed).unwrap();
 }
 
+/// A pattern's document binds a head's `doc` column (decision 0729 §2.1): `ast(d, n, {…})` reads `d` from a document
+/// as `docof` does, and a number does not.
+#[test]
+fn a_patterns_document_fills_a_doc_column() {
+    const FACTS: &str = ".decl node(d: doc, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n";
+    let good = format!("{FACTS}.decl named(n: node, d: doc, s: symbol)\nnamed(n, d, s) :- ast(d, n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), text(n, s).\n.output named\n");
+    parse(&good).unwrap();
+    let bad = format!("{FACTS}.decl at(d: doc, s: number)\nat(d, s) :- node(_, _, \"identifier\", s, _), d = s.\n.output at\n");
+    let err = parse(&bad).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("no `doc` column of the body binds it"), "{err}");
+}
+
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
 /// that no node is in their cross-file part (decision 0677). Their `.rdl` is T's still, and is translated, lowered and
 /// printed back as the others are.
@@ -2452,6 +2464,36 @@ err(d) :- syntax_error(d, _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A relation declared `staged` that no output reads is staged by no one: the run derives it nowhere, as it derives
+/// no relation no output reads. A library declares such relations for its readers (python's `subclass`, `exports`,
+/// `runs`); staged, each was a stage's export, and its cone ran over every file (idc_0729 on `all`: `subclass` read
+/// `py_names`' exports, and every file ran its two rounds, 116 s of joins of 321, for rows nothing read).
+#[test]
+fn a_staged_relation_no_output_reads_runs_no_stage() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("unread_stage");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3 {
+        std::fs::write(dir.join(format!("m{i}.py")), format!("def f{i}(x):\n    return x\n")).unwrap();
+    }
+    let rule = dir.join("u.rerail");
+    std::fs::write(&rule, r#"
+.decl fname(n: node, x: symbol)
+fname(n, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl unread(x: symbol) cross_file staged
+unread(x) :- fname(_, x).
+.violation FIRST(at: node, x: symbol) "the first file's function {x}"
+FIRST(n, x) :- fname(n, x), x = "f0".
+"#).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    let out = dir.join("out");
+    let options = serde_json::json!({ "memo": "off" });
+    let report = crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[program.as_str()], &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+    let stages: Vec<String> = report.phase_runs.iter().map(|r| r.name.clone()).filter(|n| n.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE)).collect();
+    assert!(stages.is_empty(), "`unread` is read by no output, yet a stage derived it: {stages:?}");
+    assert_eq!(crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A run's outputs do not depend on how its files are chunked: one chunk, or chunks of a few files whose mix (small
 /// files or large ones) changes from chunk to chunk, each mix measured for itself, give the same rows, cross-file
 /// ones too.
@@ -2467,8 +2509,10 @@ fn outputs_do_not_depend_on_the_chunk_size() {
         std::fs::write(dir.join(format!("big{j}.py")), format!("def b{j}_0():\n    return 0\n\n{body}")).unwrap();
     }
     let rule = dir.join("c.rerail");
+    // `defined` is every file's names (decision 0729 rule 3): a call in one file of a function another defines is
+    // called, at every chunking. Per file, it would be the call's own file's alone.
     std::fs::write(&rule, r#"
-.decl defined(x: symbol)
+.decl defined(x: symbol) cross_file staged
 defined(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
 .decl called(x: symbol, p: symbol)
 called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(x), docof(c, d), doc(d, p, _).
