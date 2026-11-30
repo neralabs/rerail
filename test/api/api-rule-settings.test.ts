@@ -3,10 +3,12 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { createRerailApi } from "../../src/api/http.js";
 import { createRerailMcpHandler } from "../../src/api/mcp.js";
+import { invokeOperation } from "../../src/api/operation.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
@@ -97,6 +99,52 @@ describe("rule settings: suppressions and config", () => {
     expect(JSON.stringify(view.rule)).toContain("\"config\":{\"option\":\"type\"}");
     expect(await setting({ config: null })).toMatchObject({ status: 200, body: { settings: [{ config: null }] } });
     expect(await ruleView()).toMatchObject({ config: null });
+  });
+
+  it("shows a rule whose setting's stored options are no JSON as not running, with why, until a change writes its options", async () => {
+    expect(await setting({ mode: "log", config: { option: "type" } })).toMatchObject({ status: 200 });
+    // The closing brace gone, as a damaged file or a hand edit leaves it.
+    const stored = stores.database().$client.prepare("SELECT config_json FROM rule_settings WHERE target_id = ?").pluck();
+    stores.database().$client.prepare("UPDATE rule_settings SET config_json = ? WHERE target_id = ?").run('{"option":"type"', RULE);
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await ruleView()).toMatchObject({ mode: "log", config: null, configError: expect.stringMatching(/no JSON object/u) });
+      expect((await app.request(`/api/library-rules`)).status).toBe(200);
+
+      // A change that names no options keeps them as stored, and the rule still runs nowhere.
+      expect(await setting({ mode: "steer" })).toMatchObject({ status: 200, body: { settings: [{ mode: "steer", config: null }] } });
+      expect(stored.get(RULE)).toBe('{"option":"type"');
+      expect(await ruleView()).toMatchObject({ mode: "steer", config: null, configError: expect.stringMatching(/no JSON object/u) });
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(await setting({ config: null })).toMatchObject({ status: 200, body: { settings: [{ mode: "steer", config: null }] } });
+    expect(await ruleView()).toMatchObject({ mode: "steer", config: null, configError: null });
+  });
+
+  // An attachments call writes its settings beside its attachments where the repository is set up, and in the set-up it
+  // records where it is not.
+  it.each([
+    { state: "set up", add: [] },
+    { state: "not set up yet", add: [{ sourceKind: "pack", sourceId: "typescript" }] },
+  ])("keeps a setting's stored options that are no JSON through an attachments call that names no options, repository $state", async ({ state, add }) => {
+    if (state === "not set up yet") {
+      // As a repository is before its set-up: no attachments and no set-up time; a person may give it settings then.
+      stores.database().$client.exec("DELETE FROM rule_attachments; UPDATE repositories SET configured_at = NULL");
+    }
+    expect(await setting({ mode: "log", config: { option: "type" } })).toMatchObject({ status: 200 });
+    const stored = stores.database().$client.prepare("SELECT config_json FROM rule_settings WHERE target_id = ?").pluck();
+    stores.database().$client.prepare("UPDATE rule_settings SET config_json = ? WHERE target_id = ?").run('{"option":"type"', RULE);
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const settings = [{ targetKind: "rule", targetId: RULE, mode: "steer" }];
+      expect(await put("/api/repository/attachments", { repository: repositoryKey, add, settings })).toMatchObject({ status: 200, body: { repository: { setUp: true } } });
+      expect(stored.get(RULE)).toBe('{"option":"type"');
+      expect(await ruleView()).toMatchObject({ mode: "steer", config: null, configError: expect.stringMatching(/no JSON object/u) });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("answers a write that puts a rule on Block with the note that it steers in this release, and stores block", async () => {
@@ -219,5 +267,41 @@ describe("rule settings: suppressions and config", () => {
     }));
     const body = await response.json() as { result: { structuredContent?: unknown; content: unknown } };
     expect(body.result.structuredContent, JSON.stringify(body.result.content)).toMatchObject({ settings: [{ owner: "checkout", ownerId: checkout, suppressions: "ignore" }] });
+  });
+
+  // Before, the save's statements waited for another process's write lock on the thread that answers every session's
+  // hooks, up to SQLite's 5 s, so the daemon answered nothing else meanwhile, then failed with the lock's error.
+  describe("while another process holds the database's write lock", () => {
+    const save = (): Promise<unknown> => invokeOperation(operations.find(operation => operation.id === "repository_settings_set")!, stores,
+      { repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: RULE }], mode: "log" }, { kind: "person" });
+    let holder: Database.Database | undefined;
+    const holdWriteLock = (): Database.Database => {
+      holder = new Database(join(root, "rerail.sqlite"));
+      holder.exec("BEGIN IMMEDIATE");
+      return holder;
+    };
+
+    afterEach(() => {
+      if (holder?.inTransaction === true) holder.exec("ROLLBACK");
+      holder?.close();
+      holder = undefined;
+    });
+
+    it("saves a rule's mode once the lock is given back, leaving the thread free meanwhile", async () => {
+      const lock = holdWriteLock();
+      const saving = save();
+      // This thread holds the lock's holder too: a save that waited for the lock here failed before this line ran.
+      lock.exec("COMMIT");
+      expect(await saving).toMatchObject({ settings: [{ mode: "log" }] });
+      expect(await ruleView()).toMatchObject({ mode: "log" });
+    });
+
+    it("answers 503 database-busy and changes nothing when the lock stays held through SQLite's 5 s", async () => {
+      const before = await ruleView();
+      const lock = holdWriteLock();
+      await expect(save()).rejects.toMatchObject({ status: 503, code: "database-busy" });
+      lock.exec("COMMIT");
+      expect(await ruleView()).toMatchObject({ mode: before.mode });
+    }, 20_000);
   });
 });

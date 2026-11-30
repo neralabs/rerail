@@ -40,8 +40,9 @@ import {
   type RemoteAddress,
   type RemoteSource,
 } from "./checkouts/kept-remote.js";
+import { type GitCouldNotAnswerError, LEGACY_ID_ARGS, LOCATE_ARGS, legacyIdAnswer, locateAnswer } from "./checkouts/git-locate.js";
 import { openNoFollowSync } from "../no-follow.js";
-import { GitUnavailableError, gitText, runGit, runGitAsync, sharedRead, type GitReadOptions, type GitReads, type GitResult, type SharedRead } from "../git.js";
+import { GitUnavailableError, runGit, runGitAsync, sharedRead, type GitReadOptions, type GitReads, type GitResult, type SharedRead } from "../git.js";
 import type { RepositoryKey } from "./repository-model.js";
 
 /** Where a checkout keeps its clone id, and which checkout it is. */
@@ -57,6 +58,12 @@ export interface RepositoryIdentityLocation {
   main: boolean;
   /** Set only outside Git, on a linked worktree whose Git folder was gone as this answer was read ({@link worktreeGitFolderGone}). */
   gitFolderGone?: true;
+  /**
+   * Set only outside Git, when the Git asked gave no answer (it could not start, ran past its time limit, was killed or
+   * failed otherwise): the folder reads as outside Git for this ask alone, and whatever would record or keep an answer
+   * from it refuses to ({@link resolveCloneId}, the map of which checkout owns a file).
+   */
+  unanswered?: GitCouldNotAnswerError;
 }
 
 function nonGitLocation(requested: string, gitFolderGone = false): RepositoryIdentityLocation {
@@ -67,8 +74,19 @@ function nonGitLocation(requested: string, gitFolderGone = false): RepositoryIde
 /** The file in Git's common metadata directory that holds a clone's id, shared by every linked worktree. */
 export const GIT_IDENTITY_FILE = "rerail-repository-id";
 
-/** What {@link gitLocation} reads: Git's top level, common directory and Git directory, as absolute paths. */
-const LOCATE_ARGS = ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir", "--git-dir"];
+/**
+ * Where `requested` is by Git's answer `result` ({@link locateAnswer}), or by the disk where no Git ran (`result`
+ * undefined: Git would find none, `none`, or is not installed). Where Git ran and gave no answer it is outside Git for
+ * this ask, carrying `locateAnswer`'s error ({@link RepositoryIdentityLocation.unanswered}); a read its owner stopped
+ * (`signal` aborted) reads as outside Git with none, as before, and is kept by nothing.
+ */
+function locatedFrom(requested: string, result: GitResult | undefined, none: "outside" | "gone" | undefined, signal?: AbortSignal): RepositoryIdentityLocation {
+  const stopped = signal?.aborted === true && result?.status !== 0;
+  const answer = result === undefined || stopped ? undefined : locateAnswer(requested, result);
+  if (answer?.kind === "placed") return gitLocation(requested, answer.printed);
+  const outside = nonGitLocation(requested, none === "gone");
+  return answer?.kind === "no-answer" ? { ...outside, unanswered: answer.error } : outside;
+}
 
 /**
  * Git's answers for the folders it took for their own checkout's top level, each kept while what Git read to give it,
@@ -77,7 +95,14 @@ const LOCATE_ARGS = ["rev-parse", "--show-toplevel", "--path-format=absolute", "
  * session's runtime, and once a checkout is recorded every runtime asks again. Each holds the answer's common Git folder
  * in its {@link storedForm} too, read with the placement inputs ({@link forgetGone}).
  */
-const heldTopLevels = new Map<string, { readonly stamp: string; readonly location: RepositoryIdentityLocation; readonly common: string }>();
+const heldTopLevels = new Map<string, HeldTopLevel>();
+
+/** Git's answer for a folder it took for its own checkout's top level, kept under that folder's placement inputs ({@link heldTopLevels}). */
+interface HeldTopLevel {
+  readonly stamp: string;
+  readonly location: RepositoryIdentityLocation;
+  readonly common: string;
+}
 
 /**
  * The common Git folders of the checkouts Git placed in this process, by real path, each with the identity the folder
@@ -87,11 +112,11 @@ const heldTopLevels = new Map<string, { readonly stamp: string; readonly locatio
 const gitPlacedCommons = new Map<string, string>();
 
 /**
- * A folder's identity on its volume: its file id and when it was made, so a folder removed and made again at its path is
- * another one (Linux file systems give a freed file id out again; NTFS keeps a name's creation time for a while after the
- * name is removed). Undefined when it cannot be read.
+ * A folder's identity on its volume, or a file's: its file id and when it was made, so a folder removed and made again at
+ * its path is another one (Linux file systems give a freed file id out again; NTFS keeps a name's creation time for a
+ * while after the name is removed). Undefined when it cannot be read.
  */
-function folderIdentity(folder: string): string | undefined {
+export function folderIdentity(folder: string): string | undefined {
   try {
     const stats = lstatSync(folder);
     return `${stats.ino}:${stats.birthtimeMs}`;
@@ -109,9 +134,13 @@ function gitPlaced(common: string): boolean {
 /**
  * Where `workspace`'s clone id lives: {@link GIT_IDENTITY_FILE} in Git's common metadata directory, shared by every
  * linked worktree, or `.rerail/repository-id` outside Git (or when Git is not installed). A folder that holds a `.git`
- * entry is answered as Git last answered while what Git reads there is unchanged, and a linked worktree of a repository
- * Git placed a checkout of is answered from its files ({@link linkedWorktreeFromFiles}); every other folder, and every
- * case those files do not decide, is asked of Git.
+ * entry is answered as Git last answered while what Git reads there is unchanged, a linked worktree of a repository
+ * Git placed a checkout of is answered from its files ({@link linkedWorktreeFromFiles}), and a folder below a top level
+ * answered so is answered as Git last answered for it while what Git's search reads up to that top level is unchanged
+ * ({@link keptBelowTop}); every other folder, and every case those files do not decide, is asked of Git. Where the Git
+ * asked gives no answer (it could not start, ran past its time limit, was killed or failed otherwise) the folder reads
+ * as outside Git for this call, nothing is kept, and the answer carries the reason
+ * ({@link RepositoryIdentityLocation.unanswered}), so the next call asks Git again.
  */
 export function repositoryIdentityLocation(workspace: string): RepositoryIdentityLocation {
   return placed(resolve(workspace), false);
@@ -121,14 +150,71 @@ export function repositoryIdentityLocation(workspace: string): RepositoryIdentit
  * {@link repositoryIdentityLocation} of `requested`. A kept answer serves while its stamp is unchanged, and for folders Git
  * does not take for the user's only when `lastAnswer` is set: Git takes those through `safe.directory`, so each placement
  * of one asks Git, and Git's last acceptance there serves the worktree registry until the next. The registry
- * (`lastAnswer`) also takes Git's acceptances of folders the files cannot describe ({@link keptForRegistry}). A refusal
- * is never kept: the person may give their trust back at any time, and Git then lists the folder.
+ * (`lastAnswer`) also takes Git's acceptances of folders the files cannot describe ({@link keptForRegistry}); a placement
+ * takes one only for a folder below a top level whose answer is held ({@link keptBelowTop}). A refusal is never kept:
+ * the person may give their trust back at any time, and Git then lists the folder.
  */
 function placed(requested: string, lastAnswer: boolean): RepositoryIdentityLocation {
   const kept = lastAnswer ? keptForRegistry(requested) : undefined;
   if (kept !== undefined) return kept;
   const inputs = placementInputs(requested);
-  return inputs === undefined ? acceptedByGit(requested) : placedFromInputs(requested, inputs, lastAnswer);
+  return inputs === undefined ? (keptBelowTop(requested) ?? acceptedByGit(requested)) : placedFromInputs(requested, inputs, lastAnswer);
+}
+
+/**
+ * Git's acceptance of `requested`, a folder below a top level, kept for the worktree registry ({@link keepAcceptance}),
+ * taken for a placement too while it stands and Git's search found nothing below that top level ({@link
+ * standingBelowTop}), and the top level is placed as Git placed it, with the same common Git folder ({@link heldTop}).
+ * Git's search up from the folder reads the folders the acceptance's stamp holds, then the top level's own files, under
+ * which that top level's answer is held, its config among them: a config that names another folder as the work tree, or
+ * makes the repository bare, moves them. Undefined where Git is to be asked.
+ */
+function keptBelowTop(requested: string): RepositoryIdentityLocation | undefined {
+  const acceptance = standingBelowTop(requested);
+  if (acceptance === undefined) return undefined;
+  return heldTop(acceptance.location.workspaceRoot)?.common === acceptance.common ? { ...acceptance.location } : undefined;
+}
+
+/**
+ * Git's acceptance of `requested` while the facts it was kept under stand ({@link keptForRegistry}), where Git's search
+ * up from the folder passed nothing it reads before the top level ({@link searchedPastNothing}). Undefined otherwise,
+ * and for an acceptance kept with no stamp.
+ */
+function standingBelowTop(requested: string): GitAcceptance | undefined {
+  const acceptance = gitAcceptances.get(requested);
+  if (acceptance?.stamp === undefined || !searchedPastNothing(requested, acceptance.searched)) return undefined;
+  return keptForRegistry(requested) === undefined ? undefined : acceptance;
+}
+
+/**
+ * Whether no folder Git's search passed on its way up from `requested` holds one of {@link GIT_MARKERS}, read now: the
+ * folder itself and each of `searched`, the folders the acceptance's stamp holds, but the last, where the search ended.
+ * The stamp does not read behind a `.git` link Git passes over, nor what makes a folder holding a `HEAD` a Git folder,
+ * so `git init` through such a link moves Git's answer and no fact the stamp holds: a folder below one is asked of Git.
+ */
+function searchedPastNothing(requested: string, searched: readonly string[]): boolean {
+  return [requested, ...searched.slice(0, -1)].every(holdsNoMarker);
+}
+
+/**
+ * The answer held for the top level `workspaceRoot`, read by its physical path, the path a session's placement of its
+ * checkout asks it by ({@link physicalTop}), while its placement inputs read now, none while a lookup variable is set,
+ * are the ones it was held under and Git takes its folders for the user's ({@link heldFor}). Undefined otherwise.
+ */
+function heldTop(workspaceRoot: string): HeldTopLevel | undefined {
+  const top = physicalTop(workspaceRoot);
+  const inputs = top === undefined ? undefined : placementInputs(top);
+  return inputs === undefined ? undefined : heldFor(inputs.folder, inputs, false);
+}
+
+/** The physical path of the top level `workspaceRoot`; undefined where its real path cannot be read now. */
+function physicalTop(workspaceRoot: string): string | undefined {
+  try {
+    return physicalPath(workspaceRoot);
+  } catch {
+    // Such a top level is asked of Git, with the folder below it.
+    return undefined;
+  }
 }
 
 /** {@link placed} for a folder whose placement inputs were read: the kept answer, else the files' or Git's. */
@@ -138,10 +224,19 @@ function placedFromInputs(requested: string, inputs: PlacementInputs, lastAnswer
 
 /** {@link placedFromInputs} where no Git is asked: the kept answer, else the files' answer, held; undefined when Git is to be asked. */
 function keptOrFromFiles(requested: string, inputs: PlacementInputs, lastAnswer: boolean): RepositoryIdentityLocation | undefined {
-  const held = heldTopLevels.get(requested);
-  if (held?.stamp === inputs.stamp && (inputs.owned || lastAnswer)) return { ...held.location };
+  const held = heldFor(requested, inputs, lastAnswer);
+  if (held !== undefined) return { ...held.location };
   const fromFiles = linkedLocation(inputs);
   return fromFiles === undefined ? undefined : settled(requested, inputs, { location: fromFiles, byGit: false, searched: [] });
+}
+
+/**
+ * The answer held for `requested` while `inputs` are the ones it was held under, and Git takes the folders for the
+ * user's or `lastAnswer` is set ({@link placed}); undefined otherwise.
+ */
+function heldFor(requested: string, inputs: PlacementInputs, lastAnswer: boolean): HeldTopLevel | undefined {
+  const held = heldTopLevels.get(requested);
+  return held?.stamp === inputs.stamp && (inputs.owned || lastAnswer) ? held : undefined;
 }
 
 /** `located`, held under `inputs` when it answers them ({@link holdTopLevel}). */
@@ -164,7 +259,7 @@ export function placeWithoutBlocking(workspace: string, options: GitReadOptions 
   const requested = resolve(workspace);
   const inputs = placementInputs(requested);
   if (!keptForPlacements(inputs)) return Promise.resolve(undefined);
-  const known = inputs === undefined ? undefined : keptOrFromFiles(requested, inputs, false);
+  const known = inputs === undefined ? keptBelowTop(requested) : keptOrFromFiles(requested, inputs, false);
   if (known !== undefined) return Promise.resolve(known);
   const asking = sharedRead(placingWithoutBlocking, requested, options, async () => (inputs === undefined ? await acceptedWithoutBlocking(requested, options) : settled(requested, inputs, await locatedWithoutBlocking(requested, true, options))));
   return asking.then(location => (location === undefined ? undefined : { ...location }));
@@ -173,20 +268,38 @@ export function placeWithoutBlocking(workspace: string, options: GitReadOptions 
 /**
  * Whether Git's placement of a folder with `inputs` could serve the asks after it: not while a lookup variable moves
  * Git's lookup, when each placement asks Git, and not for a folder another account owns, each of whose placements asks
- * Git. A folder whose files cannot describe it is placed by Git each time too, and its answer still names the checkout
- * above it, which the worktree registry keeps ({@link acceptedByGit}).
+ * Git. A folder whose files cannot describe it is placed by Git each time too, but for one below a top level whose
+ * answer is held ({@link keptBelowTop}), and its answer still names the checkout above it, which the worktree registry
+ * keeps ({@link acceptedByGit}).
  */
 function keptForPlacements(inputs: PlacementInputs | undefined): boolean {
   return inputs === undefined ? lookupEnvironment() === undefined : inputs.owned;
 }
 
-/** {@link acceptedByGit} with Git run as a process no thread waits on. */
+/** {@link acceptedByGit} with Git run as a process no thread waits on, once a kept acceptance's top level is placed ({@link keptOnceTopPlaced}). */
 async function acceptedWithoutBlocking(requested: string, options: GitReadOptions): Promise<RepositoryIdentityLocation> {
+  const kept = await keptOnceTopPlaced(requested, options);
+  if (kept !== undefined) return kept;
   heldTopLevels.delete(requested);
   const facts = ownFacts(requested);
   const located = await locatedWithoutBlocking(requested, false, options);
   keepAcceptance(requested, facts, located);
   return { ...located.location };
+}
+
+/**
+ * {@link keptBelowTop} once the top level a standing acceptance of `requested` names is placed without blocking, where
+ * that top level holds placement inputs: a session's first placements of a folder below its checkout's top level come
+ * before the top level's own, which the session's placement makes next, so placing it first starts no Git the session
+ * would not start. Undefined where no acceptance stands, and where Git is still to be asked once the top level is placed.
+ */
+async function keptOnceTopPlaced(requested: string, options: GitReadOptions): Promise<RepositoryIdentityLocation | undefined> {
+  const acceptance = standingBelowTop(requested);
+  const top = acceptance === undefined ? undefined : physicalTop(acceptance.location.workspaceRoot);
+  if (top === undefined || placementInputs(top) === undefined) return undefined;
+  // A top level that could not be placed leaves the folder to Git, which reports its own failure.
+  await placeWithoutBlocking(top, options).catch(() => undefined);
+  return keptBelowTop(requested);
 }
 
 /**
@@ -198,7 +311,7 @@ async function locatedWithoutBlocking(requested: string, gitFolderThere: boolean
   const searched = searchedUp(requested);
   const none = gitFindsNone(requested, gitFolderThere);
   const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, options).catch(noGitInstalled) : undefined;
-  const location = result === undefined || result.status !== 0 ? nonGitLocation(requested, none === "gone") : gitLocation(requested, result.stdout);
+  const location = locatedFrom(requested, result, none, options.signal);
   return { location, byGit: true, searched };
 }
 
@@ -215,7 +328,7 @@ function locatedByGit(requested: string, gitFolderThere: boolean): Located {
   const searched = searchedUp(requested);
   const none = gitFindsNone(requested, gitFolderThere);
   const result = none === undefined ? locateInGit(requested) : undefined;
-  const location = result === undefined || result.status !== 0 ? nonGitLocation(requested, none === "gone") : gitLocation(requested, result.stdout);
+  const location = locatedFrom(requested, result, none);
   return { location, byGit: true, searched };
 }
 
@@ -314,7 +427,7 @@ export async function repositoryIdentityLocationAsync(workspace: string, signal?
   const requested = resolve(workspace);
   const none = gitFindsNone(requested);
   const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, { signal }).catch(noGitInstalled) : undefined;
-  return result === undefined || result.status !== 0 ? nonGitLocation(requested, none === "gone") : gitLocation(requested, result.stdout);
+  return locatedFrom(requested, result, none, signal);
 }
 
 /** Undefined when Git is not installed; any other failure is thrown again. */
@@ -375,9 +488,14 @@ export function outsideGit(folder: string): boolean {
 /** Whether no folder from `start` up to its root holds one of {@link GIT_MARKERS}, or an entry that cannot be read. */
 function noMarkerUpFrom(start: string): boolean {
   for (let current = start; ; current = dirname(current)) {
-    if (GIT_MARKERS.some(name => entryMayBeThere(join(current, name)))) return false;
+    if (!holdsNoMarker(current)) return false;
     if (dirname(current) === current) return true;
   }
+}
+
+/** Whether `folder` holds none of {@link GIT_MARKERS}; false where an entry cannot be read. */
+function holdsNoMarker(folder: string): boolean {
+  return !GIT_MARKERS.some(name => entryMayBeThere(join(folder, name)));
 }
 
 /** Whether `path` names an entry of any kind, a broken link included; true when it cannot be read either way. */
@@ -446,6 +564,54 @@ export function worktreeRegistry(checkout: string): WorktreeRegistry | undefined
   gitAcceptances.delete(resolve(checkout));
   const again = registryAsPlaced(checkout);
   return again === ANOTHER_REGISTRY ? undefined : again;
+}
+
+/**
+ * The registries of the recorded checkouts asked about many worktrees in one synchronous pass, such as a read of the
+ * recorded checkouts that records each worktree of a started clone: each recorded checkout's registry is read once for
+ * the pass ({@link worktreeRegistry}), and each worktree it lists is resolved to its stored path at most once, as far
+ * as the questions need. A question per worktree read every registry file and resolved the listed worktrees again for
+ * each one, so a pass over a repository's n worktrees cost n times n file reads and real paths. A pass answers what the
+ * registry held at its first question: nothing else runs on the thread before its last one, and the next pass reads
+ * the registry again, so a worktree added, moved, removed or pruned meanwhile is answered at the next use.
+ */
+export class WorktreeRegistryPass {
+  readonly #listed = new Map<string, ListedWorktrees | undefined>();
+
+  /** Whether the registry the recorded `checkout` reads is in `commonDirectory` and lists the worktree at `root`, a stored path. */
+  lists(checkout: string, commonDirectory: string, root: string): boolean {
+    const listed = this.#listedBy(checkout);
+    return listed?.commonDirectory === commonDirectory && listed.has(root);
+  }
+
+  #listedBy(checkout: string): ListedWorktrees | undefined {
+    if (!this.#listed.has(checkout)) {
+      const registry = worktreeRegistry(checkout);
+      this.#listed.set(checkout, registry === undefined ? undefined : new ListedWorktrees(registry));
+    }
+    return this.#listed.get(checkout);
+  }
+}
+
+/** A registry's worktrees by stored path, each resolved once, in Git's order, until a question finds its answer. */
+class ListedWorktrees {
+  readonly commonDirectory: string;
+  readonly #unresolved: string[];
+  readonly #stored = new Set<string>();
+
+  constructor(registry: WorktreeRegistry) {
+    this.commonDirectory = registry.commonDirectory;
+    this.#unresolved = registry.worktrees.toReversed();
+  }
+
+  has(root: string): boolean {
+    while (!this.#stored.has(root)) {
+      const next = this.#unresolved.pop();
+      if (next === undefined) return false;
+      this.#stored.add(storedPath(next));
+    }
+    return true;
+  }
 }
 
 /** What {@link registryAsPlaced} gives when Git listed the registry of another common Git folder than the one placed. */
@@ -581,14 +747,18 @@ function keptUnstamped(requested: string): boolean {
  * `.git` and what Git's search reads in each folder from it up to the top level Git named (`searched`, {@link
  * keepAcceptance}), or, when the folder's own facts cannot be read, with no stamp: the registry then has Git list it at
  * each ask ({@link storedList}). A refusal is not kept. Each holds the answer's common Git folder in its {@link
- * storedForm} too, read once Git answered ({@link forgetGone}).
+ * storedForm} too, read once Git answered ({@link forgetGone}). A placement of a folder below a top level whose answer
+ * is held takes one too ({@link keptBelowTop}), and only reads it.
  */
-const gitAcceptances = new Map<string, {
+const gitAcceptances = new Map<string, GitAcceptance>();
+
+/** Git's acceptance of a folder, kept for the worktree registry ({@link gitAcceptances}). */
+interface GitAcceptance {
   readonly stamp: string | undefined;
   readonly searched: readonly string[];
   readonly location: RepositoryIdentityLocation;
   readonly common: string;
-}>();
+}
 
 /** Git's acceptance of `requested` kept for the worktree registry while the facts it was kept under are unchanged. */
 function keptForRegistry(requested: string): RepositoryIdentityLocation | undefined {
@@ -825,12 +995,13 @@ function readOrCreateIdentity(identityPath: string, candidate: () => string): st
 /**
  * The clone id of a checkout in Git: the identity file's, else a legacy `rerail.repository-id` config value when it is
  * well formed, else a new one. Git's config is read only while no identity file is there, since the file wins once it
- * is: so a repository's worktrees, which share one, start no Git process to be recorded.
+ * is: so a repository's worktrees, which share one, start no Git process to be recorded. A Git that gives no answer
+ * for the config value throws `GitCouldNotAnswerError` ({@link legacyIdAnswer}) and no id is written.
  */
 function gitCloneId(location: RepositoryIdentityLocation): string {
   const existing = readIdentityFile(location.identityPath);
   if (existing !== undefined) return existing;
-  const legacyId = gitText(location.workspaceRoot, ["config", "--local", "--get", "rerail.repository-id"]) ?? "";
+  const legacyId = legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
   return readOrCreateIdentity(location.identityPath, () => CLONE_ID.test(legacyId) ? legacyId : `git:${randomUUID()}`);
 }
 
@@ -846,6 +1017,8 @@ export function resolveCloneId(
 ): { cloneId: string; location: RepositoryIdentityLocation } {
   const location = repositoryIdentityLocation(workspace);
   if (location.git) return { cloneId: gitCloneId(location), location };
+  // No identity is made for a folder Git gave no answer for: it may be a checkout, and Git is asked again next time.
+  if (location.unanswered !== undefined) throw location.unanswered;
   const directory = dirname(location.identityPath);
   // Created first, so two processes recording the same folder at once both succeed; whichever made it, it must be a
   // real directory, never a symlink (lstat).
@@ -868,12 +1041,52 @@ export type { RemoteAddress } from "./checkouts/kept-remote.js";
  * before that, as in a process that has made no engine read, each call asks Git.
  */
 export function readRemoteAddress(root: string): RemoteAddress | undefined {
+  return readRemoteAnswer(root).remote;
+}
+
+/** A checkout's remote as {@link readRemoteAddress} reads it, and whether Git answered every question asked for it. */
+export interface RemoteAnswer {
+  readonly remote: RemoteAddress | undefined;
+  /**
+   * False where a Git asked gave no answer (it could not start, ran past its time limit, was killed or failed otherwise):
+   * `remote` is then no answer of Git's, "no remote" included, and nothing keeps it.
+   */
+  readonly answered: boolean;
+  /** True where the Git that gave no answer ran to its time limit. */
+  readonly ranToLimit: boolean;
+}
+
+/** {@link readRemoteAddress}, saying whether Git answered ({@link RemoteAnswer}); a kept answer is one Git gave. */
+export function readRemoteAnswer(root: string): RemoteAnswer {
   const source = remoteSource(root);
   const kept = keptRemote(source);
-  if (kept !== undefined) return kept.remote;
+  if (kept !== undefined) return { remote: kept.remote, answered: true, ranToLimit: false };
   const answers: GitResult[] = [];
-  for (let step = remoteStep(answers); "ask" in step; step = remoteStep(answers)) answers.push(runGit(root, step.ask));
+  // The read ends at the first ask Git gives no answer to: it is unanswered from then on, and the next ask would cost
+  // another start, or wait as long again.
+  for (let step = remoteStep(answers); "ask" in step && answers.every(answer => answer.status === 0); step = remoteStep(answers)) {
+    answers.push(runGit(root, step.ask));
+  }
   return answeredRemote(source, answers);
+}
+
+/**
+ * Whether an answer of Git's for `root`'s remote can be kept ({@link remoteSource}), as a session's open keeps one, and
+ * none is kept yet ({@link keptRemote}): false once one is, and for a clone whose remote no answer of Git's is kept for.
+ */
+export function remoteAnswerAwaited(root: string): boolean {
+  const source = remoteSource(root);
+  return source !== undefined && keptRemote(source) === undefined;
+}
+
+/** Whether `error` ended a Git that ran past its time limit, which {@link runGit} gives as `spawnSync` does: `ETIMEDOUT`. */
+function ranToLimit(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+}
+
+/** Whether Git, asked where `location`'s folder is, ran to its time limit ({@link RepositoryIdentityLocation.unanswered}). */
+export function placementRanToLimit(location: RepositoryIdentityLocation): boolean {
+  return ranToLimit(location.unanswered?.cause);
 }
 
 /** {@link readRemoteAddress} for `root` learnt without blocking the caller's thread, unless a kept answer stands. */
@@ -917,14 +1130,16 @@ function soleRemoteStep(names: GitResult, url: GitResult | undefined): RemoteSte
 }
 
 /**
- * The remote the answers give, kept under the source's facts only when Git answered every question: a Git that failed
- * answers no remote, as before, and is asked again next time.
+ * The remote the answers give, and whether Git answered every question: each of these asks Git answers with exit 0, its
+ * "no remote" too (`ls-remote --get-url` gives the name back, `git remote` lists none). Kept under the source's facts
+ * only when Git answered: a Git that failed answers no remote, as before, says so, and is asked again next time.
  */
-function answeredRemote(source: RemoteSource | undefined, answers: readonly GitResult[]): RemoteAddress | undefined {
+function answeredRemote(source: RemoteSource | undefined, answers: readonly GitResult[]): RemoteAnswer {
   const step = remoteStep(answers);
   const remote = "remote" in step ? step.remote : undefined;
-  if (source !== undefined && answers.every(answer => answer.status === 0)) keepRemote(source, remote);
-  return remote;
+  const answered = answers.every(answer => answer.status === 0);
+  if (source !== undefined && answered) keepRemote(source, remote);
+  return { remote, answered, ranToLimit: answers.some(answer => ranToLimit(answer.error)) };
 }
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 const SCP_FORM = /^(?:[^@/]+@)?([^:/]+):(.*)$/;

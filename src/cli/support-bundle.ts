@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
+import { eachLineSync } from "../engine/storage/file-lines.js";
 import { replaceFileSync } from "../engine/file-replace.js";
 import { arch, homedir, hostname, platform, release, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -52,7 +53,8 @@ import {
 } from "../runtime/daemon-control.js";
 import { workspaceStartState } from "../runtime/repository-start.js";
 import { defaultStorageRoot } from "../runtime/session-paths.js";
-import { SqliteSessionReader, type SessionGaps } from "../runtime/session-store.js";
+import { sayLeftOut, SqliteSessionReader, type SessionGaps } from "../runtime/session-store.js";
+import { storedItems, type StoredListLog } from "../engine/storage/stored-list.js";
 import { seenCodingAgents } from "../setup/coding-agents.js";
 
 export const SUPPORT_BUNDLE_FORMAT = "rerail.support-bundle/v1";
@@ -454,6 +456,11 @@ type TimelineFields = Omit<SupportBundleTimelineEntry, "at" | "kind">;
 const toolOf = ({ tool }: TimelineRow): TimelineFields => (tool === null ? {} : { tool });
 const countOf = ({ count }: TimelineRow): TimelineFields => (count === null ? {} : { count });
 const boundaryOf = ({ boundary }: TimelineRow): TimelineFields => (boundary === null ? {} : { boundary });
+/** A receipt's rule ids, the strings of its `ruleIds` list as JSON (`->`); none where it has no list. */
+function ruleIdsOf({ ruleIds }: TimelineRow): TimelineFields {
+  const listed = ruleIds === null ? "none" : storedItems(ruleIds, "text");
+  return typeof listed === "string" ? {} : { ruleIds: listed.items as string[] };
+}
 
 /**
  * The fields of a stored event that may leave it, by kind. They are read with `json_extract`, so a payload's text never
@@ -462,7 +469,7 @@ const boundaryOf = ({ boundary }: TimelineRow): TimelineFields => (boundary === 
 const TIMELINE_FIELDS = new Map<string, (row: TimelineRow) => TimelineFields>([
   ["call", toolOf],
   ["result", row => ({ ...toolOf(row), ...(row.failed === 1 ? { failed: true } : {}) })],
-  ["steering-delivered", ({ ruleIds }) => (ruleIds === null ? {} : { ruleIds: JSON.parse(ruleIds) as string[] })],
+  ["steering-delivered", ruleIdsOf],
   ["events-dropped", countOf],
   ["events-lost", countOf],
   ["source-discovery-pending", boundaryOf],
@@ -474,40 +481,110 @@ function timelineEntry(row: TimelineRow): SupportBundleTimelineEntry {
   return { at: row.at, kind: row.kind, ...TIMELINE_FIELDS.get(row.kind)?.(row) };
 }
 
-function readTimeline(database: RerailDatabase, sessionId: string): SupportBundleTimelineEntry[] {
-  const field = (path: string) => sql<string | number | null>`json_extract(${events.payloadJson}, ${path})`;
+/**
+ * The session's last events, oldest first. An event whose text is no JSON, where `json_extract` would raise for the whole
+ * read, is recorded by its kind and time alone, and `stderr` names it once (`sayLeftOut`).
+ */
+function readTimeline(database: RerailDatabase, sessionId: string, stderr: StoredListLog): SupportBundleTimelineEntry[] {
+  const valid = sql<number>`json_valid(${events.payloadJson})`;
+  const field = (path: string) => sql<string | number | null>`CASE WHEN ${valid} THEN json_extract(${events.payloadJson}, ${path}) END`;
   const rows = database.select({
+    eventId: events.eventId,
+    valid,
     kind: events.kind,
     at: events.observedAt,
     tool: field("$.toolName"),
     failed: field("$.failed"),
-    ruleIds: field("$.ruleIds"),
+    ruleIds: sql<string | null>`CASE WHEN ${valid} THEN ${events.payloadJson} -> '$.ruleIds' END`,
     count: field("$.count"),
     boundary: field("$.boundary"),
     activeRuleCount: field("$.activeRuleCount"),
   }).from(events).where(eq(events.sessionId, sessionId)).orderBy(desc(events.sequence)).limit(MAX_TIMELINE_ENTRIES).all();
+  for (const row of rows) if (row.valid === 0) sayLeftOut({ database, log: stderr }, sessionId, row.eventId);
   return rows.reverse().map(row => timelineEntry(row as Parameters<typeof timelineEntry>[0]));
 }
 
 /** The steers as delivered, from the session's ledger: the one thing in it that leaves. Its samples and preimages hold the person's files. */
 function readSteers(roots: readonly string[], sessionId: string): { steers: SupportBundleSteer[]; total: number; found: boolean } {
   const directory = createHash("sha256").update(sessionId).digest("hex");
-  const ledger = roots.map(root => readQuietly(join(defaultStorageRoot(root), directory, "events.jsonl"))).find(text => text !== undefined);
-  if (ledger === undefined) return { steers: [], total: 0, found: false };
-  const steers: SupportBundleSteer[] = [];
-  for (const line of ledger.split("\n")) {
-    if (line === "") continue;
-    let entry: { type?: unknown; delivery?: { mechanism: string; requested: string; ruleIds: string[]; content: string } };
-    try {
-      entry = JSON.parse(line) as typeof entry;
-    } catch {
-      continue;
-    }
-    if (entry.type !== "delivery" || entry.delivery === undefined) continue;
-    const { mechanism, requested, ruleIds, content } = entry.delivery;
-    steers.push({ mechanism, requested, ruleIds, text: content.length > MAX_STEER_CHARACTERS ? `${content.slice(0, MAX_STEER_CHARACTERS)}…` : content });
+  for (const root of roots) {
+    const steers = ledgerSteers(join(defaultStorageRoot(root), directory, "events.jsonl"));
+    if (steers !== undefined) return { steers: steers.slice(-MAX_STEERS), total: steers.length, found: true };
   }
-  return { steers: steers.slice(-MAX_STEERS), total: steers.length, found: true };
+  return { steers: [], total: 0, found: false };
+}
+
+/**
+ * The steers a session ledger holds, its last line included, read a line at a time (`eachLineSync`): a session open for
+ * weeks can write more text than one string holds. Undefined when the ledger cannot be read.
+ */
+function ledgerSteers(path: string): SupportBundleSteer[] | undefined {
+  const steers: SupportBundleSteer[] = [];
+  const take = (line: string): void => {
+    const steer = deliveredSteer(line);
+    if (steer !== undefined) steers.push(steer);
+  };
+  let descriptor: number;
+  try {
+    descriptor = openSync(path, "r");
+  } catch {
+    return undefined;
+  }
+  try {
+    take(eachLineSync(descriptor, take).text);
+    return steers;
+  } catch {
+    // Only the read throws here: `deliveredSteer` returns for every line, so a misshapen entry costs only its own steer.
+    return undefined;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** The steer a ledger line records (a `delivery` entry), its text cut at `MAX_STEER_CHARACTERS`; undefined for any other line. */
+function deliveredSteer(line: string): SupportBundleSteer | undefined {
+  if (line === "") return undefined;
+  let entry: unknown;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  const delivery = steerDelivery(entry);
+  if (delivery === undefined) return undefined;
+  const { mechanism, requested, ruleIds, content } = delivery;
+  return { mechanism, requested, ruleIds, text: content.length > MAX_STEER_CHARACTERS ? `${content.slice(0, MAX_STEER_CHARACTERS)}…` : content };
+}
+
+/** A ledger delivery's fields as its line holds them, any JSON value until `steerFields` checks each. */
+interface LedgerDeliveryFields {
+  readonly mechanism?: unknown;
+  readonly requested?: unknown;
+  readonly ruleIds?: unknown;
+  readonly content?: unknown;
+}
+
+/** The fields of a delivery a steer keeps. */
+interface SteerFields {
+  mechanism: string;
+  requested: string;
+  ruleIds: string[];
+  content: string;
+}
+
+/**
+ * The `delivery` of a ledger entry that records a steer (`steerFields`); undefined for any other entry, which is skipped
+ * as a line that is no JSON is.
+ */
+function steerDelivery(entry: unknown): SteerFields | undefined {
+  const { type, delivery } = (entry ?? {}) as { type?: unknown; delivery?: LedgerDeliveryFields | null };
+  return type === "delivery" ? steerFields(delivery ?? {}) : undefined;
+}
+
+/** The fields of `delivery` a steer keeps; undefined unless `mechanism`, `requested` and `content` are text and `ruleIds` a list of text. */
+function steerFields({ mechanism, requested, ruleIds, content }: LedgerDeliveryFields): SteerFields | undefined {
+  if (typeof mechanism !== "string" || typeof requested !== "string" || typeof content !== "string") return undefined;
+  return Array.isArray(ruleIds) && ruleIds.every((id): id is string => typeof id === "string") ? { mechanism, requested, ruleIds, content } : undefined;
 }
 
 function reportedPath(path: string | undefined): string | null {
@@ -555,12 +632,12 @@ function readSession(database: RerailDatabase, context: DatabaseReadContext, ses
   const eventCounts = Object.fromEntries(database.select({ kind: events.kind, total: count() }).from(events)
     .where(eq(events.sessionId, session.sessionId)).groupBy(events.kind).orderBy(asc(events.kind)).all().map(row => [row.kind, row.total]));
   const eventTotal = Object.values(eventCounts).reduce((sum, total) => sum + total, 0);
-  const timeline = readTimeline(database, session.sessionId);
+  const timeline = readTimeline(database, session.sessionId, stderr);
   // The ledger is where the session's hooks ran, which is the checkout's root or a folder the agent started in.
   const { steers, total: steerTotal, found } = readSteers([session.cwd, workspaceRoot], session.sessionId);
   const steered = eventCounts["steering-delivered"] ?? 0;
   if (!found && steered > 0) problems.push(`steers: the session steered ${steered} time${steered === 1 ? "" : "s"} and its ledger was not found, so their text is missing.`);
-  const sessionReader = new SqliteSessionReader(databasePath);
+  const sessionReader = new SqliteSessionReader(databasePath, { log: stderr });
   const auditReader = new SqliteAuditReader(databasePath, { log: stderr });
   try {
     const { audits, total: auditTotal } = auditReader.list({ sessionId: session.sessionId, limit: MAX_AUDITS });
@@ -810,7 +887,7 @@ function readDatabaseSections(context: DatabaseReadContext, repository: SupportB
 
 function readOpenDatabase(database: RerailDatabase, context: DatabaseReadContext, repository: SupportBundle["repository"]): DatabaseSections {
   const { attempt, knownValues } = context;
-  const repositories = attempt("repositories", () => listRepositories(database), []);
+  const repositories = attempt("repositories", () => listRepositories(database, context.stderr), []);
   knownValues.push(...repositories.flatMap(repositoryLiterals));
   knownValues.push(...attempt("session owners", () => database.select({ token: policySessionOwners.token }).from(policySessionOwners).all(), [])
     .map(row => ({ value: row.token, label: REDACTED })));

@@ -782,6 +782,11 @@ export class ProcessGit {
     this.#livesOn = true;
   }
 
+  /** Whether this process lives on past each call ({@link livesOn}): the daemon. */
+  get living(): boolean {
+    return this.#livesOn;
+  }
+
   /** The Git's path; throws {@link GitUnavailableError} when none is installed. */
   path(): string {
     this.#kept ??= this.#keep(keptBy(this.#decide(), this.#disks.now));
@@ -886,6 +891,11 @@ export function gitLivesOn(): void {
   processGit.livesOn();
 }
 
+/** Whether this process's Git works as one that lives on ({@link gitLivesOn}): the daemon's, whose error output is `daemon.log`. */
+export function gitLivesOnHere(): boolean {
+  return processGit.living;
+}
+
 /**
  * Has this process's Git run as the daemon's, which serves the checkout in `folder` and lives on: looked for from that
  * folder ({@link searchGitFrom}), and working as a process that lives on does ({@link gitLivesOn}). The daemon calls it
@@ -959,6 +969,8 @@ export function gitBash(exists: (path: string) => boolean = existsSync): string 
 export interface GitResult {
   /** Null when Git could not be started or was killed. */
   status: number | null;
+  /** The signal that ended Git, when one did and the start says which. */
+  signal?: NodeJS.Signals;
   stdout: string;
   stderr: string;
   /** Set when Git could not be started, timed out, was stopped by a signal, or overflowed `maxBuffer`. */
@@ -1131,7 +1143,9 @@ function startGitSync(cwd: string, args: readonly string[], options: RunGitOptio
 function runGitWith(executable: string, args: readonly string[], options: RunGitOptions): GitResult {
   const { env, ...limits } = options;
   const result = runGitSync(executable, args, gitEnvironment(executable, env), { timeout: DEFAULT_TIMEOUT_MS, ...limits });
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", ...(result.error === undefined ? {} : { error: result.error }) };
+  // `spawnSync` gives "" for a signal Node has no name for (`GitRunResult`): no name to say.
+  const signal = result.signal === null || result.signal === "" ? undefined : result.signal;
+  return { status: result.status, ...(signal === undefined ? {} : { signal }), stdout: result.stdout ?? "", stderr: result.stderr ?? "", ...(result.error === undefined ? {} : { error: result.error }) };
 }
 
 /** What {@link runGitAsync} takes: {@link RunGitOptions}, {@link GitReadOptions}, and the text written to Git's stdin. */
@@ -1145,7 +1159,7 @@ type RunGitAsyncOptions = RunGitOptions & GitReadOptions & {
  * {@link runGit} without blocking: the same safe configuration, environment and timeout, and `input` written to Git's
  * stdin. Rejects with {@link GitUnavailableError} when Git is missing, never on a non-zero exit; a Git that could not
  * start, timed out, was stopped by `signal` or overflowed `maxBuffer` (1 MiB by default, for stdout and stderr each)
- * answers a null status with its error. The timeout and `signal` end Git as they end a batch read
+ * answers a null status with its error, a timed-out one's coded `ETIMEDOUT` as {@link runGit} gives it. The timeout and `signal` end Git as they end a batch read
  * ({@link settleWhenDone}), with every process it started, and the answer comes once that Git has exited
  * ({@link GitReadOptions}); once `signal` is aborted it starts no Git. When the Git kept for the process is gone, it
  * runs once more with the Git found again, looked for off this thread while this call waits, all within its one time
@@ -1192,10 +1206,9 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
     child.stderr.destroy();
     const output = { stdout: printed.stdout.join(""), stderr: printed.stderr.join("") };
     if (ended) {
-      const why = signal?.aborted === true ? "the read was stopped" : `it ran past its time limit of ${timeout} ms`;
-      settle({ status: null, ...output, error: new Error(`Git was ended: ${why}`) });
+      settle({ status: null, ...output, error: endedError(signal?.aborted === true, timeout) });
     } else if (failure !== undefined || child.exitCode === null) {
-      settle({ status: null, ...output, error: failure ?? new Error(`Git was ended by ${child.signalCode ?? "a signal"}`) });
+      settle({ status: null, ...(child.signalCode === null ? {} : { signal: child.signalCode }), ...output, error: failure ?? new Error(`Git was ended by ${child.signalCode ?? "a signal"}`) });
     } else settle({ status: child.exitCode, ...output });
   }, { timeoutMs: timeout, signal });
   // Git may exit before reading all of its input; the broken pipe is no failure of the read.
@@ -1203,6 +1216,15 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
   endInput(child, options.input);
   const [result] = await Promise.all([promise, exited(child)]);
   return result;
+}
+
+/**
+ * The error of a Git {@link runGitAsync} ended: one its owner's signal stopped, or one that ran past its time limit,
+ * which carries `ETIMEDOUT`, as `spawnSync` names the same ending, so a caller tells it from every other failure.
+ */
+function endedError(stopped: boolean, timeout: number): Error {
+  if (stopped) return new Error("Git was ended: the read was stopped");
+  return Object.assign(new Error(`Git was ended: it ran past its time limit of ${timeout} ms`), { code: "ETIMEDOUT" });
 }
 
 /**

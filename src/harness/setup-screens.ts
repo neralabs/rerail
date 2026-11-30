@@ -61,6 +61,11 @@ export interface DashboardLink {
   readonly noBrowserReason?: string;
   /** Set-up did not try to open a browser (an earlier run did, or a coding agent runs it): the link alone, with no E6 line. */
   readonly linkOnly?: boolean;
+  /**
+   * No daemon serves `url`: `RERAIL_AUTOSTART` kept Rerail from starting one, or from replacing the one that runs. The
+   * line a session's start says then, which `rerail start` shows in place of the link and its reason.
+   */
+  readonly notRunning?: string;
 }
 
 /**
@@ -446,7 +451,7 @@ export function readRepoQuestion(input: ReadRepoInput): QuestionForm {
     lead: [],
     prompt: `Find rule packs for ${repo}?`,
     trail: [
-      "Rule packs are ready-made rules, mostly the same ones linters use",
+      "Rule packs are best practices, mostly the same ones linters use",
       "(ESLint, Ruff, Clippy…).",
       "",
       "How they differ from your linter: your linter checks code after it’s",
@@ -459,6 +464,9 @@ export function readRepoQuestion(input: ReadRepoInput): QuestionForm {
       "  ✓ It also reads the ESLint, oxlint or Ruff config at the repo’s root:",
       "    rules that config turns off start off in Rerail too.",
       "  ✓ Nothing is installed or turned on until you say yes.",
+      "",
+      "Tip: Rerail can enforce your linter rules as your agent writes. We",
+      "recommend turning those rules off in your linter to avoid duplicate checks.",
     ],
     choices: [
       { answer: "yes", label: `Yes, scan ${repo}`, args: [SETUP_FLAGS.answer, "yes", ...repoFlag] },
@@ -533,7 +541,7 @@ function explicitRow(setting: LintConfigInputSetting, style: Style): string {
 
 /**
  * The settings a linter's defaults or a preset decide, one row per state and reason with how many rules it covers:
- * there can be hundreds, and one reason (`eslint.config.js does not turn it on`) covers them all.
+ * there can be hundreds, and one reason (`not turned on in eslint.config.js`) covers them all.
  */
 function implicitRows(settings: readonly LintConfigInputSetting[], style: Style): string[] {
   const groups = Map.groupBy(settings, setting => `${String(setting.on)}\0${setting.because}`);
@@ -541,6 +549,7 @@ function implicitRows(settings: readonly LintConfigInputSetting[], style: Style)
     const [{ on, because }] = group as [LintConfigInputSetting];
     const state = on ? "on" : "off";
     const count = group.length === 1 ? `1 rule starts ${state}` : `${group.length} rules start ${state}`;
+
     return `    ${count}  ${style.dim(clean(because))}`;
   });
 }
@@ -1228,18 +1237,18 @@ export function renderWslNote(input: WslNoteInput, lane: SetupLane): string {
   ]);
 }
 
-// ── E3 · No repo here ──────────────────────────────────────────────────────
+// ── E3 · No Git repository here ────────────────────────────────────────────
 
 export interface NoRepoInput {
   readonly setupCommand?: SetupCommand;
 }
 
-/** E3: no repo where set-up ran; ask which project to start with. Choosing a folder is the go-ahead to read it. */
+/** E3: no Git repository where set-up ran; ask which project to start with. Choosing a folder is the go-ahead to read it. */
 export function noRepoQuestion(input: NoRepoInput, lane: SetupLane): QuestionForm {
   const style = styleFor(lane);
   return {
     id: "no-repo",
-    lead: [`${style.yellow("△")} No repo found here.  ${style.dim("Rerail needs one project to read.")}`],
+    lead: [`${style.yellow("△")} No Git repository here.  ${style.dim("Rerail needs one project to read.")}`],
     prompt: "Which project do you want to start with?",
     trail: ["Rerail reads it on this computer only, to suggest rule packs."],
     choices: [

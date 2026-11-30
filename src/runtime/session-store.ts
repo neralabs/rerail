@@ -13,6 +13,7 @@ import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog } from "../engine
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
 import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
+import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { listRepositoryRules, ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { awaitingApprovalOf } from "../engine/catalog/rule-approval.js";
@@ -373,6 +374,152 @@ function parsedRow(payloadJson: string): unknown {
   }
 }
 
+/** Where a reader of stored session events reads them, and where the line that names one it leaves out goes. */
+export interface EventSource {
+  readonly database: RerailDatabase;
+  readonly log: StoredListLog;
+}
+
+/** A stored event's id and text, as a reader that parses the text itself selects it. */
+interface StoredEvent {
+  readonly eventId: string;
+  readonly payloadJson: string;
+}
+
+/**
+ * Writes the line that names event `eventId` of session `sessionId`, which a reader took as one with no payload, to the
+ * log once in this process for each event of each database file (`nameOnce`), as the violation history names an audit
+ * it cannot read.
+ */
+export function sayLeftOut({ database, log }: EventSource, sessionId: string, eventId: string): void {
+  const file = database.$client.name;
+  // The column name the schema gives, so the line names the place a person mends.
+  nameOnce(log, { file, place: `session ${sessionId} event ${eventId}` }, `rerail: ${file}: event ${eventId} of session ${sessionId} `
+    + `reads with no payload, and each figure that counts it leaves it out: the ${events.payloadJson.name} of its row is no JSON `
+    + "of the shape Rerail writes there, which only a damaged file or a hand edit leaves.\n");
+}
+
+/**
+ * What `read(valid)` gives over the stored events `rows` selects, `valid` being the SQL that tests the text of the row
+ * at hand. It reads first with no test, so a history whose texts all read costs what it did before any test. Where that
+ * read fails, as `json_extract`, `json_array_length` and `json_each` fail the whole query on one text that is no JSON,
+ * it reads again with each row tested by `json_valid`, which leaves such a row out, and names each row it left out once
+ * (`sayLeftOut`); a failure the text did not cause fails the second read too. Testing every row in the one read instead
+ * cost the rules activity about half its time again over 200,000 events.
+ */
+function readPastDamage<T>(source: EventSource, rows: SQL | undefined, read: (valid: SQL) => T): T {
+  try {
+    return read(sql`1`);
+  } catch {
+    const tested = read(sql`json_valid(${events.payloadJson})`);
+    const damaged = source.database.select({ sessionId: events.sessionId, eventId: events.eventId }).from(events)
+      .where(and(rows, sql`NOT json_valid(${events.payloadJson})`)).all();
+    for (const { sessionId, eventId } of damaged) sayLeftOut(source, sessionId, eventId);
+    return tested;
+  }
+}
+
+/**
+ * The payload of session `sessionId`'s stored event `row` as `schema` reads it; undefined for no row, and for one whose
+ * text is no JSON or JSON of another shape, which reads as an event with no payload and is named once (`sayLeftOut`).
+ */
+function storedPayload<T>(source: EventSource, sessionId: string, row: StoredEvent | undefined, schema: z.ZodType<T>): T | undefined {
+  if (row === undefined) return undefined;
+  const payload = schema.safeParse(parsedRow(row.payloadJson));
+  if (payload.success) return payload.data;
+  sayLeftOut(source, sessionId, row.eventId);
+  return undefined;
+}
+
+/**
+ * The rule ids the stored steer receipt text `payloadJson` names (`steerEvent`): the strings of its `ruleIds` list, none
+ * where it has no such list; undefined where the text is no JSON, which the readers of receipts leave out.
+ */
+export function storedReceiptRuleIds(payloadJson: string): string[] | undefined {
+  const receipt = parsedRow(payloadJson);
+  if (receipt === null) return undefined;
+  const ruleIds = typeof receipt === "object" && "ruleIds" in receipt ? receipt.ruleIds : undefined;
+  return Array.isArray(ruleIds) ? ruleIds.filter((id): id is string => typeof id === "string") : [];
+}
+
+/** A rule coverage event's payload (`RuleCoverage`) as `hud` reads it: coverage written before a field existed has none of it. */
+const coveragePayloadSchema = z.object({
+  repositoryId: z.string().nullish(),
+  ownerCheckoutPaths: z.array(z.string()).nullish(),
+  activeRuleCount: z.number().nullish(),
+  ruleSignature: z.string().nullish(),
+});
+type CoveragePayload = z.infer<typeof coveragePayloadSchema>;
+
+/** Coverage written with repository configuration: the fields that can make it current (`currentCoverage`). */
+const configuredCoverageSchema = z.object({
+  repositoryId: z.string(),
+  ownerCheckoutPaths: z.array(z.string()),
+  activeRuleCount: z.number().nullish(),
+  ruleSignature: z.string(),
+});
+
+/** A session's rule coverage while the repository's rule configuration still has the signature it was counted at. */
+interface CurrentCoverage {
+  readonly repositoryId: string;
+  readonly owners: readonly string[];
+  readonly activeRuleCount: number | null;
+  readonly ruleSignature: string;
+}
+
+/** A `hud-tracking-start` event's payload (`startHudTracking`). */
+const hudTrackingPayloadSchema = z.object({ complete: z.boolean().optional() });
+
+/** The newest rule coverage of session `sessionId`; undefined when it has none, or that event reads with no payload. */
+function hudCoverage(source: EventSource, sessionId: string): CoveragePayload | undefined {
+  const row = source.database.select({ eventId: events.eventId, payloadJson: events.payloadJson }).from(events)
+    .where(and(eq(events.sessionId, sessionId), eq(events.kind, "rule-coverage"))).orderBy(desc(events.sequence)).limit(1).get();
+  return storedPayload(source, sessionId, row, coveragePayloadSchema);
+}
+
+/**
+ * `coverage` while it is current: coverage written before repository configuration has no rule signature and is never
+ * current, and the signature is that of the rules of its owners, the first of which `catalog` holds the rules of.
+ */
+function currentCoverage(database: RerailDatabase, catalog: RuleCatalog, coverage: CoveragePayload | undefined): CurrentCoverage | undefined {
+  const configured = configuredCoverageSchema.safeParse(coverage);
+  if (!configured.success) return undefined;
+  const { repositoryId, ownerCheckoutPaths: owners, activeRuleCount, ruleSignature } = configured.data;
+  const current = ruleSignature === ruleConfigurationSignature(database, catalog, repositoryId, owners);
+  return current ? { repositoryId, owners, activeRuleCount: activeRuleCount ?? null, ruleSignature } : undefined;
+}
+
+/**
+ * What the HUD of session `sessionId` reads from its newest rule coverage: the checkouts it names (`owners`), the rule
+ * catalog of the first, the checkout it was recorded in, whose own rules are in it, and the coverage while current.
+ */
+function hudRules(source: EventSource, sessionId: string): { owners: readonly string[] | null; catalog: RuleCatalog; current: CurrentCoverage | undefined } {
+  const coverage = hudCoverage(source, sessionId);
+  const owners = coverage?.ownerCheckoutPaths ?? null;
+  const catalog = owners?.[0] === undefined ? loadRuleCatalog() : worktreeRuleCatalog(loadRuleCatalog(), owners[0]);
+  return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
+}
+
+/** Whether the HUD has tracked session `sessionId` from its start (`startHudTracking`), so its steered count is whole. */
+function trackedFromStart(source: EventSource, sessionId: string): boolean {
+  const row = source.database.select({ eventId: events.eventId, payloadJson: events.payloadJson }).from(events).where(and(
+    eq(events.sessionId, sessionId), eq(events.eventId, "hud-tracking-start"), eq(events.kind, "hud-tracking-start"),
+  )).get();
+  return storedPayload(source, sessionId, row, hudTrackingPayloadSchema)?.complete === true;
+}
+
+/**
+ * The steers session `sessionId` was given, per rule, not per hook output (plan D5): the person counts the steer lines
+ * they saw, and one edit can steer two rules. A receipt naming no rules still delivered one steer, as does one whose
+ * `ruleIds` is no list. A receipt whose text is no JSON is not counted, and is named once (`readPastDamage`).
+ */
+function steeringCount(source: EventSource, sessionId: string): number {
+  const receipts = and(eq(events.sessionId, sessionId), eq(events.kind, "steering-delivered"));
+  return readPastDamage(source, receipts, valid => source.database.select({
+    total: sql<number>`coalesce(sum(CASE WHEN ${valid} THEN max(1, coalesce(json_array_length(${events.payloadJson}, '$.ruleIds'), 0)) ELSE 0 END), 0)`,
+  }).from(events).where(receipts).get()!.total);
+}
+
 /**
  * The HUD's Merge Assist segment for the session, absent when it has none: from the checkout it started in, as its
  * coverage names it (`owners`), else the deepest recorded checkout holding its working folder read through symlinks,
@@ -499,15 +646,16 @@ export class SqliteSessionStore {
   /**
    * Where a walk back over the session's ledger for lost events ends (`lostEvents`): the id of the newest event of
    * `kinds` the session's history holds, or, when a record of lost events (`recordLostEvents`) is newer, the last event
-   * of the stretch it looked over. One read: the session's rows newest first, to the first of those kinds, after this
-   * process's waiting record writes are made (`#recorded`). A row whose write the lock still keeps waiting past the bound
-   * of that wait reads as not recorded; `recordLostEvents` looks for it again once its own write is made, behind it.
+   * of the stretch it looked over. One read: the session's rows newest first, to the first of those kinds, as the
+   * database holds them now. It makes none of this process's waiting record writes first, which would hold this thread,
+   * and so every session's hooks, for another process's write lock up to 5 s at each session's open: a row whose write
+   * waits reads as not recorded, and `recordLostEvents` looks for it again once its own write is made, behind it.
    */
   lastRecordedEvent(sessionId: string, kinds: ReadonlySet<string>): string | undefined {
     const wanted = [...kinds, LOST_EVENTS_KIND].map(kind => sql`${kind}`);
     // `+kind` keeps SQLite on `events_session_sequence`, newest first, stopping at the first row of those kinds; on
     // `events_session_kind_sequence` it would read every row of each kind and sort them.
-    const row = this.#recorded().get<{ kind: string; eventId: string } | undefined>(sql`
+    const row = this.#database.get<{ kind: string; eventId: string } | undefined>(sql`
       SELECT ${events.kind} AS kind, ${events.eventId} AS eventId FROM ${events}
       WHERE ${events.sessionId} = ${sessionId} AND +${events.kind} IN (${sql.join(wanted, sql`, `)})
       ORDER BY ${events.sequence} DESC LIMIT 1
@@ -524,8 +672,8 @@ export class SqliteSessionStore {
    * (`lastObservedEventAt`, `rerail status`) reads the newest event's time.
    * The record counts only the events whose rows the history lacks when its write is made, after the last event an
    * earlier record of the session named (`uncountedLostEvents`). The write is made behind every record write this
-   * process asked for before it: an event whose row waited for another process's lock past the bound of
-   * `lastRecordedEvent`'s wait is on disk by then and is not counted, and an event whose row never came is counted by
+   * process asked for before it: an event whose row still waited for another process's lock when `lastRecordedEvent`
+   * read is on disk by then and is not counted, and an event whose row never came is counted by
    * one record, however often the session opened while rows waited. When it would count none it writes nothing, and,
    * when no write waits, takes no write lock (`writeUnless`).
    */
@@ -702,10 +850,14 @@ export class SqliteSessionStore {
 
   /**
    * The first `limit` places the record holds that the session's walks could not check (`recordDiscoveryGap`), in the order
-   * met, with the record that says they met more where it falls: the bridge reads it as its bound.
+   * met, with the record that says they met more where it falls: the bridge reads it as its bound, at each open of a
+   * session's evaluator. Read as the database holds them now: it makes none of this process's waiting record writes
+   * first, which would hold this thread, and so every session's hooks, for another process's write lock up to 5 s. A
+   * place whose write still waits reads as not held, and the bridge tells it once more at most, since a told place
+   * counts as held from then on; its event id is its key's digest, so its record is not doubled.
    */
   discoveryGaps(sessionId: string, limit: number): readonly DiscoveryGapRecord[] {
-    return listDiscoveryGaps(this.#recorded(), sessionId, limit, true);
+    return listDiscoveryGaps(this.#database, sessionId, limit, true);
   }
 
   close(): void {
@@ -832,10 +984,13 @@ export class SqliteSessionReader {
    * covers every setting, approval and rule document the count reads, so it is counted once per change, not per poll.
    */
   readonly #awaitingApproval = new Map<string, number>();
+  readonly #log: StoredListLog;
 
-  constructor(path: string, { repositoryId }: RepositoryScope = {}) {
+  /** `log`: where the line that names an event whose stored text does not read goes (`sayLeftOut`). */
+  constructor(path: string, { repositoryId, log = process.stderr }: RepositoryScope & { log?: StoredListLog } = {}) {
     this.path = path;
     this.#repositoryIds = repositoryId;
+    this.#log = log;
     this.#database = new LazyReadonlyRerailDatabase(path);
   }
 
@@ -875,39 +1030,16 @@ export class SqliteSessionReader {
   hud(sessionId: string): SessionHud {
     const database = this.#database.open();
     if (database === undefined) return { activeRuleCount: null, steeringCount: null, overlays: [], awaitingApproval: null };
+    const source = { database, log: this.#log };
     // Read coverage, lifetime totals, and the catalog signature from one snapshot.
     return database.transaction(() => {
-      const baseline = database.select({
-        complete: sql<number | null>`json_extract(${events.payloadJson}, '$.complete')`,
-      }).from(events).where(and(
-        eq(events.sessionId, sessionId), eq(events.eventId, "hud-tracking-start"), eq(events.kind, "hud-tracking-start"),
-      )).get();
-      const coverage = database.select({
-        repositoryId: sql<string | null>`json_extract(${events.payloadJson}, '$.repositoryId')`,
-        ownerCheckoutPaths: sql<string | null>`json_extract(${events.payloadJson}, '$.ownerCheckoutPaths')`,
-        activeRuleCount: sql<number | null>`json_extract(${events.payloadJson}, '$.activeRuleCount')`,
-        ruleSignature: sql<string | null>`json_extract(${events.payloadJson}, '$.ruleSignature')`,
-      }).from(events).where(and(eq(events.sessionId, sessionId), eq(events.kind, "rule-coverage")))
-        .orderBy(desc(events.sequence)).limit(1).get();
-      // Coverage written before repository configuration has no rule signature and is never current. Its first owner
-      // is the checkout it was recorded in, whose own rules are in its catalog.
-      const owners = coverage?.ownerCheckoutPaths == null ? null : JSON.parse(coverage.ownerCheckoutPaths) as string[];
-      const catalog = owners?.[0] === undefined ? loadRuleCatalog() : worktreeRuleCatalog(loadRuleCatalog(), owners[0]);
-      const current = coverage?.repositoryId != null && coverage.ruleSignature !== null && owners !== null
-        && coverage.ruleSignature === ruleConfigurationSignature(database, catalog, coverage.repositoryId, owners);
-      // Per rule, not per hook output (plan D5): the person counts the steer lines they saw, and one edit can steer two
-      // rules. A receipt naming no rules still delivered one steer.
-      const steeringCount = baseline?.complete === 1
-        ? database.select({
-          total: sql<number>`coalesce(sum(max(1, coalesce(json_array_length(${events.payloadJson}, '$.ruleIds'), 0))), 0)`,
-        }).from(events)
-          .where(and(eq(events.sessionId, sessionId), eq(events.kind, "steering-delivered"))).get()!.total
-        : null;
+      const { owners, catalog, current } = hudRules(source, sessionId);
       return {
-        activeRuleCount: current ? coverage.activeRuleCount : null,
-        steeringCount,
-        overlays: current && isWorktreePack(catalog.packs.get(WORKTREE_PACK_ID)) ? [WORKTREE_PACK_ID] : [],
-        awaitingApproval: current ? this.#awaitingApprovalIn(database, catalog, coverage.repositoryId!, owners, coverage.ruleSignature!) : null,
+        activeRuleCount: current === undefined ? null : current.activeRuleCount,
+        steeringCount: trackedFromStart(source, sessionId) ? steeringCount(source, sessionId) : null,
+        overlays: current !== undefined && isWorktreePack(catalog.packs.get(WORKTREE_PACK_ID)) ? [WORKTREE_PACK_ID] : [],
+        awaitingApproval: current === undefined ? null
+          : this.#awaitingApprovalIn(database, catalog, current.repositoryId, current.owners, current.ruleSignature),
         ...sessionConflictFooter(database, sessionId, owners),
       };
     });
@@ -929,15 +1061,17 @@ export class SqliteSessionReader {
    * never delivered (`events-dropped` counts), events whose rows a power cut took (`events-lost` counts), boundaries
    * that answered before the shell-write check finished or before code rules were running, tool edits of files Git
    * ignores, changes to Git's ignore rules, and what the shell-write check could not check, the record that says it
-   * met more of those than the record takes counted apart (`MORE_DISCOVERY_GAPS_EVENT`). Indexed by session and kind.
+   * met more of those than the record takes counted apart (`MORE_DISCOVERY_GAPS_EVENT`). Indexed by session and kind. A
+   * record of dropped or lost events whose text is no JSON counts none, and is named once (`readPastDamage`).
    */
   gaps(sessionId: string): SessionGaps {
     const database = this.#database.open();
     if (database === undefined) return { ...NO_GAPS };
-    const row = database.all<Omit<SessionGaps, "discoveryGapsMore"> & { discoveryGapsMore: number }>(sql`
+    const counts = and(eq(events.sessionId, sessionId), inArray(events.kind, ["events-dropped", LOST_EVENTS_KIND]));
+    const row = readPastDamage({ database, log: this.#log }, counts, valid => database.all<Omit<SessionGaps, "discoveryGapsMore"> & { discoveryGapsMore: number }>(sql`
       SELECT
-        coalesce(sum(CASE WHEN ${events.kind} = 'events-dropped' THEN coalesce(json_extract(${events.payloadJson}, '$.count'), 0) END), 0) AS droppedEvents,
-        coalesce(sum(CASE WHEN ${events.kind} = 'events-lost' THEN coalesce(json_extract(${events.payloadJson}, '$.count'), 0) END), 0) AS lostEvents,
+        coalesce(sum(CASE WHEN ${events.kind} = 'events-dropped' AND ${valid} THEN coalesce(json_extract(${events.payloadJson}, '$.count'), 0) END), 0) AS droppedEvents,
+        coalesce(sum(CASE WHEN ${events.kind} = 'events-lost' AND ${valid} THEN coalesce(json_extract(${events.payloadJson}, '$.count'), 0) END), 0) AS lostEvents,
         count(*) FILTER (WHERE ${events.kind} = 'source-discovery-pending') AS uncheckedBoundaries,
         count(*) FILTER (WHERE ${events.kind} = 'code-rules-pending') AS codeRulesPendingBoundaries,
         count(*) FILTER (WHERE ${events.kind} = 'ignored-edit') AS ignoredEdits,
@@ -947,7 +1081,7 @@ export class SqliteSessionReader {
       FROM ${events}
       WHERE ${events.sessionId} = ${sessionId}
         AND ${events.kind} IN ('events-dropped', 'events-lost', 'source-discovery-pending', 'code-rules-pending', 'ignored-edit', 'ignore-rules-changed', 'source-discovery-gap')
-    `)[0];
+    `)[0]);
     return row === undefined ? { ...NO_GAPS } : { ...row, discoveryGapsMore: row.discoveryGapsMore > 0 };
   }
 
@@ -1097,21 +1231,26 @@ export class SqliteSessionReader {
 
   /**
    * Steers per rule: steers in range, counted against each rule the delivery
-   * named. A delivery that named no rule contributes to nothing.
+   * named: the strings of its `ruleIds` list. A delivery that named no rule contributes to nothing, nor does one whose
+   * text is no JSON, which is named once (`readPastDamage`).
    */
   steersByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, number> {
     const database = this.#database.open();
     if (database === undefined) return new Map();
     const scope = repositoryIds ?? this.#repositoryIds;
-    const repository = scope === undefined
-      ? sql``
-      : sql`AND event.session_id IN (${sessionsOfRepository(scope)})`;
-    const rows = database.all<{ ruleId: string; deliveries: number }>(sql`
-      SELECT rule.value AS ruleId, count(DISTINCT event.sequence) AS deliveries
-      FROM ${events} event, json_each(json_extract(event.payload_json, '$.ruleIds')) rule
-      WHERE event.kind = 'steering-delivered' AND event.observed_at >= ${since} ${repository}
+    const receipts = and(
+      eq(events.kind, "steering-delivered"),
+      gte(events.observedAt, since),
+      scope === undefined ? undefined : sql`${events.sessionId} IN (${sessionsOfRepository(scope)})`,
+    );
+    // `json_each` over the field's path reads a `ruleIds` that is no list as items with no index, which name no rule,
+    // where over the field's value it would raise on one that is a string.
+    const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ ruleId: string; deliveries: number }>(sql`
+      SELECT rule.value AS ruleId, count(DISTINCT ${events.sequence}) AS deliveries
+      FROM ${events}, json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule
+      WHERE ${receipts} AND typeof(rule.key) = 'integer' AND rule.type = 'text'
       GROUP BY rule.value
-    `);
+    `));
     return new Map(rows.map(row => [row.ruleId, row.deliveries]));
   }
 

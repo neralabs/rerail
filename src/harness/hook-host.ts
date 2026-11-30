@@ -13,12 +13,10 @@ import {
   autostartDaemon,
   autostartOff,
   AutostartOffError,
+  autostartOffLine,
   daemonEngineEndpoint,
   daemonLeftEventUntaken,
-  daemonNotRunningMessage,
   engineEndpointAt,
-  OtherDaemonKeptError,
-  otherDaemonKeptMessage,
   runningDaemonEngineEndpoint,
   type DaemonState,
   type HookDaemon,
@@ -136,7 +134,8 @@ export class DaemonUnreachableError extends Error {
 /** Socket errors that mean no daemon listens there, as against a daemon that answered with a failure. */
 const NO_LISTENER = new Set(["ENOENT", "ECONNREFUSED"]);
 
-function unreachable(error: unknown): unknown {
+/** A send's failure as `DaemonUnreachableError` where nothing listens at the socket, a hook's or the event stream's. */
+export function unreachable(error: unknown): unknown {
   const code = error instanceof Error && "code" in error ? error.code : undefined;
   return typeof code === "string" && NO_LISTENER.has(code)
     ? new DaemonUnreachableError(error instanceof Error ? error.message : String(error), { cause: error })
@@ -144,11 +143,11 @@ function unreachable(error: unknown): unknown {
 }
 
 /**
- * The hook found no daemon because `RERAIL_AUTOSTART=0` kept it from starting one. That is what the person asked for,
- * so it is not a failure; `rerail status` says the daemon is not running and why (`daemonNotRunningMessage`), and so
- * does the session's start (`answerAutostartOff`).
+ * The hook, or an event of the event stream, found no daemon because `RERAIL_AUTOSTART=0` kept it from starting one.
+ * That is what the person asked for, so it is not a failure; `rerail status` says the daemon is not running and why
+ * (`daemonNotRunningMessage`), and so does the session's start (`answerAutostartOff`).
  */
-function autostartTurnedOff(error: unknown): boolean {
+export function autostartTurnedOff(error: unknown): boolean {
   return error instanceof DaemonUnreachableError && error.cause instanceof AutostartOffError;
 }
 
@@ -167,14 +166,11 @@ export function answerAutostartOff<Output>(error: unknown, startsSession: boolea
 }
 
 /**
- * What a session's start tells the person when `RERAIL_AUTOSTART` kept its hook from reaching a daemon it may use: none
- * runs (`daemonNotRunningMessage`, the line `rerail status` prints), or one runs that the hook may neither use nor
- * replace (`otherDaemonKeptMessage`); undefined for any other failure.
+ * What a session's start tells the person when `RERAIL_AUTOSTART` kept its hook from reaching a daemon it may use
+ * (`autostartOffLine`: none runs, or one runs that the hook may neither use nor replace); undefined for any other failure.
  */
 function autostartLine(error: unknown): string | undefined {
-  const cause = error instanceof DaemonUnreachableError ? error.cause : undefined;
-  if (cause instanceof AutostartOffError) return daemonNotRunningMessage();
-  return cause instanceof OtherDaemonKeptError ? otherDaemonKeptMessage() : undefined;
+  return error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
 }
 
 /**
@@ -403,8 +399,8 @@ async function hookDaemon(options: HookOptions, startsSession: boolean): Promise
   }
 }
 
-/** What the hook failure log says of an event no daemon took. */
-function lostEventReason(daemon: Exclude<HookDaemon, { status: "running" }>): string {
+/** What the hook failure log says of an event no daemon took, a hook's or the event stream's. */
+export function lostEventReason(daemon: Exclude<HookDaemon, { status: "running" }>): string {
   const lost = "so this event was not recorded";
   if (daemon.status === "absent") return `no Rerail daemon answered, ${lost}`;
   if (daemon.status === "refused") return `the Rerail daemon (pid ${daemon.state.pid}) refused the access capability in daemon.json, ${lost}`;

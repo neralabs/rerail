@@ -8,6 +8,17 @@ Each entry: what you see, why, what to do. Supported systems are under
 
 Set-up checks Node, the computer and Git first. A failed check changes nothing: fix it, then rerun the same command.
 
+### `npx: command not found`
+
+```text
+zsh: command not found: npx
+```
+
+Node.js is not installed (`npx` comes with it), so set-up never starts. Bash says `npx: command not found`;
+PowerShell says `The term 'npx' is not recognized`. Install Node 24 or newer from [nodejs.org](https://nodejs.org) or
+with Homebrew (`brew install node`), nvm, fnm or Volta, open a new terminal, check that `node --version` prints `v24`
+or later, and rerun.
+
 ### Node is too old
 
 ```text
@@ -420,19 +431,50 @@ Set-up backs up each startup file it changes to `<file>.rerail.bak`, one backup 
 
 </details>
 
-### `rerail status` says `No repo found here` or `Rerail is not installed`
+### `rerail status` says `No Git repository here` or `Rerail is not installed`
 
 ```text
-No repo found here (/home/me). Run rerail status inside your project.
+No Git repository here (/home/me). Rerail works in a Git repository: run rerail status inside one, or start Rerail in one with rerail start --repo <folder>.
 ```
 
-`rerail status` reports on the repository you run it in. Run it inside your project.
+Rerail works per Git repository, and `rerail status` reports on the one you run it in. Run it inside your project, or
+start Rerail in your project from where you are with `rerail start --repo <folder>`, `<folder>` being the project's
+folder.
 
 ```text
 Rerail is not installed on this computer. Install it with npx @neralabs/rerail setup.
 ```
 
 There is no installation in `~/.rerail` (or `RERAIL_HOME`, when set). Run set-up.
+
+### `rerail status` says `Rerail's install at … is gone`
+
+```text
+Rerail's install at /home/me/.rerail/current is gone: Rerail does not run in Codex, so nothing is recorded, and the rerail command, which runs from there, does not start. Run npx @neralabs/rerail setup first.
+```
+
+The version folders under `~/.rerail/versions` were deleted, by hand or by a clean-up tool, so `~/.rerail/current`
+points at nothing. Each coding agent the line names is connected to `current`, so Rerail does not run in its sessions,
+and the `rerail` command fails with `Cannot find module`, since it runs from `current` too. Run set-up through npx: it
+installs a version and points `current` at it again. `rerail status` prints this line first; the steps the lines after
+it name work once set-up has run.
+
+### `Git could not say where the repository of … is`
+
+```text
+Git could not say where the repository of C:\code\app is: exit status 3221225794 (0xC0000142), signal none, stderr: nothing
+```
+
+Rerail asked Git where the folder's repository is, and that Git gave no answer: Windows could not start it
+(0xC0000142, often while the machine runs out of resources for new processes), it ran past its time limit of 10 seconds
+(`no exit status`, with the time limit named), something ended it (a signal, or on Windows exit status 1 with no
+output), or it failed with the message after `stderr:`. For that one ask the folder reads as a folder outside Git, as
+it did before, and Rerail keeps nothing from the answer, so the next command or hook asks Git again. Where Rerail would
+record the checkout from it, the record fails with the line instead and nothing is written: no `.rerail/repository-id`
+in the checkout, no move to another repository. The same line ending `which clone id the config of the repository of …
+holds` comes from the read of a clone id kept in Git's config (`rerail.repository-id`): that record fails too, and no
+new id is made in its place. The daemon writes each line to `daemon.log` once for each folder and reason. When it keeps
+coming, run `git -C <folder> rev-parse --show-toplevel` in a terminal: Git's own error says what to mend.
 
 ### Node was upgraded or removed after set-up
 
@@ -445,6 +487,19 @@ rerail hook: Rerail needs Node 24 or newer and this is Node 22.12.0, so it is of
 
 Put Node 24 or newer first on `PATH` and run `rerail install --refresh` (or `rerail update`). It records that Node in
 the launcher, every connected agent's hooks and the status line.
+
+If an older Node took the place of the recorded one at the same path (a package downgraded, Homebrew's `node` linked
+to an older formula), `rerail` still runs that path whatever `PATH` holds, and the hooks' line names the launcher's
+own command with `node` from `PATH` in its place:
+
+```text
+rerail hook: Rerail needs Node 24 or newer and this is Node 22.12.0, so it is off in this session. Put Node 24 or newer first on PATH, then run node /home/me/.rerail/current/dist/cli/cli.js install --refresh: the rerail command runs /usr/local/bin/node while that file is there, whatever PATH holds.
+```
+
+Run that with Node 24 or newer first on `PATH`; it records that Node as `rerail install --refresh` does. Putting Node
+24 or newer back at the recorded path works too. On Windows the line puts the path in double quotes, which `cmd.exe`
+and PowerShell both take; a path holding `%`, `!`, `$`, a backtick or a typographic double quote gets PowerShell's
+single quotes instead, and the line says to run it in PowerShell.
 
 <details>
 <summary>How Node is found, and no `node` at all</summary>
@@ -597,7 +652,8 @@ Agents load hooks and commands when a session starts. Open a new session after s
 
 ### `rerail status` says `Hooks run but nothing was recorded`
 
-A coding agent ran Rerail's hooks, and Rerail could not record their events. The line names the last event that
+A coding agent ran Rerail's hooks, and Rerail could not record their events (or the `rerail events` stream's, under
+its own names for them, such as `user-prompt`). The line names the last event that
 failed, the coding agent and its version, the Rerail version and the reason, such as `no Rerail daemon answered`
 (the daemon was down; the next hook starts it), `the Rerail daemon (pid …) is running but did not answer within 12 s`
 (it was busy, for example opening a large checkout, and the hook could not leave the event for it: the daemon is of an
@@ -646,17 +702,23 @@ an event it could not check, and is removed where it can be. While events wait, 
 has checked them it says how many it checked late, and how many it could not check. In Cursor, prompts and answers
 read from the transcript stay unread until the next hook the daemon answers, which checks them.
 
-With `RERAIL_AUTOSTART=0` (or `false`) hooks start no daemon, and a hook that finds none logs nothing, since that is
-what you asked for. A session that starts with no daemon running says so as it starts: Claude Code and Codex
-show the line under the session's start, and Cursor's agent is asked to begin its first reply with it. The line, which
-`rerail status` prints too, says the daemon is not running, that `RERAIL_AUTOSTART=0` keeps hooks from starting it, so
-nothing is recorded until it runs, and to start it with `rerail daemon start`. A daemon that runs but that hooks may
+With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
+nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
+Code, Codex, OMP and Pi show the line under the session's start, and Cursor's agent is asked to begin its first reply
+with it. The line, which `rerail status` and `rerail start` print too, says the daemon is not running, that
+`RERAIL_AUTOSTART=0` keeps hooks from starting it, so nothing is recorded until it runs, and to start it with
+`rerail daemon start`; an OMP or Pi session attaches once it runs. A daemon that runs but that hooks may
 not use, one of another Rerail package or, on Windows, one of Rerail 0.1.4 or earlier, is not replaced either: the
 session's start says that nothing is recorded until a daemon from the active package runs, and to run
 `rerail daemon stop`, then `rerail daemon start`. Each event lost beside it goes to the hook failure log above.
 
-If `rerail status` instead names Claude Code hook scripts that are missing, Claude Code's settings point at a Rerail
-that is gone, and every hook fails before Rerail runs. Run `rerail install --refresh` and open a new session.
+If `rerail status` instead names Claude Code hook or status line scripts that are missing, Claude Code's settings point
+at a Rerail that is gone, and every hook fails before Rerail runs. Run the command the line ends with, then open a new
+session: `rerail install --refresh` while `~/.rerail/current` holds an install, as after an update to a version without
+a script the settings name; otherwise `npx @neralabs/rerail setup`, since set-up installs a version again and the
+`rerail` command itself runs from `current`. Once the version folders under `~/.rerail/versions` are gone, the first
+line of `rerail status` says so for Claude Code and every other coding agent connected to `current`
+([above](#rerail-status-says-rerails-install-at--is-gone)).
 
 ### Windows: a build from a checkout records nothing
 
@@ -755,7 +817,11 @@ there too. `rerail status` says whether the daemon is running.
 
 The daemon reuses the port in `~/.rerail/daemon-port.json`: 4737 at first, or the one `rerail daemon start --port <n>`
 named. Only when another program holds that port and 4737 does it take a free port, and keep it, so old links stop
-working. A taken `--port` fails the start instead (below).
+working. A taken `--port` fails the start instead (below). A daemon an OMP or Pi session starts takes a free port and
+does not keep it. A daemon started in place of another, by a coding agent's hook or session when the running one is
+another Rerail version's, or by the daemon's own restart, tries that daemon's port first, so links shown for it keep
+working, but does not keep it in place of the remembered port; where another program took that port meanwhile, it
+goes on as above.
 
 </details>
 
@@ -768,6 +834,23 @@ rerail: Rerail daemon exited with code 1 before it was ready:
 
 The following lines are what this start wrote to `~/.rerail/daemon.log`, and say why. A taken `--port` reads
 `listen EADDRINUSE: address already in use 127.0.0.1:<n>`: pick another port, or leave `--port` out.
+
+### `Engine: unavailable: no code rule can run: …`
+
+`rerail status` says this, and exits 5, when the daemon's kernel loads but its code rules can open no
+[content store](how-setup-works.md#the-content-store); the session footer says `engine unavailable`, and `daemon.log`
+and the support bundle give the same reason. The daemon reads it once, as it starts. Conversation rules, steers and
+session history still run; code rules and audits do not.
+
+- `… is neither the managed installation under … nor in a Git checkout, so it has no content store`: Rerail runs from a
+  package outside `~/.rerail/versions` and outside any Git checkout, such as one `npm install` put in a folder of its
+  own. Install a published version with `npx @neralabs/rerail setup`, run a checkout's build
+  ([Developing from a checkout](how-setup-works.md#developing-from-a-checkout)), or start the daemon with
+  `RERAIL_CONTENT_STORE_PATH` naming a file outside the machine-wide store directory (`~/.cache/rerail/`, on Windows
+  `%USERPROFILE%\AppData\Local\rerail\`). Then restart the daemon.
+- `The machine-wide Rerail content store … belongs to the main Rerail daemon`: `RERAIL_CONTENT_STORE_PATH` names a file
+  in the machine-wide store directory, which only the managed installation's daemon opens. Point it elsewhere, or unset
+  it, then restart the daemon.
 
 ### `Another main Rerail instance is running`
 
