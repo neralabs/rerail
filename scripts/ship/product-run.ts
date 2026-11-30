@@ -5,7 +5,10 @@
 // chosen at run time, so main and a candidate run through their own engine and modules; this file imports nothing of
 // either until then.
 //
-//   node --import tsx scripts/ship/product-run.ts <checkout> <corpus dir> <out.json> <rules dir>
+//   node --import tsx scripts/ship/product-run.ts <checkout> <corpus dir> <out.json> <rules dir> [<conformance.json>]
+//
+// With a conformance.json, each rule its ports configure is compiled at their `config` (port-config.ts), as the
+// conformance check compiles it: the callers give it for a tool's recorded fixtures, which were recorded at it.
 //
 // SHIPBAR_ENGINE_TMPDIR becomes TMPDIR (and TMP and TEMP, which Windows reads) before the engine loads, so the
 // engine's temporary stores start in the run's fresh directory while tsx keeps its transpile cache where it was. Corpus
@@ -17,6 +20,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { portConfigs } from "./port-config.js";
 
 interface Violation {
   ruleId: string;
@@ -31,9 +35,9 @@ interface Failure {
   message: string;
 }
 
-const [checkout, corpus, out, rulesDirectory] = process.argv.slice(2);
+const [checkout, corpus, out, rulesDirectory, conformance] = process.argv.slice(2);
 if (checkout === undefined || corpus === undefined || out === undefined || rulesDirectory === undefined) {
-  console.error("usage: product-run.ts <checkout> <corpus dir> <out.json> <rules dir>");
+  console.error("usage: product-run.ts <checkout> <corpus dir> <out.json> <rules dir> [<conformance.json>]");
   process.exit(2);
 }
 const engineTmp = process.env.SHIPBAR_ENGINE_TMPDIR;
@@ -45,6 +49,9 @@ const started = performance.now();
 const engine = await import(pathToFileURL(join(checkout, "src/engine/index.ts")).href);
 const { capabilitiesJson } = await import(pathToFileURL(join(checkout, "conformance/engine.ts")).href);
 const { evaluateWorkspace } = await import(pathToFileURL(join(checkout, "conformance/languages/runner.ts")).href);
+// The checkout's own option code, loaded only when a port sets `config` (a checkout from before ports could has none).
+const configs = conformance === undefined ? new Map() : portConfigs(conformance);
+const { applyCodeRuleConfig } = configs.size === 0 ? { applyCodeRuleConfig: undefined } : await import(pathToFileURL(join(checkout, "src/engine/code-rule/code-rule-options.ts")).href);
 const loadMs = performance.now() - started;
 
 console.error("shipbar: phase read");
@@ -77,9 +84,12 @@ const policyToRule = new Map<string, string>();
 const compiled = [];
 const compileErrors: { rule: string; error: string }[] = [];
 for (const name of documents) {
-  const text = readFileSync(join(rulesDirectory, name), "utf8");
   const rule = name.slice(0, -".json".length);
+  const config = configs.get(rule);
+  const shipped = readFileSync(join(rulesDirectory, name), "utf8");
   try {
+    // A config the document refuses (an option it does not declare) is the rule's compile error.
+    const text = config === undefined ? shipped : JSON.stringify(applyCodeRuleConfig(JSON.parse(shipped), config));
     compiled.push(runtime.compile(text, "json", capabilitiesJson()));
     policyToRule.set(JSON.parse(text).id, rule);
   } catch (error) {

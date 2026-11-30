@@ -864,12 +864,12 @@ pub fn logic(programs: &[String], root: &std::path::Path, t_facts: Option<&std::
 //   rerail-engine sql <store.sqlite> <request.json>
 //   rerail-engine flatten [--lowered] <program.rerail>
 //   rerail-engine run-rr <policy.rerail> <corpus root> <out dir> [<options.json>]
-//   rerail-engine run-policies [--tool-calls <calls.json>] <corpus root> <out dir> <policy.rerail>...
+//   rerail-engine run-policies [--tool-calls <calls.json>] [--options <options.json>] <corpus root> <out dir> <policy.rerail>...
 //   rerail-engine check-rr <rule>... | convert-rr <rule>...
 //   rerail-engine test-rr <rule or directory>... [--filter <text>]
 use std::path::Path;
 
-const USAGE: &str = "usage:\n  rerail-engine repeat <script>\n  rerail-engine dump --rule <file>... [--clause <id>] [--fused] [--setplan] [--capabilities <file>]\n  rerail-engine asm <file.rir>\n  rerail-engine logic <program.rerail | dir of .rerail> <corpus root> [<T facts.sqlite>] <out dir> [--modes <modes> | --sql] [--metal] [--chunk <nodes>] [--env key=value]... [--full] [--facts <dir>] [--require-facts] [--base <rev>]\n  rerail-engine facts-stamp <raw dir> --out <facts dir> --root <repository> <policy.rerail>...\n  rerail-engine images pack <exported dir> <bundle>\n  rerail-engine gc <store.sqlite> [--history-mb <n>]\n  rerail-engine capture-tapes <root> <out file> [--every <k>] [--max <files>] [--all-tokens]\n  rerail-engine upkeep [<store.sqlite>...] [--cpu <percent>] [--jobs <list>]\n  rerail-engine sql <store.sqlite> <request.json>\n  rerail-engine flatten [--lowered] <program.rerail>\n  rerail-engine csv <out dir> [<to dir>]\n  rerail-engine run-rr <policy.rerail> <corpus root> <out dir> [<options.json>]\n  rerail-engine run-policies [--tool-calls <calls.json>] <corpus root> <out dir> <policy.rerail>...\n  rerail-engine check-rr <rule>...\n  rerail-engine convert-rr [--cases <cases.json>] <rule>...\n  rerail-engine test-rr <rule or directory>... [--filter <text>] [--json]\n  rerail-engine translate-json [--display] <rule.json>... --out <dir>\nevery command: [--memory-mb <n>] (overall memory budget, default 1024) [--metal-mb <n>] (Metal budget on top of it, default half the overall)";
+const USAGE: &str = "usage:\n  rerail-engine repeat <script>\n  rerail-engine dump --rule <file>... [--clause <id>] [--fused] [--setplan] [--capabilities <file>]\n  rerail-engine asm <file.rir>\n  rerail-engine logic <program.rerail | dir of .rerail> <corpus root> [<T facts.sqlite>] <out dir> [--modes <modes> | --sql] [--metal] [--chunk <nodes>] [--env key=value]... [--full] [--facts <dir>] [--require-facts] [--base <rev>]\n  rerail-engine facts-stamp <raw dir> --out <facts dir> --root <repository> <policy.rerail>...\n  rerail-engine images pack <exported dir> <bundle>\n  rerail-engine gc <store.sqlite> [--history-mb <n>]\n  rerail-engine capture-tapes <root> <out file> [--every <k>] [--max <files>] [--all-tokens]\n  rerail-engine upkeep [<store.sqlite>...] [--cpu <percent>] [--jobs <list>]\n  rerail-engine sql <store.sqlite> <request.json>\n  rerail-engine flatten [--lowered] <program.rerail>\n  rerail-engine csv <out dir> [<to dir>]\n  rerail-engine run-rr <policy.rerail> <corpus root> <out dir> [<options.json>]\n  rerail-engine run-policies [--tool-calls <calls.json>] [--options <options.json>] <corpus root> <out dir> <policy.rerail>...\n  rerail-engine check-rr <rule>...\n  rerail-engine convert-rr [--cases <cases.json>] <rule>...\n  rerail-engine test-rr <rule or directory>... [--filter <text>] [--json]\n  rerail-engine translate-json [--display] <rule.json>... --out <dir>\nevery command: [--memory-mb <n>] (overall memory budget, default 1024) [--metal-mb <n>] (Metal budget on top of it, default half the overall)";
 
 /// One `rerail-engine` command (`args` after the program's name): its output, or the error to report. The binary
 /// runs one per process; a long-lived instance (the browser's engine: `reactor`) runs one per call, and with
@@ -978,22 +978,35 @@ fn run_rr_command(args: &[String]) -> Result<String, String> {
     serde_json::to_string(&crate::tools::run_rr(Path::new(&args[0]), Path::new(&args[1]), Path::new(&args[2]), &options)?).map_err(|e| e.to_string())
 }
 
-/// `run-policies [--tool-calls <calls.json>] <corpus root> <out dir> <policy.rerail>...`: several policies over one
-/// repository, each over its own language's files (O105). `--tool-calls`: the tool calls the run is given (`[{"id",
-/// "tool", "input"}]`, the `toolCalls` option: `corpus::added`), which `.scope tool_calls` policies read.
+/// `run-policies [--tool-calls <calls.json>] [--options <options.json>] <corpus root> <out dir> <policy.rerail>...`:
+/// several policies over one repository, each over its own language's files (O105). `--tool-calls`: the tool calls the
+/// run is given (`[{"id", "tool", "input"}]`, the `toolCalls` option: `corpus::added`), which `.scope tool_calls`
+/// policies read. `--options`: option values (an object, name to value) every policy of the run is given over its
+/// `.options` defaults, as `run-rr`'s options file gives one policy.
 fn run_policies_command(args: &[String]) -> Result<String, String> {
-    let usage = "usage: rerail-engine run-policies [--tool-calls <calls.json>] <corpus root> <out dir> <policy.rerail>...";
-    let (mut positional, mut options) = (Vec::new(), serde_json::Value::Null);
+    let usage = "usage: rerail-engine run-policies [--tool-calls <calls.json>] [--options <options.json>] <corpus root> <out dir> <policy.rerail>...";
+    let (mut positional, mut options) = (Vec::new(), serde_json::Map::new());
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--tool-calls" => options = tool_calls_option(rest.next().ok_or(usage)?)?,
+            "--tool-calls" | "--options" => options.extend(run_option(a, rest.next().ok_or(usage)?)?),
             _ => positional.push(a),
         }
     }
+    // No flag: `null`, as before the flags (`with_reuse`).
+    let options = Some(options).filter(|o| !o.is_empty()).map_or(serde_json::Value::Null, serde_json::Value::Object);
     let [root, out, first, more @ ..] = positional.as_slice() else { return Err(usage.into()) };
     let paths: Vec<std::path::PathBuf> = std::iter::once(first).chain(more).map(|p| std::path::PathBuf::from(p.as_str())).collect();
     serde_json::to_string(&crate::tools::run_policies(&paths, Path::new(root.as_str()), Path::new(out.as_str()), &options)?).map_err(|e| e.to_string())
+}
+
+/// The run options a `run-policies` flag reads from `file`: `--tool-calls`' calls, or `--options`' option values.
+fn run_option(flag: &str, file: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let value = if flag == "--tool-calls" { tool_calls_option(file)? } else { serde_json::from_str(&read(file)?).map_err(|e| format!("{file}: {e}"))? };
+    match value {
+        serde_json::Value::Object(values) => Ok(values),
+        _ => Err(format!("{file}: the options are an object, option name to value")),
+    }
 }
 
 /// The run's options of the tool calls in `file`, once they are of their shape (`added::tool_call_rows`).
@@ -1826,6 +1839,30 @@ mod settings_tests {
             let usage = run(&args).unwrap_err();
             assert!(usage.starts_with("usage: rerail-engine run-policies [--tool-calls <calls.json>]"), "{args:?}: {usage}");
         }
+    }
+
+    /// `run-policies --options <options.json>`: every policy of the run is given those option values over its
+    /// `.options` defaults, beside its tool calls. Options that are not an object are an error.
+    #[test]
+    fn run_policies_takes_option_values_from_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        std::fs::create_dir_all(at("root")).unwrap();
+        std::fs::write(at("p.rerail"), ".policy \"t:cli-options\" revision 1\n.scope tool_calls\n.options {\"verb\": {\"type\": \"string\", \"default\": \"pull\"}}\n.violation Run(at: symbol) code \"no-verb\" \"the verb\"\nRun(c) :- tool_input(c, \"command\", s), option(\"verb\", v), s = cat(\"git \", v).\n").unwrap();
+        std::fs::write(at("calls.json"), r#"[{"id": "e1", "tool": "Bash", "input": {"command": "git push"}}]"#).unwrap();
+        std::fs::write(at("push.json"), r#"{"verb": "push"}"#).unwrap();
+        std::fs::write(at("list.json"), r#"["push"]"#).unwrap();
+        let run = |args: &[String]| super::cli_in(&[vec!["run-policies".to_owned()], args.to_vec()].concat(), &mut Default::default());
+        let at_of = |out: String| -> Vec<serde_json::Value> {
+            let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+            report["diagnostics"].as_array().unwrap().iter().map(|d| d["at"].clone()).collect()
+        };
+        let calls = ["--tool-calls".to_owned(), at("calls.json")];
+        assert_eq!(at_of(run(&[&calls[..], &[at("root"), at("out1"), at("p.rerail")]].concat()).unwrap()), Vec::<serde_json::Value>::new());
+        let given = [&calls[..], &["--options".into(), at("push.json"), at("root"), at("out2"), at("p.rerail")]].concat();
+        assert_eq!(at_of(run(&given).unwrap()), [serde_json::json!("e1")]);
+        let shape = run(&["--options".into(), at("list.json"), at("root"), at("out3"), at("p.rerail")]).unwrap_err();
+        assert!(shape.contains("the options are an object"), "{shape}");
     }
 }
 
