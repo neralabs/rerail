@@ -2,11 +2,12 @@
 // median less its own start-up; evaluate per rule·node divides by the rules times the nodes of the languages they
 // read; a rule's multiple is its time alone, less the empty set's, over the median rule's.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type CostRun, cellCost, lexicalCounts, rerailFamilies, ruleFamilies, ruleMultiples, ruleNodes, ruleSet, type Workload } from "../../../scripts/ship/metric.js";
+import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const run = (mode: "cold" | "warm", wallMs: number, cpuMs: number, evaluateMs = 0, compileMs = 0): CostRun => ({ mode, completed: true, wallMs, cpuMs, phases: { load_ms: 400, compile_ms: compileMs, evaluate_ms: evaluateMs } });
 
@@ -85,7 +86,7 @@ describe("the nodes a rule set reads", () => {
       expect(ruleSet(dir)).toEqual({ rules: 3, by_language: { python: 0.5, php: 0.5, "*": 1, rust: 1 } });
       expect(ruleSet(dir, new Set(["split"]))).toEqual({ rules: 1, by_language: { python: 0.5, php: 0.5 } });
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeFolderSync(dir);
     }
   });
 
