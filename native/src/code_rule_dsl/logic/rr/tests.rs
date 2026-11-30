@@ -3361,7 +3361,8 @@ Call(c) :- kind(c, "call").
 }
 
 /// A rule edited without a new id or revision is tested as it now reads, over the same store: adding a
-/// kind to the set a `nearest` climbs to (`fdef("lambda").`) changes what the rule reports. The store kept the rows
+/// kind to the set a `nearest` climbs to (`fdef("lambda").`), or changing the one a tree axis climbs through, changes
+/// what the rule reports. The store kept the rows
 /// of `rr_nearest_fdef` under an identity that left the set's kinds out, so the run after the edit read back the
 /// rows of the set as it was, and so the rule's findings.
 #[test]
@@ -3392,8 +3393,27 @@ S(c) :- kind(c, "call"), field(c, "function", fn), text(fn, "time.sleep"), neare
     // The lambda's sleep is reported while `fdef` holds only functions; with lambdas in the set it is not; and
     // without them again it is, each run over the store the one before it kept.
     let seen = [status(&rule("")), status(&rule("fdef(\"lambda\").\n")), status(&rule(""))];
+    // The same over a tree axis (`inside(c, _, blk)`, `rr_inside_blk`): a call is reported inside a function only
+    // while the set names functions.
+    let inside = |kind: &str| format!(r#".policy "t:edited-inside" revision 1
+.language python
+.scope include "**/*.py"
+.decl blk(kind: symbol)
+blk("{kind}").
+.violation C(at: node) code "C1" "a call inside a block"
+C(c) :- kind(c, "call"), inside(c, _, blk).
+.test a_call_in_a_function_is_reported
+    .fixture "a.py" ```
+        def f():
+            g()
+        ```
+    .expect C1 at "a.py":2
+.end
+"#);
+    let axis = [status(&inside("function_definition")), status(&inside("class_definition")), status(&inside("function_definition"))];
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(seen, ["fail", "pass", "fail"]);
+    assert_eq!(axis, ["pass", "fail", "pass"]);
 }
 
 /// A test's directory is the same every run over one store, so the store keeps one root for it; with no store
