@@ -839,3 +839,21 @@ can lose only its own context to a fault.
   the scan's and the sort's tiles for 256 threads (`SCAN_TILE`, `SORT_TILE`: 1,024 values; the size scripts'
   `Late::Abs(256)`), the kernels' at 32 threads 128, so their tile counts pass the buffers sized for them. The spike's
   code is not kept.
+
+One lane a group measured on the GB10's OpenCL (`measure_one_program_against_a_launch_a_level`, 5 runs a measure, the
+median; three measures each way, in turn, at a load of 1.2 to 1.8; GPU ms, the three measures):
+
+| | NVIDIA's warps (32 lanes) | one lane a group |
+|---|---|---|
+| seeds | 31.3, 27.8, 30.0 | 27.7, 27.7, 32.2 |
+| seeds ×10 | 247.1, 262.8, 254.4 | 266.3, 268.4, 268.9 |
+| closure | 189.1, 188.2, 192.8 | 173.0, 192.2, 188.8 |
+| leveled reach | 55.5, 53.7, 55.2 | 53.9, 55.1, 54.8 |
+| leveled dist (min) | 31.9, 31.8, 31.8 | 31.9, 31.9, 32.0 |
+
+Each stratum's rows (checked against the CPU's), launches, rounds and remaps are the same at both widths. Only
+`seeds ×10` is slower at one lane, by about 5%. These strata take little of the program's SIMD-group work: the
+measure's columns are integers (no text join: `row_strjoin`, `row_text_one`) and its aggregates are keyed by a
+binding (`min {a} _ v0 ...`: none row-free, `agg_group`), and which of its
+rows go to a per-group bound's overflow path (`row_strjoin`'s `k == SGW`) the program does not count. The width was
+checked in the measuring process (`RERAIL_OPENCL_SIMD_WIDTH=7` panics there).
