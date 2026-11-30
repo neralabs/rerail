@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
@@ -198,6 +199,26 @@ describe("copyRerailRuleToLibrary", () => {
     const edit = upsertLibraryRule(db, ruleCatalog, codeRule("no-console-copy", { message: "No print, at all" }), "code");
     approve(db, ruleSubject("no-console-copy", edit.payloadHash));
     expect(rulesAt()[0]).toEqual(["no-console", "pack", true, "steer"]);
+  });
+
+  it("reads a .rerail copy before taking the write lock, and reads it again when another writer took its id meanwhile", async () => {
+    const db = await repositoryWithLintPack([""]);
+    const readUnder: string[] = [];
+    const edited = (id: string) => {
+      // Another writer, waiting not at all, gets the lock while the copy is read.
+      const other = new Database(db.$client.name, { timeout: 0 });
+      other.exec("BEGIN IMMEDIATE");
+      other.exec("ROLLBACK");
+      other.close();
+      if (readUnder.push(id) === 1) upsertLibraryRule(db, ruleCatalog, codeRule(id), "code");
+      return { kind: "code" as const, rule: codeRule(id, { message: "edited" }) };
+    };
+
+    const copied = copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", edited);
+
+    expect(readUnder).toEqual(["no-console-copy", "no-console-copy-2"]);
+    expect(copied.rule).toMatchObject({ copiedFromRuleId: "no-console", document: { rule: { id: "no-console-copy-2" } } });
+    expect(getLibraryRule(db, "no-console-copy")?.copiedFromRuleId).toBeNull();
   });
 
   it("leaves the original following the rule catalog", async () => {
