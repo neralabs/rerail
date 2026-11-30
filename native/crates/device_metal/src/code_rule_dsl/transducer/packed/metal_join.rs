@@ -1847,10 +1847,18 @@ fn evict_idle_reserved() -> bool {
 /// cannot read is found by no address: nothing binds it by one): an idle one of the same (`Recycled`), mapped to
 /// `mapped` at least, where there is one.
 fn reserve(device: &rerail_device::device::Device, bytes: usize, mapped: usize, host_reads: bool) -> Result<Reservation, Error> {
+    reserve_as(device, bytes, mapped, host_reads, true)
+}
+
+/// `reserve`, taking an idle reservation only where `recycled`: one mapped `mapped` exactly, no further, is a new
+/// one (an idle one stays mapped as far as an earlier batch, another test's, mapped it).
+fn reserve_as(device: &rerail_device::device::Device, bytes: usize, mapped: usize, host_reads: bool, recycled: bool) -> Result<Reservation, Error> {
     static EVICTOR: std::sync::Once = std::sync::Once::new();
     EVICTOR.call_once(|| rerail_accel::gpu::shared::set_evictor(evict_idle_reserved));
     let key = IdleKey { bytes, host_reads, device: std::mem::discriminant(device) };
-    let idle = {
+    let idle = if !recycled {
+        None
+    } else {
         let mut idle = IDLE_RESERVED.lock().expect("the idle reservations");
         idle.iter().rposition(|(k, _)| *k == key).map(|i| idle.remove(i).1)
     };
@@ -4379,7 +4387,11 @@ impl Batch {
                     return Err(Error::BackendCapacity);
                 }
                 let held = if self.reserve_arena {
-                    let mut r = reserve(device, ARENA_MAX, room, self.host_reads)?;
+                    // A test's arena (`ProgramSizes::arena`) is its own: mapped as far as it asks, its claims map the
+                    // rest. An idle one, mapped as far as another test's batch mapped it (57 MB on a DGX Spark), held
+                    // them all, and the program never parked (a_program_cut_from_one_that_parks_reads_its_rows, in a
+                    // full run).
+                    let mut r = reserve_as(device, ARENA_MAX, room, self.host_reads, sizes.arena.is_none())?;
                     // A reservation that cannot grow (`Reserved::grows`: a backend with no reservation) is an allocation
                     // of its first pages: those are the floor too, so a program past them runs again in one as large as
                     // its claims wanted. Before, the floor was dropped wherever mapping commits memory: on the M3

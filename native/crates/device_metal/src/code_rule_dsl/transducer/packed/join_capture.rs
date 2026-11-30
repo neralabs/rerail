@@ -522,14 +522,17 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
             }
         }
     }
-    // Words inside a region of its own or a lease (at most 64 MB: not a reservation, whose range a pair of 32-bit
-    // values may fall in) that are not bound again: an address its encoding wrote without naming it (`Job::names`),
-    // which a replay would read or write in the engine's memory. A capture holds none.
+    // Words inside a region of its own (at most 64 MB: not a reservation, whose range a pair of 32-bit values may fall
+    // in) that are not bound again: an address its encoding wrote without naming it (`Job::names`), which a replay
+    // would read or write in the engine's memory. A capture holds none. Its encoding writes its own buffers alone, in
+    // the bytes it wrote (`held`): a lease's or a block's are rows, past what their holder wrote a previous lease's,
+    // whose words point where that one's did (two leases of a test before, back in the pool together, the one's
+    // words into the other).
     let bound: std::collections::HashSet<(usize, usize)> = refs.iter().copied().collect();
     let mut unbound = 0u64;
     // Each region's unbound words: their count, and the first few as (offset, the region they point into).
     let mut unbound_in: Vec<(usize, u64, Vec<(usize, usize)>)> = Vec::new();
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts") {
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "text" | "counts" | "lease" | "block")) {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n).min(r.held) / 8 * 8).step_by(8) {
                 let a = word(r, o);
