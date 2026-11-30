@@ -17,7 +17,9 @@ fit in your context.
 
 ## 1. Plan
 
-1. When `RELEASE_PREP_OUT` is unset or `$RELEASE_PREP_OUT/plan.json` does not exist, write nothing and stop with: "No
+1. `RELEASE_PREP_OUT` must be an absolute path outside the checkout: files the run leaves inside it would count as
+   its edits. When it is unset or inside the checkout, or `$RELEASE_PREP_OUT/plan.json` does not exist, write nothing
+   and stop with: "No
    plan. For a local run, make a throwaway clone of the repository, run `node scripts/release/prep/plan.mjs <out-dir>`
    there (it checks out the Release commit), with `<out-dir>` an absolute path outside the clone, then run
    `/release-prep` in that clone with `RELEASE_PREP_OUT=<out-dir>`."
