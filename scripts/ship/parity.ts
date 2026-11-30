@@ -697,6 +697,7 @@ async function conformanceReports(run: PackRun): Promise<Record<Side, T4Report>>
       rmSync(results, { recursive: true, force: true });
       await evaluateShard(pool, [directory], options, { index: 1, count: 1 }, results);
       out[side] = await pool.report(directory, options, results);
+      writeFileSync(join(run.o.out, `${run.pack}.conformance.${side}.json`), `${JSON.stringify(out[side])}\n`);
     }
     return out as Record<Side, T4Report>;
   } finally {
@@ -723,6 +724,8 @@ async function conformanceCheck(run: PackRun): Promise<CheckReport> {
     table["translation passes, original fails"] += compared.gained.length;
     if (compared.lost.length > 0) (observed[rule] ??= {})[source] = compared.lost;
   }
+  const tp = (report: T4Report): number => report.rules.reduce((n, row) => n + row.tp, 0);
+  Object.assign(table, { "original TP": tp(reports.original), "translation TP": tp(reports.translation) });
   const errors = (side: Side): string[] => reports[side].errors.map(e => `${side}: ${e}`);
   return { table, observed, detail: [{ originalErrors: reports.original.errors, translationErrors: reports.translation.errors }], failures: [], problems: [...errors("translation").filter(e => !reports.original.errors.includes(e.slice("translation: ".length)))] };
 }
