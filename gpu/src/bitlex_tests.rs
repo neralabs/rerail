@@ -1478,8 +1478,8 @@ impl Lexes {
         let l = &self.files[0];
         if phase == 4 {
             // The long pass (`<ukl/long.h>`): a file's threads claim its long records' pieces, the grid by the files: a
-            // thread a chunk of the widest file (its pieces at most), at least `LONG_THREADS`.
-            let threads = self.files.iter().map(|f| f.chunks).max().unwrap_or(1).max(LONG_THREADS).next_multiple_of(64);
+            // thread a chunk of the widest file (its pieces at most), from `LONG_THREADS` to `LONG_THREADS_MAX`.
+            let threads = self.files.iter().map(|f| f.chunks).max().unwrap_or(1).clamp(LONG_THREADS, LONG_THREADS_MAX).next_multiple_of(64);
             let args = T2Args { n: threads as u32, count: threads as u32 };
             launch(q, p2.function("json_t2_long").unwrap())
                 .value("args", &args)
@@ -1544,6 +1544,10 @@ fn lane_bytes() -> usize {
 const LEX_PHASES: u32 = 5;
 /// The long pass's threads a file, at least.
 const LONG_THREADS: usize = 1024;
+/// And at most: past it a thread walks pieces in turn. Each thread reads its piece's bytes as a stream of its own, and
+/// too many streams at once starve the memory: one 200 MB number on the GB10, its 51,200 pieces, took the pass 89 ms
+/// a thread a piece, 2.6 at 16,384 threads, 3.6 at 8,192, 6.6 at 4,096 (20 MB in 40-byte to 1 MB records alike).
+const LONG_THREADS_MAX: usize = 16384;
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
 const LEX_TOKENS: u32 = 3;
 /// Tier 1's kernels, a phase each: its WRITE a span a lane (`json_t1_write`), the SIMD group's, a block a lane
