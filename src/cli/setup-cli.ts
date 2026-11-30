@@ -91,6 +91,8 @@ import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
 import { HOOK_FAILURES_FILE } from "../harness/hook-failures.js";
+import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
+import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
 import { runRegisteredClaudeHook } from "../setup/registered-hooks.js";
 
 export interface SetupContext {
@@ -463,6 +465,8 @@ function installedFiles(context: SetupContext): Array<{ path: string; what: stri
     { path: updater.statePath, what: "the record of the installed versions" },
     { path: installedPacksPrefix(context.home), what: "the installed rule packs", ours: name => RULE_PACK_PREFIX_ENTRIES.has(name) },
     { path: join(context.home, STATUS_LINES_FOLDER), what: "the Claude Code status lines", ours: isStatusFileEntry },
+    // Every Cursor hook of this home reads it, so an uninstall that left it would leave the next install in cloud mode.
+    { path: join(context.home, CURSOR_CLOUD_MARKER), what: "the mark rerail start --cursor-cloud left for Cursor's hooks" },
     { path: mainContentStoreDirectory(), what: "the cache" },
     ...(process.platform === "win32" ? [{ path: legacyWindowsContentStoreDirectory(), what: "the cache an earlier release kept" }] : []),
   ];
@@ -513,6 +517,8 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
+  CURSOR_CLOUD_MARKER,
+  WAITED_START_FAILED_FILE,
 ];
 
 /** What Rerail writes in its home under these names and longer ones: SQLite's `-wal` and `-shm`, `rerail update`'s `.pre-update` copy. */
