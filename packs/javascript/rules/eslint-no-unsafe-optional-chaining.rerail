@@ -53,7 +53,10 @@ unsafe(r) :- (kind(a, "assignment_expression") ; kind(a, "assignment_pattern") ;
     (field(a, "right", r) ; field(a, "value", r)).
 unsafe(r) :- kind(s, "for_in_statement"), op(s, "of"), field(s, "right", r).
 unsafe(x) :- kind(h, "class_heritage"), child(h, x, _), !kind(x, "comment").
-unsafe(x) :- kind(s, "spread_element"), child(p, s, _), !kind(p, "object"), child(s, x, 0).
+// A spread in an object literal is safe; so is JSX's `{...x}` (a JSXSpreadAttribute or JSXSpreadChild, no
+// SpreadElement), which tree-sitter writes as a spread_element in a jsx_expression.
+unsafe(x) :- kind(s, "spread_element"), child(p, s, _), !kind(p, "object"), !kind(p, "jsx_expression"),
+    child(s, x, 0).
 unsafe(r) :- kind(b, "binary_expression"), (op(b, "in") ; op(b, "instanceof")), field(b, "right", r).
 unsafe(o) :- kind(w, "with_statement"), field(w, "object", o).
 .decl arithmetic(e: node)
@@ -62,3 +65,18 @@ arithmetic(x) :- kind(b, "binary_expression"), op(b, o), (o = "+" ; o = "-" ; o 
 arithmetic(x) :- kind(u, "unary_expression"), (op(u, "+") ; op(u, "-")), field(u, "argument", x).
 arithmetic(r) :- kind(a, "augmented_assignment_expression"), op(a, o),
     (o = "+=" ; o = "-=" ; o = "*=" ; o = "/=" ; o = "%=" ; o = "**="), field(a, "right", r).
+
+.test a_jsx_spread_attribute_is_safe exactly
+    .fixture "a.jsx" ```
+        const A = (a) => <X {...a?.b} />;
+        const b = [...a?.b];
+        f(...a?.b);
+        const C = (a) => <X y={[...a?.b]} />;
+        ```
+    .fixture "b.tsx" ```
+        export const A = (a: any) => <X {...a?.b} y={1} />;
+        ```
+    .expect "no-unsafe-optional-chaining" at "a.jsx":2:15
+    .expect "no-unsafe-optional-chaining" at "a.jsx":3:6
+    .expect "no-unsafe-optional-chaining" at "a.jsx":4:28
+.end
