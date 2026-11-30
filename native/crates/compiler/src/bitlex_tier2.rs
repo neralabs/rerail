@@ -155,7 +155,7 @@ enum Pre {
 /// counter, whether it opens, its kinds' names and its words (`program::Nest`), and a run's
 /// `ending`'s kinds and words, and the marks it holds with or without (`with M`, `without M`:
 /// each its name and whether with), and the depths it takes whole (bits of the counters).
-pub type TokenElemRow = (i8, Vec<String>, Vec<u16>, bool, bool, bool, Vec<NestRow>, Option<(Vec<String>, Vec<u16>)>, Vec<(String, bool)>, u8);
+pub type TokenElemRow = (i8, Vec<String>, Vec<u16>, bool, bool, bool, Vec<NestRow>, Option<(Vec<String>, Vec<u16>)>, Vec<(String, bool)>, u8, u16, Option<String>);
 
 /// One side of a run's depth, as `TokenElemRow` holds it: counter, opens, kinds, words.
 pub type NestRow = (u8, bool, Vec<String>, Vec<u16>);
@@ -186,6 +186,8 @@ pub struct Lowered {
     /// `recover`'s patterns (decision 0650; `Words::recover`): each one's `past`, its `first`, and its elements, each
     /// its kinds' names and its words (strings). Empty: no statement recovers.
     pub recover: Vec<(bool, bool, Vec<(Vec<String>, Vec<u16>)>)>,
+    /// The trial reads (`E reads R`, `Words::trials`): each its rule's start, as `text`'s `trial` rows.
+    pub trials: Vec<u16>,
 }
 
 /// One element of a gap pattern, as `Lowered::gap_patterns` holds it: its offset from the token,
@@ -1515,7 +1517,7 @@ fn tests_of(states: &[StateRow], arms: &[ArmRow], marks: &[Mark]) -> Vec<Vec<usi
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark], any_mark: Option<u16>, meets: &[Vec<bool>], empties: u16, (whole, padded): (bool, bool), survey: bool, rules: bool, token_extras: bool, counts: &[(Vec<u16>, Vec<u16>)], checks: &[(Vec<u16>, Option<u16>)], recover: &[::bitlex::syntax::RecoverClause]) -> Result<Lowered, String> {
+pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark], any_mark: Option<u16>, meets: &[Vec<bool>], empties: u16, (whole, padded): (bool, bool), survey: bool, rules: bool, token_extras: bool, counts: &[(Vec<u16>, Vec<u16>)], checks: &[(Vec<u16>, Option<u16>)], recover: &[::bitlex::syntax::RecoverClause], level_of: &dyn Fn(&str) -> Option<u16>) -> Result<Lowered, String> {
     // The statements' heads (decision 0650): the root's states where it may end, the first its first, where no
     // statement is open.
     if !recover.is_empty() && states.first().is_none_or(|s| s.end.is_none()) {
@@ -1586,6 +1588,8 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
     }
     // The token marks' words, and their elements by offset.
     let mut token_marks = Vec::new();
+    // The trial reads' rules' levels, in first use (`Lowered::trials`, each its level's start's place once laid out).
+    let mut trials: Vec<u16> = Vec::new();
     for (k, m) in marks.iter().enumerate() {
         // A token mark's run; a gap mark's `before`s and `unless before`s (decision 0416), each
         // an entry of the mark's order.
@@ -1599,11 +1603,12 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
             let mut elems = Vec::new();
             let at = std::iter::once((-1i8, before)).filter(|(_, b)| !b.is_empty()).chain(seq.iter().enumerate().map(|(i, x)| (i as i8, x)));
             for (offset, choices) in at {
-                let (mut kinds, mut words, mut end, mut without) = (Vec::new(), Vec::new(), false, Vec::new());
+                let (mut kinds, mut words, mut end, mut without, mut reads, mut keeps) = (Vec::new(), Vec::new(), false, Vec::new(), 0u16, None);
                 let none_nest = Vec::new();
                 let none_ending = Vec::new();
                 let (not, run, choices, nests, ending): (bool, bool, Vec<::bitlex::syntax::TokenElem>, _, _) = match choices.as_slice() {
-                    [::bitlex::syntax::TokenElem::Not(inner)] => (true, false, inner.clone(), &none_nest, &none_ending),
+                    // A token none of the choices, with or without the marks after them.
+                    [::bitlex::syntax::TokenElem::Not(inner), marks @ ..] => (true, false, inner.iter().chain(marks).cloned().collect(), &none_nest, &none_ending),
                     // A run of tokens none of the choices, each with or without the marks after them.
                     [::bitlex::syntax::TokenElem::Many(inner, nests, ending)] => match inner.as_slice() {
                         [::bitlex::syntax::TokenElem::Not(none), marks @ ..] => (true, true, none.iter().chain(marks).cloned().collect(), nests, ending),
@@ -1649,13 +1654,40 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
                         ::bitlex::syntax::TokenElem::End => end = true,
                         ::bitlex::syntax::TokenElem::Without(m) => without.push((m.clone(), false)),
                         ::bitlex::syntax::TokenElem::With(m) => without.push((m.clone(), true)),
+                        ::bitlex::syntax::TokenElem::Keeps(m) => keeps = Some(m.clone()),
                         ::bitlex::syntax::TokenElem::Not(_) | ::bitlex::syntax::TokenElem::Many(..) => return Err("a `~` or a run inside a `~` or a run".into()),
                         ::bitlex::syntax::TokenElem::Starting(_) => return Err("`starting` in a mark's `drops` or `loses` only".into()),
+                        // A trial read: its rule's level, one trial a rule (`Words::trials`), entered where a call of it
+                        // goes in (a function a rule).
+                        ::bitlex::syntax::TokenElem::Reads(r) => {
+                            if !rules {
+                                return Err(format!("`reads {r}`: a trial read enters a rule where a call does, a function a rule"));
+                            }
+                            let Some(level) = level_of(r) else { return Err(format!("`reads {r}`: no rule `{r}`")) };
+                            let t = match trials.iter().position(|&l| l == level) {
+                                Some(t) => t,
+                                None => {
+                                    trials.push(level);
+                                    trials.len() - 1
+                                }
+                            };
+                            reads = t as u16 + 1;
+                        }
                     }
                 }
+                // A trial read's elements after it are tried where its rule stopped, as after a run: at offsets from
+                // there (`TokenElem::reads`), never at the mark's token.
+                if reads != 0 && (offset == 0 || run) {
+                    return Err("a trial read at the mark's own token, or in a run".into());
+                }
+
                 // The token before, `~`: it holds with no token before too (`end` there).
                 let end = end || (offset == -1 && not);
-                elems.push((offset, kinds, words, not, end, run, nest_rows, ending_row, without, whole));
+                // A kept mark (`keeps M`): a record the element took, never the mark's own nor a run's.
+                if keeps.is_some() && (offset <= 0 || run) {
+                    return Err("`keeps` at the mark's own token, before it, or in a run".into());
+                }
+                elems.push((offset, kinds, words, not, end, run, nest_rows, ending_row, without, whole, reads, keeps));
             }
             // A refusing one's word: its bit in the record is the word's alone (no state tests
             // it, so no `MARK` names the word).
@@ -1774,6 +1806,20 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
         e.push("RETURN", 1, Arg::None);
         returns.insert(p, at);
     }
+    // Each trial read's entry (`Words::trials`): a `TOKEN` of its own, which takes the token the trial is given, then on
+    // past its rule's start's `TOKEN`, where a call goes in (`Arg::Past`), in the rule's words. A root of its own where
+    // the words are shared and laid out (`merge_words`, `lay_out`).
+    let mut roots: Vec<Place> = Vec::new();
+    for &level in &trials {
+        let Some(start) = arms.iter().find(|a| a.call && states[usize::from(a.to)].level == level).map(|a| a.to) else {
+            return Err(format!("a trial read of level #{level}: no call of it, so no start to read it from"));
+        };
+        e.rule = states[usize::from(start)].rule;
+        roots.push(e.pc());
+        let any = e.any_mark.map_or(0, |k| k as u8 + 1) | if e.token_extras { crate::program::TOKEN_EXTRAS } else { 0 };
+        e.push("TOKEN", any, Arg::Num(STARTS));
+        e.push("GOTO", 0, Arg::Past(start));
+    }
     let unshared = sizes(&e);
     // Every target as a word's place, then the words that behave alike shared (`merge_words`).
     let place = |a: Arg| match a {
@@ -1798,6 +1844,9 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
         }
         let to = |t: Place| if t == REFUSE || t as usize >= new_at.len() { t } else { new_at[t as usize] };
         placed = order.iter().map(|&pc| match placed[pc] { (op, mode, Arg::Pc(t)) => (op, mode, Arg::Pc(to(t))), w => w }).collect();
+        for r in &mut roots {
+            *r = to(*r);
+        }
         rule_of = order.iter().map(|&pc| rule_of[pc]).collect();
         for sw in &mut e.switches {
             for t in sw.targets.iter_mut().chain([&mut sw.end]).chain(sw.words.iter_mut().map(|(_, t)| t)) {
@@ -1805,8 +1854,8 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
             }
         }
     }
-    let (words, switches, kept_rules) = merge_words(&placed, &e.switches, rules.then_some(&rule_of[..]));
-    let (words, switches, kept_rules) = lay_out(&words, &switches, &kept_rules);
+    let (words, switches, kept_rules) = merge_words(&placed, &e.switches, rules.then_some(&rule_of[..]), &mut roots);
+    let (words, switches, kept_rules) = lay_out(&words, &switches, &kept_rules, &mut roots);
     // A word's place is a `u16` in the program.
     if words.len() >= usize::from(u16::MAX) - 1 {
         return Err(format!("tier 2's program is past {} words: {} words; {unshared}", u16::MAX - 2, words.len()));
@@ -1842,6 +1891,9 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
     let word_kinds: Vec<(u16, u16)> = e.word_kinds.iter().map(|(&s, &k)| (s, k)).collect();
     crate::rir_text::word_kind_rows(&mut text, &word_kinds);
     crate::rir_text::rule_rows(&mut text, &firsts);
+    // Each trial's place: its entry's `TOKEN`, laid out.
+    let trial_pcs: Vec<u16> = roots.iter().map(|&r| r as u16).collect();
+    crate::rir_text::trial_rows(&mut text, &trial_pcs);
     for (pc, (op, mode, arg)) in e.words.iter().enumerate() {
         let _ = write!(text, "  {pc:04} {op}");
         if *mode != 0 {
@@ -1866,7 +1918,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
         let _ = std::fs::write(at, &text);
     }
     let rule_ids = firsts.iter().map(|&pc| kept_rules[usize::from(pc)]).collect();
-    Ok(Lowered { text, switches, strings: e.strings, tested: e.tested.into_iter().collect(), rules: firsts, rule_ids, mark_words, token_marks, gap_patterns, recover: recovers })
+    Ok(Lowered { text, switches, strings: e.strings, tested: e.tested.into_iter().collect(), rules: firsts, rule_ids, mark_words, token_marks, gap_patterns, recover: recovers, trials: trial_pcs })
 }
 
 /// The words laid out as compiled code is, with no jump a layout can spare (the lean parser's
@@ -1881,7 +1933,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
 ///
 /// A run is words that go on by position: a word and the next it falls to, and a test's two
 /// ways. Runs move whole, and a rule's runs stay its own, its first run first.
-fn lay_out(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: &[u16]) -> (Vec<(&'static str, u8, Arg)>, Vec<Switch>, Vec<u16>) {
+fn lay_out(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: &[u16], roots: &mut [Place]) -> (Vec<(&'static str, u8, Arg)>, Vec<Switch>, Vec<u16>) {
     let n = words.len();
     if n == 0 {
         return (words.to_vec(), switches.to_vec(), rules.to_vec());
@@ -1969,7 +2021,8 @@ fn lay_out(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: &[u16]
             _ => Vec::new(),
         }
     };
-    // Kept from the start, and from each rule's first run (a call enters there).
+    // Kept from the start, from each rule's first run (a call enters there), and from the roots (a trial read's
+    // entry), each its run's first place.
     let mut reached = vec![false; runs.len()];
     let mut work: Vec<usize> = vec![0];
     for (pc, &r) in run_of.iter().enumerate().skip(1) {
@@ -1977,6 +2030,7 @@ fn lay_out(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: &[u16]
             work.push(r);
         }
     }
+    work.extend(roots.iter().filter(|&&t| (t as usize) < n && runs[run_of[t as usize]].0 == t as usize).map(|&t| run_of[t as usize]));
     let firsts: HashSet<usize> = work.iter().copied().collect();
     let mut refs = vec![0usize; runs.len()];
     let mut ref_from_goto_end = vec![None::<usize>; runs.len()];
@@ -2056,6 +2110,9 @@ fn lay_out(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: &[u16]
         }
     }
     let to = |t: Place| if t == REFUSE || (t as usize) >= n { REFUSE } else { new_at[t as usize] };
+    for r in roots.iter_mut() {
+        *r = to(*r);
+    }
     let mut out = Vec::with_capacity(k as usize);
     let mut out_rules = Vec::with_capacity(k as usize);
     for (i, &r) in order.iter().enumerate() {
@@ -2128,7 +2185,8 @@ fn ways(words: &[(&'static str, u8, Arg)], switches: &[Switch], pc: usize) -> (V
 /// rule keeps its own code, as each of the lean parser's methods does, and a function is
 /// entered by calls alone (`stream::validate_rules`). A call's landing stays its caller's (the
 /// call returns into its own function). The kept words' rules come back with them.
-fn merge_words(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: Option<&[u16]>) -> (Vec<(&'static str, u8, Arg)>, Vec<Switch>, Vec<u16>) {
+/// `roots`: places reached from outside the words (a trial read's entry, `Words::trials`), kept, and renumbered.
+fn merge_words(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: Option<&[u16]>, roots: &mut [Place]) -> (Vec<(&'static str, u8, Arg)>, Vec<Switch>, Vec<u16>) {
     let n = words.len();
     const NONE: u32 = u32::MAX;
     let class_of = |class: &[u32], t: Place| if t == REFUSE || (t as usize) >= n { NONE } else { class[t as usize] };
@@ -2192,6 +2250,7 @@ fn merge_words(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: Op
     // A call's landing for each `PUSH`: its state's kept word where the word after is alike.
     let mut landing: Vec<Place> = vec![0; n];
     let mut todo: Vec<(usize, bool)> = vec![(0, false)];
+    todo.extend(roots.iter().map(|&r| (r as usize, true)));
     while let Some((pc, own)) = todo.pop() {
         let r = rep[class[pc] as usize];
         if !own && r != pc {
@@ -2245,6 +2304,9 @@ fn merge_words(words: &[(&'static str, u8, Arg)], switches: &[Switch], rules: Op
         }
     }
     let to = |t: Place| if t == REFUSE || (t as usize) >= n { REFUSE } else { new_at[rep[class[t as usize] as usize]] };
+    for r in roots.iter_mut() {
+        *r = new_at[*r as usize];
+    }
     let mut tables: HashMap<u16, u16> = HashMap::default();
     let mut out_switches = Vec::new();
     let mut out = Vec::with_capacity(k as usize);

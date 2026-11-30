@@ -38,6 +38,16 @@ pub enum TokenElem {
     /// `E with M`: the element holds only at a token with mark `M`'s bit, as the lean parser
     /// asks `peek_at(j).nl`.
     With(String),
+    /// `E reads R`, last among an element's choices: the element's first token is one of `E`'s, and from it the
+    /// grammar's rule `R` reads, as a trial whose tree is dropped (the lean parser's `split_operand_reads`, a trial
+    /// read rewound): the element holds where `R`'s read returns, refusing nothing, and its tokens are the ones `R`
+    /// took; the elements after it are tried from the token `R` stopped at. Tier 2's alone: a lexer's evaluator
+    /// reads no rule.
+    Reads(String),
+    /// `E keeps M`: where the mark is taken, mark `M` (declared `mark M = empty`) holds at the token this element took
+    /// and at no other, until a mark keeps it again: the lean parser's `kw_at`, the place `split_type` decided at `as`,
+    /// which its operator loop asks at the comparison's operand. Tier 2's alone.
+    Keeps(String),
     /// `E starting "B"`, or `starting "B"` alone (any token): the element holds only at a
     /// token whose first byte is one of `B`'s, as the lean lexer's `asi` reads the byte after a
     /// comment. A gap pattern's only (`GapPattern`).
@@ -516,6 +526,19 @@ pub struct StringReader {
     pub close: String,
     pub interpolation: Option<Interpolation>,
     pub refusals: Vec<Refusal>,
+    /// `sigil D max M` (Kotlin's, decision 0699): a template opens at `D`s and its `{`, as many as the `D`s before the
+    /// string's quote (one where there are none), at most `M`; a template's name after the `D`s too (`names`). With
+    /// it, every string interpolates (no flag), a triple reads no escape, and its closer is the last three quotes of
+    /// a run (`lead`, the quotes before them).
+    pub sigil: Option<(String, u8)>,
+    /// `name K = F .. J = W`: a template's name, its `D`s a piece `K`, the name `J`, from a byte of `F` over `W`s
+    /// (each a mask's name).
+    pub names: Option<(String, String, String, String)>,
+    /// `lead K`: each quote of a triple's closing run before its last three, a piece `K` of one byte.
+    pub lead: Option<String>,
+    /// `quote escape K else L`: a `\`, a `D` and a quote, where the lean parser ends the string at that quote: its two
+    /// bytes a piece `K`, or `L` after text of the string.
+    pub quote_escape: Option<(String, String)>,
     /// The masks and the escapes it makes after the regions, by name and why: the walk's, which a writer that reads
     /// strings as the lean lexer does makes none of.
     pub made: Vec<String>,
@@ -1657,6 +1680,9 @@ impl P {
             // `with M`, `without M`: each token of the run with or without mark `M`, as the lean parser's
             // `on_line` asks of each word it reads.
             let inner = self.marked(inner, true)?;
+            if inner.iter().any(|x| matches!(x, TokenElem::Reads(_) | TokenElem::Keeps(_))) {
+                return self.err("a run's tokens, not a trial read (`reads`) or a kept mark (`keeps`)");
+            }
             self.want_p(")")?;
             self.want_p("*")?;
             // Kinds and words, or one `~` of them: a run of any other tokens; then its marks.
@@ -1746,15 +1772,34 @@ impl P {
             }
         }
     }
-    /// An element's `with M` and `without M`, after its choices of kinds and words.
+    /// An element's `with M` and `without M`, after its choices of kinds and words, or after a `~` of them (a token
+    /// none of them, with or without the mark: `~";" with nl`, the lean parser's `t.nl`); its `reads R`.
     fn with_marks(&mut self, c: Vec<TokenElem>) -> R<Vec<TokenElem>> {
-        self.marked(c, false)
+        self.marked(c, true)
     }
 
     /// `with_marks`, where `on_not` also after a `~` (a run's: `(~(A | B) without M)*`, each other token without `M`).
     fn marked(&mut self, mut c: Vec<TokenElem>, on_not: bool) -> R<Vec<TokenElem>> {
-        let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_));
+        let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_) | TokenElem::Keeps(_));
         loop {
+            // `E keeps M`: after kinds and words and their marks, before a `reads`.
+            if self.eat_kw("keeps") {
+                if !c.iter().all(plain) || !c.iter().any(|x| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_))) {
+                    return self.err("`keeps` after an element of kinds and words");
+                }
+                let m = self.ident()?;
+                c.push(TokenElem::Keeps(m));
+                continue;
+            }
+            // `E reads R`: last, after kinds and words and their marks.
+            if self.eat_kw("reads") {
+                if !c.iter().all(plain) || !c.iter().any(|x| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_))) {
+                    return self.err("`reads` after an element of kinds and words");
+                }
+                let r = self.ident()?;
+                c.push(TokenElem::Reads(r));
+                return Ok(c);
+            }
             let with = if self.eat_kw("without") {
                 false
             } else if self.eat_kw("with") {
@@ -2221,6 +2266,9 @@ impl P {
             let at = self.i;
             self.t.splice(at..at, written);
         }
+        if readers.iter().any(|r| r.sigil.is_some()) && level.is_none() && nest.is_none() {
+            return self.err("a sigil's reader in regions with a nest, or with an interpolation's `level`");
+        }
         self.readers.extend(readers.iter().cloned());
         self.regions_checked(hidden, kinds, nest, level, readers)
     }
@@ -2364,6 +2412,7 @@ impl P {
         let (mut prefix, mut flags, mut quotes, mut triple, mut level) = (None, Vec::new(), Vec::new(), false, None);
         let (mut more, mut text, mut escape, mut braces, mut close, mut interpolation) = (None, None, None, None, None, None::<Interpolation>);
         let (mut conversion, mut spec, mut refusals) = (None, None, Vec::new());
+        let (mut sigil, mut names, mut lead, mut quote_escape, mut bare_escape) = (None, None, None, None, None::<String>);
         // Each refusal's mask's tokens, for the statements it writes.
         let mut refusal_toks: Vec<Vec<Tok>> = Vec::new();
         loop {
@@ -2399,8 +2448,36 @@ impl P {
                 more = Some(self.kind()?);
             } else if self.eat_kw("text") {
                 text = Some(self.kind()?);
+            } else if self.eat_kw("quote") {
+                self.want_kw("escape")?;
+                let k = self.kind()?;
+                self.want_kw("else")?;
+                quote_escape = Some((k, self.kind()?));
+            } else if self.eat_kw("sigil") {
+                let d = self.ident()?;
+                self.want_kw("max")?;
+                let m = self.int()?;
+                if !(1..=2).contains(&m) {
+                    return self.err("a sigil of at most 1 or 2 before the quote");
+                }
+                sigil = Some((d, m as u8));
+            } else if self.eat_kw("name") {
+                let k = self.kind()?;
+                self.want_p("=")?;
+                let f = self.ident()?;
+                self.want_p("..")?;
+                let j = self.kind()?;
+                self.want_p("=")?;
+                names = Some((k, f, j, self.ident()?));
+            } else if self.eat_kw("lead") {
+                lead = Some(self.kind()?);
             } else if self.eat_kw("escape") {
                 let k = self.kind()?;
+                // `escape E`: a byte `E` steps over the byte after it, which is text (a sigil's reader).
+                if !matches!(self.peek(), Some(Tok::P("="))) {
+                    bare_escape = Some(k);
+                    continue;
+                }
                 self.want_p("=")?;
                 let e = self.ident()?;
                 self.want_kw("check")?;
@@ -2413,7 +2490,8 @@ impl P {
             } else if self.eat_kw("close") {
                 close = Some(self.kind()?);
             } else if self.eat_kw("interpolation") {
-                let flag = self.ident()?;
+                // With a sigil every string interpolates: no flag.
+                let flag = if sigil.is_some() { String::new() } else { self.ident()? };
                 let open_kind = self.kind()?;
                 self.want_p("=")?;
                 let open = self.ident()?;
@@ -2422,7 +2500,8 @@ impl P {
                 self.want_p("=")?;
                 let close = self.ident()?;
                 level = self.level_clause()?;
-                if level.is_none() {
+                // A sigil's templates nest by the regions' nest (decision 0621), or by a level of their own.
+                if level.is_none() && sigil.is_none() {
                     return self.err("an interpolation's `level`");
                 }
                 interpolation = Some(Interpolation { flag, open, open_kind, close, close_kind, conversion: None, spec: None });
@@ -2484,8 +2563,17 @@ impl P {
                 refusals.push(Refusal { why, at, when, expr });
                 refusal_toks.push(toks);
             } else {
-                return self.err("a reader's `prefix`, `flags`, `quotes`, `start`, `text`, `escape`, `braces`, `close`, `interpolation`, `conversion`, `spec` or `refuse`");
+                return self.err("a reader's `prefix`, `flags`, `quotes`, `start`, `text`, `escape`, `braces`, `close`, `interpolation`, `conversion`, `spec`, `refuse`, `sigil`, `name`, `lead` or `quote escape`");
             }
+        }
+        if let Some(sg) = sigil {
+            let (Some(e), Some(text), Some(close), Some(i)) = (bare_escape, text, close, interpolation) else {
+                return Err(format!("reader {name}: with a sigil, an `escape E`, a `text`, a `close` and an `interpolation`"));
+            };
+            if quotes.len() != 1 || !triple || prefix.is_some() || !flags.is_empty() || braces.is_some() || conversion.is_some() || spec.is_some() || !refusals.is_empty() || escape.is_some() {
+                return Err(format!("reader {name}: with a sigil, one quote and `triple`, and no prefix, flags, braces, conversion, spec, refusals or escape's check"));
+            }
+            return self.sigil_reader(name, hidden, quotes.remove(0), e, sg, more, text, close, i, names, lead, quote_escape, level);
         }
         let Some((escape_kind, escape, escape_else, raw)) = escape else { return self.err("a reader's `escape K = E check else L`") };
         let (Some(text), Some(close)) = (text, close) else { return self.err("a reader's `text` and `close`") };
@@ -2750,13 +2838,175 @@ impl P {
             escapes.push(r.why.clone());
         }
         let own = kinds.iter().map(|k| k.kind.clone()).collect();
-        Ok((kinds, level, StringReader { name, prefix, flags, quotes, triple, more, text, escape, escape_kind, escape_else, raw, braces, close, interpolation, refusals, made, escapes, kinds: own }, written))
+        Ok((kinds, level, StringReader { name, prefix, flags, quotes, triple, more, text, escape, escape_kind, escape_else, raw, braces, close, interpolation, refusals, sigil: None, names: None, lead: None, quote_escape: None, made, escapes, kinds: own }, written))
+    }
+
+    /// `read R { … sigil D max M … }` (`StringReader::sigil`): a string whose templates open at `D`s and a `{`, as many
+    /// `D`s as before its quote (Kotlin's `$`, `$$"…"`, decision 0699), read as the lean parser's `string_literal`
+    /// reads one. `M` is 2. Its masks before the regions, `Q` its quote, `E` its escape, `O` and `C` the
+    /// interpolation's:
+    ///
+    /// ```text
+    /// mask esc0       = D & escaped(E)                   # a `D` an escape passes, and the escapes after it
+    /// mask bs         = E & ~prev(esc0)
+    /// mask esc_dollar = D & escaped(bs)
+    /// mask Q_c        = Q & ~escaped(bs)                 # a closer
+    /// mask i_open     = D & next(O) & ~escaped(bs) & ~prev(esc_dollar)                 # a template
+    /// mask i_open2    = D & next(D) & next(O, 2) & ~escaped(bs) & ~prev(esc_dollar)    # one of two `D`s
+    /// mask q2         = prev(D) & prev(D, 2)             # a quote after two `D`s
+    /// mask Q3         = Q & next(Q) & next(Q, 2)         # a triple: no escapes
+    /// mask Q3_c       = Q3 & ~next(Q, 3)                 # its closer: the last three of a run
+    /// x3   = Q3 & ~q2 bytes 3 .. Q3_c bytes 3 or i_open bytes 2      # each closes over its template's `{`
+    /// x1   = Q & ~Q3 & ~q2 .. Q_c or i_open bytes 2
+    /// x3_2 = Q3 & q2 bytes 3 .. Q3_c bytes 3 or i_open2 bytes 3
+    /// x1_2 = Q & ~Q3 & q2 .. Q_c or i_open2 bytes 3
+    /// tx1 = C .. Q_c or i_open bytes 2 resumes x1        # each's tail, at its template's `}`
+    /// …
+    /// ```
+    ///
+    /// After the regions, the walk's masks of its pieces (`body`, its `D`s, its names, a triple's quotes) and its tokens
+    /// (`sigil_tokens`). Its refusals are the grammar's escapes, of these masks. Its templates nest by the regions' nest
+    /// (`nests O .. C`), else by its interpolation's level. Its kinds are regions as any other: a string one record
+    /// from its opener to its last closer, each tail its string's (decisions 0600, 0621), as the lean lexer reads a
+    /// string one token; its pieces tier 2's.
+    #[allow(clippy::too_many_arguments)]
+    fn sigil_reader(&mut self, name: String, hidden: &str, q: String, e: String, (d, m): (String, u8), more: Option<String>, text: String, close: String, i: Interpolation, names: Option<(String, String, String, String)>, lead: Option<String>, quote_escape: Option<(String, String)>, lv: Option<RegionLevel>) -> R<(Vec<Region>, Option<RegionLevel>, StringReader, Vec<Tok>)> {
+        let _ = hidden;
+        if m != 2 {
+            return Err(format!("reader {name}: a sigil of at most 2 before the quote is read, not of {m}"));
+        }
+        let Some((_, f, _, w)) = &names else { return Err(format!("reader {name}: with a sigil, a template's `name`")) };
+        let (o, c) = (i.open.clone(), i.close.clone());
+        let x: String = q.chars().next().unwrap_or('q').to_string();
+        let fill = |t: &str| t.replace("{Q}", &q).replace("{E}", &e).replace("{D}", &d).replace("{O}", &o).replace("{C}", &c).replace("{F}", f).replace("{W}", w).replace("{x}", &x);
+        let before = fill(
+            "mask esc0 = {D} & escaped({E})\nmask bs = {E} & ~prev(esc0)\nmask esc_dollar = {D} & escaped(bs)\nmask {Q}_c = {Q} & ~escaped(bs)\nmask i_open = {D} & next({O}) & ~escaped(bs) & ~prev(esc_dollar)\nmask i_open2 = {D} & next({D}) & next({O}, 2) & ~escaped(bs) & ~prev(esc_dollar)\nmask q2 = prev({D}) & prev({D}, 2)\nmask {Q}3 = {Q} & next({Q}) & next({Q}, 2)\nmask {Q}3_c = {Q}3 & ~next({Q}, 3)\n",
+        );
+        self.before.extend(parse(&before)?);
+        let region_of = |t: &str| -> R<Region> {
+            let mut p = P { t: lex(t)?, i: 0, regions: vec![], before: vec![], after: vec![], classed: vec![], pair_sets: vec![], classes: vec![], checks: vec![], part_checks: vec![], readers: vec![] };
+            let kind = p.ident()?;
+            p.want_p("=")?;
+            let opener = p.expr()?;
+            let opens = if p.eat_kw("bytes") { p.int()? } else { 1 };
+            p.want_p("..")?;
+            let closer = p.expr()?;
+            p.region_rest(kind, opener, opens, closer)
+        };
+        let mut kinds = Vec::new();
+        for t in [
+            "{x}3 = {Q}3 & ~q2 bytes 3 .. {Q}3_c bytes 3 or i_open bytes 2",
+            "{x}1 = {Q} & ~{Q}3 & ~q2 .. {Q}_c or i_open bytes 2",
+            "{x}3_2 = {Q}3 & q2 bytes 3 .. {Q}3_c bytes 3 or i_open2 bytes 3",
+            "{x}1_2 = {Q} & ~{Q}3 & q2 .. {Q}_c or i_open2 bytes 3",
+            "t{x}1 = {C} .. {Q}_c or i_open bytes 2 resumes {x}1",
+            "t{x}3 = {C} .. {Q}3_c bytes 3 or i_open bytes 2 resumes {x}3",
+            "t{x}1_2 = {C} .. {Q}_c or i_open2 bytes 3 resumes {x}1_2",
+            "t{x}3_2 = {C} .. {Q}3_c bytes 3 or i_open2 bytes 3 resumes {x}3_2",
+        ] {
+            kinds.push(region_of(&fill(t))?);
+        }
+        let after = fill(concat!(
+            "mask o_t = o_t{x}1 | o_t{x}3 | o_t{x}1_2 | o_t{x}3_2\n",
+            "mask f_t = f_t{x}1 | f_t{x}3 | f_t{x}1_2 | f_t{x}3_2\n",
+            "mask o_str = o_{x}1 | o_{x}3 | o_{x}1_2 | o_{x}3_2\n",
+            "mask f_str = f_{x}1 | f_{x}3 | f_{x}1_2 | f_{x}3_2 | f_t\n",
+            // A triple's bytes after its opener, and a triple's tail's after its `}`: no escape in them.
+            "mask rbody2 = f_{x}3_2 & ~o_{x}3_2 & ~prev(o_{x}3_2) & ~prev(o_{x}3_2, 2) | f_t{x}3_2 & ~o_t{x}3_2\n",
+            "mask rbody = f_{x}3 & ~o_{x}3 & ~prev(o_{x}3) & ~prev(o_{x}3, 2) | f_t{x}3 & ~o_t{x}3 | rbody2\n",
+            "mask body2 = f_{x}1_2 & ~o_{x}1_2 | f_t{x}1_2 & ~o_t{x}1_2 | rbody2\n",
+            "mask body = f_{x}1 & ~o_{x}1 | f_t{x}1 & ~o_t{x}1 | rbody | body2\n",
+            "mask s_word = body & {W}\n",
+            "mask s_dollar = body & {D} & ~escaped(bs) & ~prev(esc_dollar)\n",
+            // One sigil's strings: `D` and a name; a `D` before none; a run of `D`s before a template, each `D` a
+            // piece of its own, else the run one piece (runs of up to four told apart).
+            "mask s1 = s_dollar & ~body2\n",
+            "mask id_dollar = s1 & next({F})\n",
+            "mask id_last = s_word & ~next(s_word)\n",
+            "mask lone = s1 & ~next({F})\n",
+            "mask d_start = {F} | {O}\n",
+            "mask t_run = s1 & (next(d_start) | next({D}) & next(d_start, 2) | next({D}) & next({D}, 2) & next(d_start, 3) | next({D}) & next({D}, 2) & next({D}, 3) & next(d_start, 4))\n",
+            "mask d_run = lone & ~next({O}) & ~t_run\n",
+            "mask lone1 = lone & ~d_run\n",
+            "mask d_first = d_run & ~prev(d_run)\n",
+            "mask d_last = d_run & ~next(d_run)\n",
+            // Two sigils' strings: a run of two or more before a template is its extra `D`s, each a piece, and the
+            // template's two; any other run one piece.
+            "mask s2 = s_dollar & body2\n",
+            "mask id2 = s2 & next({D}) & next({F}, 2)\n",
+            "mask id2l = s2 & prev(s2) & next({F})\n",
+            "mask extra2 = s2 & next({D}) & next({D}, 2) & (next(d_start, 3) | next({D}, 3) & next(d_start, 4))\n",
+            "mask d_run2 = s2 & ~extra2 & ~id2 & ~id2l & ~i_open2 & ~prev(i_open2)\n",
+            "mask d2_first = d_run2 & ~prev(d_run2)\n",
+            "mask d2_last = d_run2 & ~next(d_run2)\n",
+            "mask id_any = id_dollar | id2l\n",
+            "mask id_name = fill(prev(id_any), prev(id_last))\n",
+            // `\\`, `D` and the quote in a one-line string: the lean parser ends the string at that quote.
+            "mask esc_q_at = body & ~rbody & next(esc_dollar & next({Q}))\n",
+            "mask gap_byte = body & ~id_name & ~id_dollar & ~lone & ~s2\n",
+            // A triple's text runs through a run of quotes or to a template: each run a piece, to the run's last quote.
+            "mask r_q = rbody & {Q} & ~next({Q})\n",
+            "mask r_dol = id_dollar | lone | s2\n",
+            "mask r_lead = rbody & {Q}3 & next({Q}, 3)\n",
+            "mask r_x = rbody & ~r_dol & ~id_name & ~r_lead\n",
+            "mask r_start = r_x & (~prev(r_x) | prev(r_q))\n",
+            "mask r_end = r_x & ~next(r_x)\n",
+        ));
+        let made: Vec<String> = after.lines().filter_map(|l| l.strip_prefix("mask ")).filter_map(|l| l.split_whitespace().next()).map(str::to_owned).collect();
+        let written = lex(&after)?;
+        let own = kinds.iter().map(|k| k.kind.clone()).collect();
+        let rd = StringReader { name, prefix: None, flags: Vec::new(), quotes: vec![q], triple: true, more, text, escape: e, escape_kind: String::new(), escape_else: String::new(), raw: None, braces: None, close, interpolation: Some(i), refusals: Vec::new(), sigil: Some((d, m)), names, lead, quote_escape, made, escapes: Vec::new(), kinds: own };
+        Ok((kinds, lv, rd, written))
+    }
+
+    /// The tokens of a `token K = start E read R` of a sigil's reader (`sigil_reader`): the string's, in parts, its
+    /// closer its own (`K`); the tail's (`interpolation`'s `J`), its closers the string's quote's.
+    fn sigil_tokens(rd: &StringReader) -> String {
+        let lit = kind_lit;
+        let x: String = rd.quotes[0].chars().next().unwrap_or('q').to_string();
+        let q = &rd.quotes[0];
+        let Some(i) = &rd.interpolation else { return String::new() };
+        let parts = |head: bool| -> String {
+            let mut v = String::new();
+            if let (true, Some(m)) = (head, &rd.more) {
+                v.push_str(&format!("  {} = prev(o_{x}3 | o_{x}3_2) bytes 2\n", lit(m)));
+            }
+            v.push_str(&format!("  {} = r_start last r_q | r_end\n", lit(&rd.text)));
+            if let Some(l) = &rd.lead {
+                v.push_str(&format!("  {} = r_lead bytes 1\n", lit(l)));
+            }
+            if let Some((k, _, j, _)) = &rd.names {
+                v.push_str(&format!("  {} = id_dollar bytes 1\n  {} = prev(id_any) last id_last\n", lit(k), lit(j)));
+            }
+            v.push_str(&format!("  {t} = lone1 bytes 1\n  {t} = d_first last d_last\n", t = lit(&rd.text)));
+            if let Some((k, l)) = &rd.quote_escape {
+                v.push_str(&format!("  {} = esc_q_at & ~prev(gap_byte) bytes 2\n  {} = esc_q_at & prev(gap_byte) bytes 2\n", lit(k), lit(l)));
+            }
+            if let Some((k, ..)) = &rd.names {
+                v.push_str(&format!("  {} = id2 bytes 2\n", lit(k)));
+            }
+            v.push_str(&format!("  {t} = extra2 bytes 1\n  {t} = d2_first last d2_last\n", t = lit(&rd.text)));
+            v
+        };
+        let opens = format!("  {o} = i_open bytes 2\n  {o} = i_open2 bytes 3\n", o = lit(&i.open_kind));
+        let mut out = format!(" read {x}1 | {x}3 | {x}1_2 | {x}3_2 parts {{\n{}}} else {} closes {{\n{opens}}}\n", parts(true), lit(&rd.text));
+        out.push_str(&format!(
+            "token {} = start o_t read t{x}1 | t{x}3 | t{x}1_2 | t{x}3_2 parts {{\n{}}} else {} closes {{\n  {c} = {q}_c & prev(f_t{x}1 | f_t{x}1_2) bytes 1\n  {c} = {q}3_c & prev(f_t{x}3 | f_t{x}3_2) bytes 3\n{opens}}}\n",
+            lit(&i.close_kind),
+            parts(false),
+            lit(&rd.text),
+            c = lit(&rd.close),
+        ));
+        out
     }
 
     /// The tokens of a `token K = start E read R` of string reader `rd` (`StringReader`), as text: its string's token
     /// in parts, from its prefix, of each kind its reader makes but the tails; the tails' token (`interpolation`'s
     /// `J`), which goes on as the string's text after an interpolation's code; the spec's; the conversion's.
     fn reader_tokens(rd: &StringReader, kinds: &[Region]) -> String {
+        if rd.sigil.is_some() {
+            return Self::sigil_tokens(rd);
+        }
         let lit = kind_lit;
         let quotes = rd.quotes.join(" | ");
         let of = |pick: &dyn Fn(&Region) -> bool, pre: &str, sep: &str| -> String { kinds.iter().filter(|k| k.kind != "spec" && rd.kinds.contains(&k.kind) && pick(k)).map(|k| format!("{pre}{}", k.kind)).collect::<Vec<_>>().join(sep) };
@@ -3528,9 +3778,10 @@ impl P {
                     // The mark's token is a token of the choices: no `~`, no `end`; an `end` only in
                     // the last element. The one before (`after`) has no `end`; a `~` there holds
                     // where no token comes before too (the file's first).
-                    let special = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..)));
+                    let special = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Reads(_) | TokenElem::Keeps(_)));
                     let ends = |c: &[TokenElem]| c.contains(&TokenElem::End);
-                    if special(&seq[0]) || ends(&before) || seq[..seq.len() - 1].iter().any(|c| ends(c)) {
+                    let special_reads = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Reads(_) | TokenElem::Keeps(_)));
+                    if special(&seq[0]) || ends(&before) || special_reads(&before) || seq[..seq.len() - 1].iter().any(|c| ends(c)) {
                         return self.err("a mark's token of kinds and words, and `end` only last");
                     }
                     let mut next = Vec::new();

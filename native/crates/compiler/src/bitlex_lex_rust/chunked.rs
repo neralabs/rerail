@@ -155,18 +155,18 @@ fn instrument(body: &str) -> Result<String, String> {
             let a = inner.strip_prefix("if ").and_then(|r| r.strip_suffix(" {")).ok_or_else(|| format!("no `if A {{` after `if depth > 0`: {inner}"))?;
             let ipad = &lines[i + 1][..lines[i + 1].len() - inner.len()];
             let b = lines[i + 2..].iter().find_map(|m| m.strip_prefix(ipad).and_then(|r| r.strip_prefix("} else if ")).and_then(|r| r.strip_suffix(" {"))).ok_or("no `} else if B {`")?;
-            let _ = writeln!(out, "{pad}if depth == 0 && ({a} || {b}) {{\n{pad}    reads.bottom = true;\n{pad}}}");
+            let _ = writeln!(out, "{pad}if NOTE && depth == 0 && ({a} || {b}) {{\n{pad}    reads.bottom = true;\n{pad}}}");
         }
         if t == "match opened {" {
-            let _ = writeln!(out, "{pad}match opened_read(reads, &nest, depth, opened) {{");
+            let _ = writeln!(out, "{pad}match if NOTE {{ opened_read(reads, &nest, depth, opened) }} else {{ opened }} {{");
             continue;
         }
-        let l = l.replace("(template == ", "(at_bottom(reads, depth, template) && template == ");
+        let l = l.replace("(template == ", "((!NOTE || at_bottom(reads, depth, template)) && template == ");
         let _ = writeln!(out, "{l}");
         if t == "depth += 1;" {
-            let _ = writeln!(out, "{pad}reads.high = reads.high.max(depth);");
+            let _ = writeln!(out, "{pad}if NOTE {{\n{pad}    reads.high = reads.high.max(depth);\n{pad}}}");
         } else if t == "depth -= 1;" {
-            let _ = writeln!(out, "{pad}reads.low = reads.low.min(depth);");
+            let _ = writeln!(out, "{pad}if NOTE {{\n{pad}    reads.low = reads.low.min(depth);\n{pad}}}");
         }
     }
     // Every write of a record is one pass 2 alone makes.
@@ -215,7 +215,7 @@ fn region_entries(body: &str) -> Result<Vec<(usize, usize, usize, usize)>, Strin
         let a = body.find(&head).ok_or_else(|| format!("row {row}'s arm"))? + head.len();
         let z = a + body[a..].find("\n                }\n").ok_or("the arm's end")?;
         let arm = &body[a..z];
-        let from = ["wfirst_bit(n, s + ", "let mut q = s + "].iter().filter_map(|f| arm.find(f).map(|i| i + f.len())).chain(arm.find("first_bit(n, base, ").and_then(|i| arm[i..].find(", s + ").map(|j| i + j + 6))).min().ok_or_else(|| format!("row {row}: no closer search"))?;
+        let from = ["wfirst_bit(n, s + ", "sclose(n, src, s + ", "let mut q = s + "].iter().filter_map(|f| arm.find(f).map(|i| i + f.len())).chain(arm.find("first_bit(n, base, ").and_then(|i| arm[i..].find(", s + ").map(|j| i + j + 6))).min().ok_or_else(|| format!("row {row}: no closer search"))?;
         let k: usize = arm[from..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().map_err(|_| format!("row {row}: its closer's offset"))?;
         let levels = arm.find("if lv == ").and_then(|i| arm[i + 9..].chars().take_while(char::is_ascii_digit).collect::<String>().parse::<usize>().ok()).unwrap_or(0);
         for lv in 0..=levels {
@@ -238,9 +238,75 @@ pub(super) fn with_chunks(out: String, reader: Option<&ReaderNest>) -> String {
         None => chunked_nest(&out),
     };
     match t {
-        Ok(t) => out + &t,
+        Ok(t) => one_loop(&out).unwrap_or(out) + &t,
         Err(_) => out,
     }
+}
+
+/// `out` with its serial lexer (`lex_on`) the token loop from the middle (`lex_range`) run from the file's first byte
+/// to its end, as the lean lexer has one loop: the loop is written once. A test build keeps the loop with its checks of
+/// the regions' walk (`lex_walked`), and checks that the two write the same records.
+fn one_loop(out: &str) -> Option<String> {
+    // The loop's head: the stage 1 form's (`src` alone), or the form that reads its blocks' bytes (`src` and `n`), from
+    // the doc and attribute lines before it.
+    let short = "/// `src`'s records.\nunsafe fn lex_on(src: &[u8]) -> Lexed {\n";
+    let long = "unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {\n";
+    let (head, sig, n_arg, n_let) = if out.matches(short).count() == 1 {
+        (short.to_owned(), "src: &[u8]", "", "    let n = src.len();\n")
+    } else if out.matches(long).count() == 1 {
+        let f = out.find(long)?;
+        let mut at = f;
+        while at > 0 {
+            let prev = out[..at - 1].rfind('\n').map_or(0, |i| i + 1);
+            if !(out[prev..at].starts_with("///") || out[prev..at].starts_with("#[")) {
+                break;
+            }
+            at = prev;
+        }
+        (out[at..f + long.len()].to_owned(), "src: &[u8], n: usize", "n, ", "")
+    } else {
+        return None;
+    };
+    let w_arg = if n_arg.is_empty() { "" } else { ", n" };
+    let serial = format!(
+        r#"/// `src`'s records, as the lean lexer's: the token loop (`lex_range`) from the file's first byte to its end.
+#[inline(always)]
+unsafe fn lex_on({sig}) -> Lexed {{
+{n_let}    let mut s1 = Stage1::new(n.div_ceil(64));
+    let mut st1 = stage1_at(src, {n_arg}&mut s1, 0);
+    let mut recs: Vec<Rec> = Vec::with_capacity(n + 1);
+    let mut extras: Vec<Rec> = Vec::new();
+    let (mut e, mut refused, mut len) = (Entry::START, false, 0usize);
+    let mut reads = Reads::NONE;
+    // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
+    unsafe {{ lex_range::<true, false, false>(src, {n_arg}&mut e, &mut st1, &mut s1, usize::MAX, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) }};
+    // SAFETY: `len` records written.
+    unsafe {{ recs.set_len(len) }};
+    if !refused {{
+        finish(src, {n_arg}&e, &mut refused);
+    }}
+    let lx = Lexed {{ recs, extras, refused }};
+    // The loop with its checks of the regions' walk writes the same records.
+    #[cfg(feature = "test-hooks")]
+    {{
+        let w = unsafe {{ lex_walked(src{w_arg}) }};
+        assert_eq!(w.refused, lx.refused, "the walked loop refuses as the loop does");
+        if !w.refused {{
+            let same = |a: &[Rec], b: &[Rec]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x.start, x.last, x.code) == (y.start, y.last, y.code));
+            assert!(same(&w.recs, &lx.recs), "the walked loop's records are the loop's");
+            assert!(same(&w.extras, &lx.extras), "the walked loop's extras are the loop's");
+        }}
+    }}
+    lx
+}}
+
+/// `src`'s records by the token loop with its checks of the regions' walk: a test build's.
+#[cfg(feature = "test-hooks")]
+#[allow(dead_code)]
+unsafe fn lex_walked({sig}) -> Lexed {{
+"#
+    );
+    Some(out.replacen(&head, &serial, 1))
 }
 
 /// What a token loop's chunked form needs of its string reader (`read R { … }`, decision 0698), whose state is its nest:
@@ -462,10 +528,15 @@ fn with_n(t: &str) -> String {
     for name in ["lex_range", "finish", "stage1_at", "code_entry", "lanes_from", "chunk_ends", "summaries", "serial_entries", "lex_chunked"] {
         t = t.replace(&format!("fn {name}(src: &[u8],"), &format!("fn {name}(src: &[u8], n: usize,"));
         t = t.replace(&format!("fn {name}<const WRITE: bool, const ONE: bool>(src: &[u8],"), &format!("fn {name}<const WRITE: bool, const ONE: bool>(src: &[u8], n: usize,"));
+        // The loop's notes of the nest a const parameter too (decision 0703 step 56).
+        t = t.replace(&format!("fn {name}<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &[u8],"), &format!("fn {name}<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &[u8], n: usize,"));
         t = t.replace(&format!(" {name}(src, "), &format!(" {name}(src, n, "));
         t = t.replace(&format!("({name}(src, "), &format!("({name}(src, n, "));
         for g in ["false, false", "false, true", "true, false", "true, true"] {
             t = t.replace(&format!("{name}::<{g}>(src, "), &format!("{name}::<{g}>(src, n, "));
+            for h in ["false", "true"] {
+                t = t.replace(&format!("{name}::<{g}, {h}>(src, "), &format!("{name}::<{g}, {h}>(src, n, "));
+            }
         }
     }
     let t: String = t.lines().filter(|l| l.trim() != "let n = src.len();").map(|l| format!("{l}\n")).collect();
@@ -1681,10 +1752,11 @@ struct Force {
 
 /// The token loop (`lex_on`'s, the product's) from `e` to block `to`: `e` where the next token starts after it, its
 /// records written where `WRITE` (pass 2) from `*len_io`, counted where not (pass 1), and its reads of the nest below
-/// its entry in `reads`. Its first token `force` where given; only that one where `ONE`.
+/// its entry in `reads` where `NOTE` (a lane's: the serial run and pass 2 note none). Its first token `force` where
+/// given; only that one where `ONE`.
 #[inline(always)]
 #[allow(unused_variables, unused_assignments, unused_mut, unused_labels, clippy::all)]
-unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entry, mut st1: &mut Stage1Run, mut s1: &mut Stage1, to: usize, refused_io: &mut bool, out: *mut Rec, len_io: &mut usize, extras: &mut Vec<Rec>, reads: &mut Reads, force: Option<Force>) {
+unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &[u8], e: &mut Entry, mut st1: &mut Stage1Run, mut s1: &mut Stage1, to: usize, refused_io: &mut bool, out: *mut Rec, len_io: &mut usize, extras: &mut Vec<Rec>, reads: &mut Reads, force: Option<Force>) {
     let mut force = force;
     let n = src.len();
     let nw = n.div_ceil(64);
@@ -1796,7 +1868,7 @@ fn lanes_from(src: &[u8], s1: &mut Stage1, st1: &mut Stage1Run, starts: &[Entry]
         enter_cond(&mut e, &mut reads, cond);
         let (mut refused, mut len) = (false, 0usize);
         // SAFETY: no record written (`WRITE` false).
-        unsafe { lex_range::<false, false>(src, &mut e, st1, s1, to, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+        unsafe { lex_range::<false, false, true>(src, &mut e, st1, s1, to, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
         // It read the kind of a level it entered with none: one lane for each kind, not this one.
         if let Some(d) = reads.kind_of {
             for &kind in split_kinds(k[d], &reads) {
@@ -1918,7 +1990,7 @@ fn chunk_ends(src: &[u8], s1: &mut Stage1, from: usize, to: usize) -> Summary {
             let mut first = Entry::START;
             first.at = p;
             // SAFETY: no record written (`WRITE` false).
-            unsafe { lex_range::<false, true>(src, &mut first, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+            unsafe { lex_range::<false, true, true>(src, &mut first, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
             if !refused && first.at > start && first.at <= end && !ends.contains(&first.at) {
                 ends.push(first.at);
                 if !starts.iter().any(|x| x.at == first.at) {
@@ -1946,7 +2018,7 @@ fn chunk_ends(src: &[u8], s1: &mut Stage1, from: usize, to: usize) -> Summary {
         let mut reads = Reads::NONE;
         let mut extras = Vec::new();
         // SAFETY: no record written (`WRITE` false).
-        unsafe { lex_range::<false, true>(src, &mut e, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, Some(Force { s, open, row, lv })) };
+        unsafe { lex_range::<false, true, true>(src, &mut e, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, Some(Force { s, open, row, lv })) };
         if refused || seen.contains(&e.at) {
             continue;
         }
@@ -1979,7 +2051,7 @@ pub fn serial_entries(src: &[u8], blocks: usize) -> Vec<(Entry, usize)> {
             let at = (e, len);
             let mut reads = Reads::NONE;
             // SAFETY: no record written (`WRITE` false).
-            unsafe { lex_range::<false, false>(src, &mut e, &mut st1, &mut s1, q + blocks.max(1), &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+            unsafe { lex_range::<false, false, false>(src, &mut e, &mut st1, &mut s1, q + blocks.max(1), &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
             out.push(());
             at
         })
@@ -2008,7 +2080,7 @@ pub fn lex_chunked(src: &[u8], blocks: usize) -> (Lexed, usize) {
         let mut len = recs.len();
         let mut reads = Reads::NONE;
         // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
-        unsafe { lex_range::<true, false>(src, &mut e, &mut st1, &mut s1, q + blocks, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
+        unsafe { lex_range::<true, false, false>(src, &mut e, &mut st1, &mut s1, q + blocks, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
         // SAFETY: `len` records written.
         unsafe { recs.set_len(len) };
         if refused {
@@ -2021,6 +2093,21 @@ pub fn lex_chunked(src: &[u8], blocks: usize) -> (Lexed, usize) {
     (Lexed { recs, extras, refused }, again)
 }
 "#;
+
+/// `out` with its serial lexer's loop (`lex_on`'s, a token loop that reads its blocks' bytes) the token loop from the
+/// middle (`lex_range`, `chunked_lean`'s) from block 0 to the file's last: the loop is written once.
+pub(super) fn lean_one_loop(out: &str) -> Option<String> {
+    let f = out.find("unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {\n")?;
+    let from = "    // No token starts before `at`.\n    let mut at = 0usize;\n    let mut b = 0usize;\n    'tokens: while b < nw {\n";
+    let a = f + out[f..].find(from)?;
+    let close = "\n    }\n    // SAFETY: `len` records written.";
+    let z = a + out[a..].find(close)? + "\n    }\n".len();
+    if !out.contains("unsafe fn lex_range<const WRITE: bool>(src: &[u8], n: usize, mut at: usize, to: usize, refused: &mut bool, out: *mut Rec, len: &mut usize, extras: &mut Vec<Rec>) -> usize {") {
+        return None;
+    }
+    let call = "    // The token loop, a block at a time, from the file's first byte to its end.\n    // SAFETY: `out` has room for a record a byte of the file.\n    unsafe { lex_range::<true>(src, n, 0, nw, &mut refused, out, &mut len, &mut extras) };\n";
+    Some(format!("{}{call}{}", &out[..a], &out[z..]))
+}
 
 /// Lexing from the middle for a token loop that reads its blocks' bytes (rr's): `lex_on`'s block as a function
 /// (`lex_block`, its writes on in pass 2 alone), each region's end from inside it (`enters`), and the three passes.

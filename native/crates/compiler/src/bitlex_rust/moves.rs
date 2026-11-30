@@ -1767,6 +1767,54 @@ fn ifs_and_whiles(b: &mut Block) {
     }
 }
 
+/// The moves every arm of a decision that goes on ends with, once after it, as the lean parser writes the `->` and the
+/// body after `when_entry`'s conditions once: an arm that refuses, breaks or returns goes on to none of them.
+pub(crate) fn common_tails(b: &mut Block) {
+    fn ends(x: &Block) -> bool {
+        match x.last() {
+            Some(Op::Refuse | Op::Break | Op::Goto(_)) => true,
+            Some(Op::Line(l)) => l.lines().last().is_some_and(|l| {
+                let l = l.trim();
+                l.starts_with("return ") || l.starts_with("continue") || l.starts_with("break")
+            }),
+            _ => false,
+        }
+    }
+    blocks(b, &mut |x| {
+        let mut i = 0;
+        while i < x.len() {
+            let mut bodies: Vec<&mut Block> = match &mut x[i] {
+                Op::If { arms, els: Some(e) } => arms.iter_mut().map(|(_, y)| y).chain(std::iter::once(e)).collect(),
+                Op::Match { arms, default, .. } => arms.iter_mut().map(|(_, y)| y).chain(std::iter::once(default)).collect(),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            bodies.retain(|y| !ends(y));
+            let shortest = bodies.iter().map(|y| y.len()).min().unwrap_or(0);
+            let mut n = 0;
+            // Each arm keeps a move of its own: one whose moves are all the tail is the same as the others, `joined`'s.
+            while bodies.len() >= 2 && n + 1 < shortest && bodies.iter().all(|y| y[y.len() - 1 - n] == bodies[0][bodies[0].len() - 1 - n]) {
+                n += 1;
+            }
+            if n == 0 {
+                i += 1;
+                continue;
+            }
+            let mut tail = Vec::new();
+            for (k, y) in bodies.into_iter().enumerate() {
+                let t = y.split_off(y.len() - n);
+                if k == 0 {
+                    tail = t;
+                }
+            }
+            x.splice(i + 1..i + 1, tail);
+            i += 1;
+        }
+    });
+}
+
 /// No `else` that does nothing, as the lean parser writes none: one whose moves all went (`marked`).
 fn no_empty_elses(b: &mut Block) {
     for op in b.iter_mut() {
@@ -1862,7 +1910,7 @@ fn shared_test_as_match(b: &mut Block) {
 }
 
 /// Whether `c` is one parenthesised test.
-fn one_group(c: &str) -> bool {
+pub(crate) fn one_group(c: &str) -> bool {
     c.starts_with('(') && c.ends_with(')') && {
         let mut depth = 0i32;
         c.char_indices().all(|(i, ch)| {

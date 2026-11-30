@@ -18,7 +18,11 @@ use super::{Rect, class_code, ident};
 
 /// `out` (tier 1's text) and, for a grammar the strata are written for, the strata after it.
 pub(super) fn with_strata(out: String, x: &super::Input<'_>) -> String {
-    let text = strata(x, &|f: &str| out.contains(f));
+    // A tier-1 function is found whatever its visibility: private, or public where another pass reads it.
+    let text = strata(x, &|f: &str| match f.strip_prefix("\nfn ") {
+        Some(rest) => ["\nfn ", "\npub fn ", "\npub(crate) fn "].iter().any(|v| out.contains(&format!("{v}{rest}"))),
+        None => out.contains(f),
+    });
     match text {
         Some(text) => out + &text,
         None => out,
@@ -2007,8 +2011,7 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
             Stmt::Skip(e) => skip = Some(match skip.take() { Some(s) => Expr::Or(Box::new(s), Box::new(e.clone())), None => e.clone() }),
             Stmt::Check { kind, .. } => {
                 let f = format!("check_{}", ident(kind));
-                // Private, or public where a long pass reads it (decision 0726).
-                if !has(&format!("\nfn {f}(b: &[u8]) -> Option<usize> {{")) && !has(&format!("\npub fn {f}(b: &[u8]) -> Option<usize> {{")) {
+                if !has(&format!("\nfn {f}(b: &[u8]) -> Option<usize> {{")) {
                     return Err(format!("`check {kind}`: no `{f}` in tier 1"));
                 }
                 let _ = writeln!(tests, "            if t.kind == {kind:?} && super::{f}(&src[t.start..]) != Some(t.end - t.start) {{\n                refused = true;\n            }}");
