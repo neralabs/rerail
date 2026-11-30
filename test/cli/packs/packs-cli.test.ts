@@ -208,21 +208,50 @@ describe("rerail packs add in a checkout", () => {
     expect(await addIn(project, ["./.rerail"], store)).toContain(`Added to ${basename(checkout)} already: web-client`);
   });
 
-  it("adds a pack kept in a checkout Rerail knows to that checkout's repository when run from a folder it does not know", async () => {
-    const home = temporaryHome();
-    const { checkout, repositoryKey } = recordedCheckout(home);
-    const folder = thirdPartyPack(checkout, "rerail-pack-web-client", "web-client");
-    renameSync(folder, join(checkout, ".rerail"));
-    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+  /**
+   * A set-up repository `web-client` that keeps its rules as a pack in its own `.rerail` folder, inside a folder
+   * Rerail does not know: run there, `rerail packs add ./web-client/.rerail` names it.
+   */
+  function repositoryInPlainFolder(home: string): { parent: string; checkout: string; repositoryKey: string } {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-parent-")));
+    homes.push(parent);
+    const checkout = join(parent, "web-client");
+    mkdirSync(checkout);
+    execFileSync("git", ["init", "-q"], { cwd: checkout });
+    renameSync(thirdPartyPack(checkout, "rerail-pack-web-client", "web-client"), join(checkout, ".rerail"));
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    try {
+      const { repositoryKey } = recordCheckout(database, checkout);
+      setUpRepository(database, repositoryKey, { packs: [] });
+      return { parent, checkout, repositoryKey };
+    } finally {
+      database.$client.close();
+    }
+  }
 
-    // Run from the folder holding the checkout, as `rerail packs add ./web-client/.rerail` is.
-    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`, "valid@0.1.0"], store);
+  it("adds a pack from a folder to the repository holding that folder, when run in a folder Rerail does not know", async () => {
+    const home = temporaryHome();
+    const { parent, checkout, repositoryKey } = repositoryInPlainFolder(home);
+
+    const text = await addIn(parent, ["./web-client/.rerail"], linkingPackStore(home, {}));
 
     expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
-    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client`);
-    expect(text).toContain(`  Not running: Rerail is not on in ${checkout}. \`rerail start\` there turns it on.`);
-    // A pack installed by name is in no checkout, so there is no repository to add it to.
-    expect(text).toContain(`Not added to a repository: valid. Rerail does not know ${dirname(checkout)}.`);
+    expect(text).toContain(`Rerail does not know ${parent}; ${join(checkout, ".rerail")} is in web-client:\n`
+      + "Added to web-client, for the whole repository: web-client\n");
+    expect(text).not.toContain("Not added");
+  });
+
+  it("names the packs it adds nowhere when run in a folder Rerail does not know, beside one from a folder it does", async () => {
+    const home = temporaryHome();
+    const { parent, checkout, repositoryKey } = repositoryInPlainFolder(home);
+    const outside = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+
+    const text = await addIn(parent, ["./web-client/.rerail", "valid@0.1.0", outside], store);
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
+    expect(text).toContain("Added to web-client, for the whole repository: web-client\n");
+    expect(text).toContain(`Not added to a repository: valid, conventions: Rerail does not know ${parent}.`);
   });
 
   it("does not add a pack kept in a set-up checkout from a coding agent's session run from a folder Rerail does not know", async () => {
@@ -312,7 +341,8 @@ describe("rerail packs add in a checkout", () => {
     const text = await addIn(dirname(checkout), [join(checkout, ".rerail"), join(worktree, ".rerail")], linkingPackStore(home, {}));
 
     expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["conventions", "web-client"], setUp: true });
-    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client, conventions. ${basename(checkout)} is set up with it now.`);
+    expect(text).toContain(`Rerail does not know ${dirname(checkout)}; ${join(checkout, ".rerail")} and ${join(worktree, ".rerail")} are in ${basename(checkout)}:\n`
+      + `Added to ${basename(checkout)}, for the whole repository: web-client, conventions. ${basename(checkout)} is set up with it now.`);
     expect(text).toContain(`  Not running: Rerail is not on in ${checkout}. \`rerail start\` there turns it on.`);
     expect(text).toContain(`  Not running: Rerail is not on in ${worktree}. \`rerail start\` there turns it on.`);
     expect(text).not.toContain("Not added");
