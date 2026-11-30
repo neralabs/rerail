@@ -7,7 +7,7 @@ import { codeRuleSchema, defaultRerailDatabasePath, sessionStartNote, type Adapt
 import { CLOUD_PROMPT_NOT_CAPTURED } from "../../../src/hosts/cursor/cursor-cloud-session.js";
 import { markCursorCloud } from "../../../src/hosts/cursor/cursor-cloud.js";
 import { CURSOR_FOLLOWUP_LOOP_LIMIT, handleCursorEvent, runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
-import type { HookInput, HookOptions, HookOutput } from "../../../src/harness/index.js";
+import { withSessionLock, type HookInput, type HookOptions, type HookOutput } from "../../../src/harness/index.js";
 import { answering, scriptedLoop, temporaryDirectories } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -308,6 +308,54 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
       results.push(...loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : [])));
     }
     expect(results).toEqual(paths.map((_, index) => `t${index}`));
+  });
+
+  // Such failures pair and forget their call in one step under the session's lock, so two that run side by side
+  // while the daemon is not reading never both take the latest call's id.
+  it("gives parallel id-less failures of the same tool and input that leave their events the ids of both calls", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    for (const id of ["t1", "t2"]) await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: id }, untakenLoop(), storage);
+    const loops = [untakenLoop(), untakenLoop()];
+    await Promise.all(loops.map(async loop => await handleCursorEvent(failure("missing.ts"), loop, storage)));
+    const results = loops.flatMap(loop => loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : [])));
+    expect(results.sort()).toEqual(["t1", "t2"]);
+  });
+
+  // A hook the daemon answers holds the session's lock through its run: such a failure then pairs without the lock and
+  // leaves its event all the same, and forgets its call once the lock is free.
+  it("leaves the event of an id-less failure whose session's lock another hook holds, paired with its call", { timeout: 20_000 }, async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: "t1" }, untakenLoop(), storage);
+    const taken = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holding = withSessionLock(storage, "cursor", "failing-session", async () => {
+      taken.resolve();
+      await release.promise;
+    });
+    let settled = false;
+    try {
+      await taken.promise;
+      const loop = untakenLoop();
+      const answered = handleCursorEvent(failure("missing.ts"), loop, storage).finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => {
+        expect(loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : []))).toEqual(["t1"]);
+      }, { timeout: 10_000 });
+      // The event is left while the lock is still held: the hook waits for it only to forget its call (`leftAnswer`).
+      expect(settled).toBe(false);
+      release.resolve();
+      expect(await answered).toEqual({});
+    } finally {
+      release.resolve();
+      await holding;
+    }
+    // The call is forgotten: a later failure of the same Read matches no open call.
+    const later = daemonLoop();
+    await handleCursorEvent(failure("missing.ts"), later, storage);
+    expect(later.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : []))).toEqual([expect.stringMatching(/^unpaired-/u)]);
   });
 });
 
