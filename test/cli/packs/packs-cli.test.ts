@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { packAddSpec, runPacksCommand } from "../../../src/cli/packs-cli.js";
 import { addAttachment, listRepositories, openRerailDatabase, recordCheckout, setUpRepository, shellWord } from "../../../src/engine/index.js";
@@ -381,6 +382,31 @@ describe("rerail packs add in a checkout", () => {
     expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: conventions`);
   });
 
+  it("still lists the packs it installed when the database keeps it from adding them, then fails saying so", { timeout: 30_000 }, async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const output: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
+      output.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process, "cwd").mockReturnValue(checkout);
+    // Another Rerail process holds the write lock past the connection's busy wait.
+    const writer = new Database(join(home, "rerail.sqlite"));
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      await expect(runPacksCommand(["add", folder], () => "usage", linkingPackStore(home, {})))
+        .rejects.toThrow(/^Not added to a repository: database is locked\. The pack is installed: run `rerail packs add` again/u);
+      writer.exec("ROLLBACK");
+    } finally {
+      writer.close();
+    }
+
+    expect(output.join("")).toContain(`rerail-pack-conventions@1.0.0 was installed from the folder ${folder}, not from npm, and Rerail has not reviewed it.`);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+  });
+
   it("adds a pack to the repository when run in a linked worktree of a checkout Rerail knows", async () => {
     const home = temporaryHome();
     const { checkout, repositoryKey } = recordedCheckout(home);
@@ -564,6 +590,21 @@ describe("rerail packs recommend's last lines", () => {
     // python is added but not installed: the command installs it, and adds acmego from its folder.
     expect(text).toMatch(new RegExp(`\\nTo turn on acmego, python, run in this repository: ${literal(`rerail packs add ${typed(folder)} ${typed(`python@${pythonVersion}`)}`)}\\n$`, "u"));
     expect(text).not.toContain("rerail packs add @acme");
+  });
+
+  it("gives Rerail's own pack installed from a folder by its folder, at the version npm offers too", { timeout: 30_000 }, async () => {
+    const root = pythonRepository();
+    const home = temporaryHome();
+    const folder = repositoryPath("packs", "python");
+    installPackDirectory(folder, "python", home);
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    setUpRepository(database, recordCheckout(database, root).repositoryKey, { packs: [] });
+    database.$client.close();
+
+    const text = await packsOutput(["recommend", "--repo", root], directoryPackStore(repositoryPath("packs"), ["python"], home));
+
+    // npm's copy is the one discovery offers; running `python@<version>` would replace the folder's.
+    expect(text).toMatch(new RegExp(`\\nTo turn on python, run in this repository: ${literal(`rerail packs add ${typed(folder)}`)}\\n$`, "u"));
   });
 });
 

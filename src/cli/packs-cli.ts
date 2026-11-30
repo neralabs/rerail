@@ -257,11 +257,19 @@ function otherPackLines(discovery: PackDiscovery): string[] {
 /**
  * The `rerail packs add` argument for `found`, as one word of the person's shell: the folder or tarball a pack was
  * installed from, the version installed, so adding it to a repository changes no version (`rerail packs update`
- * does), or else the version suggested.
+ * does), or else the version suggested. `installedFrom` maps each installed package to the folder or tarball it came
+ * from: discovery offers npm's copy of a pack whose installed version is no newer, and that copy has none.
  */
-function packAddArgument(found: DiscoveredPack): string {
-  const argument = found.pack.localSource?.path ?? `${rulePackShortName(found.packageName)}@${found.installed ?? found.version}`;
+function packAddArgument(found: DiscoveredPack, installedFrom: ReadonlyMap<string, string>): string {
+  const argument = (found.installed === null ? undefined : installedFrom.get(found.packageName))
+    ?? found.pack.localSource?.path ?? `${rulePackShortName(found.packageName)}@${found.installed ?? found.version}`;
   return shellWord(process.platform === "win32" ? "powershell" : "posix", clean(argument));
+}
+
+/** The folder or tarball each pack installed in `home` came from, by its package; packs from npm are left out. */
+function installedSources(home: string): ReadonlyMap<string, string> {
+  return new Map([...loadRuleCatalog(home).packs.values()]
+    .flatMap(pack => (pack.packageName === null || pack.localSource === undefined ? [] : [[pack.packageName, pack.localSource.path] as const])));
 }
 
 /**
@@ -269,9 +277,12 @@ function packAddArgument(found: DiscoveredPack): string {
  * every one is installed and added. In a checkout Rerail knows, `rerail packs add` installs a pack and adds it to the
  * repository, so one command does both. Anywhere else it only installs, and `rerail start`'s set-up adds them.
  */
-function recommendNextSteps(recommended: readonly DiscoveredPack[], here: WorkspacePacks): string[] {
+function recommendNextSteps(recommended: readonly DiscoveredPack[], here: WorkspacePacks, home: string): string[] {
   const names = (packs: readonly DiscoveredPack[]): string => packs.map(found => clean(found.pack.id)).join(", ");
-  const command = (packs: readonly DiscoveredPack[]): string => `rerail packs add ${packs.map(packAddArgument).join(" ")}`;
+  const command = (packs: readonly DiscoveredPack[]): string => {
+    const installedFrom = installedSources(home);
+    return `rerail packs add ${packs.map(found => packAddArgument(found, installedFrom)).join(" ")}`;
+  };
   if (here.recorded) {
     const left = recommended.filter(found => found.installed === null || !here.packs.has(found.pack.id));
     return left.length === 0 ? [] : [`To turn on ${names(left)}, run in this repository: ${command(left)}`];
@@ -296,7 +307,7 @@ async function recommend(args: readonly string[], usage: () => string, store: Pa
     // Never offered, since adding one would run nothing; listed so a pack that fits is not simply missing.
     ...(discovery.withoutRules.length === 0 ? [] : ["No rules yet, so not offered:", ...discovery.withoutRules.map(found => discoveredLine(found))]),
     ...(discovery.problems.length === 0 ? [] : ["Not available:", ...discovery.problems.map(problem => `  ${clean(problem)}`)]),
-    ...recommendNextSteps(discovery.recommended, here),
+    ...recommendNextSteps(discovery.recommended, here, store.home),
   ]);
   return 0;
 }
@@ -335,16 +346,21 @@ interface CheckoutPacksAdded {
   readonly setUp: boolean;
 }
 
+/** Why `addPacksTo` changed nothing: the repository is set up, and the coding agent of `session` runs the command. */
+interface AgentRefused {
+  readonly refused: AgentSession;
+}
+
 /**
  * Adds packs `ids` to `checkout`'s repository for the whole repository, in one transaction: setting it up with them
- * when it is not set up, and leaving a pack added there already where it is. Undefined, changing nothing, when it is
- * set up and `session` is a coding agent's.
+ * when it is not set up, and leaving a pack added there already where it is. Changes nothing when it is set up and
+ * `session` is a coding agent's.
  */
-function addPacksTo(database: RerailDatabase, checkout: CheckoutContext, ids: readonly string[], session: AgentSession | undefined): CheckoutPacksAdded | undefined {
+function addPacksTo(database: RerailDatabase, checkout: CheckoutContext, ids: readonly string[], session: AgentSession | undefined): CheckoutPacksAdded | AgentRefused {
   const { repositoryKey } = checkout;
-  return database.transaction(tx => {
+  return database.transaction((tx): CheckoutPacksAdded | AgentRefused => {
     const setUp = checkoutStatus(tx, checkout).setUp;
-    if (setUp && session !== undefined) return undefined;
+    if (setUp && session !== undefined) return { refused: session };
     const attached = new Set(tx.select({ id: ruleAttachments.sourceId }).from(ruleAttachments)
       .where(and(eq(ruleAttachments.repositoryKey, repositoryKey), eq(ruleAttachments.sourceKind, "pack"))).all().map(row => row.id));
     const adding = ids.filter(id => !attached.has(id));
@@ -369,6 +385,18 @@ function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded
 /** Checkouts of one repository, the first named for it: at least one. */
 type RepositoryCheckouts = readonly [CheckoutContext, ...CheckoutContext[]];
 
+/** Why `rerail packs add` added nothing after installing: the database's `error`, and what adds the pack then. */
+function notAddedProblem(error: unknown): string {
+  return `Not added to a repository: ${clean(error instanceof Error ? error.message : String(error))}. `
+    + "The pack is installed: run `rerail packs add` again, or add it on the dashboard's Rule packs page (rerail manage).";
+}
+
+/** Why `rerail packs add`, run by `refused`'s coding agent, did not add to set-up repository `name`, and what the person can run: `args`. */
+function refusedLine(name: string, { refused }: AgentRefused, args: readonly string[]): string {
+  return `Not added to ${clean(name)}: it is set up, so a coding agent can't add a pack to the whole repository (${refused.agent} runs this command, ${refused.variable} is set). `
+    + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ${args.map(clean).join(" ")} in their own terminal.`;
+}
+
 /**
  * What `rerail packs add` prints of adding packs `ids` to the repository of `checkouts` (`addPacksTo`), run in the
  * checkout unless `inIt` is false; `args` are the command's, for the person to run.
@@ -376,9 +404,7 @@ type RepositoryCheckouts = readonly [CheckoutContext, ...CheckoutContext[]];
 function addToRepository(database: RerailDatabase, checkouts: RepositoryCheckouts, ids: readonly string[], args: readonly string[], home: string, session: AgentSession | undefined, inIt: boolean): string[] {
   const name = repositoryName(checkouts[0].checkoutPath);
   const added = addPacksTo(database, checkouts[0], ids, session);
-  if (added !== undefined) return addedLines(name, added, home, checkouts.map(checkout => checkout.checkoutPath), inIt);
-  return [`Not added to ${clean(name)}: it is set up, so a coding agent can't add a pack to the whole repository (${session!.agent} runs this command, ${session!.variable} is set). `
-    + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ${args.map(clean).join(" ")} in their own terminal.`];
+  return "refused" in added ? [refusedLine(name, added, args)] : addedLines(name, added, home, checkouts.map(checkout => checkout.checkoutPath), inIt);
 }
 
 /**
@@ -420,36 +446,55 @@ function withPack(entry: { checkouts: RepositoryCheckouts; ids: string[] } | und
 }
 
 /**
- * Adds `packs` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
- * does (`addPacksTo`). Run in a folder Rerail has not recorded in `home`, a pack installed from a folder or tarball kept
- * in a checkout Rerail knows is added to that checkout's repository, as `rerail packs add ./web-client/.rerail` from
- * the folder holding `web-client`; any other pack is only installed, and where no database is, none is made (a CI
- * machine installing packs for `rerail scan --pack`). From a coding agent's session a set-up repository is not changed,
- * as the API refuses it. Returns what `rerail packs add` prints of it; `args` are the command's, for the person to run.
+ * Adds `packs` to repositories in the database at `databasePath`, as `addToCheckout` says, pushing onto `lines` what
+ * `rerail packs add` prints of each repository as it is added to. Returns the ids of the packs added to no repository;
+ * throws what the database throws, with `lines` holding what was added before it did.
  */
-function addToCheckout(packs: readonly RulePack[], args: readonly string[], home: string, cwd: string, session = agentSession()): string[] {
-  if (packs.length === 0) return [];
-  const databasePath = join(home, RERAIL_DATABASE_FILE);
-  const unknown = (unheld: readonly string[]): string[] => [`Not added to a repository: ${unheld.length === packs.length ? "" : `${unheld.map(clean).join(", ")}. `}`
-    + `Rerail does not know ${clean(cwd)}. Run \`rerail packs add\` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).`];
-  if (!existsSync(databasePath)) return unknown(packs.map(pack => pack.id));
+function addInDatabase(databasePath: string, packs: readonly RulePack[], args: readonly string[], home: string, cwd: string, session: AgentSession | undefined, lines: string[]): string[] {
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = lookupCheckout(database, cwd);
-    if (checkout !== undefined) return addToRepository(database, [checkout], packs.map(pack => pack.id), args, home, session, true);
+    if (checkout !== undefined) {
+      lines.push(...addToRepository(database, [checkout], packs.map(pack => pack.id), args, home, session, true));
+      return [];
+    }
     const { held, unheld } = checkoutsHolding(database, packs);
-    return [
-      ...held.flatMap(({ checkouts, ids }) => addToRepository(database, checkouts, ids, args, home, session, false)),
-      ...(unheld.length === 0 ? [] : unknown(unheld)),
-    ];
+    for (const { checkouts, ids } of held) lines.push(...addToRepository(database, checkouts, ids, args, home, session, false));
+    return unheld;
   } finally {
     database.$client.close();
   }
 }
 
 /**
+ * Adds `packs` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
+ * does (`addPacksTo`). Run in a folder Rerail has not recorded in `home`, a pack installed from a folder or tarball kept
+ * in a checkout Rerail knows is added to that checkout's repository, as `rerail packs add ./web-client/.rerail` from
+ * the folder holding `web-client`; any other pack is only installed, and where no database is, none is made (a CI
+ * machine installing packs for `rerail scan --pack`). From a coding agent's session a set-up repository is not changed,
+ * as the API refuses it. Returns what `rerail packs add` prints of it, and the problem when the database could not be
+ * read or written (`SQLITE_BUSY` past its wait while another Rerail process writes, say); `args` are the command's, for
+ * the person to run.
+ */
+function addToCheckout(packs: readonly RulePack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
+  if (packs.length === 0) return { lines: [] };
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  const unknown = (unheld: readonly string[]): string => `Not added to a repository: ${unheld.length === packs.length ? "" : `${unheld.map(clean).join(", ")}. `}`
+    + `Rerail does not know ${clean(cwd)}. Run \`rerail packs add\` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).`;
+  if (!existsSync(databasePath)) return { lines: [unknown(packs.map(pack => pack.id))] };
+  const lines: string[] = [];
+  try {
+    const unheld = addInDatabase(databasePath, packs, args, home, cwd, session, lines);
+    return { lines: unheld.length === 0 ? lines : [...lines, unknown(unheld)] };
+  } catch (error) {
+    return { lines, problem: notAddedProblem(error) };
+  }
+}
+
+/**
  * `rerail packs add`: installs the packs named, adds them to the repository of the checkout it is run in
- * (`addToCheckout`), then lists what is installed, warning of each pack Rerail has not reviewed.
+ * (`addToCheckout`), then lists what is installed, warning of each pack Rerail has not reviewed. It fails, after that
+ * list, when the database kept it from adding the packs.
  */
 async function add(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   if (args.length === 0) throw new Error(`Name a rule pack to add, for example rerail packs add typescript\n\n${usage()}`);
@@ -463,7 +508,8 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
     return rulePackPublisher(pack.packageName) === RERAIL_PUBLISHER && localSource === undefined ? [] : [unreviewedWarning(pack, localSource)];
   });
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
-  write([...installedLines(store.home), ...warnings, ...here]);
+  write([...installedLines(store.home), ...warnings, ...here.lines]);
+  if (here.problem !== undefined) throw new Error(here.problem);
   return 0;
 }
 
