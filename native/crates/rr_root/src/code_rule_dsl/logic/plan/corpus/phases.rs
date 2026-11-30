@@ -1345,8 +1345,14 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // that part reaches the tape. One the stage's preparation narrows (a column no stage rule reads) is the program's
     // own (`calls::SharedInner::held`'s columns).
     let reads_matcher = |rel: &str| rules_of(rel).iter().any(|q| q.body().any(|l| matches!(l.view(), crate::code_rule_dsl::logic::program_image::Lit::Ast { .. })));
-    // What the program's rules outside them read, once.
-    let read_outside: BTreeSet<&str> = left.rules().filter(|q| !both.contains(left.rel_name(q.head().rel()))).flat_map(|q| q.reads().map(|a| left.rel_name(a.rel()))).collect();
+    // What the program's rules outside them read, once. A relation among them that is never per file (`cross_file`,
+    // `staged`) is the program's own whatever the stage holds, so its rules read from outside too: the data layer's
+    // `pt_outside_dec_l_0` (`staged`) read `pt_nameref`, which the program then derived again beside the stage.
+    let never_per_file = |r: &str| {
+        use crate::code_rule_dsl::typing::file_local::{CROSS_FILE, STAGED};
+        fields.qualified(r, CROSS_FILE) || fields.qualified(r, STAGED)
+    };
+    let read_outside: BTreeSet<&str> = left.rules().filter(|q| { let h = left.rel_name(q.head().rel()); !both.contains(h) || never_per_file(h) }).flat_map(|q| q.reads().map(|a| left.rel_name(a.rel()))).collect();
     let shared: BTreeSet<String> = both
         .iter()
         .filter(|r| !view_read(r))
