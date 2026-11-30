@@ -269,19 +269,30 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
     const root = await temporaryDirectory({ started: false });
     const storage = join(root, "sessions");
     await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: "t1" }, untakenLoop(), storage);
-    let letGo = (): void => {};
-    const held = new Promise<void>(resolve => {
-      letGo = resolve;
+    const taken = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holding = withSessionLock(storage, "cursor", "failing-session", async () => {
+      taken.resolve();
+      await release.promise;
     });
-    const holding = withSessionLock(storage, "cursor", "failing-session", async () => await held);
-    const loop = untakenLoop();
-    const answered = handleCursorEvent(failure("missing.ts"), loop, storage);
-    await vi.waitFor(() => {
-      expect(loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : []))).toEqual(["t1"]);
-    }, { timeout: 10_000 });
-    letGo();
-    await holding;
-    expect(await answered).toEqual({});
+    let settled = false;
+    try {
+      await taken.promise;
+      const loop = untakenLoop();
+      const answered = handleCursorEvent(failure("missing.ts"), loop, storage).finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => {
+        expect(loop.events.flatMap(event => (event.kind === "result" ? [event.toolCallId] : []))).toEqual(["t1"]);
+      }, { timeout: 10_000 });
+      // The event is left while the lock is still held: the hook waits for it only to forget its call (`leftAnswer`).
+      expect(settled).toBe(false);
+      release.resolve();
+      expect(await answered).toEqual({});
+    } finally {
+      release.resolve();
+      await holding;
+    }
     // The call is forgotten: a later failure of the same Read matches no open call.
     const later = daemonLoop();
     await handleCursorEvent(failure("missing.ts"), later, storage);
