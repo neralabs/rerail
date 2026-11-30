@@ -1,6 +1,6 @@
 # An idle OMP or Pi session no longer polls the daemon
 
-For [pull request #1235](https://github.com/neralabs/rerail/pull/1235), head 83f0148c49. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1235](https://github.com/neralabs/rerail/pull/1235), head 734fecc973. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -12,7 +12,7 @@ For [pull request #1235](https://github.com/neralabs/rerail/pull/1235), head 83f
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 657 lines in 8 files: 293 ship, 364 are tests and text | Person review. It changes how the daemon and its sessions talk. | Nothing. It stands alone on `main` 730f4ce761, which it merges. | 3 |
+| 657 lines in 8 files: 293 ship, 364 are tests and text | Person review. It changes how the daemon and its sessions talk. | Nothing. It stands alone on `main` fcee4b0555, which it merges. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -20,7 +20,7 @@ For [pull request #1235](https://github.com/neralabs/rerail/pull/1235), head 83f
 |---|---|---|---|
 | Idle native session | Steers arrive in the background _(docs)_ | Ten polls a second per session _(the issue's runs)_ | Closes the gap, changes answer 1. |
 
-Measured on 26 November 2026 on Linux x64 at `main`; the same lines hold at `main` 730f4ce761.
+Measured on 26 November 2026 on Linux x64 at `main`; the same lines hold at `main` fcee4b0555.
 
 <details><summary>Sources at main, and causes</summary>
 
@@ -98,7 +98,7 @@ One change. Start at `#awaitDeliveries` in `native-session-server.ts`, then the 
 
 <details><summary><b>7. How it fits</b></summary>
 
-It stands alone on `main` 730f4ce761, which it merges: it changes how the daemon and OMP or Pi sessions talk, and nothing a person sets. The drafts #1152, #1196 and #1197 share a file with it, and Git merges each with it alone.
+It stands alone on `main` fcee4b0555, which it merges: it changes how the daemon and OMP or Pi sessions talk, and nothing a person sets. The open pull requests #1152, #1196 and #1197 share a file with it, and Git merges each with it alone.
 
 **Where it meets what `main` took.** When a session's daemon stops (#1209), its held request ends, one poll opens the outage, and the host's rebuild attaches it to the daemon that runs, on the same port or another, where it holds one request again; with no daemon it stops asking after the rebuilds. The daemon's close ends held requests before it stops Git's submodule reads (#1221). Beside a held write lock (#1165), a failed attach (#1161) and the tray's Stop (#1129) the request ends as it should.
 
@@ -133,6 +133,6 @@ The description on GitHub is the record: "How you tested it" holds the runs at `
 | Linux x64, Windows 11 | A session whose daemon stops while it holds the request: replaced on the same port, on another port, or never back | The held request ends; on the daemon that runs the session holds one request again after 9 requests in all; with none, it asks three times and stops. |
 | Linux x64 | The new cases over `main`'s source; 14 mutants of the deciding lines | The 8 new cases fail over `main` on Linux x64 and Windows 11. |
 
-**Sources.** The branch at 83f0148c49, one commit and Git's own merges of `main`, the last of 730f4ce761, which met none of its files, and its diff against that `main`, read on 30 November 2026; runs on Linux x64 and Windows 11 x64 machines, made at ab78e9809c but for the 30 Linux rounds.
+**Sources.** The branch at 734fecc973, one commit and Git's own merges of `main`, the last of fcee4b0555, which met none of its files, and its diff against that `main`, read on 30 November 2026; runs on Linux x64 and Windows 11 x64 machines, made at ab78e9809c but for the 30 runs of the two case files on each system, made at 734fecc973.
 
 </details>
