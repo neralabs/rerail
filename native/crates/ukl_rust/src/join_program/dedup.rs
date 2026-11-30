@@ -12,6 +12,8 @@
 //! | 0 | 1 or 2 | `Dedup<Cols, Whole, Claim, Map>`                |
 //! | 1 | 0      | `Dedup<Packed, Whole, Sort, NoHeld>`            |
 //! | 1 | 1 or 2 | `Dedup<Packed, Whole, Sort, Bits>`              |
+//! | 2 | 0      | `Dedup<Cols, ByHash, Table, NoHeld>` (the CPU's) |
+//! | 2 | 1 or 2 | `Dedup<Cols, ByHash, Table, Map>` (the CPU's)    |
 
 use super::dedup_lanes::{self, Rows};
 use super::*;
@@ -92,6 +94,93 @@ pub(super) struct Whole;
 
 impl Split for Whole {
     type Cells = Shared;
+}
+
+/// One thread's slots: plain loads and stores.
+pub(super) struct Owned;
+
+impl Cells for Owned {
+    #[inline(always)]
+    unsafe fn claim(slot: *mut u32, v: u32) -> Result<(), u32> {
+        match *slot {
+            NONE => {
+                *slot = v;
+                Ok(())
+            }
+            seen => Err(seen),
+        }
+    }
+    #[inline(always)]
+    unsafe fn lower(slot: *mut u32, v: u32) {
+        *slot = (*slot).min(v);
+    }
+}
+
+/// Parts by the hash's top bits (`Dedup::sorted` 2, the CPU's), each one thread's: its rows' list and its own table,
+/// sized to its rows, so its claims are plain stores and its table lies in its core's cache.
+pub(super) struct ByHash;
+
+impl Split for ByHash {
+    type Cells = Owned;
+}
+
+/// A part's rows at most, as its parts are chosen (`ByHash`): about a core's L2 of its table's slots.
+const PART_ROWS: u32 = 8192;
+/// The most parts (`metal_join`'s `PARTS_MAX`).
+pub(super) const PARTS_MAX: u32 = 256;
+/// A split dedup's mark's threads a part: part `p` thread `p PART_THREADS`'s, so each part is an item of its own (the
+/// program's groups, `GROUP`).
+const PART_THREADS: u32 = 256;
+
+/// A split's layout in its scratch (`Cx::h`), for its `n` rows: its parts (a power of two), its parts' counts and
+/// cursors, its rows' hashes (their low halves, then their high), its parts' lists, each listed row's slot in its
+/// part's table, then its parts' tables (two words a slot: its row, its fingerprint; part `p`'s at slot
+/// `4 before(p) + 16 p`, `before` the rows of the parts before it). 12 words a row and 34 a part: a split's scratch is
+/// 9 words a place (`h_place`'s `arrays`), its places twice its rows and 16 at least.
+struct SplitAt {
+    parts: u32,
+    bits: u32,
+    counts: *mut u32,
+    cursors: *mut u32,
+    lo: *mut u32,
+    hi: *mut u32,
+    list: *mut u32,
+    slots: *mut u32,
+    tables: *mut u32,
+}
+
+impl SplitAt {
+    unsafe fn of(cx: &Cx) -> SplitAt {
+        let n = cx.n();
+        let parts = (n / PART_ROWS).clamp(1, PARTS_MAX).next_power_of_two().min(PARTS_MAX);
+        let h = cx.h;
+        let (p, n) = (parts as usize, n as usize);
+        SplitAt { parts, bits: parts.trailing_zeros(), counts: h, cursors: h.add(p), lo: h.add(2 * p), hi: h.add(2 * p + n), list: h.add(2 * p + 2 * n), slots: h.add(2 * p + 3 * n), tables: h.add(2 * p + 4 * n) }
+    }
+    /// A row's part, from its hash's low half: its top bits.
+    #[inline(always)]
+    fn part(&self, lo: u32) -> u32 {
+        if self.bits == 0 { 0 } else { lo >> (32 - self.bits) }
+    }
+    /// Each part's first in the list.
+    unsafe fn before(&self) -> [u32; PARTS_MAX as usize] {
+        let mut b = [0u32; PARTS_MAX as usize];
+        let mut sum = 0;
+        for p in 0..self.parts as usize {
+            b[p] = sum;
+            sum += *self.counts.add(p);
+        }
+        b
+    }
+}
+
+/// Rows `x0..x1`' parts counted, each part's once a range (its counts' atomics a part a range).
+unsafe fn hist(at: &SplitAt, x0: u32, x1: u32) -> [u32; PARTS_MAX as usize] {
+    let mut h = [0u32; PARTS_MAX as usize];
+    for x in x0..x1 {
+        h[at.part(*at.lo.add(x as usize)) as usize] += 1;
+    }
+    h
 }
 
 /// What a candidate is compared as, at a position of its `Within`'s order.
@@ -358,12 +447,12 @@ pub(super) trait SetDedup {
 /// A dedup of codec `C`, split `S`, duplicates within `W` and held rows `H`.
 pub(super) struct Dedup<C, S, W, H>(PhantomData<(C, S, W, H)>);
 
-impl<C: Codec, S: Split, W: Within<C>, H: Held<C>> SetDedup for Dedup<C, S, W, H> {
+impl<C: Codec, W: Within<C>, H: Held<C>> SetDedup for Dedup<C, Whole, W, H> {
     #[inline(always)]
     unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
         match kind {
             PK_DEDUP_CLEAR => W::clear(cx, t0, t1),
-            PK_DEDUP_CLAIM | PK_DEDUP_KEY => W::prepare::<S>(cx, t0, t1),
+            PK_DEDUP_CLAIM | PK_DEDUP_KEY => W::prepare::<Whole>(cx, t0, t1),
             PK_DEDUP_MARK => mark::<C, W, H>(cx, t0, t1),
             PK_DEDUP_SCATTER => scatter::<C, H>(cx, t0, t1),
             _ => unreachable!("a dedup's phase"),
@@ -371,14 +460,191 @@ impl<C: Codec, S: Split, W: Within<C>, H: Held<C>> SetDedup for Dedup<C, S, W, H
     }
 }
 
+/// Duplicates within one part of a split (`ByHash`), by its one thread, in its own table (`mask` its slots less one),
+/// its rows' hashes' halves kept at `lo` and `hi`.
+pub(super) trait Within1<C: Codec> {
+    /// Part `rows` (its list) claimed in its table, each one's slot kept (`slots`, by its place in the list).
+    unsafe fn claim(cx: &Cx, rows: &[u32], table: *mut u32, mask: u32, lo: *const u32, hi: *const u32, slots: *mut u32);
+    /// Whether row `x`, of slot `slot` in its part's table, is its key's first.
+    unsafe fn first(x: u32, slot: u32, table: *const u32) -> bool;
+}
+
+/// A part's own table: each row claims a slot from its hash's low half, its row and fingerprint there; a row of the
+/// same fingerprint and columns there keeps the least of the two (`Owned`'s plain stores).
+pub(super) struct Table;
+
+impl Table {
+    /// Row `x`'s slot: the first empty from its hash's, or the one of its fingerprint and columns.
+    #[inline(always)]
+    unsafe fn slot(cx: &Cx, x: u32, table: *const u32, mask: u32, lo: *const u32, hi: *const u32) -> u32 {
+        let (mut a, fp) = (*lo.add(x as usize) & mask, *hi.add(x as usize));
+        loop {
+            let at = table.add(2 * a as usize);
+            let y = *at;
+            if y == NONE || (*at.add(1) == fp && same_row(cx.d, cx.t, y, x)) {
+                return a;
+            }
+            a = (a + 1) & mask;
+        }
+    }
+}
+
+impl Within1<Cols> for Table {
+    unsafe fn claim(cx: &Cx, rows: &[u32], table: *mut u32, mask: u32, lo: *const u32, hi: *const u32, slots: *mut u32) {
+        for a in 0..=mask {
+            *table.add(2 * a as usize) = NONE;
+        }
+        for (i, &x) in rows.iter().enumerate() {
+            let a = Table::slot(cx, x, table, mask, lo, hi);
+            *slots.add(i) = a;
+            let at = table.add(2 * a as usize);
+            if Owned::claim(at, x).is_ok() {
+                *at.add(1) = *hi.add(x as usize);
+            } else {
+                Owned::lower(at, x);
+            }
+        }
+    }
+    #[inline(always)]
+    unsafe fn first(x: u32, slot: u32, table: *const u32) -> bool {
+        *table.add(2 * slot as usize) == x
+    }
+}
+
+impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
+    unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
+        let sp = SplitAt::of(cx);
+        let n = cx.n();
+        match kind {
+            // Its parts' counts and cursors: threads `t` clear words `4 t..4 t + 4` of them.
+            PK_DEDUP_CLEAR => fill_u32(cx.h, (4 * t0).min(2 * sp.parts), (4 * t1).min(2 * sp.parts), 0),
+            // Its rows' hashes kept, and its parts counted.
+            PK_DEDUP_CLAIM => {
+                let (mut x, end) = (t0.min(n), t1.min(n));
+                let x0 = x;
+                while x < end {
+                    let m = (end - x).min(N as u32);
+                    let rows = Rows::<N>::of(cx.d, cx.t, x, m);
+                    let (lo, hi) = (rows.lo().to_array(), rows.fp().to_array());
+                    core::ptr::copy_nonoverlapping(lo.as_ptr(), sp.lo.add(x as usize), m as usize);
+                    core::ptr::copy_nonoverlapping(hi.as_ptr(), sp.hi.add(x as usize), m as usize);
+                    x += m;
+                }
+                let h = hist(&sp, x0, end);
+                for p in 0..sp.parts as usize {
+                    if h[p] > 0 {
+                        super::at(sp.counts.add(p)).fetch_add(h[p], Ordering::Relaxed);
+                    }
+                }
+            }
+            // Its rows into their parts' lists: a range's place in each part taken at once.
+            PK_DEDUP_PART => {
+                let (x0, end) = (t0.min(n), t1.min(n));
+                if x0 >= end {
+                    return;
+                }
+                let (h, before) = (hist(&sp, x0, end), sp.before());
+                let mut next = [0u32; PARTS_MAX as usize];
+                for p in 0..sp.parts as usize {
+                    if h[p] > 0 {
+                        next[p] = before[p] + super::at(sp.cursors.add(p)).fetch_add(h[p], Ordering::Relaxed);
+                    }
+                }
+                for x in x0..end {
+                    let p = sp.part(*sp.lo.add(x as usize)) as usize;
+                    *sp.list.add(next[p] as usize) = x;
+                    next[p] += 1;
+                }
+            }
+            // Thread `p PART_THREADS` part `p`'s: its rows' firsts in its own table, those the relation holds not kept.
+            // Part 0's also the counts past its rows to its group's end, 0, as an unsplit mark's threads past its rows
+            // (its scan reads its counts to its rows' and one).
+            PK_DEDUP_MARK => {
+                let before = sp.before();
+                for p in t0.div_ceil(PART_THREADS)..t1.div_ceil(PART_THREADS).min(PARTS_MAX) {
+                    if p == 0 {
+                        let end = (n / PART_THREADS + 1).saturating_mul(PART_THREADS).min(cx.d.cap.saturating_add(1));
+                        fill_u32(cx.c, n, end, 0);
+                    }
+                    if p >= sp.parts {
+                        continue;
+                    }
+                    let c = *sp.counts.add(p as usize);
+                    let rows = core::slice::from_raw_parts(sp.list.add(before[p as usize] as usize), c as usize);
+                    let mask = (2 * c).next_power_of_two().max(16) - 1;
+                    let table = sp.tables.add(2 * (4 * before[p as usize] + 16 * p) as usize);
+                    let slots = sp.slots.add(before[p as usize] as usize);
+                    W::claim(cx, rows, table, mask, sp.lo, sp.hi, slots);
+                    mark_part::<W, H>(cx, &sp, rows, table, slots);
+                }
+            }
+            PK_DEDUP_SCATTER => scatter::<Cols, H>(cx, t0, t1),
+            _ => unreachable!("a split dedup's phase"),
+        }
+    }
+}
+
+/// A part's firsts the relation holds not kept: `N` firsts at once, their rows gathered and their kept hashes read.
+unsafe fn mark_part<W: Within1<Cols>, H: Held<Cols>>(cx: &Cx, sp: &SplitAt, rows: &[u32], table: *const u32, slots: *const u32) {
+    let prof = crate::stage_prof::on();
+    let (mut firsts, mut held) = (0u64, 0u64);
+    let mut i = 0;
+    while i < rows.len() {
+        // The next `N` firsts.
+        let (mut xs, mut m) = ([0u32; N], 0);
+        while i < rows.len() && m < N {
+            let x = rows[i];
+            if W::first(x, *slots.add(i), table) {
+                xs[m] = x;
+                m += 1;
+            } else {
+                *cx.c.add(x as usize) = 0;
+            }
+            i += 1;
+        }
+        if m == 0 {
+            break;
+        }
+        for k in m..N {
+            xs[k] = xs[0];
+        }
+        let on = first_lanes(m as u32);
+        let mut keep = on;
+        if H::ANY {
+            let x = Simd::from_array(xs);
+            let lo = ln::gather32_ix(sp.lo.cast::<u8>(), x, 2);
+            let hi = ln::gather32_ix(sp.hi.cast::<u8>(), x, 2);
+            let h = H::held(cx, &Rows::<N>::gathered(cx.d, cx.t, x, lo, hi), on);
+            if prof {
+                held += u64::from(h.to_bitmask().count_ones());
+            }
+            keep &= !h;
+        }
+        if prof {
+            firsts += u64::from(keep.to_bitmask().count_ones());
+        }
+        for (k, &x) in xs.iter().enumerate().take(m) {
+            *cx.c.add(x as usize) = u32::from(keep.test(k));
+        }
+    }
+    if prof && !rows.is_empty() {
+        let now = crate::stage_prof::counts();
+        let read = cx.d.seen.min(3) | 8 | cx.d.ncols.min(15) << 4;
+        crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
+        crate::stage_prof::add(PROF_HELD, read, now, held);
+    }
+}
+
 /// Phase `kind` of the dedup `cx` describes, for items `t0..t1`: its combination chosen by its words (the table in
 /// this module's comment), once a range.
 pub(super) unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
-    match (cx.d.sorted != 0, cx.d.seen != 0) {
-        (false, false) => Dedup::<Cols, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
-        (false, true) => Dedup::<Cols, Whole, Claim, Map>::phase(kind, cx, t0, t1),
-        (true, false) => Dedup::<Packed, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
-        (true, true) => Dedup::<Packed, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
+    match (cx.d.sorted, cx.d.seen != 0) {
+        (0, false) => Dedup::<Cols, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
+        (0, true) => Dedup::<Cols, Whole, Claim, Map>::phase(kind, cx, t0, t1),
+        (1, false) => Dedup::<Packed, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
+        (1, true) => Dedup::<Packed, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
+        (_, false) => Dedup::<Cols, ByHash, Table, NoHeld>::phase(kind, cx, t0, t1),
+        (_, true) => Dedup::<Cols, ByHash, Table, Map>::phase(kind, cx, t0, t1),
     }
 }
 

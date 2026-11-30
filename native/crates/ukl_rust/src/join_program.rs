@@ -60,6 +60,8 @@ const PK_IX_MARK: u32 = 31;
 const PK_DEDUP_KEY: u32 = 32;
 /// A round's new rows placed in its set head's map after its gate (code 7 of `lat_rehash_one`), its items its rows'.
 const PK_SET_PLACE: u32 = 33;
+/// A split dedup's rows into its parts' lists (`dedup::ByHash`, the CPU's).
+const PK_DEDUP_PART: u32 = 34;
 const PK_DEDUP_CLEAR: u32 = 6;
 const PK_DEDUP_CLAIM: u32 = 7;
 const PK_MAP: u32 = 8;
@@ -3946,7 +3948,7 @@ impl Prog {
         }
         // A dedup's: held through a map (`seen`) or sorted, at bits 0 and 2, its columns at bit 4; its rows in at its
         // mark's first group, its rows kept at its scatter's.
-        if matches!(kind, PK_DEDUP_CLAIM | PK_DEDUP_MARK | PK_DEDUP_SCATTER | PK_DEDUP_KEY) {
+        if matches!(kind, PK_DEDUP_CLAIM | PK_DEDUP_MARK | PK_DEDUP_SCATTER | PK_DEDUP_KEY | PK_DEDUP_PART) {
             let j = &*self.jobs.add(x as usize);
             let d = &*j.dd;
             let rows = match kind {
@@ -3954,7 +3956,7 @@ impl Prog {
                 PK_DEDUP_SCATTER if it.group == 0 => u64::from(*j.totals.add(d.out_slot as usize)),
                 _ => 0,
             };
-            return (kind, d.seen.min(3) | d.sorted.min(1) << 2 | d.ncols.min(15) << 4, rows);
+            return (kind, d.seen.min(3) | u32::from(d.sorted == 1) << 2 | u32::from(d.sorted == 2) << 3 | d.ncols.min(15) << 4, rows);
         }
         if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
             return (kind, 0, 0);
@@ -4116,7 +4118,7 @@ impl Prog {
             PK_IX_OFFS => ix_offs_range(b.l as *const u8, b.v as *const u32, j.a, &*(j.p as *const IxP), b.kb, b.eb, t0, t1),
             PK_IX_MARK => ix_mark_range(b.l as *const u8, b.v as *const u32, j.a, j.counters, j.o as *const u32, &*(j.p as *const IxP), far(j.rf, b.l), b.kb, b.eb, t0, t1),
             // A set's dedup (`dedup`): its composition, by its words. A sorted one's `h` is its wide sort's region.
-            PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
+            PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_PART | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
                 let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb };
                 dedup::phase(kind, &cx, t0, t1)
             }

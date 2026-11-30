@@ -93,6 +93,25 @@ where
         Rows { v, h: h.cast::<u32>(), fp: fingerprint(h) }
     }
 
+    /// Its hashes' low halves (a place's).
+    pub(super) fn lo(&self) -> R<N> {
+        self.h
+    }
+    /// Its fingerprints (`fingerprint`).
+    pub(super) fn fp(&self) -> R<N> {
+        self.fp
+    }
+
+    /// Rows `xs` of a dedup's table, not consecutive (a part's, `dedup::ByHash`), with their hashes' halves as kept:
+    /// a lane past them (`on` clear) reads row `xs`' first.
+    pub(super) unsafe fn gathered(d: &Dedup, t: *const i64, xs: R<N>, h: R<N>, fp: R<N>) -> Self {
+        let mut v = [I::splat(0); 16];
+        for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
+            *v = ln::gather64_ix(colp(t, d.cols[c], d.cap, 0).cast::<u8>(), xs, 3).cast::<i64>();
+        }
+        Rows { v, h, fp }
+    }
+
     /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place, a row
     /// read only where its place's fingerprint is the lane's.
     pub(super) unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
