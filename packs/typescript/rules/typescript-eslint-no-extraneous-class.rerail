@@ -14,7 +14,7 @@
 //   only static          class A { static x = 1; static f() {} }          (allowStaticOnly)
 // A constructor with parameter properties, an instance member or an abstract one makes it a real class. A
 // constructor without them and a static block do not count against "only static".
-// Reported at the class's name, or at `class` when it has none.
+// Reported at a class declaration's name; a class expression (`const A = class B {}`) or a nameless class at `class`.
 .violation no_extraneous_class(at: node, id: symbol, msg: symbol) code "@typescript-eslint/no-extraneous-class"
     "{msg}"
     suppress eslint "@typescript-eslint/no-extraneous-class"
@@ -24,7 +24,7 @@ no_extraneous_class(at, id, m) :- checked(b, at), shape(b, id), !allowed(id), sa
 
 .decl checked(b: node, at: node)  // class body b, reported at at
 checked(b, at) :- class_of(b, c), !extends_of(c), !(with_decorator(), decorated(c)),
-    (field(c, "name", at) ; !field(c, "name", _), at = c).
+    (!kind(c, "class"), field(c, "name", at) ; (kind(c, "class") ; !field(c, "name", _)), at = c).
 // with_decorator(): the option allowWithDecorator. A test gives it (`.given with_decorator`), as a test cannot set
 // options.
 .decl with_decorator()
