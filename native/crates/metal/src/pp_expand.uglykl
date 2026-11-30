@@ -2,6 +2,8 @@
 // place) and, later, the execution. After `pp_eval.uglykl` (the tape reader, the names, the
 // directives) and `pp_search.uglykl` (the searches); the scans and sorts are `ukl/stages.h`'s (decision 0653).
 
+#include <ukl/pp.h>
+
 // --- Setup: the definitions --------------------------------------------------------------------
 //
 // One definition a directive row (zeros where it is no `#define`), read from its node in place:

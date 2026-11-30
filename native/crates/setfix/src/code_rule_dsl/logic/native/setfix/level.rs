@@ -132,11 +132,13 @@ fn qualifies(j: &super::JoinRule) -> Option<(&Arc<InRel>, &Arc<InRel>, &[(usize,
     Some((j.bound(r0), j.bound(r1), b0, slot_keys))
 }
 
-/// Sends the seed joins of a level (`specs`, each a seed's join spec) as one batch: the launches it sent.
-pub fn prefetch(conn: &rusqlite::Connection, specs: &[Join]) -> Result<usize> {
+/// Sends the seed joins of a level (`specs`, each a seed's join spec) as one batch: the launches it sent. Made from the
+/// connection's scope alone (no SQL), so on any thread: a job of the stream (decision 0730).
+pub fn prefetch(conn: impl crate::code_rule_dsl::facts::vtab::Scoped, specs: &[Join]) -> Result<usize> {
     if !on() {
         return Ok(0);
     }
+    let conn = &conn.db();
     let symbols = super::symbols(conn)?;
     let mut syms = Interner::for_loading(&symbols);
     let mut launches = Vec::new();
@@ -194,10 +196,12 @@ pub fn prefetch(conn: &rusqlite::Connection, specs: &[Join]) -> Result<usize> {
     let n = launches.len();
     run_counts().sent.fetch_add(n as u64, Ordering::Relaxed);
     let ex = crate::code_rule_dsl::logic::lanes::executor();
-    let running = ex.begin_as("level joins", Batch(launches)).map_err(err)?;
-    // The values, while the lanes commit and schedule: then the gate opens, and the device starts (decision 0100
-    // §10). An error or a panic here opens it too (the opener's drop), so no lane waits for ever.
-    ex.phase(rerail_accel::Lane::Cpu, "level joins: fill (after begin)", || {
+    // The values, then the gate opens, then the batch begins (decision 0100 §10). Begun first, the cores' launches
+    // (spawned on the pool by `begin_as`) block at the gate (`Gate::wait`, which runs no other job) on the pool's
+    // threads while this one fills; and sent by a job of the stream (decision 0730), on a pool thread whose waits run
+    // the pool's jobs, the fill could run one of them beneath itself, waiting for the gate the fill opens. An error or
+    // a panic here opens it too (the opener's drop), so no lane waits for ever.
+    ex.phase(rerail_accel::Lane::Cpu, "level joins: fill", || {
         for f in &mut fills {
             let v = f.w.values();
             match &f.ids {
@@ -208,6 +212,7 @@ pub fn prefetch(conn: &rusqlite::Connection, specs: &[Join]) -> Result<usize> {
     });
     drop(fills);
     opener.open();
+    let running = ex.begin_as("level joins", Batch(launches)).map_err(err)?;
     let batch = Arc::new(LevelBatch { each: Some(running.each()) });
     let all = pendings();
     let mut all = all.0.lock().unwrap();

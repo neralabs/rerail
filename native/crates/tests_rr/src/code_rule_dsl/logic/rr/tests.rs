@@ -2412,6 +2412,33 @@ in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all("
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A typed regex prints by its subject's type (decision 0724 §4): `line_regex_match` and the rest lower to the engine's
+/// `match_all` and `match_group`, which a `.rerail` program may not write over a place, so a printed program that
+/// wrote them was refused when parsed again (a test's program flattened by `print_version`).
+#[test]
+fn a_typed_regex_prints_by_its_subjects_type() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("typedregex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("m.rerail");
+    std::fs::write(&rule, r#"#include "core.rerail"
+.decl todo(l: number)
+todo(l) :- document_source(_, sp), line_regex_match("TODO", sp, m), place_line_number(m, l).
+.decl comma(l: number)
+comma(l) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l).
+.decl named(s: symbol)
+named(s) :- document_source(_, sp), line_regex_match("(?<x>a)b", sp, m), match_regex_group("(?<y>a)", m, mm, "y", g), place_text(g, s).
+.output todo, comma, named
+"#).unwrap();
+    let printed = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    for typed in ["line_regex_match(", "match_regex_group("] {
+        assert!(printed.contains(typed), "{typed} printed: {printed}");
+    }
+    let again = dir.join("again.rerail");
+    std::fs::write(&again, &printed).unwrap();
+    crate::code_rule_dsl::logic::rr::parse_file_version(&again).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `data-layer/noqa-sec-ratchet.rerail`, whose `match_all` over each line's span is what lowering refused (O80): every
 /// SEC code on a suppression line counts, inside the comment or not.
 #[test]
@@ -3796,7 +3823,9 @@ group(n) :- n = count : { order(_, _) }.
 
 /// The native steps a string rule takes: a concatenation (`q = cat("m", ".", x)`), a split read back
 /// (`split_dot`'s `$s = @cat($m, $x)`), a set of constant patterns (`contains(…, {…})` once they are symbols) and
-/// a set membership (`x = "a" ; x = "b"` as `@equals`). Their rows are the SQL backend's.
+/// a set membership (`x = "a" ; x = "b"` as `@equals`). Their rows are the SQL backend's. A split after the atom
+/// that binds its whole is fused into the atom's row program (`rowcode::Call::part`): at the last "." of a whole
+/// with dots in its first part (`deep`), and `""` and the whole of one with none (`bare`), as the walk splits.
 #[test]
 fn string_steps_give_the_rows_sql_gives() {
     let rule = r#"
@@ -3810,9 +3839,22 @@ last(n, x) :- dotted(n, q), split_dot(q, m, x), m != "".
 hit(x) :- ident(_, x), (contains("ol", x) ; contains("et", x)).
 .decl one(x: symbol)
 one(x) :- ident(_, x), (x = "alpha" ; x = "beta").
-.output last, hit, one
+.decl nested(n: node, q: symbol)
+nested(n, q) :- ident(n, x), q = cat("p.m", ".", x).
+.decl deep(m: symbol, x: symbol)
+deep(m, x) :- nested(_, q), split_dot(q, m, x).
+.decl bare(m: symbol, x: symbol)
+bare(m, x) :- ident(_, q), split_dot(q, m, x).
+.output last, hit, one, deep, bare
 "#;
-    let [last, hit, one] = <[Vec<Vec<String>>; 3]>::try_from(guests_run("stringsteps", &[("a.py", "alpha = beta + gamma\nwolf = 1\n")], rule, &["last", "hit", "one"])).unwrap();
+    let [last, hit, one, deep, bare] = <[Vec<Vec<String>>; 5]>::try_from(guests_run("stringsteps", &[("a.py", "alpha = beta + gamma\nwolf = 1\n")], rule, &["last", "hit", "one", "deep", "bare"])).unwrap();
+    let sorted = |mut v: Vec<Vec<String>>| {
+        v.sort();
+        v
+    };
+    let words = ["alpha", "beta", "gamma", "wolf"];
+    assert_eq!(sorted(deep), words.map(|w| vec!["p.m".to_owned(), w.to_owned()]));
+    assert_eq!(sorted(bare), words.map(|w| vec![String::new(), w.to_owned()]));
     let mut words: Vec<String> = last.iter().map(|l| l[1].clone()).collect();
     words.sort();
     assert_eq!(words, ["alpha", "beta", "gamma", "wolf"]);
@@ -3945,8 +3987,8 @@ def_at(f, s) :- kind(f, "function_definition"), field(f, "name", n), text(n, s).
 
 /// Decision 0091 with the libraries held once (0089): the library is a part of its own, under its own names, made
 /// over every document read; each policy's rules still see only its scope. Policy B's cross-file rule (a name called
-/// in two documents, by the documents: their nodes would cross, decision 0677) would join a call only A's scope reads
-/// if the library's rows reached it unguarded.
+/// in two files, counted by name: no node and no document crosses, decision 0677) would count a call only A's scope
+/// reads if the library's rows reached it unguarded.
 #[test]
 fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("held-once");
@@ -3972,6 +4014,10 @@ fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     assert!(!rules_of("call_name").is_empty() && rules_of("p0_call_name").is_empty(), "the library is held once, under its own names");
     assert!(rules_of("call_name").iter().all(|(_, reads)| reads.iter().all(|(_, x)| !x.contains("rr_scope_"))), "the library's rules are unguarded");
     assert!(combined.iter().any(|(h, reads)| h.starts_with("p1_") && reads.iter().any(|(neg, x)| *neg && x == "p1_rr_scope_not")), "B's rule is guarded");
+    // A name called in two of B's files: each call found in its own file, from the count of files by name (`twice`,
+    // names alone: staged before the program, decision 0709), A's call of it still not counted.
+    std::fs::write(dir.join("src/b/z.py"), "f()\n").unwrap();
+    assert_eq!(run(&[&a, &b], "out-ab2"), ["Dup:b/y.py", "Dup:b/z.py", "Fn:a/x.py"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4015,7 +4061,7 @@ fn a_nested_aggregate_keeps_the_rules_variables_it_reads() {
 
 /// Rules that order nodes by id mean what they did under preorder ids (decision 0094 §2, `lower::order_nodes`):
 /// nodes in different granules (module statements, functions, classes) compare and aggregate by their preorder
-/// keys. Each pair `x` before `x` and the last `x` are by line, under either numbering.
+/// keys. Each pair `x` before `x` and the file's last and first `x` are by line, under either numbering.
 #[test]
 fn ordering_nodes_follows_preorder_across_granules() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("nodeorder");
@@ -4044,8 +4090,9 @@ first(l) :- m = min k : { xs(k) }, node_line_number(m, l).
     want.sort_unstable();
     want.dedup();
     assert_eq!(read("before"), want);
-    assert_eq!(read("last"), [["10"]]);
-    assert_eq!(read("first"), [["1"]]);
+    let line_of = |rel: &str| read(rel).iter().map(|r| r.last().cloned().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(line_of("last"), ["10"]);
+    assert_eq!(line_of("first"), ["1"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4166,12 +4213,17 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
-    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread.
+    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread, and the
+    // test's run context (`run_state::Carry`): its own store among it. Without it a thread is no test's, its runs used
+    // the process's store, the one every other test process's unnamed threads used too, and waited on their leases
+    // (a lowering of half a second held for minutes once the crate's tests ran together).
     let object = crate::code_rule_dsl::logic::profile::shared_here();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 let _within = crate::code_rule_dsl::logic::profile::within(std::sync::Arc::clone(&object));
+                let _carried = carry.enter();
                 loop {
                     let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(item) = items.get(at) else { break };

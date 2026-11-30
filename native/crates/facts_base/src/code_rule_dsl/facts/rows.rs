@@ -441,6 +441,8 @@ pub struct Chunk {
     /// Of its blocks held when it ended, their used bytes, and those past their free lists (`Written::held`).
     live: std::sync::atomic::AtomicUsize,
     held: std::sync::atomic::AtomicUsize,
+    /// Its blocks held when it ended, a device run's own left out (`Kept`).
+    kept_blocks: Mutex<Vec<std::sync::Weak<Facts>>>,
     /// What its jobs allocated less what they freed, so far (bytes; another chunk's frees can make it negative).
     heap: std::sync::atomic::AtomicI64,
     /// The most its live blocks and its jobs' heap held at once, seen at a block made or a job's end.
@@ -588,14 +590,97 @@ pub fn in_chunk<R>(f: impl FnOnce() -> R) -> R {
     in_chunk_measured(f).0
 }
 
-/// Of a chunk's blocks alive at its end (life, used, used past the free list), the bytes it holds: rows it handed on,
-/// a device run's own left out (`in_chunk_measured`).
-fn held_of(live: &[(Life, usize, usize)]) -> usize {
-    live.iter().filter(|l| l.0 != Life::Device).map(|l| l.2).sum()
+/// Of a chunk's blocks alive at its end, the bytes it holds: rows it handed on, a device run's own left out
+/// (`in_chunk_measured`). What those blocks hold (`block_holds`), each block once: their used bytes past their free
+/// lists alone counted pages the ledger gave back, and pages never touched. Summed over the rules on `all`'s filed
+/// chunks they were 10.4 GB where 1.5 GB was resident, and the room they were charged against let one chunk evaluate
+/// at a time where eight fit (decision 0736). Where residence cannot be asked, the bytes past the free lists.
+///
+/// `blocks`: each alive block's life, its base address and what it holds (`block_holds`).
+fn held_of(blocks: &[(Life, usize, usize)]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    blocks.iter().filter(|b| b.0 != Life::Device && seen.insert(b.1)).map(|b| b.2).sum()
+}
+
+/// What a block holds now: its used bytes past its free list (a freed relation's room, which its block's next
+/// relations take, is not held), and of those no more than its used extent has resident (`mincore`: pages the ledger
+/// gave back, or never touched, are not held either). Where residence cannot be asked, the bytes past the free list.
+fn block_holds(f: &Facts) -> usize {
+    let listed = f.block.used().saturating_sub(f.block.free_bytes());
+    if cfg!(unix) { listed.min(resident_bytes(f.block.base_ptr(), f.block.used())) } else { listed }
+}
+
+/// The blocks a chunk held when it ended (rows it handed on), a device run's own left out: what of them is still held
+/// later, after the chunk is filed (`Kept::bytes`).
+#[derive(Clone, Default)]
+pub struct Kept(Arc<Vec<std::sync::Weak<Facts>>>);
+
+impl Kept {
+    /// Of its blocks still alive, the bytes past their free lists (as `Written::held` counts them at the chunk's end),
+    /// by their life: a run's, sources', kept rows'.
+    pub fn bytes(&self) -> [usize; 3] {
+        let mut by = [0; 3];
+        for f in self.0.iter().filter_map(std::sync::Weak::upgrade) {
+            let i = match f.life {
+                Life::Source => 1,
+                Life::Kept => 2,
+                _ => 0,
+            };
+            by[i] += f.block.used().saturating_sub(f.block.free_bytes());
+        }
+        by
+    }
+
+    /// Of `chunks`' blocks still alive, each block once: the bytes past their free lists (as `bytes`), the bytes of
+    /// their used extent resident now (`mincore`), and how many blocks.
+    pub fn resident(chunks: &[Kept]) -> (usize, usize, usize) {
+        let mut seen = std::collections::HashSet::new();
+        let (mut counted, mut resident) = (0, 0);
+        for f in chunks.iter().flat_map(|k| k.0.iter()).filter_map(std::sync::Weak::upgrade) {
+            if !seen.insert(f.block.base_ptr() as usize) {
+                continue;
+            }
+            counted += f.block.used().saturating_sub(f.block.free_bytes());
+            resident += resident_bytes(f.block.base_ptr(), f.block.used());
+        }
+        (counted, resident, seen.len())
+    }
+}
+
+/// The bytes of `[base, base + len)` resident now (`mincore`); 0 where it cannot be asked.
+fn resident_bytes(base: *mut u8, len: usize) -> usize {
+    #[cfg(unix)]
+    {
+        const PAGE: usize = 4096;
+        // SAFETY: sysconf has no preconditions.
+        let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize).max(PAGE);
+        let start = base as usize / page * page;
+        let end = (base as usize + len).div_ceil(page) * page;
+        if end <= start {
+            return 0;
+        }
+        let mut v = vec![0u8; (end - start) / page];
+        // SAFETY: the range lies in the block's mapping (its used extent, rounded to pages); `v` has a byte a page.
+        if unsafe { libc::mincore(start as *mut libc::c_void, end - start, v.as_mut_ptr() as *mut _) } != 0 {
+            return 0;
+        }
+        v.iter().filter(|b| **b & 1 != 0).count() * page
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (base, len);
+        0
+    }
 }
 
 /// `in_chunk`, and what the chunk's blocks wrote and its scopes' heap at their most (`Written`).
 pub fn in_chunk_measured<R>(f: impl FnOnce() -> R) -> (R, Written) {
+    let (r, w, _) = in_chunk_kept(f);
+    (r, w)
+}
+
+/// `in_chunk_measured`, and the blocks the chunk held when it ended (`Kept`).
+pub fn in_chunk_kept<R>(f: impl FnOnce() -> R) -> (R, Written, Kept) {
     struct Leave(Option<(ChunkScope, crate::code_rule_dsl::logic::profile::Bound)>, Arc<Chunk>);
     impl Drop for Leave {
         fn drop(&mut self) {
@@ -611,7 +696,9 @@ pub fn in_chunk_measured<R>(f: impl FnOnce() -> R) -> (R, Written) {
             // (Q314: on Metal 15-30 of a chunk's blocks outlived it, a different number every run).
             let (n, live) = (made.len(), made.iter().filter_map(std::sync::Weak::upgrade).map(|f| (f.life, f.block.used(), f.block.used().saturating_sub(f.block.free_bytes()))).collect::<Vec<_>>());
             self.1.live.store(live.iter().map(|l| l.1).sum(), std::sync::atomic::Ordering::Relaxed);
-            self.1.held.store(held_of(&live), std::sync::atomic::Ordering::Relaxed);
+            let alive: Vec<(Life, usize, usize)> = made.iter().filter_map(std::sync::Weak::upgrade).map(|f| (f.life, f.block.base_ptr() as usize, if f.life == Life::Device { 0 } else { block_holds(&f) })).collect();
+            self.1.held.store(held_of(&alive), std::sync::atomic::Ordering::Relaxed);
+            *self.1.kept_blocks.lock().unwrap_or_else(|e| e.into_inner()) = made.iter().filter(|w| w.upgrade().is_some_and(|f| f.life != Life::Device)).cloned().collect();
             if !live.is_empty() {
                 let of = |device: bool| {
                     let v: Vec<_> = live.iter().filter(|l| (l.0 == Life::Device) == device).collect();
@@ -639,7 +726,8 @@ pub fn in_chunk_measured<R>(f: impl FnOnce() -> R) -> (R, Written) {
     let heap = chunk.peaks.load(std::sync::atomic::Ordering::Relaxed);
     let mut peaks = std::mem::take(&mut *chunk.each_peak.lock().unwrap_or_else(|e| e.into_inner()));
     peaks.sort_unstable_by(|a, b| b.cmp(a));
-    (r, Written { bytes: chunk.tally.load(std::sync::atomic::Ordering::Relaxed) + chunk.live.load(std::sync::atomic::Ordering::Relaxed), held, heap, peaks, kept: chunk.kept.load(std::sync::atomic::Ordering::Relaxed) })
+    let blocks = Kept(Arc::new(std::mem::take(&mut *chunk.kept_blocks.lock().unwrap_or_else(|e| e.into_inner()))));
+    (r, Written { bytes: chunk.tally.load(std::sync::atomic::Ordering::Relaxed) + chunk.live.load(std::sync::atomic::Ordering::Relaxed), held, heap, peaks, kept: chunk.kept.load(std::sync::atomic::Ordering::Relaxed) }, blocks)
 }
 
 /// A block of at least `bytes` for relations, from the one block policy (decision 0342): a run bound to the device
@@ -1693,29 +1781,43 @@ impl Part {
         let alone = life == Life::Device || extra > 0;
         let chunk = crate::code_rule_dsl::logic::profile::bound::<InChunk>().0;
         let (runs, live_blocks) = (open_blocks(), crate::code_rule_dsl::logic::profile::machine::<Live>());
-        let mut open = chunk.as_ref().map_or(&runs.0[life as usize], |c| &c.open[life as usize]).lock().unwrap_or_else(|e| e.into_inner());
-        for fresh in [false, true] {
-            let facts = match &*open {
-                _ if alone => {
-                    let block = lease_exact(need + extra, life)?;
-                    let f = Arc::new(Facts::new(if rewritten { block.with_free_list() } else { block }, life));
-                    if let Some(c) = &chunk {
-                        c.made.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&f));
-                    }
-                    if life != Life::Device {
-                        let mut live = live_blocks.0.lock().unwrap_or_else(|e| e.into_inner());
-                        live[life as usize].retain(|w| w.strong_count() > 0);
-                        live[life as usize].push(Arc::downgrade(&f));
-                    }
-                    f
+        // The open block is read and replaced under its lock, and a relation made in it after: a block's chunks are
+        // taken without one (`Block::try_alloc_chunk`), and the relation's making writes only its own. Held through
+        // the making, a chunk's units opening their rooms at once waited on it in turn (76 of 530 samples, 0724 §9).
+        let open = chunk.as_ref().map_or(&runs.0[life as usize], |c| &c.open[life as usize]);
+        let lock = || open.lock().unwrap_or_else(|e| e.into_inner());
+        // The block last tried, which had no room: a block opened since by another is tried once, then one of its
+        // own is opened (the last pass's, which holds it).
+        let mut tried: Option<Arc<Facts>> = None;
+        for pass in 0..3 {
+            let facts = if alone {
+                // Its own block each pass, as two were tried before.
+                if pass == 2 {
+                    break;
                 }
-                Some(f) if !fresh && f.admits(need) => f.clone(),
-                _ => {
-                    let f = new_open(&chunk, life, need)?;
-                    *open = Some(f.clone());
-                    f
+                let block = lease_exact(need + extra, life)?;
+                let f = Arc::new(Facts::new(if rewritten { block.with_free_list() } else { block }, life));
+                if let Some(c) = &chunk {
+                    c.made.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&f));
+                }
+                if life != Life::Device {
+                    let mut live = live_blocks.0.lock().unwrap_or_else(|e| e.into_inner());
+                    live[life as usize].retain(|w| w.strong_count() > 0);
+                    live[life as usize].push(Arc::downgrade(&f));
+                }
+                f
+            } else {
+                let mut open = lock();
+                match &*open {
+                    Some(f) if pass < 2 && tried.as_ref().is_none_or(|t| !Arc::ptr_eq(t, f)) && f.admits(need) => f.clone(),
+                    _ => {
+                        let f = new_open(&chunk, life, need)?;
+                        *open = Some(f.clone());
+                        f
+                    }
                 }
             };
+            tried = Some(Arc::clone(&facts));
             if let Some(rel) = Relation::try_create(&facts.block, &spec, None)
                 && rel.rows.try_reserve(&facts.block, rows as u64)
             {
@@ -1941,6 +2043,23 @@ impl Part {
     /// once (a fixpoint's heads).
     pub fn for_writes_with_room(k: usize, rows: usize, room: usize) -> Result<Part, String> {
         Part::for_writes_with_room_narrow(k, 0, rows, room)
+    }
+
+    /// `for_writes_with_room`'s relation of `k` columns made in `beside`'s block, with room for `rows` rows, where the
+    /// block has it (`None` otherwise): relations a reader reads as one later (`Rows::links`, all their parts in one
+    /// block), such as a fixpoint's heads' relations.
+    pub fn for_writes_beside(beside: &Part, k: usize, rows: usize) -> Option<Part> {
+        let facts = Arc::clone(&beside.held.facts);
+        let spec = spec(k);
+        let rel = Relation::try_create(&facts.block, &spec, None)?;
+        if !rel.rows.try_reserve(&facts.block, rows.max(1) as u64) {
+            return None;
+        }
+        rel.rewritten();
+        let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
+        let rel = std::ptr::from_ref(rel);
+        let life = beside.held.life;
+        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in() }), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
     /// `for_writes_with_room`, the columns `narrow` names 4 bytes wide (`spec_narrow`).
@@ -2508,6 +2627,11 @@ impl Rows {
         Rows { k, ..Rows::default() }
     }
 
+    /// No rows yet, of `k` values each, with room for `n` rows in one part when the first are written.
+    pub fn with_hint(k: usize, n: usize) -> Rows {
+        Rows { k, hint: n, ..Rows::default() }
+    }
+
     /// These rows, the columns `narrow` names (a bit a column) held 4 bytes a row: their values atoms, which fit 32
     /// bits unsigned (`ColKind::Atom`'s bounds).
     pub fn narrowed(mut self, narrow: u64) -> Rows {
@@ -2686,13 +2810,25 @@ impl Rows {
     /// The tail is held as a prefix of its relation, its rows as they are now, and the relation's writer is free at
     /// them for a relation started from these rows to take (`shared`): that one goes on in the same relation, which a
     /// reader binds whole (decision 0384 step 2).
-    pub fn freeze(mut self, n: usize) -> Rows {
+    pub fn freeze(self, n: usize) -> Rows {
+        self.freeze_sealing(n, true)
+    }
+
+    /// `freeze`, its chunks left raw: rows a run reads as it maintains them and lets go at its end (a kept recursive
+    /// relation read in, `InRel::kept_leveled`), which sealing would encode again only to be read value by value.
+    pub fn freeze_raw(self, n: usize) -> Rows {
+        self.freeze_sealing(n, false)
+    }
+
+    fn freeze_sealing(mut self, n: usize, seal: bool) -> Rows {
         self.took = None;
         if let Some(tail) = self.tail.take().filter(|t| t.len() > 0) {
             self.segs.push((self.from, tail.prefix()));
         }
         self.from = n as u32;
-        self.seal_segments();
+        if seal {
+            self.seal_segments();
+        }
         // The last segment's writer, free for a relation started from these rows, at its rows: a prefix of its relation,
         // which a writer goes on past.
         if let Some((first, p)) = self.segs.last() && p.capped() && !p.is_range() && first + p.len() == self.from && p.rel().rows.len() == p.len() {
@@ -3219,6 +3355,41 @@ mod tests {
     /// at a time, in its tail's room and past its block into regions of their own; the rows laid out in place
     /// (`lay_out`) become the relation's rows, past those it held, the tail claimed and the regions its tail after
     /// (no row copied), whatever order the writers' claims came in.
+    /// Relations made at once on many threads in the shared open block (`Part::try_new_spec`, its lock held only to
+    /// read or replace the open block): each holds its own rows, none another's, past the open blocks they fill.
+    #[test]
+    fn relations_made_at_once_in_the_open_block_hold_their_own_rows() {
+        let k = 2;
+        let all: Vec<Vec<Rows>> = std::thread::scope(|s| {
+            let made: Vec<_> = (0..8i64)
+                .map(|t| {
+                    s.spawn(move || {
+                        (0..300i64)
+                            .map(|r| {
+                                let mut rows = Rows::new(k);
+                                for i in 0..(r % 97 + 1) {
+                                    rows.extend_from_slice(&[t << 32 | r << 12 | i, !i]);
+                                }
+                                rows
+                            })
+                            .collect::<Vec<Rows>>()
+                    })
+                })
+                .collect();
+            made.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (t, rels) in all.iter().enumerate() {
+            for (r, rows) in rels.iter().enumerate() {
+                let n = r as i64 % 97 + 1;
+                assert_eq!(rows.rows(), n as usize, "thread {t}, relation {r}");
+                for i in 0..n {
+                    assert_eq!(rows.get(i as u32, 0), (t as i64) << 32 | (r as i64) << 12 | i, "thread {t}, relation {r}, row {i}");
+                    assert_eq!(rows.get(i as u32, 1), !i, "thread {t}, relation {r}, row {i}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_waves_writers_write_in_place_and_their_rows_are_laid_out() {
         let k = 3;
@@ -4066,6 +4237,7 @@ mod tests {
         assert_eq!(w, again, "the same chunk measures the same");
         assert!(w.bytes >= 2 * 200_000 * 8, "the dropped relation's rows count: {w:?}");
         assert!(w.held > 0 && w.held <= w.bytes, "{w:?}");
+        assert!(w.held >= 1_000 * 2 * 8, "what it holds resident covers the kept relation's rows: {w:?}");
         // The dropped relation lay in the block the kept one holds: held is the kept part, not the block's extent.
         assert!(w.held < 2 * 200_000 * 8, "the dropped relation's rows are not held: {w:?}");
         assert_eq!(*kept.row(999, 2), [1_998, 1_999]);
@@ -4103,7 +4275,8 @@ mod tests {
     /// work in flight holds them (Q314: on Metal, a different number of them every run).
     #[test]
     fn a_chunk_holds_what_it_handed_on_not_a_device_runs_own() {
-        let live = [(Life::Run, 10 << 20, 4 << 20), (Life::Kept, 2 << 20, 2 << 20), (Life::Device, 64 << 20, 64 << 20), (Life::Source, 1 << 20, 0)];
+        // (life, block, what it holds): a block reached twice (two of the chunk's relations' holders) is counted once.
+        let live = [(Life::Run, 1, 4 << 20), (Life::Kept, 2, 2 << 20), (Life::Device, 3, 64 << 20), (Life::Source, 4, 0), (Life::Run, 1, 4 << 20)];
         assert_eq!(held_of(&live), 6 << 20);
         assert_eq!(held_of(&live[..2]), held_of(&live), "the device's blocks, alive or not, change nothing");
     }

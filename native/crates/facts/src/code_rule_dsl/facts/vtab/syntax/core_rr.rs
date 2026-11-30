@@ -787,8 +787,8 @@ impl CoreRows {
                         self.str_part.push([n, i as i64, string(&v) as i64, at, i64::from(spec)]);
                     }
                     if wants_part_starts {
-                        // `at` is a node id: its low bits are a preorder index only under preorder ids.
-                        let Some(at_local) = p.local_of(at as u32) else { continue };
+                        // `at` is a node id: its low bits (`position_of`) are a preorder index only under preorder ids.
+                        let Some(at_local) = p.local_of(p.position_of(at)) else { continue };
                         let absolute = f.start(p.node(at_local)) + offset as u32;
                         let (line, _, col) = p.extra.as_ref().expect("core spans").lines.place([absolute, absolute]);
                         self.str_part_start.push([n, i as i64, i64::from(line), i64::from(col)]);
@@ -876,10 +876,11 @@ impl CoreRows {
     }
 
     /// `text` rows made beside these: the text of `Extra`'s spans (`granules::ExtraSpan`), which `core_rr`'s `text` has not.
-    /// The literal values (n, v, v's type) of the nodes of documents `docs`: where `Extra`'s W's values are bound, a
-    /// document W reads no values of (`Dialect::values`) has these.
-    pub(super) fn values_of<'a>(&'a self, docs: &'a HashSet<u32>) -> impl Iterator<Item = [i64; 3]> + 'a {
-        self.value.iter().filter(move |r| docs.contains(&rerail_blocks::located::Located(r[0]).key())).copied()
+    /// The literal values (n, v, v's type) of the nodes of documents `docs`, each node's document's key `key_of`'s (a
+    /// node's cell names it by its page, decision 0724 §9): where `Extra`'s W's values are bound, a document W reads no
+    /// values of (`Dialect::values`) has these.
+    pub(super) fn values_of<'a>(&'a self, docs: &'a HashSet<u32>, key_of: impl Fn(i64) -> Option<u32> + 'a) -> impl Iterator<Item = [i64; 3]> + 'a {
+        self.value.iter().filter(move |r| key_of(r[0]).is_some_and(|k| docs.contains(&k))).copied()
     }
 
     /// The relations, the strings' indexes made atoms by `atom`.

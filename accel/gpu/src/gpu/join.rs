@@ -36,10 +36,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// What every join kernel's source starts with (`join_common.h`): `JoinP`, the threadgroup's prefix sum.
-pub const COMMON: &str = include_str!("join_common.h");
+/// What every join kernel shares (`<ukl/join_common.h>`, the UKL library's): `JoinP`, the threadgroup's prefix sum. A
+/// kernel file includes it itself; a kernel written here in Rust starts with this.
+pub const COMMON: &str = "#include <ukl/join_common.h>\n";
 
-/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe.
+/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe. The screen's reads
+/// are written here (`screen_reads`), after `join.uglykl`'s own includes.
 fn fixed_source() -> String {
     format!("{COMMON}{}{}", screen_reads(), include_str!("join.uglykl"))
 }
@@ -47,7 +49,7 @@ fn fixed_source() -> String {
 /// The radix sort's, the gather's and the column statistics' kernels for a column of `col`, its sort word
 /// `col.key()`.
 fn sort_source(col: Width) -> String {
-    format!("#define COL_T {}\n#define KEY_T {}\n{COMMON}{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
+    format!("#define COL_T {}\n#define KEY_T {}\n{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
 }
 
 /// Rows a threadgroup takes in the sort and the scans: 256 threads, four rows each.
@@ -574,6 +576,16 @@ impl Held {
     /// Its first `bytes` written by its holder (after `new`: a header it wrote, say).
     pub fn wrote(&mut self, bytes: usize) {
         self.written = self.written.max(bytes.min(self.buffer.length() as usize));
+    }
+
+    /// A buffer holding `bytes`, written by the host in one copy (`of`'s, a value at a time, was a seventh of a chunk's
+    /// device programs' host side at a unit a time: decision 0724 §9, 200 files, 2026-11-28).
+    pub fn of_bytes(bytes: &[u8]) -> Result<Held, String> {
+        let mut held = Held::new(bytes.len())?;
+        // SAFETY: the buffer holds at least `bytes.len()` bytes, and nothing else refers to it now.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), held.buffer.contents().cast::<u8>(), bytes.len()) };
+        held.wrote(bytes.len());
+        Ok(held)
     }
 
     /// A buffer holding `values`, written by the host.

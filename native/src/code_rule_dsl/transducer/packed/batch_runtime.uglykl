@@ -1,8 +1,9 @@
 // The batch runtime (decision 0440 step C, was `metal_batch_runtime.metal`): the interpreter of packed and resident
-// label batches, one lane a thread taking tasks from the batch's cursor. UKL, after the tape view and its reads
-// (`metal_program_backend::prefix`). The JIT splices its own text at the markers (`/*FETCH*/`, `/*JIT_SUPPORT*/`,
+// label batches, one lane a thread taking tasks from the batch's cursor. UKL: it includes the tape view and its reads
+// (`<ukl/tape_view.h>`), after the loader's choice of reads and format read (`metal_program_backend::VIEW_PIECES`). The JIT splices its own text at the markers (`/*FETCH*/`, `/*JIT_SUPPORT*/`,
 // `/*JIT_CONTEXT*/`, `/*JIT_OUTPUT_CONTEXT*/`, the opcode switch and the output call), whose bodies it pastes into
 // its step functions: they are written in `run_task_in`'s names. The sweep (`label_sweep.uglykl`) is compiled after it.
+#include <ukl/tape_view.h>
 #define NONE 0xffffffffu
 #define FORMAT_VERSION 4u
 typedef struct BatchHeader { uint32_t formatVersion,taskCount,fileCount,programCount,nodeCount,childCount,supertypeCount,lineStartCount,stringCount,structuralWordCount,valueInstructionCount,captureInstructionCount,outputInstructionCount,workspaceByteCount,evaluationCount,queryBucketByteStart,schedulerByteCount,queryMemberByteStart,queuedStateByteStart,greedyEntryByteStart,markScratch,markCounts; } BatchHeader;

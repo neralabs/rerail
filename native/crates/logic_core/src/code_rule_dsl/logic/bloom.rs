@@ -222,6 +222,18 @@ impl Kept {
     pub fn bytes(&self) -> usize {
         self.bloom.len() * 8
     }
+
+    /// The filter of `to` words (a power of two, at most its own) it folds to: word `i` the union of its words `i`,
+    /// `i + to`, ... (`folded`). A key's word is its hash's high half masked to the words (`Bloom::place`), so the
+    /// fold is the very filter its keys would have made at `to` words, with none of them read again.
+    pub fn folded_to(&self, to: usize) -> Kept {
+        debug_assert!(to.is_power_of_two() && to <= self.bloom.len());
+        let made = Kept::new(to);
+        for (i, w) in made.bloom.words().iter().enumerate() {
+            w.store(folded(self, to, i), std::sync::atomic::Ordering::Relaxed);
+        }
+        made
+    }
 }
 
 impl Words for Kept {
@@ -416,6 +428,21 @@ mod tests {
         assert!(passed < 3_000, "{passed} of 100000 passed");
         let keys = Words::keys(&f);
         assert!((keys / 1659.0 - 1.0).abs() < 0.1, "{keys}");
+    }
+
+    /// A filter folded to fewer words is, word for word, the one its keys make at that size: a column counted into a
+    /// filter made for all its rows and folded to its keys after (`Sketch::fit`) is as if made at its size.
+    #[test]
+    fn a_folded_filter_is_the_one_its_keys_make_at_its_size() {
+        let (big, small) = (Kept::new(kept_words_for(50_000)), Kept::new(kept_words_for(900)));
+        for k in 0..900 {
+            big.add_hashed(hash(k * 31));
+            small.add_hashed(hash(k * 31));
+        }
+        let folded = big.folded_to(small.in_block().len());
+        assert_eq!(folded.in_block().len(), small.in_block().len());
+        assert!((0..small.in_block().len()).all(|i| Words::word(&folded, i) == Words::word(&small, i)));
+        assert!((0..900).all(|k| folded.may_hold(k * 31)));
     }
 
     /// Two filters' shared keys: 626 of 7,650 and 7,650 (the SLF001 capture's shape), within a fifth.

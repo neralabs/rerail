@@ -2014,6 +2014,7 @@ fn the_lean_parsers_are_their_languages_top_tier() {
         (GrammarDialect::Java, "lean Java parser"),
         (GrammarDialect::Go, "lean Go parser"),
         (GrammarDialect::C, "lean C parser"),
+        (GrammarDialect::UglyklExpanded, "lean UglyKL parser"),
         (GrammarDialect::Cpp, "lean C++ parser"),
         (GrammarDialect::CSharp, "lean C# parser"),
         (GrammarDialect::Php, "lean PHP parser"),
@@ -4779,6 +4780,51 @@ fn c_tapes_from_the_lean_parser_are_tree_sitters() {
         "int x = 1 +;\n",
     ];
     c_lean_matches_tree_sitter(GrammarDialect::C, &sources, &invalid);
+}
+
+/// An UglyKL kernel's expansion (`uglykl-expanded`, `languages/uglykl.json`) is read by the lean C parser as C, its
+/// tapes under its own tag (35), the ones tree-sitter-c's tree encodes to under it. A kernel's shapes the parser reads:
+/// a step walk, a struct, a switch.
+#[test]
+fn uglykl_tapes_from_the_lean_parser_are_tree_sitters() {
+    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::UglyklExpanded), Some(35));
+    let sources = [
+        "",
+        "typedef struct { uint32_t lo; uint32_t hi; uint32_t ncols; uint32_t arith[8][4]; } StageP;\n",
+        "uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return how == 0u ? q + 1u : s.lo; }\n",
+        "void stage_one(StageP s, uint32_t* out) {\n  uint32_t at = 0u;\n  for (uint32_t q = s.lo; q < s.hi && at < 16u; q = cand_next(s, 0u, q)) {\n    switch (q & 3u) { case 1u: case 2u: out[at++] = q; break; default: continue; }\n  }\n}\n",
+    ];
+    let invalid = ["void f( {\n", "uint32_t x = (1u,\n"];
+    c_lean_matches_tree_sitter(GrammarDialect::UglyklExpanded, &sources, &invalid);
+}
+
+/// An UglyKL kernel is two documents: its own tape, the C preprocessor's (tag 36: its directives, code lines and
+/// tokens), and its expansion by the UKL library for the CPU's vector path (`Via::Preprocessed`), read as C. Each
+/// stretch of the expansion stands for the kernel's bytes it came from: its own text copied, a macro's expansion for
+/// its call, a header's text for its `#include`.
+#[test]
+fn an_uglykl_kernel_embeds_its_expansion_at_its_own_lines() {
+    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::Uglykl), Some(36));
+    let source = "#include <ukl/backend.h>\n#define TWICE(x) ((x) + (x))\n\nUKL_INLINE uint32_t twice(uint32_t a) {\n    return TWICE(a);\n}\n";
+    let grammar = Grammar::new(GrammarDialect::Uglykl).unwrap();
+    let image = TapeImage::parse(&grammar, source, &|| false).unwrap().unwrap();
+    assert_eq!(image.primary.language, GrammarDialect::Uglykl);
+    assert!(image.primary.node_count() > 20, "the directives, lines and tokens: {}", image.primary.node_count());
+    let [program] = &image.derived[..] else { panic!("one program: {}", image.derived.len()) };
+    assert_eq!(program.dialect(), GrammarDialect::UglyklExpanded);
+    assert!(program.tape.node_count() > 100, "the library's header and the kernel: {}", program.tape.node_count());
+    let text: &str = &program.text;
+    let host = |needle: &str| {
+        let at = text.find(needle).unwrap_or_else(|| panic!("{needle:?} in the expansion:\n{text}"));
+        program.source_map().file_ranges(at..at + needle.len()).single().unwrap_or_else(|| panic!("{needle:?} stands for one range"))
+    };
+    // The kernel's own text, copied.
+    assert_eq!(&source[host("twice(uint32_t a)")], "twice(uint32_t a)");
+    // A macro's expansion stands for its call.
+    assert_eq!(&source[host("((a) + (a))")], "TWICE(a)");
+    // A header's text stands for its `#include`.
+    let first = text.split_whitespace().next().unwrap();
+    assert_eq!(&source[host(first)], "#include <ukl/backend.h>");
 }
 
 #[test]

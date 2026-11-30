@@ -279,10 +279,10 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     /// The items (each with its document) a lookup of `value` on a `keyed` column may find, with a row or not: by the
     /// row's own id, its tape node; by a parent's, the nodes under it.
     fn find(&self, batch: &Batch, column: usize, value: i64, each: &mut dyn FnMut(usize, u32)) {
-        let Some(doc) = batch.doc(rerail_blocks::located::Located::key_wide(value), &mut 0) else { return };
+        let Some((doc, _)) = batch.cell_at(value, &mut 0) else { return };
         let at = At { batch, doc };
         let p = at.p();
-        let Some(local) = p.local_of((value & 0xffff_ffff) as u32) else { return };
+        let Some(local) = p.local_of(p.position_of(value)) else { return };
         if column == self.own() {
             let x = p.place_node(local);
             if x != NONE {
@@ -391,6 +391,9 @@ impl<R: TapeRows> Source for RowsView<R> {
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         Some(Arc::clone(&self.batch) as _)
     }
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
+        Some(Arc::clone(&self.batch) as _)
+    }
     /// Its rows read in place through the batch's views' directory (decision 0353 step 4), as a view's
     /// (`Viewed::device_view`), where a view's read reads them (`TapeRows::device_read`) and every document's entry
     /// holds what it reads; nothing makes its rows.
@@ -416,6 +419,10 @@ impl<R: TapeRows> Source for RowsView<R> {
     fn columns(&self) -> Vec<String> {
         self.rows.columns().iter().map(|c| (*c).to_owned()).collect()
     }
+    /// By what the column holds (`TapeRows::col_kind`), over the batch's documents: none of its rows read.
+    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
+        self.rows.col_kind(column).map(|k| self.batch.bounds_of(k))
+    }
     /// The rows as the run's kept statistics count them, or its own statistics do, until a read makes them (decision
     /// 0494: a batch given its counts makes no document for a `len`); then checked by the kept ones.
     fn len(&self) -> usize {
@@ -433,10 +440,6 @@ impl<R: TapeRows> Source for RowsView<R> {
     }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.rows.statistics(&self.batch)
-    }
-    /// By what the column holds (`TapeRows::col_kind`), from the batch's documents: no row made.
-    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
-        self.rows.col_kind(column).map(|k| self.batch.bounds_of(k))
     }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()

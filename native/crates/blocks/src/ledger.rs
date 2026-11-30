@@ -62,7 +62,13 @@ struct State {
     open: Vec<(u64, u32)>,
     chunks: Vec<ChunkUse>,
     next_id: u64,
-    retiring: Vec<Retiring>,
+    /// Frees waiting for the GPU uses queued before them, in the order they were freed (their epochs ascending): those
+    /// older than the oldest use still open finish from the front.
+    retiring: std::collections::VecDeque<Retiring>,
+    /// A bit a 64 bytes: where a retiring chunk starts, so a second free of it is found by its bit, not by a scan of
+    /// the frees retiring (thousands at a time where a block's GPU uses overlap: 12 G entries scanned in a run on all,
+    /// under the block's lock, 2026-11-29).
+    retiring_at: Vec<u64>,
     /// The block's memory, handed over by its drop while a use was queued: let go when the last completes.
     gone: Option<Box<dyn FnOnce() + Send>>,
     /// The free chunks by class (decision 0342, amended by 0494 step 6): here, not in the chunks, so a free chunk's
@@ -421,11 +427,12 @@ impl Ledger {
                 Err(format!("a free of {len} bytes at {at}, where no live chunk starts (freed twice, or never handed out)"))
             } else if !all(&s.live, from, to) || any(&s.starts, from + 1, to) || (bit(&s.live, to) && !bit(&s.starts, to)) {
                 Err(format!("a free of {len} bytes at {at}, not the live chunk's length"))
-            } else if s.retiring.iter().any(|r| r.at == at) {
+            } else if bit(&s.retiring_at, from) {
                 Err(format!("a second free of the chunk at {at}, retiring"))
             } else if !s.open.is_empty() {
                 let epoch = s.epoch;
-                s.retiring.push(Retiring { at, len, how, epoch });
+                s.retiring.push_back(Retiring { at, len, how, epoch });
+                set(&mut s.retiring_at, from, from + 1, true);
                 s.epoch += 1;
                 return 0;
             } else {
@@ -561,14 +568,15 @@ impl Ledger {
                 }
                 // The block is gone: its chunks with it.
                 s.retiring.clear();
+                s.retiring_at.clear();
                 s.gone.take()
             } else {
-                let ready: Vec<Retiring> = {
-                    let (done, wait) = std::mem::take(&mut s.retiring).into_iter().partition(|r| oldest.is_none_or(|o| o > r.epoch));
-                    s.retiring = wait;
-                    done
-                };
-                for r in ready {
+                // The retiring frees are in epoch order: those before the oldest open use are a prefix.
+                while let Some(r) = s.retiring.front()
+                    && oldest.is_none_or(|o| o > r.epoch)
+                {
+                    let r = s.retiring.pop_front().expect("its front");
+                    set(&mut s.retiring_at, r.at / G, r.at / G + 1, false);
                     self.finish(&mut s, r.at, r.len, r.how);
                 }
                 None
@@ -653,7 +661,10 @@ impl<T: Send + 'static> Drop for Tracked<T> {
 /// to be a block's (`Fence::uses_address`), whoever made the buffer. Read by every bind of every dispatch, on every
 /// thread that encodes one, and written only as a block is made, resized or let go: a reader shares it. As a mutex,
 /// the CPU's join programs' binds queued on it (the data-layer rules over 50 files: 20 of 52 s of CPU in its waits
-/// and wakes, 2026-11-25).
+/// and wakes, 2026-11-25). Keyed by base and then the order made (`Ledger::seq`), each with its end and ledger: a
+/// block made or let go is a tree's insert or remove. As a vector in base order, each moved every entry past it: a
+/// chunk run a unit at a time (decision 0724 §9) holds every unit's tables at once, and the moves and the writes
+/// they held the lock for were a seventh of its run's device joins (200 files, 2026-11-28).
 // state: bookkeeping (the blocks in the process, by address: what is mapped, not what a relation has)
 static BLOCKS: RwLock<Live> = RwLock::new(std::collections::BTreeMap::new());
 
@@ -775,12 +786,15 @@ pub struct Fence {
     /// ledger and pinned its region, so a bind of it again does nothing more. A pass binds the same buffers at each of
     /// its launches: one lookup each, not the ledger's and the pins' (decision 0641).
     done_binds: Mutex<std::collections::HashSet<(usize, bool), rustc_hash::FxBuildHasher>>,
+    /// The ledgers its uses hold (`uses`), by address: whether it holds one is a lookup, not a read of every use (a
+    /// wave of a chunk's units holds thousands, decision 0724 §9).
+    holding: Mutex<std::collections::HashSet<usize, rustc_hash::FxBuildHasher>>,
     signal: Condvar,
 }
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), signal: Condvar::new() })
+        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), holding: Mutex::new(Default::default()), signal: Condvar::new() })
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -791,6 +805,7 @@ impl Fence {
         }
         let (id, epoch) = ledger.begin(access, chunk);
         uses.push((ledger.clone(), id, epoch));
+        self.holding.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(ledger) as usize);
     }
 
     /// Its work reads or writes the block whose memory holds `addr` (a buffer bound for a kernel, by its contents),
@@ -818,7 +833,7 @@ impl Fence {
 
     /// Its work reads or writes the block of ledger `l` (found by an address, `of_address`), once however often.
     pub fn uses_ledger(&self, l: &Arc<Ledger>) {
-        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, l));
+        let known = self.holding.lock().unwrap_or_else(|e| e.into_inner()).contains(&(Arc::as_ptr(l) as usize));
         if !known {
             self.add(l, Access::Write, None);
         }
@@ -886,6 +901,7 @@ impl Fence {
         };
         self.bound.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.done_binds.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.holding.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Pins first: a region its work held may go now, its chunk freed while the block's use still holds it.
         let after = std::mem::take(&mut *self.after.lock().unwrap_or_else(|e| e.into_inner()));
         for f in after {

@@ -538,6 +538,33 @@ impl ProgramPass for DocKey {
         if !qualifiers.is_empty() {
             b.fields().add_qualifiers(&qualifiers);
         }
+        // Each keyed relation's layout (`.layout`, decision 0361), its keyed form's: its columns one place on, past its
+        // document. A key of the relation is one of the keyed form (a row's nodes name its document). Left on the name
+        // alone, `.layout start key(n)` held of no relation, and the planner forked none of `start`'s rules.
+        let mut layouts = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::layouts(&**v);
+        let mut grew = false;
+        for rel in keyed.iter().filter(|r| !own.contains_key(*r)) {
+            let Some(facts) = layouts.get(rel.as_str()).cloned() else { continue };
+            crate::code_rule_dsl::logic::front::add_layout(layouts.entry(keyed_name(rel)).or_default(), facts.into_iter().map(shifted));
+            grew = true;
+        }
+        if grew {
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Layouts(&layouts));
+        }
         Ok(())
+    }
+}
+
+/// Layout fact `f` of a relation, of its keyed form: each column one place on, past the document.
+fn shifted(f: crate::code_rule_dsl::logic::front::LayoutFact) -> crate::code_rule_dsl::logic::front::LayoutFact {
+    use crate::code_rule_dsl::logic::front::LayoutFact as L;
+    let on = |cols: &[usize]| cols.iter().map(|c| c + 1).collect();
+    match f {
+        L::Key(cols) => L::Key(on(&cols)),
+        L::Fanout { from, to, fan } => L::Fanout { from: on(&from), to: on(&to), fan },
+        L::Order { col, within, dense } => L::Order { col: col + 1, within: on(&within), dense },
+        L::Tree { from, to } => L::Tree { from: from + 1, to: to + 1 },
+        L::Values { col, values } => L::Values { col: col + 1, values },
+        other @ (L::Size(_) | L::Local | L::By(_)) => other,
     }
 }

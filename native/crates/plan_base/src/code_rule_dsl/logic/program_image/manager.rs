@@ -517,6 +517,11 @@ impl Store {
             return Ok(());
         }
         let old: Vec<(TypeId, Entry)> = from.of.lock().iter().map(|(t, e)| (*t, e.clone())).collect();
+        crate::code_rule_dsl::logic::profile::decision("analyses carried across an edit", || {
+            let mut names: Vec<&str> = old.iter().map(|(_, e)| e.name).collect();
+            names.sort_unstable();
+            format!("{}: {} held ({}), the edit touching {:?}", cx.pass, old.len(), names.join(", "), delta.touched)
+        });
         let mut carried = Vec::new();
         for (t, e) in old {
             if self.of.lock().contains_key(&t) {
@@ -528,6 +533,8 @@ impl Store {
             }
         }
         if cfg!(debug_assertions) {
+            // A debug build's check, apart from the work: its whole computes are no cost of a product build's carry.
+            let _check = crate::code_rule_dsl::logic::profile::span(|| "carried analyses checked against fresh ones (a debug build's check)".into());
             let scratch = Store::default();
             let fresh = Cx { v: cx.v, store: &scratch, pass: cx.pass, decided: cx.decided, asked: None };
             for (_, e) in &carried {

@@ -27,6 +27,9 @@
 //!   (`Word::Call`, `Fused::calls`): the walk evaluates it as its own step does (`call`), so a value is the walk's
 //!   whichever way it reads it (a node read where it lies, a text's atom, a scratch text); a row with none fails, as
 //!   the walk's call does. `rf_same_qn`'s two orders and their comparison were three steps of 96 rows each.
+//! - a split at its last "." (`$q = @cat($b, $f)` with `$q` bound, `Step::Split::last`): one split a row, so each part
+//!   it binds is a call's value (`Call::part`), computed as the walk splits it (`last_split`); a row with no split
+//!   fails, as the walk's does. `rf_member_fn`'s split of each named function was a step of 80 rows of its own.
 //!
 //! The steps' observed fanouts (`JoinRule::counts`) stay exact: the program outputs each fused
 //! step's running mask, and its popcount is the rows that step passed on.
@@ -70,6 +73,8 @@ pub enum Word {
 pub struct Call {
     pub at: usize,
     pub args: Vec<(usize, Bind)>,
+    /// A split's part (`Step::Split` at its last "."): 0 its first, 1 its second. `None`: a function's value.
+    pub part: Option<u8>,
 }
 
 /// A test fused as a computed column: the step (after the atom) whose atom it asks, and each slot its keys read with
@@ -245,7 +250,7 @@ pub(super) fn fuse(steps: &[Step], lookups: &[bool], view: ViewOf<'_>) -> Vec<Op
             && !binds.is_empty()
             && !lookups.get(i).copied().unwrap_or(false)
         {
-            out[i] = fused_in(binds, &steps[i + 1..], tests_on(), lookups.get(i + 1..).unwrap_or(&[]), view, &|_| true, false, i > 0).map(Box::new);
+            out[i] = fused_in(binds, &steps[i + 1..], tests_on(), lookups.get(i + 1..).unwrap_or(&[]), view, &|_| true, false, i > 0, 0).map(Box::new);
         }
     }
     out
@@ -260,7 +265,7 @@ fn tests_on() -> bool {
 /// `fused_viewing` with no view's tests (a reader that has none, the device's): its lookups (`lookups`, per step of
 /// `after`) end the fusion.
 pub fn fused(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool]) -> Option<Fused> {
-    fused_in(binds, after, ask, lookups, &|_| None, &|_| false, false, true)
+    fused_in(binds, after, ask, lookups, &|_| None, &|_| false, false, true, 0)
 }
 
 /// The steps after an atom that binds `binds` fused with it, as far as each is row code: a comparison, a document's
@@ -268,23 +273,31 @@ pub fn fused(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[boo
 /// view reads with the chunk's others, its values computed columns. `ask`: whether a test of an input is asked row
 /// by row (which only the CPU's walk does); a view's step read a chunk at a time (`view`) is fused either way.
 pub fn fused_viewing(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool], view: ViewOf<'_>, factors: bool) -> Option<Fused> {
-    fused_in(binds, after, ask, lookups, view, &|_| false, false, factors)
+    fused_in(binds, after, ask, lookups, view, &|_| false, false, factors, 0)
 }
 
 /// A probe's fusion for a chunk of many bindings' rows (the walk's keyed batch, decision 0706 E5): as `fused` (its
 /// tests asked), but each slot bound before the atom a column of the row's own binding (`Word::Bound`), not a
 /// parameter of the chunk. Its rows are many bindings' candidates gathered together, its program run once over them.
 pub fn spanning(binds: &[(usize, usize)], after: &[Step], lookups: &[bool]) -> Option<Fused> {
-    fused_in(binds, after, true, lookups, &|_| None, &|_| false, true, true)
+    fused_in(binds, after, true, lookups, &|_| None, &|_| false, true, true, 0)
 }
 
 /// `fused` with the calls `calls` admits (`Word::Call`, `Fused::calls`): a reader that computes those functions
 /// itself (the device's, its per-row arithmetic and node reads), asking no input.
 pub fn fused_calling(binds: &[(usize, usize)], after: &[Step], calls: &dyn Fn(&Step) -> bool) -> Option<Fused> {
-    fused_in(binds, after, false, &[], &|_| None, calls, false, true)
+    fused_in(binds, after, false, &[], &|_| None, calls, false, true, 0)
 }
 
-fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool], view: ViewOf<'_>, calls: &dyn Fn(&Step) -> bool, span: bool, factors: bool) -> Option<Fused> {
+/// `fused_calling` that also takes, as tests (`Test`), up to `looks` of the steps after the atom that read one row
+/// each: a lookup (`lookups`, per step of `after`), or a test of an input that binds nothing, its keys the row's
+/// values. A reader that probes them itself per row (the device's stage, `Stage::nlooks`) finds each test's row, its
+/// verdict (`Word::Held`) and the values it binds (`Word::Look`), asking no input.
+pub fn fused_looking(binds: &[(usize, usize)], after: &[Step], lookups: &[bool], calls: &dyn Fn(&Step) -> bool, looks: usize) -> Option<Fused> {
+    fused_in(binds, after, false, lookups, &|_| None, calls, false, true, looks)
+}
+
+fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool], view: ViewOf<'_>, calls: &dyn Fn(&Step) -> bool, span: bool, factors: bool, looks: usize) -> Option<Fused> {
     let mut env: Vec<(usize, Val)> = binds.iter().map(|&(c, s)| (s, Val::Row(Word::Col(c)))).collect();
     let mut b = Build::default();
     let mut acc: Option<u16> = None;
@@ -382,7 +395,7 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
             // A derived input's lookup whose key reads the row (a view's is `viewed`'s): the one row it names asked for
             // each row of the chunk, its verdict and the values it binds computed columns (`Word::Held`, `Word::Look`),
             // no probe's loop.
-            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if ask && lookups.get(at).copied().unwrap_or(false) && (binds.is_empty() || !neg) => {
+            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if (ask || tests.len() < looks) && lookups.get(at).copied().unwrap_or(false) && (binds.is_empty() || !neg) => {
                 let mut slots = Vec::new();
                 let mut row = false;
                 let mut ok = true;
@@ -426,7 +439,7 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
             // relations the stratum derives change under it): its verdicts a computed column. A key may be a value an
             // earlier lookup of the chunk read (`Word::Look`, made before this test is asked, as a lookup's keys may
             // be): `kind($v, $k), scope($k)` walked `pn_wstart`'s 1,572 rows through `scope` a step of its own.
-            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if ask && binds.is_empty() => {
+            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if (ask || tests.len() < looks) && binds.is_empty() => {
                 let mut slots = Vec::new();
                 let mut row = false;
                 let mut ok = true;
@@ -476,11 +489,44 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
                     }
                 }
                 if ok {
-                    made.push(Call { at, args: slots });
+                    made.push(Call { at, args: slots, part: None });
                     let k = made.len() - 1;
                     b.column(Word::Call(k));
                     env.push((out, Val::Row(Word::Call(k))));
                     b.compare(Val::Row(Word::Has(k)), CmpOp::Eq, Val::Param(Param { key: Key::Const(1), doc: false })).map(Some)
+                } else {
+                    None
+                }
+            }
+            // A split at its last "." (`Step::Split::last`): one split a row, each part it binds a call (`Call::part`)
+            // and a test that the row has it; the whole and a tested part's key its arguments. The calls `calls`
+            // admits.
+            Step::Split { whole, a: sa, b: sb, ka, kb, last: true } if calls(&after[at]) && (sa.is_some() || sb.is_some()) => {
+                let mut slots = Vec::new();
+                let mut ok = true;
+                for k in [Some(whole), sa.is_none().then_some(ka), sb.is_none().then_some(kb)].into_iter().flatten() {
+                    let Key::Slot(slot) = k else { continue };
+                    match val(&env, k) {
+                        Val::Row(w @ (Word::Col(_) | Word::Look(..) | Word::Call(_))) => slots.push((slot, Bind::Column(usize::from(b.column(w))))),
+                        Val::Param(p @ Param { doc: false, .. }) => slots.push((slot, Bind::Param(usize::from(b.param(p))))),
+                        _ => ok = false,
+                    }
+                }
+                if ok {
+                    let mut mask = None;
+                    for (part, out) in [(0u8, sa), (1, sb)] {
+                        let Some(out) = out else { continue };
+                        made.push(Call { at, args: slots.clone(), part: Some(part) });
+                        let k = made.len() - 1;
+                        b.column(Word::Call(k));
+                        env.push((out, Val::Row(Word::Call(k))));
+                        let has = b.compare(Val::Row(Word::Has(k)), CmpOp::Eq, Val::Param(Param { key: Key::Const(1), doc: false })).expect("a row's column");
+                        mask = Some(match mask {
+                            Some(m) => b.op(BlockOp::And(m, has)),
+                            None => has,
+                        });
+                    }
+                    mask.map(Some)
                 } else {
                     None
                 }
@@ -518,7 +564,7 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
             keys.iter().any(|&(_, k)| k == Key::Slot(s))
         });
         if !binds.iter().all(|&(_, s)| read(s)) {
-            return fused_in(binds, after, false, lookups, view, calls, span, factors);
+            return fused_in(binds, after, false, lookups, view, calls, span, factors, looks);
         }
     }
     // Only the binds the kept steps made, and the atom's.
@@ -641,12 +687,22 @@ fn view_test(b: &mut Build, env: &[(usize, Val)], val: impl Fn(&[(usize, Val)], 
 
 /// The slots the steps bind (`docof` into an unbound slot, `let`), in order.
 fn count_binds(steps: &[Step]) -> usize {
-    steps.iter().filter(|s| matches!(s, Step::DocOf { bind: true, .. } | Step::Let { .. } | Step::Func { bind: true, .. })).count()
+    steps
+        .iter()
+        .map(|s| match s {
+            Step::DocOf { bind: true, .. } | Step::Let { .. } | Step::Func { bind: true, .. } => 1,
+            // A fused split's parts (`Call::part`).
+            Step::Split { a, b, .. } => usize::from(a.is_some()) + usize::from(b.is_some()),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// A chunk's columns and the program's values, kept from chunk to chunk.
 #[derive(Default)]
 pub(super) struct Scratch {
+    /// The chunk's node cells (`JoinRule::cells`): a `Word::Doc` column's documents read by them.
+    pub(super) cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
     pub(super) columns: Vec<Vector<i64>>,
     pub(super) params: Vector<i64>,
     pub(super) values: Vector<u64>,
@@ -796,6 +852,9 @@ impl Fused {
                     // Fused only where the source reads rows by their own id (`view_test`).
                     let answered = v.src.read_own_batch(v.by, &ids, &v.reads, &mut got, &mut found, &mut s.cursors[t]);
                     assert!(answered, "a view keyed by its node's column reads its rows in a batch");
+                    // A node read a batch at a time, as a walk's batch of a node read is (decision 0706 E1): its rows
+                    // counted with those (`kinds::count_for_tests`, decision 0742): a fused step's view reads come here.
+                    super::kinds::count_for_tests(ids.len());
                     // A lookup's columns, out while they are written: (program column, its read, the atom's column).
                     let mut looks: Vec<(usize, usize, usize, Vector<i64>)> = v.looks.iter().map(|&(c, at)| {
                         let k = self.columns.iter().position(|&x| x == Word::Look(t, c)).expect("a lookup's column");
@@ -910,7 +969,11 @@ impl Fused {
                     (&b[0], &mut a[k])
                 };
                 dst.clear();
-                dst.extend(src.iter().map(|&x| rerail_blocks::located::Located::key_wide(x)));
+                let cells = s.cells.as_deref();
+                dst.extend(src.iter().map(|&x| match cells {
+                    Some(c) if rerail_blocks::located::is_based_cell(x) => c.document(x).unwrap_or(-1),
+                    _ => rerail_blocks::located::Located::key_wide(x),
+                }));
             }
         }
         // On the stack (decision 0687): a fused chunk's columns and outputs are few.

@@ -416,23 +416,24 @@ impl Rewrite for Dyn<'_> {
 // ---- what keeps a relation ----
 
 /// What keeps a relation (`Keeps::kept`), with the parts of the program it reads gathered once a pass: the relations
-/// the natives read and the callables' routers. Read for each relation, each was a walk (the routers from the
+/// the natives read, the callables' routers and the relations declared callable. Read for each relation, each was a walk (the routers from the
 /// program's settings, decoded): on the data layer's keyed program 1,476 of "columns no reader reads"' 1,542 busy
 /// samples were in it.
 struct Keeps<'v> {
     natives_read: BTreeSet<&'v str>,
     routers: Vec<String>,
+    callables: Vec<String>,
 }
 
 impl<'v> Keeps<'v> {
     fn of(f: &Fields<'v>) -> Keeps<'v> {
-        Keeps { natives_read: f.natives_read(), routers: super::callable::routers(f.v) }
+        Keeps { natives_read: f.natives_read(), routers: super::callable::routers(f.v), callables: super::callable::names(f.v) }
     }
 
     /// Outputs, inputs, lattices, natives and what they read, relations with facts, demand, gates, and
     /// an attribute's request.
     fn kept(&self, f: &Fields<'_>, rel: &str) -> bool {
-        f.is_output(rel) || f.is_input(rel) || f.lattice(rel) || f.native(rel).is_some() || self.natives_read.contains(rel) || f.has_facts(rel) || f.demanded(rel) || f.gate(rel) || request(rel) || f.qualified(rel, crate::code_rule_dsl::logic::plan::fields::BY_NAME) || super::callable::routed_by(&self.routers, rel)
+        f.is_output(rel) || f.is_input(rel) || f.lattice(rel) || f.native(rel).is_some() || self.natives_read.contains(rel) || f.has_facts(rel) || f.demanded(rel) || f.gate(rel) || request(rel) || f.qualified(rel, crate::code_rule_dsl::logic::plan::fields::BY_NAME) || super::callable::routed_by(&self.routers, rel) || self.callables.iter().any(|n| n == rel)
     }
 }
 

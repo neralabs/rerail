@@ -134,10 +134,16 @@ impl<'v> M<'v> {
             M::Call(..) | M::Gated(_) | M::SameDoc(..) => None,
         }
     }
-    /// The first term of a positive atom.
-    fn first(&self) -> Option<Tm<'v>> {
+    /// The key term of a positive atom: its first, or its second where the first column is its document's
+    /// (`down_rr_dk(rr_dk, p)`, DocKey's): a document id binds every row of the file, so a body whose key `p` is bound
+    /// reads the keyed relation as it read `down(p)`. Taken as its first, `down_rr_dk` read nothing bound, `same(m, c)`
+    /// went before it, and `magic_same_bf` lost the recursion that made `same` whole.
+    fn first(&self, v: &'v Version) -> Option<Tm<'v>> {
         match self {
-            M::Own(l) => l.atom().and_then(|a| a.args().next()).map(Tm::Own),
+            M::Own(l) => l.atom().and_then(|a| {
+                let doc_led = v.decl_of(v.rel_name(a.rel())).and_then(|d| d.cols().next()).is_some_and(|(name, _)| v.text(name) == super::doc_key::DOC);
+                a.args().nth(usize::from(doc_led))
+            }).map(Tm::Own),
             M::Guard(_, args) => args.first().copied(),
             M::True | M::Call(..) | M::Gated(_) | M::SameDoc(..) => None,
         }
@@ -572,7 +578,7 @@ impl<'v> Ctx<'v, '_> {
                 return None;
             }
             // A nullary atom is an existence test: it runs with no bindings.
-            let first = |i: usize| match rest[i].first() {
+            let first = |i: usize| match rest[i].first(v) {
                 Some(t) if is_const(t) => true,
                 Some(Tm::Own(TermRef::Var(x))) => bound.contains(x),
                 Some(Tm::Fresh(n)) => bound.contains(fresh(r, n)),

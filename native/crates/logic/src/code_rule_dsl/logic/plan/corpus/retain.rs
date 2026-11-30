@@ -543,6 +543,36 @@ pub(in crate::code_rule_dsl) const TREE: [&str; 2] = ["node", "child"];
 /// is: a run that finds an answer changed runs them again, and a kept stratum names it among its reads.
 pub(in crate::code_rule_dsl) const GIT: &str = "@git: the Git functors' answers";
 
+/// What a callable's answers (the spike, `calls`) read beside their request: the files they are asked into, which
+/// move between runs. An input of the strata of those answers by the digest of the run's documents (`calls_digest`),
+/// as `GIT` is: a run whose documents changed asks them again.
+pub(in crate::code_rule_dsl) const CALLS: &str = "@calls: the callables' files";
+
+/// `CALLS`'s digest: every document's path, content and key (`docs`). The callees' rules are the prepared program's,
+/// which keys the kept part.
+pub(in crate::code_rule_dsl) fn calls_digest(docs: &super::input_delta::Docs) -> u64 {
+    use std::hash::Hasher;
+    let mut paths: Vec<(&String, &(super::memo::Content, i64))> = docs.iter().collect();
+    paths.sort_by(|a, b| a.0.cmp(b.0));
+    let mut h = siphasher::sip::SipHasher13::new_with_keys(0x6361_6c6c_7320_6669, 0x6c65_7320_6469_6765);
+    for (path, (content, key)) in paths {
+        h.write(path.as_bytes());
+        h.write(&[0xff]);
+        match content {
+            super::memo::Content::Stored(id) => {
+                h.write(&[0]);
+                h.write(&id.0.to_le_bytes());
+            }
+            super::memo::Content::Unstored(d) => {
+                h.write(&[1]);
+                h.write(d);
+            }
+        }
+        h.write(&key.to_le_bytes());
+    }
+    h.finish()
+}
+
 /// The functors that answer from the repository holding the run's root (`strings::git`).
 const GIT_FUNCTORS: [&str; 3] = ["git_tracked", "git_commit", "git_has"];
 
@@ -588,6 +618,9 @@ impl<'a> Reads<'a> {
         }
         if rules().any(|r| calls_git(v, *r)) {
             out.insert(GIT.to_owned());
+        }
+        if scc.iter().any(|rel| self.f.request_of(rel).is_some_and(|q| q.ends_with(super::preparation::callable::REQUEST))) {
+            out.insert(CALLS.to_owned());
         }
         for rel in scc {
             if let Some(native) = self.f.native(rel) {
@@ -1044,6 +1077,12 @@ impl Retained {
     }
     pub(in crate::code_rule_dsl) fn relations(&self) -> usize {
         self.rels.len()
+    }
+    /// Whether the part keeps no derived relation's rows, in memory (held, or kept late) or in the store's frames: its
+    /// part's first run (a cold run's), every stratum derived again (`again::FIRST_RUN`), so a level driver would
+    /// maintain nothing (decision 0736). Frames that keep inputs alone keep nothing to maintain either.
+    pub(in crate::code_rule_dsl) fn keeps_nothing(&self) -> bool {
+        self.rels.is_empty() && self.late.borrow().is_empty() && self.frames.as_ref().is_none_or(|f| f.derived.is_empty())
     }
     pub(in crate::code_rule_dsl) fn bytes(&self) -> usize {
         self.rels.values().map(Kept::bytes).sum()
@@ -1919,6 +1958,12 @@ pub(in crate::code_rule_dsl) type StrataIdents = Arc<HashMap<String, [u8; 32]>>;
 /// components. Read before the first wave only (decision 0104): a reader inside the waves is handed them.
 fn strata_idents_kept(store: &ContentStore, p: &Placed, sccs: &crate::code_rule_dsl::logic::front::Components, named: &mut Vec<crate::content_store::SourceId>) -> Result<StrataIdents> {
     use sha2::{Digest as _, Sha256};
+    // A program of no components (a phase's that derives nothing of its own) has no identities: nothing to keep. Kept,
+    // its empty fact was never read back (`kept_facts_alone` finds no `frame_ident` rows), so every run, a warm one
+    // too, made it again and wrote it.
+    if sccs.is_empty() {
+        return Ok(Arc::default());
+    }
     let mut h = Sha256::new();
     h.update(b"rerail/strata identities v1\0");
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
@@ -2124,14 +2169,12 @@ fn base_documents_ident(binds: &[u8; 32]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// The documents' table's own: of `binds` and the memo plan it is written under. Two programs over the same base
-/// relations (a stage and the program it was cut from, decision 0709) each hold the rows a document held under their
-/// own plan: one table for both was each one's in turn, and each run read the other's, every input hashed whole and a
-/// warm run writing the table again.
-/// One table a cross part, its memo plan among its reads (`MEMO_PLAN_READ`), not in its ident: a run reads the table
-/// its cross part's last run wrote, and takes it only under the same plan. Keyed by the plan too, a run whose plan was
-/// an earlier run's (a file's edit undone, the phases' settings rows as they were then) read that run's table against
-/// the kept inputs written since, took its documents as unchanged, and lost the rows they gained in between.
+/// The documents' table's own: of `binds`. Two programs over the same base relations (a stage and the program it was
+/// cut from, decision 0709) have their own binds, so each holds its own table. One table a cross part, its memo plan
+/// among its reads (`MEMO_PLAN_READ`), not in its ident: a run reads the table its cross part's last run wrote, and
+/// takes it only under the same plan. Keyed by the plan too, a run whose plan was an earlier run's (a file's edit undone,
+/// the phases' settings rows as they were then) read that run's table against the kept inputs written since, took its
+/// documents as unchanged, and lost the rows they gained in between.
 fn base_table_ident(binds: &[u8; 32]) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();
@@ -2844,7 +2887,13 @@ impl Retained {
             let current: Option<Vec<KeptStored>> = scc.iter().map(|rel| {
                 let n = frames.names.get(rel)?;
                 let at = stored.get(n)?;
-                let now: Vec<(String, u64)> = at.reads.iter().map(|(read, _)| read_digest(read, &known, &derived, prog, leaves).map(|d| (read.clone(), d))).collect::<Option<_>>()?;
+                // The callables' files (`CALLS`) have no frame: the frames hold them as the stratum read them, and
+                // the cut finds whether they changed (the inputs' digests below).
+                let now: Vec<(String, u64)> = at
+                    .reads
+                    .iter()
+                    .map(|(read, was)| if read == CALLS { Some((read.clone(), *was)) } else { read_digest(read, &known, &derived, prog, leaves).map(|d| (read.clone(), d)) })
+                    .collect::<Option<_>>()?;
                 (now == at.reads).then(|| at.clone())
             }).collect();
             if let Some(current) = current {
@@ -3158,6 +3207,11 @@ impl Retained {
     /// Derived relation `rel` where it lies, as held or bound from the frames: a source of columns `c0`, `c1`, … over
     /// the held relation itself (its live rows), for a reader that binds it (the cone's relations, handed on to the
     /// rest of the cross-file part). Decision 0353: never its rows copied out.
+    /// Whether it is the kept part of the program of `key`.
+    pub(in crate::code_rule_dsl) fn is_of(&self, key: [u8; 32]) -> bool {
+        self.key == key
+    }
+
     pub(in crate::code_rule_dsl) fn derived_source(&self, store: &ContentStore, rel: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
         let names = |w: usize| (0..w).map(|c| format!("c{c}")).collect::<Vec<_>>();
         if let Some(k) = self.rels.get(rel) {
@@ -3238,6 +3292,8 @@ impl Retained {
         let whole: Vec<(&str, &Kept)> = derived.iter().copied()
             .filter(|rel| was.names.contains_key(*rel) && !cut.clean.contains(*rel) && !(unchanged.contains(*rel) && was.derived.contains_key(*rel)))
             .filter(|rel| !self.by_delta(was, rel, deltas))
+            // One handed off, or put as its last reader ended (its rows held to the run's end), has its digest.
+            .filter(|rel| !handed.contains_key(*rel))
             .filter_map(|rel| self.framed(rel).map(|k| (rel, k)))
             .collect();
         let mut made: HashMap<&str, u64> = {
@@ -3521,35 +3577,55 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
 fn picked_ids(source: &dyn Source, g: usize, changed: &BTreeSet<i64>, granule: &dyn Fn(i64) -> i64) -> (Arc<crate::code_rule_dsl::facts::rows::Part>, Vec<(i64, (u32, u32))>) {
     use crate::code_rule_dsl::facts::rows::{Life, Part};
     let n = source.len();
-    // Per owner of a changed granule: its rows' count, then where its next row goes.
-    let mut at: BTreeMap<(i64, i64), u32> = BTreeMap::new();
-    for r in 0..n {
-        let owner = super::memo::document_of(source.value(r, g));
-        let gr = granule(owner);
-        if changed.contains(&gr) {
-            *at.entry((gr, owner)).or_insert(0) += 1;
+    // Per owner: its granule, whether that changed, and its rows' count, then where its next row goes. An input's
+    // rows lie in runs of one owner, so the owner is looked up once a run, its granule once an owner (an atom
+    // owner's is its content key's, a search of the atoms).
+    let mut of: rustc_hash::FxHashMap<i64, (i64, bool, u32)> = rustc_hash::FxHashMap::default();
+    let each_run = |f: &mut dyn FnMut(i64, u32, u32)| {
+        let mut r = 0;
+        while r < n {
+            let owner = super::memo::document_of(source.value(r, g));
+            let mut e = r + 1;
+            while e < n && super::memo::document_of(source.value(e, g)) == owner {
+                e += 1;
+            }
+            f(owner, r as u32, e as u32);
+            r = e;
         }
-    }
+    };
+    each_run(&mut |owner, lo, hi| {
+        let slot = of.entry(owner).or_insert_with(|| {
+            let gr = granule(owner);
+            (gr, changed.contains(&gr), 0)
+        });
+        slot.2 += hi - lo;
+    });
+    // The changed granules' owners, by (granule, owner): each granule's rows one range, its owners' rows in turn.
+    let mut owners: Vec<(i64, i64)> = of.iter().filter(|(_, (_, c, _))| *c).map(|(o, (gr, _, _))| (*gr, *o)).collect();
+    owners.sort_unstable();
     let mut ranges: Vec<(i64, (u32, u32))> = Vec::new();
     let mut next = 0u32;
-    for ((gr, _), count) in at.iter_mut() {
+    for (gr, owner) in &owners {
+        let slot = of.get_mut(owner).expect("counted");
+        let count = slot.2;
         match ranges.last_mut() {
-            Some((g0, (_, hi))) if g0 == gr => *hi += *count,
-            _ => ranges.push((*gr, (next, next + *count))),
+            Some((g0, (_, hi))) if g0 == gr => *hi += count,
+            _ => ranges.push((*gr, (next, next + count))),
         }
-        let c = *count;
-        *count = next;
-        next += c;
+        slot.2 = next;
+        next += count;
     }
     let ids = Part::with_index_room(Life::Run, 1, next as usize);
-    for r in 0..n {
-        let owner = super::memo::document_of(source.value(r, g));
-        if let Some(slot) = at.get_mut(&(granule(owner), owner)) {
-            // SAFETY: slot `*slot` is below the `next` rows reserved, each written once, none read before `written`.
-            unsafe { ids.put(*slot, 0, r as i64) };
-            *slot += 1;
+    each_run(&mut |owner, lo, hi| {
+        let slot = of.get_mut(&owner).expect("counted");
+        if slot.1 {
+            for r in lo..hi {
+                // SAFETY: slot `slot.2` is below the `next` rows reserved, each written once, none read before `written`.
+                unsafe { ids.put(slot.2, 0, r as i64) };
+                slot.2 += 1;
+            }
         }
-    }
+    });
     // SAFETY: rows `0..next` are written.
     unsafe { ids.written(next) };
     (Arc::new(ids), ranges)

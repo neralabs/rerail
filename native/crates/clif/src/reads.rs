@@ -92,6 +92,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_line", params: &[I32], ret: I32, hot: true, body: line },
     Read { family: Family::Tape, name: "tape_line_start", params: &[I32], ret: I32, hot: true, body: line_start },
     Read { family: Family::Tape, name: "tape_has_kind", params: &[I32, I32], ret: I32, hot: true, body: has_kind },
+    Read { family: Family::Tape, name: "tape_cells", params: &[], ret: I32, hot: true, body: cells },
     Read { family: Family::Relation, name: "rows_col", params: &[I32], ret: I64, hot: true, body: crate::relation::rows_col },
     Read { family: Family::Relation, name: "col_at", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_at },
     Read { family: Family::Relation, name: "col_get", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_get },
@@ -214,6 +215,10 @@ pub const READS: &[Read] = &[
     // `def_unit` read in place: each node's id and its unit's, climbed by its language's granule flags in its entry's
     // `unit_flags`. Last, so no other read's number moves.
     Read { family: Family::View, name: "view_unit", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::unit },
+    // A node cell's document and tape position (decision 0724 §9): a based cell's from its page, a keyed one's by its
+    // key (the descriptor is the directory). Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
+    Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
     // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
     // hop). Last, so no other read's number moves.
     Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
@@ -335,7 +340,23 @@ pub fn view_ukl_source() -> Result<(String, String), String> {
     let (header, body) = crate::ukl::translate_view_reads(&funcs, "clif_")?;
     let (head, rest) = header.split_at(crate::ukl::HELPERS.len());
     let made = generated("view_ukl_source", "the views' reads in CLIF (decision 0353 step 4c, 0576)", "the_view_kernels_reads_are_these");
-    Ok((format!("{made}{head}#include <ukl/reads/tape_z.h>\n#include <ukl/reads/aux_index_tape.h>\n#include <ukl/reads/ids.h>\n#include <ukl/reads/lines.h>\n#include <ukl/reads/codes.h>\n{}{rest}", crate::view_reads::ukl()), format!("{made}{body}")))
+    Ok((format!("{made}{head}#include <ukl/reads/tape_z.h>\n#include <ukl/reads/aux_index_tape.h>\n#include <ukl/reads/ids.h>\n#include <ukl/reads/lines.h>\n#include <ukl/reads/codes.h>\n#include <ukl/reads/view_doc.h>\n{rest}"), format!("{made}{body}")))
+}
+
+/// The views' entry and directory as UKL (`view_reads::ukl`): `<ukl/reads/view_doc.h>`, which the views' reads
+/// include and a kernel that reads a tape's view in format 16 alone includes (the preprocessor's passes, `<ukl/pp.h>`);
+/// made again by `the_view_kernels_reads_are_these`.
+pub fn view_doc_ukl_source() -> String {
+    let made = generated("view_doc_ukl_source", "the views' entry (`view_reads::ViewDoc`, decision 0353 step 4c)", "the_view_kernels_reads_are_these");
+    // A run of the batch's block (`Run`) is the numbering's reads' (`<ukl/reads/ids.h>`), which read no tape.
+    format!("{made}#pragma once\n#include <ukl/reads/ids.h>\n{}", crate::view_reads::ukl())
+}
+
+/// A document's view as UKL (`view::ukl`, `DocView`): `<ukl/reads/doc_view.h>`, which the device's tape view includes
+/// (`<ukl/tape_view.h>`: the label and pattern kernels); made again by `the_view_kernels_reads_are_these`.
+pub fn doc_view_ukl_source() -> String {
+    let made = generated("doc_view_ukl_source", "a document's view (`view::TapeView`, decisions 0032, 0310)", "the_view_kernels_reads_are_these");
+    format!("{made}#pragma once\n#include <ukl/backend.h>\n{}", crate::view::ukl())
 }
 
 /// A document's lines' reads as UKL (decision 0612): `<ukl/reads/lines.h>`, its line index read at its base, which the
@@ -519,7 +540,7 @@ pub struct B<'a, 'c> {
     /// The tape's view (the tape's family alone).
     view: Option<Value>,
     /// A view read's tape: its base and its view (the view's family alone).
-    doc_tape: Option<(Value, Value)>,
+    pub(crate) doc_tape: Option<(Value, Value)>,
     /// A view read's lines' base (the view's family alone).
     lines: Option<Value>,
     /// A view read's codes' directory (the view's family alone).
@@ -1032,6 +1053,12 @@ fn f16_side_of(b: &mut B<'_, '_>, k: Value, i: Value) -> Value {
 }
 
 /// The node's subtree's size (itself and its descendants).
+/// The view's node cells' base and one where the batch's cells are based, else 0 (`TapeView::cells`, decision 0724
+/// §9): a view's read reaches the view through the tape's reads, which take it where it lies (a kernel's `v`).
+fn cells(b: &mut B<'_, '_>) -> Value {
+    b.view(at::CELLS)
+}
+
 fn size(b: &mut B<'_, '_>) -> Value {
     b.by_format(
         I32,
@@ -2991,7 +3018,9 @@ mod tests {
     #[test]
     fn the_view_kernels_reads_are_these() {
         let (header, body) = super::view_ukl_source().unwrap();
-        for (path, source) in [(format!("{}/view.h", super::ukl_reads()), header), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
+        let doc = super::view_doc_ukl_source();
+        let docs = super::doc_view_ukl_source();
+        for (path, source) in [(format!("{}/doc_view.h", super::ukl_reads()), docs), (format!("{}/view.h", super::ukl_reads()), header), (format!("{}/view_doc.h", super::ukl_reads()), doc), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
             if std::env::var_os("RERAIL_WRITE_READS").is_some() {
                 std::fs::write(&path, &source).unwrap();
             }
@@ -3050,6 +3079,7 @@ mod ukl_header {
             ("LINES", off(at::LINES)),
             ("LINE_COUNT", off(at::LINE_COUNT)),
             ("PRESENCE", off(at::PRESENCE)),
+            ("CELLS", off(at::CELLS)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
             ("K", F16_K.into()),

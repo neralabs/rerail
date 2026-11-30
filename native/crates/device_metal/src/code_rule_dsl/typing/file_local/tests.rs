@@ -292,6 +292,36 @@ bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
     found.unwrap();
 }
 
+/// An AST pattern places its row in its document (`ast(d, f, pattern, NAME: n)`: `f` and each capture are nodes of
+/// `d`'s tree), as the tape's reads it is lowered to do. Staging decides on the program before that lowering: where the
+/// split counted a pattern cross-file, every relation above one was too, no per-file rule read a relation of names
+/// over them, and nothing was staged (internal_dead_code's `finding`, reading which definitions are dead by id). Here
+/// `called` is every file's names, staged, and `unused` is per-file.
+#[test]
+fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
+    let text = r##"
+.decl text(n: node, s: symbol)
+.input text
+.decl fn_def(f: node, name: symbol)
+fn_def(f, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
+.decl call_of(c: node, name: symbol)
+call_of(c, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol)
+called(x) :- call_of(_, x).
+.decl unused(f: node)
+unused(f) :- fn_def(f, x), !called(x).
+.output unused
+"##;
+    // Every file's names, read by each file's `unused`: declared so (decision 0729 rule 4).
+    let staging = FileLocal::staging(&branded(qualified(read(text), &[("called", CROSS_FILE), ("called", STAGED)])), &Default::default(), &Default::default()).unwrap();
+    let split = &staging.split;
+    for rel in ["fn_def", "call_of"] {
+        assert!(!split.causes.contains_key(rel), "{rel} is its file's: {:?}", split.causes.get(rel));
+    }
+    assert_eq!(staging.staged, ["called".to_owned()].into_iter().collect(), "refused: {:?}, causes: {:?}", staging.refused, split.causes);
+    assert!(split.local.contains("unused"), "{:?}", split.causes.get("unused"));
+}
+
 /// A cross-file relation of names a per-file rule reads is staged before the program (decision 0709): `exported(m, x)`,
 /// each module's defined names, is made from every file's rows, and `uses` reads it at its own import's module and
 /// name. Staged, it is placeless to the split and `uses` is per-file. One holding a node (`exported_at`) or a value
@@ -867,6 +897,56 @@ defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
     assert!(!pass.made.iter().any(|m| rules_of(&v, m).iter().any(|r| reads(&v, *r).iter().any(|x| x == "option"))), "no helper over `option` is left");
     // Each push: a round with the helper, and one with it a level less, whatever its readers; the pass pushes twice.
     assert!(pass.rounds <= 2 * 2, "{} rounds for {} readers", pass.rounds, kinds.len());
+}
+
+/// A push's round after the first is written as an edit of the last round's program, which differs from it by the
+/// rules held back, and its split is carried across that edit: each round written as an edit of the input program
+/// changed every relation the push rewrites, and `points_to`'s 669 relations were split whole on every round. A rule
+/// pushed at level 1 as at level 0 (no negation a level less leaves out) is held back two levels at once: pushed
+/// again the same, `points_to`'s 121 refused rules took a round each.
+#[test]
+fn a_push_round_is_an_edit_of_the_last_and_its_split_is_carried() {
+    let mut text = String::from(r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl option(k: symbol, v: symbol)
+.input node, text, option
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl finding(n: node, v: symbol)
+.output finding
+// Pushed and taken: a chunk joins a node's kind and text, and the cross part reads the join.
+finding(n, v) :- node(_, n, "call", _, _), text(n, v), v != "x", !defined(v).
+"#);
+    for k in ["call", "name", "attribute", "subscript"] {
+        text.push_str(&format!("finding(n, v) :- node(_, n, \"{k}\", _, _), option(\"target\", v), v != \"none\", !defined(v).\n"));
+    }
+    // The rest of a program the rounds leave as it is: the rounds' edits are a few of its relations.
+    text.push_str(".decl c0(n: node, s: symbol)\nc0(n, s) :- node(_, n, \"identifier\", _, _), text(n, s).\n");
+    for i in 1..40 {
+        text.push_str(&format!(".decl c{i}(n: node, s: symbol)\nc{i}(n, s) :- c{}(n, s), s != \"{i}\".\n", i - 1));
+    }
+    text.push_str(".output c39\n");
+    // Any file's names: declared cross-file (decision 0729 rule 4), so `finding` is the cross part's.
+    let v = crossing(read(&text), &["defined"]);
+    let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
+    crate::code_rule_dsl::logic::profile::set(true);
+    let mut pass = PushLocalJoins::default();
+    let mut p = Pipeline::new("test", v);
+    p.program(&mut pass);
+    let pushed = p.finish().unwrap().0;
+    let decided = crate::code_rule_dsl::logic::profile::decisions();
+    crate::code_rule_dsl::logic::profile::set(false);
+    let count = |topic: &str, has: &str| decided.iter().filter(|((t, d), _)| t == topic && d.contains(has)).map(|(_, n)| *n).sum::<u64>();
+    let shown: Vec<_> = decided.iter().filter(|((t, _), _)| t.contains("split") || t.contains("carried") || t.contains("held back")).collect();
+    assert!(!pass.made.is_empty() && pass.made.iter().all(|m| split_of(&pushed).local.contains(m)), "{:?}", pass.made);
+    // Placement declared (decision 0729 rule 4), the split takes every pushed join, the option rules' too: none is
+    // held back, and the push is one round (the hub's inferred split held the option rules back two levels, a second
+    // round).
+    assert_eq!(pass.rounds, 1, "one round: {shown:?}");
+    assert_eq!(count("a pushed join the split did not take: its rules held back a level", ""), 0, "{shown:?}");
+    // The round's program is an edit of the input's: a few of the program's relations, split again alone.
+    assert!(count("the file-local split carried across an edit", "waves") >= 1, "{shown:?}");
 }
 
 /// A cross-file rule's file-local part is made per chunk: the rule reads one exported join, not its base relations.

@@ -554,7 +554,7 @@ impl DocPaths {
     /// anonymous node, one outside the document's granules).
     pub fn encode(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<u64> {
         let (base, low) = self.spelled(p, dialect, x)?;
-        Some(u64::from(atoms.atom(&base)) << 32 | low)
+        Some(rerail_blocks::located::path(i64::from(atoms.atom(&base)), low as u32) as u64)
     }
 
     /// Node `x`'s path as its parts (`encode`'s, its base's text not yet an atom): the base's text, and the stop bit
@@ -593,7 +593,7 @@ impl DocPaths {
     /// The node path `word` names in this document: `None` for another document's path, or one whose granule or
     /// steps its tape no longer has.
     pub fn decode(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, word: u64) -> Option<u32> {
-        self.decode_text(p, dialect, atoms.text((word >> 32) as u32)?, word as u32)
+        self.decode_text(p, dialect, atoms.text(rerail_blocks::located::path_atom(word as i64))?, rerail_blocks::located::path_steps(word as i64))
     }
 
     /// The node a path of base text `text` and low 32 bits `low` names (`decode`, its atom's text read).

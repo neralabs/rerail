@@ -713,6 +713,36 @@ impl Rows {
         }
     }
 
+    /// Writes column `c`'s rows `from..from + vals.len()` from `vals`, a chunk at a time (`read_range`'s mirror). The
+    /// rows are claimed, and no one else writes them.
+    pub fn write_range(&self, c: usize, from: u32, vals: &[i64]) {
+        let d = self.col(c);
+        assert!(!d.has_runs(), "values written into column {c} by their low bits, unchecked");
+        let end = u64::from(from) + vals.len() as u64;
+        assert!(end <= self.reserved_now() as u64, "a write of rows to {end} past the {} reserved", self.reserved_now());
+        let mut done = 0usize;
+        while done < vals.len() {
+            let i = from + done as u32;
+            let (k, place) = chunk_of(i, self.min_log);
+            let first = chunk_first(k, self.min_log);
+            let len = (chunk_rows(k, self.min_log).min(end - first) as usize) - place;
+            assert!(d.sealed(k).is_none(), "a write into column {c}'s sealed chunk {k}");
+            let (_, _, p) = self.chunk_raw(c, k, end).expect("a reserved row's chunk");
+            let v = &vals[done..done + len];
+            if d.width == 4 {
+                // SAFETY: the chunk holds `place + len` reserved rows' 4-byte values from `p`, written by this caller only.
+                let s = unsafe { std::slice::from_raw_parts_mut((p as *mut u32).add(place), len) };
+                for (d, &x) in s.iter_mut().zip(v) {
+                    *d = x as u32;
+                }
+            } else {
+                // SAFETY: as above, 8-byte values.
+                unsafe { std::slice::from_raw_parts_mut((p as *mut i64).add(place), len) }.copy_from_slice(v);
+            }
+            done += len;
+        }
+    }
+
     /// The first row in `lo..hi` whose column `c` is not less than `key`, the column sorted over that range: a
     /// search of the chunks' first values, then of one chunk's slice.
     pub fn lower_bound(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {

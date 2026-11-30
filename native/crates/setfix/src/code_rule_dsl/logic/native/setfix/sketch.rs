@@ -118,11 +118,15 @@ pub(super) struct Sketch {
     own_keys: bool,
     /// A sample of its distinct keys (`bloom::Sample`), offered each key its filter takes as new.
     sample: Sample,
+    /// The keys its filter is made for when it first makes one (`expecting`): a column whose rows are known before it
+    /// is counted is made for all of them, so it never outgrows its filter and is not read again (`grow`); `fit`
+    /// folds it to its keys after. 0: `4 * SMALL`.
+    hint: usize,
 }
 
 impl Default for Sketch {
     fn default() -> Sketch {
-        Sketch { registers: zeros(REGISTERS), counts: Arc::new(Counts::new()), sharing: Arc::new(()), rows: 0, dense:None, sparse:None, keys: None, own_keys: true, sample: Sample::default() }
+        Sketch { registers: zeros(REGISTERS), counts: Arc::new(Counts::new()), sharing: Arc::new(()), rows: 0, dense:None, sparse:None, keys: None, own_keys: true, sample: Sample::default(), hint: 0 }
     }
 }
 
@@ -132,7 +136,7 @@ impl Default for Sketch {
 impl Clone for Sketch {
     fn clone(&self) -> Sketch {
         Sketch { registers: self.registers.clone(), counts: Arc::clone(&self.counts), sharing: Arc::clone(&self.sharing), rows: self.rows, dense: self.dense.clone(),
-                 sparse: self.sparse.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone() }
+                 sparse: self.sparse.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone(), hint: self.hint }
     }
 }
 
@@ -148,6 +152,23 @@ pub(super) trait Values {
 }
 
 impl Sketch {
+    /// A sketch of a column of `rows` rows, counted at once (a kept relation's, read in): its filter, when it makes
+    /// one, made for every row, so the column has at most its keys and never outgrows it. `fit` after.
+    pub(super) fn expecting(rows: usize) -> Sketch {
+        Sketch { hint: rows, ..Sketch::default() }
+    }
+
+    /// Its filter folded to the size its keys would have grown it to (`grow`'s: twice them), where it was made larger
+    /// (`expecting`): no value read again.
+    pub(super) fn fit(&mut self) {
+        let Some(keys) = &self.keys else { return };
+        let to = bloom::kept_words_for(2 * self.ndv().max(Words::keys(&**keys) as usize));
+        if to < keys.in_block().len() {
+            self.keys = Some(Arc::new(keys.folded_to(to)));
+            self.own_keys = true;
+        }
+    }
+
     pub(super) fn add(&mut self, v: i64) {
         let h = mix(v);
         if self.keys.is_some() {
@@ -278,7 +299,7 @@ impl Sketch {
                 let mut sparse=Sparse::from_counts(small().map(|e|(e[0],e[1] as u32)));sparse.add(v);self.sparse=Some(sparse);
             }
             // Its keys from here on in a filter, from the values it held and this one.
-            let keys = Kept::new(bloom::kept_words_for(4 * SMALL));
+            let keys = Kept::new(bloom::kept_words_for((4 * SMALL).max(self.hint)));
             for h in small().map(|e| mix(e[0])).chain([h]) {
                 keys.add_hashed(h);
                 self.sample.offer(h);

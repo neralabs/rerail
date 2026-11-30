@@ -14,7 +14,7 @@ description = "Spikes for tape format 16 (decision 0156): candidate encodings me
 rayon-core = { path = "../../vendor/rayon-core-1.13.0" }
 
 [dependencies]
-zstd = { version = "=0.14.3", features = ["zdict_builder"] }
+zstd = { version = "=0.14.4", features = ["zdict_builder"] }
 sha2 = "0.10"
 # fastCover training (the zstd CLI's `--train`), as the store's dictionaries were trained; the plain trainer returns far less than asked.
 zstd-sys = { version = "=2.1.3", features = ["experimental", "zdict_builder"] }

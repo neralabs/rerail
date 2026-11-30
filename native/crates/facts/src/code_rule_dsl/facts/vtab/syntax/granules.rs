@@ -78,6 +78,7 @@ const _: () = assert!(EXTRA_SLOTS == 2 + MATCH_SLOTS, "the lines', the comments'
 const EXTRA_FIRST: u32 = SPAN_FIRST - EXTRA_SLOTS;
 // The lines' slot, which the views' reads decode a line's id by (`view_line_span`): the extra spans' first.
 const _: () = assert!(EXTRA_FIRST + ExtraSpan::Line.first() == rerail_clif::ids::LINE_SLOT, "a line's slot is the views' reads'");
+const _: () = assert!(rerail_blocks::located::SPAN_LOWS == (EXTRA_FIRST as i64) << INDEX_BITS, "a cell ends where the spans' slots begin");
 /// Slots granules take: `1..EXTRA_FIRST`.
 const GRANULE_SLOTS: u32 = EXTRA_FIRST - 1;
 

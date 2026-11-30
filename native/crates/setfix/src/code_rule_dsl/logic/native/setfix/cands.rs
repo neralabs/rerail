@@ -223,7 +223,7 @@ pub(super) fn view_bits(src: &dyn crate::code_rule_dsl::facts::vtab::Source, nod
 /// `None` for a node of a document a part holds rows of: read as without the bits.
 #[inline]
 pub(super) fn bit_of(bits: &crate::code_rule_dsl::facts::vtab::ValueBits, n: i64, hint: &mut u32) -> Option<bool> {
-    if !bits.others.is_empty() && bits.others.binary_search(&((n >> 32) as u32)).is_ok() {
+    if (!bits.others.is_empty() || !bits.other_cells.is_empty()) && bits.is_other(n) {
         return None;
     }
     #[cfg(any(test, feature = "test-hooks"))]

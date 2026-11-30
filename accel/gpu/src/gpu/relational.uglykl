@@ -94,7 +94,7 @@ DEFINE_KERNEL2(relational, bp_tile,
   for (uint32_t n = 0u; n < BP_NF; n++) {
     uint32_t f = owner + n * BP_OWNERS;
     if (BP_OWNERS * BP_NF > 16u && f >= 16u) break;  // only where the owners outnumber the fragments
-    UKL_MMA_EACH(c[n], at, row, col, v) {
+    UKL_MMA_EACH(i32, c[n], at, row, col, v) {
       uint32_t lrow = (f % 4u) * 16u + row, lcol = (f / 4u) * 16u + col;
       uint32_t i = row0 + lrow, j = col0 + lcol;
       if (i < args.n && j < args.m) {

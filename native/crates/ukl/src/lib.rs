@@ -225,6 +225,9 @@ impl<S: Sink> Sink for Out<S> {
         self.paths[file as usize] = path.to_string();
         self.text.enter(file, path, from, depth);
     }
+    fn expansion(&mut self, e: rerail_c_pp::sink::Expansion<'_>) {
+        self.text.expansion(e);
+    }
     fn pragma(&mut self, file: u32, at: u32, text: &[u8]) {
         self.text.pragma(file, at, text);
     }
@@ -252,6 +255,14 @@ impl Preprocess {
     pub fn file(mut self, path: impl Into<String>, text: impl Into<Vec<u8>>) -> Self {
         self.files.insert(path.into(), text.into());
         self
+    }
+
+    /// The CPU's vector path's preprocessing (rerail-ukl-vec's; an UglyKL kernel's reading, the engine's
+    /// `uglykl-expanded`): the `Vec` backend's, its SIMD groups 32 lanes, a scan's tile 16 values a thread, as the CPU
+    /// backend's (decision 0527 §3): a group's operation is many of the vector tape's nodes, a thread's fold of a value
+    /// a few.
+    pub fn vector() -> Self {
+        Self::new(Backend::Vec).define("UKL_SIMD_WIDTH", Some("32u")).define("UKL_SCAN_VT", Some("16u"))
     }
 
     /// `-D name=value` (`None`: `-D name`, defined as 1).

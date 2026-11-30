@@ -223,7 +223,12 @@ impl<'a> Doc<'a> {
                 // SAFETY: the entry's numbering (`numbering`).
                 unsafe { self.numbering().select(0, l) }
             }
-            x => x,
+            // A sampled node: the walk, if any, stands at an earlier select, not at `x` (the next row would take its
+            // next, a node before `l + 1`'s).
+            x => {
+                self.walk.set(None);
+                x
+            }
         };
         self.last.set(Selected { l, x, field_row: u32::MAX });
         x
@@ -252,11 +257,29 @@ impl<'a> Doc<'a> {
     pub fn node_id_at(&self, l: u32, x: u32) -> i64 {
         self.node_id_by(l, || if x == NONE { self.tape_node(l) } else { x })
     }
-    /// `node_id`, numbered node `l`'s tape node by `x` where ids are tape nodes.
+    /// `node_id`, numbered node `l`'s tape node by `x` where ids are tape nodes: its cell where the batch's cells are
+    /// based (decision 0724 §9).
     #[inline(always)]
     fn node_id_by(&self, l: u32, x: impl FnOnce() -> u32) -> i64 {
-        let low = if self.entry.preorder == crate::views::IDS_TAPE { x() } else { l };
-        (i64::from(self.entry.key) << 32) | i64::from(low)
+        self.id_of_low(self.node_low(l, x))
+    }
+    /// Numbered node `l`'s id's low bits: its tape node (by `x`) where ids are tape nodes, else `l`.
+    #[inline(always)]
+    fn node_low(&self, l: u32, x: impl FnOnce() -> u32) -> u32 {
+        if self.entry.preorder == crate::views::IDS_TAPE { x() } else { l }
+    }
+    /// The id of low bits `low` (`node_low`): its cell where the batch's cells are based (decision 0724 §9), else the
+    /// document's key, then `low`.
+    #[inline(always)]
+    fn id_of_low(&self, low: u32) -> i64 {
+        self.cell(low).unwrap_or((i64::from(self.entry.key) << 32) | i64::from(low))
+    }
+    /// The cell of tape position `x` where the batch's cells are based (`TapeView::cells`, decision 0724 §9): its
+    /// document's base and `x`.
+    #[inline]
+    fn cell(&self, x: u32) -> Option<i64> {
+        let cells = self.tape.view().cells;
+        (cells != 0).then(|| i64::from(cells - 1) + i64::from(x))
     }
     /// Numbered node `l`'s parent's id: its tape parent's, or the root's where that is not numbered (a narrowed
     /// projection's anchor); -1 for the root.
@@ -518,7 +541,7 @@ impl<'a> Doc<'a> {
         if col == 0 || l == 0 {
             return self.unit(l, col);
         }
-        (i64::from(self.entry.key) << 32) | i64::from(walk.unit_of(self, l))
+        self.id_of_low(walk.unit_of(self, l))
     }
     /// `view_unit_root(u)`: the root of unit `u`'s walk (`units::unit_root`), else `NO_ROW`.
     #[inline]
@@ -601,6 +624,10 @@ impl<'a> Doc<'a> {
                 slot << INDEX_BITS | j & ((1 << INDEX_BITS) - 1)
             }
         };
+        // A node's or a stored token's cell (its tape position), where the batch's cells are based; a span's its key's.
+        if l < e.nodes.wrapping_add(e.tokens) && let Some(c) = self.cell(low) {
+            return c;
+        }
         (i64::from(e.key) << 32) | i64::from(low)
     }
     /// The document's lines (`lines_count`), read off its line index: the one definition of a line and a place
@@ -1048,7 +1075,7 @@ impl crate::units::UnitSpans for Doc<'_> {
     }
     #[inline]
     fn id_low(&self, u: u32, x: u32) -> u32 {
-        self.node_id_at(u, x) as u32
+        self.node_low(u, || if x == NONE { self.tape_node(u) } else { x })
     }
 }
 

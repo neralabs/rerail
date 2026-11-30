@@ -148,7 +148,7 @@ fn holders() -> [usize; 24] {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let (live, idle) = (0, 0);
     let sqlite = unsafe { rusqlite::ffi::sqlite3_memory_used() }.max(0) as usize;
-    let (host, host_free) = rerail_accel::blocks::host_held();
+    let (host, host_free, _) = rerail_accel::blocks::host_held();
     let host_free_resident = rerail_accel::blocks::host_free_resident();
     let (stacks, long) = (rerail_blocks::scratch::resident(), rerail_blocks::long::resident());
     // The host blocks' bytes in memory, measured: their used bytes count room reserved and never written.

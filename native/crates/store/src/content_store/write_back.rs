@@ -151,6 +151,11 @@ pub trait Gather: Any + Send {
     fn held(&self, key: &Key) -> Option<Held>;
     /// The bytes it holds in memory.
     fn bytes(&self) -> usize;
+    /// What closes it before its wave is sealed, at [`gather_cap`]: the bytes it holds, or more where its writes
+    /// are work the writer may do now (a kept gather's rows to pack, lent, not held: decision 0741).
+    fn weight(&self) -> usize {
+        self.bytes()
+    }
     /// Whether it holds `key` (a key may hold no value for reads: a run's record's).
     fn holds(&self, key: &Key) -> bool {
         self.held(key).is_some()
@@ -740,7 +745,7 @@ impl ContentStore {
     }
 
     /// Adds a write to this thread's run's gather of type `G` (`make` makes it, the run's first): closed and queued
-    /// in the run's wave once it holds [`gather_cap`] bytes, or when the wave is sealed. False, nothing added, outside
+    /// in the run's wave once it weighs [`gather_cap`] bytes (`Gather::weight`), or when the wave is sealed. False, nothing added, outside
     /// a run's waves, with no writer, or with no threads (the browser build): the caller queues the write itself.
     pub fn gather<G: Gather>(&self, what: &'static str, make: impl FnOnce() -> G, add: impl FnOnce(&mut G)) -> bool {
         let run = waves();
@@ -755,7 +760,7 @@ impl ContentStore {
             let mut s = w.shared.state.lock().expect("the writer's state");
             let g = s.gathers.entry((run, kind)).or_insert_with(|| Box::new(make()));
             add(g.as_any_mut().downcast_mut::<G>().expect("a gather of its type"));
-            if g.bytes() >= gather_cap() { s.take_gathers(run, Some(kind), true) } else { Vec::new() }
+            if g.weight() >= gather_cap() { s.take_gathers(run, Some(kind), true) } else { Vec::new() }
         };
         if !full.is_empty() {
             let mut lane = w.lane.lock().expect("the writer");

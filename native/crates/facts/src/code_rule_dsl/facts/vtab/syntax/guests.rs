@@ -51,11 +51,17 @@ pub(super) const OWN_NODES: &[(&str, &[usize])] = &[("parsed", &[2])];
 pub(super) trait Hosts {
     /// The projection of the document of key `key`.
     fn host(&self, key: u32) -> Option<&Projected>;
+    /// A located host node as the batch's rows name it: its cell where the cells are based (`Docs::cell_of_located`,
+    /// the growth's: a nested value's host is another value's node), else itself.
+    fn cell_of(&self, at: i64) -> i64;
 }
 
 impl Hosts for super::made::Docs {
     fn host(&self, key: u32) -> Option<&Projected> {
         self.position(key).map(|i| &self[i])
+    }
+    fn cell_of(&self, at: i64) -> i64 {
+        self.cell_of_located(at)
     }
 }
 
@@ -68,6 +74,12 @@ pub(super) struct HostsOf<'a> {
 impl Hosts for HostsOf<'_> {
     fn host(&self, key: u32) -> Option<&Projected> {
         self.docs.host(key).or_else(|| self.outer?.host(key))
+    }
+    fn cell_of(&self, at: i64) -> i64 {
+        match self.docs.cell_of(at) {
+            c if c != at => c,
+            _ => self.outer.map_or(at, |o| o.cell_of(at)),
+        }
     }
 }
 
@@ -113,16 +125,18 @@ impl GuestRows {
             }
         }
         self.program.push([key, i64::from(g.file), grammar]);
-        self.sub_tape.push([g.at, grammar, tape]);
+        // Its host node as the batch's rows name it (`Hosts::cell_of`): the guest names it located.
+        let at = docs.cell_of(g.at);
+        self.sub_tape.push([at, grammar, tape]);
         let Some(r) = root else { return };
-        self.parsed.push([g.at, grammar, r]);
+        self.parsed.push([at, grammar, r]);
         if guest_of {
-            self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, g.at]));
+            self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, at]));
         }
         // A program's nodes stand at its host's bytes through its place (a Vue template's piece, decision 0597): a
         // finding at one stands there, its own line and column in the file, as a tape value's does at its string.
         if guest_place {
-            self.guest_places(p, docs, g.host, g.at, &g.place);
+            self.guest_places(p, docs, g.host, at, &g.place);
         }
         // A decoded value stands at its node as a whole: its nodes have no host node of their own.
         if !host_nodes || matches!(g.place, Placement::At(_)) {
@@ -144,14 +158,16 @@ impl GuestRows {
     #[allow(clippy::too_many_arguments)]
     fn tape_places(&mut self, p: &Projected, places: &[TapePlace], grammar: i64, tape: i64, root: Option<i64>, docs: &dyn Hosts, [host_nodes, guest_of, guest_place]: [bool; 3]) {
         for at in places {
-            self.sub_tape.push([at.at, grammar, tape]);
+            // Its host node as the batch's rows name it (`Hosts::cell_of`).
+            let node = docs.cell_of(at.at);
+            self.sub_tape.push([node, grammar, tape]);
             if let Some(r) = root {
-                self.parsed.push([at.at, grammar, r]);
+                self.parsed.push([node, grammar, r]);
                 if guest_of {
-                    self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, at.at]));
+                    self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, node]));
                 }
                 if guest_place {
-                    self.guest_places(p, docs, at.host, at.at, &at.place);
+                    self.guest_places(p, docs, at.host, node, &at.place);
                 }
                 if host_nodes && !matches!(at.place, Placement::At(_)) {
                     self.host_nodes(p, docs, at.host, at.at, &at.place);
@@ -175,7 +191,7 @@ impl GuestRows {
     fn host_nodes(&mut self, p: &Projected, docs: &dyn Hosts, host: u32, at: i64, place: &Placement) {
         let Some(host) = docs.host(host) else { return };
         // A node id's low bits are its local id only under preorder ids.
-        let Some(at) = host.local_of(rerail_blocks::located::Located(at).low()) else { return };
+        let Some(at) = host.local_of(host.position_of(at)) else { return };
         if at >= host.len() {
             return;
         }
@@ -194,17 +210,17 @@ impl GuestRows {
 
     pub(super) fn relations(&self, atom: &dyn Fn(i64) -> i64, rel: super::Make) -> Vec<(&'static str, Relation)> {
         vec![
-            ("rr_program", rel(&["d", "file", "grammar"], &mut self.program.iter().map(|&[d, f, s]| rerail_facts_base::row![d, f, atom(s)])).with_atoms(&[false, false, true])),
-            ("doc_grammar", rel(&["d", "g"], &mut self.grammar.iter().map(|&[d, g]| rerail_facts_base::row![d, atom(g)])).with_atoms(&[false, true])),
-            ("tape_of", rel(&["d", "t"], &mut self.tape.iter().map(|&[d, t]| rerail_facts_base::row![d, atom(t)])).with_atoms(&[false, true])),
-            ("parsed", rel(&["s", "grammar", "root"], &mut self.parsed.iter().map(|&[s, g, r]| rerail_facts_base::row![s, atom(g), r])).with_atoms(&[false, true, false])),
-            ("sub_tape", rel(&["at", "grammar", "t"], &mut self.sub_tape.iter().map(|&[a, g, t]| rerail_facts_base::row![a, atom(g), atom(t)])).with_atoms(&[false, true, true])),
-            ("host_node", rel(&["n", "h"], &mut self.host_node.iter().map(|r| r.iter().copied().collect::<rerail_facts_base::code_rule_dsl::facts::vtab::Row>()))),
-            ("guest_of", rel(&["n", "s"], &mut self.guest_of.iter().map(|r| r.iter().copied().collect::<rerail_facts_base::code_rule_dsl::facts::vtab::Row>()))),
-            ("guest_place", rel(&["n", "s", "l", "c"], &mut self.guest_place.iter().map(|r| r.iter().copied().collect::<rerail_facts_base::code_rule_dsl::facts::vtab::Row>()))),
-            ("parse_of", rel(&["x", "g", "t"], &mut self.parse_of.iter().map(|&[x, g, t]| rerail_facts_base::row![atom(x), atom(g), atom(t)])).with_atoms(&[true, true, true])),
-            ("splice_of", rel(&["t", "n", "t2", "t3"], &mut self.splice_of.iter().map(|&[t, n, t2, t3]| rerail_facts_base::row![atom(t), n, atom(t2), atom(t3)])).with_atoms(&[true, false, true, true])),
-            ("unparse_of", rel(&["t", "x"], &mut self.unparse_of.iter().map(|&[t, x]| rerail_facts_base::row![atom(t), atom(x)])).with_atoms(&[true, true])),
+            ("rr_program", rel(&["d", "file", "grammar"], &mut self.program.iter().map(|&[d, f, s]| rerail_facts_base::row![d, f, atom(s)])).with_atoms(&[false, false, true]).counted_in_place()),
+            ("doc_grammar", rel(&["d", "g"], &mut self.grammar.iter().map(|&[d, g]| rerail_facts_base::row![d, atom(g)])).with_atoms(&[false, true]).counted_in_place()),
+            ("tape_of", rel(&["d", "t"], &mut self.tape.iter().map(|&[d, t]| rerail_facts_base::row![d, atom(t)])).with_atoms(&[false, true]).counted_in_place()),
+            ("parsed", rel(&["s", "grammar", "root"], &mut self.parsed.iter().map(|&[s, g, r]| rerail_facts_base::row![s, atom(g), r])).with_atoms(&[false, true, false]).counted_in_place()),
+            ("sub_tape", rel(&["at", "grammar", "t"], &mut self.sub_tape.iter().map(|&[a, g, t]| rerail_facts_base::row![a, atom(g), atom(t)])).with_atoms(&[false, true, true]).counted_in_place()),
+            ("host_node", rel(&["n", "h"], &mut self.host_node.iter().map(|r| r.iter().copied().collect::<rerail_facts_base::code_rule_dsl::facts::vtab::Row>())).counted_in_place()),
+            ("guest_of", rel(&["n", "s"], &mut self.guest_of.iter().map(|r| r.iter().copied().collect::<rerail_facts_base::code_rule_dsl::facts::vtab::Row>())).counted_in_place()),
+            ("guest_place", rel(&["n", "s", "l", "c"], &mut self.guest_place.iter().map(|r| r.iter().copied().collect::<rerail_facts_base::code_rule_dsl::facts::vtab::Row>())).counted_in_place()),
+            ("parse_of", rel(&["x", "g", "t"], &mut self.parse_of.iter().map(|&[x, g, t]| rerail_facts_base::row![atom(x), atom(g), atom(t)])).with_atoms(&[true, true, true]).counted_in_place()),
+            ("splice_of", rel(&["t", "n", "t2", "t3"], &mut self.splice_of.iter().map(|&[t, n, t2, t3]| rerail_facts_base::row![atom(t), n, atom(t2), atom(t3)])).with_atoms(&[true, false, true, true]).counted_in_place()),
+            ("unparse_of", rel(&["t", "x"], &mut self.unparse_of.iter().map(|&[t, x]| rerail_facts_base::row![atom(t), atom(x)])).with_atoms(&[true, true]).counted_in_place()),
         ]
     }
 }

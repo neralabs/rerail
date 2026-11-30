@@ -1086,6 +1086,18 @@ impl Atoms {
         self.state.write().atoms.stored.release_writer();
     }
 
+    /// Whether each of `ids` is this process's atom of the string beside it in `values`: an id another table gave a
+    /// string checked by its bytes, not looked up by its hash (`intern_all`), under the read lock `READ_RUN` at a time.
+    /// An id this process does not hold, or holds for another string, is false. Atoms are one per string, so a true
+    /// answer is each string's atom here.
+    pub fn same_strs(&self, ids: &[Sym], values: &[&str]) -> bool {
+        assert_eq!(ids.len(), values.len(), "an id for each string");
+        ids.chunks(READ_RUN).zip(values.chunks(READ_RUN)).all(|(ids, values)| {
+            let state = self.state.read();
+            ids.iter().zip(values).all(|(&id, value)| state.atoms.str(id) == Some(*value))
+        })
+    }
+
     /// The atom of each of `values`, giving out new ones (pending) under the lease. Decision 0315: each value is
     /// hashed once, outside any lock; those held are found under the read lock, and only the rest are looked for
     /// again and given ids under the write lock (`give`), so a batch of mostly known values stops the arena's readers

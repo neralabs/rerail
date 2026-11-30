@@ -59,8 +59,7 @@ impl Interner {
         assert!(self.buf.len() <= u32::MAX as usize, "interner arena over 4 GiB");
         self.ends.push(self.buf.len() as u32);
         self.hashes.push(h);
-        let hashes = &self.hashes;
-        self.table.insert_unique(h, id, |&x| hashes[x as usize]);
+        self.table.insert_unique(h, id);
         id
     }
 

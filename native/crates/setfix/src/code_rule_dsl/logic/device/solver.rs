@@ -50,14 +50,6 @@ pub trait SolverDevice: Device {
     /// once the wave ran: the ticket, or `None` when they cannot wait in it (they then run by `run_joins`). `store`:
     /// the relations, as `resume` will find them (its heads' rows placed by the same program).
     fn submit(&self, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String>;
-    /// Decision 0724 §9: the seed joins of a component's units, each unit's `rules` over its own `store`, encoded into
-    /// this thread's device wave together, level-major, so the units cost one stratum's launches: a ticket per unit,
-    /// each finished by `resume`, or `None` when they cannot all wait in it.
-    /// `now`: the device's host form, its work run as it is flushed: the units' batch is its own, run before it returns.
-    fn submit_units(&self, units: &[(&[(&JoinPlan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
-        let _ = (units, names, now);
-        Ok(None)
-    }
     /// Finishes the joins `submit` sent with ticket `ticket`: their rows into `fresh`, per rule the rows made.
     fn resume(&self, ticket: u64, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String>;
     /// The indexes the stages of `plans` probe their relations by (decision 0707), each an item of its own (`Ahead`):

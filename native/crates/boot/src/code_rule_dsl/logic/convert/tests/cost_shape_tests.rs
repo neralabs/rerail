@@ -154,6 +154,12 @@ const OUTPUTS: [&str; 6] = ["c_nameref", "c_look", "c_ref", "c_edge", "c_ident",
 
 /// The rules over `files` modules of `n` units each, in one chunk, profiled.
 pub(super) fn run(files: usize, n: usize) -> Cost {
+    run_on(files, n, false)
+}
+
+/// `run`, on the device where `device`: every stratum the device can run placed there (`placement::Binding::Always`),
+/// its plans the device's stages.
+fn run_on(files: usize, n: usize, device: bool) -> Cost {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension(format!("cost-shape-{files}-{n}"));
     let out = dir.with_extension("out");
     let _ = std::fs::remove_dir_all(&dir);
@@ -166,7 +172,15 @@ pub(super) fn run(files: usize, n: usize) -> Cost {
     profile::reset();
     // The rules' graph's cost (not W's Rust, the run's default).
     let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
-    crate::code_rule_dsl::logic::plan::corpus::run(PROGRAM, &dir, None, &out, "program", Binding::Cpu, 1 << 20).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let bound = device.then(|| crate::code_rule_dsl::logic::plan::placement::set_binding(crate::code_rule_dsl::logic::plan::placement::Binding::Always));
+    crate::code_rule_dsl::logic::plan::corpus::run(PROGRAM, &dir, None, &out, "program", if device { Binding::Metal } else { Binding::Cpu }, 1 << 20).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    drop(bound);
+    if device {
+        // Where each stratum ran (decision 0095): the run's strata the device's.
+        let held = profile::merged();
+        let (runs, on) = held.placements.values().fold((0, 0), |(r, o), p| (r + p.runs, o + p.on_gpu));
+        assert!(on > 0, "the run's strata are the device's: {on} of {runs} runs");
+    }
     let mut cost = Cost::default();
     {
         let held = profile::merged();
@@ -367,7 +381,12 @@ fn cost_cross_dump() {
 
 /// The run the cases read, and the names it reads.
 fn case() -> (Cost, u64) {
-    let c = run(4, 4);
+    case_on(false)
+}
+
+/// `case`, on the device where `device` (`run_on`).
+fn case_on(device: bool) -> (Cost, u64) {
+    let c = run_on(4, 4, device);
     let names = c.rows("c_nameref") as u64;
     assert!(names > 1000, "the corpus reads names: {:?}", c.outputs);
     (c, names)
@@ -463,6 +482,14 @@ fn a_functions_parameters_are_read_once() {
     bounded(&c, "param", 3 * c.made("param"), "three units a parameter");
 }
 
+/// `a_functions_parameters_are_read_once` on the device: its stages read the one-row lookups (`field`, `child`,
+/// `kind`) and make the parameter's text (`@rr_node_text_any`) themselves, the host's shape.
+#[test]
+fn a_functions_parameters_are_read_once_on_the_device() {
+    let (c, _) = case_on(true);
+    bounded(&c, "param", 3 * c.made("param"), "three units a parameter");
+}
+
 /// E6. `rf_builtin`: the builtin names are a set of 150; a name's text is tested against it in the step that reads
 /// the text, not after joining every read name's text.
 #[test]
@@ -490,6 +517,14 @@ fn a_crossing_is_one_read() {
 #[test]
 fn same_qualified_names_are_a_group_not_pairs() {
     let (c, _) = case();
+    bounded(&c, "rf_same_qn", c.made("rf_qn") + 2 * c.made("rf_same_qn"), "one read of each qualified name");
+}
+
+/// `same_qualified_names_are_a_group_not_pairs` on the device: `rf_qn` by its name is a lookup in the stage
+/// (`Csr::at_most_one` by the relation's block index).
+#[test]
+fn same_qualified_names_are_a_group_not_pairs_on_the_device() {
+    let (c, _) = case_on(true);
     bounded(&c, "rf_same_qn", c.made("rf_qn") + 2 * c.made("rf_same_qn"), "one read of each qualified name");
 }
 
@@ -720,7 +755,7 @@ fn freed_blocks_are_given_back() {
     let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
     let (_c, _) = case();
     // What the free lists keep resident: their chunks whose pages went to the OS are no memory of the run's.
-    let (held, free) = rerail_accel::blocks::host_held();
+    let (held, free, _) = rerail_accel::blocks::host_held();
     let resident = rerail_accel::blocks::host_free_resident();
     assert!(resident <= 4 << 20, "{} MB of blocks free on their lists and resident after the run ({} MB free, {} MB held)", resident >> 20, free >> 20, held >> 20);
 }

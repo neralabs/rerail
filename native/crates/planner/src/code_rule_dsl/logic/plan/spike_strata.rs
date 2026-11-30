@@ -482,7 +482,7 @@ impl Tree {
     #[inline]
     pub(super) fn id(&self, r: u32) -> i64 {
         let r = r as usize;
-        i64::from(self.key[self.doc[r] as usize]) << 32 | i64::from(self.low[r])
+        rerail_blocks::located::Located::new(self.key[self.doc[r] as usize], self.low[r]).0
     }
 
     #[inline]

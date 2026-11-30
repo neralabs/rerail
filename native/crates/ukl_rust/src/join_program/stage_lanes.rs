@@ -27,6 +27,21 @@ const TILE: usize = 256;
 const CANDS: usize = 512;
 const SLACK: usize = 64;
 
+/// A scratch array of `K` words, unwritten: every place a read reaches is written first (none zeroed, as a GPU's
+/// threadgroup memory: zeroing a walk's arrays at each range was 13% of a launch's samples).
+type Scratch<const K: usize> = [MaybeUninit<u32>; K];
+
+#[inline(always)]
+fn scratch<const K: usize>() -> Scratch<K> {
+    [const { MaybeUninit::uninit() }; K]
+}
+
+/// A scratch array's first word, for the lanes' loads and stores.
+#[inline(always)]
+fn sp<const K: usize>(a: &mut Scratch<K>) -> *mut u32 {
+    a.as_mut_ptr().cast()
+}
+
 type I<const N: usize> = Simd<i64, N>;
 type U<const N: usize> = Simd<u64, N>;
 type R<const N: usize> = Simd<u32, N>;
@@ -34,7 +49,8 @@ type W<const N: usize> = Mask<i64, N>;
 
 /// Whether stage `s` runs at lanes: a join, a semi-join or an anti-join of a relation in its block or a view read in
 /// place, probed by its keys through its index (or every row), with no walk of the tape (`has`, a parent's children),
-/// text, aggregate or text test.
+/// text, aggregate or text test. Its lookups (`Stage::nlooks`) are each matched lane's, found by its probe
+/// (`St::looks_rows`).
 pub(super) fn runs_at_lanes(s: &Stage) -> bool {
     s.v_has == 0 && s.v_parent == 0 && s.mode <= 2 && s.nkeys <= 8 && s.nslots <= 16
 }
@@ -183,6 +199,9 @@ where
     at: Found<N>,
     have: Cell<u32>,
     v: UnsafeCell<[MaybeUninit<I<N>>; 16]>,
+    /// Each lane's lookups' rows (`St::looks_rows`; `NONE`: none, or a lane that did not match), where the stage
+    /// has lookups: found for a step's matched lanes (`looks`), before its program reads them (`LOOK`, `LOOKED`).
+    lk: Cell<[R<N>; 3]>,
 }
 
 /// Where a step's rows are found: a relation's rows, or a view's, each lane's row found in its document.
@@ -240,7 +259,7 @@ where
         } else {
             Found::View(core::array::from_fn(|_| LaneRow::Rel(super::Row::Rel(core::ptr::null(), 0, 0, core::ptr::null()))))
         };
-        Row { at, have: Cell::new(0), v: UnsafeCell::new([MaybeUninit::uninit(); 16]) }
+        Row { at, have: Cell::new(0), v: UnsafeCell::new([MaybeUninit::uninit(); 16]), lk: Cell::new([sr(NONE); 3]) }
     }
 
     /// The lanes' rows `id` of the stage's relation (`l.d`), or of its view: each lane's found once, a lane whose
@@ -259,7 +278,7 @@ where
                     let row = if j > 0 && id[j] == id[j - 1] {
                         rows[j - 1].clone()
                     } else {
-                        match super::vrow(s.r_view, s.v_dir, id[j], &f) {
+                        match super::vrow(s.r_view, l.st.dir, id[j], &f) {
                             super::Row::View(d, lo, k, i) => {
                                 let doc = match j.checked_sub(1).map(|p| &rows[p]) {
                                     Some(LaneRow::At(a)) if f.d == d && f.lo == lo => a.doc().clone(),
@@ -275,6 +294,22 @@ where
                 }
             }
         }
+    }
+
+    /// The lookups' rows of each lane of `m` (each lane's binding `b`, its row `id`), the other lanes' none: a probe a
+    /// lane, as each lane's view row is found (`fill`).
+    #[inline(always)]
+    unsafe fn looks(&self, l: &Lanes, b: &BindAt<N>, id: R<N>, m: W<N>) {
+        let mut rows = [[NONE; N]; 3];
+        for j in 0..N {
+            if m.test(j) {
+                let r = l.st.looks_rows(b.t[j], id[j]);
+                for (k, x) in r.iter().enumerate() {
+                    rows[k][j] = *x;
+                }
+            }
+        }
+        self.lk.set(rows.map(Simd::from_array));
     }
 
     /// Column `c` of each lane's row.
@@ -303,8 +338,9 @@ trait Visit<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    /// A tile of `nt` bindings begins: each one's group's first place and length.
-    fn tile(&mut self, _nt: u32, _first: &[u32], _len: &[u32]) {}
+    /// A tile of `nt` bindings begins: each one's group's first place and length (places to `nt` rounded up to `N`
+    /// written).
+    unsafe fn tile(&mut self, _nt: u32, _first: *const u32, _len: *const u32) {}
     /// Candidates `k..k + N` of a chunk: each lane's binding and row, `m` the lanes whose row matches.
     unsafe fn each(&mut self, l: &Lanes, b: &BindAt<N>, row: &Row<N>, m: W<N>, k: u32);
     /// A chunk's `n` candidates are done: the tile's bindings `lo..hi` had theirs at `sk[i]..ek[i]` of it.
@@ -341,8 +377,36 @@ impl Lanes<'_> {
         LaneCount<N>: SupportedLaneCount,
     {
         let (s, k) = (self.st.s, k as usize);
-        let v = if s.col_kind[k] == 0 { row.get(s.col_idx[k]) } else { b.slot(s.col_idx[k]) };
-        if s.col_doc[k] != 0 { v >> si(32) } else { v }
+        let v = match s.col_kind[k] {
+            0 => row.get(s.col_idx[k]),
+            // A lookup's column, each lane's row's (`St::look_value`); whether it found one (`St::looked`).
+            4 => {
+                let w = s.col_idx[k];
+                let rows = row.lk.get()[(w >> 16) as usize & 3];
+                // SAFETY: each lane's row one its lookup found (`Row::looks`), or none.
+                Simd::from_array(core::array::from_fn(|j| unsafe { self.st.look_value(w, rows[j]) }))
+            }
+            5 => {
+                let x = s.col_idx[k] as usize & 3;
+                let rows = row.lk.get()[x];
+                // SAFETY: lookup `x` one of the stage's (`Stage::nlooks`).
+                Simd::from_array(core::array::from_fn(|j| i64::from(unsafe { self.st.looked(x, rows[j]) })))
+            }
+            _ => b.slot(s.col_idx[k]),
+        };
+        if s.col_doc[k] != 0 { self.docs(v) } else { v }
+    }
+
+    /// Each lane's node cell's document's key (`super::cell_doc`, decision 0724 §9: a based cell's by its page in the
+    /// stage's directory, a keyed one's its high word).
+    #[inline(always)]
+    fn docs<const N: usize>(&self, v: I<N>) -> I<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let d = self.st.dir;
+        // SAFETY: the stage's directory, bound for the stage's run (or none: `cell_doc` reads none of a null one).
+        Simd::from_array(v.to_array().map(|x| unsafe { super::cell_doc(d, x) }))
     }
 
     #[inline(always)]
@@ -352,7 +416,7 @@ impl Lanes<'_> {
     {
         let (s, k) = (self.st.s, k as usize);
         let v = if s.par_kind[k] == 0 { si(s.par_const[k]) } else { b.slot(s.par_slot[k]) };
-        if s.par_doc[k] != 0 { v >> si(32) } else { v }
+        if s.par_doc[k] != 0 { self.docs(v) } else { v }
     }
 
     #[inline(always)]
@@ -373,9 +437,10 @@ impl Lanes<'_> {
     {
         let s = self.st.s;
         let (x, at) = (row.get(s.rng_col), s.nkeys);
+        // A document's nodes: those whose cells' document is the lane's (`docs`).
         if s.rng & RNG_DOC != 0 {
             let d = self.key(b, at);
-            return x.simd_ge(d << si(32)) & x.simd_lt((d + si(1)) << si(32));
+            return d.simd_ge(si(0)) & self.docs(x).simd_eq(d);
         }
         let mut m = W::<N>::splat(true);
         let mut k = at;
@@ -419,12 +484,19 @@ impl Lanes<'_> {
             4 => each(i64::checked_rem),
             5 => (x.simd_max(y), Mask::splat(true)),
             6 => (x.simd_min(y), Mask::splat(true)),
+            // A node's text, as a test reads it: the lanes whose node has one (the head's bind makes it, `write_rows`).
+            8 => {
+                let xs = x.to_array();
+                // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
+                let r: [bool; N] = core::array::from_fn(|i| unsafe { super::node_txt(self.st.ndir, xs[i], true).is_ok() });
+                (si(0), Mask::from_array(r))
+            }
             // A node's preorder key (`ARITH_NODE_ORDER`): each lane's node read off its tape through the stage's
             // node view; the lanes' rows are mostly one document's, found once and tried first for the next.
             _ => {
                 let (xs, mut memo) = (x.to_array(), u32::MAX);
                 // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
-                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.s.v_dir, xs[i], &mut memo) });
+                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.dir, xs[i], &mut memo) });
                 (Simd::from_array(r.map(|v| v.unwrap_or(0))), Mask::from_array(r.map(|v| v.is_some())))
             }
         }
@@ -539,8 +611,12 @@ impl Lanes<'_> {
         let s = self.st.s;
         let nk = s.nkeys.min(8) as usize;
         let iota = lane::<N>();
-        let (mut first, mut len) = ([0u32; TILE + SLACK], [0u32; TILE + SLACK]);
-        let (mut cb, mut cq) = ([0u32; CANDS + SLACK], [0u32; CANDS + SLACK]);
+        // Unwritten scratch: `first` and `len` written to the tile's bindings rounded up to `N`, `cb` and `cq` to a
+        // chunk's candidates and a step past; `sk` and `ek`, read a step past a chunk's bindings, zeroed.
+        let (mut first, mut len) = (scratch::<{ TILE + SLACK }>(), scratch::<{ TILE + SLACK }>());
+        let (first, len) = (sp(&mut first), sp(&mut len));
+        let (mut cb, mut cq) = (scratch::<{ CANDS + SLACK }>(), scratch::<{ CANDS + SLACK }>());
+        let (cb, cq) = (sp(&mut cb), sp(&mut cq));
         let (mut sk, mut ek) = ([0u32; TILE + SLACK], [0u32; TILE + SLACK]);
         let mut row = Row::empty(self);
         let mut ta = t0;
@@ -553,11 +629,11 @@ impl Lanes<'_> {
                 let live = t.simd_lt(sr(ta + nt));
                 let b = BindAt::new(self, live.select(t, sr(ta + g)), live.all());
                 let (a, e) = self.group(f, &b, live.cast::<i64>());
-                st(first.as_mut_ptr().add(g as usize), a);
-                st(len.as_mut_ptr().add(g as usize), e - a);
+                st(first.add(g as usize), a);
+                st(len.add(g as usize), e - a);
                 g += N as u32;
             }
-            v.tile(nt, &first, &len);
+            v.tile(nt, first, len);
             // The candidates, `CANDS` a chunk: each binding's group's places in order (a group longer than the room
             // left goes on in the next chunk).
             let (mut i, mut j) = (0u32, 0u32);
@@ -565,28 +641,32 @@ impl Lanes<'_> {
                 let lo = i;
                 let mut n = 0u32;
                 while i < nt && n < CANDS as u32 {
-                    let take = (len[i as usize] - j).min(CANDS as u32 - n);
+                    let take = (*len.add(i as usize) - j).min(CANDS as u32 - n);
                     sk[i as usize] = n;
                     let mut c = 0;
                     while c < take {
-                        st(cb.as_mut_ptr().add((n + c) as usize), sr::<N>(i));
-                        st(cq.as_mut_ptr().add((n + c) as usize), sr::<N>(first[i as usize] + j + c) + iota);
+                        st(cb.add((n + c) as usize), sr::<N>(i));
+                        st(cq.add((n + c) as usize), sr::<N>(*first.add(i as usize) + j + c) + iota);
                         c += N as u32;
                     }
                     n += take;
                     j += take;
                     ek[i as usize] = n;
-                    if j < len[i as usize] {
+                    if j < *len.add(i as usize) {
                         break;
                     }
                     i += 1;
                     j = 0;
                 }
                 let hi = if j > 0 { i + 1 } else { i };
+                // A step past the chunk's candidates written: a last step's lanes past them read written words,
+                // which `valid` sets aside.
+                st(cb.add(n as usize), sr::<N>(0));
+                st(cq.add(n as usize), sr::<N>(0));
                 let mut k = 0;
                 while k < n {
                     let valid = (sr::<N>(k) + iota).simd_lt(sr(n));
-                    let (bi, q) = (ld::<N>(cb.as_ptr().add(k as usize)), ld::<N>(cq.as_ptr().add(k as usize)));
+                    let (bi, q) = (ld::<N>(cb.add(k as usize)), ld::<N>(cq.add(k as usize)));
                     let (bi, q) = (valid.select(bi, sr(bi[0])), valid.select(q, sr(q[0])));
                     let b = BindAt::new(self, sr::<N>(ta) + bi, false);
                     // A whole step of one group's consecutive places: its rows one load.
@@ -611,6 +691,9 @@ impl Lanes<'_> {
                     if s.rng != 0 {
                         m &= self.in_range(&b, &row);
                     }
+                    if s.nlooks > 0 {
+                        row.looks(self, &b, id, m);
+                    }
                     v.each(self, &b, &row, m, k);
                     k += N as u32;
                 }
@@ -621,9 +704,31 @@ impl Lanes<'_> {
         }
     }
 
-    /// Each lane's row's slots and binds, each column's values given to `out` with the column.
+    /// The lanes `m`'s nodes whose text a bind of the stage makes and the node view does not hold, noted in the
+    /// stage's `unheld` (`St::texts_unheld`, its counter's word past its counts).
     #[inline(always)]
-    unsafe fn write_rows<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, mut out: impl FnMut(I<N>, u32))
+    unsafe fn texts_unheld<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, m: W<N>)
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        for k in 0..s.nbinds.min(16) as usize {
+            let i = s.bind_idx[k];
+            if s.bind_kind[k] != 0 || !self.st.makes_text(i) {
+                continue;
+            }
+            let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
+            let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
+            if (0..N).any(|j| m.test(j) && super::node_txt(self.st.ndir, xs[j], true).is_err()) {
+                self.st.unheld.set(true);
+            }
+        }
+    }
+
+    /// Each lane's row's slots and binds, each column's values given to `out` with the column. A node's text a bind
+    /// makes (`St::makes_text`) is made for the lanes written (`w`) alone, each into the arena.
+    #[inline(always)]
+    unsafe fn write_rows<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, w: W<N>, mut out: impl FnMut(I<N>, u32))
     where
         LaneCount<N>: SupportedLaneCount,
     {
@@ -634,6 +739,11 @@ impl Lanes<'_> {
         for k in 0..s.nbinds.min(16) as usize {
             let i = s.bind_idx[k];
             let v = match s.bind_kind[k] {
+                0 if self.st.makes_text(i) => {
+                    let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
+                    let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
+                    Simd::from_array(core::array::from_fn(|j| if w.test(j) { self.st.made_of(xs[j]) } else { 0 }))
+                }
                 3 => {
                     let (v, ok) = self.arith(b, row, i);
                     ok.select(v, si(0))
@@ -655,8 +765,10 @@ where
     LaneCount<N>: SupportedLaneCount,
 {
     counts: *mut u32,
-    cnt: [u32; TILE + SLACK],
-    pre: [u32; CANDS + SLACK + 1],
+    /// The tile's counts, zeroed a step past its bindings at each tile (`chunk` adds a whole step); the chunk's
+    /// prefix sums, written to its candidates rounded up to `N` and at its end. Neither zeroed at its making.
+    cnt: Scratch<{ TILE + SLACK }>,
+    pre: Scratch<{ CANDS + SLACK + 1 }>,
     run: u32,
     p0: I<N>,
     q: [I<N>; 16],
@@ -664,9 +776,10 @@ where
     /// their groups are longer than `FINDS_MAX`), their bits, their candidates in the chunks before, and the chunk's
     /// verdicts, a bit a candidate.
     v: *mut i64,
-    lo: [u32; TILE + SLACK],
-    bits: [u32; TILE + SLACK],
-    seen: [u32; TILE + SLACK],
+    /// Each written at each tile to its bindings rounded up to `N`, where finds are kept.
+    lo: Scratch<{ TILE + SLACK }>,
+    bits: Scratch<{ TILE + SLACK }>,
+    seen: Scratch<{ TILE + SLACK }>,
     pb: [u64; (CANDS + SLACK) / 64 + 2],
 }
 
@@ -674,22 +787,25 @@ impl<const N: usize> Visit<N> for Count<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    fn tile(&mut self, nt: u32, first: &[u32], len: &[u32]) {
-        self.cnt[..nt as usize].fill(0);
+    unsafe fn tile(&mut self, nt: u32, first: *const u32, len: *const u32) {
+        // A step past the bindings: `chunk` adds to a whole step's counts.
+        sp(&mut self.cnt).write_bytes(0, nt as usize + N);
         if self.v.is_null() {
             return;
         }
         let mut i = 0;
         while i < nt as usize {
-            // SAFETY: the tile's arrays, `SLACK` past its bindings.
-            unsafe {
-                let short = ld::<N>(len.as_ptr().add(i)).simd_le(sr(FINDS_MAX));
-                st(self.lo.as_mut_ptr().add(i), short.select(ld::<N>(first.as_ptr().add(i)), sr(NONE)));
-                st(self.bits.as_mut_ptr().add(i), sr(0));
-                st(self.seen.as_mut_ptr().add(i), sr(0));
-            }
+            // The tile's arrays, `SLACK` past its bindings; `first` and `len` written to them rounded up to `N`.
+            let short = ld::<N>(len.add(i)).simd_le(sr(FINDS_MAX));
+            st(sp(&mut self.lo).add(i), short.select(ld::<N>(first.add(i)), sr(NONE)));
+            st(sp(&mut self.bits).add(i), sr(0));
+            st(sp(&mut self.seen).add(i), sr(0));
             i += N;
         }
+        // And a step past: `chunk` reads a whole step from a binding not a multiple of `N`.
+        st(sp(&mut self.lo).add(i), sr(NONE));
+        st(sp(&mut self.bits).add(i), sr(0));
+        st(sp(&mut self.seen).add(i), sr(0));
     }
 
     unsafe fn each(&mut self, l: &Lanes, b: &BindAt<N>, row: &Row<N>, m: W<N>, k: u32) {
@@ -699,6 +815,7 @@ where
         } else {
             self.p0 += ones(m);
             let ok = m & l.defined(b, row);
+            l.texts_unheld(b, row, m);
             let v = if s.nops > 0 { l.eval(b, row) } else { U::splat(0) };
             for (q, &bit) in self.q.iter_mut().zip(&s.passed).take(s.npassed.min(16) as usize) {
                 *q += ones(if bit == NONE { ok } else { ok & l.out_bit(v, bit) });
@@ -706,7 +823,7 @@ where
             if s.last == NONE { ok } else { ok & l.out_bit(v, s.last) }
         };
         let bits = pass.to_bitmask();
-        st(self.pre.as_mut_ptr().add(k as usize), sr::<N>(self.run) + ranks::<N>(bits));
+        st(sp(&mut self.pre).add(k as usize), sr::<N>(self.run) + ranks::<N>(bits));
         self.run += bits.count_ones();
         if !self.v.is_null() {
             // `k` is a multiple of `N`, a power of two below 64: its bits in one word.
@@ -715,14 +832,17 @@ where
     }
 
     unsafe fn chunk(&mut self, n: u32, lo: u32, hi: u32, sk: &[u32], ek: &[u32]) {
-        self.pre[n as usize] = self.run;
+        let pre = sp(&mut self.pre);
+        *pre.add(n as usize) = self.run;
         self.run = 0;
         let mut i = lo;
         while i < hi {
             let on = (sr::<N>(i) + lane::<N>()).simd_lt(sr(hi)).cast::<isize>();
             let (a, e) = (ld::<N>(sk.as_ptr().add(i as usize)), ld::<N>(ek.as_ptr().add(i as usize)));
-            let got = R::gather_select(&self.pre, on, e.cast::<usize>(), sr(0)) - R::gather_select(&self.pre, on, a.cast::<usize>(), sr(0));
-            let c = self.cnt.as_mut_ptr().add(i as usize);
+            // A binding's candidates' ends, at most `n`: places of `pre` this chunk wrote.
+            let pre = Simd::splat(pre.cast_const());
+            let got = R::gather_select_ptr(pre.wrapping_add(e.cast::<usize>()), on, sr(0)) - R::gather_select_ptr(pre.wrapping_add(a.cast::<usize>()), on, sr(0));
+            let c = sp(&mut self.cnt).add(i as usize);
             st(c, ld::<N>(c) + got);
             if !self.v.is_null() {
                 // Each binding's verdicts here, its candidates `a..e` of the chunk: a field of at most `FINDS_MAX`
@@ -730,11 +850,11 @@ where
                 let w = ln::gather64_ix(self.pb.as_ptr().cast::<u8>(), a >> sr(3), 0);
                 let n = (e - a).cast::<u64>();
                 let field = (w >> (a & sr(7)).cast::<u64>()) & ((Simd::splat(1u64) << n) - Simd::splat(1));
-                let (bp, sp) = (self.bits.as_mut_ptr().add(i as usize), self.seen.as_mut_ptr().add(i as usize));
-                let seen = ld::<N>(sp);
+                let (bp, pp) = (sp(&mut self.bits).add(i as usize), sp(&mut self.seen).add(i as usize));
+                let seen = ld::<N>(pp);
                 let bits = ld::<N>(bp) | (field << seen.cast::<u64>()).cast::<u32>();
                 st(bp, on.cast::<i32>().select(bits, ld::<N>(bp)));
-                st(sp, on.cast::<i32>().select(seen + (e - a), seen));
+                st(pp, on.cast::<i32>().select(seen + (e - a), seen));
             }
             i += N as u32;
         }
@@ -744,12 +864,14 @@ where
     }
 
     unsafe fn tile_end(&mut self, ta: u32, nt: u32) {
-        core::ptr::copy_nonoverlapping(self.cnt.as_ptr(), self.counts.add(ta as usize), nt as usize);
+        core::ptr::copy_nonoverlapping(sp(&mut self.cnt).cast_const(), self.counts.add(ta as usize), nt as usize);
         if self.v.is_null() {
             return;
         }
+        let (lo, bits) = (sp(&mut self.lo), sp(&mut self.bits));
         for i in 0..nt as usize {
-            *self.v.add(ta as usize + i) = if self.lo[i] == NONE { FINDS_WALK } else { (u64::from(self.lo[i]) | u64::from(self.bits[i]) << 32) as i64 };
+            let (lo, bits) = (*lo.add(i), *bits.add(i));
+            *self.v.add(ta as usize + i) = if lo == NONE { FINDS_WALK } else { (u64::from(lo) | u64::from(bits) << 32) as i64 };
         }
     }
 }
@@ -765,27 +887,27 @@ where
     let v = if s.mode == 0 { v } else { core::ptr::null_mut() };
     let mut v = Count::<N> {
         counts,
-        cnt: [0; TILE + SLACK],
-        pre: [0; CANDS + SLACK + 1],
+        cnt: scratch(),
+        pre: scratch(),
         run: 0,
         p0: si(0),
         q: [si(0); 16],
         v,
-        lo: [0; TILE + SLACK],
-        bits: [0; TILE + SLACK],
-        seen: [0; TILE + SLACK],
+        lo: scratch(),
+        bits: scratch(),
+        seen: scratch(),
         pb: [0; (CANDS + SLACK) / 64 + 2],
     };
     if s.mode != 0 {
         // A semi-join's binding is 1 where its walk found a row, an anti-join's where it found none.
-        struct Exists<const N: usize>(Count<N>, bool)
+        struct Exists<'c, const N: usize>(&'c mut Count<N>, bool)
         where
             LaneCount<N>: SupportedLaneCount;
-        impl<const N: usize> Visit<N> for Exists<N>
+        impl<const N: usize> Visit<N> for Exists<'_, N>
         where
             LaneCount<N>: SupportedLaneCount,
         {
-            fn tile(&mut self, nt: u32, first: &[u32], len: &[u32]) {
+            unsafe fn tile(&mut self, nt: u32, first: *const u32, len: *const u32) {
                 self.0.tile(nt, first, len);
             }
             unsafe fn each(&mut self, l: &Lanes, b: &BindAt<N>, row: &Row<N>, m: W<N>, k: u32) {
@@ -796,13 +918,15 @@ where
             }
             unsafe fn tile_end(&mut self, ta: u32, nt: u32) {
                 let anti = self.1;
-                for c in &mut self.0.cnt[..nt as usize] {
-                    *c = u32::from((*c > 0) != anti);
+                let cnt = sp(&mut self.0.cnt);
+                for i in 0..nt as usize {
+                    *cnt.add(i) = u32::from((*cnt.add(i) > 0) != anti);
                 }
                 self.0.tile_end(ta, nt);
             }
         }
-        let mut e = Exists(v, s.mode == 2);
+        // The count held where it was made: moved, its scratch was a copy of 8 KB each range.
+        let mut e = Exists(&mut v, s.mode == 2);
         l.walk(j.f, t0, t1, &mut e);
         return;
     }
@@ -884,11 +1008,11 @@ impl Scatter {
             // Room for all 8 in this range: each column's lanes packed to the front and stored, 8 places at once.
             let ix = Simd::<u8, 64>::from_array(PACK64[bits as usize]);
             let at = self.run as usize;
-            l.write_rows(b, row, |v, c| pack8(v, ix, o.add(c as usize * cap + at)));
+            l.write_rows(b, row, w, |v, c| pack8(v, ix, o.add(c as usize * cap + at)));
         } else {
             let a = sr::<N>(self.run) + ranks::<N>(bits);
             let on = (w & a.simd_lt(sr(l.st.s.cap_out)).cast::<i64>()).to_bitmask();
-            l.write_rows(b, row, |v, c| ln::scatter64_ix(v.cast::<u64>(), o.add(c as usize * cap).cast::<u8>(), a, 3, on));
+            l.write_rows(b, row, w, |v, c| ln::scatter64_ix(v.cast::<u64>(), o.add(c as usize * cap).cast::<u8>(), a, 3, on));
         }
         self.run += bits.count_ones();
     }
@@ -950,7 +1074,9 @@ impl Lanes<'_> {
     {
         let s = self.st.s;
         let iota = lane::<N>();
-        let (mut cb, mut cq) = ([0u32; CANDS + SLACK], [0u32; CANDS + SLACK]);
+        // Unwritten scratch: written to a chunk's candidates and a step past, as `walk`'s.
+        let (mut cb, mut cq) = (scratch::<{ CANDS + SLACK }>(), scratch::<{ CANDS + SLACK }>());
+        let (cb, cq) = (sp(&mut cb), sp(&mut cq));
         let mut row = Row::empty(self);
         let mut i = 0u32;
         while i < nt {
@@ -961,18 +1087,20 @@ impl Lanes<'_> {
                 let (mut at, mut bits) = (w as u32, (w >> 32) as u32);
                 while bits != 0 {
                     let byte = (bits & 255) as usize;
-                    st(cq.as_mut_ptr().add(n as usize), sr::<N>(at) + Simd::from_slice(&PLACES8[byte]));
-                    st(cb.as_mut_ptr().add(n as usize), sr::<N>(i));
+                    st(cq.add(n as usize), sr::<N>(at) + Simd::from_slice(&PLACES8[byte]));
+                    st(cb.add(n as usize), sr::<N>(i));
                     n += byte.count_ones();
                     bits >>= 8;
                     at += 8;
                 }
                 i += 1;
             }
+            st(cb.add(n as usize), sr::<N>(0));
+            st(cq.add(n as usize), sr::<N>(0));
             let mut k = 0;
             while k < n {
                 let valid = (sr::<N>(k) + iota).simd_lt(sr(n));
-                let (bi, q) = (ld::<N>(cb.as_ptr().add(k as usize)), ld::<N>(cq.as_ptr().add(k as usize)));
+                let (bi, q) = (ld::<N>(cb.add(k as usize)), ld::<N>(cq.add(k as usize)));
                 let (bi, q) = (valid.select(bi, sr(bi[0])), valid.select(q, sr(q[0])));
                 let b = BindAt::new(self, sr::<N>(ta) + bi, false);
                 let id = if s.nkeys == 0 {
@@ -983,6 +1111,9 @@ impl Lanes<'_> {
                     ln::rel_group_row(self.d, s.r_index, q)
                 };
                 row.fill(self, id);
+                if s.nlooks > 0 {
+                    row.looks(self, &b, id, valid.cast::<i64>());
+                }
                 v.put(self, &b, &row, valid.cast::<i64>());
                 k += N as u32;
             }

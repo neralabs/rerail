@@ -71,6 +71,7 @@ modname(m, q) :- modnode(d, m), doc(d, _, q).
 .decl nameref(n: node, x: symbol)
 nameref(n, x) :- kind(n, "identifier"), text(n, x), !field(_, "attribute", n), !field(_, "name", n),
     !kwpat_key(n), !pat_tail(n).
+.form nameref tape.text args identifier / attribute name reads kwpat_key pat_tail
 // kwpat_key(n): the attribute name `x` in the class pattern `case Point(x=px)`, which is not a name read.
 .decl kwpat_key(n: node)
 kwpat_key(n) :- kind(k, "keyword_pattern"), child(k, n, 0).
@@ -243,6 +244,10 @@ cls_read(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x).
 // comprehension's first iterable starts at the outer comprehension.) A name in a string annotation's tree starts
 // where the string sits (`ann_start` below).
 .decl wstart(n: node, s: node)
+// Made by its Rust form (`python.wstart`): one pass down each tape, each node's nearest scope carried from its
+// parent's, the exceptions read from their relations. The rules are its definition, and the form's tests' oracle;
+// the form's kinds are scope's, then comp_scope's.
+.form wstart python.wstart reads nameref def_outside in_first_iter host_node ann_start args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression
 // One start a reference: the rules are apart, by `def_outside` and `in_first_iter` against their negations and by
 // `scope` against `comp_scope` (no kind in both); a string annotation's tree has no scope of its own. Declared, as
 // rules apart by kind sets are not inferred (decision 0361); the run checks it.
@@ -354,6 +359,7 @@ live_asg(s, x, r) :- asg(s, x, r, a), asgstmt(a, st), !shadowed(st).
 // attr_of(n, o, a): n is the attribute expression `o.a`.
 .decl attr_of(n: node, o: node, a: symbol)
 attr_of(n, o, a) :- kind(n, "attribute"), field(n, "object", o), field(n, "attribute", at), text(at, a).
+.form attr_of tape.field_and_text args attribute / object attribute
 // Qualified names: an imported name and attributes of one (`os.path.join`), whether or not the workspace defines it.
 // qn(n, q): after `import os`, the `os` in `os.path.join` has qn "os", `os.path` has "os.path", and the whole
 // expression "os.path.join". Recursive along the attribute chain. Purely syntactic: no re-export following here.
@@ -375,12 +381,14 @@ scope_node(n, s) :- nearest(n, s, scope).
 // def_name(f, s): function or class definition f is named s.
 .decl def_name(f: node, s: symbol)
 def_name(f, s) :- kind(f, k), (k = "function_definition" ; k = "class_definition"), field(f, "name", n), text(n, s).
+.form def_name tape.field_text args function_definition class_definition / name
 // qualname(f, q): dotted path of a definition from its module: `class C: def m` in pkg.mod gives "pkg.mod.C.m".
 // First rule: defined directly in the module. Second: inside another def/class, append to that one's qualname
 // (recursive). Unlike Python's __qualname__, functions nested in functions get no "<locals>" segment.
 .decl qualname(f: node, q: symbol)
 qualname(f, @dot(m, x)) :- def_name(f, x), nearest(f, s, scope), modname(s, m).
 qualname(f, @dot(p, x)) :- def_name(f, x), nearest(f, s, scope), !kind(s, "module"), qualname(s, p).
+.form qualname tape.dotted reads def_name modname args module function_definition class_definition lambda
 // scope_name(n, s): the enclosing function's name, prefixed by its class when it has one ("C.m"), for messages.
 // Note `nearest(..., {"class_definition"})` finds any enclosing class, not only the immediate parent scope.
 .decl scope_name(n: node, s: symbol)  // "Class.method", as linters report it

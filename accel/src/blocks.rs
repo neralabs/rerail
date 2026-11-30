@@ -98,13 +98,15 @@ pub fn resident_split() -> ([usize; 9], usize) {
     rerail_blocks::ledger::resident_split()
 }
 
-/// The host blocks live now: bytes used in them, and of those the bytes their free lists hold.
-pub fn host_held() -> (usize, usize) {
+/// The host blocks live now: bytes used in them, of those the bytes their free lists hold, and the bytes of their pages
+/// given back to the OS (not resident: a free list's whole pages with no live byte).
+pub fn host_held() -> (usize, usize, usize) {
+    use std::sync::atomic::Ordering::Relaxed;
     let host = rerail_context::machine::<Host>();
     let mut live = host.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     live.retain(|e| e.strong_count() > 0);
-    live.iter().filter_map(std::sync::Weak::upgrade).fold((0, 0), |(u, f), e| {
-        (u + e.top.load(std::sync::atomic::Ordering::Relaxed), f + e.free.load(std::sync::atomic::Ordering::Relaxed))
+    live.iter().filter_map(std::sync::Weak::upgrade).fold((0, 0, 0), |(u, f, g), e| {
+        (u + e.top.load(Relaxed), f + e.free.load(Relaxed), g + e.given.load(Relaxed))
     })
 }
 
@@ -124,14 +126,16 @@ mod tests {
     #[test]
     fn a_host_block_is_counted_while_it_lives() {
         let _own = rerail_context::within(rerail_context::Shared::new());
-        let (before, _) = host_held();
+        let (before, _, given_before) = host_held();
         let b = policy(&need(Writes::Churn, Device::No)).unwrap();
         assert!(!b.in_slab() && b.has_free_list());
         let at = b.try_alloc_chunk(1 << 20, 1 << 14).unwrap();
         b.free_chunk(at, 1 << 20);
-        let (used, free) = host_held();
+        let (used, free, given) = host_held();
         assert!(used >= before + (1 << 20), "counted: {used} after {before}");
         assert!(free >= 1 << 20, "its free list's bytes: {free}");
+        // An anonymous block's freed chunk gives its whole pages back: not resident, and counted so.
+        assert!(given >= given_before + (1 << 20) - 2 * 65536, "its freed pages given back: {given} after {given_before}");
         drop(b);
         assert!(host_held().0 < used, "not counted once dropped");
     }

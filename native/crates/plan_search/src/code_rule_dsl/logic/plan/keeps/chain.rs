@@ -55,7 +55,8 @@ pub fn binds(r: RuleRef<'_>, at: usize, key: &[usize]) -> bool {
 }
 
 /// S1's relations in the placed version `p`, by name: `chains` with the layouts' keys (decision 0361), the strata's
-/// recursion, and the program's outputs, `no_inline` and the engine's relations kept.
+/// recursion, and the program's outputs, `no_inline`, the engine's relations and those a native operator reads or
+/// makes kept.
 pub fn of(p: &super::super::body::Placed) -> Vec<(String, Chain)> {
     use super::super::super::program_image::{analyses, layouts::Layouts, manager};
     let Some(f) = super::super::fields::Fields::of(p) else { return Vec::new() };
@@ -77,9 +78,13 @@ pub fn of(p: &super::super::body::Placed) -> Vec<(String, Chain)> {
     // A relation a native operator reads (`Native::reads`: `dfs_first_memo`'s roots) is kept too: the operator reads
     // it by its name, so it is made where it stands, not in its readers (`fork`).
     let natives_read = f.natives_read();
+    // And one a native operator makes (a Rust form, `preparation::forms`): its one rule only orders it (each node
+    // column over `node`, each relation the form reads read negated), and is no definition of its rows. Unfolded into
+    // its readers, that rule held nothing: `wstart`, keyed by `n` (`.layout wstart key(n)`) and made by
+    // `python.wstart`, was forked into `pn_wstart`, `walk` and `cls_read` read none, and `py_names` asked nothing.
     let kept = |rel: RelId| {
         let name = v.rel_name(rel);
-        f.is_output(name) || f.qualified(name, "no_inline") || name.contains("__") || natives_read.contains(name)
+        f.is_output(name) || f.qualified(name, "no_inline") || name.contains("__") || natives_read.contains(name) || f.about.native(rel).is_some()
     };
     chains(v, &keys, &recursive, &kept).into_iter().map(|c| (v.rel_name(c.rel).to_owned(), c)).collect()
 }
