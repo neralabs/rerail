@@ -948,6 +948,8 @@ pub(super) struct Plan {
     texts: Vec<Option<TextPart>>,
     /// The head's slots that hold a made text (its place in the run's book), interned at the head (`Out::Made`).
     made_head: Vec<usize>,
+    /// Each joined head term's (`Term::Cat`) column and the slot its text is made into (a `made_head` slot).
+    cat_head: Vec<(usize, usize)>,
     /// Its first step's keys constants: a view's scan first reads its rows a window at a time (`ViewSetup::scan_rows`),
     /// under a budget or for each value.
     first_consts: bool,
@@ -1063,7 +1065,7 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 /// step that binds a semi-join); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
-    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head } = chain(j)?;
+    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head } = chain(j)?;
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -1086,7 +1088,7 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         return Err("no class of its parts built");
     }
     let first_consts = matches!(&steps[0], Step::Atom { keys, .. } if keys.iter().all(|&(_, k)| matches!(k, Key::Const(_))));
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, first_consts })
+    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, first_consts })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -1100,6 +1102,7 @@ struct Chain {
     fused: Vec<Option<rowcode::Fused>>,
     texts: Vec<Option<TextPart>>,
     made_head: Vec<usize>,
+    cat_head: Vec<(usize, usize)>,
 }
 
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
@@ -1111,9 +1114,6 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let steps = &j.steps;
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
-    }
-    if j.out.iter().any(|t| matches!(t, Term::Cat(..))) {
-        return Err("a joined head");
     }
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -1159,10 +1159,31 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         }
         i += span;
     }
+    // A joined head term (`Term::Cat`, a dotted cat, as the walk's `cat`): a text made after the steps into a slot of
+    // the class's own, named at the head as a made text is (`made_head`).
+    let mut cat_head = Vec::new();
+    for (col, t) in j.out.iter().enumerate() {
+        let Term::Cat(a, b) = *t else { continue };
+        if witness.is_some() || !whole {
+            return Err("a joined head past a witness");
+        }
+        let to = ts.extra;
+        ts.extra += 1;
+        let (x, y) = (ts.op(Key::Slot(a)), ts.op(Key::Slot(b)));
+        before.push(bound.clone());
+        kinds.push(Kind::MadeText);
+        spans.push((steps.len() - 1, 0));
+        fuseds.push(None);
+        texts.push(Some(TextPart::Made { x, make: TMake::Cat { dot: true, y }, to, found: false }));
+        ts.made.push(to);
+        bound.push(to);
+        cat_head.push((col, to));
+    }
     if ts.extra > SLOTS {
         return Err("its size");
     }
-    let made_head = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
+    let mut made_head: Vec<usize> = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
+    made_head.extend(cat_head.iter().map(|&(_, s)| s));
     let c = if let Some((p, w)) = witness {
         // Its part's slots bound before it, its first step (the rest its probes), no program.
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
@@ -1175,7 +1196,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head }
+        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
@@ -1191,8 +1212,9 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 _ => {}
             }
         }
-        let cut = one.then_some(k);
-        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head }
+        // A joined head's text is made of the binding's every slot: the offering walk (its last step a semi-join) walks.
+        let cut = one.then_some(k).filter(|_| cat_head.is_empty());
+        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head, cat_head }
     };
     Ok(c)
 }
@@ -1396,11 +1418,9 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         let r = if of_made {
             let (x, y) = (ts.op(a), ts.op(b));
             made(ts, x, TMake::Cat { dot, y }, out, bind)
-        } else if bind && !in_head(out) && j.steps[i + 1..].iter().filter(|s| s.mentions(out)).all(|s| held_reader(s, out)) {
-            // Held: read where it is read, from its parts (the device's `deferred`).
-            if j.steps[i + 1..].iter().filter(|s| s.mentions(out)).any(|s| !held_read_here(s, out)) {
-                return Some(Err("a held cat read otherwise than compared or as a text's part"));
-            }
+        } else if bind && !in_head(out) && j.steps[i + 1..].iter().filter(|s| s.mentions(out)).all(|s| held_reader(s, out) && held_read_here(s, out)) {
+            // Held: read where it is read, from its parts (the device's `deferred`). One read otherwise (a function
+            // of it) is made, below.
             ts.held.push((out, (a, b, dot)));
             ts.last = None;
             Ok(vec![(Kind::Pass, 1, None)])
@@ -2404,11 +2424,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             _ => unreachable!("an atom's part"),
         });
     }
-    let terms = j.out.iter().map(|t| match *t {
+    let terms = j.out.iter().enumerate().map(|(col, t)| match *t {
         Term::Slot(s) if plan.made_head.contains(&s) => Out::Made(s),
         Term::Slot(s) => preset_of(s).map_or(Out::Slot(s), Out::Const),
         Term::Const(v) => Out::Const(v),
-        Term::Cat(..) => unreachable!("no class makes a joined head"),
+        Term::Cat(..) => Out::Made(plan.cat_head.iter().find(|c| c.0 == col).expect("a joined head's slot (`chain`)").1),
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
@@ -2908,6 +2928,45 @@ pub struct DeviceClass {
     /// Whether a part of it walks a text test's table (`Func`): its run binds the automata block that holds it
     /// (`text::automata`), and the store's one rolling cache its verdicts are kept in.
     pub automata: bool,
+    /// Whether a part of it keeps its texts in the store's one rolling cache (a text function's, decision 0478 step
+    /// 2e): its run binds the cache, as a text test's does.
+    pub kept: bool,
+    /// The head's columns of made texts (`Plan::made_head`'s): each the atom it is, else a value in the launch's
+    /// arena the host names once the run is done (`StratumRan::arena`).
+    pub made: Vec<usize>,
+    /// Each part's steps (`Plan::steps`: its first and how many), and the rule's steps.
+    pub steps: Vec<(usize, usize)>,
+    pub nsteps: usize,
+}
+
+impl DeviceClass {
+    /// Each step's rows in and out of `runs` runs of it on the device, as the CPU's class counts them (`step_outs`):
+    /// from its parts' rows out (`counts`, `Ran::counts`) and passed counts (`passed`, `Ran::passed`). A filter's
+    /// steps its passed bits', an atom's fused steps before its last its matches' then its bits', and any other
+    /// step the part's rows out.
+    pub fn step_counts(&self, runs: u64, counts: &[u32], passed: &[Vec<u32>]) -> Vec<[u64; 2]> {
+        let mut out = vec![[0u64; 2]; self.nsteps];
+        if let Some(o) = out.first_mut() {
+            o[0] = runs;
+        }
+        for (p, &(i, span)) in self.steps.iter().enumerate() {
+            let rows = u64::from(counts.get(p).copied().unwrap_or(0));
+            let passed = passed.get(p).map_or(&[][..], Vec::as_slice);
+            let bit = |x: usize| passed.get(x).map_or(rows, |&n| u64::from(n));
+            for q in 0..span {
+                out[i + q][1] = match self.chain[p] {
+                    "Filter" => bit(1 + q),
+                    "Map" | "Pass" => rows,
+                    _ if q + 1 < span => bit(q),
+                    _ => rows,
+                };
+            }
+        }
+        for s in 1..out.len() {
+            out[s][0] = out[s - 1][1];
+        }
+        out
+    }
 }
 
 /// `j`'s class as the device runs it (`DeviceClass`), its form the one that collects every row (`Plan::all`), with
@@ -2922,7 +2981,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len() };
+    // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
+    // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
+    let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
     for (q, &kind) in kinds.iter().enumerate() {
         let (i, span) = plan.steps[q];
         let fused = plan.fused[q].as_ref();
@@ -3091,23 +3153,106 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 (c.texts, c.automata) = (true, true);
                 ClassPart::text_test(x, table.automaton.at as u64, table.states, table.classes, table.start, *want, test)?
             }
+            // Any other function (`TextPart::Func`): its device form (`caps::device_fn`), of the row's values, a made
+            // text's its place in the arena.
+            Kind::Func if let Some(TextPart::Func { to, found, test, made }) = plan.texts[q] => {
+                use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
+                use rerail_join_classes::device::{NumFn, TextFn};
+                use rerail_join_classes::text::Opnd;
+                let Step::Func { name, args, .. } = step else { return Err("a function's part of no function") };
+                let text = |k: usize| -> Result<Opnd, &'static str> {
+                    let a = *args.get(k).ok_or("a function of fewer arguments than its form")?;
+                    Ok(match a {
+                        Key::Slot(x) if made >> k & 1 != 0 => Opnd::Made(Val::Slot(x)),
+                        a => Opnd::Sym(val(a)),
+                    })
+                };
+                let num = |k: usize| args.get(k).map(|&a| val(a)).ok_or("a function of fewer arguments than its form");
+                c.texts = true;
+                match caps::device_fn(name.as_str()).ok_or("a function the device has no form of")? {
+                    DeviceFn::Names { f, texts } => {
+                        let f = match f {
+                            Names::Cmp => NumFn::Cmp,
+                            Names::Len => NumFn::Len,
+                            Names::Instr => NumFn::Instr,
+                        };
+                        ClassPart::func_num(f, text(0)?, if texts > 1 { Some(text(1)?) } else { None }, to, test)?
+                    }
+                    DeviceFn::Text { f, .. } => {
+                        let (f, nums, set) = match f {
+                            F::Head => (TextFn::Head, 0, false),
+                            F::Dir => (TextFn::Dir, 0, false),
+                            F::Substr => (TextFn::Substr, 2, false),
+                            F::Slice => (TextFn::Slice, 2, false),
+                            F::SqlSubstr => (TextFn::SqlSubstr, 2, false),
+                            F::AsciiLower => (TextFn::AsciiLower, 0, false),
+                            F::AsciiUpper => (TextFn::AsciiUpper, 0, false),
+                            F::PkgUp => (TextFn::PkgUp, 1, false),
+                            F::Trim => (TextFn::Trim, 0, false),
+                            F::LTrim => (TextFn::LTrim, 0, false),
+                            F::TrimSet => (TextFn::TrimSet, 0, true),
+                            F::LTrimSet => (TextFn::LTrimSet, 0, true),
+                            F::RTrimSet => (TextFn::RTrimSet, 0, true),
+                            _ => return Err("a text function the device's class has no form of"),
+                        };
+                        // Kept by its chain from a source symbol, an input's column's (or a kept text of one), where
+                        // its other arguments are constants.
+                        let consts: Option<Vec<i64>> = args[1..].iter().map(|a| match *a { Key::Const(c) => Some(c), Key::Slot(_) => None }).collect();
+                        let kept = match (args.first(), consts) {
+                            (Some(&Key::Slot(x)), Some(consts)) if !test => {
+                                let from = if made & 1 == 0 && j.steps.iter().any(|s| matches!(s, Step::Atom { binds, .. } if binds.iter().any(|&(_, b)| b == x))) {
+                                    Some((x, String::new()))
+                                } else {
+                                    chains.get(&x).cloned()
+                                };
+                                from.and_then(|(src, chain)| {
+                                    let chain = format!("{chain}/{name}{consts:?}");
+                                    let id = crate::code_rule_dsl::text::automata::text_functions(&chain)?;
+                                    if !found {
+                                        chains.insert(to, (src, chain));
+                                    }
+                                    Some((id, val(Key::Slot(src))))
+                                })
+                            }
+                            _ => None,
+                        };
+                        c.kept |= kept.is_some();
+                        let (n0, n1) = (if nums > 0 { Some(num(1)?) } else { None }, if nums > 1 { Some(num(2)?) } else { None });
+                        ClassPart::func_text(f, text(0)?, if set { Some(text(1)?) } else { None }, n0, n1, to, found, test, kept)?
+                    }
+                    _ => return Err("a function the device's class has no form of"),
+                }
+            }
             _ => return Err("a part the device has no form of"),
         };
         c.parts.push(part);
     }
     let mut head = Vec::with_capacity(j.out.len());
-    for t in &j.out {
+    let mut made = Vec::new();
+    for (col, t) in j.out.iter().enumerate() {
         head.push(match *t {
-            Term::Slot(s) if plan.made_head.contains(&s) => return Err("a head term the walk makes (a text)"),
+            Term::Slot(s) if plan.made_head.contains(&s) => {
+                c.made.push(col);
+                if !made.contains(&s) {
+                    made.push(s);
+                }
+                Val::Slot(s)
+            }
             Term::Slot(s) => val(Key::Slot(s)),
             Term::Const(v) => Val::Const(v),
-            Term::Cat(..) => return Err("a head term a cat"),
+            Term::Cat(..) => {
+                let s = plan.cat_head.iter().find(|c| c.0 == col).ok_or("a joined head of no slot")?.1;
+                c.made.push(col);
+                made.push(s);
+                Val::Slot(s)
+            }
         });
     }
     c.slots = head.iter().filter_map(|v| match *v {
         Val::Slot(s) => Some(s),
         Val::Const(_) => None,
     }).collect();
-    c.parts.push(ClassPart::emit_of(0, &head)?);
+    c.parts.push(ClassPart::emit_of(0, &head)?.head_texts(&made)?);
+    c.texts |= !made.is_empty();
     Ok(c)
 }

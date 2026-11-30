@@ -1276,6 +1276,7 @@ use rerail_blocks::vector::Vector;
             assert_eq!(report.as_ref().is_some_and(|r| r.refused.is_none()), device, "{report:?}");
             if device {
                 assert!(report.as_ref().is_some_and(|r| r.made > 1000), "texts made on the device: {report:?}");
+                assert_eq!(report.as_ref().map(|r| r.classes), Some(rules.len() as u32), "each rule its class: {report:?}");
             }
             let counts = super::super::step_counts(&db, "dev_text").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_text").unwrap();
@@ -1371,7 +1372,7 @@ use rerail_blocks::vector::Vector;
             super::super::run(&db, "dev_keep", 0).unwrap();
             let report = super::take_report();
             if device {
-                assert!(report.as_ref().is_some_and(|r| r.refused.is_none()), "on the device: {report:?}");
+                assert!(report.as_ref().is_some_and(|r| r.refused.is_none() && r.classes == 2), "on the device, each rule its class: {report:?}");
             }
             super::super::close(&db, "dev_keep").unwrap();
             let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();

@@ -93,11 +93,46 @@ pub struct ClassPart {
     pub tstart: u32,
     pub twant: u32,
     pub ttest: u32,
+    /// Its passed counts (`RowProg::passed`, `cp_passed`): their first word past `CTL_PASSED` (`NONE`: none counted,
+    /// set by `number_passed`), how many past its matches', and each one's bit (`NONE`: every row whose arithmetic is
+    /// made).
+    pub pbase: u32,
+    pub npassed: u32,
+    pub passed: [u32; 14],
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2320);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2384);
 
-/// A function's form on the device (`parts.uglykl`'s `CPF_*`): a text test by its table.
+/// A function's form on the device (`parts.uglykl`'s `CPF_*`): a text test by its table, a text function, a function
+/// of texts to a number.
 const CPF_TEST: u32 = 1;
+const CPF_TEXT: u32 = 2;
+const CPF_NUM: u32 = 3;
+
+/// A text function's form on the device (`parts.uglykl`'s `cp_fn_text`, the join program's `TEXTFN_*` numbering).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextFn {
+    Head = 1,
+    Dir = 2,
+    Substr = 3,
+    Slice = 4,
+    SqlSubstr = 7,
+    AsciiLower = 8,
+    AsciiUpper = 9,
+    PkgUp = 13,
+    Trim = 17,
+    LTrim = 18,
+    TrimSet = 19,
+    LTrimSet = 20,
+    RTrimSet = 21,
+}
+
+/// A function of texts to a number on the device (`parts.uglykl`'s `CPN_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumFn {
+    Cmp = 0,
+    Len = 1,
+    Instr = 2,
+}
 
 /// How a made text is made (`parts.uglykl`'s `CPT_*`, `text::Make`'s).
 const CPT_COPY: u32 = 0;
@@ -130,7 +165,10 @@ mod ctl {
     pub const CTL_QBASE: usize = 53;
     pub const CTL_COUNT: usize = 18;
     pub const CTL_GRID: usize = 64;
-    pub const CTL_WORDS: usize = 96;
+    pub const CTL_PASSED: usize = 96;
+    pub const CTL_WORDS: usize = 160;
+    /// The passed counts' words a run has (`CTL_PASSED` to `CTL_WORDS`).
+    pub const PASSED_WORDS: usize = CTL_WORDS - CTL_PASSED;
     /// A queue item's longs: the slots, then a candidate's place.
     pub const ITEM: usize = crate::class::SLOTS + 1;
     /// A threadgroup's threads (`JOIN_TG`).
@@ -145,6 +183,7 @@ impl ClassPart {
         let mut p: ClassPart = unsafe { std::mem::zeroed() };
         p.last = NONE;
         p.hindex = NONE;
+        p.pbase = NONE;
         (p.hof, p.map, p.hmap, p.hhead) = (NONE, NONE, NONE, NONE);
         p
     }
@@ -239,6 +278,46 @@ impl ClassPart {
         Ok(p)
     }
 
+    /// A text function `f` (`Func`) of X, its numbers `n0` and `n1` (`slice`'s, `pkg_up`'s first), a trim's set Y:
+    /// into slot `to`, as `made_text`'s (`found`), or (`test`) the row kept where it is slot `to`'s symbol's text.
+    /// `kept`: the id of its chain of functions (`text::automata::text_functions`) and its source symbol, by which its
+    /// text is kept in the store's one rolling cache (`RuleRun::kept`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn func_text(f: TextFn, x: Opnd, y: Option<Opnd>, n0: Option<Val>, n1: Option<Val>, to: usize, found: bool, test: bool, kept: Option<(u32, Val)>) -> Result<ClassPart, &'static str> {
+        let mut p = ClassPart::empty();
+        let mut n = 0;
+        if to >= crate::class::SLOTS {
+            return Err("a function into a slot past a class's");
+        }
+        p.opnd(&mut n, 0, Some(x))?;
+        p.opnd(&mut n, 1, y)?;
+        let mut num = |v: Option<Val>, p: &mut ClassPart| v.map_or(Ok(NONE), |v| p.val(&mut n, v));
+        let (a, b) = (num(n0, &mut p)?, num(n1, &mut p)?);
+        let src = match kept {
+            Some((_, v)) => num(Some(v), &mut p)?,
+            None => NONE,
+        };
+        p.topnd[2] = [CPO_NONE, a, b, src];
+        p.ttest = kept.map_or(Ok(0), |(id, _)| id.checked_add(1).ok_or("a chain's id past a word"))?;
+        (p.tfn, p.top, p.tto, p.tfound, p.tkeep) = (CPF_TEXT, f as u32, to as u32, u32::from(found && !test), u32::from(test));
+        Ok(p)
+    }
+
+    /// A function of texts X and Y to a number (`Func`): into slot `to`, or (`test`) the row kept where it is slot
+    /// `to`'s.
+    pub fn func_num(f: NumFn, x: Opnd, y: Option<Opnd>, to: usize, test: bool) -> Result<ClassPart, &'static str> {
+        let mut p = ClassPart::empty();
+        let mut n = 0;
+        if to >= crate::class::SLOTS {
+            return Err("a function into a slot past a class's");
+        }
+        p.opnd(&mut n, 0, Some(x))?;
+        p.opnd(&mut n, 1, y)?;
+        p.opnd(&mut n, 2, None)?;
+        (p.tfn, p.top, p.tto, p.tkeep) = (CPF_NUM, f as u32, to as u32, u32::from(test));
+        Ok(p)
+    }
+
     /// Its relation's dead rows (an emit's: those it holds) marked by the dead bits of the relation at `kills` in its
     /// block (a kills delta of it, `InBlock::dead`); 0: its own bits.
     pub fn killed(mut self, kills: u64) -> ClassPart {
@@ -292,6 +371,13 @@ impl ClassPart {
         // The CPU keeps a row on its operations' last bit whenever its program has one: with operations and no last
         // bit, every row (`RowProg::filter`'s `bits(None)`).
         self.last = prog.last.unwrap_or(NONE);
+        if prog.passed.len() > self.passed.len() {
+            return Err(too);
+        }
+        for (i, &bit) in prog.passed.iter().enumerate() {
+            self.passed[i] = bit.unwrap_or(NONE);
+        }
+        self.npassed = prog.passed.len() as u32;
         for (i, &(b, slot)) in prog.binds.iter().enumerate() {
             self.bind_src[i] = match b {
                 Bind::Read(r) => self.read(n, r)?,
@@ -417,6 +503,19 @@ impl ClassPart {
         ClassPart::emit_of(rel, &cols)
     }
 
+    /// Its head's made texts, in slots `slots` (`cp_head_texts`): each the atom it is, else one value a content in the
+    /// launch's arena, which the host names (`StratumRan::arena`).
+    pub fn head_texts(mut self, slots: &[usize]) -> Result<ClassPart, &'static str> {
+        if slots.len() > 12 || slots.iter().any(|&s| s >= crate::class::SLOTS) {
+            return Err("more made texts in a head than an emit's record holds");
+        }
+        for (k, &x) in slots.iter().enumerate() {
+            self.topnd[k / 4][k % 4] = x as u32;
+        }
+        self.tmake = slots.len() as u32;
+        Ok(self)
+    }
+
     /// `emit`, each column a slot's value or a constant (read as a key is, `cp_rows_out`).
     pub fn emit_of(rel: u64, cols: &[Val]) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
@@ -462,6 +561,8 @@ pub struct Ran {
     /// A sum ran past 64 bits (`AggSetup::over`'s): the rows are the host's to make.
     pub over: bool,
     pub counts: Vec<u32>,
+    /// Its parts' passed counts (`StratumRan::passed`).
+    pub passed: Vec<Vec<u32>>,
     pub launches: u32,
     pub seconds: f64,
 }
@@ -474,7 +575,7 @@ pub struct Ran {
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
     let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held }])?;
-    Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
+    Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
 /// A rule of a stratum as the device runs it (`run_stratum`): its chain, its parts' records (the emit's last), the
@@ -556,20 +657,95 @@ impl Atoms {
 #[cfg(feature = "device")]
 const ARENA_ROOM: usize = 1 << 20;
 
-/// Whether a rule of `rules` makes a text (its launch's arena holds them).
+/// Whether a rule of `rules` makes a text (`MadeText`, a text function's `Func`): its launch's arena holds them.
 #[cfg(feature = "device")]
 fn makes_text(rules: &[&RuleRun<'_>]) -> bool {
-    rules.iter().any(|r| r.chain.contains(&"MadeText"))
+    rules.iter().any(|r| r.chain.contains(&"MadeText") || r.parts.iter().any(|p| p.tfn == CPF_TEXT))
 }
 
-/// A launch's arena of `room` bytes (`parts.uglykl`'s: its count, its room, its bytes from the 16th).
+/// `parts` of `chain` (a part a name, then the emit's), those that count their passed rows (`cp_passed`: a scan's, a
+/// probe's, a filter's) each given its first word past `CTL_PASSED` (`ClassPart::pbase`): its matches', then each
+/// passed bit's.
+#[cfg(feature = "device")]
+fn number_passed(chain: &[&str], parts: &[ClassPart]) -> Result<Vec<ClassPart>, String> {
+    let mut parts = parts.to_vec();
+    let mut at = 0usize;
+    for (j, p) in parts.iter_mut().enumerate() {
+        p.pbase = NONE;
+        if matches!(chain.get(j), Some(&("Scan" | "Probe" | "Filter"))) {
+            let need = 1 + p.npassed as usize;
+            if at + need > PASSED_WORDS {
+                return Err(format!("a chain's passed counts past its {PASSED_WORDS} words"));
+            }
+            p.pbase = at as u32;
+            at += need;
+        }
+    }
+    Ok(parts)
+}
+
+/// Each part's passed counts from a run's control words `w` (`number_passed`'s): its matches', then each passed
+/// bit's; none where it counts none.
+#[cfg(feature = "device")]
+fn passed_of(parts: &[ClassPart], w: &[u32]) -> Vec<Vec<u32>> {
+    parts.iter().map(|p| {
+        if p.pbase == NONE {
+            return Vec::new();
+        }
+        let a = CTL_PASSED + p.pbase as usize;
+        w[a..a + 1 + p.npassed as usize].to_vec()
+    }).collect()
+}
+
+/// A launch's arena of `room` bytes (`parts.uglykl`'s: its count, its room, its canonical table's places, then the
+/// table, then its bytes).
 #[cfg(feature = "device")]
 fn arena(room: usize) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
     let room = u32::try_from(room).map_err(|_| format!("an arena of {room} bytes"))?;
-    let tx = rerail_accel_gpu::gpu::join::Held::zeroed(16 + room as usize)?;
+    let slots = arena_slots(room as usize);
+    let tx = rerail_accel_gpu::gpu::join::Held::zeroed(16 + 4 * slots + room as usize)?;
     // SAFETY: the buffer holds its four words, and no launch reads it yet.
-    unsafe { *tx.buffer.contents().cast::<u32>().add(1) = room };
+    unsafe {
+        *tx.buffer.contents().cast::<u32>().add(1) = room;
+        *tx.buffer.contents().cast::<u32>().add(2) = slots as u32;
+    }
     Ok(tx)
+}
+
+/// An arena's canonical table's places (`parts.uglykl`'s `cp_canon`): a place for every 64 bytes of its room, at
+/// least 1024, a power of two.
+#[cfg(feature = "device")]
+fn arena_slots(room: usize) -> usize {
+    (room / 64).max(1024).next_power_of_two()
+}
+
+/// A launch's arena, its launch done, which its made texts' values name (`ClassPart::head_texts`).
+#[cfg(feature = "device")]
+pub struct Arena(rerail_accel_gpu::gpu::join::Held);
+
+#[cfg(feature = "device")]
+impl std::fmt::Debug for Arena {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Arena")
+    }
+}
+
+#[cfg(feature = "device")]
+impl Arena {
+    /// The bytes of the made text of value `v` (`cp_made_value`'s), where it is one in the arena.
+    pub fn text(&self, v: i64) -> Option<&[u8]> {
+        if v >= 0 {
+            return None;
+        }
+        let off = (v as u64 >> 24) & ((1 << 39) - 1);
+        let len = (v & 0xff_ffff) as u64;
+        // SAFETY: the launch is done; the buffer holds its header, its table and its room.
+        unsafe {
+            let w = self.0.buffer.contents().cast::<u32>();
+            let (room, slots) = (u64::from(*w.add(1)), u64::from(*w.add(2)));
+            (off + len <= room).then(|| std::slice::from_raw_parts(self.0.buffer.contents().cast::<u8>().add((16 + 4 * slots + off) as usize), len as usize))
+        }
+    }
 }
 
 /// The bytes a launch's arena gave out, or wanted (`arena`'s count), its launch done.
@@ -626,8 +802,14 @@ pub struct StratumRan {
     pub rows: Vec<u32>,
     pub over: bool,
     pub counts: Vec<Vec<u32>>,
+    /// Each rule's parts' passed counts (`RowProg::filter`'s: a scan's, a probe's or a filter's matches, then each
+    /// passed bit's rows; none for another part's).
+    pub passed: Vec<Vec<Vec<u32>>>,
     pub launches: u32,
     pub seconds: f64,
+    /// Its last launch's arena, where its rules make texts: the head's made texts' (`ClassPart::head_texts`).
+    #[cfg(feature = "device")]
+    pub arena: Option<Arena>,
 }
 
 /// A stratum's rules run on the device as one launch (decision 0603): each rule's class a chain of its phases, the
@@ -662,6 +844,8 @@ pub struct Launch {
 struct Prep {
     phases: usize,
     rows: usize,
+    /// Its parts as recorded (`number_passed`'s).
+    parts: Vec<ClassPart>,
     records: rerail_accel_gpu::gpu::join::Held,
     pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
 }
@@ -689,9 +873,11 @@ impl Launch {
             }
             let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
             let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+            let parts = number_passed(chain, parts)?;
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
-            let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts)) };
-            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), records: Held::of(bytes.iter().copied())?, pipe });
+            let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
+            let records = Held::of(bytes.iter().copied())?;
+            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), parts, records, pipe });
         }
         let caps = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
         // The rows each head has (an earlier run's): its rules' go after them.
@@ -824,6 +1010,12 @@ impl Launch {
             ran.rows = claimed.iter().zip(&self.bases).map(|(c, b)| c - b).collect();
             ran.over = (0..rules.len()).any(|k| w[k * CTL_WORDS + CTL_OVER] != 0);
             ran.counts = rules.iter().enumerate().map(|(k, r)| w[k * CTL_WORDS + CTL_COUNT..k * CTL_WORDS + CTL_COUNT + r.chain.len() + 2].to_vec()).collect();
+            ran.passed = self.preps.iter().enumerate().map(|(k, p)| passed_of(&p.parts, &w[k * CTL_WORDS..(k + 1) * CTL_WORDS])).collect();
+            // Its arena, which the head's made texts' values name.
+            if self.arena > 0 {
+                let [_, _, _, _, tx] = self.held.take().expect("the launch's buffers");
+                ran.arena = Some(Arena(tx));
+            }
             return Ok(Some(ran));
         }
         if self.ran.launches > 8 {
@@ -862,6 +1054,8 @@ pub struct RoundsRan {
     pub rows: Vec<u32>,
     pub starts: Vec<Vec<u32>>,
     pub counts: Vec<Vec<u32>>,
+    /// Each rule's parts' passed counts over its rounds (as `StratumRan::passed`).
+    pub passed: Vec<Vec<Vec<u32>>>,
     pub over: bool,
     /// Whether at the fixpoint (else handed back where `go_on` said so).
     pub done: bool,
@@ -987,6 +1181,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         }
     }
     let mut ran = RoundsRan { starts: vec![Vec::new(); heads.len()], counts: all.iter().map(|r| vec![0; r.chain.len() + 2]).collect(), ..RoundsRan::default() };
+    // Each rule's parts as recorded (`number_passed`'s), and its passed counts summed over the rounds.
+    let mut numbered: Vec<Vec<ClassPart>> = Vec::with_capacity(all.len());
+    ran.passed = all.iter().map(|r| number_passed(r.chain, r.parts).map(|p| passed_of(&p, &[0; CTL_WORDS]))).collect::<Result<_, _>>()?;
     // Each head's rows before the round under way (`n`) and before the round before (`lo`): its delta `lo..n`.
     let mut n = vec![0u32; heads.len()];
     let mut lo = vec![0u32; heads.len()];
@@ -1037,8 +1234,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         };
         // Each rule's records: its parts' maps where they lie, its emit's head's.
         let mut records = Vec::with_capacity(all.len());
+        numbered.clear();
         for r in &all {
-            let mut parts = r.parts.to_vec();
+            let mut parts = number_passed(r.chain, r.parts)?;
             let e = parts.len() - 1;
             for p in &mut parts[..e] {
                 if p.map != NONE {
@@ -1056,6 +1254,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             records.push(Held::of(bytes.iter().copied())?);
+            numbered.push(parts);
         }
         // Each head's maps' making's record (`class_maps`).
         let mut makers = Vec::with_capacity(nh);
@@ -1210,6 +1409,11 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 let c = &w[reg * CTL_WORDS + CTL_COUNT..reg * CTL_WORDS + CTL_COUNT + all[k].chain.len() + 2];
                 for (a, &b) in ran.counts[k].iter_mut().zip(c) {
                     *a += b;
+                }
+                for (a, b) in ran.passed[k].iter_mut().zip(passed_of(&numbered[k], &w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS])) {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        *x += y;
+                    }
                 }
                 ran.over |= w[reg * CTL_WORDS + CTL_OVER] != 0;
             }
