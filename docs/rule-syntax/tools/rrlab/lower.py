@@ -528,10 +528,16 @@ class Program:
                 raise LowerError(f"{rel}:{line}: {e}")
             self.clauses.append((rel, line, heads, body, edits))
 
+    def include_path(self, rel, name):
+        """The file `#include "name"` in `rel` (a path from RR) reads, as the engine resolves it: the library's, else
+        the one beside the including file (a pack's table, `lib/<table>.rerail` beside its rules)."""
+        lib = os.path.normpath(os.path.join(LIB, name))
+        return lib if os.path.exists(lib) else os.path.normpath(os.path.join(RR, os.path.dirname(rel), name))
+
     def directive(self, rel, line, d):
         if d.startswith("#include"):
             m = re.match(r'#include\s+"([^"]+)"', d)
-            self.load(os.path.normpath(os.path.join(LIB, m.group(1))))
+            self.load(self.include_path(rel, m.group(1)))
             return
         m = re.match(r"\.(\w+)\s*(.*)", d, re.S)
         kw, rest = m.group(1), m.group(2)
