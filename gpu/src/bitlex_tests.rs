@@ -41,7 +41,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     // The device's buffers, kept from file to file.
     let mut kept = Kept::default();
     let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
-    let p2 = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p2 = tier2_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let mut all = files();
     all.push(b"[1, -0, 0.5, 1e9, -12.75E-3, 01, 1., -, 1e, true, false, null, tru, nul, \"\\ud83d\\ude00\", \"\\ud83d\", \"\\ude00\", \"\\u12\", \"\\x\", \"\"]".to_vec());
     all.push(b"{\"k\": 3truex}".to_vec());
@@ -67,10 +67,48 @@ fn json_tier1_as_ukl_is_its_rust() {
                 continue;
             }
             assert_eq!(count, typed.lexed.count, "{}", at("the records"));
-            let starts: Vec<u32> = lex.starts_words(count + 3);
-            assert!(starts == typed.lexed.starts, "{}", at("the records' starts"));
-            let lists: Vec<u32> = lex.types_words(typed_count);
-            assert!(lists == typed.types.concat(), "{}", at("each type's records"));
+            if t1_shape() == 2 {
+                // Each lane block's masks and ranks, from the CPU's records and types.
+                let (lb, chunk) = (lane_bytes(), crate::device::simd_width() as usize * blocks * 64);
+                let nb = (n - off).div_ceil(lb);
+                let mut want = vec![0u16; T1_SLOTS * nb];
+                let mut ty = vec![usize::MAX; count];
+                for (t, list) in typed.types.iter().enumerate() {
+                    for &r in list {
+                        ty[r as usize] = t;
+                    }
+                }
+                // A record's chunk: its lane block's (the chunks are `chunk` bytes of lane blocks from the source's start
+                // past a byte-order mark); a lane block's rank, its first record's among its chunk's.
+                let (mut chunk_first, mut was) = (0, usize::MAX);
+                for (r, &s) in typed.lexed.starts[..count].iter().enumerate() {
+                    let (q, p) = ((s as usize - off) / lb, (s as usize - off) % lb);
+                    if q * lb / chunk != was {
+                        (chunk_first, was) = (r, q * lb / chunk);
+                    }
+                    if want[T1_SLOTS * q] == 0 {
+                        want[T1_SLOTS * q + rerail_json_aot::TYPES + 2] = (r - chunk_first) as u16;
+                    }
+                    want[T1_SLOTS * q] |= 1 << p;
+                    if ty[r] != usize::MAX {
+                        want[T1_SLOTS * q + 1 + ty[r]] |= 1 << p;
+                    }
+                }
+                let got16: Vec<u16> = lex.starts_words((T1_SLOTS * nb).div_ceil(2)).iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]).collect();
+                for q in 0..nb {
+                    // (A block with no record: its rank is its chunk's records before it, not checked here.)
+                    let (g, w) = (&got16[T1_SLOTS * q..T1_SLOTS * q + rerail_json_aot::TYPES + 1], &want[T1_SLOTS * q..T1_SLOTS * q + rerail_json_aot::TYPES + 1]);
+                    assert_eq!(g, w, "{}", at(&format!("lane block {q}'s masks")));
+                    if want[T1_SLOTS * q] != 0 {
+                        assert_eq!(got16[T1_SLOTS * q + rerail_json_aot::TYPES + 2], want[T1_SLOTS * q + rerail_json_aot::TYPES + 2], "{}", at(&format!("lane block {q}'s rank")));
+                    }
+                }
+            } else {
+                let starts: Vec<u32> = lex.starts_words(count + 3);
+                assert!(starts == typed.lexed.starts, "{}", at("the records' starts"));
+                let lists: Vec<u32> = lex.types_words(typed_count);
+                assert!(lists == typed.types.concat(), "{}", at("each type's records"));
+            }
             let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
             let got: Vec<u32> = lex.tokens_words(count * 5);
             for (r, w) in want.iter().enumerate() {
@@ -97,7 +135,7 @@ fn json_tier2_timings() {
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     // The device's buffers, kept from file to file.
     let mut kept = Kept::default();
-    let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap();
+    let p = tier2_program().unwrap();
     let p1 = tier1_program().unwrap();
     let lang = json_lang();
     let f = json_of(2 << 20, 0);
@@ -240,6 +278,21 @@ fn json_tier2_timings() {
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
+/// The device's stored shape of tier 1 (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`): 0 the records' lists, 2
+/// each lane block's masks and ranks (no COUNT: CARRY, WRITE_G, BASES, then the token pass a thread a lane block).
+fn t1_shape() -> u32 {
+    std::env::var("RERAIL_T1_SHAPE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+/// The masks' shape's 16-bit words a lane block (`bitlex_lex_rust`'s `w::put_mask`): its records', each type's and
+/// its newlines' masks, its first record's and first newline's ranks in its chunk.
+const T1_SLOTS: usize = (rerail_json_aot::TYPES + 4).next_multiple_of(2);
+
+/// The token pass's program, of tier 1's stored shape (`t1_shape`).
+fn tier2_program() -> Result<&'static crate::kernels::Program, String> {
+    let sh = t1_shape().to_string();
+    crate::kernels::program_with("json_tier2.uglykl", rerail_json_aot::TIER2_UKL, &[("UKL_T1_SHAPE", sh.as_str())])
+}
+
 /// Tier 1's program at the lane's width `RERAIL_T1_BITS` (16, 32 or 64 bytes a lane, `<ukl/lane.h>`'s
 /// `UKL_LANE_BITS`; 16 where unset).
 fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
@@ -362,6 +415,7 @@ fn json_tier1_batch_timings() {
     let Some(shared) = crate::shared::get() else { return };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     let p1 = tier1_program().unwrap();
+    let p2 = tier2_program().unwrap();
     let count: usize = std::env::var("RERAIL_T1_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
     let fs: Vec<Vec<u8>> = (0..count).map(|k| json_of(2 << 20, 1000 * k)).collect();
     let inputs: Vec<Vec<u8>> = fs.iter().map(|f| rerail_json_aot::padded(f)).collect();
@@ -402,19 +456,18 @@ fn json_tier1_batch_timings() {
     let mut kept = Kept::default();
     let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
     let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
-    let mut phases = [f64::MAX; 3];
+    let mut phases = [f64::MAX; 4];
     let mut round = 0;
     let all = loop {
         let specs: Vec<(&[u8], usize, usize)> = inputs.iter().zip(&fs).zip(&rooms).map(|((b, f), &r)| (&b[..], f.len(), r)).collect();
         let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
         let all = Lexes::lay(&mut kept, LEX_BATCH, &specs, t1_span());
         let laid = t.elapsed().as_secs_f64();
-        // Tier 1's three launches (the token pass's program, phase 3's, is not used), each its own command buffer to
-        // time it apart.
-        let mut each = [0.0; 3];
+        // Tier 1's three launches and the token pass, each its own command buffer to time it apart.
+        let mut each = [0.0; 4];
         for (phase, e) in each.iter_mut().enumerate() {
             let g = crate::device::gpu_seconds_awaited();
-            all.launch(&mut q, p1, p1, phase as u32);
+            all.launch(&mut q, p1, p2, phase as u32);
             q.flush().await_().unwrap();
             *e = crate::device::gpu_seconds_awaited() - g;
         }
@@ -440,7 +493,8 @@ fn json_tier1_batch_timings() {
     };
     q.set_concurrent(false);
 
-    eprintln!("  the device's launches apart: CARRY {:.2} ms, COUNT {:.2} ms, WRITE {:.2} ms (GPU)", 1e3 * phases[0], 1e3 * phases[1], 1e3 * phases[2]);
+    let names = if t1_shape() == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS"] };
+    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", t1_shape(), (0..4).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
     // What WRITE writes: the records, their types' numbers, their tokens' none (4, 4 and 20 bytes each).
     let (rec, typed) = all.files.iter().fold((0usize, 0usize), |(r, t), l| {
         let (_, n, ty) = l.said();
@@ -452,6 +506,9 @@ fn json_tier1_batch_timings() {
         let want = rerail_json_aot::lex_typed(&inputs[i], fs[i].len(), LEX_BLOCKS);
         let (refused, n, typed) = l.said();
         assert!(!refused && n == want.lexed.count, "file {i}: {n} records, the CPU's {}", want.lexed.count);
+        if t1_shape() == 2 {
+            continue;
+        }
         assert!(l.starts_words(n) == want.lexed.starts[..n], "file {i}: the records' starts");
         let types: Vec<u32> = want.types.concat();
         assert!(typed == types.len() && l.types_words(typed) == types, "file {i}: the types' records");
@@ -486,7 +543,7 @@ fn json_batch_timings() {
     use rerail_tape_format::f16::Writer;
     let Some(shared) = crate::shared::get() else { return };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap();
+    let p = tier2_program().unwrap();
     let p1 = tier1_program().unwrap();
     let lang = json_lang();
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
@@ -703,7 +760,7 @@ fn json_batch_gives_each_files_tape() {
         return;
     };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p = tier2_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let lang = json_lang();
     let mut all: Vec<Vec<u8>> = files();
@@ -752,7 +809,7 @@ fn json_launches_are_fixed() {
         return;
     };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p = tier2_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let lang = json_lang();
     let (small, large) = (b"[]".to_vec(), json_of(2 << 20, 0));
@@ -1010,7 +1067,10 @@ impl Lexes {
                 let tn = 2 * chunks + 64;
                 // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node).
                 let pool = 32 + tn + span * sw * chunks + k * tn + 64;
-                (chunks, tn, [buf.len(), 4 * pool, 4 * (records + 3), 4 * records, 20 * records, 8 * tn])
+                // The records' list (and its three words after), or the masks' shape's lane blocks' words.
+                let lb = lane_bytes();
+                let recs = if t1_shape() == 2 { (4 * (records + 3)).max(2 * T1_SLOTS * n.div_ceil(lb)) } else { 4 * (records + 3) };
+                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, 20 * records, 8 * tn])
             })
             .collect();
         let mut ends = [0usize; 6];
@@ -1052,6 +1112,9 @@ impl Lexes {
                 let op = os + span * sw * chunks;
                 pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, os as u32, om as u32, op as u32]);
                 pool[6..32].fill(0);
+                // The token pass's reading of the masks' shape: a span's words, a lane block's bytes, its 16-bit words
+                // and the types.
+                (pool[6], pool[7]) = (span as u32, (lane_bytes() | T1_SLOTS << 8 | rerail_json_aot::TYPES << 16) as u32);
                 (pool[21], pool[22]) = (epoch, records as u32);
             }
             // Its row: the source's place in the block in bytes, the rest in words (the arrivals' in theirs).
@@ -1071,7 +1134,9 @@ impl Lexes {
         if phase < 3 {
             let l = &self.files[0];
             let widest = self.files.iter().map(|f| f.chunks).max().unwrap_or(1);
-            launch(q, p1.function(t1_kernel(phase as usize)).unwrap())
+            // The masks' shape: CARRY, WRITE_G, BASES.
+            let k = if t1_shape() == 2 { ["json_t1_carry", "json_t1_write_g", "json_t1_bases"][phase as usize] } else { t1_kernel(phase as usize) };
+            launch(q, p1.function(k).unwrap())
                 .value("args", &T1LArgs { n: l.n as u32, phase })
                 .buffer("blk", &l.src)
                 .buffer("meet", &l.meet)
@@ -1082,7 +1147,8 @@ impl Lexes {
         }
         // The token pass of every file: a thread a typed record (at most the widest room's), the grid by the files.
         let l = &self.files[0];
-        let widest = self.files.iter().map(|f| f.records).max().unwrap_or(1).next_multiple_of(64);
+        // (The masks' shape: a thread a lane block.)
+        let widest = if t1_shape() == 2 { self.files.iter().map(|f| f.n.div_ceil(lane_bytes())).max().unwrap_or(1) } else { self.files.iter().map(|f| f.records).max().unwrap_or(1) }.next_multiple_of(64);
         let args = T2Args { n: widest as u32, count: widest as u32 };
         launch(q, p2.function("json_t2_tokens").unwrap())
             .value("args", &args)
@@ -1095,6 +1161,11 @@ impl Lexes {
             .run(&[(widest / 64) as u64, self.files.len() as u64], &[64, 1])
             .unwrap();
     }
+}
+
+/// A lane's block's bytes (`RERAIL_T1_BITS`, `<ukl/lane.h>`'s `UKL_LANE_BITS`).
+fn lane_bytes() -> usize {
+    std::env::var("RERAIL_T1_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(16)
 }
 
 /// Tier 1's three phases (its carries, its counts, its writes) and the token pass.
@@ -1560,7 +1631,7 @@ fn json_tier2_phases_are_the_cpus() {
     // Its averages far too small: tier 1 runs past its room, and again with what it says it needs.
     let mut kept = Kept::tight();
     let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
-    let p2 = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p2 = tier2_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let (mut runs, mut refusals, mut tapes, mut bytes, mut zbytes, mut repeats) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut brackets, mut frames) = (0usize, 0usize);
     let lang = json_lang();

@@ -525,8 +525,9 @@ kept |= ((ukl_lm)(((ukl_lm)(1u)) << i));
 }
 }
 uint32_t k = ((uint32_t)(ukl_lm_popcount(kept)));
+uint32_t nl_first = (nl + ukl_w_exclusive_sum(k, lane));
 if ((write && (shape[3u] != 0u))) {
-uint32_t r = (nl + ukl_w_exclusive_sum(k, lane));
+uint32_t r = nl_first;
 ukl_lm m = kept;
 while ((m != 0u)) {
 uint32_t o = ((off + (UKL_LANE_BYTES * qb)) + ((uint32_t)(ukl_lm_ctz(m))));
@@ -646,12 +647,21 @@ ukl_lm ty_2 = (v_t5 & lm);
 uint32_t k_2 = ((uint32_t)(ukl_lm_popcount(ty_2)));
 uint32_t tw_2 = (tc_2 + ukl_w_exclusive_sum(k_2, lane));
 if (write) {
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 0u, 8u, ((uint64_t)(rec)));
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 1u, 8u, ((uint64_t)(ty_0)));
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 2u, 8u, ((uint64_t)(ty_1)));
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 3u, 8u, ((uint64_t)(ty_2)));
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 4u, 8u, ((uint64_t)(kept)));
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 5u, 8u, ((uint64_t)(first)));
+ukl_w_put_mask(blk, si, ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)));
 ukl_w_put_exact(blk, si, count, ukl_w_sum(k), first, ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)));
 ukl_w_put_numbers(blk, types, tc_0, ukl_w_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u);
 ukl_w_put_numbers(blk, types, tc_1, ukl_w_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u);
 ukl_w_put_numbers(blk, types, tc_2, ukl_w_sum(k_2), tw_2, first, ((uint64_t)(rec)), ((uint64_t)(ty_2)), lane, ((uint32_t)(qb)), 2u);
 ukl_lm untyped = (rec & ((ukl_lm)(~((ty_0 | ty_1) | ty_2))));
+if (ukl_w_lists()) {
 json_t1_write_none(blk, tokens, first, ((uint64_t)(rec)), ((uint64_t)(untyped)));
+}
 }
 count += ukl_w_sum(k);
 tc_0 += ukl_w_sum(k_0);
@@ -773,8 +783,9 @@ kept |= ((ukl_lm)(((ukl_lm)(1u)) << i));
 }
 }
 uint32_t k = ((uint32_t)(ukl_lm_popcount(kept)));
+uint32_t nl_first = (UKL_UNI_GET(uint32_t, 13) + ukl_g_exclusive_sum(k, lane));
 if ((write && (shape[3u] != 0u))) {
-uint32_t r = (UKL_UNI_GET(uint32_t, 13) + ukl_g_exclusive_sum(k, lane));
+uint32_t r = nl_first;
 ukl_lm m = kept;
 while ((m != 0u)) {
 uint32_t o = ((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)) + ((uint32_t)(ukl_lm_ctz(m))));
@@ -894,12 +905,21 @@ ukl_lm ty_2 = (v_t5 & lm);
 uint32_t k_2 = ((uint32_t)(ukl_lm_popcount(ty_2)));
 uint32_t tw_2 = (UKL_UNI_GET(uint32_t, 12) + ukl_g_exclusive_sum(k_2, lane));
 if (write) {
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 0u, 8u, ((uint64_t)(rec)), gst);
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 1u, 8u, ((uint64_t)(ty_0)), gst);
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 2u, 8u, ((uint64_t)(ty_1)), gst);
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 3u, 8u, ((uint64_t)(ty_2)), gst);
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 4u, 8u, ((uint64_t)(kept)), gst);
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 5u, 8u, ((uint64_t)(first)), gst);
+ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)), gst);
 ukl_g_put_exact(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), UKL_UNI_GET(uint32_t, 9), ukl_g_sum(k), first, ((uint32_t)((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)), gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 10), ukl_g_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u, gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 11), ukl_g_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u, gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 12), ukl_g_sum(k_2), tw_2, first, ((uint64_t)(rec)), ((uint64_t)(ty_2)), lane, ((uint32_t)(qb)), 2u, gst);
 ukl_lm untyped = (rec & ((ukl_lm)(~((ty_0 | ty_1) | ty_2))));
+if (ukl_g_lists()) {
 json_t1_write_none(blk, tokens, first, ((uint64_t)(rec)), ((uint64_t)(untyped)));
+}
 }
 UKL_UNI_SET(uint32_t, 9, (UKL_UNI_GET(uint32_t, 9) + (ukl_g_sum(k))));
 UKL_UNI_SET(uint32_t, 10, (UKL_UNI_GET(uint32_t, 10) + (ukl_g_sum(k_0))));
@@ -1018,8 +1038,9 @@ kept |= ((ukl_lm)(((ukl_lm)(1u)) << i));
 }
 }
 uint32_t k = ((uint32_t)(ukl_lm_popcount(kept)));
+uint32_t nl_first = (nl + ukl_w_exclusive_sum(k, lane));
 if ((write && (shape[3u] != 0u))) {
-uint32_t r = (nl + ukl_w_exclusive_sum(k, lane));
+uint32_t r = nl_first;
 ukl_lm m = kept;
 while ((m != 0u)) {
 uint32_t o = ((off + (UKL_LANE_BYTES * qb)) + ((uint32_t)(ukl_lm_ctz(m))));
@@ -1139,12 +1160,21 @@ ukl_lm ty_2 = (v_t5 & lm);
 uint32_t k_2 = ((uint32_t)(ukl_lm_popcount(ty_2)));
 uint32_t tw_2 = (tc_2 + ukl_w_exclusive_sum(k_2, lane));
 if (write) {
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 0u, 8u, ((uint64_t)(rec)));
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 1u, 8u, ((uint64_t)(ty_0)));
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 2u, 8u, ((uint64_t)(ty_1)));
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 3u, 8u, ((uint64_t)(ty_2)));
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 4u, 8u, ((uint64_t)(kept)));
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 5u, 8u, ((uint64_t)(first)));
+ukl_ring_put_mask(si, ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)));
 ukl_ring_put_exact(si, count, ukl_w_sum(k), first, ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)));
 ukl_w_put_numbers(blk, types, tc_0, ukl_w_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u);
 ukl_w_put_numbers(blk, types, tc_1, ukl_w_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u);
 ukl_w_put_numbers(blk, types, tc_2, ukl_w_sum(k_2), tw_2, first, ((uint64_t)(rec)), ((uint64_t)(ty_2)), lane, ((uint32_t)(qb)), 2u);
 ukl_lm untyped = (rec & ((ukl_lm)(~((ty_0 | ty_1) | ty_2))));
+if (ukl_w_lists()) {
 json_t1_write_none(blk, tokens, first, ((uint64_t)(rec)), ((uint64_t)(untyped)));
+}
 }
 count += ukl_w_sum(k);
 tc_0 += ukl_w_sum(k_0);
@@ -1264,6 +1294,20 @@ DEFINE_KERNEL2(tier1, json_t1_count,
 {
     UklLex r;
     ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_COUNT);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}
+
+// The masks' shape's (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) chunks' first records (`<ukl/lex_run.h>`'s BASES).
+DEFINE_KERNEL2(tier1, json_t1_bases,
+               ARGS,     json_t1_LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_BASES);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }
 

@@ -64,6 +64,21 @@ pub fn any(b: bool) -> bool {
     b
 }
 
+/// Whether the warp's stores write the records' lists (the device's other shapes write masks: `<ukl/warp.h>`'s
+/// `UKL_T1_SHAPE`); a warp of one lane always does.
+#[inline(always)]
+pub fn lists() -> bool {
+    true
+}
+
+/// Word `slot` (16 bits, of `slots` a block) of lane block `q`'s masks at `dst`, as `bits`: the device's masks' shape
+/// (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) alone; a warp of one lane writes the lists.
+///
+/// # Safety
+/// None: it writes nothing.
+#[inline(always)]
+pub unsafe fn put_mask(_dst: *mut u32, _q: u32, _slot: usize, _slots: usize, _bits: u64) {}
+
 /// The lane's records' starts (`base` plus each bit of `bits`, its block `_block`), numbered from `first`, at `dst[first..]`: the warp's
 /// records a run of `total` from `at`, each lane's at its place in it. A warp of one lane writes its own in place (the
 /// device's SIMD group stages the run and writes it out together, `<ukl/warp.h>`'s `ukl_g_put_exact`).

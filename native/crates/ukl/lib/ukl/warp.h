@@ -180,9 +180,10 @@ UKL_INLINE ukl_lm ukl_g_eq_mask(UklL v, UklL t, uint32_t lane, uint32_t c __UKL_
 // in the list), the warp's a run of `total` from `at` in the block's part `dst`; `q` the lane's block. A warp of one
 // lane writes its own in place.
 //
-// The stored data's shape, a measurement's switch (`UKL_T1_SHAPE`): 0 each start and number in 32 bits; 1 in 16 bits,
-// relative to a block of 65,536 (a start's offset in its 64 KB, a number's in its 65,536 records); 2 no lists, each
-// lane block's masks (its records', then each type's) as 16-bit words at the block's place, 4 a block.
+// The stored data's shape (`UKL_T1_SHAPE`): 0 each start and number in 32 bits; 1 in 16 bits (a measurement's: the
+// values truncated); 2 no lists: each lane block's masks (`ukl_*_put_mask`, the generator's `w::put_mask`: its
+// records', each type's and its newlines', then its chunk's records and newlines before it, a 16-bit word each) at the
+// block's place, the chunk's counts in the counts' tree (`<ukl/lex_run.h>`), every record's token the token pass's.
 #ifndef UKL_T1_SHAPE
 #define UKL_T1_SHAPE 0
 #endif
@@ -190,10 +191,8 @@ UKL_INLINE ukl_lm ukl_g_eq_mask(UklL v, UklL t, uint32_t lane, uint32_t c __UKL_
 UKL_INLINE void ukl_w_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane,
                                 uint32_t q)
 {
-    if (UKL_T1_SHAPE == 2) {
-        __UKL_U16(blk)[2u * dst + 4u * q] = (uint16_t)bits;
+    if (UKL_T1_SHAPE == 2)
         return;
-    }
     for (uint32_t c = first; bits != 0u; c++) {
         uint32_t v = base + ukl_ctz64(bits);
         if (UKL_T1_SHAPE == 1)
@@ -206,10 +205,8 @@ UKL_INLINE void ukl_w_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t
 UKL_INLINE void ukl_w_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t place, uint32_t first, uint64_t all, uint64_t mine,
                                   uint32_t lane, uint32_t q, uint32_t ty)
 {
-    if (UKL_T1_SHAPE == 2) {
-        __UKL_U16(blk)[2u * dst + 4u * q + 1u + ty] = (uint16_t)mine;
+    if (UKL_T1_SHAPE == 2)
         return;
-    }
     for (uint32_t c = place; mine != 0u; c++) {
         uint32_t v = first + ukl_popcount64(all & ((1ull << ukl_ctz64(mine)) - 1ull));
         if (UKL_T1_SHAPE == 1)
@@ -219,6 +216,20 @@ UKL_INLINE void ukl_w_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32
         mine &= mine - 1u;
     }
 }
+// Whether the stores write the records' lists (else masks, `UKL_T1_SHAPE` 2).
+UKL_INLINE bool ukl_w_lists(void) { return UKL_T1_SHAPE != 2; }
+UKL_INLINE bool ukl_g_lists(void) { return UKL_T1_SHAPE != 2; }
+// Word `slot` (of `slots` a lane block) of lane block `q`'s masks at `dst` (words), as `bits`: `UKL_T1_SHAPE` 2's alone.
+UKL_INLINE void ukl_w_put_mask(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t q, uint32_t slot, uint32_t slots, uint64_t bits)
+{
+    if (UKL_T1_SHAPE == 2)
+        __UKL_U16(blk)[2u * dst + slots * q + slot] = (uint16_t)bits;
+}
+UKL_INLINE void ukl_g_put_mask(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t q, uint32_t slot, uint32_t slots, uint64_t bits, UKL_LOCAL uint32_t* gst)
+{
+    ukl_w_put_mask(blk, dst, q, slot, slots, bits);
+}
+UKL_INLINE void ukl_ring_put_mask(UKL_LOCAL uint32_t* ring, uint32_t q, uint32_t slot, uint32_t slots, uint64_t bits) {}
 // The SIMD group's stage, or (0) each lane's own written in place, as a warp of one lane. Measured on 128 x 2 MB of
 // JSON, WRITE_G: on CUDA (GB10) the stage 6.2 ms against 7.45 in place; on Metal (M1 Max) 7.18 against 6.28, its
 // barriers and copies the ALU's (its limiter 55 -> 67) for the stores they save. So the stage on all but Metal. The

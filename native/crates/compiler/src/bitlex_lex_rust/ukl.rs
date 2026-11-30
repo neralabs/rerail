@@ -708,7 +708,7 @@ impl Fx<'_> {
             }
             // The warp's stores (`w::put_exact`, `w::put_numbers`): the block first; the SIMD group's with its stage
             // (`gst`) last; a thread's ring's (its records' part threadgroup memory: `stage1_from_l`) the ring's own.
-            E::Call(f, args) if matches!(&**f, E::Path(m, n) if m == "w" && (n == "put_exact" || n == "put_numbers")) => {
+            E::Call(f, args) if matches!(&**f, E::Path(m, n) if m == "w" && (n == "put_exact" || n == "put_numbers" || n == "put_mask")) => {
                 let E::Path(_, n) = &**f else { unreachable!("a path") };
                 let mut v = args.iter().map(|a| self.c(a)).collect::<Result<Vec<_>, _>>()?;
                 if matches!(self.ty(&args[0]), Ty::Ptr(t) if t.starts_with("UKL_LOCAL")) {
@@ -1704,6 +1704,20 @@ DEFINE_KERNEL2(tier1, {p}count,
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
+// The masks' shape's (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) chunks' first records (`<ukl/lex_run.h>`'s BASES).
+DEFINE_KERNEL2(tier1, {p}bases,
+               ARGS,     {p}LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_BASES);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
 DEFINE_KERNEL2(tier1, {p}write,
                ARGS,     {p}LArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[blk]",
@@ -2035,12 +2049,17 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
         returns.insert(f.into(), Ty::Res);
     }
     returns.insert("ends".into(), Ty::Bool);
+    // The records' starts the walks read (`UKL_T2_RECS`): tier 1's list, or in the masks' shape (`<ukl/warp.h>`'s
+    // `UKL_T1_SHAPE` 2) the token's own start alone, in the thread's word (a walk reads its first record's only).
+    out.push_str("#ifndef UKL_T2_RECS\n#if UKL_T1_SHAPE == 2\n#define UKL_T2_RECS UKL_PRIVATE const\n#else\n#define UKL_T2_RECS UKL_GLOBAL const\n#endif\n#endif\n\n");
+    let mut fns = String::new();
     for f in plain {
-        print_fn(&lines, f, &format!("{p}{f}"), "", p, &names, &returns, &mut out)?;
+        print_fn(&lines, f, &format!("{p}{f}"), "", p, &names, &returns, &mut fns)?;
     }
     for f in walk {
-        print_fn(&lines, f, &format!("{p}{f}_Tok"), &format!("{p}Tok"), p, &names, &returns, &mut out)?;
+        print_fn(&lines, f, &format!("{p}{f}_Tok"), &format!("{p}Tok"), p, &names, &returns, &mut fns)?;
     }
+    out.push_str(&fns.replace("UKL_GLOBAL const uint32_t* starts", "UKL_T2_RECS uint32_t* starts"));
     let nums = (0..arity).map(|k| format!("{k}u")).collect::<Vec<_>>().join(", ");
     let _ = write!(
         out,
@@ -2050,6 +2069,58 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
 }} {p}TArgs;
 UKL_REFLECT_STRUCT({p}TArgs, n, count)
 
+#ifndef UKL_T1_SHAPE
+#define UKL_T1_SHAPE 0
+#endif
+// The token at the record starting at `s`, record `r`, written; its nodes.
+UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UKL_GLOBAL uint32_t* tokens, uint32_t r)
+{{
+    uint32_t b = src[s];
+    uint32_t t[5] = {{0u, {p}NONE, 0u, 0u, {p}NONE}};
+    if ({firsts}) {{
+        {p}Tok d;
+        d.kind = 0u;
+        d.nodes = 0u;
+        d.last = 0u;
+        uint32_t nn[{arity}] = {{{nums}}};
+        {p}R x = {p}{prim}_Tok(src, starts, &d, &i, nn);
+        if (x.ok) {{
+            t[0] = x.v;
+            t[1] = d.kind;
+            t[2] = d.nodes;
+            t[3] = d.last;
+        }} else {{
+            t[4] = x.v;
+        }}
+    }}
+    for (uint32_t k = 0u; k < 5u; k++)
+        tokens[r * 5u + k] = t[k];
+    return t[2];
+}}
+
+#if UKL_T1_SHAPE == 2
+// The masks' shape's: lane block `q`'s records' tokens (each typed record's, the others none), written; their nodes.
+// Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its newlines', its first record's
+// rank in its chunk), its chunk's first record `base`, its bytes from `at` in the source.
+UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UKL_GLOBAL uint32_t* tokens)
+{{
+    uint32_t rec = mk[0], typed = 0u, nodes = 0u;
+    for (uint32_t t = 0u; t < nt; t++)
+        typed |= mk[1u + t];
+    uint32_t r = base + mk[nt + 2u];
+    for (uint32_t m = rec; m != 0u; m &= m - 1u, r++) {{
+        uint32_t p = ukl_ctz32(m);
+        if (((typed >> p) & 1u) != 0u) {{
+            uint32_t one[1] = {{at + p}};
+            nodes += {p}token_of(src, one, 0u, at + p, tokens, r);
+        }} else {{
+            for (uint32_t k = 0u; k < 5u; k++)
+                tokens[r * 5u + k] = k == 1u || k == 4u ? {p}NONE : 0u;
+        }}
+    }}
+    return nodes;
+}}
+#else
 // The token at record `list[j]` (the token pass's), written; its nodes.
 UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UKL_GLOBAL uint32_t* tokens, uint32_t j)
 {{
@@ -2077,6 +2148,7 @@ UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
         tokens[r * 5u + k] = t[k];
     return t[2];
 }}
+#endif
 
 // Stage 2: the token at record `list[j]`, read on its own (`token_at`): its end, its first node's number among the
 // primitive's alternatives, its nodes, the last one's start, or the byte it is refused at (`err`, else `NONE`). The
@@ -2100,8 +2172,23 @@ DEFINE_KERNEL2(tier2, {p}tokens,
     UKL_GLOBAL const uint32_t* at = files + 6u * file;
     UKL_GLOBAL uint32_t* lx = lexed + at[1];
     // Every lane goes on to the group's sum.
+#if UKL_T1_SHAPE == 2
+    // The masks' shape: a thread a lane block (`j`), its chunk's first record from its first span's words (the
+    // header's layout: word 6 a span's words, word 7 the lane block's bytes, its 16-bit words and the types).
+    UKL_GLOBAL const uint8_t* s8 = src + at[0];
+    uint32_t n = lx[UKL_LEX_LEN], lb = lx[7] & 255u, slots = (lx[7] >> 8) & 255u, nt = lx[7] >> 16;
+    uint32_t off = (s8[0] == 0xefu && s8[1] == 0xbbu && s8[2] == 0xbfu) ? 3u : 0u;
+    bool mine = j < (n - off + lb - 1u) / lb && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
+    uint32_t nodes = 0u;
+    if (mine) {{
+        uint32_t c = j / (UKL_SIMD_WIDTH * lx[UKL_LEX_BLOCKS] * (64u / lb));
+        uint32_t base = lx[lx[UKL_LEX_OS] + c * UKL_SIMD_WIDTH * lx[6] + 2u];
+        nodes = {p}tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, base, off + lb * j, tokens + at[4]);
+    }}
+#else
     bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
     uint32_t nodes = mine ? {p}token_at(src + at[0], starts + at[2], list + at[3], tokens + at[4], j) : 0u;
+#endif
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)
         ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);

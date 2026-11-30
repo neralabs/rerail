@@ -22,6 +22,12 @@
 //   WRITE_L WRITE a block at a time (`stage1_from_l`), its records into its thread's ring in threadgroup memory; after
 //           each block its group writes each lane's new records out together, a lane's run at a time.
 //
+// The masks' shape (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) has no COUNT: WRITE_G takes its chunk's entry from the maps'
+// tree, writes each lane block's masks and ranks within the chunk (from 0), and stores the chunk's counts as a leaf
+// of the counts' tree; then
+//   BASES   each chunk's counts before it (the counts' tree's prefix), into its first span's words (`w[2..]`): its
+//           first record, each type's and its first newline, which the token pass adds to a block's ranks.
+//
 // The grammar's (the printer's): `ukl_lex_carry` (a span's map), `ukl_lex_from` (pass 2 of a span from an entry
 // lane), declared here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES`, `UKL_LEX_CARRIES` (its carries' type) defined before it
 // is included.
@@ -42,6 +48,7 @@
 #define UKL_LEX_PH_WRITE 2u
 #define UKL_LEX_PH_WRITE_G 3u
 #define UKL_LEX_PH_WRITE_L 4u
+#define UKL_LEX_PH_BASES 5u
 #define UKL_LEX_NOT_KIND 4294967295u
 
 // A threadgroup's threads (the host's launch), and its threads' rings (`UKL_LEX_RING` words each, `<ukl/warp.h>`).
@@ -170,6 +177,9 @@ UKL_INLINE void ukl_lex_root(UKL_PRIVATE UklLex* r, uint32_t top)
         return;
     }
     uint32_t n = m[UKL_LEX_LEN];
+    // (The masks' shape has no records' list to end.)
+    if (UKL_T1_SHAPE == 2)
+        return;
     r->blk[r->starts + count] = n;
     r->blk[r->starts + count + 1u] = n;
     r->blk[r->starts + count + 2u] = 0u;
@@ -290,6 +300,30 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         }
         if (sg == 0u)
             ukl_lex_up(r, 1u, c);
+        return;
+    }
+    if (ph == UKL_LEX_PH_BASES) {
+        if (sg == 0u) {
+            ukl_lex_path(r, 1u, c, at);
+            for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+                w[2u + k] = at[k];
+        }
+        return;
+    }
+    if (UKL_T1_SHAPE == 2 && ph == UKL_LEX_PH_WRITE_G) {
+        // The masks' shape: the chunk's entry lane from the file's start lane (0), its ranks from 0, its counts a
+        // leaf of the counts' tree.
+        uint32_t chunk = ukl_lex_path(r, 0u, c, at) & 15u, span0 = c * UKL_SIMD_WIDTH * blocks;
+        for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+            at[k] = 0u;
+        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->starts, UKL_T1_WG_WRITE, r->starts, none, r->tokens, r->uni, r->gst) && sg == 0u)
+            ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
+        if (sg == 0u) {
+            UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
+            for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+                leaf[k] = at[k];
+            ukl_lex_up(r, 1u, c);
+        }
         return;
     }
     // Its first places: the chunks' before it, its group's spans' before it (WRITE_G: the chunk's, its first span's

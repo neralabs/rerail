@@ -2993,7 +2993,7 @@ impl Gen<'_> {
         if terms.is_some() {
             newlines(&mut out);
             let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
-            let _ = writeln!(out, "        let k = kept.count_ones() as usize;\n        if write && shape[3] != 0 {{\n            let mut r = nl + w::exclusive_sum(k, lane);\n            let mut m = kept;\n            while m != 0 {{\n                let o = {o} + m.trailing_zeros() as usize;\n                m &= m - 1;\n                unsafe {{ put_line(lines, shape, r, o) }};\n                r += 1;\n            }}\n        }}\n        nl += w::sum(k);");
+            let _ = writeln!(out, "        let k = kept.count_ones() as usize;\n        let nl_first = nl + w::exclusive_sum(k, lane);\n        if write && shape[3] != 0 {{\n            let mut r = nl_first;\n            let mut m = kept;\n            while m != 0 {{\n                let o = {o} + m.trailing_zeros() as usize;\n                m &= m - 1;\n                unsafe {{ put_line(lines, shape, r, o) }};\n                r += 1;\n            }}\n        }}\n        nl += w::sum(k);");
         }
         for i in (0..self.nodes.len()).filter(|&i| live[i]) {
             let chunk = format!("c_{}", self.nodes[i].name);
@@ -3005,20 +3005,31 @@ impl Gen<'_> {
                 let _ = writeln!(out, "        end_{0} = w::at(v_{0}, last);", self.nodes[i].name);
             }
         }
+        if terms.is_none() {
+            out.push_str("        let (kept, nl_first) = (lm & 0, 0usize);\n");
+        }
         let _ = writeln!(out, "        // The lane's records and each type's, at their places among the lanes'.\n        let rec = v_{} & lm;\n        let k = rec.count_ones() as usize;\n        let first = count + w::exclusive_sum(k, lane);", self.nodes[index].name);
         for (t, &(_, ti, _)) in self.types.iter().enumerate() {
             let _ = writeln!(out, "        let ty_{t} = v_{} & lm;\n        let k_{t} = ty_{t}.count_ones() as usize;\n        let tw_{t} = tc_{t} + w::exclusive_sum(k_{t}, lane);", self.nodes[ti].name);
         }
         // The step's records and each type's numbers: the warp's runs (each lane's at its place in them), written by
         // the warp's stores (`w::put_exact`, `w::put_numbers`: the device's SIMD group writes each run out together).
-        let _ = writeln!(out, "        if write {{\n            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane, qb as u32) }};");
+        // The masks' shape (the device's `UKL_T1_SHAPE` 2, `w::put_mask`): the lane's block's records, each type's and
+        // its newlines as masks, then its first record's and first newline's ranks, `slots` words of 16 bits a block.
+        let slots = (nt + 4).next_multiple_of(2);
+        let _ = writeln!(out, "        if write {{\n            unsafe {{ w::put_mask(si, qb as u32, 0, {slots}, rec as u64) }};");
+        for t in 0..nt {
+            let _ = writeln!(out, "            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, ty_{t} as u64) }};", 1 + t);
+        }
+        let _ = writeln!(out, "            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, kept as u64) }};\n            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, first as u64) }};\n            unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, nl_first as u64) }};", nt + 1, nt + 2, nt + 3);
+        let _ = writeln!(out, "            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane, qb as u32) }};");
         for t in 0..nt {
             let _ = writeln!(out, "            unsafe {{ w::put_numbers(types[{t}], tc_{t}, w::sum(k_{t}), tw_{t}, first, rec as u64, ty_{t} as u64, lane, qb as u32, {t}) }};");
         }
         // The records no type takes: their tokens none (the token pass writes every typed record's).
         let typed = (0..nt).map(|t| format!("ty_{t}")).collect::<Vec<_>>().join(" | ");
         let untyped = if nt == 0 { "rec".to_string() } else { format!("rec & !({typed})") };
-        let _ = writeln!(out, "            let untyped = {untyped};\n            unsafe {{ write_none(tokens, first, rec as u64, untyped as u64) }};");
+        let _ = writeln!(out, "            let untyped = {untyped};\n            if w::lists() {{\n                unsafe {{ write_none(tokens, first, rec as u64, untyped as u64) }};\n            }}");
         out.push_str("        }\n        count += w::sum(k);\n");
         for t in 0..nt {
             let _ = writeln!(out, "        tc_{t} += w::sum(k_{t});");
