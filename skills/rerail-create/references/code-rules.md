@@ -55,7 +55,8 @@ A `.test` block is one run of the rule over the files it names, read together as
 - **`.fixture "<path>"`** followed by the file's text in a fenced block, indented. Write every fixture inline: a fixture
   read from another file (`from "<file>"`) is found when you test and add the rule, and not when it is shown and added
   again later.
-- **`.expect <Violation> at "<path>":<line>`**: the rule reports there.
+- **`.expect <Violation> at "<path>":<line>`**: the rule reports there. Lines count from the fixture's first line, as
+  the file reads once its indent is removed.
 - **`.expect no <Violation>`**: the rule reports nothing in this test.
 - **`exactly`** after the test's name: anything reported that no `.expect` names fails the test. Use it on every test, so a
   test of what the rule catches also shows what it lets through.

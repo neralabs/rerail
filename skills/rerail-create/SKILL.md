@@ -49,7 +49,9 @@ as it is until the person approves the copy, which turns the original off.
 - **"Architecture rules", layering, or where code belongs:** read
   [references/architecture-rules.md](references/architecture-rules.md), then go to [Suggest](#suggest) or [Write](#write) as
   above. It adds evidence to gather in Suggest and a history check in Write.
-- **A rule misfires** ("this rule is wrong", "stop telling me X", a `◆ Rerail` message the person disputes): go to [Tune](#tune).
+- **A rule misfires, or should check something more or different** ("this rule is wrong", "stop telling me X", "a test
+  beside the module counts too", a `◆ Rerail` message the person disputes): go to [Tune](#tune). A change the person
+  asks for is its misfire: the code the rule now gets wrong.
 - **Only where a rule applies changes** ("exclude tests from this rule", the dashboard's "Using Rerail, update the rule …
   I want it to apply to: …"): go to [Scope](#scope). This holds for a rule that ships with Rerail too.
 - **"Approve the rules", a rule or pack waiting for approval** (`rerail rules approve` lists them, `rerail packs list` says
@@ -220,7 +222,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - **Tested.** Names the places: "Would have caught 2 places in this repo (src/api/refunds.ts:2, …)"; with none,
      "Matches nothing in this repo today: the code already follows it". Where `repository.folders` is not `[""]`, the
      count covers only those folders, so name them in place of "in this repo": "Would have caught 2 places under src/,
-     web/ (…)". A rule across files names what is missing: "3 modules in src/cli have no test in test/cli (…)". A run
+     web/ (…)". A rule across files says what is missing, as the whole row: "3 modules in src/cli have no test in
+     test/cli (src/cli/deploy-cli.ts:1, …)". A run
      that did not complete makes the row `Not sure: its run over this repo did not complete`, and the rule Log. A command
      rule gets no repo pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is
      no reason for `Not sure`.
@@ -281,9 +284,10 @@ around it.
    it fired on, or reproduce it: a probe draft with the rule and the suspect code as cases. If what the person describes does
    not reproduce, show what does fire and ask before changing anything.
 2. **Find out whose rule it is.**
-   - A rule in this worktree's `.rerail/rules/` (`rerail packs list` lists them under "This worktree's own rules") is the
-     person's. Change its file in place; the change applies at the next edit.
-   - A `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
+   - A rule in this worktree's `.rerail/rules/` (`rerail packs list` lists them under "This worktree's own rules", and
+     `rules show` says so) is the person's, whatever its id. Copy its file to `<tmp>`, change and test the copy, and after
+     the read-back write it over the file; Rerail reads it again at the next edit, in Log until the person approves it.
+   - Any other `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
      written in `.rerail` as its file, tests included, which you save as `<tmp>/<name>.rerail` and change; a JSON rule as a
      draft.
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
@@ -323,7 +327,7 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    - "is your copy of <original> for another repository": run `rules show <original>` and start again with that one.
    - "is not added to <repo>": the rule does not run here, so there is no scope to change here.
    - "is off in <repo>": a copy would run where the person has the rule off. Ask whether they want it on first.
-   - A rule in this worktree's `.rerail/rules/` is not printed: read its file instead and change it in place.
+   - "is this worktree's own rule": change the file it names, as Tune does for such a rule.
 
    A rule with no scope (one about commands, not files) has no paths to change: say so, and stop. A second line, "has no
    title", means a rule of the person's from before titles: `rules add` refuses it without one, so add a `title` as Write
