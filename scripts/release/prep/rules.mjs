@@ -48,6 +48,13 @@ export const readDigest = DIGEST.read;
 /** `body` with its digest marker set to `digest`. */
 export const withDigest = DIGEST.write;
 
+const PUSH_LINES = marker("needs-you", "[A-Za-z0-9_-]+");
+
+/** The push step's "Needs you" lines the status comment keeps, as written (base64url JSON, push.mjs reads it), or null with none. */
+export const readPushLinesMark = PUSH_LINES.read;
+/** `body` with its push-lines marker set to `encoded`. */
+export const withPushLinesMark = PUSH_LINES.write;
+
 /**
  * The status comment among a pull request's `comments` (`{ id, author, body, createdAt }`, as the REST API's issue
  * comments give them): the newest one `bot` wrote that holds a watermark marker, or null. A comment anyone else wrote
@@ -145,10 +152,17 @@ const EDITABLE_PATHS = [
 ];
 
 /**
- * Whether `path` leaves its folder or is not plainly one path: an absolute path, a `.`, `..` or empty segment, or a
- * control character (a NUL cannot even reach git), so its shape says nothing of where it lands.
+ * Whether a path segment says nothing plain of where it lands: empty, `.` or `..`; `.git` in any case, or with the
+ * trailing dots and spaces Windows drops; or with a `~` and a digit, a Windows short name that may stand for `.git`.
  */
-const escapes = (path) => path.startsWith("/") || /[\u0000-\u001F\u007F]/u.test(path) || path.split("/").some((segment) => segment === ".." || segment === "." || segment === "");
+const unsafeSegment = (segment) => ["", ".", ".."].includes(segment) || /^\.git[. ]*$/iu.test(segment) || /~\d/u.test(segment);
+
+/**
+ * Whether `path` leaves its folder or is not plainly one path: an absolute path, an unsafe segment, a control character
+ * (a NUL cannot even reach git), a backslash or a colon (a Windows separator, drive or stream), so its shape says
+ * nothing of where it lands, and git may refuse it outright.
+ */
+const escapes = (path) => path.startsWith("/") || /[\u0000-\u001F\u007F\\:]/u.test(path) || path.split("/").some(unsafeSegment);
 
 /**
  * Why release prep may not edit `path`, or null. It edits prose and release data only: changelogs and their entries,

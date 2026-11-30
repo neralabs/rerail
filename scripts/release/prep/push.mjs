@@ -16,8 +16,13 @@
 // someone else is on top of the Release commit (the status comment then says so); and when the lease fails because
 // the branch moved during the run (a rebuild, or a person's push): the next run redoes the work.
 //
+// When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it
+// is not pushed again, and the status comment is edited only when its text changed.
+//
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
-// name or URL to push to (default origin). It writes the applied edit set to <out-dir>/edits.json for the workflow to
+// name or URL to push to (default origin). RELEASE_PREP_AGENT_STABLE is the stable version the agent job's plan read,
+// which the status comment records; on GitHub Actions it and RELEASE_PREP_AGENT_HEAD must be set (npm's `latest` is
+// read only in a local run). It writes the applied edit set to <out-dir>/edits.json for the workflow to
 // keep. gh and npm must be available.
 //
 //   node scripts/release/prep/push.mjs <out-dir> <agent-dir>
@@ -28,7 +33,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, editSetDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
-import { agentCommitSubject, packageJsonRefusal, prepPathRefusal, readDigest, readStableMark, readWatermark, RELEASE_BRANCH, shown, withDigest, withStableMark, withWatermark } from "./rules.mjs";
+import { agentCommitSubject, packageJsonRefusal, prepPathRefusal, readDigest, readPushLinesMark, readStableMark, readWatermark, RELEASE_BRANCH, shown, withDigest, withPushLinesMark, withStableMark, withWatermark } from "./rules.mjs";
 
 /** The one ref the push step writes: the Release branch, set to the agent's commit. */
 export const PUSH_REFSPEC = `HEAD:refs/heads/${RELEASE_BRANCH}`;
@@ -197,51 +202,59 @@ export function needsYouLines({ refused, stale, malformed }) {
   return [...dropped, ...[...counts].map(([target, count]) => staleLine(target, count)), ...malformed].map((line) => inert(line).replace(/[\t\r\n]/gu, " "));
 }
 
-const NEEDS_YOU = /^## Needs you[ \t]*\r?$/mu;
+/** The heading of the push step's own section, written after the agent's text: never the agent's own "Needs you". */
+const PUSH_HEADING = "## Needs you (push step)";
+const PUSH_SECTION = /^## Needs you \(push step\)[ \t]*\r?$/mu;
 const MARKER = /^<!-- release-prep-/mu;
 
-/** Where the lines of `body`'s "Needs you" section start and end (the next heading or marker), or null with none. */
-function needsYouSection(body) {
-  const heading = NEEDS_YOU.exec(body);
+/** Where the lines of `body`'s push section start and end (the next heading or marker), or null with none. */
+function pushSection(body) {
+  const heading = PUSH_SECTION.exec(body);
   if (heading === null) return null;
   const start = heading.index + heading[0].length;
   const after = body.slice(start);
   return { start, end: start + Math.min(...[/^## /mu, MARKER].map((pattern) => pattern.exec(after)?.index ?? after.length)) };
 }
 
-/** `body` with a "Needs you" section holding `lines` added before its markers. */
-function addNeedsYou(body, lines) {
+/** `body` with a push section holding `lines` added before its markers. */
+function addPushSection(body, lines) {
   const at = MARKER.exec(body)?.index ?? body.length;
   const before = body.slice(0, at).trimEnd();
-  return `${before === "" ? "" : `${before}\n\n`}## Needs you\n\n${lines.join("\n")}\n${at < body.length ? `\n${body.slice(at)}` : ""}`;
+  return `${before === "" ? "" : `${before}\n\n`}${PUSH_HEADING}\n\n${lines.join("\n")}\n${at < body.length ? `\n${body.slice(at)}` : ""}`;
 }
 
 /**
- * `body` with `lines` added at the end of its "## Needs you" section, before the next heading or the run's markers;
- * with no such section, one is added before the markers. A line the section already holds is not added again.
+ * `body` with `lines` added at the end of its "## Needs you (push step)" section, before the next heading or the run's
+ * markers; with no such section, one is added before the markers. A line the section already holds is not added again.
+ * The agent's text cannot open this section (`agentStatus` escapes the heading), so its lines never land in the agent's.
  */
 export function withNeedsYou(body, lines) {
-  const section = needsYouSection(body);
+  const section = pushSection(body);
   const held = section === null ? "" : body.slice(section.start, section.end);
   const added = [...new Set(lines)].filter((line) => !held.split(/\r?\n/u).includes(line));
   if (added.length === 0) return body;
-  if (section === null) return addNeedsYou(body, added);
+  if (section === null) return addPushSection(body, added);
   const rest = body.slice(section.end);
   return `${body.slice(0, section.start)}\n\n${[held.trim(), ...added].filter((line) => line !== "").join("\n")}\n${rest === "" ? "" : `\n${rest}`}`;
 }
 
 /** The longest status comment the push step writes: GitHub refuses one over 65,536 characters, after the push. */
 const BODY_LIMIT = 60_000;
-/** The share of BODY_LIMIT the "Needs you" lines may take. */
-const LINES_LIMIT = 20_000;
+/** The share of BODY_LIMIT the push step's lines may take: once shown, and once more, base64url-encoded, in their marker. */
+const LINES_LIMIT = 12_000;
 /** Control characters other than tab, carriage return and newline. */
 const CONTROLS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/gu;
 
 /**
  * Untrusted `text` made inert in the status comment: without control characters other than tab, carriage return and
- * newline, and with every `<!--` shown as text, so it can neither hold a marker nor hide what follows it.
+ * newline; every `<` shown as text, so it can neither hold a marker nor open HTML (a comment, a `<details>`) that hides
+ * what follows it; and every `@` followed by a zero-width space, so it mentions no one. Made inert twice, text is the
+ * same, so a line carried from run to run stays the same line.
  */
-const inert = (text) => text.replace(CONTROLS, "").replaceAll("<!--", "&lt;!--");
+const inert = (text) => text.replace(CONTROLS, "").replaceAll("<", "&lt;").replace(/@(?!​)/gu, "@​");
+
+/** One line of the push step's section: inert and on one line. */
+const inertLine = (line) => inert(line).replace(/[\t\r\n]/gu, " ");
 
 /** `lines` from the first while they fit in `limit` characters, with a last line counting the rest. */
 function within(lines, limit) {
@@ -262,28 +275,55 @@ function cut(text, length) {
   return closedFences(kept.lastIndexOf("\n") > 0 ? kept.slice(0, kept.lastIndexOf("\n")) : kept);
 }
 
-/** The agent's `status` made inert, without the hand-edit note (the comment opens with it) and with its code blocks closed. */
+/**
+ * The agent's `status` made inert, without the hand-edit note (the comment opens with it), with a line that would open
+ * the push step's section escaped, and with its code blocks closed.
+ */
 const agentStatus = (status) =>
   closedFences(
     inert(status)
       .split("\n")
       .filter((line) => line.trim() !== HAND_EDIT_NOTE)
+      .map((line) => (PUSH_SECTION.test(line) ? `\\${line}` : line))
       .join("\n")
       .replace(/^\n+/u, ""),
   );
 
+/** The push step's lines the status comment `body` keeps in its marker, or none: inert, whatever the marker holds. */
+export function readPushLines(body) {
+  const encoded = readPushLinesMark(body);
+  if (encoded === null) return [];
+  try {
+    const lines = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    return Array.isArray(lines) ? lines.filter((line) => typeof line === "string").map(inertLine) : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * The status comment of a run that pushed: the hand-edit note, the agent's `status` (untrusted: made inert), the
- * "Needs you" `lines`, and the markers naming the `watermark` the run checked through, the `stable` version it saw and
- * the `digest` of the edit set it pushed. It stays within BODY_LIMIT: a longer status is cut, and "Needs you" says so.
+ * The lines of this push's section: the push step's `lines`, after the lines the `previous` status comment kept
+ * (null: none) while this push's edit set is the one that comment's digest names (a reproduce run, or the same edits
+ * made again): a refusal or stale edit stays in view until the edit set changes.
+ */
+export const carriedLines = ({ lines, previous, digest }) => (previous === null || readDigest(previous) !== digest ? lines : [...new Set([...readPushLines(previous), ...lines.map(inertLine)])]);
+
+/**
+ * The status comment of a run that pushed: the hand-edit note, the agent's `status` (untrusted: made inert), the push
+ * step's own section with its `lines`, and the markers naming the `watermark` the run checked through, the `stable`
+ * version it saw, the `digest` of the edit set it pushed and the lines (for the next run to carry). It stays within
+ * BODY_LIMIT: a longer status is cut, and the push step's section says so (that line is not kept for the next run).
  */
 export function statusBody({ status, lines, watermark, stable, digest }) {
   const text = agentStatus(status);
-  const needsYou = within(lines.map(inert), LINES_LIMIT);
-  const render = (model, shownLines) => withDigest(withStableMark(withWatermark(withNeedsYou(`${HAND_EDIT_NOTE}\n\n${model}`, shownLines).trimEnd(), watermark), stable), digest);
-  const whole = render(text, needsYou);
+  const kept = within([...new Set(lines.map(inertLine))], LINES_LIMIT);
+  const render = (model, shown) => {
+    const body = withDigest(withStableMark(withWatermark(withNeedsYou(`${HAND_EDIT_NOTE}\n\n${model}`, shown).trimEnd(), watermark), stable), digest);
+    return kept.length === 0 ? body : withPushLinesMark(body, Buffer.from(JSON.stringify(kept)).toString("base64url"));
+  };
+  const whole = render(text, kept);
   if (whole.length <= BODY_LIMIT) return whole;
-  const notes = [...needsYou, `- The status the agent wrote was longer than ${BODY_LIMIT} characters, so it was cut`];
+  const notes = [...kept, `- The status the agent wrote was longer than ${BODY_LIMIT} characters, so it was cut`];
   return render(cut(text, BODY_LIMIT - render("", notes).length - 16), notes);
 }
 
@@ -291,12 +331,13 @@ const FOREIGN = "- A commit by someone else is on top of the Release commit, so 
 
 /**
  * The status comment when a commit by someone else is on top of the Release commit: the `open` status comment's body
- * with a "Needs you" line saying so, its markers as they were; with none open, a new comment carrying the markers of
- * `previous` (the last merged Release pull request's status comment, or null), so the next run reads what it would have.
+ * with a line saying so in the push step's section, its markers as they were; with none open, a new comment carrying
+ * the markers of `previous` (the last merged Release pull request's status comment, or null), so the next run reads
+ * what it would have.
  */
 export function foreignBody(open, previous) {
   if (open !== null) return withNeedsYou(open, [FOREIGN]);
-  let body = `${HAND_EDIT_NOTE}\n\n## Needs you\n\n${FOREIGN}`;
+  let body = `${HAND_EDIT_NOTE}\n\n${PUSH_HEADING}\n\n${FOREIGN}`;
   if (previous === null) return body;
   for (const [read, write] of [[readWatermark, withWatermark], [readStableMark, withStableMark], [readDigest, withDigest]]) {
     const value = read(previous);
@@ -311,6 +352,38 @@ export function foreignBody(open, previous) {
  * then for another branch, and the run pushes nothing. A local run leaves it unset (undefined), which skips the check.
  */
 export const movedSinceAgent = (agentHead, head) => agentHead !== undefined && agentHead !== head;
+
+/**
+ * The agent job's plan outputs the push step takes from `env`: `head` (RELEASE_PREP_AGENT_HEAD) and `stable`
+ * (RELEASE_PREP_AGENT_STABLE). On GitHub Actions both must be set, so a workflow that forgets one fails closed; a local
+ * run may leave them unset (undefined).
+ */
+export function agentInputs(env) {
+  const { RELEASE_PREP_AGENT_HEAD: head, RELEASE_PREP_AGENT_STABLE: stable } = env;
+  if (env.GITHUB_ACTIONS === "true") {
+    const missing = Object.entries({ RELEASE_PREP_AGENT_HEAD: head, RELEASE_PREP_AGENT_STABLE: stable }).find(([, value]) => value === undefined);
+    if (missing !== undefined) throw new Error(`${missing[0]} must be set from the agent job's plan outputs on GitHub Actions`);
+  }
+  return { head, stable };
+}
+
+const STABLE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u;
+
+/**
+ * The stable version the status comment records: the one the agent job's plan read (`agentStable`), so a promotion
+ * during the run is not recorded as seen before a full pass checked it; npm's (`npm()`) only in a local run that sets none.
+ */
+export function pushStable(agentStable, npm) {
+  if (agentStable === undefined) return npm();
+  if (!STABLE_VERSION.test(agentStable)) throw new Error(`RELEASE_PREP_AGENT_STABLE is not a version: ${JSON.stringify(agentStable)}`);
+  return agentStable;
+}
+
+/**
+ * Whether the Release pull request's `head` is already the agent's commit this run made: not the `release` commit
+ * itself, with the same tree and subject. The push is then skipped, so a re-run churns no CI.
+ */
+export const unchangedPush = ({ head, release, headTree, headSubject, tree, subject }) => head !== release && headTree === tree && headSubject === subject;
 
 /** Whether `git push` output says the Release branch moved on the remote since the push step read it: the lease failed. */
 export const leaseRejected = (stderr) => /! \[rejected\][^\n]*\((?:stale info|fetch first|non-fast-forward)\)|! \[remote rejected\][^\n]*\((?:cannot lock ref|incorrect old value)/u.test(stderr);
@@ -416,8 +489,9 @@ function push(head) {
   }
 }
 
-/** Edits the `open` status comment to `body`, or creates one on pull request `number` with none open. */
+/** Edits the `open` status comment to `body`, or creates one on pull request `number` with none open; nothing when it already says `body`. */
 function writeStatusComment(outDir, number, open, body) {
+  if (open?.body === body) return notice("release prep: the status comment already says this");
   const file = join(outDir, "status-comment.json");
   writeFileSync(file, JSON.stringify({ body }));
   if (open === null) return run("gh", ["api", "--method", "POST", `repos/{owner}/{repo}/issues/${number}/comments`, "--input", file]);
@@ -425,17 +499,39 @@ function writeStatusComment(outDir, number, open, body) {
   return run("gh", ["api", "--method", "PATCH", `repos/{owner}/{repo}/issues/comments/${open.id}`, "--input", file]);
 }
 
-/** Applies the agent's edit set to the Release commit, commits, pushes with the lease, keeps the applied set and writes the status comment. */
-function pushEditSet(outDir, agentDir, { pull, commits, comments }) {
+/** Whether HEAD, the commit this run made, is what the Release pull request's head already is (`unchangedPush`). */
+function alreadyPushed(commits, subject) {
+  const tree = (commit) => git(["rev-parse", `${commit}^{tree}`]);
+  return unchangedPush({ ...commits, headTree: tree(commits.head), headSubject: git(["log", "-1", "--format=%s", commits.head]), tree: tree("HEAD"), subject });
+}
+
+/**
+ * Pushes HEAD with the lease on the Release pull request's head, unless that head is this commit already (a re-run on
+ * `release: edited` or a dispatch); false when the lease failed.
+ */
+function pushUnlessUnchanged(commits, subject) {
+  if (!alreadyPushed(commits, subject)) return push(commits.head);
+  notice("release prep: the Release pull request already holds this run's commit, so it was not pushed again");
+  return true;
+}
+
+/**
+ * Applies the agent's edit set to the Release commit, commits, pushes with the lease (unless the branch already holds
+ * that commit), keeps the applied set and writes the status comment.
+ */
+function pushEditSet(outDir, agentDir, { pull, commits, comments, agentStable }) {
   const { edits, malformed } = readEditSet(agentFile(agentDir, "edits.json"));
   const status = agentFile(agentDir, "status.md");
-  const stable = npmStable(run);
+  const stable = pushStable(agentStable, () => npmStable(run));
+  const subject = agentCommitSubject(commits.watermark);
   const scratch = mkdtempSync(join(tmpdir(), "release-prep-"));
   try {
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
-    commit(join(scratch, "index"), commits.release, agentCommitSubject(commits.watermark));
-    const body = statusBody({ status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, digest: editSetDigest(result.applied) });
-    if (!push(commits.head)) return notice(`release prep: ${RELEASE_BRANCH} moved since this run read it, so nothing was pushed; the next run redoes the work`);
+    commit(join(scratch, "index"), commits.release, subject);
+    const digest = editSetDigest(result.applied);
+    const lines = carriedLines({ lines: needsYouLines({ ...result, malformed }), previous: comments.open?.body ?? null, digest });
+    const body = statusBody({ status, lines, watermark: commits.watermark, stable, digest });
+    if (!pushUnlessUnchanged(commits, subject)) return notice(`release prep: ${RELEASE_BRANCH} moved since this run read it, so nothing was pushed; the next run redoes the work`);
     writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(result.applied, null, 2)}\n`);
     writeStatusComment(outDir, pull.number, comments.open, body);
   } finally {
@@ -449,25 +545,25 @@ function foreignRun(outDir, pull, comments) {
   notice("release prep: a commit by someone else is on top of the Release commit, so nothing was pushed; the next rebuild runs it again");
 }
 
-/** Whether the Release pull request `pull`'s head moved since the agent job's plan read it, saying so in the log. */
-function staleAgentRun(pull) {
-  const agentHead = process.env.RELEASE_PREP_AGENT_HEAD;
+/** Whether the Release pull request `pull`'s head moved since the agent job's plan read it (`agentHead`), saying so in the log. */
+function staleAgentRun(pull, agentHead) {
   if (!movedSinceAgent(agentHead, pull.headRefOid)) return false;
   notice(`release prep: the Release pull request's head is ${pull.headRefOid}, not ${agentHead || "none"} as the agent job read it, so nothing was pushed; the next run redoes the work`);
   return true;
 }
 
 function main(outDir, agentDir) {
+  const agent = agentInputs(process.env);
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   if (pull === null) return notice("release prep: no Release pull request is open, so nothing to push");
-  if (staleAgentRun(pull)) return;
+  if (staleAgentRun(pull, agent.head)) return;
   const commits = headCommits({ git: (args) => git(args), gitOk, fetch: fetchHead }, pull.headRefOid);
   const comments = statusComments(gh, pull);
   mkdirSync(outDir, { recursive: true });
   if (commits.kind === "foreign") return foreignRun(outDir, pull, comments);
   if (agentDir === undefined) throw new Error("usage: node scripts/release/prep/push.mjs <out-dir> <agent-dir>");
-  pushEditSet(outDir, agentDir, { pull, commits, comments });
+  pushEditSet(outDir, agentDir, { pull, commits, comments, agentStable: agent.stable });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

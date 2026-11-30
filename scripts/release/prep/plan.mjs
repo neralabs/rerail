@@ -3,9 +3,10 @@
 // token. It reads the open Release pull request, the status comment the app's bot keeps on it, the previous run's edit
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
 // previous edit set applied to the work tree, so the model starts from the agent's last commit made again.
-// It writes <out-dir>/plan.json, which the model step and export.mjs read, and the GitHub outputs `kind`, `head` and
-// `release` (empty when there is none). The push job never reads this plan: push.mjs reads the Release pull request
-// itself, and treats the run as stale when its head is not this plan's `head`.
+// It writes <out-dir>/plan.json, which the model step and export.mjs read, and the GitHub outputs `kind`, `head`,
+// `release` and `stable` (each empty when there is none). The push job never reads this plan: push.mjs reads the
+// Release pull request itself, treats the run as stale when its head is not this plan's `head`, and records this
+// plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the run still gets its full pass.
 //
 // Kinds: "skip" (no open Release pull request), "foreign" (a commit by someone else is on top of the Release commit;
 // the push step says so in the status comment), "reproduce" (nothing relevant merged since the last run: the previous
@@ -98,7 +99,8 @@ function mergedSince(since, watermark) {
   return mergedPullRequests(log).map((pr) => ({
     ...pr,
     head: headBranch(pr.number),
-    files: run("git", ["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", pr.sha]).split("\0").filter((path) => path !== ""),
+    // Against the first parent, not with diff-tree, which lists nothing for a merge commit.
+    files: run("git", ["diff", "--name-only", "-z", "--no-renames", `${pr.sha}^1`, pr.sha, "--"]).split("\0").filter((path) => path !== ""),
   }));
 }
 
@@ -139,7 +141,7 @@ function main(outDir) {
   const plan = commits?.kind === "release" ? releasePlan(pull, commits) : planRun({ commits });
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
-  const outputs = `kind=${plan.kind}\nhead=${plan.head ?? ""}\nrelease=${plan.release ?? ""}\n`;
+  const outputs = `kind=${plan.kind}\nhead=${plan.head ?? ""}\nrelease=${plan.release ?? ""}\nstable=${plan.stable ?? ""}\n`;
   if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, outputs);
   else process.stdout.write(outputs);
 }
