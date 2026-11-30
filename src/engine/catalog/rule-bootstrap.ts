@@ -20,6 +20,7 @@ import { listLibraryRules, quarantinedLibraryRules, validateLibraryDocument, wri
 import { stderrRowLog } from "./rule-quarantine.js";
 import { RULE_MODES } from "./rule-mode.js";
 import type { RuleDocument } from "./rule-store.js";
+import { createdRulesDirectory, readCreatedRerailRule, storedRerailRuleOf, storedRerailRuleSchema } from "./rerail-rules/created-rerail-rule.js";
 import { clearSetupReview } from "./setup-review.js";
 
 export const RULES_DUMP_FILE = "rules.json";
@@ -51,6 +52,11 @@ export const RULES_DUMP_VERSION = 1 as const;
 
 const libraryEntrySchema = z.object({
   kind: z.enum(RULE_KINDS),
+  /**
+   * `rerail` for a code rule written in `.rerail`, whose `rule` is what the library stores of it: its id, its file's
+   * text and the files it includes from beside it (`created-rerail-rule.ts`). A Rerail that predates it refuses the dump.
+   */
+  written: z.literal("rerail").optional(),
   rule: z.unknown(),
   revision: z.number().int().positive(),
   copiedFromRuleId: z.string().nullable(),
@@ -132,8 +138,9 @@ export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump
   const quarantined = quarantinedLibraryRules(db);
   if (quarantined.length > 0) throw new Error(`cannot export ${quarantined.length} quarantined library rule(s)`);
   const library = listLibraryRules(db).map(rule => ({
-    kind: rule.document.kind,
-    rule: rule.document.rule as unknown,
+    ...rule.document.kind === "rerail"
+      ? { kind: "code" as const, written: "rerail" as const, rule: storedRerailRuleOf(rule.document.rule) as unknown }
+      : { kind: rule.document.kind, rule: rule.document.rule as unknown },
     revision: rule.revision,
     copiedFromRuleId: rule.copiedFromRuleId,
     createdAt: rule.createdAt,
@@ -174,6 +181,28 @@ export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump
 }
 
 /**
+ * The rule document of the dump's library entry `entry`, at `index`: a JSON rule, or a `.rerail` rule read by the
+ * engine from its files written out beside `db`'s file. Throws where it is not one.
+ */
+function dumpDocument(db: RerailDatabase, entry: z.infer<typeof libraryEntrySchema>, index: number): RuleDocument {
+  const label = `rules dump library[${index}]`;
+  if (entry.written === "rerail") return dumpRerailDocument(db, entry, label);
+  const document = parseRuleDocument(entry.rule, label);
+  if (document.kind !== entry.kind) throw new Error(`${label} body does not match kind ${entry.kind}`);
+  if (document.kind === "conversation") validateLibraryDocument(document.rule, document.kind);
+  return document;
+}
+
+/** The `.rerail` rule of the dump's library entry `entry` (`label`), read by the engine; throws where it is not one. */
+function dumpRerailDocument(db: RerailDatabase, entry: z.infer<typeof libraryEntrySchema>, label: string): RuleDocument {
+  const stored = storedRerailRuleSchema.safeParse(entry.rule);
+  if (entry.kind !== "code" || !stored.success) throw new Error(`${label} is no code rule written in .rerail as Rerail stores one`);
+  const read = readCreatedRerailRule(createdRulesDirectory(db.$client.name), stored.data);
+  if (!read.ok) throw new Error(`${label} (${stored.data.id}): ${read.reason}`);
+  return { kind: "rerail", rule: read.rule };
+}
+
+/**
  * Import a rules dump, all or nothing: every code rule must compile first. Library rules are upserted, including one
  * that takes a By Rerail rule's id (the library rule wins). Each listed repository's attachments and repository settings
  * are replaced and its set-up time kept, while this machine's start state is left alone; a repository this machine
@@ -189,12 +218,7 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
     throw new Error(`a v${String(version)} rules dump can't be imported; export it again with this Rerail (v${RULES_DUMP_VERSION})`);
   }
   const dump = rulesDumpSchema.parse(value);
-  const documents = dump.library.map((entry, index) => {
-    const document = parseRuleDocument(entry.rule, `rules dump library[${index}]`);
-    if (document.kind !== entry.kind) throw new Error(`rules dump library[${index}] body does not match kind ${entry.kind}`);
-    if (document.kind === "conversation") validateLibraryDocument(document.rule, document.kind);
-    return { document, entry };
-  });
+  const documents = dump.library.map((entry, index) => ({ document: dumpDocument(db, entry, index), entry }));
   assertDumpCompiles("rules dump", documents.map(({ document }) => document));
   const approved: string[] = [];
   const waiting: string[] = [];

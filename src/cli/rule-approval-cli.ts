@@ -17,7 +17,9 @@ import { experimentEnabled } from "../engine/experimental-features.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules } from "../engine/storage/schema.js";
 import { storedLibraryRows } from "../engine/catalog/rule-library.js";
-import type { RuleDocument } from "../engine/catalog/rule-store.js";
+import type { StoredLibraryDocument } from "../engine/catalog/rule-store.js";
+import { shownRerailRuleOf, storedRerailRuleSchema, type StoredRerailRule } from "../engine/catalog/rerail-rules/created-rerail-rule.js";
+import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { clean } from "../harness/setup-screens.js";
 import { agentRunsText, agentSession, type AgentSession } from "../engine/agent-session.js";
@@ -77,10 +79,40 @@ function list(db: RerailDatabase, catalog: RuleCatalog, declared: RuleCatalog | 
  * spaces, bidi controls, tag characters) written as its escape, so the person reads exactly what the agent will.
  */
 function visibleJson(value: unknown): string {
-  return JSON.stringify(value, null, 2).replace(/[\p{Cf}\p{Co}\p{Cn}]/gu, character => {
-    const code = character.codePointAt(0)!;
-    return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
-  });
+  return JSON.stringify(value, null, 2).replace(/[\p{Cf}\p{Co}\p{Cn}]/gu, escaped);
+}
+
+/** `character` as its escape. */
+function escaped(character: string): string {
+  const code = character.codePointAt(0)!;
+  return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
+}
+
+/**
+ * A rule written in `.rerail` as approving it approves it: its file's text, then each file it includes from beside it,
+ * every invisible or control character but a newline or a tab written as its escape.
+ */
+function visibleRerail(rule: StoredRerailRule): string {
+  const visible = (text: string): string => text.replace(/[\p{Cf}\p{Co}\p{Cn}]|[^\P{Cc}\n\t]/gu, escaped);
+  const files = Object.entries(rule.files).map(([path, text]) => `── ${visible(path)}, which it includes ──\n${visible(text)}`);
+  return [visible(rule.source), ...files].map(text => text.endsWith("\n") ? text : `${text}\n`).join("");
+}
+
+/**
+ * A rule's content as {@link ruleApprovalText} writes it: a `.rerail` rule's files, any other rule as JSON. Undefined
+ * for a worktree's `.rerail` rule whose own files are no longer the bytes the engine read, which approving would approve.
+ */
+function visibleContent(document: { kind: string; rule: unknown } | undefined): string | undefined {
+  if (document?.kind === "rerail") {
+    const stored = storedRerailRuleSchema.safeParse(document.rule);
+    if (stored.success) return visibleRerail(stored.data);
+    const read = document.rule as RerailRule;
+    if (typeof read.source === "string" && typeof read.path === "string") {
+      const shown = shownRerailRuleOf(read);
+      return shown === undefined ? undefined : visibleRerail(shown);
+    }
+  }
+  return `${visibleJson(document?.rule)}\n`;
 }
 
 /** What approving `subject` approves, written before it is approved, and whether it could be shown (`shown`). */
@@ -110,8 +142,13 @@ function ruleApprovalText(db: RerailDatabase, catalog: RuleCatalog, id: string):
     return { text: `● ${clean(id)} has content that is no JSON object (${clean(stored)}), which only a damaged file or a hand edit leaves; it runs nowhere and is not approved\n`, shown: false };
   }
   // The library's own writer stored it as a rule document; `main` read it so unchecked.
-  const document = (stored as RuleDocument | undefined) ?? catalog.documents.get(id);
-  return { text: `● ${clean(id)}${document === undefined ? "" : ` (${document.kind} rule)`} has this content:\n${visibleJson(document?.rule)}\n`, shown: true };
+  const document = (stored as StoredLibraryDocument | undefined) ?? catalog.documents.get(id);
+  const kind = document === undefined ? "" : document.kind === "rerail" ? " (code rule written in .rerail)" : ` (${document.kind} rule)`;
+  const content = visibleContent(document);
+  if (content === undefined) {
+    return { text: `● ${clean(id)}: a file it includes changed or went while it was read, so it is not shown and not approved; run this again\n`, shown: false };
+  }
+  return { text: `● ${clean(id)}${kind} has this content:\n${content}`, shown: true };
 }
 
 /**
