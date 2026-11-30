@@ -24,20 +24,6 @@
         }
       }
     },
-    "typescript-eslint-no-invalid-void-type": {
-      "reason": "fixtures no-invalid-void-type/041.ts:1 (`functionGeneric<void>(undefined);`) and 113 keys on rerail-typescript, all translation-only: The original misses void as a call's type argument (functionGeneric<void>(undefined), Promise.withResolvers<void>()); typescript-eslint 8.74 reports it with the default allowInGenericTypeArguments: a call's typeArguments are no type reference. The translation reports it, and matches ESLint's 114 findings on rerail-typescript line for line. NOTES-typescript-02.md.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 0,
-          "translationOnly": 1
-        },
-        "rerail-typescript": {
-          "originalOnly": 0,
-          "translationOnly": 113
-        }
-      }
-    },
     "typescript-eslint-no-unused-vars": {
       "reason": "Every translation-only key is one ESLint (typescript-eslint 8.74.0, default options) reports. fixtures, 6: consistent-indexed-object-style 037:1, 038:1, 039:2, 040:2, 088:2, 089:2, \"'Foo' is defined but never used\" in files with an index signature without a type (`type Foo = { [key: string] };`, `{ [] }`), which TypeScript's parser accepts and tree-sitter does not; the original refuses those files (source-incomplete: file has syntax errors). The translation's scope is now the original's (.ts, .tsx, .mts, .cts), so rerail-typescript has no difference left (NOTES-typescript-03.md).",
       "right": "translation",
