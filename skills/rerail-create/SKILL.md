@@ -293,8 +293,10 @@ around it.
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
      `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
      it with its id kept stores the person's copy (`<id>-copy`) where the original is; approving the copy turns the
-     original off there. A pack's `.rerail` rule may read its tests' files from beside it in the pack (`from "…"`): its
-     tests then do not run from your copy, and `rules add` says so. Write the misfire's test inline, so it does. Offer that, or setting it to Log or off in
+     original off there. Save a pack's `.rerail` rule as `<tmp>/<name>.rerail` and work on that copy: the files it includes
+     from beside it in the pack (`lib/<name>.rerail`) come with it. Its tests may read their files from beside it in the
+     pack (`from "…"`), which a copy does not have: `rules test` and `rules add` then skip those tests and say so. Write
+     the misfire's test inline, so it runs. Offer that, or setting it to Log or off in
      this repo from the dashboard (`rerail manage --print` gives the link). If the person wants it changed for everyone,
      `/rerail-bug-report` reports it to the Rerail team in an issue.
 3. **Fix it** with the most targeted step on the fix ladder in
