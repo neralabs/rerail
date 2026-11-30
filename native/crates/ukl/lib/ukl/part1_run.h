@@ -393,9 +393,11 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         st.hi = 0u;
         st.sp = 0u;
         uint32_t room = m[UKL_LEX_ROOM], lastc = UKL_P1_CLASS(b->src[m[UKL_LEX_LAST] - 1u]);
+        // A record's byte: the step before it read it as its next.
+        uint32_t nbyte = b->src[pos];
         for (uint32_t i = a; i < (UKL_P1_PROBE == 5 || UKL_P1_PROBE == 8 || UKL_P1_PROBE == 9 ? a : stop); i++) {
             pos = UklP1Recs_get(&recs, i);
-            uint32_t byte = b->src[pos], tn = 0u, tl = 0u, te = 0u;
+            uint32_t byte = nbyte, tn = 0u, tl = 0u, te = 0u;
 #if UKL_P1_PROBE == 2
             uint32_t tk = 1u;
 #else
@@ -404,7 +406,7 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             // The next record past the token (its bytes hold none).
             if (tk == 1u)
                 recs.skip = te;
-            uint32_t nbyte = b->src[UklP1Recs_get(&recs, i + 1u)];
+            nbyte = b->src[UklP1Recs_get(&recs, i + 1u)];
             uint32_t col = UKL_P1_CLASS(byte) * UKL_P1_CLASSES + UKL_P1_CLASS(nbyte);
             uint32_t code = UKL_B_BRACKET(byte), ncode = UKL_B_BRACKET(nbyte);
             bool opener = code != 0u && ((code - 1u) & 1u) != 0u, closer = code != 0u && !opener;
