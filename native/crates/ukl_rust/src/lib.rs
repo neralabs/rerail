@@ -21,7 +21,7 @@ pub use sources::*;
 /// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipe`): `join_run`, written by hand
 /// (`join_program`), which reads the views' format as the compiled reads do, so one Rust for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
 /// the source.
-pub const JOIN_PROGRAM: [u64; 3] = [0x209a16a28d5284cd, 0x852608dfe95ed9c3, 0x2fec002df7976db6];
+pub const JOIN_PROGRAM: [u64; 3] = [0x9b524cc6f7deeb8c, 0xe815fbea59d2a572, 0x71b722205ab8fc2d];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.
@@ -114,11 +114,11 @@ mod tests {
     /// the Rust's place.
     #[test]
     fn a_changed_join_program_is_refused() {
-        let text = "#define JOIN_PROGRAM 1\nDEFINE_KERNEL2(join, join_run, ...)\n";
+        let text = "#define JOIN_PROGRAM 1\nUKL_DEFINE_KERNEL(join, join_run, ...)\n";
         let e = super::kernels(text, &[]).unwrap_err();
         assert!(e.contains("join_run") && e.contains("not written from this source"), "{e}");
         // The same source without `JOIN_PROGRAM` compiles none of those kernels.
-        assert!(super::kernels("DEFINE_KERNEL2(join, join_run, ...)\n", &[]).unwrap().is_empty());
+        assert!(super::kernels("UKL_DEFINE_KERNEL(join, join_run, ...)\n", &[]).unwrap().is_empty());
     }
 
     #[test]

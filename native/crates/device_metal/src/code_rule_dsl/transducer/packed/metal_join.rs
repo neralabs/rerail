@@ -462,18 +462,18 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// compiled for the tape format of the views it reads (decision 0576): on an Arc 140V `stage_count` compiled in 36 s
 /// over every format and 16 s over format 16's.
 ///
-/// On Metal it is call-free: its rare and once-only bodies (`UKL_COLD`, `UKL_ONCE`) inlined, not called. On the M3,
-/// an indirect dispatch of a pipeline that makes calls (a call stack) hung the GPU at its second group, even when
-/// every thread returned first (decision 0641). Inlined, its chain runs indirectly, as on every backend.
+/// On Metal it makes calls as every kernel does (decision 0731). Decision 0641 made it call-free: on the M3 an
+/// indirect dispatch of a pipeline that made calls hung the GPU at its second group. On 2026-11-29 it did not, at
+/// Metal's default call depth and with the library whole or split, and the calls ran the program in at most the GPU
+/// time the inlined bodies took.
 ///
 /// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
 /// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
 /// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
     let host = rerail_accel::gpu::shared::is_on_host();
-    let inline = if !host && rerail_device::device::is_metal() { "#define UKL_COLD static inline\n#define UKL_ONCE static inline\n" } else { "" };
     pipeline(&format!("joinprog{format}"), "join_run", || {
-        let text = format!("{inline}#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format));
+        let text = program_source(format);
         if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {
             panic!(
                 "join_stages.uglykl (views of format {format}) is not the text rerail_ukl_rust::join_program was written from ({:#018x}, not of JOIN_PROGRAM): bring the program to it, then its digests",
@@ -482,6 +482,12 @@ fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, S
         }
         text
     })
+}
+
+/// The program's text for views of `format`: what `program_pipe` compiles, and on the CPU what
+/// `rerail_ukl_rust::join_program` must be written from (its digest).
+fn program_source(format: u32) -> String {
+    format!("#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format))
 }
 
 /// The tape format of the views `rels` read (`ViewInPlace::format`), one for them all: a relation reads none, and with
@@ -6482,7 +6488,13 @@ pub mod tests {
             // block's whole reservation (`Block::device_buffer`), which no index is past.
             if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
-                assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
+                // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
+                if rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+                    assert!(end as u64 <= placed.buffer.buffer.length(), "the host's bind holds the index: its block's whole reservation");
+                } else {
+                    assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                }
             }
             assert_eq!(d.mask, w.mask);
             assert_eq!(d.offs.as_slice(), w.offs.as_slice(), "{cols:?}: the buckets");
@@ -7114,7 +7126,7 @@ mod join_rust {
     fn the_join_programs_rust_is_of_this_source() {
         let digests: Vec<u64> = [0, 16, rerail_clif::view::F16Z_FORMAT]
             .iter()
-            .map(|&f| rerail_ukl_rust::digest(&format!("#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", super::view_source(f)), &[]))
+            .map(|&f| rerail_ukl_rust::digest(&super::program_source(f), &[]))
             .collect();
         assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
     }

@@ -2,7 +2,7 @@
 //! (decision 0440 §3, §4).
 //!
 //! A UKL kernel is C (a C++20 subset) whose GPU-specific parts are macros: address spaces (`ROBUFFER(T)`),
-//! kernel signatures (`DEFINE_KERNEL2`'s rows of access, type, name and bounds), barriers, atomics and SIMD-group
+//! kernel signatures (`UKL_DEFINE_KERNEL`'s rows of access, type, name and bounds), barriers, atomics and SIMD-group
 //! operations. A backend's shim header turns the macros into that backend's language: MSL for Metal, CUDA C++
 //! for NVRTC. The shims live at their upstream paths under this crate's `mldb/` (MLDB's layout, as REUSE.toml
 //! records) and are carried in the binary here, so that a kernel, written by hand or generated, is preprocessed
@@ -371,6 +371,8 @@ impl Preprocess {
     }
 }
 
+/// The kernels of a source as static declarations, without compiling them (decision 0731).
+pub mod declared;
 pub mod split;
 pub mod target;
 pub use target::Target;

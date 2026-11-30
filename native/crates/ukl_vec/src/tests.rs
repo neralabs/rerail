@@ -43,7 +43,7 @@ fn the_library_tests_lower_and_vectorize() {
 /// A kernel's vectorizing: its error, if it is refused.
 fn vectorized(body: &str) -> Result<(), String> {
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
     let src = super::source("/<kernels>/rule.uglykl", &text, &[]).map_err(|e| e.to_string())?;
     let tape = super::c_tape(&src).map_err(|e| e.to_string())?;
@@ -85,7 +85,7 @@ fn the_interpreter_runs_fused_opcodes_and_each_thread_gets_its_value() {
     use super::code::{HEADER, I, WORDS};
     let body = "    uint32_t x = lid * 3u + (lid >> 1);\n    if ((lid & 1u) != 0u)\n        x = x ^ 0xffu;\n    else if (lid < 40u)\n        x = x - 7u;\n    out[lid] = x;";
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
     let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -116,7 +116,7 @@ fn the_interpreter_runs_fused_opcodes_and_each_thread_gets_its_value() {
 /// bytes that are not one's are refused.
 #[test]
 fn a_kernel_kept_as_bytes_reads_back_the_same() {
-    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{\n    out[lid] = lid * 3u + ukl_sg_sum(lid __UKL_ARGS);\n}\n";
+    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{\n    out[lid] = lid * 3u + ukl_sg_sum(lid __UKL_ARGS);\n}\n";
     let src = super::source("/<kernels>/rule.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap();
@@ -197,7 +197,7 @@ fn ran(body: &str) -> Vec<u32> {
 /// The same, with `prelude` (functions, types) before the kernel.
 fn ran_with(prelude: &str, body: &str) -> Vec<u32> {
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
     let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -438,7 +438,7 @@ fn a_switch_runs_each_lanes_case() {
 /// code needs no relocation, so the bytes are the code (decision 0567 step 3).
 #[test]
 fn compiled_code_kept_as_bytes_runs_the_same() {
-    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nstatic uint32_t twice(uint32_t x) { return x + x; }\n\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{\n    uint32_t x = twice(lid);\n    switch (lid % 3u) { case 0u: x += 5u; break; default: x ^= 1u; }\n    out[lid] = x + ukl_sg_sum(lid __UKL_ARGS);\n}\n";
+    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\nstatic uint32_t twice(uint32_t x) { return x + x; }\n\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{\n    uint32_t x = twice(lid);\n    switch (lid % 3u) { case 0u: x += 5u; break; default: x ^= 1u; }\n    out[lid] = x + ukl_sg_sum(lid __UKL_ARGS);\n}\n";
     let src = super::source("/<kernels>/rule.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap();
@@ -496,7 +496,7 @@ fn ssa_runs_equal(p: &super::lower::Program, k: &super::vector::Kernel, want: &[
 /// Kernel `t_rule` of a source whose body is `body`, lowered and vectorized.
 fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
     let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -718,7 +718,7 @@ fn a_small_callee_keeps_its_callers_registers() {
     body += "    uint32_t m = mix(lid);\n";
     body += &format!("    out[lid] = m ^ {};", names.join(" ^ "));
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, ,\n               LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
     let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -776,7 +776,7 @@ fn a_per_lane_atomic_of_a_sum_adds_it_in_each_lane() {
 #[test]
 fn a_matrix_product_is_each_rows_columns_in_lanes() {
     const N: usize = 32;
-    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\nDEFINE_KERNEL2(rule, t_mm,\n               ROBUFFER, float, a, \"[1024]\",\n               ROBUFFER, float, b, \"[1024]\",\n               RWBUFFER, float, c, \"[1024]\",\n               LID0,     uint32_t, j, ,\n               LID1,     uint32_t, i, )\n{\n    float s = 0.0f;\n    for (uint32_t k = 0; k < 32u; ++k)\n        s += a[i * 32u + k] * b[k * 32u + j];\n    c[i * 32u + j] = s;\n}\n";
+    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\nUKL_DEFINE_KERNEL(rule, t_mm,\n                  ROBUFFER, float, a, \"[1024]\",\n                  ROBUFFER, float, b, \"[1024]\",\n                  RWBUFFER, float, c, \"[1024]\",\n                  LID0,     uint32_t, j, ,\n                  LID1,     uint32_t, i, )\n{\n    float s = 0.0f;\n    for (uint32_t k = 0; k < 32u; ++k)\n        s += a[i * 32u + k] * b[k * 32u + j];\n    c[i * 32u + j] = s;\n}\n";
     let src = super::source("/<kernels>/rule.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
@@ -810,18 +810,18 @@ fn a_matrix_product_is_each_rows_columns_in_lanes() {
 fn split_floats() -> (super::lower::Program, super::vector::Kernel) {
     let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
 #define UNPACK(sg, ex, mt, x) __ukl_as_float(((sg[(x) >> 5u] >> ((x) & 31u)) << 31) | ((uint32_t)ex[x] << 23) | (uint32_t)mt[3u * (x)] | ((uint32_t)mt[3u * (x) + 1u] << 8) | ((uint32_t)mt[3u * (x) + 2u] << 16))\n\
-DEFINE_KERNEL2(rule, t_mms,\n\
-               ROBUFFER, uint32_t, asg, \"[32]\",\n\
-               ROBUFFER, uint8_t, aex, \"[1024]\",\n\
-               ROBUFFER, uint8_t, amt, \"[3072]\",\n\
-               ROBUFFER, uint32_t, bsg, \"[32]\",\n\
-               ROBUFFER, uint8_t, bex, \"[1024]\",\n\
-               ROBUFFER, uint8_t, bmt, \"[3072]\",\n\
-               RWBUFFER, uint32_t, csg, \"[32]\",\n\
-               RWBUFFER, uint8_t, cex, \"[1024]\",\n\
-               RWBUFFER, uint8_t, cmt, \"[3072]\",\n\
-               LID0,     uint32_t, j, ,\n\
-               LID1,     uint32_t, i, )\n\
+UKL_DEFINE_KERNEL(rule, t_mms,\n\
+                  ROBUFFER, uint32_t, asg, \"[32]\",\n\
+                  ROBUFFER, uint8_t, aex, \"[1024]\",\n\
+                  ROBUFFER, uint8_t, amt, \"[3072]\",\n\
+                  ROBUFFER, uint32_t, bsg, \"[32]\",\n\
+                  ROBUFFER, uint8_t, bex, \"[1024]\",\n\
+                  ROBUFFER, uint8_t, bmt, \"[3072]\",\n\
+                  RWBUFFER, uint32_t, csg, \"[32]\",\n\
+                  RWBUFFER, uint8_t, cex, \"[1024]\",\n\
+                  RWBUFFER, uint8_t, cmt, \"[3072]\",\n\
+                  LID0,     uint32_t, j, ,\n\
+                  LID1,     uint32_t, i, )\n\
 {\n\
     float s = 0.0f;\n\
     for (uint32_t k = 0; k < 32u; ++k) {\n\
@@ -1001,14 +1001,14 @@ fn the_split_float_products_loop_is_vector_code() {
 #[test]
 fn next_bytes_and_records_bytes_ored_are_each_lanes() {
     let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
-DEFINE_KERNEL2(rule, t_rec,\n\
-               ROBUFFER, uint8_t, ub, \"[256]\",\n\
-               ROBUFFER, int8_t, sb, \"[256]\",\n\
-               ROBUFFER, uint16_t, uh, \"[128]\",\n\
-               ROBUFFER, int16_t, sh, \"[128]\",\n\
-               ROBUFFER, uint8_t, rec, \"[256]\",\n\
-               RWBUFFER, uint32_t, out, \"[512]\",\n\
-               LID0,     uint32_t, lid, )\n\
+UKL_DEFINE_KERNEL(rule, t_rec,\n\
+                  ROBUFFER, uint8_t, ub, \"[256]\",\n\
+                  ROBUFFER, int8_t, sb, \"[256]\",\n\
+                  ROBUFFER, uint16_t, uh, \"[128]\",\n\
+                  ROBUFFER, int16_t, sh, \"[128]\",\n\
+                  ROBUFFER, uint8_t, rec, \"[256]\",\n\
+                  RWBUFFER, uint32_t, out, \"[512]\",\n\
+                  LID0,     uint32_t, lid, )\n\
 {\n\
     out[lid] = (uint32_t)ub[lid] * 3u;\n\
     out[64u + lid] = (uint32_t)((int32_t)sb[lid] * 5);\n\
@@ -1075,12 +1075,12 @@ DEFINE_KERNEL2(rule, t_rec,\n\
 #[test]
 fn byte_lanes_some_bytes_apart_are_read_and_written_as_each_lanes() {
     let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
-DEFINE_KERNEL2(rule, t_bytes,\n\
-               ROBUFFER, int8_t, src, \"[256]\",\n\
-               ROBUFFER, int16_t, hs, \"[128]\",\n\
-               RWBUFFER, uint8_t, dst, \"[256]\",\n\
-               RWBUFFER, uint32_t, out, \"[64]\",\n\
-               LID0,     uint32_t, lid, )\n\
+UKL_DEFINE_KERNEL(rule, t_bytes,\n\
+                  ROBUFFER, int8_t, src, \"[256]\",\n\
+                  ROBUFFER, int16_t, hs, \"[128]\",\n\
+                  RWBUFFER, uint8_t, dst, \"[256]\",\n\
+                  RWBUFFER, uint32_t, out, \"[64]\",\n\
+                  LID0,     uint32_t, lid, )\n\
 {\n\
     int32_t a = src[3u * lid + 1u];\n\
     int32_t h = hs[2u * lid];\n\
@@ -1123,7 +1123,7 @@ DEFINE_KERNEL2(rule, t_bytes,\n\
 /// product first (to `b`) would give 0. Also `+=` of a product, and `fma` called by name.
 #[test]
 fn a_floating_multiply_add_is_rounded_once() {
-    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\nDEFINE_KERNEL2(rule, t_fma,\n               ROBUFFER, float, a, \"[32]\",\n               ROBUFFER, float, b, \"[32]\",\n               RWBUFFER, float, c, \"[96]\",\n               LID0,     uint32_t, j, )\n{\n    c[j] = a[j] * a[j] - b[j];\n    float s = -b[j];\n    s += a[j] * a[j];\n    c[32u + j] = s;\n    c[64u + j] = __ukl_fma(a[j], a[j], -b[j]);\n}\n";
+    let text = "#include <ukl/memory.h>\n#include <ukl/group.h>\nUKL_DEFINE_KERNEL(rule, t_fma,\n                  ROBUFFER, float, a, \"[32]\",\n                  ROBUFFER, float, b, \"[32]\",\n                  RWBUFFER, float, c, \"[96]\",\n                  LID0,     uint32_t, j, )\n{\n    c[j] = a[j] * a[j] - b[j];\n    float s = -b[j];\n    s += a[j] * a[j];\n    c[32u + j] = s;\n    c[64u + j] = __ukl_fma(a[j], a[j], -b[j]);\n}\n";
     let src = super::source("/<kernels>/rule.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
@@ -1288,7 +1288,7 @@ fn a_struct_argument_is_read_in_place_unless_its_copy_is_written() {
         typedef struct P { uint32_t a, b; } P;\nUKL_REFLECT_STRUCT(P, a, b)\n\
         UKL_INLINE uint32_t bumped(P p, uint32_t x) { p.a += x; return p.a * p.b; }\n\
         UKL_INLINE uint32_t total(P p) { return p.a + p.b; }\n\
-        DEFINE_KERNEL2(rule, t_args,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               ARGS,     P,        args, ,\n               GID0,     uint32_t, lid, )\n\
+        UKL_DEFINE_KERNEL(rule, t_args,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               ARGS,     P,        args, ,\n               GID0,     uint32_t, lid, )\n\
         {\n    out[lid] = bumped(args, lid) + total(args) + args.a;\n}\n";
     let src = super::source("/<kernels>/rule.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -1530,7 +1530,7 @@ fn the_f16_parent_two_launches_rust_is_the_checked_in_one() {
 #[test]
 fn a_barrier_not_at_the_top_of_the_kernels_function_is_refused() {
     let text = "#include <ukl/backend.h>\n\
-        DEFINE_KERNEL2(t, branch, RWBUFFER, uint32_t, out, \"[64]\", SHARED, uint32_t, s, 64, GID0, uint32_t, i, , LID0, uint32_t, lid, )\n\
+        UKL_DEFINE_KERNEL(t, branch, RWBUFFER, uint32_t, out, \"[64]\", SHARED, uint32_t, s, 64, GID0, uint32_t, i, , LID0, uint32_t, lid, )\n\
         { s[lid] = i; if (i > 3u) { ukl_tg_barrier(); } out[i] = s[63u - lid]; }\n";
     let src = super::source("/<kernels>/branch.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -1558,7 +1558,7 @@ fn the_f16_parent_back_kernels_rust_is_the_checked_in_one() {
 #[test]
 fn a_store_of_lanes_values_at_one_address_is_the_last_running_lanes() {
     let text = "#include <ukl/backend.h>\n\
-        DEFINE_KERNEL2(t, race, RWBUFFER, uint32_t, c, \"[1]\", GID0, uint32_t, i, )\n\
+        UKL_DEFINE_KERNEL(t, race, RWBUFFER, uint32_t, c, \"[1]\", GID0, uint32_t, i, )\n\
         { if (i < 64u && (i & 1u) != 0u) c[0] = i; }\n";
     let src = super::source("/<kernels>/race.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -1574,9 +1574,9 @@ fn a_store_of_lanes_values_at_one_address_is_the_last_running_lanes() {
 #[test]
 fn a_lanes_loop_of_few_lanes_ends_as_each_ones_rounds() {
     let text = "#include <ukl/backend.h>\n\
-        DEFINE_KERNEL2(t, chase, ROBUFFER, uint32_t, next, \"[64]\", RWBUFFER, uint32_t, out, \"[64]\", GID0, uint32_t, i, )\n\
+        UKL_DEFINE_KERNEL(t, chase, ROBUFFER, uint32_t, next, \"[64]\", RWBUFFER, uint32_t, out, \"[64]\", GID0, uint32_t, i, )\n\
         { if (i >= 64u) return; uint32_t r = next[i]; for (uint32_t k = 0u; k < 7u && r < 64u; k++) r = next[r]; out[i] = r; }\n\
-        DEFINE_KERNEL2(t, mark, RWBUFFER, uint32_t, next, \"[64]\", GID0, uint32_t, i, )\n\
+        UKL_DEFINE_KERNEL(t, mark, RWBUFFER, uint32_t, next, \"[64]\", GID0, uint32_t, i, )\n\
         { if (i >= 64u) return; uint32_t r = next[i]; while (r < 64u) { next[r] = 64u; r = next[i]; } }\n";
     let src = super::source("/<kernels>/chase.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -1596,7 +1596,7 @@ fn a_lanes_loop_of_few_lanes_ends_as_each_ones_rounds() {
 #[test]
 fn a_uniform_atomic_add_is_each_lanes() {
     let text = "#include <ukl/backend.h>\n\
-        DEFINE_KERNEL2(t, take, RWBUFFER, uint32_t, c, \"[1]\", RWBUFFER, uint32_t, out, \"[64]\", GID0, uint32_t, i, )\n\
+        UKL_DEFINE_KERNEL(t, take, RWBUFFER, uint32_t, c, \"[1]\", RWBUFFER, uint32_t, out, \"[64]\", GID0, uint32_t, i, )\n\
         { if (i < 64u) out[i] = ukl_atomic_add(&c[0], 3u); }\n";
     let src = super::source("/<kernels>/take.uglykl", text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();

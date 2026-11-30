@@ -961,7 +961,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_INNER_PARAMETER_NLANES(Type) const Type
 #define GEN_INNER_PARAMETER_SHARED(Type) Type *
 
-#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name
+#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) __UKL_UNLESS_FACT(Access)(CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name)
 
 #define PASS_INNER_ARG_RWBUFFER(Type, Name) Name
 #define PASS_INNER_ARG_ROBUFFER(Type, Name) Name
@@ -1059,8 +1059,8 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
 // runs every threadgroup: 0, or 1 with the launch's error written.
 // The rows expanded first: a kernel may give them as a macro (a grid's shared rows), which the body stringizes and
 // counts.
-#define DEFINE_KERNEL2(Library, Name, ...) __UKL_DEFINE_KERNEL2(Library, Name, __VA_ARGS__)
-#define __UKL_DEFINE_KERNEL2(Library, Name, ...) \
+#define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
+#define __UKL_DEFINE_KERNEL(Library, Name, ...) \
     extern "C" __UKL_EXPORT const char Name ## __ukl_params[] = #__VA_ARGS__; \
     extern "C" __UKL_EXPORT const unsigned long long Name ## __ukl_rows[] = \
         { __UKL_FOREACH_QUAD(GEN_ROW_LAYOUT2, __VA_ARGS__) }; \
@@ -1077,3 +1077,19 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
         }); \
     } \
     static inline void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) )
+
+
+// The kernels as static declarations (MLDB's `Name_ArgInfo` and its registration, decision 0731): with
+// `UKL_DECLARATIONS` defined, a kernel is one marker with its library, its name and its rows, expanded and written
+// out, and its body a function nothing calls. A build step preprocesses a source so and reads the markers
+// (`rerail_ukl::declarations`): the host has every kernel's rows without compiling it or reading a device's module.
+#if defined(UKL_DECLARATIONS)
+#undef UKL_DEFINE_KERNEL
+#undef __UKL_DEFINE_KERNEL
+#define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
+#define __UKL_DEFINE_KERNEL(Library, Name, ...) \
+    __ukl_declared_kernel(#Library, #Name, #__VA_ARGS__); \
+    static inline void Name ## __ukl_declared_body()
+#undef UKL_REFLECT_STRUCT
+#define UKL_REFLECT_STRUCT(Type, ...) __ukl_declared_struct(#Type, #__VA_ARGS__);
+#endif

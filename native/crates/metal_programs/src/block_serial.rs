@@ -1216,23 +1216,23 @@ UKL_REFLECT_STRUCT(SerialQ, x, y, z, w)
 // blocks, `q.w` the check that listed them. A segment: (file, first block, last block, index in the file). A run
 // again goes on into the next segment while its end differs from the end it had, unless the next is listed too: a
 // stale state (a fill no byte reads until it resets) can carry through many segments. A thread a segment.
-DEFINE_KERNEL2(serial, serial_run,
-               ROBUFFER, uint32_t, s0,      "[slab]",
-               RWBUFFER, uint64_t, out,     "[outputs]",
-               ROBUFFER, FileRow,  files,   "[files]",
-               ROBUFFER, B4,       segs,    "[segments]",
-               RWBUFFER, uint64_t, records, "[2 * sw * segments]",
-               ROBUFFER, uint32_t, list,    "[segments]",
-               ROBUFFER, uint64_t, given,   "[sw * segments]",
-               ARGS,     SerialQ,  q,       ,
-               ROBUFFER, uint64_t, cin,     "[segments]",
-               ROBUFFER, uint64_t, cw,      "[segments]",
-               ROBUFFER, uint32_t, marks,   "[segments]",
-               RWBUFFER, uint32_t, hopped,  "[3]",
-               ROBUFFER, uint32_t, s1,      "[slab]",
-               ROBUFFER, uint32_t, s2,      "[slab]",
-               ROBUFFER, uint32_t, s3,      "[slab]",
-               GID0,     uint32_t, t,       )
+UKL_DEFINE_KERNEL(serial, serial_run,
+                  ROBUFFER, uint32_t, s0,      "[slab]",
+                  RWBUFFER, uint64_t, out,     "[outputs]",
+                  ROBUFFER, FileRow,  files,   "[files]",
+                  ROBUFFER, B4,       segs,    "[segments]",
+                  RWBUFFER, uint64_t, records, "[2 * sw * segments]",
+                  ROBUFFER, uint32_t, list,    "[segments]",
+                  ROBUFFER, uint64_t, given,   "[sw * segments]",
+                  ARGS,     SerialQ,  q,       ,
+                  ROBUFFER, uint64_t, cin,     "[segments]",
+                  ROBUFFER, uint64_t, cw,      "[segments]",
+                  ROBUFFER, uint32_t, marks,   "[segments]",
+                  RWBUFFER, uint32_t, hopped,  "[3]",
+                  ROBUFFER, uint32_t, s1,      "[slab]",
+                  ROBUFFER, uint32_t, s2,      "[slab]",
+                  ROBUFFER, uint32_t, s3,      "[slab]",
+                  GID0,     uint32_t, t,       )
 {{
   if (t >= q.x) return;
   const bool again = q.y != 0u;
@@ -1260,21 +1260,21 @@ DEFINE_KERNEL2(serial, serial_run,
 }}
 
 // The first run in lanes form: one SIMD group a segment (`lanes_function`), a threadgroup each.
-DEFINE_KERNEL2(serial, lanes_run,
-               ROBUFFER, uint32_t, s0,      "[slab]",
-               RWBUFFER, uint64_t, out,     "[outputs]",
-               ROBUFFER, FileRow,  files,   "[files]",
-               ROBUFFER, B4,       segs,    "[segments]",
-               RWBUFFER, uint64_t, records, "[2 * sw * segments]",
-               ARGS,     SerialQ,  q,       ,
-               ROBUFFER, uint64_t, cin,     "[segments]",
-               ROBUFFER, uint64_t, cw,      "[segments]",
-               RWBUFFER, uint32_t, counts,  "[counted * segments]",
-               ROBUFFER, uint32_t, s1,      "[slab]",
-               ROBUFFER, uint32_t, s2,      "[slab]",
-               ROBUFFER, uint32_t, s3,      "[slab]",
-               TGID0,    uint32_t, s,       ,
-               LANE,     uint32_t, l,       )
+UKL_DEFINE_KERNEL(serial, lanes_run,
+                  ROBUFFER, uint32_t, s0,      "[slab]",
+                  RWBUFFER, uint64_t, out,     "[outputs]",
+                  ROBUFFER, FileRow,  files,   "[files]",
+                  ROBUFFER, B4,       segs,    "[segments]",
+                  RWBUFFER, uint64_t, records, "[2 * sw * segments]",
+                  ARGS,     SerialQ,  q,       ,
+                  ROBUFFER, uint64_t, cin,     "[segments]",
+                  ROBUFFER, uint64_t, cw,      "[segments]",
+                  RWBUFFER, uint32_t, counts,  "[counted * segments]",
+                  ROBUFFER, uint32_t, s1,      "[slab]",
+                  ROBUFFER, uint32_t, s2,      "[slab]",
+                  ROBUFFER, uint32_t, s3,      "[slab]",
+                  TGID0,    uint32_t, s,       ,
+                  LANE,     uint32_t, l,       )
 {{
   if (s >= q.x) return;
   const B4 seg = segs[s];
@@ -1287,26 +1287,26 @@ DEFINE_KERNEL2(serial, lanes_run,
 }}
 
 // The runs again in lanes form: `serial_run`'s, one SIMD group a listed segment.
-DEFINE_KERNEL2(serial, lanes_again,
-               ROBUFFER, uint32_t, s0,      "[slab]",
-               RWBUFFER, uint64_t, out,     "[outputs]",
-               ROBUFFER, FileRow,  files,   "[files]",
-               ROBUFFER, B4,       segs,    "[segments]",
-               RWBUFFER, uint64_t, records, "[2 * sw * segments]",
-               ROBUFFER, uint32_t, list,    "[segments]",
-               ROBUFFER, uint64_t, given,   "[sw * segments]",
-               ARGS,     SerialQ,  q,       ,
-               ROBUFFER, uint64_t, cin,     "[segments]",
-               ROBUFFER, uint64_t, cw,      "[segments]",
-               ROBUFFER, uint32_t, marks,   "[segments]",
-               RWBUFFER, uint32_t, hopped,  "[3]",
-               RWBUFFER, uint32_t, counts,  "[counted * segments]",
-               ROBUFFER, uint32_t, s1,      "[slab]",
-               ROBUFFER, uint32_t, s2,      "[slab]",
-               ROBUFFER, uint32_t, s3,      "[slab]",
-               RWBUFFER, uint32_t, refusal, "[6 * files]",
-               TGID0,    uint32_t, i,       ,
-               LANE,     uint32_t, l,       )
+UKL_DEFINE_KERNEL(serial, lanes_again,
+                  ROBUFFER, uint32_t, s0,      "[slab]",
+                  RWBUFFER, uint64_t, out,     "[outputs]",
+                  ROBUFFER, FileRow,  files,   "[files]",
+                  ROBUFFER, B4,       segs,    "[segments]",
+                  RWBUFFER, uint64_t, records, "[2 * sw * segments]",
+                  ROBUFFER, uint32_t, list,    "[segments]",
+                  ROBUFFER, uint64_t, given,   "[sw * segments]",
+                  ARGS,     SerialQ,  q,       ,
+                  ROBUFFER, uint64_t, cin,     "[segments]",
+                  ROBUFFER, uint64_t, cw,      "[segments]",
+                  ROBUFFER, uint32_t, marks,   "[segments]",
+                  RWBUFFER, uint32_t, hopped,  "[3]",
+                  RWBUFFER, uint32_t, counts,  "[counted * segments]",
+                  ROBUFFER, uint32_t, s1,      "[slab]",
+                  ROBUFFER, uint32_t, s2,      "[slab]",
+                  ROBUFFER, uint32_t, s3,      "[slab]",
+                  RWBUFFER, uint32_t, refusal, "[6 * files]",
+                  TGID0,    uint32_t, i,       ,
+                  LANE,     uint32_t, l,       )
 {{
   if (i >= q.x) return;
   uint32_t s = list[i];
@@ -1345,19 +1345,19 @@ DEFINE_KERNEL2(serial, lanes_again,
 }}
 
 // Level `q.y`'s pass: each segment's tables of the level's scans (`cone_function`). A thread a segment.
-DEFINE_KERNEL2(serial, serial_cone,
-               ROBUFFER, uint32_t, s0,     "[slab]",
-               ROBUFFER, uint64_t, out,    "[outputs]",
-               ROBUFFER, FileRow,  files,  "[files]",
-               ROBUFFER, B4,       segs,   "[segments]",
-               ARGS,     SerialQ,  q,      ,
-               ROBUFFER, uint64_t, cin,    "[segments]",
-               RWBUFFER, uint32_t, tables, "[2 * most * segments]",
-               ROBUFFER, uint64_t, cw,     "[segments]",
-               ROBUFFER, uint32_t, s1,     "[slab]",
-               ROBUFFER, uint32_t, s2,     "[slab]",
-               ROBUFFER, uint32_t, s3,     "[slab]",
-               GID0,     uint32_t, t,      )
+UKL_DEFINE_KERNEL(serial, serial_cone,
+                  ROBUFFER, uint32_t, s0,     "[slab]",
+                  ROBUFFER, uint64_t, out,    "[outputs]",
+                  ROBUFFER, FileRow,  files,  "[files]",
+                  ROBUFFER, B4,       segs,   "[segments]",
+                  ARGS,     SerialQ,  q,      ,
+                  ROBUFFER, uint64_t, cin,    "[segments]",
+                  RWBUFFER, uint32_t, tables, "[2 * most * segments]",
+                  ROBUFFER, uint64_t, cw,     "[segments]",
+                  ROBUFFER, uint32_t, s1,     "[slab]",
+                  ROBUFFER, uint32_t, s2,     "[slab]",
+                  ROBUFFER, uint32_t, s3,     "[slab]",
+                  GID0,     uint32_t, t,      )
 {{
   if (t >= q.x) return;
   const B4 seg = segs[t];
@@ -1370,20 +1370,20 @@ DEFINE_KERNEL2(serial, serial_cone,
 }}
 
 // Level `q.y`'s pass in lanes form (`lanes_cone_function`): one SIMD group a segment.
-DEFINE_KERNEL2(serial, lanes_cone,
-               ROBUFFER, uint32_t, s0,     "[slab]",
-               ROBUFFER, uint64_t, out,    "[outputs]",
-               ROBUFFER, FileRow,  files,  "[files]",
-               ROBUFFER, B4,       segs,   "[segments]",
-               ARGS,     SerialQ,  q,      ,
-               ROBUFFER, uint64_t, cin,    "[segments]",
-               RWBUFFER, uint32_t, tables, "[2 * most * segments]",
-               ROBUFFER, uint64_t, cw,     "[segments]",
-               ROBUFFER, uint32_t, s1,     "[slab]",
-               ROBUFFER, uint32_t, s2,     "[slab]",
-               ROBUFFER, uint32_t, s3,     "[slab]",
-               TGID0,    uint32_t, s,      ,
-               LANE,     uint32_t, l,      )
+UKL_DEFINE_KERNEL(serial, lanes_cone,
+                  ROBUFFER, uint32_t, s0,     "[slab]",
+                  ROBUFFER, uint64_t, out,    "[outputs]",
+                  ROBUFFER, FileRow,  files,  "[files]",
+                  ROBUFFER, B4,       segs,   "[segments]",
+                  ARGS,     SerialQ,  q,      ,
+                  ROBUFFER, uint64_t, cin,    "[segments]",
+                  RWBUFFER, uint32_t, tables, "[2 * most * segments]",
+                  ROBUFFER, uint64_t, cw,     "[segments]",
+                  ROBUFFER, uint32_t, s1,     "[slab]",
+                  ROBUFFER, uint32_t, s2,     "[slab]",
+                  ROBUFFER, uint32_t, s3,     "[slab]",
+                  TGID0,    uint32_t, s,      ,
+                  LANE,     uint32_t, l,      )
 {{
   if (s >= q.x) return;
   const B4 seg = segs[s];
@@ -1396,20 +1396,20 @@ DEFINE_KERNEL2(serial, lanes_cone,
 }}
 
 // Level `q.y`'s fixed points (`lanes_group_function`): one SIMD group a segment and a state.
-DEFINE_KERNEL2(serial, lanes_group,
-               ROBUFFER, uint32_t, s0,    "[slab]",
-               ROBUFFER, uint64_t, out,   "[outputs]",
-               ROBUFFER, FileRow,  files, "[files]",
-               ROBUFFER, B4,       segs,  "[segments]",
-               ARGS,     SerialQ,  q,     ,
-               ROBUFFER, uint64_t, cin,   "[segments]",
-               ROBUFFER, uint64_t, cw,    "[segments]",
-               ROBUFFER, uint32_t, s1,    "[slab]",
-               ROBUFFER, uint32_t, s2,    "[slab]",
-               ROBUFFER, uint32_t, s3,    "[slab]",
-               RWBUFFER, uint32_t, gtabs, "[stride * segments]",
-               TGID0,    uint32_t, w,     ,
-               LANE,     uint32_t, l,     )
+UKL_DEFINE_KERNEL(serial, lanes_group,
+                  ROBUFFER, uint32_t, s0,    "[slab]",
+                  ROBUFFER, uint64_t, out,   "[outputs]",
+                  ROBUFFER, FileRow,  files, "[files]",
+                  ROBUFFER, B4,       segs,  "[segments]",
+                  ARGS,     SerialQ,  q,     ,
+                  ROBUFFER, uint64_t, cin,   "[segments]",
+                  ROBUFFER, uint64_t, cw,    "[segments]",
+                  ROBUFFER, uint32_t, s1,    "[slab]",
+                  ROBUFFER, uint32_t, s2,    "[slab]",
+                  ROBUFFER, uint32_t, s3,    "[slab]",
+                  RWBUFFER, uint32_t, gtabs, "[stride * segments]",
+                  TGID0,    uint32_t, w,     ,
+                  LANE,     uint32_t, l,     )
 {{
   const uint32_t s = w / {states}u, c = w % {states}u;
   if (s >= q.x) return;
@@ -1423,17 +1423,17 @@ DEFINE_KERNEL2(serial, lanes_group,
 }}
 
 // Level `q.y`'s prefix: one threadgroup a file.
-DEFINE_KERNEL2(serial, serial_cone_prefix,
-               ROBUFFER, FileRow,  files,  "[files]",
-               ARGS,     SerialQ,  q,      ,
-               RWBUFFER, uint64_t, cin,    "[segments]",
-               ROBUFFER, uint32_t, tables, "[2 * most * segments]",
-               RWBUFFER, uint64_t, cw,     "[segments]",
-               ROBUFFER, uint32_t, gtabs,  "[stride * segments]",
-               SHARED,   uint32_t, tg,     {tgs},
-               TGID0,    uint32_t, g,      ,
-               LID0,     uint32_t, id,     ,
-               LANE,     uint32_t, l,      )
+UKL_DEFINE_KERNEL(serial, serial_cone_prefix,
+                  ROBUFFER, FileRow,  files,  "[files]",
+                  ARGS,     SerialQ,  q,      ,
+                  RWBUFFER, uint64_t, cin,    "[segments]",
+                  ROBUFFER, uint32_t, tables, "[2 * most * segments]",
+                  RWBUFFER, uint64_t, cw,     "[segments]",
+                  ROBUFFER, uint32_t, gtabs,  "[stride * segments]",
+                  SHARED,   uint32_t, tg,     {tgs},
+                  TGID0,    uint32_t, g,      ,
+                  LID0,     uint32_t, id,     ,
+                  LANE,     uint32_t, l,      )
 {{
   const uint32_t sg = id / GROUP_LANES;
   const FileRow f = files[g];
@@ -1447,18 +1447,18 @@ DEFINE_KERNEL2(serial, serial_cone_prefix,
 // segment agreeing with a total set, this check's (`q.w`'s parity: words 1 and 2, or 3 and 4), as `~t` (zeroed:
 // none); its first segment clears the other parity's for the next check. A total in a segment before the first
 // listed is final: the runs again find the file refused (`lanes_again`).
-DEFINE_KERNEL2(serial, serial_check,
-               ROBUFFER, B4,       segs,    "[segments]",
-               ROBUFFER, uint64_t, records, "[2 * sw * segments]",
-               RWBUFFER, uint32_t, list,    "[segments]",
-               RWBUFFER, uint64_t, given,   "[sw * segments]",
-               ARGS,     SerialQ,  q,       ,
-               RWBUFFER, uint32_t, listed,  "[1]",
-               RWBUFFER, uint32_t, marks,   "[segments]",
-               ROBUFFER, uint32_t, counts,  "[counted * segments]",
-               RWBUFFER, uint32_t, refusal, "[6 * files]",
-               ROBUFFER, FileRow,  files,   "[files]",
-               GID0,     uint32_t, t,       )
+UKL_DEFINE_KERNEL(serial, serial_check,
+                  ROBUFFER, B4,       segs,    "[segments]",
+                  ROBUFFER, uint64_t, records, "[2 * sw * segments]",
+                  RWBUFFER, uint32_t, list,    "[segments]",
+                  RWBUFFER, uint64_t, given,   "[sw * segments]",
+                  ARGS,     SerialQ,  q,       ,
+                  RWBUFFER, uint32_t, listed,  "[1]",
+                  RWBUFFER, uint32_t, marks,   "[segments]",
+                  ROBUFFER, uint32_t, counts,  "[counted * segments]",
+                  RWBUFFER, uint32_t, refusal, "[6 * files]",
+                  ROBUFFER, FileRow,  files,   "[files]",
+                  GID0,     uint32_t, t,       )
 {{
   if (t >= q.x) return;
   const B4 seg = segs[t];
@@ -1489,13 +1489,13 @@ DEFINE_KERNEL2(serial, serial_check,
 }}
 
 // Each segment's count of each extract's bits, and the totals' flags.
-DEFINE_KERNEL2(serial, serial_count,
-               ROBUFFER, uint64_t, out,    "[outputs]",
-               ROBUFFER, FileRow,  files,  "[files]",
-               ROBUFFER, B4,       segs,   "[segments]",
-               RWBUFFER, uint32_t, counts, "[counted * segments]",
-               ARGS,     SerialQ,  q,      ,
-               GID0,     uint32_t, t,      )
+UKL_DEFINE_KERNEL(serial, serial_count,
+                  ROBUFFER, uint64_t, out,    "[outputs]",
+                  ROBUFFER, FileRow,  files,  "[files]",
+                  ROBUFFER, B4,       segs,   "[segments]",
+                  RWBUFFER, uint32_t, counts, "[counted * segments]",
+                  ARGS,     SerialQ,  q,      ,
+                  GID0,     uint32_t, t,      )
 {{
   if (t >= q.x) return;
   const B4 seg = segs[t];
@@ -1506,13 +1506,13 @@ DEFINE_KERNEL2(serial, serial_count,
 }}
 
 // A file's segments' bases: one SIMD group a file, a segment a lane (`GROUP_LANES` at a time).
-DEFINE_KERNEL2(serial, serial_prefix,
-               ROBUFFER, FileRow,  files,  "[files]",
-               ROBUFFER, uint32_t, counts, "[counted * segments]",
-               RWBUFFER, uint32_t, bases,  "[counted * segments]",
-               RWBUFFER, uint32_t, tot,    "[totals]",
-               TGID0,    uint32_t, g,      ,
-               LANE,     uint32_t, l,      )
+UKL_DEFINE_KERNEL(serial, serial_prefix,
+                  ROBUFFER, FileRow,  files,  "[files]",
+                  ROBUFFER, uint32_t, counts, "[counted * segments]",
+                  RWBUFFER, uint32_t, bases,  "[counted * segments]",
+                  RWBUFFER, uint32_t, tot,    "[totals]",
+                  TGID0,    uint32_t, g,      ,
+                  LANE,     uint32_t, l,      )
 {{
   const FileRow f = files[g];
   uint32_t e_count = 0u, x_count = 0u;
@@ -1534,15 +1534,15 @@ DEFINE_KERNEL2(serial, serial_prefix,
 }}
 
 // Each segment's positions in lanes form: one SIMD group a segment, a word a lane.
-DEFINE_KERNEL2(serial, lanes_write,
-               ROBUFFER, uint64_t, out,       "[outputs]",
-               ROBUFFER, FileRow,  files,     "[files]",
-               ROBUFFER, B4,       segs,      "[segments]",
-               ROBUFFER, uint32_t, bases,     "[counted * segments]",
-               RWBUFFER, uint32_t, positions, "[positions]",
-               ARGS,     SerialQ,  q,         ,
-               TGID0,    uint32_t, s,         ,
-               LANE,     uint32_t, l,         )
+UKL_DEFINE_KERNEL(serial, lanes_write,
+                  ROBUFFER, uint64_t, out,       "[outputs]",
+                  ROBUFFER, FileRow,  files,     "[files]",
+                  ROBUFFER, B4,       segs,      "[segments]",
+                  ROBUFFER, uint32_t, bases,     "[counted * segments]",
+                  RWBUFFER, uint32_t, positions, "[positions]",
+                  ARGS,     SerialQ,  q,         ,
+                  TGID0,    uint32_t, s,         ,
+                  LANE,     uint32_t, l,         )
 {{
   if (s >= q.x) return;
   const B4 seg = segs[s];
@@ -1554,14 +1554,14 @@ DEFINE_KERNEL2(serial, lanes_write,
 }}
 
 // Each segment's positions, from its base.
-DEFINE_KERNEL2(serial, serial_write,
-               ROBUFFER, uint64_t, out,       "[outputs]",
-               ROBUFFER, FileRow,  files,     "[files]",
-               ROBUFFER, B4,       segs,      "[segments]",
-               ROBUFFER, uint32_t, bases,     "[counted * segments]",
-               RWBUFFER, uint32_t, positions, "[positions]",
-               ARGS,     SerialQ,  q,         ,
-               GID0,     uint32_t, t,         )
+UKL_DEFINE_KERNEL(serial, serial_write,
+                  ROBUFFER, uint64_t, out,       "[outputs]",
+                  ROBUFFER, FileRow,  files,     "[files]",
+                  ROBUFFER, B4,       segs,      "[segments]",
+                  ROBUFFER, uint32_t, bases,     "[counted * segments]",
+                  RWBUFFER, uint32_t, positions, "[positions]",
+                  ARGS,     SerialQ,  q,         ,
+                  GID0,     uint32_t, t,         )
 {{
   if (t >= q.x) return;
   const B4 seg = segs[t];
@@ -1899,7 +1899,7 @@ fn records_source(programs: &[&BlockNative]) -> String {
     }
     out.push_str(&format!(
         "// The record pass: thread `t` is file `t / {lanes}`'s lane `t % {lanes}`.\n\
-         DEFINE_KERNEL2(serial, serial_records, ROBUFFER, uint32_t, s0, \"[slab]\", ROBUFFER, uint64_t, out, \"[outputs]\", ROBUFFER, FileRow, files, \"[files]\",\n\
+         UKL_DEFINE_KERNEL(serial, serial_records, ROBUFFER, uint32_t, s0, \"[slab]\", ROBUFFER, uint64_t, out, \"[outputs]\", ROBUFFER, FileRow, files, \"[files]\",\n\
          \x20   RWBUFFER, uint32_t, positions, \"[positions]\", ARGS, SerialQ, q, , ROBUFFER, uint32_t, tot, \"[totals]\", RWBUFFER, uint32_t, flag, \"[totals]\",\n\
          \x20   ROBUFFER, uint32_t, s1, \"[slab]\", ROBUFFER, uint32_t, s2, \"[slab]\", ROBUFFER, uint32_t, s3, \"[slab]\", RWBUFFER, uint32_t, refusal, \"[6 * files]\",\n\
          \x20   GID0, uint32_t, t, ) {{\n\
@@ -2383,7 +2383,7 @@ fn back_kernels(fills: &[(u16, u16, u16)], slots: u16) -> String {
          \x20 const uint64_t b = reverse64(fill_word(reverse64(s), reverse64(e), U64(cin), &o));\n\
          \x20 *cout = U32(b & 1ul);\n\
          \x20 return b;\n}}\n\
-         DEFINE_KERNEL2(serial, back_tables, ROBUFFER, uint64_t, out, \"[slots]\", ROBUFFER, FileRow, files, \"[files]\", ROBUFFER, B4, segs, \"[segments]\",\n\
+         UKL_DEFINE_KERNEL(serial, back_tables, ROBUFFER, uint64_t, out, \"[slots]\", ROBUFFER, FileRow, files, \"[files]\", ROBUFFER, B4, segs, \"[segments]\",\n\
          \x20              ARGS, SerialQ, q, , RWBUFFER, uint32_t, tables, \"[fills * segments]\", GID0, uint32_t, t, ) {{\n\
          \x20 if (t >= q.x) return;\n\
          \x20 const B4 seg = segs[t];\n\
@@ -2391,13 +2391,13 @@ fn back_kernels(fills: &[(u16, u16, u16)], slots: u16) -> String {
          {}\
          \x20 for (uint32_t b = seg.z; b > seg.y;) {{\n    b--;\n{tables}  }}\n\
          {}}}\n\
-         DEFINE_KERNEL2(serial, back_prefix, ROBUFFER, FileRow, files, \"[files]\", ARGS, SerialQ, q, , ROBUFFER, uint32_t, tables, \"[fills * segments]\",\n\
+         UKL_DEFINE_KERNEL(serial, back_prefix, ROBUFFER, FileRow, files, \"[files]\", ARGS, SerialQ, q, , ROBUFFER, uint32_t, tables, \"[fills * segments]\",\n\
          \x20              RWBUFFER, uint32_t, cins, \"[fills * segments]\", GID0, uint32_t, t, ) {{\n\
          \x20 if (t >= q.x) return;\n\
          \x20 const FileRow f = files[t];\n\
          {}\
          \x20 for (uint32_t s = f.halo_base; s > 0u;) {{\n    s--;\n    const uint32_t g = f.group0 + s;\n{prefix}  }}\n}}\n\
-         DEFINE_KERNEL2(serial, back_apply, RWBUFFER, uint64_t, out, \"[slots]\", ROBUFFER, FileRow, files, \"[files]\", ROBUFFER, B4, segs, \"[segments]\",\n\
+         UKL_DEFINE_KERNEL(serial, back_apply, RWBUFFER, uint64_t, out, \"[slots]\", ROBUFFER, FileRow, files, \"[files]\", ROBUFFER, B4, segs, \"[segments]\",\n\
          \x20              ARGS, SerialQ, q, , ROBUFFER, uint32_t, cins, \"[fills * segments]\", GID0, uint32_t, t, ) {{\n\
          \x20 if (t >= q.x) return;\n\
          \x20 const B4 seg = segs[t];\n\

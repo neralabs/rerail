@@ -19,13 +19,13 @@ typedef struct ScArgs {
 } ScArgs;
 UKL_REFLECT_STRUCT(ScArgs, n, threads, rare, pad)
 
-DEFINE_KERNEL2(tests, t_aux_index,
-               ARGS,     ScArgs,   args, ,
-               ROBUFFER, uint8_t,  tape, "[bytes]",
-               ROBUFFER, uint32_t, view, "[32]",
-               ROBUFFER, uint8_t,  src,  "[bytes]",
-               RWBUFFER, uint32_t, out,  "[threads * 28]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(tests, t_aux_index,
+                  ARGS,     ScArgs,   args, ,
+                  ROBUFFER, uint8_t,  tape, "[bytes]",
+                  ROBUFFER, uint32_t, view, "[32]",
+                  ROBUFFER, uint8_t,  src,  "[bytes]",
+                  RWBUFFER, uint32_t, out,  "[threads * 28]",
+                  GID0,     uint32_t, i,    )
 {
     if (i >= args.threads)
         return;

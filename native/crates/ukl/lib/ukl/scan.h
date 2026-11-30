@@ -58,11 +58,11 @@ typedef struct UklScanSizeArgs {
 UKL_REFLECT_STRUCT(UklScanSizeArgs, slot, cap, levels, threads)
 
 // A sized scan's `sizes` (`UKL_SCAN_SIZES` words), from the count the work before it wrote. One thread.
-DEFINE_KERNEL2(ukl, ukl_scan_u32_size,
-               ARGS,     UklScanSizeArgs, args,   ,
-               ROBUFFER, uint32_t,        counts, "[slot + 1]",
-               RWBUFFER, uint32_t,        sizes,  "[UKL_SCAN_SIZES]",
-               GID0,     uint32_t,        t,      )
+UKL_DEFINE_KERNEL(ukl, ukl_scan_u32_size,
+                  ARGS,     UklScanSizeArgs, args,   ,
+                  ROBUFFER, uint32_t,        counts, "[slot + 1]",
+                  RWBUFFER, uint32_t,        sizes,  "[UKL_SCAN_SIZES]",
+                  GID0,     uint32_t,        t,      )
 {
     if (t != 0u)
         return;
@@ -91,29 +91,29 @@ UKL_INLINE uint64_t ukl_scan_first(uint32_t tile, uint32_t lid, uint32_t lsz)
 #define UKL_SCAN_SPACE UKL_GLOBAL
 #include <ukl/body/scan_tile.h>
 
-DEFINE_KERNEL2(ukl, ukl_scan_u32_tile_sums,
-               ARGS,     UklScanArgs, args,    ,
-               ROBUFFER, uint32_t,    in,      "[n]",
-               RWBUFFER, uint32_t,    sums,    "[tiles]",
-               ROBUFFER, uint32_t,    sizes,   "[UKL_SCAN_SIZES]",
-               SHARED,   uint32_t,    scratch, UKL_TG_SCRATCH,
-               TGID0,    uint32_t,    tile,    ,
-               LID0,     uint32_t,    lid,     ,
-               LSZ0,     uint32_t,    lsz,     )
+UKL_DEFINE_KERNEL(ukl, ukl_scan_u32_tile_sums,
+                  ARGS,     UklScanArgs, args,    ,
+                  ROBUFFER, uint32_t,    in,      "[n]",
+                  RWBUFFER, uint32_t,    sums,    "[tiles]",
+                  ROBUFFER, uint32_t,    sizes,   "[UKL_SCAN_SIZES]",
+                  SHARED,   uint32_t,    scratch, UKL_TG_SCRATCH,
+                  TGID0,    uint32_t,    tile,    ,
+                  LID0,     uint32_t,    lid,     ,
+                  LSZ0,     uint32_t,    lsz,     )
 {
     ukl_scan_tile_sum_global(in, sums, ukl_scan_sized(args, sizes), scratch, tile, lid, lsz __UKL_ARGS);
 }
 
-DEFINE_KERNEL2(ukl, ukl_scan_u32_tiles,
-               ARGS,     UklScanArgs, args,    ,
-               ROBUFFER, uint32_t,    in,      "[n]",
-               RWBUFFER, uint32_t,    out,     "[n + 1]",
-               ROBUFFER, uint32_t,    offsets, "[tiles + 1]",
-               ROBUFFER, uint32_t,    sizes,   "[UKL_SCAN_SIZES]",
-               SHARED,   uint32_t,    scratch, UKL_TG_SCRATCH,
-               TGID0,    uint32_t,    tile,    ,
-               LID0,     uint32_t,    lid,     ,
-               LSZ0,     uint32_t,    lsz,     )
+UKL_DEFINE_KERNEL(ukl, ukl_scan_u32_tiles,
+                  ARGS,     UklScanArgs, args,    ,
+                  ROBUFFER, uint32_t,    in,      "[n]",
+                  RWBUFFER, uint32_t,    out,     "[n + 1]",
+                  ROBUFFER, uint32_t,    offsets, "[tiles + 1]",
+                  ROBUFFER, uint32_t,    sizes,   "[UKL_SCAN_SIZES]",
+                  SHARED,   uint32_t,    scratch, UKL_TG_SCRATCH,
+                  TGID0,    uint32_t,    tile,    ,
+                  LID0,     uint32_t,    lid,     ,
+                  LSZ0,     uint32_t,    lsz,     )
 {
     ukl_scan_tile_global(in, out, offsets, ukl_scan_sized(args, sizes), scratch, tile, lid, lsz __UKL_ARGS);
 }

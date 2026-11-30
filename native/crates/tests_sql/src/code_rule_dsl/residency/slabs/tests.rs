@@ -222,13 +222,13 @@ fn the_device_reads_every_format_as_the_document_does() {
 UKL_INLINE uint32_t tape_global(DocView d,uint32_t i){return i==TAPE_NONE?TAPE_NONE:d.node_base+i;}
 typedef struct Conformance { uint32_t count; uint32_t pad; } Conformance;
 UKL_REFLECT_STRUCT(Conformance, count, pad)
-DEFINE_KERNEL2(slab_tests, tape_conformance,
-               ROBUFFER, DocView,  docs,    "[documents]",
-               ROBUFFER, uint32_t, nodeDoc, "[count]",
-               RWBUFFER, uint32_t, out,     "[count * 14]",
-               ROBUFFER, uint8_t,  chunk,   "[slab]",
-               ARGS,     Conformance, args, ,
-               GID0,     uint32_t, g,       )
+UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
+                  ROBUFFER, DocView,  docs,    "[documents]",
+                  ROBUFFER, uint32_t, nodeDoc, "[count]",
+                  RWBUFFER, uint32_t, out,     "[count * 14]",
+                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  ARGS,     Conformance, args, ,
+                  GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
  UKL_GLOBAL const uint8_t* s=chunk;

@@ -107,10 +107,11 @@ use rerail_blocks::vector::Vector;
             }
             let counts = super::super::step_counts(&db, "dev_test").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_test").unwrap();
+            let unwalked = super::super::unwalked_steps(&db, "dev_test").unwrap();
             super::super::close(&db, "dev_test").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();
-            got.push((rows, counts, ranged));
+            got.push((rows, counts, ranged, unwalked));
         }
         assert!(got[0].0.len() > 1000, "{} rows", got[0].0.len());
         assert_eq!(got[0].0, got[1].0, "the device's rows are the CPU's (held: {held})");
@@ -118,7 +119,7 @@ use rerail_blocks::vector::Vector;
         // comparison bounds (`ranges`, Q245 item 5): there the probe yields only the rows in it (fewer, from the same
         // bindings), and the comparison's step, a filter now of rows that all pass, ends where the device's does.
         let (cpu, dev) = (&got[0].1, &got[1].1);
-        if let Err(e) = counts_agree(cpu, dev, &got[0].2) {
+        if let Err(e) = counts_agree(cpu, dev, &got[0].2, &got[0].3) {
             panic!("{e} (held: {held})");
         }
         for (rule, (c, d)) in cpu.iter().zip(dev).enumerate() {
@@ -197,7 +198,11 @@ use rerail_blocks::vector::Vector;
     /// 5). There the probe yields only the rows in it (fewer, from the same bindings), and each step after it reads
     /// and yields no more than the device's, until the comparison, a filter now of rows that all pass, ends where the
     /// device's does: from there they are the same again. The first difference past that, else none.
-    pub(super) fn counts_agree(cpu: &[Vec<(i64, i64)>], dev: &[Vec<(i64, i64)>], ranged: &[Vec<bool>]) -> Result<(), String> {
+    ///
+    /// A run of plan steps the CPU walks as one (`unwalked`, `unwalked_steps`: an atom and the tests its row program
+    /// asks of its rows, `rowcode`'s fusion) is one step here, the run's first rows in and its last rows out: the
+    /// device asks an input's tests a step each (`device::fused_at`), so its counts inside the run are its own.
+    pub(super) fn counts_agree(cpu: &[Vec<(i64, i64)>], dev: &[Vec<(i64, i64)>], ranged: &[Vec<bool>], unwalked: &[Vec<bool>]) -> Result<(), String> {
         if cpu.len() != dev.len() {
             return Err(format!("{} rules on the CPU, {} on the device", cpu.len(), dev.len()));
         }
@@ -205,12 +210,32 @@ use rerail_blocks::vector::Vector;
             if c.len() != d.len() {
                 return Err(format!("rule {rule}: {c:?} against {d:?}: its steps"));
             }
+            let inside = |s: usize| unwalked.get(rule).and_then(|u| u.get(s)).copied().unwrap_or(false);
+            // Each run's first step, and its counts: its first in, its last out.
+            let runs = |x: &[(i64, i64)]| -> Vec<(usize, (i64, i64))> {
+                let mut out: Vec<(usize, (i64, i64))> = Vec::new();
+                for (s, &(a, b)) in x.iter().enumerate() {
+                    match out.last_mut() {
+                        Some((_, last)) if s > 0 && inside(s) => last.1 = b,
+                        _ => out.push((s, (a, b))),
+                    }
+                }
+                out
+            };
+            let (rc, rd) = (runs(c), runs(d));
+            let (c, d): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (rc.iter().map(|r| r.1).collect(), rd.iter().map(|r| r.1).collect());
+            let firsts: Vec<usize> = rc.iter().map(|r| r.0).collect();
+            // The counts end at the head's step (`step_tails`): where the run goes on past it, the CPU's last count holds
+            // the tests after the end, the device's not, and the run is compared by its rows in.
+            let cut = inside(c.len()) && !c.is_empty();
+            let (c, d) = (&c, &d);
             let mut narrowed = false;
             for (s, (cs, ds)) in c.iter().zip(d).enumerate() {
-                let at_range = ranged.get(rule).and_then(|r| r.get(s)).copied().unwrap_or(false);
+                let at_range = ranged.get(rule).and_then(|r| r.get(firsts[s])).copied().unwrap_or(false);
                 let probe = at_range && cs.0 == ds.0 && cs.1 < ds.1;
                 let filter = narrowed && cs.0 <= ds.0 && cs.1 <= ds.1;
-                if !(cs == ds || probe || filter) {
+                let at_cut = cut && s + 1 == c.len() && cs.0 == ds.0;
+                if !(cs == ds || probe || filter || at_cut) {
                     return Err(format!("rule {rule}, step {s}: the CPU's {cs:?}, the device's {ds:?}: {c:?} against {d:?} (ranged {:?})", ranged.get(rule)));
                 }
                 narrowed = (narrowed || probe) && cs != ds;
@@ -1294,19 +1319,18 @@ use rerail_blocks::vector::Vector;
                 assert!(report.as_ref().is_some_and(|r| r.made > 1000), "texts made on the device: {report:?}");
             }
             let counts = super::super::step_counts(&db, "dev_text").unwrap();
-            let ranged = super::super::step_ranged(&db, "dev_text").unwrap();
+            let masks = (super::super::step_ranged(&db, "dev_text").unwrap(), super::super::unwalked_steps(&db, "dev_text").unwrap());
             super::super::close(&db, "dev_text").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();
-            got.push((rows, counts, ranged));
+            got.push((rows, counts, masks));
         }
         assert!(got[0].0.len() > 500, "{} rows", got[0].0.len());
         let longest: i64 = db.query_row("SELECT max(length(CAST(c0 AS BLOB))) FROM temp.n", [], |r| r.get(0)).unwrap();
         assert!(longest > 64, "a name past two chunks: {longest} bytes");
         assert_eq!(got[1].0, got[0].0, "the device's text tests are the CPU's");
-        // The device's counts per step are the CPU's, but where the CPU's probe read a range of its index that a later
-        // comparison bounds (`step_ranged`, Q245 item 5).
-        if let Err(e) = counts_agree(&got[1].1, &got[0].1, &got[1].2) {
+        // The CPU's (the second run's) steps it walks as one, an atom and the tests its chunk asks, compared as one.
+        if let Err(e) = counts_agree(&got[1].1, &got[0].1, &got[1].2.0, &got[1].2.1) {
             panic!("the device's counts per step are the CPU's: {e}");
         }
     }
@@ -1911,7 +1935,7 @@ use rerail_blocks::vector::Vector;
                     }
                 }
                 let counts = super::super::step_counts(&db, "dev_fn").unwrap();
-                let ranged = super::super::step_ranged(&db, "dev_fn").unwrap();
+                let masks = (super::super::step_ranged(&db, "dev_fn").unwrap(), super::super::unwalked_steps(&db, "dev_fn").unwrap());
                 super::super::close(&db, "dev_fn").unwrap();
                 let mut rows: Vec<(String, i64)> = db
                     .prepare("SELECT sym_text(c0), c1 FROM temp.h0")
@@ -1921,12 +1945,11 @@ use rerail_blocks::vector::Vector;
                     .map(Result::unwrap)
                     .collect();
                 rows.sort_unstable();
-                got.push((rows, counts, ranged));
+                got.push((rows, counts, masks));
             }
             assert!(got[0].0.len() > 100, "{case}: {} rows", got[0].0.len());
             assert_eq!(got[1].0, got[0].0, "{case}: the device's text functions are the CPU's");
-            // As the CPU's, but where its probe read a range of its index that a later comparison bounds (Q245 item 5).
-            if let Err(e) = counts_agree(&got[1].1, &got[0].1, &got[1].2) {
+            if let Err(e) = counts_agree(&got[1].1, &got[0].1, &got[1].2.0, &got[1].2.1) {
                 panic!("{case}: the device's counts per step are the CPU's: {e}");
             }
         }

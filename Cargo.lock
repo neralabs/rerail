@@ -5078,6 +5078,7 @@ dependencies = [
  "objc",
  "rayon",
  "rerail-ukl",
+ "rerail-ukl-rows",
  "rerail-ukl-rust",
 ]
 
@@ -5457,6 +5458,7 @@ dependencies = [
  "rayon",
  "rerail-context",
  "rerail-gpu",
+ "rerail-uglycl",
  "rerail-ukl",
  "sha2 0.10.9",
 ]
@@ -5495,6 +5497,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-device",
  "rerail-tape-format",
+ "rerail-uglycl",
  "rerail-ukl",
  "rerail-ukl-rust",
  "rerail-ukl-vec",
@@ -6469,6 +6472,7 @@ dependencies = [
  "rerail-rr-syntax",
  "rerail-simdjson-native",
  "rerail-tape-format",
+ "rerail-uglycl",
  "tree-sitter",
  "tree-sitter-json",
 ]
@@ -9934,12 +9938,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-uglycl"
+version = "0.1.0"
+dependencies = [
+ "rerail-simd8",
+ "rerail-tape-format",
+ "rerail-uglycl",
+ "rerail-ukl-rows",
+]
+
+[[package]]
 name = "rerail-ukl"
 version = "0.1.0"
 dependencies = [
  "rerail-c-lean",
  "rerail-c-pp",
  "rerail-ukl",
+ "rerail-ukl-rows",
 ]
 
 [[package]]
@@ -9952,6 +9967,13 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-aot",
  "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-ukl-rows"
+version = "0.1.0"
+dependencies = [
+ "rerail-ukl-rows",
 ]
 
 [[package]]

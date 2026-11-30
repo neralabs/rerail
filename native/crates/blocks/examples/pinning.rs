@@ -15,7 +15,7 @@ fn main() {
     // The kernel in UKL, on the process's device (`RERAIL_GPU` chooses its backend; decision 0440 step C).
     const SRC: &str = r#"
 #include <ukl/backend.h>
-DEFINE_KERNEL2(pinning, touch, RWBUFFER, uint32_t, p, "[n]", GID0, uint32_t, i, ) { p[i] += 1u; }
+UKL_DEFINE_KERNEL(pinning, touch, RWBUFFER, uint32_t, p, "[n]", GID0, uint32_t, i, ) { p[i] += 1u; }
 "#;
     let shared = rerail_gpu::shared::get().expect("a device");
     let touch = rerail_gpu::kernels::program("pinning.uglykl", SRC).unwrap_or_else(|e| panic!("{e}")).function("touch").unwrap();

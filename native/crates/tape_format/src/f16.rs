@@ -707,13 +707,13 @@ typedef struct ReadArgs {
 } ReadArgs;
 UKL_REFLECT_STRUCT(ReadArgs, n, pad)
 
-DEFINE_KERNEL2(tests, t_reads,
-               ARGS,     ReadArgs, args,      ,
-               RWBUFFER, uint8_t,  tape,      "[bytes]",
-               ROBUFFER, uint32_t, view,      "[32]",
-               ROBUFFER, uint32_t, parentEnd, "[n]",
-               RWBUFFER, uint32_t, out,       "[n * 23]",
-               GID0,     uint32_t, i,         )
+UKL_DEFINE_KERNEL(tests, t_reads,
+                  ARGS,     ReadArgs, args,      ,
+                  RWBUFFER, uint8_t,  tape,      "[bytes]",
+                  ROBUFFER, uint32_t, view,      "[32]",
+                  ROBUFFER, uint32_t, parentEnd, "[n]",
+                  RWBUFFER, uint32_t, out,       "[n * 23]",
+                  GID0,     uint32_t, i,         )
 {
     if (i >= args.n)
         return;
@@ -743,13 +743,13 @@ UKL_REFLECT_STRUCT(RandomArgs, n, threads, rounds, cache)
 // Each thread's reads of `rounds` nodes at random (its code, start, end and parent, against `want`'s): how many were
 // wrong, and how many of those were wrong with no failure yet counted by the cache (at `cache` in the tape), in its
 // own two words (no counter shared by every thread).
-DEFINE_KERNEL2(tests, t_random,
-               ARGS,     RandomArgs, args,  ,
-               RWBUFFER, uint8_t,    tape,  "[bytes]",
-               ROBUFFER, uint32_t,   view,  "[32]",
-               ROBUFFER, uint32_t,   want,  "[n * 4]",
-               RWBUFFER, uint32_t,   out,   "[threads * 2]",
-               GID0,     uint32_t,   i,     )
+UKL_DEFINE_KERNEL(tests, t_random,
+                  ARGS,     RandomArgs, args,  ,
+                  RWBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   want,  "[n * 4]",
+                  RWBUFFER, uint32_t,   out,   "[threads * 2]",
+                  GID0,     uint32_t,   i,     )
 {
     if (i >= args.threads)
         return;

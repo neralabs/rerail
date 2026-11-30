@@ -50,8 +50,6 @@ pub use rerail_gpu::compute_kernel_cuda;
 pub use rerail_gpu::compute_kernel_metal;
 #[path = "mldb/plugins/jml/randomforest_kernels_metal.rs"]
 pub mod randomforest_kernels_metal;
-#[path = "mldb/plugins/jml/randomforest_kernels_grid.rs"]
-pub mod randomforest_kernels_grid;
 #[path = "mldb/plugins/jml/randomforest.rs"]
 pub mod randomforest;
 #[path = "mldb/plugins/jml/randomforest_procedure.rs"]
@@ -61,8 +59,11 @@ pub mod randomforest_predict;
 #[cfg(test)]
 #[path = "mldb/plugins/jml/testing/rf_kernel_test.rs"]
 mod rf_kernel_test;
+#[cfg(test)]
+#[path = "mldb/plugins/jml/testing/randomforest_device_test.rs"]
+mod randomforest_device_test;
 
-pub use randomforest_kernels_metal::{function, library, KERNELS};
+pub use randomforest_kernels_metal::{declared, function, kernel, library};
 #[cfg(target_os = "macos")]
 pub use randomforest_kernels_metal::SOURCE;
 

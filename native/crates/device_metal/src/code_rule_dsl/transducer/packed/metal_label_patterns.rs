@@ -117,7 +117,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
     let (lanes, per) = (LANES, 64 / LANES);
     let _ = write!(
         out,
-        r#"DEFINE_KERNEL2(label_patterns, {KERNEL},
+        r#"UKL_DEFINE_KERNEL(label_patterns, {KERNEL},
                ROBUFFER, DocView,  docs,        "[shape.fileCount]",
                ROBUFFER, uint32_t, head,        "[2 + labels * shape.words]",
                RWBUFFER, uint32_t, scratch,     "[rows * shape.words]",

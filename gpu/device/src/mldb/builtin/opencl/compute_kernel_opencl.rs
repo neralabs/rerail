@@ -45,6 +45,7 @@ const CL_DEVICE_TYPE_GPU: u64 = 1 << 2;
 const CL_DEVICE_NAME: ClUint = 0x102B;
 const CL_DEVICE_VERSION: ClUint = 0x102F;
 const CL_DEVICE_MAX_WORK_GROUP_SIZE: ClUint = 0x1004;
+const CL_DEVICE_MAX_COMPUTE_UNITS: ClUint = 0x1002;
 const CL_DEVICE_HOST_UNIFIED_MEMORY: ClUint = 0x1035;
 const CL_DEVICE_MEM_BASE_ADDR_ALIGN: ClUint = 0x1019;
 const CL_DEVICE_MAX_MEM_ALLOC_SIZE: ClUint = 0x1010;
@@ -386,6 +387,8 @@ struct DeviceInner {
     context: Ptr,
     name: String,
     max_group: usize,
+    /// Its compute units (`CL_DEVICE_MAX_COMPUTE_UNITS`): what the re-dispatcher's groups are counted by (`resident`).
+    compute_units: u32,
     /// How its kernels make their SIMD groups (`lanes`).
     groups: Groups,
     /// Their lanes (`UKL_SIMD_WIDTH`).
@@ -444,6 +447,8 @@ impl ClDevice {
         let unified = unified.len() >= 4 && u32::from_ne_bytes(unified[..4].try_into().unwrap()) != 0;
         let mg = device_info_bytes(a, device, CL_DEVICE_MAX_WORK_GROUP_SIZE);
         let max_group = usize::from_ne_bytes(mg[..8].try_into().unwrap());
+        let cu = device_info_bytes(a, device, CL_DEVICE_MAX_COMPUTE_UNITS);
+        let compute_units = cu.get(..4).map_or(1, |b| u32::from_ne_bytes(b.try_into().unwrap())).max(1);
         let mut e = 0;
         let context = unsafe { (a.create_context)(std::ptr::null_mut(), 1, &device, std::ptr::null_mut(), std::ptr::null_mut(), &mut e) };
         check("clCreateContext", e)?;
@@ -453,7 +458,7 @@ impl ClDevice {
         let max_alloc = u64::from_ne_bytes(ma[..8].try_into().unwrap());
         let (mut width, mut groups) = lanes(a, device);
         // Heap buffers first: memory wrapped in place (a block, a mapped tape) is read through one.
-        let probe = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, groups, width, base_align, max_alloc, usm: None, synced: false, dot: None, units: None }));
+        let probe = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced: false, dot: None, units: None }));
         // A driver whose kernels' writes reach the host's pages only through a map is made current at each
         // submission's edges (`synced`); a device's own memory holding a buffer while it computes is not a copy (0353).
         // `RERAIL_OPENCL_SYNCED=1` takes this path on any device (its tests on a driver that needs no map).
@@ -469,12 +474,12 @@ impl ClDevice {
         drop(probe);
         let dot = dots(a, device, groups);
         let units = units(a, device, groups, width);
-        let d = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, groups, width, base_align, max_alloc, usm: None, synced, dot, units }));
+        let d = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced, dot, units }));
         if synced {
             return Ok(d);
         }
         let Some(usm) = usm(a, platform, device) else { return Ok(d) };
-        let with = ClDevice(Arc::new(DeviceInner { device, context, name, max_group, groups, width, base_align, max_alloc, usm: Some(usm), synced, dot, units }));
+        let with = ClDevice(Arc::new(DeviceInner { device, context, name, max_group, compute_units, groups, width, base_align, max_alloc, usm: Some(usm), synced, dot, units }));
         // Without the check's pass its buffers stay the heap's, with no address (one context; nothing releases it).
         if let Err(e) = with.follows_addresses() {
             eprintln!("rerail-device: {e}: OpenCL buffers without addresses");
@@ -616,6 +621,12 @@ impl ClDevice {
     /// The alignment, in bytes, of a buffer's region bound as an argument (a sub-buffer's origin).
     pub fn base_align(&self) -> u64 {
         self.0.base_align
+    }
+
+    /// The groups of `threads` threads the device holds at once, as near as OpenCL tells (it has no occupancy query):
+    /// each compute unit holding 2048 threads' groups, at most 32. What the re-dispatcher launches (decision 0731).
+    pub fn resident(&self, threads: usize) -> u64 {
+        u64::from(self.0.compute_units) * (2048 / threads.max(1)).clamp(1, 32) as u64
     }
 
     /// The largest threadgroup, and so the emulated SIMD group's scratch (`UKL_TG_MAX`).
@@ -1040,7 +1051,7 @@ impl ClComputeFunctionLibrary {
         // An `RWLOCAL` row is a `__local` argument here, sized at the launch, not an offset.
         let local: Vec<bool> = {
             let fields = crate::rows::split_top(&text);
-            fields.chunks(4).filter(|r| matches!(r[0], "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL")).map(|r| r[0] == "RWLOCAL").collect()
+            fields.chunks(4).filter(|r| matches!(r[0], "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL" | "LOCAL")).map(|r| matches!(r[0], "RWLOCAL" | "LOCAL")).collect()
         };
         Ok(ClComputeFunction {
             kernel: Arc::new(Mutex::new(kernel)),
@@ -1589,13 +1600,17 @@ impl ClBindContext<'_> {
         self.used.extend(buffer.address());
     }
 
-    /// OpenCL 1.2 has no indirect launch: `max_groups` are launched, and those past the counts return first (the
-    /// shim's `__ukl_groups`), so the kernel runs on the grid the counts give, with no host read of them.
+    /// OpenCL 1.2 has no indirect launch: the re-dispatcher (decision 0674): the groups the device holds at once
+    /// (`ClDevice::resident`, at most `max_groups`) are launched, and each runs the virtual groups below the counts
+    /// (the shim's `__ukl_groups`), with no host read of them.
     pub fn launch_indirect(&mut self, groups: &ClBuffer, offset: u64, max_groups: &[u64], block: &[u64]) -> Result<(), String> {
         let n = self.function.param_sizes.len();
         self.params[n] = Some(Param::Buffer(groups.clone()));
         self.params[n + 1] = Some(Param::Bytes(((offset / 4) as u32).to_ne_bytes().to_vec()));
-        self.launch(max_groups, block)
+        let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1);
+        let threads = (d(block, 0) * d(block, 1) * d(block, 2)) as usize;
+        let launched = [self.function.device.resident(threads).min(d(max_groups, 0)), d(max_groups, 1), d(max_groups, 2)];
+        self.launch(&launched, block)
     }
 
     pub fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String> {
@@ -1655,6 +1670,38 @@ impl ClBindContext<'_> {
 mod tests {
     use super::*;
 
+    /// A measurement aid: each OpenCL GPU's versions and what it says of device-side enqueue (OpenCL 2.0's queue on
+    /// the device, 3.0's `CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES`: optional there).
+    #[test]
+    #[ignore = "a probe of the host's OpenCL devices, not a check"]
+    fn opencl_devices_device_enqueue() {
+        let Ok(a) = api() else { return };
+        let mut np = 0u32;
+        unsafe { (a.get_platform_ids)(0, std::ptr::null_mut(), &mut np) };
+        let mut platforms = vec![std::ptr::null_mut(); np as usize];
+        unsafe { (a.get_platform_ids)(np, platforms.as_mut_ptr(), std::ptr::null_mut()) };
+        let word = |v: Vec<u8>| -> u64 { let mut w = [0u8; 8]; w[..v.len().min(8)].copy_from_slice(&v[..v.len().min(8)]); u64::from_ne_bytes(w) };
+        for p in platforms {
+            let mut nd = 0u32;
+            if unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, 0, std::ptr::null_mut(), &mut nd) } != CL_SUCCESS {
+                continue;
+            }
+            let mut ds = vec![std::ptr::null_mut(); nd as usize];
+            unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, nd, ds.as_mut_ptr(), std::ptr::null_mut()) };
+            for d in ds {
+                eprintln!(
+                    "OPENCL {} | {} | C {} | enqueue caps {:#x} | queue on device max {} | device queues max {}",
+                    device_info_string(a, d, CL_DEVICE_NAME),
+                    device_info_string(a, d, CL_DEVICE_VERSION),
+                    device_info_string(a, d, 0x103D),
+                    word(device_info_bytes(a, d, 0x1070)),
+                    word(device_info_bytes(a, d, 0x1052)),
+                    word(device_info_bytes(a, d, 0x1054)),
+                );
+            }
+        }
+    }
+
     /// A kernel of `text` compiled for the OpenCL device, apart from the process's device (these tests run whatever
     /// `RERAIL_GPU` is); none without an OpenCL GPU that shares the host's memory.
     fn compile(name: &str, text: &str) -> Option<(ClDevice, ClComputeFunctionLibrary)> {
@@ -1683,19 +1730,19 @@ typedef struct Args {
 } Args;
 UKL_REFLECT_STRUCT(Args, value)
 
-DEFINE_KERNEL2(t, t_write,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[1]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(t, t_write,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[1]",
+                  GID0,     uint32_t, i,    )
 {
     if (i == 0u)
         out[0] = out[0] * 10u + args.value;
 }
 
-DEFINE_KERNEL2(t, t_count,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[1]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(t, t_count,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[1]",
+                  GID0,     uint32_t, i,    )
 {
     if (i < args.value)
         ukl_atomic_add(&out[0], 1u);

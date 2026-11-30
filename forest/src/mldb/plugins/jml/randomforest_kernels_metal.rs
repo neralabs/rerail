@@ -9,6 +9,7 @@
 //! source on the shared device (`gpu::shared`) the first time it is asked for, once per process. Its functions,
 //! with their pipeline states and reflected arguments, are made once each.
 
+use crate::compute_kernel_grid::{GridComputeKernelSpecialization, GridComputeKernelTemplate};
 use crate::device::{ComputeFunction, ComputeFunctionLibrary};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -34,26 +35,26 @@ pub fn ukl_source(preprocess: rerail_ukl::Preprocess) -> Result<String, String> 
 /// The library's name in the registry.
 pub const LIBRARY_NAME: &str = "randomforest_kernels";
 
-/// The trainer's kernels (`randomforest_kernels_ukl.h`), in the order a tree's training runs them, then the
-/// forest's prediction and the feature space's columns.
-pub const KERNELS: [&str; 16] = [
-    "bagRowsKernel",
-    "rootWeightsKernel",
-    "decompressRowsKernel",
-    "testFeatureKernel",
-    "getPartitionSplitsKernel",
-    "bestPartitionSplitKernel",
-    "assignPartitionNumbersKernel",
-    "clearBucketsKernel",
-    "updatePartitionNumbersKernel",
-    "updateBucketsKernel",
-    "fixupBucketsKernel",
-    "predictForestKernel",
-    "numericBucketsKernel",
-    "markCodesKernel",
-    "categoricalBucketsKernel",
-    "packBucketsKernel",
-];
+/// The kernels as static declarations (decision 0731): each `UKL_DEFINE_KERNEL`'s rows and each
+/// `UKL_REFLECT_STRUCT`'s fields, as the build step read them from `randomforest_kernels_ukl.h`, in its order.
+pub mod declared {
+    include!(concat!(env!("OUT_DIR"), "/randomforest_kernels_declared.rs"));
+}
+
+/// Kernel `name` (its function's name), its template made from its declared rows and specialized against its
+/// function on the shared device (once).
+pub fn kernel(name: &str) -> Result<&'static GridComputeKernelSpecialization, String> {
+    static KS: OnceLock<Mutex<HashMap<String, &'static GridComputeKernelSpecialization>>> = OnceLock::new();
+    let mut ks = KS.get_or_init(Default::default).lock().unwrap();
+    if let Some(k) = ks.get(name) {
+        return Ok(k);
+    }
+    let d = declared::KERNELS.iter().find(|k| k.name == name).ok_or_else(|| format!("no kernel {name} is declared"))?;
+    let t = GridComputeKernelTemplate::from_declared(d, declared::STRUCTS)?;
+    let k: &'static GridComputeKernelSpecialization = Box::leak(Box::new(GridComputeKernelSpecialization::new(&t, function(name)?)?));
+    ks.insert(name.to_string(), k);
+    Ok(k)
+}
 
 /// The kernels' library, compiled on the shared device the first time it is asked for.
 pub fn library() -> Result<&'static ComputeFunctionLibrary, String> {
@@ -98,7 +99,7 @@ mod tests {
             eprintln!("no {} device: skipped", crate::device::backend());
             return;
         }
-        for name in KERNELS {
+        for name in declared::KERNELS.iter().map(|k| k.name) {
             let f = function(name).unwrap_or_else(|e| panic!("{e}"));
             #[cfg(target_os = "macos")]
             if let Some(f) = f.metal() {

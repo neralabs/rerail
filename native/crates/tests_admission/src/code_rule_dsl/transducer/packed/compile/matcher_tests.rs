@@ -450,9 +450,9 @@ fn metal_passes_skip_the_files_their_presence_rules_out() {
 fn with_block_kinds_cleared(tape: &TapeDoc, block: usize) -> TapeDoc {
     use rerail_tape_format::f16::{Tape16, Tape16Z};
     let mut bytes = tape.image.to_bytes().expect("the tape's stored bytes");
-    let presence = match Tape16::from_bytes(bytes.clone()) {
+    let presence = match Tape16::from_bytes(std::sync::Arc::new(bytes.clone())) {
         Ok(t) => t.presence_bytes().map(<[u8]>::len),
-        Err(_) => Tape16Z::from_bytes(bytes.clone()).expect("a format 16 or 16z tape").presence_bytes().map(<[u8]>::len),
+        Err(_) => Tape16Z::from_bytes(std::sync::Arc::new(bytes.clone())).expect("a format 16 or 16z tape").presence_bytes().map(<[u8]>::len),
     };
     let at = bytes.len() - presence.expect("the tape's presence");
     let word = |o: usize| u32::from_le_bytes(bytes[at + o..at + o + 4].try_into().unwrap()) as usize;
@@ -2072,7 +2072,7 @@ fn the_waves_labels_on_metal_are_the_cpus() {
     let cpu = wave.labelled(&tapes, &active).unwrap();
     // With the root records from every node, as the engine's demand runs them (`waves::matches`).
     let programs = wave.programs();
-    let every: Vec<Vec<u32>> = tapes.iter().map(|tape| (0..tape.transducer_len() as u32).collect()).collect();
+    let every: Vec<rerail_tape_format::Vector<u32>> = tapes.iter().map(|tape| (0..tape.transducer_len() as u32).collect()).collect();
     let jobs = crate::code_rule_dsl::transducer::packed::RootJobs { programs: programs.iter().collect(), starts: vec![every; programs.len()] };
     drop(std::mem::take(&mut *crate::code_rule_dsl::prof::stages()));
     // The evaluation's launches, by kernel, from its ledger (decision 0540).

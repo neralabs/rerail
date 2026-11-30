@@ -251,7 +251,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_INNER_PARAMETER_NLANES(Type) const Type
 #define GEN_INNER_PARAMETER_SHARED(Type) __local Type *
 
-#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name
+#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) __UKL_UNLESS_FACT(Access)(CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name)
 
 #define PASS_INNER_ARG_RWBUFFER(Type, Name) Name
 #define PASS_INNER_ARG_ROBUFFER(Type, Name) Name
@@ -391,14 +391,14 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
 #define __UKL_CAT(a, b) __UKL_CAT_I(a, b)
 #define __UKL_CAT_I(a, b) a ## b
 #define __UKL_SELECTED(Name) __UKL_IS_PROBE(__UKL_CAT(__UKL_ONLY_, Name))
-#define DEFINE_KERNEL2(Library, Name, ...) __UKL_CAT(__UKL_KERNEL_, __UKL_SELECTED(Name))(Library, Name, __VA_ARGS__)
+#define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_CAT(__UKL_KERNEL_, __UKL_SELECTED(Name))(Library, Name, __VA_ARGS__)
 #define __UKL_KERNEL_0(Library, Name, ...) \
     static void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) __UKL_PARAMS )
-#define __UKL_KERNEL_1(Library, Name, ...) __UKL_DEFINE_KERNEL2(Library, Name, __VA_ARGS__)
+#define __UKL_KERNEL_1(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
 #else
-#define DEFINE_KERNEL2(Library, Name, ...) __UKL_DEFINE_KERNEL2(Library, Name, __VA_ARGS__)
+#define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
 #endif
-#define __UKL_DEFINE_KERNEL2(Library, Name, ...) \
+#define __UKL_DEFINE_KERNEL(Library, Name, ...) \
     __UKL_KERNEL_INFO(Name, __VA_ARGS__) \
     static void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) __UKL_PARAMS ); \
     __kernel __UKL_SG_ATTR void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ) ) \

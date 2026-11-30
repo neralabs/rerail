@@ -696,11 +696,16 @@ pub fn msl<'a>(source: &'a str, name: &str) -> Result<std::borrow::Cow<'a, str>,
 /// `source` prepared for the Metal tier `target` (decision 0645), as `msl` prepares it for the device's.
 #[cfg(target_os = "macos")]
 pub fn msl_for<'a>(target: &str, source: &'a str, name: &str) -> Result<std::borrow::Cow<'a, str>, String> {
+    // Only what the kernels reach is defined: a library's every read is in the text, and the front end parses and
+    // checks each body it is given, in each unit of a split (`rerail_ukl::split`). A measurement aid:
+    // `RERAIL_METAL_REACH=off` compiles every body, as before.
+    let reach = |t: &str| if std::env::var("RERAIL_METAL_REACH").is_ok_and(|v| v == "off") { t.to_owned() } else { rerail_ukl::split::kernels_reached_only(t) };
     if !rerail_ukl::takes_library(source) {
-        return Ok(std::borrow::Cow::Borrowed(source));
+        return Ok(std::borrow::Cow::Owned(reach(source)));
     }
     let target = rerail_ukl::Target::named(target).ok_or_else(|| format!("{name}: no target {target}"))?;
-    rerail_ukl::metal_source(&target, name, source).map(std::borrow::Cow::Owned).map_err(|e| format!("{name}: {e}"))
+    let text = rerail_ukl::metal_source(&target, name, source).map_err(|e| format!("{name}: {e}"))?;
+    Ok(std::borrow::Cow::Owned(reach(&text)))
 }
 
 /// The function constant's declaration as Metal's front end reads it (`UKL_CONSTANT_U32`, `ukl/backend.h`).
@@ -1332,7 +1337,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("rerail-air-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let plain = "#include <ukl/backend.h>\nDEFINE_KERNEL2(air, air_tier_test, RWBUFFER, uint32_t, o, \"[n]\", GID0, uint32_t, i, ) { o[i] = i * 7u; }\n";
+        let plain = "#include <ukl/backend.h>\nUKL_DEFINE_KERNEL(air, air_tier_test, RWBUFFER, uint32_t, o, \"[n]\", GID0, uint32_t, i, ) { o[i] = i * 7u; }\n";
         let matrix = format!("#include <ukl/matrix.h>\n{plain}");
         for (source, same) in [(plain.to_owned(), true), (matrix, false)] {
             let own = msl_for("apple10", &source, "air_tier_test").unwrap().into_owned();
@@ -1407,7 +1412,7 @@ kernel void kernels_constant_split_test(device uint* out [[buffer(0)]], uint i [
         if super::super::shared::get().is_none() || store_dir().is_none() {
             return;
         }
-        let source = "#include <ukl/backend.h>\nDEFINE_KERNEL2(store, kernels_store_test, RWBUFFER, uint32_t, o, \"[n]\", GID0, uint32_t, i, ) { o[i] = i * 3u; }\n";
+        let source = "#include <ukl/backend.h>\nUKL_DEFINE_KERNEL(store, kernels_store_test, RWBUFFER, uint32_t, o, \"[n]\", GID0, uint32_t, i, ) { o[i] = i * 3u; }\n";
         let name = "kernels_store_test";
         let _ = function(source, name, None);
         assert!(archive_path(&Key::of(source, name, None)).is_some(), "its archive is in the store");

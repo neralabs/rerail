@@ -19,13 +19,13 @@ const KERNEL: &str = r#"
 UKL_INLINE uint32_t tape_global(DocView d,uint32_t i){return i==TAPE_NONE?TAPE_NONE:d.node_base+i;}
 typedef struct Conformance { uint32_t count; uint32_t pad; } Conformance;
 UKL_REFLECT_STRUCT(Conformance, count, pad)
-DEFINE_KERNEL2(tape_tests, tape_conformance,
-               ROBUFFER, DocView,  docs,    "[documents]",
-               ROBUFFER, uint32_t, nodeDoc, "[count]",
-               RWBUFFER, uint32_t, out,     "[count * 12]",
-               ROBUFFER, uint8_t,  chunk,   "[slab]",
-               ARGS,     Conformance, args, ,
-               GID0,     uint32_t, g,       )
+UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
+                  ROBUFFER, DocView,  docs,    "[documents]",
+                  ROBUFFER, uint32_t, nodeDoc, "[count]",
+                  RWBUFFER, uint32_t, out,     "[count * 12]",
+                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  ARGS,     Conformance, args, ,
+                  GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
  UKL_GLOBAL const uint8_t* s=chunk;
@@ -162,8 +162,8 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
 /// `DEEP_WORDS` words (a define), so the driver gives it a stack of that size.
 const DIAG: &str = r#"
 #include <ukl/backend.h>
-DEFINE_KERNEL2(diag, touch, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, ) { o[g] = g; }
-DEFINE_KERNEL2(diag, deep, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(diag, touch, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, ) { o[g] = g; }
+UKL_DEFINE_KERNEL(diag, deep, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, )
 {
     uint32_t s[DEEP_WORDS];
     for (uint32_t i = 0u; i < DEEP_WORDS; i++) s[(i * 7u + g) % DEEP_WORDS] = i ^ g;

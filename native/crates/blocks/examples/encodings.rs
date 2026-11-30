@@ -182,16 +182,16 @@ UKL_INLINE uint32_t unpack(UKL_GLOBAL const uint32_t* w, uint32_t i, uint32_t bi
     uint32_t hi = sh == 0u ? 0u : (w[k + 1u] << (32u - sh));
     return (lo | hi) & ((1u << bits) - 1u);
 }
-DEFINE_KERNEL2(enc, scan_plain, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
-               GID0, uint32_t, i, , LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, scan_plain, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
+                  GID0, uint32_t, i, , LID0, uint32_t, lid, )
 {
     uint32_t s = 0u, t = a.n / 16u;
     for (uint32_t r = 0u; r < 16u; r++) s += v[i + r * t];
     s = ukl_sg_sum(s __UKL_ARGS);
     if (LANE == 0u) ukl_atomic_add(out, s);
 }
-DEFINE_KERNEL2(enc, scan_packed, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
-               GID0, uint32_t, i, , LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, scan_packed, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
+                  GID0, uint32_t, i, , LID0, uint32_t, lid, )
 {
     uint32_t s = 0u, t = a.n / 16u;
     for (uint32_t r = 0u; r < 16u; r++) s += unpack(v, i + r * t, a.bits);
@@ -201,8 +201,8 @@ DEFINE_KERNEL2(enc, scan_packed, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_
 // `BITS` compiled in: a thread decodes a group of 32 values, which is exactly BITS aligned 32-bit words, each
 // loaded once; the shifts are constants after unrolling. Group g's words are interleaved across threads
 // (word k of group g at k * groups + g), so a SIMD group's loads are coalesced.
-DEFINE_KERNEL2(enc, scan_group, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
-               GID0, uint32_t, g, , LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, scan_group, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
+                  GID0, uint32_t, g, , LID0, uint32_t, lid, )
 {
     uint32_t groups = a.n / 32u;
     uint32_t s = 0u, mask = (1u << BITS) - 1u;
@@ -219,8 +219,8 @@ DEFINE_KERNEL2(enc, scan_group, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t
 // Packing (frame of reference): the column's minimum and maximum first (`t` threads in the grid), then each
 // thread packs one group of 32 values, `PB` bits each (compiled in), into exactly PB words: no word is shared
 // between threads, so no atomics.
-DEFINE_KERNEL2(enc, minmax, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, mm, "[2]", ARGS, P, a, ,
-               GID0, uint32_t, i, , LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, minmax, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, mm, "[2]", ARGS, P, a, ,
+                  GID0, uint32_t, i, , LID0, uint32_t, lid, )
 {
     uint32_t lo = 0xFFFFFFFFu, hi = 0u;
     for (uint32_t j = i; j < a.n; j += a.t) { uint32_t x = v[j]; lo = umin(lo, x); hi = umax(hi, x); }
@@ -240,19 +240,19 @@ UKL_INLINE void pack_group(UKL_GLOBAL const uint32_t* v, uint32_t base, uint32_t
     }
 }
 // The CPU's layout: group g's words at g * PB (the same bit stream as 64-bit words).
-DEFINE_KERNEL2(enc, pack_seq, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, , GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(enc, pack_seq, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, , GID0, uint32_t, g, )
 {
     pack_group(v, g * 32u, a.n, a.lo, w + g * PB, 1u);
 }
 // The scan's layout: word k of group g at k * groups + g (`t`: the groups), so a SIMD group's stores are coalesced.
-DEFINE_KERNEL2(enc, pack_inter, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, , GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(enc, pack_inter, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, , GID0, uint32_t, g, )
 {
     pack_group(v, g * 32u, a.n, a.lo, w + g, a.t);
 }
 // Loads coalesced through threadgroup memory: 64 threads load their 64 groups (8 KB, rows padded to 33 words so
 // a thread's reads fall in distinct banks), then each packs its own.
-DEFINE_KERNEL2(enc, pack_tg, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, ,
-               SHARED, uint32_t, vals, 2112, GID0, uint32_t, g, , LID0, uint32_t, l, , TGID0, uint32_t, tg, )
+UKL_DEFINE_KERNEL(enc, pack_tg, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, ,
+                  SHARED, uint32_t, vals, 2112, GID0, uint32_t, g, , LID0, uint32_t, l, , TGID0, uint32_t, tg, )
 {
     uint32_t base = tg * 64u * 32u;
     for (uint32_t r = 0u; r < 32u; r++) {
@@ -282,8 +282,8 @@ UKL_INLINE uint32_t line_at(uint32_t j, uint32_t v0, uint32_t sh, uint32_t sl) {
 }
 // The statistics a choice needs, in one read, as threadgroup partials the host folds: the range, the runs that
 // start (a value unlike the one before it), and the residuals' range. `t` threads in the grid.
-DEFINE_KERNEL2(enc, stats, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, int32_t, part, "[groups * 5]", ARGS, P, a, ,
-               SHARED, uint32_t, s, 1280, GID0, uint32_t, i, , LID0, uint32_t, lid, , TGID0, uint32_t, tg, )
+UKL_DEFINE_KERNEL(enc, stats, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, int32_t, part, "[groups * 5]", ARGS, P, a, ,
+                  SHARED, uint32_t, s, 1280, GID0, uint32_t, i, , LID0, uint32_t, lid, , TGID0, uint32_t, tg, )
 {
     uint32_t lo = 0xFFFFFFFFu, hi = 0u, runs = 0u;
     int32_t rlo = 0x7FFFFFFF, rhi = -0x7FFFFFFF;
@@ -314,7 +314,7 @@ DEFINE_KERNEL2(enc, stats, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, int32_t, part
     }
 }
 // LINE: each thread packs one group of 32 residuals (less their minimum) into PB words, as PACK's groups.
-DEFINE_KERNEL2(enc, pack_line, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, , GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(enc, pack_line, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, w, "[n]", ARGS, P, a, , GID0, uint32_t, g, )
 {
     uint32_t cur = 0u, have = 0u, k = 0u;
     UKL_GLOBAL uint32_t* o = w + g * PB;
@@ -333,8 +333,8 @@ UKL_INLINE uint32_t starts_in(UKL_GLOBAL const uint32_t* v, uint32_t g, uint32_t
     for (uint32_t r = 0u; r < 32u; r++) { uint32_t j = g * 32u + r; c += (j < n && (j == 0u || v[j] != v[j - 1u])) ? 1u : 0u; }
     return c;
 }
-DEFINE_KERNEL2(enc, run_counts, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, counts, "[m]", ARGS, P, a, ,
-               SHARED, uint32_t, s, 256, GID0, uint32_t, g, , LID0, uint32_t, lid, , TGID0, uint32_t, tg, )
+UKL_DEFINE_KERNEL(enc, run_counts, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, counts, "[m]", ARGS, P, a, ,
+                  SHARED, uint32_t, s, 256, GID0, uint32_t, g, , LID0, uint32_t, lid, , TGID0, uint32_t, tg, )
 {
     uint32_t c = ukl_sg_sum(starts_in(v, g, a.n) __UKL_ARGS);
     if (LANE == 0u) s[lid / UKL_SIMD_WIDTH] = c;
@@ -342,8 +342,8 @@ DEFINE_KERNEL2(enc, run_counts, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t
     if (lid == 0u) { uint32_t t = 0u; for (uint32_t k = 0u; k < SGS; k++) t += s[k]; counts[tg] = t; }
 }
 // 2. Their exclusive prefix sum, by one threadgroup of 256 threads, each over `per` consecutive counts.
-DEFINE_KERNEL2(enc, scan_counts, RWBUFFER, uint32_t, counts, "[m]", ARGS, P, a, ,
-               SHARED, uint32_t, s, 256, LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, scan_counts, RWBUFFER, uint32_t, counts, "[m]", ARGS, P, a, ,
+                  SHARED, uint32_t, s, 256, LID0, uint32_t, lid, )
 {
     uint32_t m = a.m, per = (m + TG - 1u) / TG, from = lid * per, to = umin(from + per, m);
     uint32_t mine = 0u;
@@ -363,9 +363,9 @@ UKL_INLINE void put(UKL_GLOBAL uint32_t* w, uint64_t at, uint32_t x, uint32_t bi
 }
 // 3. Each thread finds its first run (its threadgroup's offset, and the runs of the groups before it in the
 // threadgroup), then writes each run that starts in its group: the value less the minimum, and the position.
-DEFINE_KERNEL2(enc, run_write, ROBUFFER, uint32_t, v, "[n]", ROBUFFER, uint32_t, offs, "[m]", RWBUFFER, uint32_t, data, "[words]",
-               RWBUFFER, uint32_t, runs, "[words]", ARGS, P, a, , SHARED, uint32_t, s, 256,
-               GID0, uint32_t, g, , LID0, uint32_t, lid, , TGID0, uint32_t, tg, )
+UKL_DEFINE_KERNEL(enc, run_write, ROBUFFER, uint32_t, v, "[n]", ROBUFFER, uint32_t, offs, "[m]", RWBUFFER, uint32_t, data, "[words]",
+                  RWBUFFER, uint32_t, runs, "[words]", ARGS, P, a, , SHARED, uint32_t, s, 256,
+                  GID0, uint32_t, g, , LID0, uint32_t, lid, , TGID0, uint32_t, tg, )
 {
     uint32_t c = starts_in(v, g, a.n);
     uint32_t r = ukl_sg_exclusive_sum(c, LANE __UKL_ARGS);
@@ -384,14 +384,14 @@ DEFINE_KERNEL2(enc, run_write, ROBUFFER, uint32_t, v, "[n]", ROBUFFER, uint32_t,
     }
 }
 UKL_INLINE uint32_t at(uint32_t i, uint32_t n) { return (i * 2654435761u) % n; }
-DEFINE_KERNEL2(enc, gather_plain, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
-               GID0, uint32_t, i, , LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, gather_plain, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
+                  GID0, uint32_t, i, , LID0, uint32_t, lid, )
 {
     uint32_t s = ukl_sg_sum(v[at(i, a.n)] __UKL_ARGS);
     if (LANE == 0u) ukl_atomic_add(out, s);
 }
-DEFINE_KERNEL2(enc, gather_packed, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
-               GID0, uint32_t, i, , LID0, uint32_t, lid, )
+UKL_DEFINE_KERNEL(enc, gather_packed, ROBUFFER, uint32_t, v, "[n]", RWBUFFER, uint32_t, out, "[1]", ARGS, P, a, ,
+                  GID0, uint32_t, i, , LID0, uint32_t, lid, )
 {
     uint32_t s = ukl_sg_sum(unpack(v, at(i, a.n), a.bits) __UKL_ARGS);
     if (LANE == 0u) ukl_atomic_add(out, s);

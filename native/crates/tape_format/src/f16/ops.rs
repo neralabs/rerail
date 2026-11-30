@@ -886,13 +886,13 @@ typedef struct ReplayArgs {
 } ReplayArgs;
 UKL_REFLECT_STRUCT(ReplayArgs, n, pad)
 
-DEFINE_KERNEL2(writer, replay,
-               ARGS,     ReplayArgs, args, ,
-               RWBUFFER, uint8_t,    r,    "[bytes]",
-               ROBUFFER, uint64_t,   c,    "[calls]",
-               ROBUFFER, uint64_t,   jobs, "[3 * n]",
-               RWBUFFER, uint32_t,   out,  "[n]",
-               GID0,     uint32_t,   id,   )
+UKL_DEFINE_KERNEL(writer, replay,
+                  ARGS,     ReplayArgs, args, ,
+                  RWBUFFER, uint8_t,    r,    "[bytes]",
+                  ROBUFFER, uint64_t,   c,    "[calls]",
+                  ROBUFFER, uint64_t,   jobs, "[3 * n]",
+                  RWBUFFER, uint32_t,   out,  "[n]",
+                  GID0,     uint32_t,   id,   )
 {
     if (id >= args.n)
         return;
