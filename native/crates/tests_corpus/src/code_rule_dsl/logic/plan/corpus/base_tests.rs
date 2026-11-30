@@ -2175,6 +2175,8 @@ targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), no
 /// `kind` unbound, so `kind` is the view, not rows made on demand for the tested nodes.
 #[test]
 fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::value_bit_tests;
     let sources: Vec<(String, String)> = (0..80).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
@@ -2208,6 +2210,8 @@ kinds(k) :- kind(_, k).
 /// identifiers by name, those named `hit`, and the pairs of lines that name one identifier.
 #[test]
 fn node_texts_read_as_term_atoms_give_the_texts_rows() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::node_text_term_atoms;
     let names = ["alpha", "hit", "beta", "hit", "gamma_long_enough_to_pass_the_inline_bound_of_text", "alpha"];
     let source: String = names.iter().map(|n| format!("{n}\n")).collect();
@@ -2410,6 +2414,8 @@ fn within_pairs_in_batches_give_each_pairs_rows() {
     // program, 08e90dd9bf).
     let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
+    // The scalar joins' keyed batches are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let body: String = (0..100).map(|i| format!("def f{i}(a):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
     let (dir_off, dir_on) = (corpus("within-pairs-off", &[("a.py", body.as_str())]), corpus("within-pairs-on", &[("a.py", body_on.as_str())]));

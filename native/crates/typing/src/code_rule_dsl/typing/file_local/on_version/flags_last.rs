@@ -103,6 +103,14 @@ impl<'v> Program<'v> {
                 Ok(None) => {}
                 Ok(Some(a)) if a.cone.iter().any(|r| taken.contains(r)) => drop(a),
                 Ok(Some(a)) => {
+                    // Its rows are picked in the cross-file part by their document's value: a selected relation holding a
+                    // node would carry it there (decision 0677). Left to the split, a flag of names its files read is a
+                    // stage's (decision 0709), read in each file.
+                    let noded: Vec<&str> = a.selected.iter().map(|(r, _)| r.as_str()).filter(|r| self.f.columns(r).is_some_and(|c| c.iter().any(|(_, t)| *t == "node"))).collect();
+                    if !noded.is_empty() {
+                        last.refused.insert(flag.to_owned(), format!("not applied last: {} hold nodes, which its pick in the cross-file part would carry across (decision 0677)", noded.join(", ")));
+                        continue;
+                    }
                     // Taken alone, it makes no crossing the split refuses.
                     let alone = Program::without(self.v, self.f, &BTreeSet::from([flag.to_owned()])).split(None, None);
                     let made: Vec<&String> = alone.crossings.keys().filter(|c| !whole.crossings.contains_key(*c)).collect();

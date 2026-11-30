@@ -2859,6 +2859,91 @@ mod pack_split_tests {
         found
     }
 
+    /// The W benchmark's `def_property_at(id, s)` over `inventory`'s nodes, reduced from its program: a relation of
+    /// names each of whose rows is one file's, with no document column. Its rules read `ast()` patterns' nodes, which
+    /// the split counted cross-file before staging lowered them (decision 0709 §1a): nothing above them was staged,
+    /// the deferred join's pass rewrote `def_property_at` in the cross part, and the split refused what it made there.
+    /// With the patterns placed by their documents, `property`'s chain is staged and the program runs as written: no
+    /// refusal, `def_property_at` with no document column.
+    #[test]
+    fn a_relation_of_names_over_ast_patterns_runs_with_no_document_column() {
+        let program = r#".decl dl_doc(d: number, path: symbol)
+dl_doc(d, p) :- doc(d, p, _).
+.decl start(n: node, s: number)
+.decl dl_path_module(d: number, m: symbol)
+dl_path_module(d, m) :- dl_doc(d, p), s = @rx_replace(p, "/__init__\\.py$|\\.py$", ""), m = @replace(s, "/", ".").
+.decl finding(category: symbol, symbol: symbol, n: node)
+.output finding
+.decl raw_function(f: node, name: symbol)
+.decl raw_function_class(f: node, class: symbol)
+.decl raw_class(c: node, name: symbol)
+raw_class(c, name) :- ast(d, c, {"language": "python", "syntax": "valid", "rule": {"all": [{"kind": "class_definition"}, {"has": {"pattern": "$NAME", "stopBy": "neighbor", "field": "name"}}, {"has": {"pattern": "$BODY", "stopBy": "neighbor", "field": "body"}}]}}, NAME: n), text(n, name).
+.decl inventory(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+inventory(id, f, d, name, "method", m, fq) :- raw_function(f, name), raw_function_class(f, c), docof(f, d), dl_path_module(d, m),
+    q = @dot(c, name), id = @concat(m, "::", q), fq = @dot(m, q).
+inventory(id, c, d, name, "class", m, fq) :- raw_class(c, name), docof(c, d), dl_path_module(d, m),
+    id = @concat(m, "::", name), fq = @dot(m, name).
+.decl def_at(id: symbol, d: number, s: number, x: node)
+.decl def_property_at(id: symbol, s: number)
+def_property_at(id, s) :- inventory(id, x, _, _, _, _, _), start(x, s), property_like(x).
+.decl declarations(id: symbol, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol, s: number)
+.decl property_like(x: node)
+.decl dead_traits(id: symbol, d: number, name: symbol, kind: symbol, module: symbol, base_name: symbol, s: number)
+.decl property(id: symbol)
+property(id) :- declarations(id, d, _, _, _, _, s), def_property_at(id, s).
+.decl kept(id: symbol)
+kept(id) :- dead_traits(id, _, _, k, _, _, _), k != "class", property(id).
+.decl high_confidence(id: symbol, d: number, name: symbol, kind: symbol, s: number)
+high_confidence(id, d, n, k, s) :- dead_traits(id, d, n, k, _, _, s), !kept(id).
+.decl outside_browser(d: number)
+finding("high_confidence_functions", id, x) :- high_confidence(id, d, _, k, s), k != "class", outside_browser(d), def_at(id, d, s, x).
+start(n, s) :- node(_, n, _, s, _).
+property_like(x) :- raw_function(x, _).
+raw_function(f, name) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, name).
+raw_function_class(f, c) :- raw_function(f, _), raw_class(k, c), field(k, "body", b), child(b, f, _).
+declarations(id, d, n, k, m, fq, s) :- inventory(id, x, d, n, k, m, fq), start(x, s).
+dead_traits(id, d, n, k, m, n, s) :- declarations(id, d, n, k, m, _, s).
+def_at(id, d, s, x) :- inventory(id, x, d, _, _, _, _), start(x, s).
+outside_browser(d) :- dl_doc(d, _).
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.py"), "class A:\n    @property\n    def f(self):\n        return 1\n").unwrap();
+        let rules = dir.path().join("rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(rules.join("idc.rerail"), program).unwrap();
+        super::logic_command(&[rules.display().to_string(), root.display().to_string(), dir.path().join("out").display().to_string()]).unwrap();
+    }
+
+    /// A finding no file places (a gate at a written-out path, whose body reads no file) does not take a program's
+    /// findings at nodes to the cross part (decision 0727, `file_local::Locate`): `violation`'s rules that name their
+    /// document are located (`violation_at`) in their files, and the gate's stays with `violation`, moved to the cross
+    /// part. Before, the gate's rule blocked all of `violation`, which was moved whole, and with a guest read (findings
+    /// placed through a string) the cross part read `rr_placed_line`, a per-file relation of nodes (PHA000).
+    #[test]
+    fn a_finding_no_file_places_leaves_the_findings_at_nodes_in_their_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("gate.rerail");
+        std::fs::write(
+            &policy,
+            r#".policy "t:gate-beside-nodes" revision 1
+.language python
+.mode block
+.scope dirs "impl"
+.scope tests false
+.violation Hit(at: node) "a call"
+Hit(n) :- kind(n, "call"), !guest_of(n, _).
+.violation Gate(at: node) "the gate"
+Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
+"#,
+        )
+        .unwrap();
+        let found = findings_of_all(&[policy.to_str().unwrap()], &[("impl/a.py", "f()\n"), ("impl/b.py", "x = 1\ng()\n"), ("tests/c.py", "h()\n")]);
+        let got: Vec<(&str, &str, i64)> = found.iter().map(|(c, p, l, _)| (c.as_str(), p.as_str(), *l)).collect();
+        assert_eq!(got, [("Gate", "scripts/gate.py", 1), ("Hit", "impl/a.py", 1), ("Hit", "impl/b.py", 2)], "{found:#?}");
+    }
+
     /// plan-helpers-allowlist finds what its linter finds (scripts/lint_plan_helpers_allowlist.py, decision 0692): a
     /// name's helper is the latest write in its own file (the linter's map is one per file: `a.py` and `b.py` write `h`
     /// at the same visit index, each a helper of its own, and neither's `fetch` takes the other's), and a private or
@@ -3070,12 +3155,13 @@ mod pack_split_tests {
         let got: Vec<(&str, &str, i64, &str)> =
             found.iter().map(|(c, p, l, m)| (c.as_str(), p.as_str(), *l, m.split(". ").next().unwrap_or(""))).collect();
         // record's first write, fetch's query; lock's bare callers are views.py's zed (line 16) and other.py's alpha (line
-        // 17): alpha's def comes first by name, where the least line was zed's.
+        // 17): alpha's def comes first by name, where the least line was zed's. A select_for_update named by its caller is
+        // `SelectForUpdateOutsideAtomicCalled`, whose caller's place is a node path (df504b3dad, decision 0727).
         assert_eq!(
             got,
             [
                 ("GetHandlerWritesVia", "shop/views.py", 6, "`detail` answers a safe method (GET/HEAD) but writes to the database in `record()`, which it calls: `update()` at shop/services.py:5"),
-                ("SelectForUpdateOutsideAtomic", "shop/services.py", 15, "`select_for_update()` in `lock` runs outside transaction.atomic(): `alpha` calls it outside a transaction at shop/other.py:17"),
+                ("SelectForUpdateOutsideAtomicCalled", "shop/services.py", 15, "`select_for_update()` in `lock` runs outside transaction.atomic(): `alpha` calls it outside a transaction at shop/other.py:17"),
                 ("SyncOrmReached", "shop/views.py", 11, "`fetch()` runs a blocking ORM query (`get()` at shop/services.py:11) inside `async def`, where Django raises SynchronousOnlyOperation"),
             ],
             "{found:#?}"

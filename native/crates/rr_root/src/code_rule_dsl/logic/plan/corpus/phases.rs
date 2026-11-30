@@ -730,6 +730,9 @@ pub struct Staged {
     /// The exports a file-local rule reads at no probe (inside an aggregate, at no value it fixes, or with no node to
     /// place it): every row of each keys the readers' entries.
     pub whole: BTreeSet<String>,
+    /// The derived relations below the staged ones that the program left derives and reads too: the stage's run holds
+    /// them in its entries, and the program's chunks read them there (`calls::Shared`, decision 0734).
+    pub shared: BTreeSet<String>,
 }
 
 /// Whether `rel` is a stage's probe (`Staged::probes`): an output kept in a file's memo entry, not written out.
@@ -1112,7 +1115,47 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
                 // ancestors and matchers that tie their nodes (`nearest(c, f, dj_region_stop)` between a def and its
                 // call): without them a probe joined two nodes of no relation, and the split put it in the cross part
                 // (decision 0727).
-                let others: Vec<(usize, _)> = r.body().enumerate().filter(|(i, l)| *i != at && matches!(l.view(), Lit::Atom(a) if !a.neg() && !callable(v.rel_name(a.rel()))) || *i != at && matches!(l.view(), Lit::Nearest { .. } | Lit::Ast { .. })).collect();
+                let mut others: Vec<(usize, _)> = r.body().enumerate().filter(|(i, l)| *i != at && matches!(l.view(), Lit::Atom(a) if !a.neg() && !callable(v.rel_name(a.rel()))) || *i != at && matches!(l.view(), Lit::Nearest { .. } | Lit::Ast { .. })).collect();
+                // Another export's read, or a read of a relation the split keeps in the cross part, joins the probe
+                // only through the file's own rows: a variable it shares with them, directly or through the other reads
+                // that do. One that shares its values with this read alone (`reach_edges`' `hierarchy(o, c, _)`, a
+                // cross-file relation, beside the staged `declarations(c, …)`) fixed the read at every file's values: the
+                // probe was the file's rows times every class's base (51 M rows over `all`).
+                let is_export = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| {
+                    matches!(l.view(), Lit::Atom(o) if {
+                        let rel = v.rel_name(o.rel());
+                        probed(rel) || (!staging.split.local.contains(rel) && v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
+                    })
+                };
+                // A relation of constants (`constructor_hook("__init__")`, the program's facts; the run's options and
+                // settings; a relation derived from them alone) is no file's rows: it
+                // binds the same values in every file, and a probe keyed by it alone held every file's rows of the other
+                // reads in each chunk (`reach_edges`' `decl_class` probe: 4.4 M rows, 15 s of joins over `all`).
+                let own = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| {
+                    !is_export(l) && !matches!(l.view(), Lit::Atom(o) if {
+                        let rel = v.rel_name(o.rel());
+                        staging.split.constants.contains(rel)
+                            || crate::code_rule_dsl::typing::file_local::run_constant(&**v, rel)
+                            || (v.find(rel).and_then(|a| v.facts(a)).is_some_and(|f| !f.about()) && !v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
+                    })
+                };
+                let mut joined = bound_by(&mut others.iter().filter(|(_, l)| own(l)).map(|(_, l)| l));
+                let mut tied: Vec<bool> = others.iter().map(|(_, l)| own(l)).collect();
+                while let Some(k) = (0..others.len()).find(|&k| !tied[k] && bound_by(&mut std::iter::once(&others[k].1)).iter().any(|s| joined.contains(s))) {
+                    tied[k] = true;
+                    joined.extend(bound_by(&mut std::iter::once(&others[k].1)));
+                }
+                let mut keep = tied.iter();
+                others.retain(|_| *keep.next().unwrap_or(&true));
+                // Where the file's own rows fix a column of the read, the probe is keyed by what they fix alone: a
+                // further column, bound through other exports, multiplied it by their rows (`public_candidate`'s
+                // `decl_class(id, cn)`: the file's methods `id`, and through two `declarations` reads and `hierarchy`,
+                // every class `cn` of their module; 4.4 M rows over `all`, and placed in the cross part by `hierarchy`).
+                // The chain through other exports stays for a read the file's rows fix no column of (0677's `py_names`).
+                let own_bound = bound_by(&mut others.iter().filter(|(_, l)| own(l)).map(|(_, l)| l));
+                if a.args().any(|t| matches!(t, TermRef::Var(s) if own_bound.contains(&s))) {
+                    others.retain(|(_, l)| own(l));
+                }
                 let bound = bound_by(&mut others.iter().map(|(_, l)| l));
                 let tests = tests_over(&bound);
                 let other_names: Vec<String> = others.iter().map(|(_, l)| match l.view() {
@@ -1136,7 +1179,11 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
                 // An export its phase declares a key for (decision 0705, a setting) is keyed by its declaration where
                 // no located probe reads it: a probe of values alone is not made for it.
                 let declared = crate::code_rule_dsl::typing::file_local::setting_input(e);
-                let (false, false) = (in_agg, fixed.is_empty() || (node.is_none() && (others.is_empty() || declared))) else {
+                // Values the file's own rows give: one of the other reads is no export. Where every one is another
+                // export's (`pt_type_of_all`'s `pt_vpos_t(n)` and `pt_btype(v, t)`, staged), the values are every file's,
+                // and two reads sharing no variable gave their product (25 M rows for `pt_tv`'s): read whole.
+                let own_rows = others.iter().any(|(_, l)| own(l));
+                let (false, false) = (in_agg, fixed.is_empty() || (node.is_none() && (others.is_empty() || declared || !own_rows))) else {
                     whole.insert(read_name(e));
                     continue;
                 };
@@ -1205,13 +1252,43 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
         }
         b.finish().map_err(Error::Plan)?.0
     };
-    crate::code_rule_dsl::logic::profile::decision("staging", || format!("{name}: {} staged, {} relations below them; {} probes, {} exports read whole", exports.len(), below.len() - exports.len(), probes.len(), whole.len()));
+    crate::code_rule_dsl::logic::profile::decision("staging", || format!("{name}: {} staged, {} relations below them; {} probes, {} exports read whole ({})", exports.len(), below.len() - exports.len(), probes.len(), whole.len(),
+        probes.iter().map(|(_, e, cols)| format!("{e}@{}", cols.iter().map(usize::to_string).collect::<Vec<_>>().join("_"))).collect::<Vec<_>>().join(", ")));
     let mut held: Vec<HeldStage> = crate::code_rule_dsl::logic::profile::with_bound(|s: &Stages| {
         s.0.iter().map(|h| HeldStage { name: h.name.clone(), program: h.program.clone(), probes: h.probes.clone(), whole: h.whole.clone() }).collect()
     });
     held.push(HeldStage { name: name.clone(), program: stage, probes: probes.clone(), whole: whole.clone() });
     let bound = crate::code_rule_dsl::logic::profile::bind(Stages(std::sync::Arc::new(held)));
-    Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole })))
+    // The relations below the staged ones the program left derives too, where the program reads them: read by one of
+    // its rules outside them, or an output. The stage's run holds those (`calls::Shared`), and the program's chunks
+    // read them from its entries instead of deriving them again (decision 0734). One read only inside them is not.
+    let both: BTreeSet<&str> = below.iter().map(String::as_str).filter(|r| !staging.staged.contains(*r) && left.rules().any(|q| left.rel_name(q.head().rel()) == *r)).collect();
+    let outputs: BTreeSet<&str> = left.outputs().map(|o| left.text(o)).collect();
+    // A relation each rule of which reads one input alone (`kind(n, k) :- node(_, n, k, _, _)`) is a read of the tape (a
+    // view, decision 0353): the program reads it there, never from an entry that would hold its rows a second time.
+    let derived_in_left = |rel: &str| left.rules().any(|q| left.rel_name(q.head().rel()) == rel);
+    let view_read = |rel: &str| {
+        left.rules().filter(|q| left.rel_name(q.head().rel()) == rel).all(|q| {
+            let mut body = q.body();
+            matches!((body.next().map(|l| l.view()), body.next()), (Some(crate::code_rule_dsl::logic::program_image::Lit::Atom(a)), None) if !a.neg() && !derived_in_left(left.rel_name(a.rel())))
+        })
+    };
+    // A relation one of whose rules has an `ast` atom (decision 0106; its matcher's rows once prepared): held, so the
+    // program, where its split puts the relation per file, reads it from the entries and runs not that matcher again.
+    // The program's split is made after the stage has run; a relation the program's cross part derives (`param` from
+    // `raw_parameter`) leaves the relations under it read by its file-local part, and the matcher readers are where
+    // that part reaches the tape. One the stage's preparation narrows (a column no stage rule reads) is the program's
+    // own (`calls::SharedInner::held`'s columns).
+    let reads_matcher = |rel: &str| {
+        left.rules().filter(|q| left.rel_name(q.head().rel()) == rel).any(|q| q.body().any(|l| matches!(l.view(), crate::code_rule_dsl::logic::program_image::Lit::Ast { .. })))
+    };
+    let shared: BTreeSet<String> = both
+        .iter()
+        .filter(|r| !view_read(r))
+        .filter(|r| reads_matcher(r) || outputs.contains(**r) || left.rules().any(|q| !both.contains(left.rel_name(q.head().rel())) && q.reads().any(|a| left.rel_name(a.rel()) == **r)))
+        .map(|r| (*r).to_owned())
+        .collect();
+    Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole, shared })))
 }
 
 /// `v` with each flag over every file that only gates per-file work applied last (decision 0686,

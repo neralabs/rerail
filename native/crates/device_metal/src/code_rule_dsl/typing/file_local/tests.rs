@@ -536,6 +536,35 @@ far(c) :- node(_, c, "call", _, _), child(c, f, 0), alias(_, x), callee2(f, x).
     crossings_checked(&p).unwrap();
 }
 
+/// An AST pattern places its row in its document (`ast(d, f, pattern, NAME: n)`: `f` and each capture are nodes of
+/// `d`'s tree), as the tape's reads it is lowered to do. Staging decides on the program before that lowering: where the
+/// split counted a pattern cross-file, every relation above one was too, no per-file rule read a relation of names
+/// over them, and nothing was staged (internal_dead_code's `finding`, reading which definitions are dead by id). Here
+/// `called` is every file's names, staged, and `unused` is per-file.
+#[test]
+fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
+    let text = r##"
+.decl text(n: node, s: symbol)
+.input text
+.decl fn_def(f: node, name: symbol)
+fn_def(f, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
+.decl call_of(c: node, name: symbol)
+call_of(c, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol)
+called(x) :- call_of(_, x).
+.decl unused(f: node)
+unused(f) :- fn_def(f, x), !called(x).
+.output unused
+"##;
+    let staging = FileLocal::staging(&branded(read(text)), &Default::default(), &Default::default()).unwrap();
+    let split = &staging.split;
+    for rel in ["fn_def", "call_of"] {
+        assert!(!split.causes.contains_key(rel), "{rel} is its file's: {:?}", split.causes.get(rel));
+    }
+    assert_eq!(staging.staged, ["called".to_owned()].into_iter().collect(), "refused: {:?}, causes: {:?}", staging.refused, split.causes);
+    assert!(split.local.contains("unused"), "{:?}", split.causes.get("unused"));
+}
+
 /// A cross-file relation of names a per-file rule reads is staged before the program (decision 0709): `exported(m, x)`,
 /// each module's defined names, is made from every file's rows, and `uses` reads it at its own import's module and
 /// name. Staged, it is placeless to the split and `uses` is per-file. One holding a node (`exported_at`) or a value

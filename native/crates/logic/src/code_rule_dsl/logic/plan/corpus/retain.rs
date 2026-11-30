@@ -1953,6 +1953,12 @@ pub(in crate::code_rule_dsl) type StrataIdents = Arc<HashMap<String, [u8; 32]>>;
 /// components. Read before the first wave only (decision 0104): a reader inside the waves is handed them.
 fn strata_idents_kept(store: &ContentStore, p: &Placed, sccs: &crate::code_rule_dsl::logic::front::Components, named: &mut Vec<crate::content_store::SourceId>) -> Result<StrataIdents> {
     use sha2::{Digest as _, Sha256};
+    // A program of no components (a phase's that derives nothing of its own) has no identities: nothing to keep. Kept,
+    // its empty fact was never read back (`kept_facts_alone` finds no `frame_ident` rows), so every run, a warm one
+    // too, made it again and wrote it.
+    if sccs.is_empty() {
+        return Ok(Arc::default());
+    }
     let mut h = Sha256::new();
     h.update(b"rerail/strata identities v1\0");
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
@@ -2158,14 +2164,12 @@ fn base_documents_ident(binds: &[u8; 32]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// The documents' table's own: of `binds` and the memo plan it is written under. Two programs over the same base
-/// relations (a stage and the program it was cut from, decision 0709) each hold the rows a document held under their
-/// own plan: one table for both was each one's in turn, and each run read the other's, every input hashed whole and a
-/// warm run writing the table again.
-/// One table a cross part, its memo plan among its reads (`MEMO_PLAN_READ`), not in its ident: a run reads the table
-/// its cross part's last run wrote, and takes it only under the same plan. Keyed by the plan too, a run whose plan was
-/// an earlier run's (a file's edit undone, the phases' settings rows as they were then) read that run's table against
-/// the kept inputs written since, took its documents as unchanged, and lost the rows they gained in between.
+/// The documents' table's own: of `binds`. Two programs over the same base relations (a stage and the program it was
+/// cut from, decision 0709) have their own binds, so each holds its own table. One table a cross part, its memo plan
+/// among its reads (`MEMO_PLAN_READ`), not in its ident: a run reads the table its cross part's last run wrote, and
+/// takes it only under the same plan. Keyed by the plan too, a run whose plan was an earlier run's (a file's edit undone,
+/// the phases' settings rows as they were then) read that run's table against the kept inputs written since, took its
+/// documents as unchanged, and lost the rows they gained in between.
 fn base_table_ident(binds: &[u8; 32]) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();

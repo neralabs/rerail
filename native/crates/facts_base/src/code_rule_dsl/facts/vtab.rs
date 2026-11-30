@@ -235,8 +235,9 @@ pub const LONG_TEXT_NODES: &str = "rr_long_text_node";
 /// the run's, so `functions::eval` gives none. `rr_node_order` is a node's preorder key, `node_order`'s `k`: what a
 /// comparison of two nodes reads (`lowering_tail::OrderNodes`), with no join. `name`, `comment`, `strprefix`, `op_at`
 /// and T's `text`, `intval` and `op` are core.rerail's and T's per-node values, read where a rule binds the node
-/// (decision 0353 step 3). Node paths are decision 0722's.
-pub const NODE_READS: [&str; 20] = [
+/// (decision 0353 step 3). Node paths are decision 0722's. `line_text_len` and `line_indent` are a line's measures,
+/// read by its number (`facts::core::TYPED_FUNCTIONS`).
+pub const NODE_READS: [&str; 22] = [
     "rr_node_text",
     "rr_node_text_any",
     "rr_node_value",
@@ -252,6 +253,8 @@ pub const NODE_READS: [&str; 20] = [
     "tree_digest_hex",
     "text_len",
     "indent",
+    "line_text_len",
+    "line_indent",
     "node_path",
     "path_node",
     "path_unit",

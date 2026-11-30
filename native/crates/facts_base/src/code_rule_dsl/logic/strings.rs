@@ -66,8 +66,11 @@ pub const GROUPS: &str = "matchgroup_";
 
 /// The relations a text test's string can come from, and their text columns: the batch interns these strings, so a
 /// test over them is answered from the batch's vocabulary (`facts::vtab::syntax`).
-pub const TEXT_COLUMNS: [(&str, &[usize]); 32] = [
+pub const TEXT_COLUMNS: [(&str, &[usize]); 34] = [
     ("text", &[1]),
+    // A line's and a match's text, their own relations' (decision 0724 §4), interned by the batch as `comment`'s.
+    ("line_text", &[1]),
+    ("match_text", &[1]),
     ("name", &[1]),
     ("str", &[1]),
     ("strprefix", &[1]),
