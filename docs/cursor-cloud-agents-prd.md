@@ -72,6 +72,9 @@ Rerail registers `preToolUse`, `postToolUse`, `postToolUseFailure`, `beforeSubmi
   depend on the branch.
 - **An agent's `Write` fires `preToolUse`, `afterFileEdit` and `postToolUse`**, in a new agent's turn and in a
   follow-up turn alike; `postToolUse`'s `tool_output` is `{"file_path":…,"success":true}`, without the file's text.
+- **A file the agent's VM writes again to its artifacts folder comes back more than once:** the latest under its own
+  name, each earlier upload as `<name>.<time>.<id>.conflict.<ext>` (2026-11-30). A reader of the artifacts takes the
+  file under its own name.
 
 ### What Rerail does today without `sessionStart` and `sessionEnd`
 
@@ -249,9 +252,10 @@ repository, against the branch's own commit: an agent starts through Cursor's Cl
 Rerail up from the checkout (`ci-vm.sh`) and approves a planted rule, `cloud-ci-marker`; its opening prompt writes
 `cloud-ci/greet.ts` with the rule's marker, and a follow-up turn adds the marker again. The VM's hook payloads, build
 times, `git status`, Rerail's database and session ledgers come back as the `cursor-cloud` artifact (`log-hook.sh`), and
-`check-run.mjs` fails the job on what they show. It runs on demand (`gh workflow run cursor-cloud.yml --ref <branch>`)
-and on pushes that change the cloud path to a branch named `<owner>/cursor-cloud-…`. Each run spends agent tokens, so
-it runs on no other pull request, and it is no required check.
+`check-run.mjs` fails the job on what they show. It runs on demand on any branch (`gh workflow run cursor-cloud.yml
+--ref <branch>`), and on pushes that change the cloud path to main or to a branch named `<owner>/cursor-cloud-…`, a
+pull request's included. Each run spends agent tokens, so it runs on no other pull request, one run at a time across
+the repository, and it is no required check.
 
 | Check | Passes when | From |
 |---|---|---|
@@ -395,5 +399,5 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-5 | Hook entries hold machine-specific absolute paths, so they can't be committed for both cloud and local use | R1.2, R1.3 (VM-only file) | Open |
 | CC-6 | A new cloud agent's opening prompt never reaches the VM: `beforeSubmitPrompt` doesn't fire for it. Prompts in a continuing chat do | Open question 2; R2: a placeholder prompt stands in for it on the dashboard | Confirmed; the prompt's text can't be recovered (`transcript_path` is `null`), so Rerail records a placeholder in its place |
 | CC-7 | Set-up in a script needs several `npx` runs: session agreement uses up the one `--answer`, and every run stops at the next question | R6 | Open |
-| CC-8 | No steer reached the agent for a planted violation (runs A and E on 2026-11-27, and the CI runs of 2026-11-30) | Two causes. (1) The test's rule: a rule in `.rerail/rules` runs in Log until a person approves it (`rerail rules approve`), so every planted rule was recorded and never steered; the test now approves its rule, with Cursor's `CURSOR_AGENT` and `AI_AGENT` cleared for that command: `rules approve` refuses a coding agent's shell and the agent runs the set-up, so its first try failed and that run's set-up never got ready (CI run of 2026-11-30 at 2703224196). (2) A cold start in a large repository: a new VM's code-rule checker is still opening at the agent's first edits, Rerail doesn't wait for it, so those edits are checked later and their steers held for a later `postToolUse`, which a turn may not have, and `stop` can't carry them (open question 7). In a small repository the same cloud hooks steer in the edit's own `postToolUse` (container run, 2026-11-30). Fixes to decide: open the checker in `install`, so a VM boots with it open; or let `stop` carry held steers in cloud mode | Open: (1) fixed in the test, (2) needs a decision |
+| CC-8 | No steer reached the agent for a planted violation (runs A and E on 2026-11-27, and the CI runs of 2026-11-30) | Two causes. (1) The test's rule: a rule in `.rerail/rules` runs in Log until a person approves it (`rerail rules approve`), so every planted rule was recorded and never steered; the test now approves its rule, with Cursor's `CURSOR_AGENT` and `AI_AGENT` cleared for that command: `rules approve` refuses a coding agent's shell and the agent runs the set-up, so its first try failed and that run's set-up never got ready (CI run of 2026-11-30 at 2703224196). (2) A cold start in a large repository: a new VM's code-rule checker is still opening at the agent's first edits, Rerail doesn't wait for it, so those edits are checked later and their steers held for a later `postToolUse`, which a turn may not have, and `stop` can't carry them (open question 7). In a small repository the same cloud hooks steer in the edit's own `postToolUse` (container run, 2026-11-30). With the rule approved, CI run 46518983374 (2026-11-30) steered in this repository too: each turn's `Write` got the steer in its own `postToolUse` answer, and the agent quoted it. There the checker was still opening at the first hook (`code-rules-pending`) and open by the first `Write` 7 s later, after the set-up the agent runs as its first step; an agent that edits sooner would still meet (2). Fixes to decide: open the checker in `install`, so a VM boots with it open; or let `stop` carry held steers in cloud mode | Open: (1) fixed in the test, (2) needs a decision; the CI's steer check is reported, not enforced, until then |
 | CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each `preToolUse`'s id by its tool and input, and such a failure takes the latest match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |

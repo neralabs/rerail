@@ -108,10 +108,14 @@ function parseJson(text) {
   }
 }
 
-/** The steers Rerail's session ledgers hold (`delivery` entries) for the rule, as log-hook.sh copied the ledgers. */
+/**
+ * The steers Rerail's session ledgers hold (`delivery` entries) for the rule, as log-hook.sh copied the ledgers. A file
+ * copied again while Cursor uploaded it comes back twice, the older as `<name>.<time>.<id>.conflict.jsonl`: only the
+ * latest copy counts.
+ */
 function readLedgerSteers(vm) {
   if (vm === undefined) return [];
-  return readdirSync(vm).filter(name => name.startsWith("ledger-") && name.endsWith(".jsonl"))
+  return readdirSync(vm).filter(name => name.startsWith("ledger-") && name.endsWith(".jsonl") && !name.endsWith(".conflict.jsonl"))
     .flatMap(name => readFileSync(join(vm, name), "utf8").split("\n").map(parseJson))
     .filter(entry => entry?.type === "delivery" && entry.delivery?.ruleIds?.includes(RULE))
     .map(entry => entry.delivery);

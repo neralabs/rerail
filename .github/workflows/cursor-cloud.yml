@@ -4,12 +4,14 @@ name: Cursor cloud agent
 # Cloud Agents API, an agent starts on this commit of this repository, its VM builds and sets up Rerail from the
 # checkout (.cursor/environment.json, scripts/dev/cursor-cloud/ci-vm.sh), and two turns break a rule on purpose. The
 # VM's hook log, build times and Rerail's state come back as the run's artifact, and check-run.mjs fails the job on
-# what they show. Every run spends agent tokens, so it runs on demand and on pushes that change the cloud path to a
-# branch named for it (`<owner>/cursor-cloud-…`), not on every pull request; it is no required check.
+# what they show. Every run spends agent tokens, so it runs only when asked or on the cloud path, never on every pull
+# request, and it is no required check: on demand (`gh workflow run cursor-cloud.yml --ref <branch>`, any branch), and
+# on pushes that change the cloud path to main or to a branch named for this test (`<owner>/cursor-cloud-…`), the
+# branch of a pull request included.
 on:
   workflow_dispatch:
   push:
-    branches: ["*/cursor-cloud-*"]
+    branches: [main, "*/cursor-cloud-*"]
     paths:
       - .cursor/environment.json
       - .github/workflows/cursor-cloud.yml
@@ -19,8 +21,9 @@ on:
       - src/harness/**
       - src/setup/**
 
+# One run at a time across the repository: each run deletes the agents an earlier one left, by their name.
 concurrency:
-  group: cursor-cloud-${{ github.ref }}
+  group: cursor-cloud
   cancel-in-progress: false
 
 permissions:
