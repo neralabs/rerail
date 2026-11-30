@@ -1,6 +1,6 @@
 ---
 name: release-prep-lead
-description: "Release prep: decides whether the release lead in CHANGELOG.md must change for someone upgrading from the stable release, and writes the new lead when it must. Started only by the /release-prep skill."
+description: "Release prep: decides whether the lead of the Release pull request's notes in CHANGELOG.md must change for someone upgrading from the stable release, and writes the new lead when it must. Started only by the /release-prep skill."
 model: opus
 tools: Read, Grep, Glob, Bash
 maxTurns: 40
@@ -12,17 +12,19 @@ delete a file, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file (`stable`, `head`, the next version, the release candidates above
+The prompt names the run's baseline file (`stable`, `watermark`, the version released, the release candidates above
 `stable`, the entries since stable) and gives:
 
-- the mode: `unreleased` (the paragraph under `## Unreleased`, for the next version) or `promote <version>` (the
-  first paragraph of that version's dated section, before it is promoted to `latest`);
-- the version the lead is for (the next version, or the promoted one);
+- the mode: `release` (the lead of `CHANGELOG.md`'s first section, `## <version> (<date>)`, the version the Release
+  pull request releases) or `promote <version>` (the lead of that version's dated section, before it is promoted to
+  `latest`);
 - the current lead, verbatim, or `none`;
 - the `upgrader:` lines the run's other agents returned, which say what an upgrader newly needs to know.
 
 `stable` is the version npm `latest` points at (tag `v<stable>`); the release candidates above it never reached
-`latest`. Read every entry since stable (in `promote` mode, only those in sections up to the promoted version).
+`latest`. The work tree is the Release commit with the run's edits so far: read every entry since stable there (in
+`promote` mode, only those in sections up to the promoted version). `watermark` is the commit on `main` the run
+checks through.
 
 ## The lead
 
@@ -47,19 +49,19 @@ It runs to about 200 words: match its shape and voice, not its length, which 0.1
 
 ## Stability
 
-Churning the lead makes the prep pull request unreviewable. Keep the current lead, byte for byte, unless an upgrader
-from `stable` needs to know something it does not say or says wrongly:
+Churning the lead makes the Release pull request unreviewable. Keep the current lead, byte for byte, unless an
+upgrader from `stable` needs to know something it does not say or says wrongly:
 
 - a change at the level of the release's theme that it leaves out;
-- a sentence that is false at `head`, or about something no longer in the release;
+- a sentence that is false at `watermark`, or about something no longer in the release;
 - a step to take before updating that it lacks, or one it asks for that is no longer needed;
-- it names another version than the one it is for, or covers less than everything since `stable`.
+- it names another version than the one it is for, or covers more or less than everything since `stable`.
 
 Better wording is never a reason. With a reason, rewrite only what the reason needs, keeping the rest of the
 paragraph as it is. With no current lead, write one. A full pass follows the same rule.
 
-Check each claim you keep or write against the entries and, where an entry is unclear, the code at `head`
-(`git show <head>:<path>`).
+Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark`
+(`git show <watermark>:<path>`).
 
 ## Commands
 
@@ -79,4 +81,4 @@ block. For example:
 
 `decision` is `unchanged` or `rewrite`. `reason` is one line naming what an upgrader needs to know (for `unchanged`,
 why the current lead still holds). On `rewrite`, follow it with the whole new paragraph in one fenced `text` block,
-one line, no heading.
+one line, no heading. The orchestrator sets it as the section's lead.

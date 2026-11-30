@@ -3,12 +3,14 @@
 // markers, the merged pull requests a run checks, the kind of run, and the paths and package.json keys the agent may
 // edit. scripts/release/prep/plan.mjs and push.mjs: the decisions the plan and push steps make.
 // scripts/release/prep/edits.mjs: the edit set that reproduces the agent's commit on a rebuilt Release pull request.
+// scripts/release/prep/apply.mjs: the release-prep skill's applier of one subagent's edit set, whole or not at all.
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
+import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, editSetDigest } from "../../scripts/release/prep/edits.mjs";
 import { planRun, previousEditSet } from "../../scripts/release/prep/plan.mjs";
 import { agentInputs, carriedLines, changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, movedSinceAgent, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
@@ -839,4 +841,51 @@ describe("editSetDigest", () => {
     expect(editSetDigest([two, one])).not.toBe(editSetDigest([one, two]));
     expect(editSetDigest({ b: [1, { d: 2, c: 3 }], a: null })).toBe(editSetDigest({ a: null, b: [1, { c: 3, d: 2 }] }));
   });
+});
+
+describe("applySet", () => {
+  const tree = { "CHANGELOG.md": "# Changelog\n\n## 0.2.3 (2026-12-01)\n\n### Fixed\n\n- one\n- two\n", "docs/a.md": "alpha\n", "package.json": '{"name":"p","version":"1.0.0","keywords":[]}\n', "docs/link.md": "x" };
+  const types = { docs: "tree", "docs/a.md": "blob", "docs/link.md": "link", "CHANGELOG.md": "blob", "package.json": "blob" };
+  const applied = (edits) => applySet({ text: JSON.stringify({ edits }), read: (path) => tree[path] ?? null, typeAt: (path) => types[path] ?? null });
+  const nothing = { files: new Map(), applied: 0 };
+
+  it("applies a lead, replacements, a new file and a deletion together", () => {
+    const edits = [{ lead: "0.2.3 fixes two things." }, { path: "CHANGELOG.md", old: "- one", new: "- One, retold" }, { path: "docs/new.md", create: "made\n" }, { path: "docs/a.md", delete: true }];
+    const { files, ...result } = applied(edits);
+    expect(result).toEqual({ applied: 4, stale: [], refused: [] });
+    expect(files.get("CHANGELOG.md")).toBe("# Changelog\n\n## 0.2.3 (2026-12-01)\n\n0.2.3 fixes two things.\n\n### Fixed\n\n- One, retold\n- two\n");
+    expect([files.get("docs/new.md"), files.get("docs/a.md")]).toEqual(["made\n", null]);
+  });
+
+  it("writes nothing when one edit is stale, and names it", () => {
+    const stale = { path: "CHANGELOG.md", old: "- three", new: "- Three" };
+    expect(applied([{ path: "CHANGELOG.md", old: "- one", new: "- One" }, stale])).toEqual({ ...nothing, stale: [stale], refused: [] });
+    expect(applied([{ path: "CHANGELOG.md", old: "- ", new: "* " }]).stale).toHaveLength(1);
+  });
+
+  it("writes nothing when one edit's path is not one release prep edits, or not a regular file", () => {
+    const result = applied([{ path: "docs/a.md", old: "alpha", new: "beta" }, { path: "src/x.ts", create: "x" }, { path: "docs/link.md", old: "x", new: "y" }]);
+    expect(result).toMatchObject({ ...nothing, stale: [] });
+    expect(result.refused).toEqual([
+      { path: "src/x.ts", reason: '`src/x.ts` is not a path release prep edits (docs/release.md, "Release pull request")' },
+      { path: "docs/link.md", reason: "`docs/link.md` is a link in the Release commit, not a file" },
+    ]);
+  });
+
+  it("allows a package.json's keywords and refuses any other key, and a new package.json", () => {
+    expect(applied([{ path: "package.json", old: '"keywords":[]', new: '"keywords":["x"]' }]).files.get("package.json")).toContain('["x"]');
+    expect(applied([{ path: "package.json", old: '"1.0.0"', new: '"1.0.1"' }])).toMatchObject({ ...nothing, refused: [{ path: "package.json", reason: expect.stringMatching(/`version`/u) }] });
+    expect(applied([{ path: "packs/x/package.json", create: "{}" }]).refused[0].reason).toMatch(/is new/u);
+  });
+
+  it("writes nothing from a file that is not an edit set, or that holds an edit of no known shape", () => {
+    for (const text of ["", "{", "[]", JSON.stringify([{ lead: "x" }]), JSON.stringify({ edits: {} })]) {
+      expect(applySet({ text, read: () => null, typeAt: () => null })).toEqual({ ...nothing, stale: [], refused: [{ reason: 'the file is not a JSON object `{ "edits": [...] }`' }] });
+    }
+    const result = applied([{ lead: "x" }, { path: "docs/a.md", old: "", new: "y" }, { path: "docs/a.md" }]);
+    expect(result).toMatchObject({ ...nothing, stale: [] });
+    expect(result.refused.map(({ edit }) => edit)).toEqual([2, 3]);
+  });
+
+  it("applies an empty set as nothing to do", () => expect(applied([])).toEqual({ ...nothing, stale: [], refused: [] }));
 });

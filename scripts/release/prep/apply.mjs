@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// The applier of the release-prep skill (.claude/skills/release-prep/SKILL.md): the orchestrator writes the work tree
+// only through it, one subagent's edit set at a time. It reads <edits.json>, a subagent's `{ "edits": [...] }` block,
+// applies the edits to the files in the current directory (the Release commit's tree with the run's edits so far) and
+// prints `{ applied, stale, refused }` as JSON. The set applies whole or not at all: an edit of no known shape, a path
+// release prep does not edit or that is not a regular file, a package.json change beyond its keywords and repository
+// (rules.mjs, as push.mjs refuses them), or one stale edit (edits.mjs) and nothing is written. It exits 0 either way;
+// the skill sends a refused set back to the subagent that made it. It stages nothing: export.mjs diffs the work tree.
+//
+//   node scripts/release/prep/apply.mjs <edits.json>
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { knownEdit, pushEdits } from "./push.mjs";
+
+/** The value of JSON `text`, or undefined when it is not JSON. */
+function parsed(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+const NOT_A_SET = 'the file is not a JSON object `{ "edits": [...] }`';
+const SHAPELESS = "has no known shape: `{ path, old, new }`, `{ path, create }`, `{ path, delete: true }` or `{ lead }`";
+
+/** The edits of a set's `text`, or the reasons it is refused before any edit is read: not a set, or edits of no known shape. */
+function readSet(text) {
+  const edits = parsed(text)?.edits;
+  if (!Array.isArray(edits)) return { refused: [{ reason: NOT_A_SET }] };
+  const shapeless = edits.flatMap((edit, index) => (knownEdit(edit) ? [] : [{ edit: index + 1, reason: SHAPELESS }]));
+  return shapeless.length === 0 ? { edits } : { refused: shapeless };
+}
+
+/**
+ * What applying a subagent's edit set, the `text` of its `{ "edits": [...] }` block, does to the files `read` gives
+ * (null where absent), whose types `typeAt` gives ("blob" for a regular file, "tree" for a directory, null where
+ * absent, anything else refused): `files` to write (path to text, null: delete) and `applied`, the number of edits
+ * applied, only when nothing is `stale` (`applyEdits`) or `refused` (`{ path, reason }`, or `{ edit, reason }` with the
+ * 1-based number of an edit of no known shape); else no files and 0.
+ */
+export function applySet({ text, read, typeAt }) {
+  const { edits, refused: unread } = readSet(text);
+  if (unread !== undefined) return { files: new Map(), applied: 0, stale: [], refused: unread };
+  const result = pushEdits({ edits, read, typeAt });
+  const refused = [...result.refused].map(([path, reason]) => ({ path, reason }));
+  const whole = result.stale.length === 0 && refused.length === 0;
+  return { files: whole ? result.files : new Map(), applied: whole ? result.applied.length : 0, stale: result.stale, refused };
+}
+
+/* v8 ignore start: the CLI shell over applySet, exercised by a scratch run on a copy of CHANGELOG.md. */
+/** The type of what is at `path` in the work tree, named as git names objects: "blob", "tree", or null where there is nothing. */
+function typeAt(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined) return null;
+  if (stat.isFile()) return "blob";
+  if (stat.isDirectory()) return "tree";
+  return stat.isSymbolicLink() ? "link" : "special file";
+}
+
+const read = (path) => (typeAt(path) === "blob" ? readFileSync(path, "utf8") : null);
+
+/** Writes `files` (path to text, null: deleted) to the work tree. */
+function write(files) {
+  for (const [path, content] of files) {
+    if (content === null) rmSync(path);
+    else {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const file = process.argv[2];
+  if (file === undefined) throw new Error("usage: node scripts/release/prep/apply.mjs <edits.json>");
+  const text = typeAt(file) === "blob" ? readFileSync(file, "utf8") : "";
+  const { files, ...result } = applySet({ text, read, typeAt });
+  write(files);
+  console.log(JSON.stringify(result, null, 2));
+}
+/* v8 ignore stop */

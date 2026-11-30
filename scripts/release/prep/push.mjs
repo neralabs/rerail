@@ -59,7 +59,7 @@ const isRecord = (value) => value !== null && typeof value === "object" && !Arra
 const hasPath = (edit) => !Object.hasOwn(edit, "path") || (typeof edit.path === "string" && edit.path !== "");
 
 /** Whether `edit` is of one of the edit set's shapes, with nothing else in it. */
-function knownEdit(edit) {
+export function knownEdit(edit) {
   const check = isRecord(edit) ? SHAPES.get(Object.keys(edit).sort().join(",")) : undefined;
   return check !== undefined && hasPath(edit) && check(edit);
 }

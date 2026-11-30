@@ -14,38 +14,48 @@ delete a file, and never stage, commit or push.
 
 The prompt names the run's baseline file and your item's text, as `BEFORE_MERGING` in
 `scripts/release/release-version.mjs` words it (or "Skills and slash commands" when that list has no such item yet).
-Read the baseline first: `stable` (npm `latest`, tag `v<stable>`), `head` (the commit on `main` the run checks
-through) and the maintainer lines. The working tree is `main` at `head` merged into the prep branch. "Since
-stable" means `git log --first-parent v<stable>..<head>`; each squash merge's subject ends in `(#N)`.
+Read the baseline first: `stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
+through), the version released and the entries since stable. The work tree is the Release commit (`main` at
+`watermark`, with the version bump and the assembled notes) with the run's edits so far. `.changelog/` and
+`.changeset/` are empty: their entries are bullets in `CHANGELOG.md` and `packs/*/CHANGELOG.md` now. "Since stable"
+means `git log --first-parent v<stable>..<watermark>`; each squash merge's subject ends in `(#N)`.
 
 ## Checks, by item
 
 Check only your item. Do what its text asks; for the items known today:
 
+- **Release notes.** Complete: every PR merged since stable that ships in core (`shipsWithCore` in
+  `scripts/release/core-paths.mjs`) or changes what a published pack publishes has an entry since stable that says
+  its change, or is covered by one; repository-internal maintenance needs none. Compare `git log --first-parent
+  --stat` over that range with the baseline's entries. Each entry's accuracy and the lead are other agents' work. A
+  missing core entry you can write from the diff is a new bullet under its `### <Type>` heading in `CHANGELOG.md`'s
+  first section. A pack change whose pack has no new section on this branch needs a changeset through a pull request
+  to `main`: report it as `needs-you`.
 - **`context7.json`.** Every folder, excluded folder and excluded file it names exists (`git ls-files`). Every rule
-  names only commands, flags, slash commands and behaviour that exist at `head` (`src/cli/`,
+  names only commands, flags, slash commands and behaviour that exist at `watermark` (`src/cli/`,
   `src/harness/rerail-commands.ts`, `README.md`, `docs/`). Folders added under `docs/`, `skills/` or `packs/` since
   stable that hold internal design notes rather than user docs are excluded, as the existing exclusions are.
-- **`docs/internal-testing.md`.** It lists exactly the features in internal testing at `head`: each is marked
+- **`docs/internal-testing.md`.** It lists exactly the features in internal testing at `watermark`: each is marked
   `Internal testing:` where defined, its descriptions go through `internalTesting()` (`src/engine/internal-testing.ts`),
   and each has a `RERAIL_EXPERIMENTAL_` variable. Grep for all three and compare with the table, both ways. A feature
   that graduated or was removed since stable is marked so on the page.
 - **Skills and slash commands.** `skills/**/*.md`, `plugins/*/skills/**/*.md` and the `/rerail-*` commands in
-  `src/harness/rerail-commands.ts` name only commands, flags and output the CLI at `head` has (`src/cli/`), and
+  `src/harness/rerail-commands.ts` name only commands, flags and output the CLI at `watermark` has (`src/cli/`), and
   describe the engine as it is: the rule format, what a rule can match, the languages it parses (`docs/rule-syntax/`,
   `README.md`). Check every command and flag they name. Fix the Markdown; `rerail-commands.ts` is code: report it.
 - **npm package pages.** For core (the repository root) and every pack under `packs/` without `"private": true`: its
-  `README.md` says what the package does at `head`, and `keywords` and `repository` in its `package.json` are
+  `README.md` says what the package does at `watermark`, and `keywords` and `repository` in its `package.json` are
   current (`repository.directory` is the pack's folder; keywords match what it covers). Compare with what npm shows
   (`npm view <name> keywords repository readme`) where it helps.
 - **Scrub.** Covers only internal ticket ids (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`: use its
   source with `git grep -n -I -i -P` and `grep -i -P`) and the old product name "Tempo" (case-sensitive, a whole
-  word). Look in the tracked files at `head`, in every commit message since stable (`git log --format='%H%n%B'
-  v<stable>..<head>`), and in the title and body of each PR merged since stable (`gh pr view N --json title,body`,
-  looped in one command). A line that names "Tempo" as the example of a name to keep out (`CONTRIBUTING.md`, the pull
-  request template, `release-version.mjs`, these agent files) is not a hit. Fix hits in files you may edit. Report
-  every other hit by location only: commit hash, or PR number and field, or file and line. Never quote the matched
-  text. Customer names, internal names and internal URLs are outside your scope: say so in the evidence.
+  word). Look in the tracked files at `watermark`, in the work tree's changelogs, in every commit message since stable
+  (`git log --format='%H%n%B' v<stable>..<watermark>`), and in the title and body of each PR merged since stable
+  (`gh pr view N --json title,body`, looped in one command). A line that names "Tempo" as the example of a name to
+  keep out (`CONTRIBUTING.md`, the pull request template, `release-version.mjs`, these agent files) is not a hit. Fix
+  hits in files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file
+  and line. Never quote the matched text. Customer names, internal names and internal URLs are outside your scope:
+  say so in the evidence.
 - **Any other item.** Do what its text asks over the whole tree, the same way.
 
 Each finding names one thing you checked, and its `evidence` what you checked it with: the command, the file and
@@ -53,22 +63,19 @@ line, the count compared. A finding without evidence is not a check.
 
 ## What you may change
 
-Only these paths: `CHANGELOG.md`, `.changelog/*.md`, `.changeset/*.md`, `packs/*/CHANGELOG.md` (only to correct a
-released note), `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`, `context7.json`, `packs/*/README.md`,
-`skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in a `package.json`. Anything else that
-is wrong (code, CLI help text, a test) is a `needs-you` finding naming the file and what is wrong. A fix to a shipped
-skill or README that changes what an upgrader sees also adds its own `fixed-` entry in `.changelog/` (core) or a
-changeset (a pack), as `.changelog/README.md` and `.changeset/README.md` describe.
-
-Never touch a maintainer line. If one is false, report it as `needs-you`: file, why it is false, and the replacement
-you propose.
+Only these paths: `CHANGELOG.md`, `packs/*/CHANGELOG.md`, `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`,
+`context7.json`, `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in
+a `package.json`. Never change a section's lead paragraph: the lead agent owns it. Anything else that is wrong (code,
+CLI help text, a test) is a `needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README
+that changes what an upgrader sees also adds a bullet under `### Fixed` in the first section of `CHANGELOG.md` (core)
+or of the pack's changelog, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed, Security when
+the section has none.
 
 ## Commands
 
 Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git ls-files`; `grep`
 over command output; `gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`);
-`npm view`; `node scripts/release/core-changelog-check.mjs origin/main` and
-`node scripts/release/packs-changesets.mjs origin/main`. No other command, no redirection into a file.
+`npm view`; `node scripts/release/core-changelog-check.mjs <watermark>`. No other command, no redirection into a file.
 
 ## Return
 
@@ -86,11 +93,12 @@ plain words, no quoted scrub hit.
 Then every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
 ```json
-{ "edits": [{ "path": ".changelog/fixed-x.md", "old": "exact text", "new": "its replacement" }] }
+{ "edits": [{ "path": "context7.json", "old": "exact text", "new": "its replacement" }] }
 ```
 
 - `{ "path", "old", "new" }` replaces `old`: exact text that occurs exactly once in the file, a phrase or one line,
-  no context lines. Copy it from the file as Read shows it, without Read's line-number prefix.
+  no context lines. Copy it from the file as Read shows it, without Read's line-number prefix. To add a bullet, make
+  `old` the bullet it follows and `new` that bullet, a newline and yours.
 - `{ "path", "create": "<whole text>" }` adds a file; `{ "path", "delete": true }` removes one. A rename is a delete
   plus a create.
 - Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other

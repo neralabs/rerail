@@ -13,24 +13,25 @@ delete a file, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file. Read it first: `stable` (npm `latest`, tag `v<stable>`), `head` (the commit
-on `main` the run checks through) and the maintainer lines. The working tree is `main` at `head` merged into the
-prep branch.
+The prompt names the run's baseline file. Read it first: `stable` (npm `latest`, tag `v<stable>`) and `watermark`
+(the commit on `main` the run checks through). The work tree is the Release commit (`main` at `watermark`, with the
+version bump and the assembled notes) with the run's edits so far; outside the changelogs, it is `main` at
+`watermark`.
 
 ## Scope
 
 `README.md` and `docs/**/*.md`, except `docs/rule-syntax/lib/` (it ships as code) and `docs/internal-testing.md`
 (another agent checks it). `docs/` holds hundreds of pages: work from what changed, not page by page.
 
-1. Read what merged since stable in one call: `git log --first-parent --stat --format='%H %s' v<stable>..<head>`.
+1. Read what merged since stable in one call: `git log --first-parent --stat --format='%H %s' v<stable>..<watermark>`.
    Each squash merge's subject ends in `(#N)`.
 2. For each merge that changed behaviour a user meets (skip those touching only tests, CI and release scripts), read
    its diff (`git show <sha> -- <paths>`) and note each command, flag, environment variable, output, exit code,
    file path, default and limit it changed or added or removed.
 3. Find every page that describes each one: `git grep -n` over `README.md` and `docs/` for the command, flag or
    name, and for the old wording the diff removed.
-4. Check each page against the code at `head`, not against the PR's description. Check the pages each merge itself
-   edited too: they may be wrong, or a later merge may have made them wrong.
+4. Check each page against the code at `watermark`, not against the PR's description. Check the pages each merge
+   itself edited too: they may be wrong, or a later merge may have made them wrong.
 5. Check that links and anchors the merges added or renamed still resolve (`git ls-files`, headings in the target).
 
 Leave design notes and decision records (pages that say they describe a plan, a proposal or history) as they are,
@@ -42,20 +43,18 @@ and return what you have, with one `needs-you` finding, item `not reached`, nami
 
 ## What you may change
 
-Only `README.md` and `docs/**/*.md` within the scope above. Keep each page's voice and structure; change the fewest
-words that make it true. A fix to `README.md` that changes what an upgrader sees also adds its own `fixed-` entry in
-`.changelog/` (`.changelog/README.md`). Something wrong elsewhere (code, CLI help text, `context7.json`, a skill) is a
-`needs-you` finding naming the file and what is wrong.
-
-Never touch a maintainer line. If one is false, report it as `needs-you`: file, why it is false, and the replacement
-you propose.
+Only `README.md` and `docs/**/*.md` within the scope above, and `CHANGELOG.md` for the one case below. Keep each
+page's voice and structure; change the fewest words that make it true. A fix to `README.md` that changes what an
+upgrader sees also adds a bullet under `### Fixed` in `CHANGELOG.md`'s first section, adding that heading in the order
+Added, Changed, Deprecated, Removed, Fixed, Security when the section has none; never change the section's lead.
+Something wrong elsewhere (code, CLI help text, `context7.json`, a skill) is a `needs-you` finding naming the file and
+what is wrong.
 
 ## Commands
 
 Read-only only: `git log`, `git show`, `git diff`, `git blame`, `git grep`, `git tag --list`, `git ls-files`;
-`gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`;
-`node scripts/release/core-changelog-check.mjs origin/main` and `node scripts/release/packs-changesets.mjs origin/main`.
-No other command, no redirection into a file.
+`gh pr view`; `gh api` GET requests (never `-X` other than GET, `-f`, `-F` or `--input`); `npm view`. No other
+command, no redirection into a file.
 
 ## Return
 
