@@ -18,7 +18,7 @@ import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } fr
 import { libraryRules } from "../engine/storage/schema.js";
 import { storedLibraryRows } from "../engine/catalog/rule-library.js";
 import type { StoredLibraryDocument } from "../engine/catalog/rule-store.js";
-import { storedRerailRuleOf, storedRerailRuleSchema, type StoredRerailRule } from "../engine/catalog/rerail-rules/created-rerail-rule.js";
+import { shownRerailRuleOf, storedRerailRuleSchema, type StoredRerailRule } from "../engine/catalog/rerail-rules/created-rerail-rule.js";
 import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { clean } from "../harness/setup-screens.js";
@@ -98,13 +98,19 @@ function visibleRerail(rule: StoredRerailRule): string {
   return [visible(rule.source), ...files].map(text => text.endsWith("\n") ? text : `${text}\n`).join("");
 }
 
-/** A rule's content as {@link ruleApprovalText} writes it: a `.rerail` rule's files, any other rule as JSON. */
-function visibleContent(document: { kind: string; rule: unknown } | undefined): string {
+/**
+ * A rule's content as {@link ruleApprovalText} writes it: a `.rerail` rule's files, any other rule as JSON. Undefined
+ * for a worktree's `.rerail` rule whose own files are no longer the bytes the engine read, which approving would approve.
+ */
+function visibleContent(document: { kind: string; rule: unknown } | undefined): string | undefined {
   if (document?.kind === "rerail") {
     const stored = storedRerailRuleSchema.safeParse(document.rule);
     if (stored.success) return visibleRerail(stored.data);
     const read = document.rule as RerailRule;
-    if (typeof read.source === "string" && typeof read.path === "string") return visibleRerail(storedRerailRuleOf(read));
+    if (typeof read.source === "string" && typeof read.path === "string") {
+      const shown = shownRerailRuleOf(read);
+      return shown === undefined ? undefined : visibleRerail(shown);
+    }
   }
   return `${visibleJson(document?.rule)}\n`;
 }
@@ -138,7 +144,11 @@ function ruleApprovalText(db: RerailDatabase, catalog: RuleCatalog, id: string):
   // The library's own writer stored it as a rule document; `main` read it so unchecked.
   const document = (stored as StoredLibraryDocument | undefined) ?? catalog.documents.get(id);
   const kind = document === undefined ? "" : document.kind === "rerail" ? " (code rule written in .rerail)" : ` (${document.kind} rule)`;
-  return { text: `● ${clean(id)}${kind} has this content:\n${visibleContent(document)}`, shown: true };
+  const content = visibleContent(document);
+  if (content === undefined) {
+    return { text: `● ${clean(id)}: a file it includes changed or went while it was read, so it is not shown and not approved; run this again\n`, shown: false };
+  }
+  return { text: `● ${clean(id)}${kind} has this content:\n${content}`, shown: true };
 }
 
 /**

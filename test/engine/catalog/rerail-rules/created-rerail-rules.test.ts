@@ -4,7 +4,7 @@
  * held to the limits a pack's `.rerail` rule has.
  */
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ import {
   createdRulesDirectory,
   policyIdOf,
   readCreatedRerailRule,
+  shownRerailRuleOf,
   storedRerailRuleSchema,
   withPolicyId,
   type StoredRerailRule,
@@ -73,6 +74,19 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     const again = readCreatedRerailRule(directory, STORED);
     expect(again.ok && again.rule.path).toBe(read.rule.path);
     expect(readFileSync(read.rule.path, "utf8")).toBe(STORED.source);
+  });
+
+  it("is shown for approval only as the bytes the engine read: a lib/ file swapped or gone since shows nothing", async () => {
+    const directory = createdRulesDirectory(join(await temporaryDirectory(), "rerail.sqlite"));
+    const read = readCreatedRerailRule(directory, STORED);
+    if (!read.ok) throw new Error(read.reason);
+    const lib = join(dirname(read.rule.path), "lib", "calls.rerail");
+
+    expect(shownRerailRuleOf(read.rule)).toEqual(STORED);
+    writeFileSync(lib, "swapped\n");
+    expect(shownRerailRuleOf(read.rule)).toBeUndefined();
+    rmSync(lib);
+    expect(shownRerailRuleOf(read.rule)).toBeUndefined();
   });
 
   it("is refused, in the engine's words, where its file does not read, or its .policy names another id", async () => {

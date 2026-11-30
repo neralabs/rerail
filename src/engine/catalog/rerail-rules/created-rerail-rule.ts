@@ -118,16 +118,46 @@ export function includesOutside(described: Pick<RerailDescription, "path" | "fil
  * its text: the files the rule includes from beside it, which go with it. The others are core's library.
  */
 export function ownRerailFiles(described: Pick<RerailDescription, "path" | "files">): Record<string, string> {
+  return Object.fromEntries(ownFilesNow(described).flatMap(file => file.bytes === undefined ? [] : [[file.path, file.bytes.toString("utf8")]]));
+}
+
+/**
+ * {@link ownRerailFiles} as the engine read them: undefined where one of them can't be read now, or its bytes are not
+ * the ones whose SHA-256 the engine's reading holds, so a person is never shown other text than the one they approve.
+ */
+export function ownRerailFilesAsRead(described: Pick<RerailDescription, "path" | "files">): Record<string, string> | undefined {
+  const files = ownFilesNow(described);
+  if (files.some(file => file.bytes === undefined || createHash("sha256").update(file.bytes).digest("hex") !== file.sha256)) return undefined;
+  return Object.fromEntries(files.map(file => [file.path, file.bytes!.toString("utf8")]));
+}
+
+/** Each file `described` reads from beside its rule file, by its `/` path relative to that folder, with its bytes now. */
+function ownFilesNow(described: Pick<RerailDescription, "path" | "files">): Array<{ path: string; sha256: string; bytes: Buffer | undefined }> {
   // The engine names an included file by its real path; the rule's own may run through a link (a pack added from a folder).
   const folder = physicalPath(dirname(described.path));
-  const own: Record<string, string> = {};
-  for (const file of described.files.slice(1)) {
+  return described.files.slice(1).flatMap(file => {
     const path = relative(folder, physicalPath(file.path));
-    if (path.startsWith("..") || path === "") continue;
-    const text = textAt(file.path);
-    if (text !== undefined) own[path.split(sep).join("/")] = text;
+    if (path.startsWith("..") || path === "") return [];
+    return [{ path: path.split(sep).join("/"), sha256: file.sha256, bytes: bytesAt(file.path) }];
+  });
+}
+
+/** The bytes of the file at `path`, or undefined where it cannot be read. */
+function bytesAt(path: string): Buffer | undefined {
+  try {
+    return readFileSync(path);
+  } catch {
+    return undefined;
   }
-  return own;
+}
+
+/**
+ * `rule` as `rules approve` shows it before a person approves it: as the library stores it, its own files the bytes
+ * the engine read ({@link ownRerailFilesAsRead}); undefined where one changed or went since.
+ */
+export function shownRerailRuleOf(rule: Pick<RerailRule, "id" | "source" | "path" | "sha256" | "includes">): StoredRerailRule | undefined {
+  const files = ownRerailFilesAsRead({ path: rule.path, files: [{ path: rule.path, sha256: rule.sha256 }, ...rule.includes] });
+  return files === undefined ? undefined : { id: rule.id, source: rule.source, files };
 }
 
 /** `rule` as the library stores it: its file's text and the files it includes from beside it. */
