@@ -19,12 +19,14 @@
 // which the JSON leaves out.
 .violation double_parens(at: node, msg: symbol) code "double_parens" "{msg}"
     suppress clippy "clippy::double_parens", "clippy::all", "clippy::complexity", "warnings"
-double_parens(p, "Remove the redundant outer parentheses around this expression.") :-
-    paren_inner(p, e), (kind(e, "parenthesized_expression") ; kind(e, "tuple_expression") ;
-    kind(e, "unit_expression")), !has_comment(p).
+double_parens(p, "Remove the redundant outer parentheses around this expression.") :- outer_parens(p).
+// A call's only argument that is itself double parentheses (`g(((2)))`) is reported once, as the expression.
 double_parens(a, "Remove the extra parentheses around this call's argument.") :-
     kind(c, "call_expression"), field(c, "arguments", args), child(args, a, 0), !child(args, _, 1),
-    kind(a, "parenthesized_expression"), !has_comment(a).
+    kind(a, "parenthesized_expression"), !has_comment(a), !outer_parens(a).
+.decl outer_parens(p: node)  // (e) around a parenthesis, a tuple or the unit, no comment in them
+outer_parens(p) :- paren_inner(p, e), (kind(e, "parenthesized_expression") ; kind(e, "tuple_expression") ;
+    kind(e, "unit_expression")), !has_comment(p).
 
 // In token trees: `((…))` where an expression starts (after `=`, `=>`, `return`, an opening bracket, `;`
 // or `,`), and `f((…))`: a sole group as the only argument of a name or metavariable, not `()` or `$(…)`.
