@@ -660,12 +660,43 @@ pub struct Rel { table: String, types: Vec<u8>, pub k: usize, pub n: usize, data
              /// (`push_fresh`). Nothing is pushed while it is open.
              room: std::sync::OnceLock<Arc<rows::WaveRoom>> }
 
+/// How a relation's keys are checked where its rows are written (`Rel::check_key`): `RERAIL_KEY_CHECK`, read once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyChecking {
+    /// Every row of the first `KEY_CHECK_WHOLE`, then the rows of one 64th of the keys' hashes: a gross failure found.
+    Slice,
+    /// Every row (`full`).
+    Full,
+    /// None (`off`): each key taken as held.
+    Off,
+}
+
+/// The rows a key is checked over whole before only its slice is (`KeyChecking::Slice`).
+pub const KEY_CHECK_WHOLE: usize = 4096;
+
+/// The run's key checking (`RERAIL_KEY_CHECK`: `full`, `off`, else the slice).
+pub fn key_check() -> KeyChecking {
+    static MODE: std::sync::OnceLock<KeyChecking> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("RERAIL_KEY_CHECK").as_deref() {
+        Ok("full") => KeyChecking::Full,
+        Ok("off") => KeyChecking::Off,
+        _ => KeyChecking::Slice,
+    })
+}
+
+/// Probes `Csr::at_most_one` answered from a key the rows' maker checked (`InBlock::key_held`), for tests.
+#[cfg(feature = "test-hooks")]
+pub static KEYS_HELD_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A key a relation's layout declares (decision 0361 step 6): its columns, and an index of the relation's rows by
 /// them in its block (`keys::KeyMap`), each key's first live row. A second live row of a key breaks the fact.
 #[derive(Clone)]
 pub struct KeyCheck {
     cols: Vector<usize>,
     map: keys::KeyMap,
+    /// The rows checked from the first on, none skipped: rows a GPU placed are not checked here (`push_fresh`), and
+    /// past them the key is not known to hold. `usize::MAX`: taken as held, checked over none (`KeyChecking::Off`).
+    upto: usize,
 }
 
 /// A lattice relation's state (decision 0124): its last column is the value, the columns before it the key. A key's
@@ -1102,7 +1133,12 @@ impl Rel {
         if self.lat.is_some() || self.keyed.iter().any(|x| x.cols == cols) || self.broke.contains(&cols) {
             return Ok(());
         }
-        self.keyed.push(KeyCheck { cols, map: keys::KeyMap::new(None, 0) });
+        // Off (`RERAIL_KEY_CHECK=off`): the key taken as held, checked over no row.
+        if key_check() == KeyChecking::Off {
+            self.keyed.push(KeyCheck { cols, map: keys::KeyMap::new(None, 0), upto: usize::MAX });
+            return Ok(());
+        }
+        self.keyed.push(KeyCheck { cols, map: keys::KeyMap::new(None, 0), upto: 0 });
         let n = self.n;
         self.check_key(self.keyed.len() - 1, 0, n);
         Ok(())
@@ -1110,13 +1146,23 @@ impl Rel {
     /// Checks every declared key over rows `from..` (written since `from`).
     fn check_keys(&mut self, from: usize) {
         for i in (0..self.keyed.len()).rev() {
+            if self.keyed[i].upto == usize::MAX {
+                continue;
+            }
             self.check_key(i, from, self.n);
         }
     }
     /// Checks key `i` over rows `from..to`: each live row's key put in the map, or found there. Found with another live
     /// row (of other values: dedup leaves no two equal), the key is broken: moved to `broke`, its map dropped. A key
     /// whose row died is taken by the next row of it (a maintained run's removal, then its add).
+    ///
+    /// A check for a gross failure, cheap (`KeyChecking::Slice`, the default): every row of the first
+    /// `KEY_CHECK_WHOLE`, and past them the rows whose key's hash falls in one 64th of the hashes (its top bits), every
+    /// row of such a key. A key broken in many values is found; one value of two rows past the first rows, one time in
+    /// 64. Past the slice a row costs its key's read, in place, and a hash, no map. `RERAIL_KEY_CHECK=full` checks
+    /// every row.
     fn check_key(&mut self, i: usize, from: usize, to: usize) {
+        let whole = key_check() == KeyChecking::Full;
         let k = self.k;
         let (dead, cap, level, data) = (&self.dead, self.cap, &self.level, &self.data);
         let gone = |id: u32| is_dead(dead, id) || (cap != u32::MAX && level.get(id as usize).is_some_and(|&l| l >= cap));
@@ -1124,15 +1170,25 @@ impl Rel {
         // copy: not block data: one key's values at a time, what the map's hash reads.
         let mut key = [0i64; MAX_KEY];
         let mut broken = false;
+        // The key's columns of rows `from..to` read in place, each resolved once where they lie in one part.
+        let ncols = check.cols.len();
+        let readers: [Option<rows::RangeRead<'_>>; MAX_KEY] = std::array::from_fn(|j| if j < ncols { data.range_reader(from as u32, to as u32, check.cols[j]) } else { None });
+        let in_place = readers[..ncols].iter().all(Option::is_some);
         for id in from..to {
             let id = id as u32;
             if gone(id) {
                 continue;
             }
             for (j, &c) in check.cols.iter().enumerate() {
-                key[j] = data.value(id, k, c);
+                key[j] = match &readers[j] {
+                    Some(r) if in_place => r.get(id),
+                    _ => data.value(id, k, c),
+                };
             }
-            let key = &key[..check.cols.len()];
+            let key = &key[..ncols];
+            if !whole && ncols > 0 && id as usize >= KEY_CHECK_WHOLE && rerail_blocks::key_hash(key) >> 58 != 0 {
+                continue;
+            }
             check.map.reserve_at(data, k, &check.cols, None);
             match check.map.find_at(data, k, &check.cols, key) {
                 Ok(s) => {
@@ -1153,6 +1209,8 @@ impl Rel {
         if broken {
             let c = self.keyed.remove(i);
             self.broke.push(c.cols);
+        } else if from <= check.upto {
+            check.upto = check.upto.max(to);
         }
     }
     /// Adds a row (of the next wave, its delta) unless it is there.
@@ -6485,6 +6543,16 @@ impl Csr {
             if rel.len() <= 1 {
                 return true;
             }
+            // A key the stratum that made its rows checked over every one (decision 0361 step 6,
+            // `InBlock::key_held`), among the columns: nothing measured, nothing built.
+            if let Some(ib) = rel.rows.in_one_block()
+                && let Ok(cols) = self.cols.iter().map(|&c| u16::try_from(c)).collect::<std::result::Result<Vec<u16>, _>>()
+                && ib.key_held(&cols, rel.n as u32)
+            {
+                #[cfg(feature = "test-hooks")]
+                KEYS_HELD_READ.fetch_add(1, AtomicOrdering::Relaxed);
+                return true;
+            }
             if self.cols.len() == 1 && let Some((ib, i)) = rel.node_rows(self.cols[0]) {
                 let h = ib.relation().node_index(i).head;
                 return h.values == h.rows && h.rows as usize == rel.n;
@@ -8120,7 +8188,19 @@ impl InRel {
         (s.0.rows() == (self.n - self.ndead) as i64 && names.len() == self.k).then(|| s.0.renamed(names))
     }
     /// A component's relation at its fixpoint, its rows and indexes moved.
-    pub fn moved(mut rel: Rel) -> InRel {
+    pub fn moved(rel: Rel) -> InRel {
+        // The keys checked over every row it wrote (`KeyCheck::upto`), noted with its rows where they lie: a reader's
+        // probe by one is a lookup, measured by nothing (`Csr::at_most_one`).
+        let held: Vec<Vec<u16>> = rel.keyed.iter().filter(|c| c.upto == rel.n || c.upto == usize::MAX).filter_map(|c| c.cols.iter().map(|&x| u16::try_from(x).ok()).collect()).collect();
+        let out = Self::moved_rows(rel);
+        if !held.is_empty() && let Some(ib) = out.rows.in_one_block() {
+            for cols in &held {
+                ib.note_key_held(cols, out.n as u32);
+            }
+        }
+        out
+    }
+    fn moved_rows(mut rel: Rel) -> InRel {
         rel.index_rest();
         rel.count_dead();
         // Declared sorted (decision 0456 K7): laid out in canonical order, unless its rows are numbered as the kept

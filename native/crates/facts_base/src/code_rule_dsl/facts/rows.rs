@@ -1181,6 +1181,9 @@ pub struct Held {
     /// rows and dead rows measured over, and the answer. Every holder's, so a relation probed again at each chunk's
     /// open is measured once a key (dlp's 8,159 scans of 87 M rows for 1,717 keys, 2026-11-30).
     keys_one: Mutex<Vec<(usize, u32, u32, bool)>>,
+    /// The keys its making stratum checked over every row it wrote (decision 0361 step 6, `InBlock::key_held`): each
+    /// key's columns and the rows it was checked over. Every holder's, so a reader of the rows asks it, not an index.
+    keys_held: Mutex<Vec<(Vec<u16>, u32)>>,
 }
 
 /// The span a part is made in, for the width census only.
@@ -1757,7 +1760,7 @@ impl Part {
                 }
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
                 let rel = std::ptr::from_ref(rel);
-                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
+                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
@@ -2194,7 +2197,7 @@ impl Part {
         let rel = Relation::try_continue(&base.facts.block, &spec(k), base.rel(), base.reads())?;
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let held = Held { facts: base.facts.clone(), life: base.life, rel: std::ptr::from_ref(rel), cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2209,7 +2212,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let held = Held { facts: home, life: rows_of.life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2408,6 +2411,25 @@ impl InBlock {
             k.push((i, n, ndead, d));
         }
         d
+    }
+
+    /// Notes that columns `cols` are a key of its `n` rows, one live row a key, as the stratum that made them checked
+    /// over every row it wrote (`Rel::moved`, decision 0361 step 6): kept with the relation where it lies
+    /// (`Held::keys_held`). One no `Part` holds keeps none.
+    pub fn note_key_held(&self, cols: &[u16], n: u32) {
+        let Some(part) = &self.part else { return };
+        let mut k = part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner());
+        if !k.iter().any(|(c, m)| c == cols && *m == n) {
+            k.push((cols.to_vec(), n));
+        }
+    }
+
+    /// Whether some key its maker checked over its `n` rows (`note_key_held`) is among columns `cols`: then each value
+    /// of `cols` has at most one live row. Rows added since are not checked, so `n` must be the rows it was checked
+    /// over; rows killed since leave fewer.
+    pub fn key_held(&self, cols: &[u16], n: u32) -> bool {
+        let Some(part) = &self.part else { return false };
+        part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
     }
 
     /// The relation it binds, where it lies.
