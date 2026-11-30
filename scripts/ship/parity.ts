@@ -27,7 +27,9 @@
 //                ported upstream rule, one turning each on with options that are not its defaults, one turning each off:
 //                the same settings from both catalogs.
 // Both sides run through the product's path: product-run.ts (--details, --options), with the `.rerail` runner's deadline
-// at --timeout (RERAIL_RR_DEADLINE_MS).
+// at --timeout (RERAIL_RR_DEADLINE_MS), and the deadline for reading rule files too (RERAIL_RR_DESCRIBE_DEADLINE_MS, 30 s
+// in the product) unless set: a pack of hundreds of rules takes longer than that to read on a small machine, which the
+// checks do not judge (the time is the product's to bound).
 //
 // Each check's differences are gated by the pack's parity record, docs/rule-syntax/packs/<pack>/parity.json
 // (parity-model.ts `gateCheck`): every one listed, `right: translation`, with the observation the run made. --record
@@ -158,14 +160,17 @@ function productRun(run: PackRun, rulesDir: string, corpus: string, extra: reado
   return promise;
 }
 
-/** A run's findings of `ids` with their paths under `prefix`, and its failures, each a text naming its rule. */
-function runFindings(output: ProductRun, ids: ReadonlySet<string>, prefix: string): { findings: DetailedFinding[]; failures: string[] } {
+/** One side's run read: its findings of `ids` with their paths under `prefix`, its failures (each a text naming its rule), and the rules that do not compile, each with why. */
+interface SideRead {
+  findings: DetailedFinding[];
+  failures: string[];
+  refused: Map<string, string>;
+}
+
+function runFindings(output: ProductRun, ids: ReadonlySet<string>, prefix: string): SideRead {
   const findings = output.findings.map(detailedFinding).filter(f => ids.has(f.rule)).map(f => ({ ...f, path: `${prefix}${f.path}` }));
-  const failures = [
-    ...output.compileErrors.filter(e => ids.has(e.rule)).map(e => `${e.rule}: does not compile: ${e.error}`),
-    ...output.failures.filter(f => ids.has(f.rule) && f.code !== "source-partial" && f.code !== "source-incomplete").map(f => `${f.rule}: ${f.code}: ${f.message}`),
-  ];
-  return { findings, failures };
+  const failures = output.failures.filter(f => ids.has(f.rule) && f.code !== "source-partial" && f.code !== "source-incomplete").map(f => `${f.rule}: ${f.code}: ${f.message}`);
+  return { findings, failures, refused: new Map(output.compileErrors.filter(e => ids.has(e.rule)).map(e => [e.rule, e.error])) };
 }
 
 /** Both sides' findings on every directory of `corpora`, with the side and corpus of each failure. */
@@ -188,7 +193,7 @@ async function runCorpora(run: PackRun, corpora: readonly Corpus[], rulesDirs: R
         else {
           const read = runFindings(output, ids, prefix);
           found[side].push(...read.findings);
-          failures.push(...read.failures.map(f => `${side} on ${corpus.name}: ${f}`));
+          failures.push(...[...read.failures, ...[...read.refused].map(([rule, error]) => `${rule}: does not compile: ${error}`)].map(f => `${side} on ${corpus.name}: ${f}`));
         }
       }
     }
@@ -208,22 +213,39 @@ function corpusSources(corpus: Corpus, paths: ReadonlySet<string>): Map<string, 
   return out;
 }
 
-/** The messages check from both sides' findings. */
+/**
+ * Each rule's findings only one side reports at their place on one corpus, through the product's path: the
+ * translation suite's comparison (`translations.ts`, through `run-policies`), listed beside the messages for evidence.
+ */
+function unpairedByRule(corpus: string, original: readonly DetailedFinding[], translation: readonly DetailedFinding[]): { corpus: string; rule: string; originalOnly: number; translationOnly: number; samples: string[] }[] {
+  const rules = [...new Set([...original, ...translation].map(f => f.rule))].sort();
+  return rules.flatMap(rule => {
+    const d = compareConfiguration(original.filter(f => f.rule === rule), translation.filter(f => f.rule === rule));
+    return d === undefined ? [] : [{ corpus, rule, ...d }];
+  });
+}
+
+/** The messages check from both sides' findings; the findings only one side reports are counted and listed, not judged (the translation suite judges them). */
 function messagesCheck(found: readonly CorpusFindings[], failures: readonly string[]): CheckReport {
   const observed: Record<string, Record<string, number>> = {};
   const detail: unknown[] = [];
-  let paired = 0;
+  const table = { "paired findings": 0, "equal messages": 0, "different messages": 0, "rules differing": 0, "original only (not paired)": 0, "translation only (not paired)": 0 };
   for (const { corpus, original, translation } of found) {
-    const { pairs } = pairFindings(original, translation);
-    paired += pairs.length;
+    const { pairs, originalOnly, translationOnly } = pairFindings(original, translation);
+    table["paired findings"] += pairs.length;
+    table["original only (not paired)"] += originalOnly;
+    table["translation only (not paired)"] += translationOnly;
     for (const d of messageDifferences(pairs)) {
       const byCorpus = (observed[d.rule] ??= {});
       byCorpus[corpus.name] = (byCorpus[corpus.name] ?? 0) + 1;
       detail.push({ corpus: corpus.name, ...d });
     }
+    detail.push(...unpairedByRule(corpus.name, original, translation).map(unpaired => ({ unpaired })));
   }
-  const differing = Object.values(observed).reduce((n, byCorpus) => n + Object.values(byCorpus).reduce((a, b) => a + b, 0), 0);
-  return { table: { "paired findings": paired, "equal messages": paired - differing, "different messages": differing, "rules differing": Object.keys(observed).length }, observed, detail, failures: [...failures], problems: [] };
+  table["different messages"] = Object.values(observed).reduce((n, byCorpus) => n + Object.values(byCorpus).reduce((a, b) => a + b, 0), 0);
+  table["equal messages"] = table["paired findings"] - table["different messages"];
+  table["rules differing"] = Object.keys(observed).length;
+  return { table, observed, detail, failures: [...failures], problems: [] };
 }
 
 /** One fix difference's files: the file before, and each side's result where it has a fix. */
@@ -415,25 +437,37 @@ function addOptionDifference(found: OptionDifferences, rule: string, label: stri
   const byLabel = found.get(rule) ?? new Map<string, Map<string, ConfigurationDifference>>();
   const byCorpus = byLabel.get(label) ?? new Map<string, ConfigurationDifference>();
   const was = byCorpus.get(corpus) ?? { originalOnly: 0, translationOnly: 0, samples: [] };
-  byCorpus.set(corpus, { originalOnly: was.originalOnly + difference.originalOnly, translationOnly: was.translationOnly + difference.translationOnly, samples: [...was.samples, ...difference.samples].slice(0, 5) });
+  byCorpus.set(corpus, { originalOnly: was.originalOnly + difference.originalOnly, translationOnly: was.translationOnly + difference.translationOnly, samples: [...new Set([...was.samples, ...difference.samples])].slice(0, 5), ...(difference.refused === undefined ? {} : { refused: difference.refused }) });
   byLabel.set(label, byCorpus);
   found.set(rule, byLabel);
 }
 
-/** One batch's run of both sides on one directory of a corpus with the batch's options; each side's findings, none for a side whose run failed. */
-async function batchDirectory(run: PackRun, rulesDirs: Record<Side, string>, optionsFile: string, ids: ReadonlySet<string>, at: { dir: string; prefix: string }, where: string, failures: string[]): Promise<Partial<Record<Side, DetailedFinding[]>>> {
-  const sides: Partial<Record<Side, DetailedFinding[]>> = {};
+/** One batch's run of both sides on one directory of a corpus with the batch's options; each side's read, none for a side whose run failed. */
+async function batchDirectory(run: PackRun, rulesDirs: Record<Side, string>, optionsFile: string, ids: ReadonlySet<string>, at: { dir: string; prefix: string }, where: string, failures: string[]): Promise<Partial<Record<Side, SideRead>>> {
+  const sides: Partial<Record<Side, SideRead>> = {};
   for (const side of SIDES) {
     const output = await productRun(run, rulesDirs[side], at.dir, ["--options", optionsFile]);
     if ("error" in output) {
       failures.push(`${side}, ${where}: ${output.error}`);
       continue;
     }
-    const read = runFindings(output, ids, at.prefix);
-    sides[side] = read.findings;
-    failures.push(...read.failures.map(f => `${side}, ${where}: ${f}`));
+    sides[side] = runFindings(output, ids, at.prefix);
+    failures.push(...sides[side].failures.map(f => `${side}, ${where}: ${f}`));
   }
   return sides;
+}
+
+/**
+ * How one rule's configuration differs on one corpus directory: the side that refuses it where the other takes it (both
+ * refusing it is no difference), else the findings compared as sets; undefined when they agree.
+ */
+function ruleDifference(rule: string, original: SideRead, translation: SideRead): ConfigurationDifference | undefined {
+  const o = original.refused.get(rule);
+  const t = translation.refused.get(rule);
+  if (o !== undefined && t !== undefined) return undefined;
+  if (o !== undefined) return { originalOnly: 0, translationOnly: 0, samples: [`the original refuses it: ${o}`], refused: "original" };
+  if (t !== undefined) return { originalOnly: 0, translationOnly: 0, samples: [`the translation refuses it: ${t}`], refused: "translation" };
+  return compareConfiguration(original.findings.filter(f => f.rule === rule), translation.findings.filter(f => f.rule === rule));
 }
 
 /** One batch: each rule of `rules` at its `k`th configuration, both sides on each corpus; differences into `found`. */
@@ -449,8 +483,10 @@ async function runBatch(run: PackRun, rules: readonly OptionRule[], k: number, c
       const sides = await batchDirectory(run, rulesDirs, optionsFile, new Set(ids), at, `configuration ${k + 1}, on ${corpus.name}`, failures);
       if (sides.original === undefined || sides.translation === undefined) continue;
       for (const rule of rules) {
-        const difference = compareConfiguration(sides.original.filter(f => f.rule === rule.id), sides.translation.filter(f => f.rule === rule.id));
-        if (difference !== undefined) addOptionDifference(found, rule.id, rule.configurations[k]!.label, corpus.name, difference);
+        const difference = ruleDifference(rule.id, sides.original, sides.translation);
+        // A refusal is the configuration's, on every corpus: it is listed once.
+        const where = difference?.refused === undefined ? corpus.name : "every corpus";
+        if (difference !== undefined) addOptionDifference(found, rule.id, rule.configurations[k]!.label, where, difference);
       }
     }
   }
@@ -461,7 +497,7 @@ function optionObservation(rule: OptionRule, found: OptionDifferences): unknown 
   const byLabel = found.get(rule.id);
   if (rule.unread.length === 0 && byLabel === undefined) return undefined;
   // The samples are for people (detail); the record lists the counts.
-  const counts = byLabel === undefined ? undefined : Object.fromEntries([...byLabel].map(([label, byCorpus]) => [label, Object.fromEntries([...byCorpus].map(([corpus, d]) => [corpus, { originalOnly: d.originalOnly, translationOnly: d.translationOnly }]))]));
+  const counts = byLabel === undefined ? undefined : Object.fromEntries([...byLabel].map(([label, byCorpus]) => [label, Object.fromEntries([...byCorpus].map(([corpus, d]) => [corpus, d.refused === undefined ? { originalOnly: d.originalOnly, translationOnly: d.translationOnly } : { refused: d.refused }]))]));
   return { ...(rule.unread.length > 0 ? { unread: rule.unread } : {}), ...(counts === undefined ? {} : { configurations: counts }) };
 }
 
@@ -861,6 +897,7 @@ async function main(): Promise<number> {
   const { values } = parseArgs(ARGUMENTS);
   const timeoutS = Number(values.timeout ?? "3600");
   if (!Number.isInteger(timeoutS) || timeoutS < 1) refuse("--timeout takes whole seconds above 0");
+  process.env.RERAIL_RR_DESCRIBE_DEADLINE_MS ??= String(timeoutS * 1000);
   const out = resolve(values.out ?? join(ROOT, ".rerail", "parity", "out"));
   mkdirSync(out, { recursive: true });
   const o: Options = { corpora: resolve(values.corpora ?? join(ROOT, ".rerail", "translations", "corpora")), out, checks: chosenChecks(values.checks), record: values.record, timeoutS };

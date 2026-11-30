@@ -305,6 +305,8 @@ export interface ConfigurationDifference {
   originalOnly: number;
   translationOnly: number;
   samples: string[];
+  /** The side that refuses the configuration (does not compile or run with it) where the other takes it. */
+  refused?: "original" | "translation";
 }
 
 /** One configuration's findings compared as sets; undefined when they are the same. */
