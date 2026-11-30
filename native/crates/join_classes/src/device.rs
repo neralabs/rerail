@@ -79,7 +79,9 @@ pub struct ClassPart {
     pub tsplit: u32,
     pub tfound: u32,
     pub tto: u32,
-    pub tpad: [u32; 2],
+    /// The relation whose dead bits mark its relation's dead rows (an emit's: the rows it holds), its kills
+    /// (`killed`); 0: its own.
+    pub kills: u64,
     pub topnd: [[u32; 4]; 3],
 }
 const _: () = assert!(std::mem::size_of::<ClassPart>() == 2288);
@@ -207,6 +209,13 @@ impl ClassPart {
         p.opnd(&mut n, 2, None)?;
         (p.top, p.tkeep, p.tsplit) = (op.min(2), u32::from(keep), u32::from(split));
         Ok(p)
+    }
+
+    /// Its relation's dead rows (an emit's: those it holds) marked by the dead bits of the relation at `kills` in its
+    /// block (a kills delta of it, `InBlock::dead`); 0: its own bits.
+    pub fn killed(mut self, kills: u64) -> ClassPart {
+        self.kills = kills;
+        self
     }
 
     /// A constant's place among the record's, added.
@@ -1378,6 +1387,49 @@ mod tests {
         assert_eq!(ran.counts.iter().map(|c| c[c.len() - 1]).sum::<u32>() as usize, want.len(), "rows distinct across rules and rounds");
         assert!(launches.contains(&ran.launches), "rounds many a launch: {} launches", ran.launches);
         assert!(ran.done && (ran.grown > 0) == (n > 100), "a long path's head grown at a stopped launch: {ran:?}");
+    }
+
+    /// An input's dead rows, marked by a kills delta's bits (`Relation::try_kills`, as setfix's `InRel::in_block` marks
+    /// them): no scan or probe on the device reads one; and a row the head holds that is dead is not held, its row
+    /// written again.
+    #[test]
+    fn an_inputs_dead_rows_are_none_of_its_rows() {
+        if !gpu() {
+            return;
+        }
+        let spec = |k: usize| Spec { widths: vec![8; k], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        // Every third row dead.
+        let thirds = |n: usize| (0..n.div_ceil(64)).map(|w| (0..64).filter(|b| (w * 64 + b) % 3 == 0).fold(0u64, |m, b| m | 1 << b)).collect::<Vec<u64>>();
+        let ab = Block::anon(kind::FACTS, 16 << 20);
+        let a = base(&ab, 3_000);
+        let e = relation(&ab, 2, &(0..700).flat_map(|r| [r % 7, r]).collect::<Vec<_>>(), true);
+        let ak = Relation::try_kills(&ab, &spec(3), a, &thirds(3_000)).expect("room");
+        let ek = Relation::try_kills(&ab, &spec(2), e, &thirds(700)).expect("room");
+        // (i, r): a's row i and e's row r alive, a's i % 7 e's key.
+        let joined: Vec<Vec<i64>> = (0..3_000i64).filter(|i| i % 3 != 0).flat_map(|i| (0..700i64).filter(move |r| r % 3 != 0 && r % 7 == i % 7).map(move |r| vec![i, r])).collect();
+        // The head holds the rows of i < 300, every other one of them dead.
+        let held_rows: Vec<Vec<i64>> = joined.iter().filter(|x| x[0] < 300).cloned().collect();
+        let xb = Block::anon(kind::FACTS, 16 << 20);
+        let x = relation_by(&xb, 2, &held_rows.concat(), &[0, 1]);
+        let halves = (0..held_rows.len().div_ceil(64)).map(|w| (0..64).filter(|b| (w * 64 + b) % 2 == 0).fold(0u64, |m, b| m | 1 << b)).collect::<Vec<u64>>();
+        let xk = Relation::try_kills(&xb, &spec(2), x, &halves).expect("room");
+        let alive_held: Vec<&Vec<i64>> = held_rows.iter().enumerate().filter(|(k, _)| k % 2 == 1).map(|(_, r)| r).collect();
+        let mut want: Vec<Vec<i64>> = joined.iter().filter(|r| !alive_held.contains(r)).cloned().collect();
+        want.sort_unstable();
+        let hb = Block::anon(kind::FACTS, 64 << 20);
+        let h = head(&hb, 2);
+        let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+        let scan_binds = RowProg { binds: (0..3).map(|i| (col(i), i)).collect(), ..RowProg::default() };
+        let parts = [
+            ClassPart::scan(offset(&ab, a), &[0, 1, 2], &scan_binds).unwrap().killed(offset(&ab, ak)),
+            ClassPart::probe(offset(&ab, e), 0, &[(Val::Slot(1), 0)], &[1], &RowProg { binds: vec![(col(1), 3)], ..RowProg::default() }).unwrap().killed(offset(&ab, ek)),
+            ClassPart::emit(offset(&hb, h), &[0, 3]).unwrap().holding(offset(&xb, x), 0).killed(offset(&xb, xk)),
+        ];
+        let ran = run(&["Scan", "Probe"], &parts, &[&ab, &ab], &hb, h, Some(&xb)).expect("runs");
+        eprintln!("dead rows: {} rows, {:?}", want.len(), ran.counts);
+        assert_eq!(device_rows(h, 2), want);
+        assert_eq!(ran.counts[0], 2_000, "the scan's live rows");
+        assert_eq!(ran.counts[1] as usize, joined.len(), "the probe's live matches");
     }
 
     /// The store's hash of a text (`rerail_atoms::hash_str`'s), the one its atoms' tables are keyed by.

@@ -2557,7 +2557,8 @@ impl ClassStratum {
             let emit = c.parts.last_mut().expect("an emit's record");
             emit.rel = hb.at as u64;
             if let Some((b, index)) = held {
-                *emit = emit.holding(b.at as u64, *index);
+                // The rows it holds, their dead ones marked by their kills' bits (`InRel::in_block`).
+                *emit = emit.holding(b.at as u64, *index).killed(b.dead as u64);
             }
         }
         // A rule's queues' first room: the most rows the planner expects of a stage of it.

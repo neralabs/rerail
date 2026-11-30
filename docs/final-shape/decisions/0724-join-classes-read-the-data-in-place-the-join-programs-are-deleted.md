@@ -130,7 +130,14 @@ the CPU (8.7 s against 10.3 s process CPU).
   a bound pattern holding the set separator is a set on the classes, as on the CPU
   (`a_bound_pattern_holding_the_set_separator_is_a_set_on_the_classes`; it tested the program's switch to the host,
   which the class has no need of).
+- Step 4, inputs of dead rows (2026-11-30): an input's dead rows lie marked in a kills delta of it (`InBlock::dead`,
+  the program's `r_dead`), so a part's record names that relation (`ClassPart::kills`, `killed`), whose bits its scan
+  and its probes (`cp_holds`) skip a row by; an emit's names the held rows' kills, so a held row that is dead is
+  written again (before, the distinct check read the held relation's own bits, and a head whose held rows had kills
+  missed the rows killed since). Test: `an_inputs_dead_rows_are_none_of_its_rows` (join classes). `Witness` needs no
+  device form: the device runs the class of the form that collects (`Plan::all`), where a witness's steps are its
+  probes, semi- and anti-joins, the head's distinct phase taking its rows once; the witness is the offering walk's.
 - Step 4, still to build: device forms of views (read in place through their directories, `vread`, by their own
-  indexes: a view kind is a view not in a block), `NodeText`, text tests, `Func`, `Witness`; inputs of dead rows;
-  lattice heads of recursive components; the generator named from `setfix::join_shape_parts`; the index builds
-  (`ix_*`) out of `join_stages.uglykl`; then the program deleted.
+  indexes: a view kind is a view not in a block), `NodeText`, text tests, `Func`; lattice heads of recursive
+  components; the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of
+  `join_stages.uglykl`; then the program deleted.

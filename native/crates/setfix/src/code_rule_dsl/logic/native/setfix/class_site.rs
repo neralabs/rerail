@@ -2880,10 +2880,8 @@ impl CompRows for Inputs {
 fn source(j: &JoinRule, src: &Src, cols: &[usize], comp: &dyn CompRows) -> std::result::Result<(crate::code_rule_dsl::facts::rows::InBlock, Vec<usize>, Option<(usize, bool)>), &'static str> {
     match src {
         Src::In(rel, _) => {
+            // Its dead rows marked in its block (`InRel::in_block`'s kills), which every part skips.
             let rel = j.bound(rel);
-            if rel.ndead > 0 {
-                return Err("an input of dead rows");
-            }
             let (b, _) = super::device_placed(rel).ok_or("an input in no block")?;
             Ok((b, cols.iter().map(|&x| super::owner_col(rel, x)).collect(), None))
         }
@@ -3016,6 +3014,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
                     headed(ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?)
                 };
+                // Its input's dead rows marked by its kills' bits (`InRel::in_block`).
+                let part = part.killed(b.dead as u64);
                 c.blocks.push(b);
                 part
             }
@@ -3042,6 +3042,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 if let Some((h, d)) = over {
                     part = part.over_head(h, d, (!key.is_empty()).then(|| comp.map(h, &key.iter().map(|&x| u32::from(x)).collect::<Vec<_>>(), d)));
                 }
+                let part = part.killed(b.dead as u64);
                 c.blocks.push(b);
                 part
             }

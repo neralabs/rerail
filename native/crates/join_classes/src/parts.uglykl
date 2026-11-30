@@ -101,13 +101,21 @@ typedef struct ClassPart {
     // the two equal, 1 X Y's prefix, 2 its suffix), whether rows whose verdict holds are kept, whether X is a set of
     // patterns (`TextOpSetup::split`), whether a made text's value is the atom it is (`found`), the slot it makes
     // into; its operands X, Y, Z, each a kind (`CPO_*`) and two reads (a cat's two names; `Digits`' number and width).
-    uint32_t tmake, top, tkeep, tsplit, tfound, tto, tpad[2];
+    uint32_t tmake, top, tkeep, tsplit, tfound, tto;
+    // The relation whose dead bits mark its relation's dead rows (an emit's: those it holds), its kills
+    // (`InBlock::dead`); 0: its own.
+    uint64_t kills;
     uint32_t topnd[3][4];
 } ClassPart;
 UKL_STATIC_ASSERT(sizeof(ClassPart) == 2288, "ClassPart: size");
 
 typedef UKL_GLOBAL const ClassPart* CPP;
 typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
+
+// Whether row `row` of relation `rel` (the part's) is dead: by its kills' bits where it has them, else its own.
+UKL_INLINE bool cp_dead(CPP p, CPB b, uint64_t rel, uint32_t row) {
+    return clif_rel_dead(b, p->kills != 0ul ? p->kills : rel, row) != 0u;
+}
 
 // Column `c` of the part's relation's row `row` (its columns `cols`: a probe's keys', then the rest).
 UKL_INLINE int64_t cp_col(CPP p, CPB b, uint32_t row, uint32_t c) {
@@ -286,6 +294,8 @@ UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_
         if (row < from || row >= to) return CP_NONE;
     } else {
         row = p->nkeys == 0u ? at : clif_rel_group_row(b, p->rel, p->index, at);
+        // An input's dead rows (its kills' bits, `InRel::in_block`) none of its rows.
+        if (cp_dead(p, b, p->rel, row)) return CP_NONE;
     }
     for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
         if (cp_col(p, b, row, i) != cp_key(p, s, i)) return CP_NONE;
@@ -309,7 +319,7 @@ UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s CPX_P
         if (row >= to) return false;
     }
     if (row >= clif_rel_len(b, p->rel)) return false;
-    if (clif_rel_dead(b, p->rel, row) != 0u) return false;
+    if (cp_dead(p, b, p->rel, row)) return false;
     if (!cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
     cp_bind(p, b, row, s);
     return true;
@@ -478,7 +488,7 @@ UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GL
     uint32_t at = (uint32_t)(g >> 32), m = (uint32_t)g;
     for (uint32_t j = 0u; j < m; j++) {
         uint32_t row = clif_rel_group_row(held, p->held, p->hindex, at + j);
-        if (clif_rel_dead(held, p->held, row) != 0u) continue;
+        if (cp_dead(p, held, p->held, row)) continue;
         bool same = true;
         for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
         if (same) return false;
