@@ -244,7 +244,8 @@ pub fn whole_file_passes(src: &str) -> Vec<String> {
         let b = &text[body.clone()];
         for h in HELPERS {
             for (p, _) in b.match_indices(h) {
-                if b[..p].chars().last().is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_')) && !b[..p].ends_with("fn ") {
+                // The helper itself, not a method of the same name (an iterator's `.any(…)` over a token's bytes).
+                if b[..p].chars().last().is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':')) && !b[..p].ends_with("fn ") {
                     let line = b[..p].matches('\n').count();
                     out.push(format!("{name}: `{}` (line {line} of the function)", h.trim_end_matches('(')));
                 }
@@ -300,6 +301,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
         let _ = escaped(&m);
     }
     refused |= any(&t74);
+    refused |= (s + 1..c).take_while(|&r| r < n).any(|r| src[r] == b'x');
     helper(src);
     'tokens: while b < nw {
         b += 1;

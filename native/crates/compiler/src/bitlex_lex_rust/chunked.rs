@@ -2490,14 +2490,37 @@ fn walk_block(serial: &str) -> Option<(String, String, String, String)> {
     ))
 }
 
+/// `out` as `with_chunks` read it: its serial lexer the loop `one_loop` keeps as `lex_walked`, under the head `one_loop`
+/// replaced (the doc and attribute lines before a long head are not kept; the chunked forms read from the head on).
+#[cfg(test)]
+fn without_one_loop(out: &str) -> Option<String> {
+    let from = out.find("/// `src`'s records, as the lean lexer's: the token loop (`lex_range`) from the file's first byte to its end.\n")?;
+    let walked = "#[cfg(feature = \"test-hooks\")]\n#[allow(dead_code)]\nunsafe fn lex_walked(";
+    let w = from + out[from..].find(walked)?;
+    let sig_end = w + out[w..].find(") -> Lexed {\n")?;
+    let sig = &out[w + walked.len()..sig_end];
+    Some(format!("{}/// `src`'s records.\nunsafe fn lex_on({sig}) -> Lexed {{\n{}", &out[..from], &out[sig_end + ") -> Lexed {\n".len()..]))
+}
+
 #[cfg(test)]
 mod tests {
-    /// Kotlin's tier 1 is of the shape: its chunked form is made.
+    /// Every public item of the chunked form `t` is in the tier `src`: the passes after `with_chunks` rewrite its bodies
+    /// (sigil arms merged, test-only helpers), and `rust_is_current` checks the tier is the generator's.
+    pub(super) fn carried(src: &str, t: &str, lang: &str) {
+        let items: Vec<&str> = t.lines().filter(|l| l.starts_with("pub ")).map(|l| l.split(['(', '<', ':', '=', '{']).next().unwrap_or(l).trim_end()).collect();
+        assert!(!items.is_empty(), "{lang}'s chunked form has no public item");
+        let missing: Vec<&&str> = items.iter().filter(|i| !src.lines().any(|l| l.starts_with(**i))).collect();
+        assert!(missing.is_empty(), "{lang}'s tier 1 lacks its chunked form's {missing:?}");
+    }
+
+    /// Kotlin's tier 1 is of the shape: its chunked form is made, and it is the one the tier carries.
     #[test]
     fn kotlins_loop_has_a_chunked_form() {
         let src = include_str!("../../../kotlin_aot/src/tier1.rs");
-        if let Err(e) = super::chunked_nest(src) {
-            panic!("Kotlin's token loop has no chunked form: {e}");
+        let pre = super::without_one_loop(src).expect("Kotlin's serial lexer is the one loop (`one_loop`)");
+        match super::chunked_nest(&pre) {
+            Ok(t) => super::tests::carried(src, &t, "Kotlin"),
+            Err(e) => panic!("Kotlin's token loop has no chunked form: {e}"),
         }
     }
 
@@ -2507,8 +2530,9 @@ mod tests {
     fn pythons_loop_has_a_chunked_form() {
         let src = include_str!("../../../python_aot/src/tier1.rs");
         let rn = super::ReaderNest { quotes: 2, format: 0x04, free: vec![0x01, 0x02, 0x80], open_byte: b'{' };
-        match super::chunked_reader(src, &rn) {
-            Ok(t) => assert!(src.ends_with(&t), "Python's tier 1 is not its chunked form's"),
+        let pre = super::without_one_loop(src).expect("Python's serial lexer is the one loop (`one_loop`)");
+        match super::chunked_reader(&pre, &rn) {
+            Ok(t) => super::tests::carried(src, &t, "Python"),
             Err(e) => panic!("Python's token loop has no chunked form: {e}"),
         }
     }
