@@ -4060,6 +4060,18 @@ impl Prog {
             let rows = if kind == PK_IX_KEY && it.group == 0 { u64::from(p.n) } else { 0 };
             return (kind, (p.kind as u32 & 31) << 4 | (p.ncols & !IX_LIVE).min(15), rows);
         }
+        // A dedup's: held through a map (`seen`) or sorted, at bits 0 and 2, its columns at bit 4; its rows in at its
+        // mark's first group, its rows kept at its scatter's.
+        if matches!(kind, PK_DEDUP_CLAIM | PK_DEDUP_MARK | PK_DEDUP_SCATTER | PK_DEDUP_KEY) {
+            let j = &*self.jobs.add(x as usize);
+            let d = &*j.dd;
+            let rows = match kind {
+                PK_DEDUP_MARK if it.group == 0 => u64::from((*j.totals.add(d.in_slot as usize)).min(d.cap)),
+                PK_DEDUP_SCATTER if it.group == 0 => u64::from(*j.totals.add(d.out_slot as usize)),
+                _ => 0,
+            };
+            return (kind, d.seen.min(3) | d.sorted.min(1) << 2 | d.ncols.min(15) << 4, rows);
+        }
         if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
             return (kind, 0, 0);
         }
