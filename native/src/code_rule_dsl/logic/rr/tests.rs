@@ -3202,6 +3202,31 @@ fn a_nested_aggregate_keeps_the_rules_variables_it_reads() {
     assert!(hit.contains("($f, _)"), "the outer count groups by f: {hit}");
 }
 
+/// eslint-sort-imports' fix: an atom computing an argument from the clause's aggregates (`named(i, a, lo + r, _)`)
+/// is no binding of a context that leaves the aggregates out. Kept, it was a cover of `i` alone, and planning failed
+/// with "unplaced literals [\"$rr_t… = @add($lo, $r)\"] in rr_cover…($i)". Each name moves to the place its rank gives.
+#[test]
+fn a_context_leaves_out_an_atom_computing_from_what_it_does_not_bind() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("computedctx");
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl doc(d: number, p: symbol, m: symbol)
+.input node, doc
+.decl named(i: number, m: number, k: number, x: symbol)
+named(1, 10, 0, "b"). named(1, 11, 1, "a"). named(1, 12, 2, "c"). named(2, 20, 5, "z").
+.decl moved(o: number, a: number)
+moved(o, a) :- named(i, o, _, x), lo = min j : { named(i, _, j, _) }, r = count : { named(i, _, _, y), y < x },
+    named(i, a, lo + r, _).
+.output moved
+"#;
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let moved = crate::code_rule_dsl::logic::plan::output::shown(&out, "moved").unwrap();
+    assert_eq!(moved, [["10", "11"], ["11", "10"], ["12", "12"], ["20", "20"]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Rules that order nodes by id mean what they did under preorder ids (decision 0094 §2, `lower::order_nodes`):
 /// nodes in different granules (module statements, functions, classes) compare and aggregate by their preorder
 /// keys. Each pair `x` before `x` and the last `x` are by line, under either numbering.

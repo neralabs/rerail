@@ -4019,12 +4019,27 @@ impl Lowerer {
         Ok(out)
     }
 
-    /// A context's atoms and the comparisons it can evaluate, in order, and the variables they bind.
-    fn bound_context(context: Vec<Lit>) -> (Vec<Lit>, BTreeSet<String>) {
+    /// A context's atoms and the comparisons it can evaluate, in order, and the variables they bind. An atom that
+    /// computes an argument (`named(i, a, lo + r1 + r2, _)`, lowered `t = lo + r1 + r2, named(i, a, t, _)`) reads
+    /// its variables: it stays once the rest binds them, else it is left out, widening the context. Kept, it was a
+    /// cover of `i` that could not place `t` (eslint-sort-imports' fix, beside the counts the context leaves out).
+    fn bound_context(mut context: Vec<Lit>) -> (Vec<Lit>, BTreeSet<String>) {
+        loop {
+            let (kept, bound) = Self::bound_context_once(context.clone());
+            let unready = |l: &Lit| !computed_reads(l).is_subset(&bound);
+            if !kept.iter().any(unready) {
+                return (kept, bound);
+            }
+            context.retain(|l| !unready(l));
+        }
+    }
+
+    /// `bound_context` with every atom kept: an atom binds its plain arguments, not what it computes from.
+    fn bound_context_once(context: Vec<Lit>) -> (Vec<Lit>, BTreeSet<String>) {
         // A comparison stays only if the context binds what it reads (`k > 1` needs the count that binds k, which
         // is left out): the context may hold more rows than the rule, and the rule joins it with its own literals.
         let binds = |l: &Lit| matches!(l, Lit::Atom { rel, neg: false, .. } if test_of(rel).is_none() && rel != "earlier");
-        let mut bound = body_vars(&context.iter().filter(|l| binds(l)).cloned().collect::<Vec<_>>());
+        let mut bound = body_vars(&context.iter().filter(|l| binds(l)).map(plain_args).collect::<Vec<_>>());
         let (atoms, mut cmps): (Vec<Lit>, Vec<Lit>) = context.into_iter().partition(|l| matches!(l, Lit::Atom { .. }));
         let mut context = atoms;
         loop {
@@ -5542,6 +5557,26 @@ pub const WORLD: [(&str, &str); 4] = [("dir_entry", "rr_dir_req"), ("file_line",
 
 fn world_demand(rel: &str) -> Option<&'static str> {
     WORLD.iter().find(|(r, _)| *r == rel).map(|(_, d)| *d)
+}
+
+/// The variables an atom's computed arguments read (`lo` and `r1` in `named(i, a, lo + r1, _)`); none for another
+/// literal or a plain argument.
+fn computed_reads(l: &Lit) -> BTreeSet<String> {
+    let Lit::Atom { args, .. } = l else { return BTreeSet::new() };
+    let mut vs = Vec::new();
+    args.iter().filter(|a| !matches!(a, STerm::Var(_))).for_each(|a| a.vars(&mut vs));
+    vs.into_iter().collect()
+}
+
+/// `l` with an atom's computed arguments wildcards: the variables it binds are then its `body_vars`.
+fn plain_args(l: &Lit) -> Lit {
+    let Lit::Atom { rel, args, neg } = l else { return l.clone() };
+    let plain = |a: &STerm| {
+        let mut vs = Vec::new();
+        a.vars(&mut vs);
+        if matches!(a, STerm::Var(_)) || vs.is_empty() { a.clone() } else { STerm::Wild }
+    };
+    Lit::Atom { rel: rel.clone(), args: args.iter().map(plain).collect(), neg: *neg }
 }
 
 fn body_vars(lits: &[Lit]) -> BTreeSet<String> {
