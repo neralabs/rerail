@@ -1215,14 +1215,12 @@ describe("the core range the release writes", () => {
     return floor === undefined ? [] : [{ id, heldOff, languages, ruleKeys, rerail, dimensioned, floor }];
   });
 
-  // react ships a utility named `stored`, which is no rule key: its range stays.
+  // Every pack that ships code rules ships them in .rerail, so each is due; none ships a JSON rule, so no ast rule key holds one back.
   it("is due for the packs holding a rule off, shipping a rule in a language or with an ast rule key added since, shipping a .rerail rule, or giving rules dimensions", () => {
-    expect(floors.map(({ id }) => id)).toEqual(["complexity", "django", "javascript", "python", "rerail", "typescript"]);
-    expect(floors.filter(({ ruleKeys }) => ruleKeys.length > 0).map(({ id, ruleKeys }) => [id, ruleKeys])).toEqual([
-      ["javascript", ["stored"]],
-      ["python", ["stored"]],
-      ["typescript", ["stored"]],
-    ]);
+    const shipping = ["blade", "complexity", "django", "javascript", "next", "node", "php", "python", "react", "rerail", "rust", "sql", "typescript", "vue"];
+    expect(floors.map(({ id }) => id)).toEqual(shipping);
+    expect(floors.filter(({ rerail }) => rerail.length > 0).map(({ id }) => id)).toEqual(shipping);
+    expect(floors.filter(({ ruleKeys }) => ruleKeys.length > 0).map(({ id, ruleKeys }) => [id, ruleKeys])).toEqual([]);
   });
 
   it.each(floors)("passes check 5's range checks for pack $id at the release that first loads it", ({ heldOff, languages, ruleKeys, rerail, dimensioned, floor }) => {
