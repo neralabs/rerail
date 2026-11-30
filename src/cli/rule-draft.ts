@@ -36,11 +36,12 @@ import { ConversationRuleRegistry } from "../engine/catalog/registry.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { folderContains, normalizeFolder, type CheckoutContext, type EffectiveRule, type LibraryRule, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import type { JsonRuleDocument, RuleDocument } from "../engine/catalog/rule-store.js";
-import { describeRerailRules, RERAIL_DOCUMENT_EXTENSION, type RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import { describeRerailRules, RERAIL_DOCUMENT_EXTENSION, rerailRuleOf, type RerailDescription, type RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import {
-  createdRulesDirectory, ownRerailFiles, policyIdOf, readCreatedRerailRule, storedRerailRuleOf, withPolicyId,
+  createdRerailRuleOf, createdRulesDirectory, ownRerailFiles, policyIdOf, readCreatedRerailRule, storedRerailRuleOf, withPolicyId,
 } from "../engine/catalog/rerail-rules/created-rerail-rule.js";
-import type { RrDescription } from "../engine/rr/rr-runner.js";
+import { runRerailPolicies, type RrDescription, type RrRunOutcome } from "../engine/rr/rr-runner.js";
+import { inRuleScope } from "../engine/rr/rr-rule-scope.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
 import { checkoutStatus, followsGitignore, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
@@ -152,6 +153,11 @@ export interface RuleDraftReport {
    */
   refusal?: string;
   cases: RuleDraftCaseResult[];
+  /**
+   * The `.test` blocks of a `.rerail` rule file, each run by the Engine, in place of a draft's `cases`; absent for a
+   * JSON draft or rule.
+   */
+  tests?: NativeRrTestResult[];
   repository: {
     /**
      * The folders of the repository the pass covered: where `rules add` would have the rule run. `""` is the whole
@@ -160,7 +166,10 @@ export interface RuleDraftReport {
     folders: string[];
     /** Every place the rule matches in those folders, in path, line and column order. */
     matches: RuleDraftRepositoryMatch[];
-    /** Every file some clause could not check, and the messages of such failures that name no file. */
+    /**
+     * Every file some clause could not check, and the messages of such failures that name no file. The `.rerail`
+     * runner names no file: what it could not run is in `unattributed`, for the rule as a whole.
+     */
     unchecked: { files: RuleDraftUncheckedFile[]; unattributed: string[] };
     /** Files in the rule's scope the pass skipped as binary: they hold a NUL byte. */
     binary: number;
@@ -174,6 +183,11 @@ export interface RuleDraftReport {
      * the draft's `folder`, else the whole repository, which may not be where the added rule would run.
      */
     notNarrowed?: string;
+    /**
+     * Why the run over the repository stopped before it finished: a `.rerail` rule's run past its deadline or memory
+     * budget, or one that failed. `matches` is then empty, though the rule may match places there, and `ok` is false.
+     */
+    notCompleted?: string;
   } | null;
 }
 
@@ -431,6 +445,20 @@ async function repositoryFile(
   };
 }
 
+/**
+ * One file a `.rerail` rule's run would read, with its size on disk, under the bounds a repository scan keeps:
+ * `"binary"` when it holds a NUL byte, and undefined when it is over the byte bounds. Either way the pass skips it.
+ * Its text is kept for the matches' lines; the `.rerail` runner reads the file itself.
+ */
+async function rerailRepositoryFile(root: string, path: string, bytesSoFar: number): Promise<{ file: PassFile; size: number } | "binary" | undefined> {
+  const absolute = join(root, path);
+  const size = (await stat(absolute)).size;
+  if (size > MAX_SOURCE_BYTES || bytesSoFar + size > AUDIT_MAX_SOURCE_BYTES) return undefined;
+  const source = await readFile(absolute);
+  if (source.includes(0)) return "binary";
+  return { file: { path, source: source.toString("utf8") }, size };
+}
+
 async function sortedEntries(directory: string): Promise<Dirent[]> {
   const entries: Dirent[] = [];
   for await (const entry of await opendir(directory)) entries.push(entry);
@@ -469,6 +497,16 @@ function listedRuleCatalog(): RuleCatalog {
   return readRuleCatalog(installedPackDirectories(home), { coreVersion: activeCoreVersion(home) });
 }
 
+/**
+ * What `rules test` places as `rules add` would: the rule's id, the folder a draft names (a `.rerail` file names none),
+ * and the edit `rules add` would store, read in `database` only where it must be.
+ */
+interface PlacedEdit {
+  readonly id: string;
+  readonly folder: string | undefined;
+  readonly edit: (database: RerailDatabase) => LibraryEdit;
+}
+
 /** What `rules add` would do with a draft in a repository, as far as `rules test` reads it. */
 interface DraftPlacement {
   /** The folders the rule would run at; none where it is added nowhere and the draft names no folder. */
@@ -487,23 +525,23 @@ interface DraftPlacement {
  * ({@link attachLibraryRule}). The packs are read only for an id a pack rule can have that
  * your library does not hold, and for your copy of a pack rule that is not added here.
  */
-function draftPlacement(draft: RuleDraft, root: string, session: AgentSession | undefined): DraftPlacement {
-  const named = draft.folder === undefined ? [] : [draft.folder];
+function draftPlacement(placed: PlacedEdit, root: string, session: AgentSession | undefined): DraftPlacement {
+  const { id, folder } = placed;
+  const named = folder === undefined ? [] : [folder];
   return readRecorded<DraftPlacement>(database => {
     const checkout = lookupCheckout(database, root);
     if (checkout === undefined) return { folders: named, refusal: undefined, unread: undefined };
-    const { id } = draft.rule;
     if (RULE_PACK_RULE_ID.test(id) && !libraryHoldsId(database, id)) {
       const ruleCatalog = listedRuleCatalog();
       if (ruleCatalog.documents.has(id)) {
         const folders = rerailRuleFolders(database, ruleCatalog, checkout.repositoryKey, id);
-        return { folders, refusal: copyRefusal(database, ruleCatalog, checkout, id, draft.folder), unread: undefined };
+        return { folders, refusal: copyRefusal(database, ruleCatalog, checkout, id, folder), unread: undefined };
       }
     }
     // In the order `rules add` refuses: a copy made for another repository first, then an agent's edit of an approved rule.
     const elsewhere = copyFromElsewhereRefusal(database, checkout, id, listedRuleCatalog);
-    if (editsApprovedRule(database, draft, session)) {
-      const refusal = elsewhere ?? ownCopyRefusal(database, checkout, id, draft.folder);
+    if (changesApprovedRule(database, placed.edit(database), session)) {
+      const refusal = elsewhere ?? ownCopyRefusal(database, checkout, id, folder);
       return { folders: libraryRuleFolders(database, checkout.repositoryKey, id), refusal, unread: undefined };
     }
     const folders = [...libraryRuleFolders(database, checkout.repositoryKey, id), ...named];
@@ -575,50 +613,101 @@ async function* repositoryPaths(root: string, prune: (path: string) => boolean):
   }
 }
 
+/** A file a repository pass read: its path below the repository, and its text. */
+type PassFile = { readonly path: string; readonly source: string };
+
+/** How a repository pass reads the files of its rule: which files the rule takes, and how one is read. */
+interface PassReader<T extends PassFile> {
+  takes(path: string): boolean;
+  /** The file at `path`, or `"binary"` or undefined where the pass skips it ({@link repositoryFile}). */
+  read(path: string, bytesSoFar: number): Promise<{ file: T; size: number } | "binary" | undefined>;
+}
+
+/** How the pass reads files for the compiled rule `compiled`: in its scope, of a language it reads, with their facts. */
+function compiledReader(compiled: NativeCompiledCodeRuleDsl, root: string): PassReader<SourceFile> {
+  // An unlisted file is read as text, but only for a rule that reads text, as audits read it.
+  const readsText = compiled.readsText();
+  const languageOf = (path: string): CodeRuleSourceLanguage | undefined => languageFor(path) ?? (readsText ? UNLISTED_TEXT_LANGUAGE : undefined);
+  const cache = sourceFactsCache();
+  return {
+    takes: path => languageOf(path) !== undefined && compiled.inScope(path),
+    read: (path, bytesSoFar) => repositoryFile(compiled, root, path, languageOf(path)!, bytesSoFar, cache),
+  };
+}
+
+/** How the pass reads files for the `.rerail` rule `rule`: those its `.language` and `.scope` take, as its run selects them. */
+function rerailReader(rule: Pick<RerailRule, "scope" | "language">, root: string): PassReader<PassFile> {
+  return { takes: path => inRuleScope(rule, path), read: (path, bytesSoFar) => rerailRepositoryFile(root, path, bytesSoFar) };
+}
+
 /**
- * The files in `folders` a repository scan would hand `compiled` (the same ignored directories, file types and
- * bounds) that the data boundary lets the pass read, how many files and folders it left out, and how many in-scope
- * files it skipped as binary. A file outside `folders` is not the rule's to check, as in a session or an audit, so
- * it is neither read nor counted.
+ * The files in `folders` a repository scan would hand the rule `reader` reads for (the same ignored directories,
+ * file types and bounds) that the data boundary lets the pass read, how many files and folders it left out, and how
+ * many in-scope files it skipped as binary. A file outside `folders` is not the rule's to check, as in a session or
+ * an audit, so it is neither read nor counted.
  */
-async function repositoryFiles(
+async function repositoryFiles<T extends PassFile>(
   binding: NativeBinding,
-  compiled: NativeCompiledCodeRuleDsl,
   root: string,
   folders: readonly string[],
-): Promise<{ files: SourceFile[]; leftOut: number; binary: number }> {
+  reader: PassReader<T>,
+): Promise<{ files: T[]; leftOut: number; binary: number }> {
   const withheld = repositoryBoundary(binding, root);
   const covered = (path: string): boolean => folders.some(folder => folderContains(folder, path));
-  const checked = (path: string): boolean => covered(path) && compiled.inScope(path);
-  const readsText = compiled.readsText();
-  const files: SourceFile[] = [];
-  const cache = sourceFactsCache();
-  let bytes = 0;
-  let leftOut = 0;
-  let binary = 0;
+  const walk: PassWalk<T> = { files: [], bytes: 0, leftOut: 0, binary: 0 };
   const prune = (path: string): boolean => {
     // A folder above one of `folders` is walked to reach it.
     if (!covered(path) && !folders.some(folder => folderContains(path, folder))) return true;
     if (!withheld(path, true)) return false;
-    leftOut += 1;
+    walk.leftOut += 1;
     return true;
   };
   for await (const path of repositoryPaths(root, prune)) {
-    if (files.length >= AUDIT_MAX_FILES) break;
-    // An unlisted file is read as text, but only for a rule that reads text, as audits read it.
-    const language = languageFor(path) ?? (readsText ? UNLISTED_TEXT_LANGUAGE : undefined);
-    if (language === undefined || !checked(path)) continue;
-    if (withheld(path, false)) {
-      leftOut += 1;
-      continue;
-    }
-    const read = await repositoryFile(compiled, root, path, language, bytes, cache);
-    if (read === "binary") binary += 1;
-    if (read === undefined || read === "binary") continue;
-    bytes += read.size;
-    files.push(read.file);
+    if (walk.files.length >= AUDIT_MAX_FILES) break;
+    if (covered(path) && reader.takes(path)) await takeFile(walk, path, withheld(path, false), reader);
   }
-  return { files, leftOut, binary };
+  return { files: walk.files, leftOut: walk.leftOut, binary: walk.binary };
+}
+
+/** What a repository pass's walk has so far: the files read, their bytes, and the counts of those it skipped. */
+interface PassWalk<T> {
+  readonly files: T[];
+  bytes: number;
+  leftOut: number;
+  binary: number;
+}
+
+/** Reads `path`, a file the rule takes, into `walk`, unless the data boundary withholds it or the pass skips it. */
+async function takeFile<T extends PassFile>(walk: PassWalk<T>, path: string, withheld: boolean, reader: PassReader<T>): Promise<void> {
+  if (withheld) {
+    walk.leftOut += 1;
+    return;
+  }
+  const read = await reader.read(path, walk.bytes);
+  if (read === "binary") walk.binary += 1;
+  if (read === undefined || read === "binary") return;
+  walk.bytes += read.size;
+  walk.files.push(read.file);
+}
+
+/**
+ * Each place found in `files`, as the report lists it, in path, line and column order: a one-based line and column
+ * and the line's text, from `files`; none of them for a place with no span, a match on the file's path.
+ */
+function repositoryMatches(
+  found: ReadonlyArray<{ path?: string | undefined; span?: { startLine: number; startColumn: number } | undefined }>,
+  files: readonly PassFile[],
+): RuleDraftRepositoryMatch[] {
+  const sources = new Map(files.map(file => [file.path, file.source]));
+  const lines = new Map<string, string[]>();
+  return found
+    .map(({ path = "", span }): RuleDraftRepositoryMatch => {
+      if (span === undefined) return { path };
+      if (!lines.has(path)) lines.set(path, sources.get(path)?.split("\n") ?? []);
+      const text = (lines.get(path)![span.startLine] ?? "").trim().slice(0, MATCH_TEXT_LENGTH);
+      return { path, line: span.startLine + 1, column: span.startColumn + 1, text };
+    })
+    .sort((left, right) => left.path.localeCompare(right.path) || (left.line ?? 0) - (right.line ?? 0) || (left.column ?? 0) - (right.column ?? 0));
 }
 
 async function repositoryPass(
@@ -627,19 +716,10 @@ async function repositoryPass(
   root: string,
   folders: string[],
 ): Promise<NonNullable<RuleDraftReport["repository"]>> {
-  const { files, leftOut, binary } = await repositoryFiles(binding, compiled, root, folders);
-  const sources = new Map(files.map(file => [file.path, file.source]));
-  const lines = new Map<string, string[]>();
+  const { files, leftOut, binary } = await repositoryFiles(binding, root, folders, compiledReader(compiled, root));
   const evaluation = await evaluate(binding, compiled, root, files);
-  const matches: RuleDraftRepositoryMatch[] = evaluation.violations
-    .map(({ path = "", span }) => {
-      // A match on the file's path has no span: it is the whole file, with no line.
-      if (span === undefined) return { path };
-      if (!lines.has(path)) lines.set(path, sources.get(path)?.split("\n") ?? []);
-      const text = (lines.get(path)![span.startLine] ?? "").trim().slice(0, MATCH_TEXT_LENGTH);
-      return { path, line: span.startLine + 1, column: span.startColumn + 1, text };
-    })
-    .sort((left, right) => left.path.localeCompare(right.path) || (left.line ?? 0) - (right.line ?? 0) || (left.column ?? 0) - (right.column ?? 0));
+  // A match on the file's path has no span: it is the whole file, with no line.
+  const matches = repositoryMatches(evaluation.violations, files);
   const { files: uncheckedFiles, unattributed } = uncheckedPlaces(evaluation.failures);
   const unchecked = [...uncheckedFiles]
     .map(([path, message]) => ({ path, message }))
@@ -703,7 +783,7 @@ export async function testRuleDraft(draft: RuleDraft, repo: string, session: Age
   const { binding, compiled } = compileCodeRule(draft.rule);
   const root = repositoryIdentityLocation(repo).workspaceRoot;
   const cases = await policyCaseResults(binding, compiled, root, draft.cases);
-  const placement = draftPlacement(draft, root, session);
+  const placement = draftPlacement({ id: draft.rule.id, folder: draft.folder, edit: () => draftEdit(draft) }, root, session);
   const { folders, unread } = placement;
   const refusal = untitled ?? placement.refusal;
   const pass = await repositoryPass(binding, compiled, root, passFolders(folders));
@@ -722,6 +802,111 @@ export async function testRuleDraftFile(file: string, repo: string): Promise<Rul
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
   }
+}
+
+/**
+ * A repository pass of the `.rerail` rule at `path` (`rule`, its reading), as {@link repositoryPass} makes for a
+ * compiled rule: the same files, read under the same boundary, each its `.language` and `.scope` take, run by the
+ * `.rerail` runner with its deadline and memory budgets. What the runner could not run is unchecked for the rule as a
+ * whole; a run it stopped or that failed is `notCompleted`, with no matches.
+ */
+async function rerailRepositoryPass(
+  binding: NativeBinding,
+  path: string,
+  rule: RerailRule,
+  root: string,
+  folders: string[],
+): Promise<NonNullable<RuleDraftReport["repository"]>> {
+  const { files, leftOut, binary } = await repositoryFiles(binding, root, folders, rerailReader(rule, root));
+  const pass = { folders, matches: [], unchecked: { files: [], unattributed: [] }, binary, leftOut };
+  if (files.length === 0) return pass;
+  const outcome = await runRerailPolicies({ root, policies: [path], inputFiles: files.map(file => file.path) });
+  if (outcome.status !== "completed") return { ...pass, notCompleted: stoppedRunText(outcome) };
+  const read = new Set(files.map(file => file.path));
+  // The run reads only the files it was given; a finding elsewhere is none of this pass's.
+  const found = outcome.findings.filter(finding => read.has(finding.path)).map(finding => ({ path: finding.path, span: finding.span ?? undefined }));
+  const unattributed = outcome.failures.map(failure => `the .rerail engine could not run the rule: ${failure.message}`);
+  return { ...pass, matches: repositoryMatches(found, files), unchecked: { files: [], unattributed } };
+}
+
+/** Why a `.rerail` run gave no findings, and the setting that raises the budget it passed. */
+function stoppedRunText(outcome: Exclude<RrRunOutcome, { status: "completed" }>): string {
+  if (outcome.status === "failed") return `the .rerail run failed: ${outcome.message}`;
+  if (outcome.reason === "deadline") return `the .rerail run was stopped past its deadline of ${outcome.budgets.deadlineMs} ms (RERAIL_RR_DEADLINE_MS raises it)`;
+  if (outcome.reason === "memory") return `the .rerail run was stopped when its memory passed ${Math.round(outcome.budgets.memoryBytes / 1024 ** 2)} MiB (RERAIL_RR_MEMORY_MB raises it)`;
+  return "the .rerail run was stopped";
+}
+
+/**
+ * Why `rules add` would refuse the `.rerail` rule in `file` for what it says, in the words it gives: a limit a rule
+ * outside a pack has, no `.description`, or a `.test` block that fails (`tests`), where its tests run there.
+ */
+function rerailContentRefusal(file: RerailFile & { readonly described: RerailDescription }, tests: readonly NativeRrTestResult[]): string | undefined {
+  const created = createdRerailRuleOf(file.described, file.source);
+  if (!created.ok) return created.reason;
+  if (file.described.description === null) return noDescriptionText(file.path);
+  return failedTestsRefusal(file, tests);
+}
+
+/** Why `rules add` would refuse `file` for its `.test` blocks that fail: none where they read a fixture that is not there, which it does not run. */
+function failedTestsRefusal(file: RerailFile, tests: readonly NativeRrTestResult[]): string | undefined {
+  if (missingFixtures(file.path, file.source).length > 0) return undefined;
+  const failed = tests.filter(result => result.status !== "pass").map(failedTestText);
+  return failed.length === 0 ? undefined : failedTestsText(file.path, failed);
+}
+
+/** The rule `id` holds where `rules add` would read the edit of it from, read in `database`: yours, else a pack's. */
+function editedRuleOf(database: RerailDatabase, id: string): RuleDocument | undefined {
+  return libraryHoldsId(database, id) ? getLibraryRule(database, id)?.document : listedRuleCatalog().documents.get(id);
+}
+
+/**
+ * `rules test` of a `.rerail` rule file: its `.test` blocks, run by the Engine, and the repository pass a draft gets
+ * ({@link rerailRepositoryPass}), in the folders `rules add` of the file would have the rule run at, saying where
+ * `rules add` would refuse it. A file that cannot be read, or that the engine refuses, is reported, not thrown; a file
+ * with no `.test` blocks is no pass. Nothing is stored.
+ */
+export async function testRerailRuleFile(file: string, repo: string, session: AgentSession | undefined = agentSession()): Promise<RuleDraftReport> {
+  const read = readRerailTest(file);
+  if ("valid" in read) return read;
+  const { rerail, tests, binding } = read;
+  const root = repositoryIdentityLocation(repo).workspaceRoot;
+  const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => rerailEdit(rerail, editedRuleOf(database, rerail.id), database.$client.name).edit }, root, session);
+  const refusal = rerailContentRefusal(rerail, tests) ?? placement.refusal;
+  const pass = await rerailRepositoryPass(binding, rerail.path, rerailRuleOf(rerail.described, rerail.source), root, passFolders(placement.folders));
+  const repository = placement.unread === undefined ? pass : { ...pass, notNarrowed: placement.unread };
+  return { ok: rerailTestOk(tests, repository), valid: true, ...(refusal === undefined ? {} : { refusal }), cases: [], tests, repository };
+}
+
+/** A `.rerail` rule file the engine read, with its `.test` blocks run; or the report of one it could not read or refused. */
+function readRerailTest(file: string): { rerail: RerailFile & { readonly described: RerailDescription }; tests: NativeRrTestResult[]; binding: NativeBinding } | RuleDraftReport {
+  try {
+    // The tests first: they name an engine file a broken install left out, which reading the rule only stumbles on.
+    const tests = engineTestResults(file);
+    const read = readRerailFile(file);
+    if (!read.described.ok) throw new RuleDraftError(read.described.error);
+    return { rerail: { ...read, described: read.described }, tests, binding: loadNativeBinding() };
+  } catch (error) {
+    if (!(error instanceof RuleDraftError)) throw error;
+    return { ok: false, valid: false, error: error.message, cases: [], repository: null };
+  }
+}
+
+/** {@link rrTestResults}, the Engine's refusal of the file or of a broken install as a {@link RuleDraftError}. */
+function engineTestResults(file: string): NativeRrTestResult[] {
+  try {
+    return rrTestResults(file);
+  } catch (error) {
+    throw new RuleDraftError(errorMessage(error));
+  }
+}
+
+/**
+ * Whether `rules test` of a `.rerail` file passes: every `.test` block passed and the run over the repository
+ * finished. A file with no `.test` blocks proves nothing, so a script or CI step never reads it as a pass.
+ */
+function rerailTestOk(tests: readonly NativeRrTestResult[], repository: NonNullable<RuleDraftReport["repository"]>): boolean {
+  return tests.length > 0 && tests.every(result => result.status === "pass") && repository.notCompleted === undefined;
 }
 
 export interface AddedRule {
@@ -801,16 +986,12 @@ function addRerailRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, c
 }
 
 /**
- * Whether `rules add` stores the draft as a copy of your rule rather than changing it: in a coding agent's session
- * (`session`), for a rule that is approved and that the draft changes. Changed in place, the rule would run in Log
- * until a person approved it again, in every repository it is added to; the copy leaves it steering until a person
- * approves the copy. A rule that waits for approval, and a draft that says the same, are changed in place as before.
+ * Whether `rules add` stores `edit` (a draft's, or a `.rerail` file's) as a copy of your rule rather than changing it:
+ * in a coding agent's session (`session`), for a rule that is approved and that the edit changes. Changed in place, the
+ * rule would run in Log until a person approved it again, in every repository it is added to; the copy leaves it
+ * steering until a person approves the copy. A rule that waits for approval, and an edit that says the same, are
+ * changed in place as before.
  */
-function editsApprovedRule(database: RerailDatabase, draft: RuleDraft, session: AgentSession | undefined): boolean {
-  return changesApprovedRule(database, draftEdit(draft), session);
-}
-
-/** {@link editsApprovedRule} for any edit `rules add` stores, a draft's or a `.rerail` file's. */
 function changesApprovedRule(database: RerailDatabase, edit: LibraryEdit, session: AgentSession | undefined): boolean {
   if (session === undefined) return false;
   const stored = getLibraryRule(database, edit.id);
@@ -858,7 +1039,7 @@ function ownCopyRefusal(database: RerailDatabase, checkout: CheckoutContext, id:
 }
 
 /**
- * Store a coding agent's edit of your approved rule as a copy ({@link editsApprovedRule}), added where the rule is in
+ * Store a coding agent's edit of your approved rule as a copy ({@link changesApprovedRule}), added where the rule is in
  * the checkout's repository: it runs in Log, and the rule keeps running unchanged, until a person approves the copy,
  * which turns the rule off there. Refused as {@link ownCopyRefusal} says.
  */
@@ -1014,8 +1195,7 @@ function rrTestsOf(file: RerailFile, stored: string): { readonly failed: readonl
     return { failed: [errorMessage(error)] };
   }
   return {
-    failed: results.filter(result => result.status !== "pass")
-      .map(result => `${result.test} (line ${result.line})${result.failures.length === 0 ? "" : `: ${result.failures.join("; ")}`}`),
+    failed: results.filter(result => result.status !== "pass").map(failedTestText),
   };
 }
 
@@ -1040,16 +1220,29 @@ function rerailFilesOf(file: RerailFile, base: RuleDocument | undefined): Record
   return { ...inherited, ...(file.described.ok ? ownRerailFiles(file.described) : {}) };
 }
 
+/** Why `rules add` refuses the `.rerail` file at `path` that has no `.description`. */
+function noDescriptionText(path: string): string {
+  return `${path} has no .description, and rules add needs one: the rule in plain words, as a person reads it in the dashboard`;
+}
+
+/** Why `rules add` refuses the `.rerail` file at `path` whose `.test` blocks `failed` fail. */
+function failedTestsText(path: string, failed: readonly string[]): string {
+  return `a .test block of ${path} fails: ${failed.join(" | ")}. rerail rules test ${path} shows each`;
+}
+
+/** A `.test` block that failed, with its line and what failed. */
+function failedTestText(result: NativeRrTestResult): string {
+  return `${result.test} (line ${result.line})${result.failures.length === 0 ? "" : `: ${result.failures.join("; ")}`}`;
+}
+
 /**
  * Refuses `rule`, read from `file`, that the engine accepts, where it has no `.description` or a `.test` block fails;
  * `notes` says, in place of what it said before, that its tests could not run and why, where they could not.
  */
 function checkRerailAdd(file: RerailFile, rule: RerailRule, notes: string[]): void {
-  if (rule.description === null) {
-    throw new RuleDraftError(`${file.path} has no .description, and rules add needs one: the rule in plain words, as a person reads it in the dashboard`);
-  }
+  if (rule.description === null) throw new RuleDraftError(noDescriptionText(file.path));
   const tests = rrTestsOf(file, rule.path);
-  if (tests.failed.length > 0) throw new RuleDraftError(`a .test block of ${file.path} fails: ${tests.failed.join(" | ")}. rerail rules test ${file.path} shows each`);
+  if (tests.failed.length > 0) throw new RuleDraftError(failedTestsText(file.path, tests.failed));
   notes.splice(0, notes.length, ...tests.notRun === undefined ? [] : [`Its .test blocks were not run: ${tests.notRun}`]);
 }
 
@@ -1276,26 +1469,40 @@ function repositoryCountLine(folders: readonly string[], count: number, refused:
 
 function repositoryLines(repository: RuleDraftReport["repository"], refused: boolean): string[] {
   if (repository === null) return ["  Repo: not checked for conversation rules."];
-  const { folders, matches, unchecked, binary, leftOut } = repository;
-  const lines = [repositoryCountLine(folders, matches.length, refused)];
-  for (const match of matches.slice(0, REPOSITORY_SHOWN)) {
-    lines.push(match.line === undefined ? `    ${match.path}  (the whole file: no line)` : `    ${match.path}:${match.line}:${match.column}  ${match.text}`);
-  }
-  if (matches.length > REPOSITORY_SHOWN) lines.push(`    … and ${matches.length - REPOSITORY_SHOWN} more.`);
-  const { files } = unchecked;
+  // A run that stopped found nothing: no count, which would read as a rule that matches nowhere.
+  if (repository.notCompleted !== undefined) return [`  Repo: not checked, so the rule may match places there: ${repository.notCompleted}.`];
+  return [
+    repositoryCountLine(repository.folders, repository.matches.length, refused),
+    ...matchLines(repository.matches),
+    ...uncheckedLines(repository.unchecked),
+    ...skippedLines(repository.binary, repository.leftOut),
+  ];
+}
+
+/** The first matches of the pass, one a line, and how many more there are. */
+function matchLines(matches: readonly RuleDraftRepositoryMatch[]): string[] {
+  const lines = matches.slice(0, REPOSITORY_SHOWN)
+    .map(match => (match.line === undefined ? `    ${match.path}  (the whole file: no line)` : `    ${match.path}:${match.line}:${match.column}  ${match.text}`));
+  return matches.length > REPOSITORY_SHOWN ? [...lines, `    … and ${matches.length - REPOSITORY_SHOWN} more.`] : lines;
+}
+
+/** What the pass could not check: each file, and each failure that names none. */
+function uncheckedLines({ files, unattributed }: NonNullable<RuleDraftReport["repository"]>["unchecked"]): string[] {
+  const lines: string[] = [];
   if (files.length > 0) {
     lines.push(`  ${files.length} ${files.length === 1 ? "file was" : "files were"} not checked, so the rule may miss places there:`);
-    for (const file of files.slice(0, REPOSITORY_SHOWN)) lines.push(`    ${file.path}  ${file.message}`);
+    lines.push(...files.slice(0, REPOSITORY_SHOWN).map(file => `    ${file.path}  ${file.message}`));
     if (files.length > REPOSITORY_SHOWN) lines.push(`    … and ${files.length - REPOSITORY_SHOWN} more.`);
   }
-  for (const message of unchecked.unattributed) lines.push(`  Not checked in any one file (${message}), so the rule may miss places anywhere.`);
-  if (binary > 0) {
-    lines.push(`  ${binary} ${binary === 1 ? "file was" : "files were"} skipped as binary: no rule reads a file holding a NUL byte.`);
-  }
-  if (leftOut > 0) {
-    lines.push(`  ${leftOut} ${leftOut === 1 ? "file or folder was" : "files or folders were"} left out unread: hidden, sensitive by name, or ignored by Git.`);
-  }
-  return lines;
+  return [...lines, ...unattributed.map(message => `  Not checked in any one file (${message}), so the rule may miss places anywhere.`)];
+}
+
+/** The files the pass skipped as binary, and those the data boundary left out unread. */
+function skippedLines(binary: number, leftOut: number): string[] {
+  return [
+    ...binary > 0 ? [`  ${binary} ${binary === 1 ? "file was" : "files were"} skipped as binary: no rule reads a file holding a NUL byte.`] : [],
+    ...leftOut > 0 ? [`  ${leftOut} ${leftOut === 1 ? "file or folder was" : "files or folders were"} left out unread: hidden, sensitive by name, or ignored by Git.`] : [],
+  ];
 }
 
 /** What stands between the repository pass's count and what `rules add` would do with the draft. */
@@ -1309,7 +1516,23 @@ function placementLines(report: RuleDraftReport): string[] {
   return lines;
 }
 
+/** A `.test` block of a `.rerail` file, as `rules test` lists it, with each failed expectation under it. */
+function testLines(result: NativeRrTestResult): string[] {
+  const head = result.status === "pass" ? `  ✓ ${result.test} (line ${result.line})` : `  ✗ ${result.test} (line ${result.line})`;
+  return [head, ...result.failures.map(failure => `      ${failure}`)];
+}
+
+/** The verdict on a `.rerail` file's `.test` blocks. */
+function testsVerdictLine(tests: readonly NativeRrTestResult[], repository: RuleDraftReport["repository"]): string {
+  const failed = tests.filter(result => result.status !== "pass").length;
+  const stopped = repository?.notCompleted === undefined ? "" : ", but the repo was not checked";
+  if (tests.length === 0) return "● No .test blocks to run, so this is no pass: a .rerail rule's .test blocks (.test ... .end) prove it.";
+  if (failed === 0) return `● Every .test block passed${stopped}.`;
+  return `● ${failed} of ${tests.length} .test blocks failed.`;
+}
+
 function verdictLine(report: RuleDraftReport): string {
+  if (report.tests !== undefined) return testsVerdictLine(report.tests, report.repository);
   const { cases } = report;
   if (cases.length === 0) {
     return `● No cases to run${report.repository === null ? "" : "; only the repo was checked"}. A draft's caught and passed cases prove the rule.`;
@@ -1324,6 +1547,7 @@ export function formatRuleDraftReport(report: RuleDraftReport): string {
   return [
     "● The rule is valid.",
     ...report.cases.map(caseLine),
+    ...(report.tests ?? []).flatMap(testLines),
     ...repositoryLines(report.repository, report.refusal !== undefined),
     ...placementLines(report),
     verdictLine(report),
@@ -1371,11 +1595,14 @@ function ruleDraftHelp(): string {
     "rules test checks a draft without storing it: it validates the rule, runs its cases, and for a code rule lists the",
     "places it matches in the repository, in the folders rules add would add it at, and says where rules add would",
     "refuse the draft. It also takes a rule document on its own (a worktree's .rerail/rules/<name>.json), which has no",
-    "cases, and a .rerail rule file, whose own tests (.test ... .end) it runs; a .rerail file that is not there, does",
-    "not parse or holds no tests is an error. rules add stores the rule in your library and adds it to the",
-    "repository. A draft that keeps a By Rerail rule's id is stored as your copy of it, added where the original is;",
-    "approving the copy turns the original off there. A .rerail rule file is added the same way, under its .policy id:",
-    "it needs a .description, its .test blocks must pass, and the files it includes from beside it are stored with it.",
+    "cases, and a .rerail rule file: it runs the file's own tests (.test ... .end), then lists the rule's places in the",
+    "repository as for a draft, through the .rerail runner. What that run could not check is named for the rule as a",
+    "whole, not per file, and a run stopped past its deadline or memory budget lists nothing and is not a pass; nor is",
+    "a .rerail file with no tests, or one that is not there or does not parse. rules add stores the rule in your",
+    "library and adds it to the repository. A draft that keeps a By Rerail rule's id is stored as your copy of it,",
+    "added where the original is; approving the copy turns the original off there. A .rerail rule file is added the",
+    "same way, under its .policy id: it needs a .description, its .test blocks must pass, and the files it includes",
+    "from beside it are stored with it.",
     "",
     "A draft is one JSON file:",
     "  {",
@@ -1512,40 +1739,13 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
   return 0;
 }
 
-/**
- * The tests a `.rerail` rule file carries (`.test` … `.end`), each run by the Engine as `rerail-engine test-rr` runs them:
- * one line a test, and each failed expectation under it. A file that is not there or does not parse is the Engine's
- * error, and a file with no tests is one too: with nothing run, a script or CI step would read it as a pass.
- */
-export function testRrFile(file: string): NativeRrTestResult[] {
-  const results = rrTestResults(file);
-  if (results.length === 0) throw new RuleDraftError(`${file} holds no tests (.test ... .end): there is nothing to run`);
-  return results;
-}
-
 /** Each `.test` block of the `.rerail` rule file `file`, run by the Engine. */
 function rrTestResults(file: string): NativeRrTestResult[] {
   return JSON.parse(loadNativeBinding().CodeRuleDslRuntime.testRr(JSON.stringify([resolve(file)]), null)) as NativeRrTestResult[];
 }
 
-export function formatRrTestReport(results: readonly NativeRrTestResult[]): string {
-  const lines: string[] = [];
-  for (const result of results) {
-    lines.push(`${result.status === "pass" ? "pass" : "FAIL"} ${result.test} (line ${result.line})`);
-    for (const failure of result.failures) lines.push(`    ${failure}`);
-  }
-  const failed = results.filter(result => result.status === "fail").length;
-  lines.push(`${results.length - failed} passed, ${failed} failed`);
-  return lines.join("\n");
-}
-
 async function runTest(file: string, repo: string, json: boolean, stdout: CommandOutput): Promise<number> {
-  if (file.endsWith(".rerail")) {
-    const results = testRrFile(file);
-    stdout.write(`${json ? JSON.stringify(results) : formatRrTestReport(results)}\n`);
-    return results.every(result => result.status === "pass") ? 0 : 1;
-  }
-  const report = await testRuleDraftFile(file, repo);
+  const report = file.endsWith(RERAIL_DOCUMENT_EXTENSION) ? await testRerailRuleFile(file, repo) : await testRuleDraftFile(file, repo);
   stdout.write(`${json ? JSON.stringify(report) : formatRuleDraftReport(report)}\n`);
   return report.ok ? 0 : 1;
 }
