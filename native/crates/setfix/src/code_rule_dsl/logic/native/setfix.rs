@@ -677,7 +677,9 @@ pub struct Rel { table: String, types: Vec<u8>, pub k: usize, pub n: usize, data
              /// head row a rule derives again is found there as it is offered (`Fresh::offer`) and never written,
              /// sorted or merged (on flow0, 2.17M derived for 567k kept). Filled to `n` as each wave's rows land
              /// (`push_fresh`); read only while it holds every row (`members_n == n`).
-             members: keys::RowSet, members_n: usize }
+             members: keys::RowSet, members_n: usize,
+             /// The last wave's rows written for it (its `Seen`'s): the next wave's table sized for them at once.
+             seen_rows: usize }
 
 /// A key a relation's layout declares (decision 0361 step 6): its columns, and an index of the relation's rows by
 /// them in its block (`keys::KeyMap`), each key's first live row. A second live row of a key breaks the fact.
@@ -813,7 +815,7 @@ impl Rel {
         Rel { table: table.to_string(), types: types.to_vec(), k, n: 0, data: Rows::new(k), stored: 0, lo: 0, hi: 0, wave: 0,
               idx: vec![Index::led((0..k).collect())], serves: vec![Vec::new()], indexed: 0, pending: keys::RowSet::default(),
               sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: Default::default(), from: None,
-              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, stats_dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0 }
+              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, stats_dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 }
     }
     /// Its first order's columns: the order its rows are noted sorted in (`Sorted::note`), by value (no order carries
     /// a tag, decision 0187 P1), which a device writes a head's rows in.
@@ -1000,7 +1002,7 @@ impl Rel {
                    // Its rows' bounds as its kept relation's (read once there); a relation it cannot read so, none.
                    ranges: (0..k).map(|c| old.col_range(c).unwrap_or(if old.n > 0 { [i64::MIN, i64::MAX] } else { [i64::MAX, i64::MIN] })).collect(),
                    dead, ndead, summaries: Default::default(), sorted: old.sorted.clone(), from, level,
-                   lbase: 0, leveled: true, stats: old.stats.clone(), stats_dead: old.dead.clone(), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0 })
+                   lbase: 0, leveled: true, stats: old.stats.clone(), stats_dead: old.dead.clone(), lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 })
     }
     /// `based`'s relation, made from `old`'s rows less those of `gone` rather than in place (compacted).
     fn compacted(table: &str, types: &[u8], old: &InRel, gone: Option<&InRel>) -> Rel {
@@ -1260,6 +1262,7 @@ impl Rel {
         new
     }
     fn push_fresh_rows(&mut self, mut f: Fresh, pend: bool) -> bool {
+        self.seen_rows = f.seen.n;
         // Rows placed by the device (decision 0325 step 4) are taken as they lie: in this relation's wave room with
         // the CPU's (decision 0353 step 6), claimed in its tail where the device wrote them past a lot of its own
         // (decision 0384 step 3), or their relation made its tail. Beside rows derived here, those a rule here
@@ -1840,6 +1843,12 @@ impl Seen {
             i = (i + 1) & mask;
         }
     }
+    /// Room for `rows` rows without growing (an empty table's: a wave's first offer sizes it by the last wave's).
+    fn presize(&mut self, rows: usize) {
+        if self.table.is_empty() && rows > 512 {
+            self.table = rerail_blocks::vector![0u64; (rows * 2).next_power_of_two()];
+        }
+    }
     /// Twice the room (at least 1024 entries), its entries placed again by their tags: no row read.
     fn grow(&mut self) {
         let old = std::mem::take(&mut self.table);
@@ -2253,6 +2262,7 @@ impl Fresh {
         let k = rel.k;
         if self.n == 0 {
             self.order.clone_from(&rel.idx[0].cols);
+            self.seen.presize(rel.seen_rows);
         }
         // A row written already this wave is not written again (`Seen`).
         if self.seen.stale {
