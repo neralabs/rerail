@@ -152,17 +152,22 @@ const ruleLanguages = LANGUAGE_REGISTRY.filter(language =>
 const syntaxOnly = ruleLanguages.filter(language => Object.values(language.capabilities).every(state => state !== "supported"));
 const ids = (languages: typeof ruleLanguages): string[] => languages.map(language => language.id).sort();
 
-function namedIn(text: string): string[] {
-  return Object.entries(LANGUAGE_NAMES)
-    .filter(([, name]) => new RegExp(`(?<![\\w#+])${name.replace(/\+/gu, "\\+")}(?![\\w#+])`, "u").test(text))
-    .map(([id]) => id)
+const IDS_BY_NAME = new Map(Object.entries(LANGUAGE_NAMES).map(([id, name]) => [name, id]));
+
+/** The languages a passage lists, as ids; a name the registry has no language for stays as written, so it fails the match. */
+function listedIn(text: string): string[] {
+  return text.replace(/\([^)]*\)/gu, "")
+    .split(/,|\bor\b|\band\b/u)
+    .map(name => name.replace(/\s+/gu, " ").trim())
+    .filter(name => name !== "")
+    .map(name => IDS_BY_NAME.get(name) ?? name)
     .sort();
 }
 
 describe("rerail-create skill, the languages it names", () => {
   const codeRules = texts.get(join(SKILL, "references", "code-rules.md"))!;
   const passage = (pattern: RegExp, what: string): string => {
-    const found = pattern.exec(codeRules)?.[1];
+    const found = pattern.exec(codeRules)?.slice(1).join(", ");
     if (found === undefined) throw new Error(`references/code-rules.md no longer has ${what}: point this test at the text that lists them now`);
     return found;
   };
@@ -172,10 +177,10 @@ describe("rerail-create skill, the languages it names", () => {
   });
 
   it.each([
-    ["the ast row of the table", /^\| `ast` with `pattern` \| ([^|]+)\|/mu],
+    ["the ast row of the table", /^\| `ast` with `pattern` \| a call, an expression or a statement in ([^|]+?), or a node of an? ([^|]+?) file \|/mu],
     ["the sentence of what Rerail parses", /^Rerail parses ([\s\S]*?)\.\s/mu],
-  ])("names every language in %s", (what, pattern) => {
-    expect(namedIn(passage(pattern, what))).toEqual(ids(ruleLanguages));
+  ])("names every language, and no other, in %s", (what, pattern) => {
+    expect(listedIn(passage(pattern, what))).toEqual(ids(ruleLanguages));
   });
 
   it("lists every language as an ast query's language value", () => {
@@ -184,6 +189,6 @@ describe("rerail-create skill, the languages it names", () => {
   });
 
   it("names, as read by syntax only, exactly the languages with no semantic capability", () => {
-    expect(namedIn(passage(/For ([\s\S]*?) it reads syntax only/u, "the languages read by syntax only"))).toEqual(ids(syntaxOnly));
+    expect(listedIn(passage(/For ([\s\S]*?) it reads syntax only/u, "the languages read by syntax only"))).toEqual(ids(syntaxOnly));
   });
 });
