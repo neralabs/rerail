@@ -1068,6 +1068,10 @@ stands on:
   each is a declared local.
 - **The sweep** (`label_sweep.uglykl`) is a kernel of its own on the same rows. It took `run_batch`'s parameter
   text spliced in, which rows have no use for.
+  (2026-11-29: it is the runtime's last kernel, `batch_runtime.uglykl` under `RERAIL_SWEEP`, which also reads the
+  labels it marks atomically; the loader wrote that read in by a text edit, and the sweep's file stood only after
+  the runtime's text. It walks its nodes once, either way: two walks inlined the interpreter twice, 30 s of the
+  M3's compile against 10 s.)
 - **The JIT's text** (`jit_support`) is C: a step function for each opcode the programs use (a template's
   instantiation chose them before), and the context passed by pointer. A step works on copies of the task's
   state under the names the opcode bodies use, and writes them back when it finishes. A step that stops the task

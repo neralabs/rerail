@@ -742,22 +742,11 @@ pub(in crate::code_rule_dsl) fn compile_sweep_cached(format: u32) -> Result<lane
     if let Some(pipeline) = cached.get(&format) {
         return Ok(pipeline.clone());
     }
-    // The label passes' sweep, over resident tapes as their interpreter, of the batch's format.
-    let source = format!("{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
-    let edit = |source: String, from: &str, to: &str| {
-        assert_eq!(source.matches(from).count(), 1, "the runtime has one {from}");
-        source.replacen(from, to, 1)
-    };
-    // Labels marked in this sweep must be read as they are marked, not through a read-only cache.
-    // (A program's route marks its labels as it publishes: `label_mark` in `run_task_in`.)
-    let source = edit(
-        source,
-        "UKL_GLOBAL const uint32_t* bits=(UKL_GLOBAL const uint32_t*)(values+1);return ((bits[(kind-16384u)*words+node/32u]>>(node%32u))&1u)!=0u;",
-        "UKL_GLOBAL uint32_t* bits=(UKL_GLOBAL uint32_t*)(values+1);return ((ukl_atomic_load(&bits[(kind-16384u)*words+node/32u])>>(node%32u))&1u)!=0u;",
-    );
-    // The sweep's kernel takes the batch's rows (`run_batch`'s), after the runtime it runs tasks with.
+    // The label passes' sweep, over resident tapes as their interpreter, of the batch's format: the runtime's last
+    // kernel, with the labels its tasks mark read as they are marked (`RERAIL_SWEEP`).
+    let source = format!("#define RERAIL_SWEEP 1\n{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
     lane::device()?;
-    let kernel = lane::kernel_fixed(&format!("{source}\n{}", include_str!("label_sweep.uglykl")), "label_sweep", Some(format));
+    let kernel = lane::kernel_fixed(&source, "label_sweep", Some(format));
     cached.insert(format, kernel.clone());
     Ok(kernel)
 }
