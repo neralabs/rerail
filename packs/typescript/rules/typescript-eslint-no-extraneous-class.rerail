@@ -23,10 +23,17 @@
 no_extraneous_class(at, id, m) :- checked(b, at), shape(b, id), !allowed(id), says(id, m).
 
 .decl checked(b: node, at: node)  // class body b, reported at at
-checked(b, at) :- class_of(b, c), !extends_of(c), !(option("allowWithDecorator", "true"), decorated(c)),
+checked(b, at) :- class_of(b, c), !extends_of(c), !(with_decorator(), decorated(c)),
     (field(c, "name", at) ; !field(c, "name", _), at = c).
+// with_decorator(): the option allowWithDecorator. A test gives it (`.given with_decorator`), as a test cannot set
+// options.
+.decl with_decorator()
+with_decorator() :- option("allowWithDecorator", "true").
+// decorated(c): c carries a decorator. An exported class's decorators may stand before `export`
+// (`@NgModule({}) export class A {}`): ESTree gives them to the class, tree-sitter to the export_statement.
 .decl decorated(c: node)
 decorated(c) :- child(c, d, _), kind(d, "decorator").
+decorated(c) :- child(e, c, _), kind(e, "export_statement"), child(e, d, _), kind(d, "decorator").
 
 // shape(b, id): the plugin's onlyConstructor wins over onlyStatic.
 .decl shape(b: node, id: symbol)
@@ -56,3 +63,30 @@ allowed("onlyStatic") :- option("allowStaticOnly", "true").
 says("empty", "Unexpected empty class. Remove it, or replace it with a plain object.").
 says("onlyConstructor", "Unexpected class with only a constructor. Replace it with a plain function.").
 says("onlyStatic", "Unexpected class with only static properties. Use module-level functions and constants.").
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// With allowWithDecorator, a decorator before `export` exempts the class as one after it does.
+.test a_decorator_before_export_is_the_class_s exactly
+    .given with_decorator
+    with_decorator().
+    .fixture "a.ts" ```
+        @NgModule({ imports: [] })
+        export class AppModule {}
+        @Injectable() export default class Store {}
+        export @Directive() class AfterExport {}
+        export class Bare {}
+        ```
+    .expect "@typescript-eslint/no-extraneous-class" at "a.ts":5
+.end
+
+// At the default, decorated classes are reported, the exported ones at their names.
+.test decorated_classes_are_reported_at_the_default exactly
+    .fixture "a.ts" ```
+        @NgModule({ imports: [] })
+        export class AppModule {}
+        @Injectable() export default class Store {}
+        ```
+    .expect "@typescript-eslint/no-extraneous-class" at "a.ts":2:14
+    .expect "@typescript-eslint/no-extraneous-class" at "a.ts":3:36
+.end
