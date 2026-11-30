@@ -2965,7 +2965,7 @@ impl Batch {
                 // Its codec (decision 0747, step 3): in its method word's bits 4 on, a packed one's key its `HeadKeyP`;
                 // its method, its selector's (step 5), in bits 0..4.
                 assert_eq!(map.codec != SET_IDFP, map.key.is_some(), "a packed map's key");
-                d[25] |= map.codec << 4 | map.method.bits();
+                d[25] |= map.codec << 4 | map.method.bits() | if map.filtered { DEDUP_FILTERED } else { 0 };
                 Some((r, bound(map.home)?))
             }
             None => None,
@@ -5204,6 +5204,9 @@ const PK_RADIX_SCATTER: u32 = 4;
 const PK_DEDUP_KEY: u32 = 32;
 /// A split dedup's rows into its parts' lists (decision 0747, the CPU's: `rerail_ukl_rust::join_program::dedup`).
 const PK_DEDUP_PART: u32 = 34;
+/// A held map's dedup read behind its held filter (`LatMap::filtered`): its words' `sorted` bit 8, past its codec (the
+/// join program's `dedup::DEDUP_FILTERED`, the kernels' `DEDUP_FILTERED`).
+const DEDUP_FILTERED: u32 = 1 << 8;
 /// A split dedup's parts at most, and its mark's threads a part (each part a group, `GROUP`): the join program's.
 const PARTS_MAX: usize = 256;
 /// The fewest rows a dedup is split for (`dedup_with`).
@@ -6971,6 +6974,9 @@ pub(in crate::code_rule_dsl) struct LatMap<'a> {
     pub(in crate::code_rule_dsl) key: Option<&'a SortKey>,
     /// A set head's dedup's method, its selector's (`SetMethod`).
     pub(in crate::code_rule_dsl) method: SetMethod,
+    /// Whether its dedup reads its held filter before its map (decision 0747, step 6: `Filtered`), its selector's:
+    /// its words' bit 8 (`DEDUP_FILTERED`), on in a round its hash pass estimates few of its rows held.
+    pub(in crate::code_rule_dsl) filtered: bool,
 }
 
 /// A set head's dedup's method, as its selector chose it (decision 0747, step 5: `setfix::device::choose`): its words'

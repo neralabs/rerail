@@ -723,7 +723,9 @@ use rerail_blocks::vector::Vector;
     /// Its rows made and its rounds. Its codec forced (`force`) or chosen from its bounds, whatever the run's
     /// `RERAIL_SET_CODEC`.
     fn set_codec_closure(spread: i64, force: Option<&str>, codec: u32, nodes: i64) -> (u64, u32) {
-        // SAFETY: this test's process alone (nextest runs each test in its own).
+        // SAFETY: this test's process alone (nextest runs each test in its own). Its map grown as its rows come, not
+        // made at an earlier run's size (`set_rows_before`).
+        unsafe { std::env::set_var("RERAIL_SET_ROWS_OFF", "1") };
         match force {
             Some(f) => unsafe { std::env::set_var("RERAIL_SET_CODEC", f) },
             None => unsafe { std::env::remove_var("RERAIL_SET_CODEC") },
@@ -777,7 +779,7 @@ head v0 v2");
 
     /// A set dedup's facts with none that chooses (decision 0747, step 5): one table, a row id and fingerprint a place.
     fn no_facts() -> super::DedupFacts {
-        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, batch_rows: 0, on_cpu: false }
+        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, last: None, planned_rows: None, room: 0, map_bytes: 0, held_filter: false, on_cpu: false }
     }
 
     /// Each fact of a set dedup's changes its choice, the others unchanged (decision 0747, step 5: a test per fact).
@@ -808,24 +810,80 @@ head v0 v2");
     }
 
     #[test]
-    fn a_set_dedups_large_round_chooses_parts_on_the_cpu() {
+    fn a_set_dedups_large_room_chooses_parts_on_the_cpu() {
         use super::DedupMethod::*;
         let cpu = super::DedupFacts { on_cpu: true, ..no_facts() };
         assert_eq!(super::choose(&cpu).method, Whole);
-        assert_eq!(super::choose(&super::DedupFacts { batch_rows: usize::MAX, ..cpu }).method, ByHash);
+        assert_eq!(super::choose(&super::DedupFacts { room: usize::MAX, ..cpu }).method, ByHash);
     }
 
     #[test]
     fn a_set_dedups_large_round_on_a_gpu_is_one_table() {
         use super::DedupMethod::*;
-        let large = super::DedupFacts { batch_rows: usize::MAX, ..no_facts() };
+        let large = super::DedupFacts { room: usize::MAX, ..no_facts() };
         assert_eq!(super::choose(&large).method, Whole);
         assert_eq!(super::choose(&super::DedupFacts { on_cpu: true, ..large }).method, ByHash);
+    }
+
+    /// Its plans' rows out stand for its room: a room as large as a split's, of a round its plans expect small, one
+    /// table.
+    #[test]
+    fn a_set_dedups_planned_rows_choose_before_its_room() {
+        use super::DedupMethod::*;
+        let roomy = super::DedupFacts { on_cpu: true, room: usize::MAX, ..no_facts() };
+        assert_eq!(super::choose(&super::DedupFacts { planned_rows: Some(super::mj::split_rows() - 1), ..roomy }).method, Whole);
+        assert_eq!(super::choose(&super::DedupFacts { planned_rows: Some(usize::MAX), on_cpu: true, ..no_facts() }).method, ByHash);
+    }
+
+    /// Its last round's rows in stand for its plans' and its room: its rounds are alike.
+    #[test]
+    fn a_set_dedups_last_round_chooses_before_its_plans() {
+        use super::DedupMethod::*;
+        let planned = super::DedupFacts { on_cpu: true, planned_rows: Some(usize::MAX), ..no_facts() };
+        let n = (super::mj::split_rows() - 1) as u32;
+        let small = super::LastRound { rows_in: n, firsts: n, held: 0, kept: n };
+        assert_eq!(super::choose(&super::DedupFacts { last: Some(small), ..planned }).method, Whole);
+        let large = super::LastRound { rows_in: u32::MAX, ..small };
+        assert_eq!(super::choose(&super::DedupFacts { last: Some(large), on_cpu: true, ..no_facts() }).method, ByHash);
+    }
+
+    /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
+    #[test]
+    fn a_set_dedups_large_map_with_a_held_filter_is_filtered() {
+        let big = super::FILTER_MAP_BYTES.max(super::filter_map_bytes());
+        assert!(!super::choose(&no_facts()).filtered);
+        assert!(!super::choose(&super::DedupFacts { map_bytes: big, ..no_facts() }).filtered);
+        assert!(!super::choose(&super::DedupFacts { held_filter: true, ..no_facts() }).filtered);
+        assert!(super::choose(&super::DedupFacts { map_bytes: big, held_filter: true, ..no_facts() }).filtered);
+        // A bitmap's rows are its bits: no map to read behind a filter.
+        assert!(!super::choose(&super::DedupFacts { map_bytes: big, held_filter: true, bitmap: true, ..no_facts() }).filtered);
+    }
+
+    /// A closure of steps of one and two (`q(x, z) :- q(x, y), e(y, z)`), its held map read behind its held filter
+    /// (`Filtered`: `RERAIL_FILTER_MAP_BYTES=0`): a pair is reached by paths of several lengths, so a later round's
+    /// candidates are some held, most new, which its filter rules out unprobed. Its rows the closure's, each once.
+    #[test]
+    fn a_set_heads_closure_behind_its_held_filter_is_its_closure() {
+        // SAFETY: this test's process alone (nextest runs each test in its own).
+        unsafe { std::env::set_var("RERAIL_FILTER_MAP_BYTES", "0") };
+        // Its nodes far apart: its bounds no bitmap's (`HELD_BITS_MAX`), its rows held in its map.
+        let at = |v: i64| v << 40;
+        let e: Vec<(i64, i64)> = (0..200i64).map(|i| (at(i), at(i + 1))).chain((0..198).map(|i| (at(i), at(i + 2)))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let Some((rows, chosen)) = one_rule_component("filtered", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
+        assert!(chosen.iter().any(|c| c.contains("Filtered<Map>")), "chosen: {chosen:?}");
+        let want: Vec<(i64, i64)> = (0..200i64).flat_map(|a| (a + 1..=200).map(move |b| (at(a), at(b)))).collect();
+        assert_eq!(rows, want);
     }
 
     /// A component of `e`'s rows (`seed`: them into `q`) and one join rule of `step` (its delta `d0`): `q`'s rows,
     /// sorted, and its set head's dedups as chosen (`take_chosen`), or none where the device is not here.
     fn one_rule_component(name: &str, e: &[(i64, i64)], step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>)> {
+        one_rule_run(name, e, step).map(|(rows, chosen, _)| (rows, chosen))
+    }
+
+    /// `one_rule_component`, with its device report.
+    fn one_rule_run(name: &str, e: &[(i64, i64)], step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>, super::Report)> {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return None;
         }
@@ -848,7 +906,23 @@ head v0 v2");
         super::super::close(&db, name).unwrap();
         let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         rows.sort_unstable();
-        Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect()))
+        Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect(), r))
+    }
+
+    /// A set head's map grown as a closure's rows come, then, run again (a later chunk's component of the same head),
+    /// made at the rows the first ended with (`joins::set_rows`, decision 0747 step 5): not grown. Its rows the same.
+    #[test]
+    fn a_set_heads_map_is_made_at_an_earlier_runs_rows() {
+        let at = |v: i64| v << 40;
+        let e: Vec<(i64, i64)> = (0..600i64).map(|i| (at(i), at(i + 1))).chain((0..598).map(|i| (at(i), at(i + 2)))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
+        let Some((first, _, r1)) = one_rule_run("sized1", &e, &step) else { return };
+        let Some((again, _, r2)) = one_rule_run("sized2", &e, &step) else { return };
+        assert!(r1.maps_grown > 0, "its first run's map grown: {r1:?}");
+        assert_eq!(r2.maps_grown, 0, "its second run's made at its rows: {r2:?}");
+        assert_eq!(first.len(), 600 * 601 / 2);
+        assert_eq!(first, again);
     }
 
     /// A table of small values, each row twice and side by side (`(i, i + 1)` for `i < 40`), seeded on the CPU's join

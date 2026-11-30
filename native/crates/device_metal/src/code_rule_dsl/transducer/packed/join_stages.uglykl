@@ -2181,6 +2181,9 @@ UKL_INLINE uint32_t dedup_codec(DedupP d) { return (d->sorted >> 4) & 15u; }
 // constants).
 #define DEDUP_PROVEN 3u
 #define DEDUP_ONE 4u
+// A held map's read behind its held filter (`dedup::Filtered`, decision 0747 step 6): the host's choice, where its
+// map is far past a core's cache; in its word's bit 8, past its codec.
+#define DEDUP_FILTERED 256u
 UKL_INLINE uint32_t dedup_method(DedupP d) { return d->sorted & 15u; }
 
 // A row's packed key (`SET_P32`, `SET_P64`): `held_index` of its values in the dedup's columns.
@@ -2397,6 +2400,17 @@ UKL_INLINE void dedup_place(Longs T, JSPACE const uint32_t* P, JSPACE uint8_t* H
     if (st[ST_HFW] != 0u && sampled(st, lo)) filter_add(held_filter(st), st[ST_HFW], lo, hi);
 }
 
+// Row `x` ruled out by its head's held filter (`DEDUP_FILTERED`, `dedup::Filtered`), not probed in its map: in a round
+// of `n` rows whose hash pass estimates few of them held (`dedup::filter_round`: its filter's hits, its sample's,
+// scaled, under an eighth), a key of its sample its filter cannot hold.
+UKL_INLINE bool dedup_filtered_out(JSPACE const uint32_t* P, JSPACE uint32_t* st, DedupP d, uint32_t n, uint32_t x)
+{
+    if ((d->sorted & DEDUP_FILTERED) == 0u || st[ST_HASHED] == 0u || st[ST_HFW] == 0u) return false;
+    if ((((uint64_t)st[ST_MAY]) << st[ST_SAMPLE]) * 8ul >= (uint64_t)n) return false;
+    uint32_t lo = P[2u * d->places + x], hi = P[3u * d->places + x];
+    return sampled(st, lo) && !filter_may(held_filter(st), st[ST_HFW], lo, hi);
+}
+
 UKL_INLINE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE const uint32_t* P, JSPACE uint32_t* counts, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, JSPACE uint32_t* st, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x)
 {
     if (x > d->cap) return;
@@ -2410,7 +2424,7 @@ UKL_INLINE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE co
         uint32_t at = P[d->places + x];
         keep = (uint32_t)(at != NONE && P[at] == x);
     }
-    if (keep != 0u && d->seen != 0u && dedup_held(T, P, R, HB, hk, d, x)) { keep = 0u; ukl_atomic_add(&st[ST_HELD], 1u); }
+    if (keep != 0u && d->seen != 0u && !dedup_filtered_out(P, st, d, n, x) && dedup_held(T, P, R, HB, hk, d, x)) { keep = 0u; ukl_atomic_add(&st[ST_HELD], 1u); }
     counts[x] = keep;
 }
 

@@ -15,6 +15,10 @@
 //! | 1 | 1 or 2 | `Dedup<Bitmap, Whole, Sort, Bits>`                                |
 //! | 2 | 0      | `Dedup<IdFp, ByHash, Table, NoHeld>` (the CPU's)                   |
 //! | 2 | 1 or 2 | `Dedup<C, ByHash, Table, Map>` (the CPU's)                        |
+//! | 3, 4 | 1 or 2 | `Dedup<C, Whole, Proven, Map>`, `Dedup<C, Whole, One, Map>`         |
+//!
+//! A held map's with `DEDUP_FILTERED` (bit 8) holds `Filtered` in its `Map`'s stead: its held filter before its map,
+//! where its round's hash pass estimates few of its rows held (`filter_round`).
 
 use super::dedup_lanes::{self, Rows, SET_IDFP, SET_P32, SET_P64};
 use super::*;
@@ -555,6 +559,39 @@ impl<C: Codec> Held<C> for NoHeld {
     unsafe fn place<S: Split>(_: &Cx, _: u32, _: u32, _: u32) {}
 }
 
+/// A held map's rows behind its held filter (decision 0747, step 6: `Filtered<Map>`): a lane its filter rules out is
+/// not probed in its map, in a round its hash pass estimates few of its rows held (`filter_round`); its placing its
+/// map's (which adds to its filter). Its filter holds its sample's keys (`ST_SAMPLE`): a lane past its sample is
+/// probed.
+pub(super) struct Filtered;
+
+/// Whether a round of `n` rows reads its held filter before its map: its filter kept (`ST_HFW`) and its hash pass's
+/// estimates (`ST_HASHED`), and its rows its filter may hold (`ST_MAY`, its sample's, scaled) under an eighth of them.
+/// Its hash pass (`PK_DEDUP_CLAIM`) is done before its mark reads it.
+#[inline(always)]
+pub(super) unsafe fn filter_round(st: *const u32, n: u32) -> bool {
+    n > 0 && *st.add(ST_HASHED) != 0 && *st.add(ST_HFW) != 0 && (u64::from(*st.add(ST_MAY)) << *st.add(ST_SAMPLE)) * 8 < u64::from(n)
+}
+
+impl<const SLOT: u32> Held<RowKeys<SLOT>> for Filtered {
+    #[inline(always)]
+    unsafe fn held(cx: &Cx, k: &Rows<N>, on: Lanes) -> Lanes {
+        let mut on = on;
+        if let Some((f, hw)) = held_filter(cx.st).filter(|_| filter_round(cx.st, cx.n())) {
+            let (lo, hi) = (k.lo().to_array(), k.fp().to_array());
+            for (i, (&l, &h)) in lo.iter().zip(&hi).enumerate() {
+                if on.test(i) && sampled(cx.st, l) && !filter_may(f, hw, l, h) {
+                    on.set(i, false);
+                }
+            }
+        }
+        <Map as Held<RowKeys<SLOT>>>::held(cx, k, on)
+    }
+    unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32) {
+        <Map as Held<RowKeys<SLOT>>>::place::<S>(cx, x, a, len)
+    }
+}
+
 /// The relation's map (`Dedup::seen`), its places its codec's (`RowKeys`): each row's place from its hash, an IdFp's rows
 /// read to compare, a packed key compared whole. Seen 1: the kept rows placed as written; 2: after its head's gate
 /// (code 7, `place_range`), from their hashes (a packed codec's keys), which the dedup writes in its rows out's column
@@ -668,12 +705,14 @@ pub(super) fn codec(d: &Words) -> u32 {
 }
 pub(super) const DEDUP_PROVEN: u32 = 3;
 pub(super) const DEDUP_ONE: u32 = 4;
+/// A held map's read behind its held filter (`Filtered`): the host's choice, where its map is far past a core's cache.
+pub(super) const DEDUP_FILTERED: u32 = 1 << 8;
 
 /// A dedup's read word in `stage_prof`: held through a map (`seen`) at bits 0..2, sorted at 2, split at 3, its columns
-/// at 4..8, its codec at 8..10, its method at 12..16.
+/// at 4..8, its codec at 8..10, filtered at 10, its method at 12..16.
 pub(super) fn prof_read(d: &Words) -> u32 {
     let m = d.sorted & 15;
-    d.seen.min(3) | u32::from(m == 1) << 2 | u32::from(m == 2) << 3 | d.ncols.min(15) << 4 | codec(d).min(3) << 8 | m << 12
+    d.seen.min(3) | u32::from(m == 1) << 2 | u32::from(m == 2) << 3 | d.ncols.min(15) << 4 | codec(d).min(3) << 8 | u32::from(d.sorted & DEDUP_FILTERED != 0) << 10 | m << 12
 }
 
 /// `stage_prof`'s kinds for a mark's firsts and held hits (past the program's item kinds).
@@ -909,23 +948,32 @@ unsafe fn mark_part<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<
 /// Phase `kind` of the dedup `cx` describes, for items `t0..t1`: its combination chosen by its words (the table in
 /// this module's comment), once a range.
 pub(super) unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
-    match (cx.d.sorted & 15, codec(cx.d), cx.d.seen != 0) {
-        (DEDUP_PROVEN, SET_P32, true) => Dedup::<Packed32, Whole, Proven, Map>::phase(kind, cx, t0, t1),
-        (DEDUP_PROVEN, SET_P64, true) => Dedup::<Packed64, Whole, Proven, Map>::phase(kind, cx, t0, t1),
-        (DEDUP_PROVEN, _, true) => Dedup::<IdFp, Whole, Proven, Map>::phase(kind, cx, t0, t1),
-        (DEDUP_ONE, SET_P32, true) => Dedup::<Packed32, Whole, One, Map>::phase(kind, cx, t0, t1),
-        (DEDUP_ONE, SET_P64, true) => Dedup::<Packed64, Whole, One, Map>::phase(kind, cx, t0, t1),
-        (DEDUP_ONE, _, true) => Dedup::<IdFp, Whole, One, Map>::phase(kind, cx, t0, t1),
-        (0, _, false) => Dedup::<IdFp, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
-        (0, SET_P32, true) => Dedup::<Packed32, Whole, Claim, Map>::phase(kind, cx, t0, t1),
-        (0, SET_P64, true) => Dedup::<Packed64, Whole, Claim, Map>::phase(kind, cx, t0, t1),
-        (0, _, true) => Dedup::<IdFp, Whole, Claim, Map>::phase(kind, cx, t0, t1),
-        (1, _, false) => Dedup::<Bitmap, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
-        (1, _, true) => Dedup::<Bitmap, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
-        (_, _, false) => Dedup::<IdFp, ByHash, Table, NoHeld>::phase(kind, cx, t0, t1),
-        (_, SET_P32, true) => Dedup::<Packed32, ByHash, Table, Map>::phase(kind, cx, t0, t1),
-        (_, SET_P64, true) => Dedup::<Packed64, ByHash, Table, Map>::phase(kind, cx, t0, t1),
-        (_, _, true) => Dedup::<IdFp, ByHash, Table, Map>::phase(kind, cx, t0, t1),
+    match (cx.d.sorted & 15, cx.d.seen != 0) {
+        (0, false) => Dedup::<IdFp, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
+        (1, false) => Dedup::<Bitmap, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
+        (1, true) => Dedup::<Bitmap, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
+        (_, false) => Dedup::<IdFp, ByHash, Table, NoHeld>::phase(kind, cx, t0, t1),
+        (_, true) if cx.d.sorted & DEDUP_FILTERED != 0 => held_phase::<Filtered>(kind, cx, t0, t1),
+        (_, true) => held_phase::<Map>(kind, cx, t0, t1),
+    }
+}
+
+/// A held map's dedup (`seen` 1 or 2), its held rows read through `H` (`Map`, or `Filtered`), by its method and
+/// codec.
+unsafe fn held_phase<H: Held<IdFp> + Held<Packed32> + Held<Packed64>>(kind: u32, cx: &Cx, t0: u32, t1: u32) {
+    match (cx.d.sorted & 15, codec(cx.d)) {
+        (DEDUP_PROVEN, SET_P32) => Dedup::<Packed32, Whole, Proven, H>::phase(kind, cx, t0, t1),
+        (DEDUP_PROVEN, SET_P64) => Dedup::<Packed64, Whole, Proven, H>::phase(kind, cx, t0, t1),
+        (DEDUP_PROVEN, _) => Dedup::<IdFp, Whole, Proven, H>::phase(kind, cx, t0, t1),
+        (DEDUP_ONE, SET_P32) => Dedup::<Packed32, Whole, One, H>::phase(kind, cx, t0, t1),
+        (DEDUP_ONE, SET_P64) => Dedup::<Packed64, Whole, One, H>::phase(kind, cx, t0, t1),
+        (DEDUP_ONE, _) => Dedup::<IdFp, Whole, One, H>::phase(kind, cx, t0, t1),
+        (0, SET_P32) => Dedup::<Packed32, Whole, Claim, H>::phase(kind, cx, t0, t1),
+        (0, SET_P64) => Dedup::<Packed64, Whole, Claim, H>::phase(kind, cx, t0, t1),
+        (0, _) => Dedup::<IdFp, Whole, Claim, H>::phase(kind, cx, t0, t1),
+        (_, SET_P32) => Dedup::<Packed32, ByHash, Table, H>::phase(kind, cx, t0, t1),
+        (_, SET_P64) => Dedup::<Packed64, ByHash, Table, H>::phase(kind, cx, t0, t1),
+        (_, _) => Dedup::<IdFp, ByHash, Table, H>::phase(kind, cx, t0, t1),
     }
 }
 

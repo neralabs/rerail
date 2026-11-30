@@ -306,6 +306,9 @@ pub struct Memo {
     /// A device stage's rows out per row of its input's space, by rule (its spec's hash) and stage, as last filed:
     /// its next run's space is guessed from it (decision 0478 step 7, was the device's thread-local `GROWTH`).
     growth: Overlay<[u64; 2], f64>,
+    /// A recursive set head's rows at its component's end, the most a chunk saw, by its relation (`note_set_rows`):
+    /// the next chunk's map of it is made that size at once (decision 0747, step 5), not grown to it.
+    set_rows: Overlay<[u64; 2], f64>,
 }
 
 impl Memo {
@@ -408,6 +411,17 @@ pub fn note_growth(rule: u64, stage: usize, ratio: f64) {
     write_filed(Op::Growth { rule, stage, ratio });
 }
 
+/// A recursive set head's rows as an earlier chunk's component of it ended (`note_set_rows`), by its relation's key:
+/// the most seen.
+pub fn set_rows(head: u64) -> Option<f64> {
+    read(|m| m.set_rows.get(&[head, 0]).copied())
+}
+
+/// A recursive set head's rows at its component's end, for the chunks after this one (`set_rows`): the most stands.
+pub fn note_set_rows(head: u64, rows: f64) {
+    write_filed(Op::SetRows { head, rows });
+}
+
 /// Writes `op` to the memo this thread reads; in a chunk, kept for its filing too. What `op` answers.
 fn write(op: Op) -> bool {
     match in_view() {
@@ -442,6 +456,8 @@ pub enum Op {
     TakeForced { key: PlanKey },
     /// `note_growth`.
     Growth { rule: u64, stage: usize, ratio: f64 },
+    /// `note_set_rows`.
+    SetRows { head: u64, rows: f64 },
 }
 
 impl Op {
@@ -450,6 +466,7 @@ impl Op {
             Op::Tried { key, .. } | Op::CutTrial { key, .. } | Op::Slow { key, .. } | Op::Exact { key, .. } | Op::Line { key, .. } | Op::Check { key, .. } | Op::TakeTrial { key } | Op::TakeForced { key } => *key,
             Op::Raise { key, .. } => key.unwrap_or(0),
             Op::Growth { rule, .. } => PlanKey::from(*rule),
+            Op::SetRows { head, .. } => PlanKey::from(*head),
         }
     }
 
@@ -458,6 +475,7 @@ impl Op {
     fn within(&self, other: &Op) -> std::cmp::Ordering {
         match (self, other) {
             (Op::Growth { stage: a, ratio: x, .. }, Op::Growth { stage: b, ratio: y, .. }) => a.cmp(b).then(x.total_cmp(y)),
+            (Op::SetRows { rows: x, .. }, Op::SetRows { rows: y, .. }) => x.total_cmp(y),
             _ => std::cmp::Ordering::Equal,
         }
     }
@@ -556,6 +574,11 @@ impl Op {
             Op::TakeForced { key } => m.forced.remove(&pk(*key)).is_some(),
             Op::Growth { rule, stage, ratio } => {
                 m.growth.insert([*rule, *stage as u64], *ratio);
+                true
+            }
+            Op::SetRows { head, rows } => {
+                let most = m.set_rows.get(&[*head, 0]).copied().map_or(*rows, |r| r.max(*rows));
+                m.set_rows.insert([*head, 0], most);
                 true
             }
         }

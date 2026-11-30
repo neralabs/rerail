@@ -3961,7 +3961,7 @@ fn stats_off() -> bool {
 
 /// A key map where it lies, for the device to bind.
 fn map_at(m: &super::keys::KeyMap) -> mj::LatMap<'_> {
-    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim }
+    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim, filtered: false }
 }
 
 /// A set head's map where it lies, with its statistics.
@@ -4012,17 +4012,60 @@ struct DedupFacts {
     bitmap: bool,
     /// Its rows' packed key's bits (`set_pack_key`), none where they do not pack in 63: its map's codec.
     key_bits: Option<u32>,
+    /// Its last round's counts (its statistics' words, `dedup_stats`'s), where one had rows: its rounds are alike, so
+    /// its round's candidates are expected as many as its last's.
+    last: Option<LastRound>,
+    /// Its rules' rows out as their plans expect them (`Run::est`: the planner's model of its inputs' sketches and its
+    /// joins' sizes), where every rule into it has one.
+    planned_rows: Option<usize>,
     /// The round's candidates at most: its rules' union's room (`mj::Table::room`).
-    batch_rows: usize,
+    room: usize,
+    /// Its map's bytes (`SetHead::map`: its places, its codec's words each).
+    map_bytes: usize,
+    /// Its statistics keep a held filter and its hash pass's estimates (`mj::ST_HFW`, `mj::ST_HASHED`): its rows
+    /// its filter may hold, a round's, before its map is probed.
+    held_filter: bool,
     /// The join programs run on the CPU here (`mj::join_on_cpu`): a split's parts each one thread's.
     on_cpu: bool,
 }
 
-/// A set head's dedup as `choose` chose it: its method and its map's codec (`mj::SET_*`).
+/// A set head's dedup's last round of rows (`mj::ST_LAST`..): its rows in, their firsts, the firsts its relation held,
+/// and its rows kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastRound {
+    rows_in: u32,
+    firsts: u32,
+    held: u32,
+    kept: u32,
+}
+
+impl LastRound {
+    /// Its statistics' last round, where its rounds had one of rows.
+    fn of(st: &mj::Words) -> Option<LastRound> {
+        let rows_in = st.get(mj::ST_LAST);
+        (st.get(mj::ST_ROUNDS) > 0 && rows_in > 0).then(|| LastRound { rows_in, firsts: st.get(mj::ST_LAST + 1), held: st.get(mj::ST_LAST + 2), kept: st.get(mj::ST_LAST + 3) })
+    }
+}
+
+/// The held map past which a set head's dedup reads its held filter first (`Filtered`): far past a core's cache, where
+/// a probe of a row it does not hold misses it. A test build's `RERAIL_FILTER_MAP_BYTES` its own.
+const FILTER_MAP_BYTES: usize = 4 << 20;
+
+fn filter_map_bytes() -> usize {
+    #[cfg(feature = "test-hooks")]
+    if let Some(b) = std::env::var("RERAIL_FILTER_MAP_BYTES").ok().and_then(|v| v.parse().ok()) {
+        return b;
+    }
+    FILTER_MAP_BYTES
+}
+
+/// A set head's dedup as `choose` chose it: its method, its map's codec (`mj::SET_*`), and whether its held rows are
+/// read behind its held filter (`Filtered`, on in a round its hash pass estimates few of them held).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DedupChoice {
     method: DedupMethod,
     codec: u32,
+    filtered: bool,
 }
 
 /// The dedups a set head's may be (the join program's `Dedup<C, S, W, H>`, page "Set Dedup Traits").
@@ -4048,12 +4091,13 @@ impl DedupChoice {
             mj::SET_P64 => "Packed64",
             _ => "IdFp",
         };
+        let h = if self.filtered { "Filtered<Map>" } else { "Map" };
         match self.method {
             DedupMethod::BitmapSort => "Dedup<Bitmap, Whole, Sort, Bits>".to_owned(),
-            DedupMethod::One => format!("Dedup<{c}, Whole, One, Map>"),
-            DedupMethod::Proven => format!("Dedup<{c}, Whole, Proven, Map>"),
-            DedupMethod::Whole => format!("Dedup<{c}, Whole, Claim, Map>"),
-            DedupMethod::ByHash => format!("Dedup<{c}, ByHash, Table, Map>"),
+            DedupMethod::One => format!("Dedup<{c}, Whole, One, {h}>"),
+            DedupMethod::Proven => format!("Dedup<{c}, Whole, Proven, {h}>"),
+            DedupMethod::Whole => format!("Dedup<{c}, Whole, Claim, {h}>"),
+            DedupMethod::ByHash => format!("Dedup<{c}, ByHash, Table, {h}>"),
         }
     }
     /// Its map's method (`mj::LatMap::method`).
@@ -4067,11 +4111,14 @@ impl DedupChoice {
     }
 }
 
-/// A set head's dedup chosen from its facts (decision 0747, step 5; page "Set Dedup Traits", "Choosing the
+/// A set head's dedup chosen from its facts (decision 0747, steps 5 and 6; page "Set Dedup Traits", "Choosing the
 /// combination"): a head held as bits sorts its keys; one row a round, its first probed; rows made once, each probed;
-/// a large round on the CPU, parts by hash; else one table. Its codec its key's (`mj::set_codec`).
+/// a large round on the CPU, parts by hash; else one table. Its round's candidates expected as its last round's, else
+/// as its plans expect, else its room. Its codec its key's (`mj::set_codec`); its held filter read before its map
+/// where its map is far past a core's cache (`filter_map_bytes`), as its rounds' hash passes estimate (`Filtered`).
 fn choose(f: &DedupFacts) -> DedupChoice {
-    let DedupFacts { at_most_one, proven, bitmap, key_bits, batch_rows, on_cpu } = *f;
+    let DedupFacts { at_most_one, proven, bitmap, key_bits, last, planned_rows, room, map_bytes, held_filter, on_cpu } = *f;
+    let batch_rows = last.map(|l| l.rows_in as usize).or(planned_rows).unwrap_or(room);
     let method = if bitmap {
         DedupMethod::BitmapSort
     } else if at_most_one {
@@ -4083,7 +4130,23 @@ fn choose(f: &DedupFacts) -> DedupChoice {
     } else {
         DedupMethod::Whole
     };
-    DedupChoice { method, codec: mj::set_codec(key_bits) }
+    let filtered = method != DedupMethod::BitmapSort && held_filter && map_bytes >= filter_map_bytes();
+    DedupChoice { method, codec: mj::set_codec(key_bits), filtered }
+}
+
+/// The rows an earlier chunk's component of a set head ended with (`joins::set_rows`), none where none did; a test
+/// build's `RERAIL_SET_ROWS_OFF` none (a map grown as its rows come).
+fn set_rows_before(rel: &super::Rel) -> usize {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("RERAIL_SET_ROWS_OFF").is_some() {
+        return 0;
+    }
+    crate::code_rule_dsl::logic::plan::joins::set_rows(set_rows_key(rel)).map_or(0, |r| r.max(0.0) as usize)
+}
+
+/// A set head's key in the run's memo of its rows (`joins::set_rows`): its table's name, hashed (FNV-1a).
+fn set_rows_key(rel: &super::Rel) -> u64 {
+    rel.table().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// Whether every rule into head `h` (`rules`) makes the same row of constants: a round's rows are then one row
@@ -4258,6 +4321,8 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
             STATS.with_borrow_mut(|s| s.push((h, st)));
         }
         let n = part.len() as usize;
+        // Its rows, for a later chunk's map of it (`joins::set_rows`).
+        crate::code_rule_dsl::logic::plan::joins::note_set_rows(set_rows_key(&store.rels[h]), n as f64);
         if n == 0 {
             continue;
         }
@@ -4972,9 +5037,11 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
             batch.set_bits(&lp.own.total[&h], l.len, bits_at(set.bits.as_ref().expect("its bitmap")), &key).map_err(e)?;
             continue;
         }
-        // Its rows and twice what a round adds (`LiveHead::room`: twice what a stopped round saw), within its bound:
-        // the round its map stopped fits the next program's.
-        let need = (2 * (2 * (l.len + l.room)).min(l.bound)).next_power_of_two().max(16);
+        // Its rows and twice what a round adds (`LiveHead::room`: twice what a stopped round saw), or the rows an earlier
+        // chunk's component of it ended with (`joins::set_rows`, decision 0747 step 5), within its bound: the round its
+        // map stopped fits the next program's, and a map of a head as large as before is made so, not grown to it.
+        let before = set_rows_before(&store.rels[h]);
+        let need = (2 * (2 * (l.len + l.room)).max(before).min(l.bound)).next_power_of_two().max(16);
         // Its codec from its bounds now (`set_pack_key`): its map's places its codec's words.
         (set.key_bits, set.key) = set_pack_key(&store.rels[h], lp.bounds.get(&h));
         set.codec = mj::set_codec(set.key_bits);
@@ -5288,12 +5355,17 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
         let set = lp.sets.get(&h).ok_or("a set head")?;
         // Its dedup chosen from its facts (decision 0747, step 5).
         let sorted_key = set_key(&store.rels[h], lp.bounds.get(&h));
+        let planned: Option<f64> = rules.iter().zip(runs).filter(|(r, _)| r.2 == h).map(|(_, run)| run.as_ref().and_then(|run| run.plan.est.last().copied().flatten())).sum();
         let facts = DedupFacts {
             at_most_one: one_row_of_constants(rules, h),
             proven: rules.iter().filter(|r| r.2 == h).count() == 1 && rules.iter().any(|r| r.2 == h && makes_distinct_rows(r.1, store)),
             bitmap: set.bits.is_some() && sorted_key.is_some(),
             key_bits: set.key_bits,
-            batch_rows: union.room(),
+            last: set.stats.as_ref().and_then(LastRound::of),
+            planned_rows: planned.map(|p| p.max(0.0).min(usize::MAX as f64) as usize),
+            room: union.room(),
+            map_bytes: set.map.as_ref().map_or(0, |m| 4 * m.places() * m.slot()),
+            held_filter: set.stats.as_ref().is_some_and(|st| st.get(mj::ST_HFW) != 0 && st.get(mj::ST_HASHED) != 0),
             on_cpu: mj::join_on_cpu(),
         };
         let chosen = choose(&facts);
@@ -5314,7 +5386,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             _ => {
                 set.map.as_ref().ok_or("a set head's map")?;
                 debug_assert_eq!(chosen.codec, set.codec, "its map's codec, its facts'");
-                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), method: chosen.set_method(), ..set_map_at(set) };
+                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), method: chosen.set_method(), filtered: chosen.filtered, ..set_map_at(set) };
                 batch.dedup_less(&union, &all, 0, 2, &words, &fresh, Some((&lp.own.total[&h], map))).map_err(e)?;
             }
         }
