@@ -84,8 +84,8 @@ x86-64 had none.
 - rerail-delta-device's tests run on the CPU device (`RERAIL_GPU=cpu`). On the farm's x86-64 Linux host (AVX2,
   without AVX-512) they ran the AVX2 set and passed, 14 of 14; on arm64 they ran NEON's and passed. Their check of the
   checked-in Rust holds all three sets on either processor.
-- No farm host has AVX-512. Its set compiles on x86-64 and passes clippy there. Its vocabulary test and the device's
-  tests run it only on a processor that has the features, and there they choose it by themselves (`cpu_group`).
+- On the farm's Zen 5 host (avx512f, bw, dq, vl, 2026-11-29), `cpu_group` is 16 and the device runs the AVX-512
+  set: the vocabulary test of both modules and rerail-ukl-rust's 11 tests passed, and rerail-delta-device's 14.
 - Two lints that failed only on x86-64 were fixed on the way: an unused `mut` in rerail-vector's `probe::site`, and
   the x86 `fiber::switch`'s missing `# Safety` docs.
 
