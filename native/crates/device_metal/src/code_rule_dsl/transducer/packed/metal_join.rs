@@ -50,16 +50,11 @@ use rerail_device::device::Buffer;
 use std::sync::Arc;
 
 
-/// No output or step: `Stage::last`, `Stage::passed`.
-pub(in crate::code_rule_dsl) const NONE: u32 = u32::MAX;
-/// The most keys, column tests, program columns, parameters, binds and operations a stage holds.
-pub(in crate::code_rule_dsl) const MAX_KEYS: usize = 8;
-pub(in crate::code_rule_dsl) const MAX_TESTS: usize = 8;
-pub(in crate::code_rule_dsl) const MAX_COLS: usize = 16;
-pub(in crate::code_rule_dsl) const MAX_PARAMS: usize = 16;
-pub(in crate::code_rule_dsl) const MAX_BINDS: usize = 16;
-pub(in crate::code_rule_dsl) const MAX_OPS: usize = 64;
-pub(in crate::code_rule_dsl) const MAX_OUTPUTS: usize = 16;
+/// A stage record's field values: the program's definition (`join_program::rec`), one for its every encoder and reader.
+pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::{
+    BIND_ARITH, BIND_COLUMN, BIND_PARAM, BIND_RIGHT, CALL, CALLED, CONST, LEFT, LOOK, LOOKED, MAX_BINDS, MAX_COLS, MAX_KEYS, MAX_OPS, MAX_OUTPUTS, MAX_PARAMS, MAX_TESTS, NONE, OP_AND, OP_ANDNOT,
+    OP_CMP, OP_CONST, OP_NOT, OP_OR, OP_XOR, RHS_PARAM, RIGHT, SLOT,
+};
 
 /// A stage's mode.
 pub(in crate::code_rule_dsl) const JOIN: u32 = 0;
@@ -116,7 +111,7 @@ pub(in crate::code_rule_dsl) const ACOL: u32 = 2;
 /// A lookup's key from an earlier lookup's row (`Stage::nlooks`): `key_slot` is `k << 16 | c`, lookup k's column c.
 pub(in crate::code_rule_dsl) const LCOL: u32 = 3;
 /// The most probes a witness makes per candidate.
-pub(in crate::code_rule_dsl) const WITNESS_PROBES: usize = 3;
+pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::WITNESS_PROBES;
 /// `cat`'s text of X and Y ("." between when X is not empty).
 pub(in crate::code_rule_dsl) const ROW_CAT: u32 = 0;
 /// `str_concat`'s text of X and Y.
@@ -257,26 +252,6 @@ pub(in crate::code_rule_dsl) const NODE_TEXT: u32 = 2;
 /// An arena text's value: the sign bit, its offset from bit 24, its length in the low 24 bits.
 pub(in crate::code_rule_dsl) const ARENA_TEXT: i64 = i64::MIN;
 
-/// A program column's or a bind's source: a candidate's column, or the binding's slot.
-pub(in crate::code_rule_dsl) const RIGHT: u32 = 0;
-pub(in crate::code_rule_dsl) const LEFT: u32 = 1;
-/// A program column computed per row: arithmetic entry `col_idx` (`Stage::arith`), a fused call's
-/// (`rowcode::Word::Call`); 0 where it has none (an overflow, a node the view does not number).
-pub(in crate::code_rule_dsl) const CALL: u32 = 2;
-/// Whether arithmetic entry `col_idx` has a value for the row, 1 or 0 (`rowcode::Word::Has`), which the program tests.
-pub(in crate::code_rule_dsl) const CALLED: u32 = 3;
-/// A lookup's value (`rowcode::Word::Look`): `col_idx` is `k << 16 | c`, lookup k's row's column c; 0 where it found
-/// none.
-pub(in crate::code_rule_dsl) const LOOK: u32 = 4;
-/// Whether lookup `col_idx` found a row, 1 or 0 (`rowcode::Word::Held`; a negated one's, whether it found none).
-pub(in crate::code_rule_dsl) const LOOKED: u32 = 5;
-/// A bind's value: a program column, a parameter, or a candidate's column as it is.
-pub(in crate::code_rule_dsl) const BIND_COLUMN: u32 = 0;
-pub(in crate::code_rule_dsl) const BIND_PARAM: u32 = 1;
-pub(in crate::code_rule_dsl) const BIND_RIGHT: u32 = 2;
-/// A bind's value computed by integer arithmetic (`Stage::arith[bind_idx]`): a row where it has no value (an
-/// overflow, a zero divisor) is dropped, as the CPU's `Func` step drops it.
-pub(in crate::code_rule_dsl) const BIND_ARITH: u32 = 3;
 /// The most arithmetic binds a stage holds.
 pub(in crate::code_rule_dsl) const MAX_ARITH: usize = 8;
 /// An arithmetic bind's operation (`Stage::arith[j][0]`), and its operands' sources (`[j][3]`: bit 0 the first is a
@@ -299,19 +274,6 @@ pub(in crate::code_rule_dsl) const ARITH_NODE_ORDER: u32 = 7;
 /// arena is full the program's flag 64 (`ctl[6]`): the phase parks and runs again once the host maps the arena further.
 /// A stage of the CPU's fusion makes it, not a copy stage of its own (`setfix::device`'s `device_call`).
 pub(in crate::code_rule_dsl) const ARITH_NODE_TEXT: u32 = 8;
-/// A key's or a parameter's source: a slot of the binding, or a constant.
-pub(in crate::code_rule_dsl) const SLOT: u32 = 1;
-pub(in crate::code_rule_dsl) const CONST: u32 = 0;
-/// An operation's kind (`Stage::ops`, `[kind, a, b, c]`).
-pub(in crate::code_rule_dsl) const OP_CMP: u32 = 0;
-pub(in crate::code_rule_dsl) const OP_CONST: u32 = 1;
-pub(in crate::code_rule_dsl) const OP_NOT: u32 = 2;
-pub(in crate::code_rule_dsl) const OP_AND: u32 = 3;
-pub(in crate::code_rule_dsl) const OP_OR: u32 = 4;
-pub(in crate::code_rule_dsl) const OP_XOR: u32 = 5;
-pub(in crate::code_rule_dsl) const OP_ANDNOT: u32 = 6;
-/// A comparison's right side is a parameter when this bit is set in its `b`.
-pub(in crate::code_rule_dsl) const RHS_PARAM: u32 = 0x8000_0000;
 
 /// Field `f` (a path: `at.base`) of record type `T` as a `WordAt`: a compile error unless it is a `u32`.
 macro_rules! word_at {
@@ -1305,16 +1267,18 @@ pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, inde
     Ok((stage, r, rf))
 }
 
-/// A class item's stage as a capture records it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
+/// A class job's stage as its records hold it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
 /// (`item::VIEW`, …), its index's number, its record as its part reads it, the addresses of its relation's block and
-/// its far base's (0: none), its id in the rolling cache (`item::NO_CACHE`: none), a witness's probes bound.
+/// its far base's (0: none), its id in the rolling cache, its automaton where the automata block holds it (the
+/// stage's own, `DevBytes`) with its numbers, a witness's probes bound.
 pub(in crate::code_rule_dsl) struct ClassRecord {
     pub(in crate::code_rule_dsl) flags: u64,
     pub(in crate::code_rule_dsl) index: u64,
     pub(in crate::code_rule_dsl) stage: Stage,
     pub(in crate::code_rule_dsl) r: u64,
     pub(in crate::code_rule_dsl) rf: u64,
-    pub(in crate::code_rule_dsl) cache: u64,
+    pub(in crate::code_rule_dsl) cache: Option<u32>,
+    pub(in crate::code_rule_dsl) auto: Option<(std::rc::Rc<DevBytes>, [u32; 4])>,
     pub(in crate::code_rule_dsl) witness: Vec<(Stage, u64, u64)>,
 }
 
@@ -1357,9 +1321,6 @@ struct Building {
     view: Option<crate::code_rule_dsl::facts::vtab::ViewInPlace>,
     /// The program its builder's last job launched in (`Ran::ctl`), once launched: whether it built the index whole.
     whole: Option<Built>,
-    /// Read past the batch's work (`Batch::read_after`: a class run once the batch is done): built twice, it is kept
-    /// built beside the other, as one another batch took is, not given back under its reader.
-    read_after: bool,
 }
 
 /// A program a builder ran in, read once its work completes: whether it built its indexes whole. A program stops
@@ -1606,17 +1567,6 @@ impl Table {
         Ok(t)
     }
 
-    /// A table of `n` rows its maker writes on the host (`write`: its values, a slot's `cap` of them after another's,
-    /// and `cap`): a class's rows (`setfix::device::run_classes`), where the program would have written them.
-    pub(in crate::code_rule_dsl) fn written(slots: usize, n: usize, write: impl FnOnce(&mut [i64], usize)) -> Result<Table, Error> {
-        let mut t = Table::new(slots, n.max(1))?;
-        // SAFETY: the buffer holds `slots.max(1) * cap` values, and nothing else refers to it yet (not placed, no job).
-        let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots.max(1) * t.cap) };
-        write(out, t.cap);
-        t.wrote(8 * slots.max(1) * t.cap);
-        Ok(t)
-    }
-
     /// A table of the rows `rows` (row-major, `slots` values a row): a test's round of rows.
     #[cfg(test)]
     pub(in crate::code_rule_dsl) fn of_rows(slots: usize, rows: &[i64]) -> Result<Table, Error> {
@@ -1819,6 +1769,11 @@ pub(in crate::code_rule_dsl) struct DevBytes {
 }
 
 impl DevBytes {
+    /// Its bytes' address (the device's: on the CPU device, the host's).
+    pub(in crate::code_rule_dsl) fn address(&self) -> Result<u64, Error> {
+        Ok(address(&self.buffer)? + self.at)
+    }
+
     pub(in crate::code_rule_dsl) fn of(a: &crate::code_rule_dsl::text::automata::Automaton) -> Result<DevBytes, Error> {
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         let of = crate::code_rule_dsl::text::automata::automata();
@@ -2163,8 +2118,6 @@ impl Arena {
 /// What a batch did: its command buffers, dispatches, the GPU's time on them, and the host's CPU encoding them.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::code_rule_dsl) struct Done {
-    /// Indexes read past its work (`Batch::read_after`) that its work did not build: given back, or never built.
-    pub(in crate::code_rule_dsl) read_lost: u32,
     pub(in crate::code_rule_dsl) submissions: u32,
     pub(in crate::code_rule_dsl) dispatches: u32,
     pub(in crate::code_rule_dsl) gpu_seconds: f64,
@@ -2739,33 +2692,21 @@ impl Batch {
             let mut held = b.home.ix.lock().unwrap_or_else(|e| e.into_inner());
             let lent = b.forget(&mut held);
             if (stopped && b.gated) || b.live {
-                self.done.read_lost += u32::from(b.read_after);
                 continue;
             }
             let (r, room) = (unsafe { &*b.rel }, &b.room);
-            // A test's batch that loses each index a class reads after it (`LOSE_READ_AFTER`), as a program stopped
-            // before its build loses it (below).
-            #[cfg(test)]
-            if b.read_after && !lent && LOSE_READ_AFTER.load(std::sync::atomic::Ordering::Relaxed) {
-                self.done.read_lost += 1;
-                // SAFETY: the batch's work has completed; no reader outside it was given the index.
-                unsafe { r.give_back_index(&b.home.block, room) };
-                continue;
-            }
             // Its program stopped before the build's phase: at a round end before it (no new rows, or handed back to
             // the CPU, decision 0657: a stratum handed back after its seed round left its delta rules' index of an input
             // marked built and empty, and the CPU's readers by it found no rows), or before its last phase (an arena
             // passed, decision 0603 step 5). Never built whole: its room the block's again.
             if !b.ran() || !b.whole.as_ref().is_some_and(Built::whole) {
                 crate::code_rule_dsl::prof::count_named("device.index its program stopped before, given back".into(), 4 * room.rows_n as usize);
-                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; nothing built or read the index.
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
             }
             if b.misread() {
                 crate::code_rule_dsl::prof::count_named("device.index whose view's reads found no room in the cache, not marked built".into(), 4 * room.rows_n as usize);
-                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; a taker read none of it (`InFlight::whole`).
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
@@ -2779,7 +2720,7 @@ impl Batch {
             // that batch's work, committed after this one's, may still read it. Given back, its
             // room was the block's free space again while that read ran (a fourth relation or index written there): it
             // is kept, built, beside the other (a probe finds the first).
-            if other && (lent || b.read_after) {
+            if other && lent {
                 crate::code_rule_dsl::prof::count_named("device.index built twice, lent, kept".into(), 4 * room.rows_n as usize);
                 // SAFETY: the batch's work, which built it, has completed; `home` keeps the relation.
                 unsafe { r.index_built(room) };
@@ -2789,7 +2730,6 @@ impl Batch {
                 if other {
                     crate::code_rule_dsl::prof::count_named("device.index built twice, given back".into(),4 * room.rows_n as usize);
                 }
-                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; its stages, which read it, are done.
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
@@ -3110,7 +3050,7 @@ impl Batch {
         // is done (`finish`), as the batch's work may already write it.
         let held = self.building.len();
         let before = Building::descriptor(std::ptr::from_ref(r));
-        self.building.push(Building { home: home.clone(), rel: std::ptr::from_ref(r), _holds: rel.holder(), room, before, encoded: false, queued: false, held: false, gated: self.gated, behind: self.ends.clone(), live: rel.live, view: rel.view.clone(), buffer: None, whole: None, read_after: false });
+        self.building.push(Building { home: home.clone(), rel: std::ptr::from_ref(r), _holds: rel.holder(), room, before, encoded: false, queued: false, held: false, gated: self.gated, behind: self.ends.clone(), live: rel.live, view: rel.view.clone(), buffer: None, whole: None });
         let buffer = bound(&home)?;
         self.building[held].buffer = Some(buffer.buffer.clone());
         self.queue_index(rel, cols, &room, &buffer)?;
@@ -3311,49 +3251,77 @@ impl Batch {
         self.queue(job)
     }
 
-    /// A class item (CPU device only): a generated class, its parameters `class` (`join_program::ClassP`'s bytes,
-    /// their functions and state its maker's, held while the batch's programs run), run over its input as it lies
-    /// when its level runs; its rows into `out`, their count slot `out_slot` of `totals`, its stages' counts and
-    /// counters into `totals` and `counters`. Counted, then copied into `out` as its count placed it (`out` placed,
-    /// as a scan's is); or, `grow`, written straight into `out`'s room (not placed), which the gate holds its rows to.
-    /// `reads`: the addresses of what it reads that its level's jobs may write, which order it after them.
-    ///
-    /// `records`, where the batch captures (`capturing`): the words of the item's head and its stages' records
-    /// (`rerail_join_classes::item::records`), written after its `ClassP`, their addresses named, so a capture binds
-    /// them again and the join lab makes the item again from them.
+    /// A class job (CPU device only, the "Drop-in Join Classes" design): a run's chain of stages by its shape's
+    /// generated class, in its first stage's level, run over the blocks its stages reach as they lie
+    /// (`rerail_join_classes::item`). Its parameters are its functions (`class`, `join_program::ClassP`'s bytes) and
+    /// the chain's records (`recs`, each stage's as the batch bound it), with its rows' slots `slots`, its stages'
+    /// tables `io` and counters `counter`; and, where a stage reads names (`texts`), the batch's atoms directory and
+    /// rolling cache, as a text stage reaches them; where one makes texts (`makes`), the batch's text arena and its
+    /// canonical table (none where its texts are not kept one value a content), which its scatter or grow writes as
+    /// those stages' `row_text` does. Its rows go into `out`, their count slot `out_slot` of `totals`, its
+    /// stages' counts and counters into `totals` and `counters`: counted (its count word the level's scan's), then
+    /// written where its count placed `out`; or, `grow`, written straight into `out`'s room (not placed), which the
+    /// gate holds its rows to. `reads`: the addresses of what it reads that its level's jobs may write, which order it
+    /// after them. Every address its records hold is named, so a capture binds it again.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: Option<(&[u64], &[ClassRecord])>, reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
-        assert_eq!(out.placed(), !grow, "a class item's table placed by its count, or its room fixed where it grows");
+    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], recs: &[ClassRecord], slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>], texts: bool, makes: bool, reads: &[u64], out_slot: usize,
+                                               totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
+        use rerail_join_classes::item::{head_words, stage_words};
+        assert_eq!(out.placed(), !grow, "a class job's table placed by its count, or its room fixed where it grows");
         let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
         let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
-        let mut p = class.to_vec();
-        if let Some((head, recs)) = records {
-            let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
-            p.extend(head.iter().flat_map(|w| w.to_ne_bytes()));
-            for r in recs {
-                let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
-                for w in [r.flags, r.index, rr, rf, r.cache, r.witness.len() as u64] {
-                    p.extend(w.to_ne_bytes());
-                }
-                p.extend_from_slice(r.stage.bytes());
-                job.reached.extend([r.stage.v_dir, r.stage.v_set, r.stage.n_dir].into_iter().filter(|&a| a != 0));
-                for (st, wr, wf) in &r.witness {
-                    let (wr, wf) = (named(&mut job, *wr), named(&mut job, *wf));
-                    p.extend(wr.to_ne_bytes());
-                    p.extend(wf.to_ne_bytes());
-                    p.extend_from_slice(st.bytes());
-                    job.reached.extend([st.v_dir, st.v_set, st.n_dir].into_iter().filter(|&a| a != 0));
-                }
-            }
-        }
-        job.p = Some(p);
-        job.makes_placed(out, &[(0, CAP_OUT)]);
         let dummy = self.dummy.buffer.clone();
         job.desc.l = job.reach(&dummy, 0, false)?;
         job.desc.r = job.desc.l;
         job.desc.a = job.desc.l;
         job.desc.f = job.desc.l;
         job.desc.d = job.desc.l;
+        // Its text parts' symbols and kept texts, where its stages' text jobs read them: the batch's atoms directory
+        // and its one rolling cache.
+        let (atoms, cache) = if texts {
+            let atoms = self.atoms.clone().ok_or(Error::BackendCapacity)?;
+            let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
+            atoms.resident_in(self.open()?);
+            job.desc.d = job.reach(&atoms.dir.0, atoms.dir.1, false)?;
+            job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
+            (job.desc.d, job.desc.vc)
+        } else {
+            (0, 0)
+        };
+        // Its made texts' arena (`TextArena`: none, null, where it makes none), and its canonical table (null: none).
+        job.desc.a = 0;
+        job.desc.h = 0;
+        if makes {
+            let arena = self.arena()?;
+            job.desc.a = job.reach(&arena.buffer(), 0, true)?;
+            if let Some(t) = arena.canon_buffer() {
+                job.desc.h = job.reach(&t, 0, true)?;
+            }
+        }
+        let mut p = class.to_vec();
+        p.extend(head_words(atoms, cache, slots, io, counter).iter().flat_map(|w| w.to_ne_bytes()));
+        let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
+        for r in recs {
+            let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
+            let auto = match &r.auto {
+                Some((b, n)) => Some((job.reach(&b.buffer, b.at, false)?, *n)),
+                None => None,
+            };
+            for w in stage_words(r.flags, r.index, rr, rf, r.cache, auto, r.witness.len()) {
+                p.extend(w.to_ne_bytes());
+            }
+            p.extend_from_slice(r.stage.bytes());
+            job.reached.extend([r.stage.v_dir, r.stage.v_set, r.stage.n_dir].into_iter().filter(|&a| a != 0));
+            for (st, wr, wf) in &r.witness {
+                let (wr, wf) = (named(&mut job, *wr), named(&mut job, *wf));
+                p.extend(wr.to_ne_bytes());
+                p.extend(wf.to_ne_bytes());
+                p.extend_from_slice(st.bytes());
+                job.reached.extend([st.v_dir, st.v_set, st.n_dir].into_iter().filter(|&a| a != 0));
+            }
+        }
+        job.p = Some(p);
+        job.makes_placed(out, &[(0, CAP_OUT)]);
         job.desc.totals = totals.reach(&mut job, 0, true)?;
         job.desc.counters = counters.reach(&mut job, 0, true)?;
         job.desc.o = out.reach_by(&mut job, true)?;
@@ -3369,15 +3337,6 @@ impl Batch {
         r.push(job.desc.totals);
         job.order(&r, &[o, job.desc.totals, job.desc.counters]);
         self.queue(job)
-    }
-
-    /// Index `ix` of `rel`, which this batch builds, read once its work is done (a class run after it,
-    /// `run_classes`): kept built where another batch built it too, not given back under that reader (`finish`).
-    pub(in crate::code_rule_dsl) fn read_after(&mut self, rel: &DevRel, ix: &DevIndex) {
-        let r = std::ptr::from_ref(ix.of(rel).relation());
-        for b in self.building.iter_mut().filter(|b| std::ptr::eq(b.rel, r) && b.room.index as u32 == ix.index) {
-            b.read_after = true;
-        }
     }
 
     /// A witness stage (`WITNESS`, decision 0277) from `left` into `out`: per binding, the candidates of `right` in
@@ -3979,6 +3938,10 @@ impl Batch {
                 RoundOp::Sum(to, from) => {
                     assert!(from.len <= to.len, "counts summed into fewer words");
                     (to.reach(&mut job, 0, true)?, from.reach(&mut job, 0, false)?, 5, from.len)
+                }
+                RoundOp::SumAt(to, from, at, n) => {
+                    assert!(at + n <= from.len && at + n <= to.len, "counts summed past their words");
+                    (to.reach(&mut job, 4 * *at as u64, true)?, from.reach(&mut job, 4 * *at as u64, false)?, 5, *n)
                 }
             };
             if to != 0 {
@@ -5480,6 +5443,8 @@ pub(in crate::code_rule_dsl) enum RoundOp<'a> {
     Any(At<'a>),
     /// Each of `from`'s words added to `to`'s: a round's counts summed over the rounds.
     Sum(&'a Words, &'a Words),
+    /// Words `at..at + n` of `from` added to the same words of `to`: a stage's count words, summed over the rounds.
+    SumAt(&'a Words, &'a Words, usize, usize),
     /// Rows a stage made this round: the round's work, against `round_end`'s `narrow`.
     Work(At<'a>),
 }
@@ -8101,7 +8066,3 @@ mod join_rust {
     }
 }
 
-/// A test's batches lose every index read after them (`Batch::read_after`): given back at `finish`, counted in
-/// `Done::read_lost`, as where a program stopped before its build.
-#[cfg(test)]
-pub(in crate::code_rule_dsl) static LOSE_READ_AFTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

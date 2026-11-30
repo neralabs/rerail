@@ -200,6 +200,12 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/lanes.rs", "DEFERRED"),
     // A test's census of the class plans its rules' chains got (`class_site::plan`, under `#[cfg(test)]`).
     ("code_rule_dsl/logic/native/setfix/class_site.rs", "PLANNED"),
+    // A test's census of the classes a check held to the walk (`class_site::take_checked`, test builds only).
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "CHECKED"),
+    // The shapes the device's class and setfix's named for each run, for the tests (`shapes_agree`, test builds
+    // only), and the differing pairs already printed under `RERAIL_SHAPES_WHY` (a diagnostic's, printed once each).
+    ("code_rule_dsl/logic/native/setfix/device.rs", "SHAPES"),
+    ("code_rule_dsl/logic/native/setfix/device.rs", "SHOWN"),
     // The programs of a run's phases prepared ahead (decision 0734), bound in its context and dropped at its end: the
     // run's own in-memory work, as its prepared programs are, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/phases.rs", "Ahead"),

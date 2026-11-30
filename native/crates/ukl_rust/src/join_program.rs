@@ -83,30 +83,84 @@ const PK_SUM: u32 = 26;
 const PK_GATE: u32 = 27;
 const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
-/// A class item (CPU device only, `ClassP`): its class run over its input as it lies, its rows counted; then copied
-/// into the table its count placed. Or run straight into its table's room (`PK_CLASS_GROW`), the gate catching more.
+/// A class job (CPU device only, `ClassP`): a run's chain of stages by its shape's class, over the blocks they reach as
+/// they lie: its rows counted into its last stage's count word; then, the level's scan having placed its table,
+/// written there. Or run straight into its table's room (`PK_CLASS_GROW`), the gate catching more.
 // After `PK_SCAN_PREP` (34): the class items are the CPU device's Rust alone, no kind of the UKL source.
 const PK_CLASS_COUNT: u32 = 35;
 const PK_CLASS_SCATTER: u32 = 36;
 const PK_CLASS_GROW: u32 = 37;
 
-/// A class item's parameters (`P`): a generated class (`rerail_join_classes`) its maker set up, run on the host
-/// CPU through the maker's functions, `ctx` theirs. The program holds the maker's state for its life.
+/// A class job's parameters (`P`): the functions of the generated classes (`rerail_join_classes::item`), run on the
+/// host CPU, each given the job's parameters `p` whole: this, then the chain's stage records as the batch bound them
+/// (`rerail_join_classes::item::records`), from which each call makes its class. Nothing else is held for it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ClassP {
-    /// Runs the class over its input as it lies now: its stages' row counts into `totals` and their counters into
-    /// `counters` (the last stage's not: its scatter's), its rows held; their count.
-    pub count: unsafe extern "C" fn(ctx: *const u8, totals: *mut u32, counters: *mut u32) -> u64,
-    /// The rows its count holds into a table: slot `k`'s column at `o + k * cap`, from row `at`.
-    pub scatter: unsafe extern "C" fn(ctx: *const u8, o: *mut i64, cap: u32, at: u32),
-    /// Runs the class straight into a table of room `cap` (slot `k`'s column at `o + k * cap`), its stages' counts
-    /// and counters written (its last stage's too, past its room where it made more); its rows.
-    pub grow: unsafe extern "C" fn(ctx: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64,
-    pub ctx: *const u8,
+    /// Runs the class over its inputs as they lie now, its rows counted: its stages' row counts into `totals` (the
+    /// last stage's not: its count word's) and their counters into `counters`; its rows.
+    pub count: unsafe extern "C" fn(p: *const u8, totals: *mut u32, counters: *mut u32) -> u64,
+    /// Runs it again, its rows written into the table its count placed: slot `k`'s column at `o + k * cap`, from
+    /// row `at`; its made texts into the batch's arena `x` (as its stages' `row_text` makes them).
+    pub scatter: unsafe extern "C" fn(p: *const u8, o: *mut i64, cap: u32, at: u32, x: *const TextArena),
+    /// Runs it straight into a table of room `cap` (slot `k`'s column at `o + k * cap`), its stages' counts and
+    /// counters written, its made texts into the arena `x`; its rows (past its room where it made more, which are
+    /// counted and not written).
+    pub grow: unsafe extern "C" fn(p: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32, x: *const TextArena) -> u64,
 }
 
 // ---- The records, as the source lays them out (its sizes and offsets asserted there, and here). ----
+
+/// A stage record's field values, as its encoders write them (setfix's `rowcode::encode_program`, the device's
+/// `metal_join`) and the program and the classes read them: one definition.
+pub mod rec {
+    /// No output or step: `Stage::last`, `Stage::passed`.
+    pub const NONE: u32 = u32::MAX;
+    /// The most keys, column tests, program columns, parameters, binds, operations and outputs a stage holds.
+    pub const MAX_KEYS: usize = 8;
+    pub const MAX_TESTS: usize = 8;
+    /// A witness's probes at most (decision 0277).
+    pub const WITNESS_PROBES: usize = 3;
+    pub const MAX_COLS: usize = 16;
+    pub const MAX_PARAMS: usize = 16;
+    pub const MAX_BINDS: usize = 16;
+    pub const MAX_OPS: usize = 64;
+    pub const MAX_OUTPUTS: usize = 16;
+    /// A program column's or a bind's source: a candidate's column, or the binding's slot.
+    pub const RIGHT: u32 = 0;
+    pub const LEFT: u32 = 1;
+    /// A program column computed per row: arithmetic entry `col_idx` (`Stage::arith`), a fused call's
+    /// (`rowcode::Word::Call`); 0 where it has none (an overflow, a node the view does not number).
+    pub const CALL: u32 = 2;
+    /// Whether arithmetic entry `col_idx` has a value for the row, 1 or 0 (`rowcode::Word::Has`), which the program
+    /// tests.
+    pub const CALLED: u32 = 3;
+    /// A lookup's value (`rowcode::Word::Look`): `col_idx` is `k << 16 | c`, lookup k's row's column c; 0 where it
+    /// found none.
+    pub const LOOK: u32 = 4;
+    /// Whether lookup `col_idx` found a row, 1 or 0 (`rowcode::Word::Held`; a negated one's, whether it found none).
+    pub const LOOKED: u32 = 5;
+    /// A bind's value: a program column, a parameter, or a candidate's column as it is.
+    pub const BIND_COLUMN: u32 = 0;
+    pub const BIND_PARAM: u32 = 1;
+    pub const BIND_RIGHT: u32 = 2;
+    /// A bind's value computed by integer arithmetic (`Stage::arith[bind_idx]`): a row where it has no value (an
+    /// overflow, a zero divisor) is dropped, as the CPU's `Func` step drops it.
+    pub const BIND_ARITH: u32 = 3;
+    /// A key's or a parameter's source: a slot of the binding, or a constant.
+    pub const SLOT: u32 = 1;
+    pub const CONST: u32 = 0;
+    /// An operation's kind (`Stage::ops`, `[kind, a, b, c]`).
+    pub const OP_CMP: u32 = 0;
+    pub const OP_CONST: u32 = 1;
+    pub const OP_NOT: u32 = 2;
+    pub const OP_AND: u32 = 3;
+    pub const OP_OR: u32 = 4;
+    pub const OP_XOR: u32 = 5;
+    pub const OP_ANDNOT: u32 = 6;
+    /// A comparison's right side is a parameter when this bit is set in its `b`.
+    pub const RHS_PARAM: u32 = 0x8000_0000;
+}
 
 /// A stage's record, as the host lays it out (`metal_join::Stage`): read by the join lab through `records`.
 #[repr(C)]
@@ -174,6 +228,21 @@ pub struct Stage {
 }
 const _: () = assert!(size_of::<Stage>() == 2384 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
+
+impl Stage {
+    /// Its host form (`St::of_host`: a join class's reader, `StageReader`): a copy whose places (`v_dir`, `v_set`,
+    /// `n_dir`) are the addresses `at` gives for the references a program's copy holds (decision 0737: a class job's
+    /// records in its parameters are relocated, as every job's are). None stays none.
+    pub fn placed(&self, at: &dyn Fn(u64) -> *const u8) -> Stage {
+        // SAFETY: a record of plain words, copied.
+        let mut s = unsafe { core::ptr::read(self) };
+        let p = |w: u64| if w == 0 { 0 } else { at(w) as u64 };
+        s.v_dir = Ref(p(self.v_dir.0), core::marker::PhantomData);
+        s.v_set = Ref(p(self.v_set.0), core::marker::PhantomData);
+        s.n_dir = Ref(p(self.n_dir.0), core::marker::PhantomData);
+        s
+    }
+}
 
 use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
 
@@ -5203,6 +5272,56 @@ unsafe fn row_strjoin(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     }
 }
 
+/// A class job's text arena (`ClassP`'s scatter and grow): the batch's text arena `a` (null: its class makes no text
+/// there), its canonical table `t` (null: none, each text a value of its own), and the program's control words `ctl`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TextArena {
+    pub a: *mut u32,
+    pub t: *mut u32,
+    pub ctl: *mut u32,
+}
+
+impl TextArena {
+    /// Whether texts are made here (else a class's book holds them, its count's).
+    pub fn holds(&self) -> bool {
+        !self.a.is_null()
+    }
+
+    /// Text `b` made into the arena as `row_text` makes one: its room claimed and its bytes written there, its value
+    /// that (`text_value`: its canonical one where the arena keeps them one value a content). None (-1) where the
+    /// arena is full, the program's flag 64 set: its phase parks, and runs again in an arena grown.
+    ///
+    /// # Safety
+    ///
+    /// Its words are the batch's arena, table and control words, live while its program runs.
+    pub unsafe fn put(&self, b: &[u8]) -> i64 {
+        let canon = !self.t.is_null();
+        let len = b.len() as u32;
+        let (off, full) = arena_claim(self.a, len, canon);
+        if full {
+            at(self.ctl.add(6)).fetch_or(64, SeqCst);
+        } else {
+            core::ptr::copy_nonoverlapping(b.as_ptr(), (self.a as *mut u8).add(16 + off as usize), b.len());
+        }
+        text_value(self.a, self.t, self.ctl, canon, off, len, full)
+    }
+
+    /// The bytes of made text `v` (`txt_of`'s operand kind 3): none for -1 or a value past its arena's bytes.
+    ///
+    /// # Safety
+    ///
+    /// As `put`'s.
+    pub unsafe fn get<'a>(&self, v: i64) -> &'a [u8] {
+        let off = ((v as u64) >> 24) & ((1u64 << 39) - 1);
+        let len = (v & 0xff_ffff) as u32;
+        if v == -1 || len == 0 || off + len as u64 > *self.a.add(1) as u64 {
+            return &[];
+        }
+        core::slice::from_raw_parts(arena_bytes(self.a).add(off as usize), len as usize)
+    }
+}
+
 /// A text's room of `len` bytes in the text arena: its offset, and whether it is past the arena's room. In a canonical
 /// arena (`canon`) its length before its bytes, four bytes little-endian.
 unsafe fn arena_claim(a: *mut u32, len: u32, canon: bool) -> (u32, bool) {
@@ -5440,6 +5559,17 @@ impl Prog {
     }
 
     /// A segment's items that run a text's rows again (`seg_text_items`): those its groups reach, at most its items.
+    /// Whether item `i` makes texts into the arena, run again where its phase found it full: a row text's, or a class
+    /// job's scatter or grow whose run makes texts (its arena bound: `TextArena::holds`).
+    unsafe fn makes_texts(&self, i: u32) -> bool {
+        let what = (*self.items.add(i as usize)).what;
+        match what >> 24 {
+            PK_ROW_TEXT => true,
+            PK_CLASS_SCATTER | PK_CLASS_GROW => (*self.jobs.add((what & 0xff_ffff) as usize)).a.0 != 0,
+            _ => false,
+        }
+    }
+
     unsafe fn seg_text_items(&self, seg: *const Seg, cap: u32) -> u32 {
         seg_groups(seg, cap).min((*seg).items)
     }
@@ -5472,7 +5602,7 @@ impl Prog {
             }
             let n = if ns == 0 { count } else { self.seg_text_items(self.segs.add((s0 + s) as usize), cap) };
             for i in 0..n {
-                if (*self.items.add((at_ + i) as usize)).what >> 24 != PK_ROW_TEXT {
+                if !self.makes_texts(at_ + i) {
                     continue;
                 }
                 if g == 0 {
@@ -5497,7 +5627,7 @@ impl Prog {
                 ((*seg).first, self.seg_text_items(seg, cap))
             };
             for i in 0..n {
-                m += u32::from((*self.items.add((a + i) as usize)).what >> 24 == PK_ROW_TEXT);
+                m += u32::from(self.makes_texts(a + i));
             }
         }
         self.ctl(10 + (self.a.phases + p) as usize).store(m.max(1), SeqCst);
@@ -5789,11 +5919,11 @@ impl Prog {
             PK_SUM if t0 == 0 && t1 > 0 => sum_one(j.p as *const SumP),
             PK_ROUND if t0 == 0 && t1 > 0 => round_one(j.p as *const RoundP, self.ctl),
             PK_SUM | PK_ROUND => {}
-            // A class item's thread 0 runs it; thread 1 is its counts' end (a scan's last, 0).
+            // A class job's thread 0 runs it; thread 1 is its counts' end (a scan's last, 0).
             PK_CLASS_COUNT => {
                 let p = &*(j.p as *const ClassP);
                 if t0 == 0 && t1 > 0 {
-                    *b.c = u32::try_from((p.count)(p.ctx, j.totals, j.counters)).unwrap_or(u32::MAX);
+                    *b.c = u32::try_from((p.count)(j.p as *const u8, j.totals, j.counters)).unwrap_or(u32::MAX);
                 }
                 if t0 <= 1 && t1 > 1 {
                     *b.c.add(1) = 0;
@@ -5804,11 +5934,13 @@ impl Prog {
                 let cap = core::ptr::addr_of!((*s).cap_out).read_volatile();
                 let n = (*b.c.add(1)).wrapping_sub(*b.c);
                 *j.totals.add((*s).out_slot as usize) = n;
-                (p.scatter)(p.ctx, b.o, cap, 0);
+                let x = TextArena { a: j.a, t: b.h, ctl: self.ctl };
+                (p.scatter)(j.p as *const u8, b.o, cap, 0, &x);
             }
             PK_CLASS_GROW if t0 == 0 && t1 > 0 => {
                 let (p, s) = (&*(j.p as *const ClassP), j.s);
-                let n = (p.grow)(p.ctx, j.totals, j.counters, b.o, (*s).cap_out);
+                let x = TextArena { a: j.a, t: b.h, ctl: self.ctl };
+                let n = (p.grow)(j.p as *const u8, j.totals, j.counters, b.o, (*s).cap_out, &x);
                 *j.totals.add((*s).out_slot as usize) = u32::try_from(n).unwrap_or(u32::MAX);
             }
             PK_CLASS_SCATTER | PK_CLASS_GROW => {}
@@ -5993,6 +6125,8 @@ pub struct Record {
     pub rf: *const u8,
     /// The launch's tables' row counts, by slot.
     pub totals: *const u32,
+    /// Its run's counters (`Stage::counter` its first word there).
+    pub counters: *const u32,
     /// Its texts' symbols, arena and atoms (`Job::d`, `a`, `f`).
     pub d: *const u8,
     pub a: *const u32,
@@ -6008,6 +6142,13 @@ pub struct Record {
     pub kept: Option<(*const u8, u32)>,
 }
 
+/// The address reference `w` names in the running program (decision 0737), through the table of bases its `join_run`
+/// bound on this thread: what a class job's records hold (`rerail_join_classes::item::records`, run by its item). Null
+/// for none (0).
+pub fn named(w: u64) -> *mut u8 {
+    Ref::<u8>(w, core::marker::PhantomData).p()
+}
+
 /// The address reference `w` names in the launch whose buffers `argv` holds (decision 0737: `slot << 32 | offset`,
 /// through its table of bases, `argv`'s tenth): null for none (0).
 ///
@@ -6018,14 +6159,27 @@ pub unsafe fn resolved(argv: *const *const u8, w: u64) -> *mut u8 {
     Ref::<u8>(w, core::marker::PhantomData).in_table((*argv.add(9) as *const *const *mut u8).read_unaligned())
 }
 
-/// The class items of the launch whose buffers `argv` holds, each once, in its jobs' order: its job, its kind (a
-/// count's, `PK_CLASS_COUNT`, or a grow's) and its parameters (`Job::p`: its `ClassP`, the records the engine wrote
-/// after it while capturing). Of the first `items` items.
+/// A class job of a launch (`class_jobs`): its job, its kind (a count's, `PK_CLASS_COUNT`, or a grow's), its
+/// parameters (`Job::p`: its `ClassP`, then its records), its record (its table's room and count slot), its rows' table
+/// where its count placed it, its run's totals and counters, and the batch's text arena (null: it makes no texts).
+pub struct ClassJob {
+    pub job: u32,
+    pub kind: u32,
+    pub p: *mut u8,
+    pub stage: *const Stage,
+    pub o: *const i64,
+    pub totals: *const u32,
+    pub counters: *const u32,
+    pub a: *const u32,
+}
+
+/// The class jobs of the launch whose buffers `argv` holds, each once, in its jobs' order (`ClassJob`). Of the first
+/// `items` items.
 ///
 /// # Safety
 ///
 /// As `records`'.
-pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<(u32, u32, *mut u8)> {
+pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<ClassJob> {
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
     let (jobs, its) = (buf(0) as *const JobAt, buf(1) as *const Item);
     // Its jobs hold references, resolved through its table of bases (decision 0737).
@@ -6038,7 +6192,17 @@ pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<(u32, u32,
             seen.entry(x).or_insert(kind);
         }
     }
-    seen.into_iter().map(|(x, kind)| (x, kind, (*jobs.add(x as usize)).p.in_table(bases).cast::<u8>())).collect()
+    // Its jobs' places resolved as the program's are (`JobAt::job`).
+    BASES.with(|b| b.set(bases));
+    let arena = buf(8) as *mut i64;
+    seen.into_iter()
+        .map(|(x, kind)| {
+            let j = (*jobs.add(x as usize)).job();
+            let o_at = core::ptr::addr_of!(j.at).cast::<u32>().add(5).read_volatile();
+            let o = if o_at != 0 { arena.add(o_at as usize - 1) as *const i64 } else { j.o as *const i64 };
+            ClassJob { job: x, kind, p: j.p as *mut u8, stage: j.s as *const Stage, o, totals: j.totals as *const u32, counters: j.counters as *const u32, a: j.a as *const u32 }
+        })
+        .collect()
 }
 
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
@@ -6069,7 +6233,7 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
             let witness = if kind == PK_WITNESS_COUNT { (0..(*j.s).agg[0].min(3) as usize).map(|k| (j.bs.add(k), j.w[k] as *const u8, j.wf[k])).collect() } else { Vec::new() };
             let auto = (kind == PK_ROW_TEXT && !j.g.is_null() && !j.p.is_null()).then(|| (j.g as *const u8, [1, 2, 3, 4].map(|k| *j.p.add(k))));
             let kept = (kind == PK_ROW_TEXT && !j.vc.is_null() && !j.p.is_null()).then(|| (j.vc as *const u8, *j.p.add(5)));
-            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness, auto, kept }
+            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, counters: j.counters, d: j.d, a: j.a, f: j.f, witness, auto, kept }
         })
         .collect()
 }

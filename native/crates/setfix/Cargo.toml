@@ -118,6 +118,9 @@ rerail-blocks = { path = "../blocks" }
 # The planner's and the facts' keyed tables and records (`rerail_section`, decision 0628 §1).
 rerail-section = { path = "../section" }
 rerail-compiler = { path = "../compiler" }
+# The join program's stage record (`rowcode::encode_program`: a fused program as the device and the walk's classes
+# read it).
+rerail-ukl-rust = { path = "../ukl_rust" }
 # The machine's pool (`on_cores`, decision 0442 step 5): the indexes, orders and summaries built ahead (0706).
 rerail-context = { path = "../context" }
 

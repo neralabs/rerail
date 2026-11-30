@@ -7620,6 +7620,7 @@ dependencies = [
  "rerail-setfix",
  "rerail-sql-profile",
  "rerail-store",
+ "rerail-ukl-rust",
  "roaring",
  "ruff_python_ast",
  "ruff_python_parser",

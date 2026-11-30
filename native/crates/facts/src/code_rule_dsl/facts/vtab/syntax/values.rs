@@ -1725,6 +1725,15 @@ impl Source for Layered {
         }
         self.in_block()
     }
+    /// `in_block_whole`'s answer, nothing made: the base's alone; a made layering's, its base axis's solve over every
+    /// value's batch (`solved_in_block`); else the whole relation the values hold.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn whole_in_block(&self) -> bool {
+        if !self.has_parts() || self.made.is_some() {
+            return self.base.whole_in_block();
+        }
+        self.in_block().is_some()
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<DeviceView> {
         if !self.has_parts() {

@@ -1,188 +1,126 @@
-//! A class item's host side: a rule of a program of rounds run by its shape's class inside the program, on the CPU
-//! device. The program calls it through `ClassP`'s functions (the executor, `rerail_ukl_rust::join_program`, lies
-//! below the classes); its class reads its own relation's delta as the round left it (its `Scan` reads the delta's
-//! length when it runs) and writes its rows where the round's union reads them. The engine makes one from its run
-//! (`setfix::device::class_item`), the join lab from a capture's records of it (`records`): both run this.
+//! A class job's host side: a run's chain of stages run by its shape's class inside the join program, on the CPU
+//! device (the "Drop-in Join Classes" design's device site). The program calls it through `ClassP`'s functions (the
+//! executor, `rerail_ukl_rust::join_program`, lies below the classes), each given the job's parameters whole: its
+//! `ClassP`, then the chain's stage records as the batch bound them (`records`). Each call makes its class from them
+//! and runs it over the blocks the stages reach, as they lie; nothing else is held for it. The engine encodes the
+//! job (`setfix::device`, `metal_join::Batch::class_item`); the join lab replays a capture of it, its functions alone
+//! its own (`params`).
 //!
-//! Two forms (the engine's `RERAIL_CLASS_ITEM`):
-//! - count then copy (`count`, `scatter`): the class runs into rows of its own, the level's scan places the rule's
-//!   last table from that count, and the scatter copies the rows there;
-//! - grow (`grow`): the class runs straight into the last table's room (the rows guessed), and the round's gate holds
-//!   its count to that room, as it holds a stage's.
+//! Two forms, the stages' protocol:
+//! - count, then scatter (`count`, `scatter`): its rows counted into its last stage's count word, the level's scan
+//!   places its table from it, and the class runs again, its rows written there;
+//! - grow (`grow`): the class runs straight into its last table's room, the rows past it counted, and the round's gate
+//!   holds its count to that room, as it holds a stage's.
 
-use crate::class::{Desc, Form, Part};
-use crate::parts::Out;
+use crate::class::{Desc, Form, SLOTS};
+use crate::few::Few;
+use crate::parts::{Out, STEPS_MOST};
 use crate::view::BoundStage;
 use rerail_blocks::relation::Relation;
-use rerail_ukl_rust::join_program::{ClassP, Stage};
-use std::cell::{Cell, RefCell};
+use rerail_ukl_rust::join_program::{ClassP, Stage, TextArena};
 
-/// A rule's class as its round's item runs it: its parts made when it first runs (its probes' indexes are built by
-/// then, in its level's index phase), then each round's rows.
-pub struct Item {
-    parts: RefCell<Option<Vec<Part<'static>>>>,
-    descs: Vec<Desc<'static>>,
-    atoms: *const u8,
-    cache: *const u8,
-    /// The slots its rows hold (the head's), each its column of the rule's last table.
-    slots: Vec<usize>,
-    /// Its stages' tables (in, out), the last's its rows'; their counters' first words.
-    io: Vec<(usize, usize)>,
-    counter: Vec<Option<usize>>,
-    last: usize,
-    /// Its rows guessed: its own rows' first room (count), or its table's (grow).
-    guess: usize,
-    /// A count's rows, until its scatter copies them.
-    out: RefCell<Option<Out>>,
-    /// Each stage's counters as its parts have counted them so far (theirs add up over the rounds).
-    seen: RefCell<Vec<Vec<u64>>>,
-    unheld: Cell<u64>,
-    /// Why a round's class failed, for its maker to read when the program is done.
-    failed: RefCell<Option<String>>,
+/// A text stage's counter flag: a symbol the atoms directory does not hold (or a node no read of its batch's tape
+/// finds), its stratum then the host's (the engine's `metal_join::TEXTFN_UNHELD`).
+pub const TEXT_UNHELD: u32 = 4;
+
+/// A class job's `ClassP`: its functions, which read the rest of its parameters.
+pub fn params() -> [u8; size_of::<ClassP>()] {
+    let p = ClassP { count, scatter, grow };
+    // SAFETY: `ClassP` is `repr(C)`: three function pointers, no padding.
+    unsafe { std::mem::transmute::<ClassP, [u8; size_of::<ClassP>()]>(p) }
 }
 
-impl Item {
-    /// The item of a run whose stages `descs` describe, its atoms' directory `atoms` and rolling cache `cache` (the
-    /// text parts'), its rows' slots `slots`, its stages' tables `io` and counters `counter`, guessed `guess` rows.
-    ///
-    /// # Safety
-    /// What `descs`, `atoms` and `cache` point at lives as long as the item; the program that calls it is done before
-    /// the item is dropped.
-    pub unsafe fn new(descs: Vec<Desc<'_>>, atoms: *const u8, cache: *const u8, slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>], guess: usize) -> Item {
-        // SAFETY: the caller's: what the descriptions borrow outlives the item.
-        let descs: Vec<Desc<'static>> = unsafe { std::mem::transmute::<Vec<Desc<'_>>, Vec<Desc<'static>>>(descs) };
-        Item {
-            parts: RefCell::new(None),
-            seen: RefCell::new(vec![Vec::new(); descs.len()]),
-            descs,
-            atoms,
-            cache,
-            slots: slots.to_vec(),
-            io: io.to_vec(),
-            counter: counter.to_vec(),
-            last: io.last().map_or(0, |io| io.1),
-            guess: guess.max(1),
-            out: RefCell::new(None),
-            unheld: Cell::new(0),
-            failed: RefCell::new(None),
-        }
-    }
-
-    /// Its program item's parameters: its functions, and itself as their state (boxed: its address stays).
-    pub fn params(self: &Box<Self>) -> [u8; size_of::<ClassP>()] {
-        let p = ClassP { count, scatter, grow, ctx: std::ptr::from_ref::<Item>(self).cast() };
-        // SAFETY: `ClassP` is `repr(C)`: three function pointers and a pointer, no padding.
-        unsafe { std::mem::transmute::<ClassP, [u8; size_of::<ClassP>()]>(p) }
-    }
-
-    /// Why a round's class failed, if one did.
-    pub fn failed(&self) -> Option<String> {
-        self.failed.borrow().clone()
-    }
-
-    /// The class run once, into `out`: its stages' counts into `totals` (all but its last's) and the counters they
-    /// passed this round added to `counters`. Its rows.
-    ///
-    /// # Safety
-    /// `totals` and `counters` are the run's words.
-    unsafe fn run(&self, totals: *mut u32, counters: *mut u32, out: Out) -> Result<Out, String> {
-        let mut parts = self.parts.borrow_mut();
-        if parts.is_none() {
-            *parts = Some(crate::class::parts(&self.descs, self.atoms, self.cache, &self.slots)?);
-        }
-        let made = crate::class::run_into(parts.as_ref().expect("its parts"), &self.slots, out)?;
-        if made.unheld > self.unheld.get() {
-            return Err("a text read of a symbol the atoms directory does not hold".to_owned());
-        }
-        self.unheld.set(made.unheld);
+/// The class of the job whose parameters are `p`, run into `out` (made from its records' slots), its made texts into
+/// the batch's arena `x` where given (a scatter's and a grow's: what its stages make there; a count's are its book's,
+/// none written); its stages' counts into `totals` and their counters into `counters` where `words` (a count's and a
+/// grow's, not a scatter's: it runs the count's rows again). Its rows.
+///
+/// # Safety
+/// `p` is a class job's parameters (`records`'), what its records point at live; `words` are its run's, and what
+/// `out` writes is its own.
+unsafe fn run(p: *const u8, out: impl FnOnce(&[usize]) -> Out, x: Option<TextArena>, words: Option<(*mut u32, *mut u32)>) -> u64 {
+    // SAFETY: the caller's.
+    let mut stages = Vec::new();
+    let c = unsafe { records(p, &|w| rerail_ukl_rust::join_program::named(w).cast_const(), &mut stages) }.expect("a class job's records");
+    let out = out(&c.slots);
+    let descs = &c.descs[..];
+    // A fit was checked when the job was encoded (`class::fits`): parts that do not fit now are a fault.
+    let mut parts = Few::new();
+    crate::class::parts_in(descs, c.atoms, c.cache, &c.slots, x, &mut parts).unwrap_or_else(|e| panic!("a class job's parts: {e}"));
+    let made = crate::class::run_into(&parts, &c.slots, out).unwrap_or_else(|e| panic!("a class job: {e}"));
+    if let Some((totals, counters)) = words {
+        let last = c.io.last().map_or(0, |io| io.1);
         for (k, &n) in made.counts.iter().enumerate() {
-            let (i, o) = self.io[k];
-            if i != o && o != self.last {
-                // SAFETY: slot `o` of the run's totals (the caller's).
-                unsafe { *totals.add(o) = u32::try_from(n).map_err(|_| format!("a class's stage of {n} rows past a count's 32 bits"))? };
+            let (i, o) = c.io[k];
+            if i != o && o != last {
+                // SAFETY: slot `o` of the run's totals (the caller's); a count past 32 bits saturates, as the
+                // program's count word does.
+                unsafe { *totals.add(o) = u32::try_from(n).unwrap_or(u32::MAX) };
             }
         }
-        let mut seen = self.seen.borrow_mut();
-        for (k, passed) in made.passed.iter().enumerate() {
-            let before = std::mem::replace(&mut seen[k], passed.clone());
-            if let Some(c) = self.counter[k] {
-                for (m, &n) in passed.iter().enumerate() {
-                    let d = n - before.get(m).copied().unwrap_or(0);
-                    // SAFETY: its stage's counters' words of the run's counters (the caller's).
-                    unsafe { *counters.add(c + m) = (*counters.add(c + m)).wrapping_add(d as u32) };
+        for (k, part) in parts.iter().enumerate() {
+            let Some(w) = c.counter[k] else {
+                assert_eq!(made.unheld[k], 0, "a text part's stage with no counter word");
+                continue;
+            };
+            // SAFETY: its stage's counters' words of the run's counters (the caller's).
+            unsafe {
+                // An aggregate's word is a flag (its sum past 64 bits), as a text stage's are: set, not added.
+                if part.name() == "Agg" {
+                    *counters.add(w) |= made.passed[k].first().map_or(0, |&f| u32::from(f != 0));
+                } else {
+                    for (m, &n) in made.passed[k].iter().enumerate() {
+                        *counters.add(w + m) = (*counters.add(w + m)).wrapping_add(n as u32);
+                    }
+                }
+                if made.unheld[k] > 0 {
+                    *counters.add(w) |= TEXT_UNHELD;
                 }
             }
         }
-        Ok(made.out)
     }
-
-    fn fail(&self, why: String) {
-        self.failed.borrow_mut().get_or_insert(why);
-    }
+    made.out.len() as u64
 }
 
-/// `ClassP::count`: the class run into rows of its own, held for its scatter; their count.
-unsafe extern "C" fn count(ctx: *const u8, totals: *mut u32, counters: *mut u32) -> u64 {
-    // SAFETY: `ctx` is the item `params` gave it, which the program's run holds.
-    let it = unsafe { &*ctx.cast::<Item>() };
-    // SAFETY: the program's words for the run.
-    match unsafe { it.run(totals, counters, Out::new(it.slots.len(), it.guess)) } {
-        Ok(out) => {
-            let n = out.len() as u64;
-            *it.out.borrow_mut() = Some(out);
-            n
-        }
-        Err(why) => {
-            it.fail(why);
-            0
-        }
-    }
+/// `ClassP::count`: the class run, its rows counted; their count.
+unsafe extern "C" fn count(p: *const u8, totals: *mut u32, counters: *mut u32) -> u64 {
+    // SAFETY: the program's: its job's parameters and its run's words.
+    unsafe { run(p, |slots| Out::counting(slots.len()), None, Some((totals, counters))) }
 }
 
-/// `ClassP::scatter`: the rows its count held into the table its count placed, each slot's column at its slot's.
-unsafe extern "C" fn scatter(ctx: *const u8, o: *mut i64, cap: u32, at: u32) {
-    // SAFETY: as `count`'s.
-    let it = unsafe { &*ctx.cast::<Item>() };
-    let Some(out) = it.out.borrow_mut().take() else { return };
-    let (cap, at) = (cap as usize, at as usize);
-    let n = out.len().min(cap.saturating_sub(at));
-    for (k, &s) in it.slots.iter().enumerate() {
-        // SAFETY: the table holds `cap` rows a slot (its count placed it, `n` of them its rows past `at`).
-        out.read(k, 0, unsafe { std::slice::from_raw_parts_mut(o.add(s * cap + at), n) });
-    }
+/// `ClassP::scatter`: the class run again, its rows written into the table its count placed, from row `at`, its made
+/// texts into the arena `x`.
+unsafe extern "C" fn scatter(p: *const u8, o: *mut i64, cap: u32, at: u32, x: *const TextArena) {
+    let (cap, at) = (cap as usize, at.min(cap) as usize);
+    // SAFETY: as `count`'s; the table holds `cap` rows a slot, its slots' columns' rows `at..` this job's alone: each
+    // column's from `o + slot * cap + at`, `cap - at` rows of it.
+    unsafe { run(p, |slots| Out::into_cols(slots, o.add(at), cap).with_room(cap - at), x.as_ref().copied(), None) };
 }
 
-/// `ClassP::grow`: the class run straight into the table's room, each slot's column at its slot's; its rows (more
-/// than the room where it made more: the gate stops the program there).
-unsafe extern "C" fn grow(ctx: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64 {
-    // SAFETY: as `count`'s.
-    let it = unsafe { &*ctx.cast::<Item>() };
-    // SAFETY: the table's room is `cap` rows a slot, its slots' columns written by this item alone.
-    let out = unsafe { Out::into_cols(&it.slots, o, cap as usize) };
-    // SAFETY: the program's words for the run.
-    match unsafe { it.run(totals, counters, out) } {
-        Ok(out) => out.len() as u64,
-        Err(why) => {
-            it.fail(why);
-            0
-        }
-    }
+/// `ClassP::grow`: the class run straight into the table's room, each slot's column at its slot's; its rows (more than
+/// the room where it made more, those counted alone: the gate stops the program there); its made texts into the arena
+/// `x`.
+unsafe extern "C" fn grow(p: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32, x: *const TextArena) -> u64 {
+    // SAFETY: as `count`'s; the table's room is `cap` rows a slot, its slots' columns written by this job alone.
+    unsafe { run(p, |slots| Out::into_cols(slots, o, cap as usize), x.as_ref().copied(), Some((totals, counters))) }
 }
 
-// ---- Its records in a capture: what the join lab makes it from. ----
+// ---- Its records: what each call makes its class from. ----
 //
-// A captured class item's parameters are its `ClassP` and, after it, its records (the engine writes them while it
-// captures: `metal_join::Batch::class_item`), every word that holds an address one its job reaches, so the capture
-// binds each again where the replay places what it points into. All u64 words:
+// A class job's parameters are its `ClassP` and, after it, its records (`metal_join::Batch::class_item` writes them),
+// every word that holds an address one its job reaches, so a capture binds each again where the replay places what
+// it points into. All u64 words:
 //
-//   RECORDS_MAGIC, its slots' count, the slots, its stages' count, each stage's (in, out), each stage's counter's
-//   first word (`NO_COUNTER`: none), its rows guessed;
+//   RECORDS_MAGIC, the atoms directory's root (its text parts' reads, 0: none), the rolling cache (0: none), its
+//   slots' count, the slots, its stages' count, each stage's (in, out), each stage's counter's first word
+//   (`NO_COUNTER`: none);
 //   then each stage's record: its flags (`VIEW`, `WHOLE`, `PASS`, `MAP`, `AUTO`), its index, its relation's block and far
-//   base (0: none, its own), its rolling cache's id (`NO_CACHE`: none), its witness probes' count, its stage record
-//   (`Stage`, as the stage binds it), then each probe's block, far base and record.
+//   base (0: none, its own), its rolling cache's id (`NO_CACHE`: none), its automaton (0: none) and its numbers (two
+//   words, two u32 each), its witness probes' count, its stage record (`Stage`, as the stage binds it), then each
+//   probe's block, far base and record.
 
-/// The first word of a captured class item's records, after its `ClassP`.
-pub const RECORDS_MAGIC: u64 = u64::from_le_bytes(*b"CLASSREC");
+/// The first word of a class job's records, after its `ClassP`.
+pub const RECORDS_MAGIC: u64 = u64::from_le_bytes(*b"CLASSRE2");
 /// A stage read as a view's (`Desc::view`): its record the device's bound one.
 pub const VIEW: u64 = 1;
 /// A stage whose relation is read whole where it lies (`Desc::rel`).
@@ -191,39 +129,32 @@ pub const WHOLE: u64 = 2;
 pub const PASS: u64 = 4;
 /// A map's stage (`Form::Map`).
 pub const MAP: u64 = 8;
-/// A row text's stage: its automaton and cache, which a capture does not record (the lab refuses its item).
+/// A row text's stage with an automaton (`Desc::auto`).
 pub const AUTO: u64 = 16;
 pub const NO_COUNTER: u64 = u64::MAX;
 pub const NO_CACHE: u64 = u64::MAX;
 
-/// One stage of a captured item, as its records hold it.
-pub struct Rec<'a> {
-    pub flags: u64,
-    pub index: usize,
-    pub stage: &'a Stage,
-    pub r: *const u8,
-    pub rf: *const u8,
-    pub cache_id: Option<u32>,
-    pub witness: Vec<(&'a Stage, *const u8, *const u8)>,
-}
-
-/// A captured class item's records: its rows' slots, its stages' tables and counters, its rows guessed, its stages.
+/// A class job's records: what its text parts read, its rows' slots, its stages' tables and counters, and its stages'
+/// descriptions (`Desc`), each its record where the job's parameters hold it (nothing on the heap, nothing copied).
 pub struct Captured<'a> {
-    pub slots: Vec<usize>,
-    pub io: Vec<(usize, usize)>,
-    pub counter: Vec<Option<usize>>,
-    pub guess: usize,
-    pub stages: Vec<Rec<'a>>,
+    pub atoms: *const u8,
+    pub cache: *const u8,
+    pub slots: Few<usize, SLOTS>,
+    pub io: Few<(usize, usize), STEPS_MOST>,
+    pub counter: Few<Option<usize>, STEPS_MOST>,
+    pub descs: Few<Desc<'a>, STEPS_MOST>,
 }
 
-/// The records after a class item's `ClassP` at `p` (its parameters): none where it has none (an item not captured).
-/// Its blocks' words are references (decision 0737: `slot << 32 | offset`, the engine's `Job::names`), each made the
-/// address it names by `at` (the launch's table of bases).
+/// The records after a class job's `ClassP` at `p` (its parameters): none where they are not a class job's. Its
+/// addresses are references (decision 0737: `slot << 32 | offset`, the engine's `Job::names`), as are its stage
+/// records' places, which the program relocates as every job's: each made the address it names by `at` (the running
+/// program's table of bases, `join_program::named`, or a replay's bound again). Its stages are read from `stages`, the
+/// records' copies in their host form (`Stage::placed`), which it fills.
 ///
 /// # Safety
-/// `p` is a class item's parameters, as the replay placed them, its table of bases bound again; `at` gives an address
-/// of the replay's for each reference.
-pub unsafe fn records<'a>(p: *const u8, at: &dyn Fn(u64) -> *const u8) -> Option<Captured<'a>> {
+/// `p` is a class job's parameters, as the program (or the replay) placed them; `at` gives the address each of its
+/// references names.
+pub unsafe fn records<'a>(p: *const u8, at: &dyn Fn(u64) -> *const u8, stages: &'a mut Vec<Stage>) -> Option<Captured<'a>> {
     let place = at;
     let mut at = p.wrapping_add(size_of::<ClassP>()).cast::<u64>();
     // SAFETY: the caller's: its parameters, laid out as above.
@@ -235,65 +166,88 @@ pub unsafe fn records<'a>(p: *const u8, at: &dyn Fn(u64) -> *const u8) -> Option
     if next(&mut at) != RECORDS_MAGIC {
         return None;
     }
+    let (atoms, cache) = (place(next(&mut at)), place(next(&mut at)));
     let n = next(&mut at) as usize;
-    let slots: Vec<usize> = (0..n).map(|_| next(&mut at) as usize).collect();
+    let slots: Few<usize, SLOTS> = (0..n).map(|_| next(&mut at) as usize).collect();
     let ns = next(&mut at) as usize;
-    let io: Vec<(usize, usize)> = (0..ns).map(|_| (next(&mut at) as usize, next(&mut at) as usize)).collect();
-    let counter: Vec<Option<usize>> = (0..ns).map(|_| Some(next(&mut at)).filter(|&c| c != NO_COUNTER).map(|c| c as usize)).collect();
-    let guess = next(&mut at) as usize;
-    let mut stages = Vec::with_capacity(ns);
-    // SAFETY: as above: a record after its words.
-    let stage = |at: &mut *const u64| unsafe {
+    let io: Few<(usize, usize), STEPS_MOST> = (0..ns).map(|_| (next(&mut at) as usize, next(&mut at) as usize)).collect();
+    let counter: Few<Option<usize>, STEPS_MOST> = (0..ns).map(|_| Some(next(&mut at)).filter(|&c| c != NO_COUNTER).map(|c| c as usize)).collect();
+    stages.clear();
+    // SAFETY: as above: a record after its words; its copy in its host form, its index in `stages`.
+    let mut stage = |at: &mut *const u64| unsafe {
         let s = &*at.cast::<Stage>();
         *at = at.cast::<u8>().add(size_of::<Stage>()).cast::<u64>();
-        s
+        stages.push(s.placed(place));
+        stages.len() - 1
     };
+    let halves = |w: u64| [w as u32, (w >> 32) as u32];
+    // Each stage's words, its record's index, and its witness probes' (index, block, far base).
+    type Witness = Vec<(usize, *const u8, *const u8)>;
+    let mut each: Vec<(u64, usize, *const u8, *const u8, u64, *const u8, [u32; 2], [u32; 2], usize, Witness)> = Vec::with_capacity(ns);
     for _ in 0..ns {
-        let (flags, index, r, rf, cache, nw) = (next(&mut at), next(&mut at) as usize, place(next(&mut at)), place(next(&mut at)), next(&mut at), next(&mut at) as usize);
+        let (flags, index, r, rf, cache) = (next(&mut at), next(&mut at) as usize, place(next(&mut at)), place(next(&mut at)), next(&mut at));
+        let (auto, a01, a23) = (place(next(&mut at)), halves(next(&mut at)), halves(next(&mut at)));
+        let nw = next(&mut at) as usize;
         let s = stage(&mut at);
         let mut witness = Vec::with_capacity(nw);
         for _ in 0..nw {
             let (wr, wf) = (place(next(&mut at)), place(next(&mut at)));
             witness.push((stage(&mut at), wr, wf));
         }
-        stages.push(Rec { flags, index, stage: s, r, rf, cache_id: (cache != NO_CACHE).then_some(cache as u32), witness });
+        each.push((flags, index, r, rf, cache, auto, a01, a23, s, witness));
     }
-    Some(Captured { slots, io, counter, guess, stages })
+    let stages: &'a [Stage] = stages;
+    let mut descs = Few::new();
+    for (flags, index, r, rf, cache, auto, a01, a23, s, witness) in each {
+        let s = &stages[s];
+        let form = if flags & PASS != 0 {
+            Form::Pass
+        } else if flags & MAP != 0 {
+            Form::Map
+        } else {
+            Form::Stage
+        };
+        // SAFETY: its descriptor, at `r_at` in its block, which the job reaches.
+        let rel: Option<&Relation> = (flags & WHOLE != 0 && !r.is_null()).then(|| unsafe { &*(r.add(s.r_at as usize) as *const Relation) });
+        let view = (flags & VIEW != 0).then_some(BoundStage { stage: s, r, rf });
+        let mut d = crate::desc!(s, rel, index, form, view);
+        d.cache_id = (cache != NO_CACHE).then_some(cache as u32);
+        d.auto = (!auto.is_null()).then_some((auto, [a01[0], a01[1], a23[0], a23[1]]));
+        d.witness = witness.into_iter().map(|(w, wr, wf)| BoundStage { stage: &stages[w], r: wr, rf: wf }).collect();
+        descs.push(d);
+    }
+    Some(Captured { atoms, cache, slots, io, counter, descs })
 }
 
-impl<'a> Captured<'a> {
-    /// Its stages' descriptions, as the engine's run makes them (`setfix::device::Run::descs`).
-    pub fn descs(&self) -> Vec<Desc<'a>> {
-        self.stages
-            .iter()
-            .map(|r| {
-                let form = if r.flags & PASS != 0 {
-                    Form::Pass
-                } else if r.flags & MAP != 0 {
-                    Form::Map
-                } else {
-                    Form::Stage
-                };
-                // SAFETY: its descriptor, at `r_at` in its block, which the capture's replay holds.
-                let rel: Option<&Relation> = (r.flags & WHOLE != 0 && !r.r.is_null()).then(|| unsafe { &*(r.r.add(r.stage.r_at as usize) as *const Relation) });
-                let view = (r.flags & VIEW != 0).then_some(BoundStage { stage: r.stage, r: r.r, rf: r.rf });
-                let mut d = crate::desc!(r.stage, rel, r.index, form, view);
-                d.cache_id = r.cache_id;
-                d.witness = r.witness.iter().map(|&(stage, r, rf)| BoundStage { stage, r, rf }).collect();
-                d
-            })
-            .collect()
-    }
+/// A class job's records' words: its head (`atoms`, `cache` the addresses its text parts read, 0 for none; its slots,
+/// its stages' tables and counters), then each stage's words before its record and its witness probes' (`Rec`'s, each
+/// `(r, rf, record)`). What `metal_join::Batch::class_item` writes after its `ClassP`, its addresses named.
+pub fn head_words(atoms: u64, cache: u64, slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>]) -> Vec<u64> {
+    let mut w = vec![RECORDS_MAGIC, atoms, cache, slots.len() as u64];
+    w.extend(slots.iter().map(|&c| c as u64));
+    w.push(io.len() as u64);
+    w.extend(io.iter().flat_map(|&(i, o)| [i as u64, o as u64]));
+    w.extend(counter.iter().map(|c| c.map_or(NO_COUNTER, |c| c as u64)));
+    w
+}
+
+/// A stage's words before its record (`records`' order): its flags, index, relation's block and far base, cache id,
+/// automaton and its numbers, witness probes' count.
+#[allow(clippy::too_many_arguments)]
+pub fn stage_words(flags: u64, index: u64, r: u64, rf: u64, cache: Option<u32>, auto: Option<(u64, [u32; 4])>, witnesses: usize) -> [u64; 9] {
+    let (a, n) = auto.unwrap_or((0, [0; 4]));
+    let pair = |x: u32, y: u32| u64::from(x) | u64::from(y) << 32;
+    [flags, index, r, rf, cache.map_or(NO_CACHE, u64::from), a, pair(n[0], n[1]), pair(n[2], n[3]), witnesses as u64]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A trailer as the engine writes it (`metal_join::Batch::class_item`) reads back whole: its head, each stage's
-    /// flags, index, addresses, cache id and record, a witness's probes.
+    /// Records as the engine writes them (`metal_join::Batch::class_item`) read back whole: its head, each stage's
+    /// flags, index, addresses, cache id, automaton and record, a witness's probes.
     #[test]
-    fn records_read_the_trailer_back() {
+    fn records_read_back_whole() {
         let n = size_of::<Stage>();
         let stage = |mode: u8| {
             let mut b = vec![0u8; n];
@@ -302,10 +256,10 @@ mod tests {
         };
         let mut p = vec![0u8; size_of::<ClassP>()];
         let words = |p: &mut Vec<u8>, ws: &[u64]| p.extend(ws.iter().flat_map(|w| w.to_ne_bytes()));
-        words(&mut p, &[RECORDS_MAGIC, 2, 3, 5, 2, 0, 1, 1, 2, NO_COUNTER, 7, 64]);
-        words(&mut p, &[VIEW | PASS, 0, 0x1000, 0, NO_CACHE, 0]);
+        words(&mut p, &head_words(0x7000, 0x8000, &[3, 5], &[(0, 1), (1, 2)], &[None, Some(7)]));
+        words(&mut p, &stage_words(VIEW | PASS, 0, 0x1000, 0, None, None, 0));
         p.extend(stage(1));
-        words(&mut p, &[WHOLE, 2, 0x2000, 0x3000, 9, 1]);
+        words(&mut p, &stage_words(VIEW | AUTO, 2, 0x2000, 0x3000, Some(9), Some((0x5000, [1, 2, 3, 4])), 1));
         p.extend(stage(2));
         words(&mut p, &[0x4000, 0]);
         p.extend(stage(3));
@@ -313,26 +267,30 @@ mod tests {
         let mut aligned = vec![0u64; p.len().div_ceil(8)];
         // SAFETY: into a buffer of at least its bytes.
         unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), p.len()) };
-        // SAFETY: a trailer laid out as `records` reads it.
-        let c = unsafe { records(aligned.as_ptr().cast::<u8>(), &|w| w as *const u8) }.expect("its magic");
-        assert_eq!(c.slots, [3, 5]);
-        assert_eq!(c.io, [(0, 1), (1, 2)]);
-        assert_eq!(c.counter, [None, Some(7)]);
-        assert_eq!(c.guess, 64);
-        assert_eq!(c.stages.len(), 2);
-        let (a, b) = (&c.stages[0], &c.stages[1]);
-        assert_eq!((a.flags, a.index, a.r as usize, a.rf as usize, a.cache_id, a.witness.len()), (VIEW | PASS, 0, 0x1000, 0, None, 0));
-        assert_eq!((b.flags, b.index, b.r as usize, b.rf as usize, b.cache_id, b.witness.len()), (WHOLE, 2, 0x2000, 0x3000, Some(9), 1));
+        // SAFETY: records laid out as `records` reads them.
+        let mut stages = Vec::new();
+        let c = unsafe { records(aligned.as_ptr().cast::<u8>(), &|w| w as *const u8, &mut stages) }.expect("its magic");
+        assert_eq!((c.atoms as usize, c.cache as usize), (0x7000, 0x8000));
+        assert_eq!(c.slots[..], [3, 5]);
+        assert_eq!(c.io[..], [(0, 1), (1, 2)]);
+        assert_eq!(c.counter[..], [None, Some(7)]);
+        assert_eq!(c.descs.len(), 2);
+        let (a, b) = (&c.descs[0], &c.descs[1]);
+        let (va, vb) = (a.view.expect("a view's"), b.view.expect("a view's"));
+        assert_eq!((a.form, a.index, va.r as usize, va.rf as usize, a.cache_id, a.auto.is_none(), a.witness.len(), a.rel.is_none()), (Form::Pass, 0, 0x1000, 0, None, true, 0, true));
+        assert_eq!((b.form, b.index, vb.r as usize, vb.rf as usize, b.cache_id, b.witness.len()), (Form::Stage, 2, 0x2000, 0x3000, Some(9), 1));
+        assert_eq!(b.auto.map(|(a, n)| (a as usize, n)), Some((0x5000, [1, 2, 3, 4])));
         let first = |s: &Stage| unsafe { *std::ptr::from_ref(s).cast::<u8>() };
-        assert_eq!((first(a.stage), first(b.stage), first(b.witness[0].0)), (1, 2, 3));
-        assert_eq!((b.witness[0].1 as usize, b.witness[0].2 as usize), (0x4000, 0));
+        assert_eq!((first(a.s), first(b.s), first(b.witness[0].stage)), (1, 2, 3));
+        assert_eq!((b.witness[0].r as usize, b.witness[0].rf as usize), (0x4000, 0));
     }
 
-    /// Parameters with no trailer (an item encoded while not capturing) have no records.
+    /// Parameters with no records (not a class job's) have none.
     #[test]
-    fn no_trailer_no_records() {
+    fn no_records_no_class() {
         let p = vec![0u64; size_of::<ClassP>() / 8 + 1];
         // SAFETY: its `ClassP` and a word past it.
-        assert!(unsafe { records(p.as_ptr().cast::<u8>(), &|w| w as *const u8) }.is_none());
+        let mut stages = Vec::new();
+        assert!(unsafe { records(p.as_ptr().cast::<u8>(), &|w| w as *const u8, &mut stages) }.is_none());
     }
 }

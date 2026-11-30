@@ -664,6 +664,12 @@ pub trait Source: Send + Sync {
     fn in_block_whole(&self) -> Option<super::rows::InBlock> {
         self.in_block()
     }
+    /// Whether `in_block_whole` answers a block, asked without making a row (a join's shape named before any read,
+    /// `setfix::residence::through_view`): a source whose whole read makes its rows answers from what it is. By default
+    /// `in_block_whole`'s own answer, which makes nothing.
+    fn whole_in_block(&self) -> bool {
+        self.in_block_whole().is_some()
+    }
     /// Its own index on `columns` (decision 0325 step 5), where the source holds its rows to be probed so (`held`):
     /// found or built in its block, its number with the relation it indexes. A probe reads a bucket's rows, candidates
     /// whose key it checks. `None` by default: a source answers its lookups, and a whole one in a block is given an

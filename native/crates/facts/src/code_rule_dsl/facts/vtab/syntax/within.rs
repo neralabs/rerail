@@ -628,7 +628,7 @@ impl Within {
         };
         // Per batch, per node row its first row in the relation (past the batches' before).
         let (mut starts, mut len) = (Vec::with_capacity(all.len()), 0u32);
-        for (w, f) in all.iter().zip(&found) {
+        for f in found.iter().take(all.len()) {
             let mut start = Vector::with_capacity(f.len() + 1);
             for v in 0..f.len() {
                 start.push(len);
@@ -1136,6 +1136,10 @@ impl Source for Within {
     /// looked-up node.
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.solvable().then(|| self.solved_rows().in_block(self.solved_rows().len()))
+    }
+    /// A solvable axis's solve is a relation in a block (`in_block`), not made by the asking.
+    fn whole_in_block(&self) -> bool {
+        self.solvable()
     }
     fn columns(&self) -> Vec<String> {
         self.names().iter().map(|&c| c.to_owned()).collect()

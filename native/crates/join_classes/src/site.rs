@@ -4,7 +4,7 @@
 //! hashed index, the class's rows into its consumer's table), and setfix's walk (its own `Site`, in `rerail_setfix`).
 
 use crate::chunk::{CHUNK, Chunk};
-use crate::parts::{Out, emit_into, mix_lanes};
+use crate::parts::{Keys, Out, Pairs, emit_into, mix_lanes};
 use rerail_blocks::relation::Relation;
 
 /// The data a class's parts read and where its rows go, as one site holds them.
@@ -15,6 +15,13 @@ pub trait Site {
     type Order<'a>: Copy;
     /// Where its rows go.
     type Sink<'a>;
+    /// A view a step reads (a view part's, `view::ViewSetup`), its reads where the view lies: the program's
+    /// `StageReader`, the walk's own.
+    type View<'a>: crate::view::ViewRead;
+    /// The texts its text parts read and make (`text::TextSite`), as the site holds them.
+    type Texts<'a>: crate::text::TextSite;
+    /// A text test as the site makes it (`text::TextTester`).
+    type Test<'a>: crate::text::TextTester;
 
     /// Its rows: those a scan reads are `0..len`.
     fn len(r: Self::Rel<'_>) -> usize;
@@ -26,10 +33,12 @@ pub trait Site {
     fn get(r: Self::Rel<'_>, row: u32, col: usize) -> i64;
     /// The matches in `o` of each of `at`'s rows (a chunk's live rows' places), their keys' values `kv` (key by key,
     /// `CHUNK` a key) matched to the relation's columns `cols`: each `(its place, the match's row)` into `pairs`, in
-    /// `at`'s order and each one's in the order's; only each one's first where `first`.
-    fn find(r: Self::Rel<'_>, o: Self::Order<'_>, cols: &[usize], kv: &[i64], at: &[u16], first: bool, pairs: &mut Vec<(u16, u32)>);
+    /// `at`'s order and each one's in the order's; only each one's first where `first`. Each time `pairs` is full it
+    /// is given to `full`, which takes its matches (leaving it empty); the rest are in it after.
+    #[allow(clippy::too_many_arguments, reason = "a probe's reads (relation, order, columns, keys, places) and its matches' room and taker, each passed where it lies")]
+    fn find<F: FnMut(&mut Pairs)>(r: Self::Rel<'_>, o: Self::Order<'_>, cols: &[usize], kv: &Keys, at: &[u16], first: bool, pairs: &mut Pairs, full: &mut F);
     /// The chunk's live rows `at[..n]`, their slots `slots`, given to the sink in order.
-    fn emit<const S: usize>(s: &Self::Sink<'_>, slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize);
+    fn emit<const S: usize>(s: &Self::Sink<'_>, slots: &[usize], c: &Chunk<S>, at: &[u16], n: usize);
 }
 
 /// The join program's site: a stage's relation where its block holds it, its hashed index (`Relation::index_at`), and
@@ -41,6 +50,9 @@ impl Site for ProgramSite {
     /// The relation's index, by its place among the relation's indexes.
     type Order<'a> = usize;
     type Sink<'a> = &'a Out;
+    type View<'a> = rerail_ukl_rust::join_program::StageReader<'a>;
+    type Texts<'a> = crate::text::ProgramTexts;
+    type Test<'a> = rerail_ukl_rust::join_program::TextTest;
 
     #[inline(always)]
     fn len(r: &Relation) -> usize {
@@ -66,7 +78,7 @@ impl Site for ProgramSite {
     /// blocks' key hash), its bucket's bounds, then each of the bucket's rows whose key columns hold its keys, read
     /// where they lie. A pass over the rows a step, so no row's loads wait on another's.
     #[inline(always)]
-    fn find(r: &Relation, o: usize, cols: &[usize], kv: &[i64], at: &[u16], first: bool, pairs: &mut Vec<(u16, u32)>) {
+    fn find<F: FnMut(&mut Pairs)>(r: &Relation, o: usize, cols: &[usize], kv: &Keys, at: &[u16], first: bool, pairs: &mut Pairs, full: &mut F) {
         let ix = r.index_at(o);
         let offs = ix.offs.as_slice();
         let n = at.len();
@@ -76,33 +88,31 @@ impl Site for ProgramSite {
         let rows = ix.rows.as_slice();
         let mut h = [rerail_blocks::SEED; CHUNK];
         for i in 0..cols.len() {
-            mix_lanes(&mut h[..n], &kv[i * CHUNK..i * CHUNK + n]);
+            mix_lanes(&mut h[..n], &kv.col(i)[..n]);
         }
         let mut span = [(0u32, 0u32); CHUNK];
         for (sp, &h) in span[..n].iter_mut().zip(&h[..n]) {
             let b = (h & ix.mask) as usize;
             *sp = (offs[b], offs[b + 1]);
         }
-        let most: usize = span[..n].iter().map(|&(lo, hi)| (hi - lo) as usize).sum();
-        let base = pairs.len();
-        pairs.reserve(most);
-        let room = &mut pairs.spare_capacity_mut()[..most];
-        let mut k = 0;
         for (j, (&p, &(lo, hi))) in at.iter().zip(&span[..n]).enumerate() {
-            let from = k;
             for q in lo..hi {
                 let row = rows[q as usize];
-                room[k].write((p, row));
-                let holds = cols.iter().enumerate().fold(true, |ok, (i, &c)| ok & (r.rows.get(row, c) == kv[i * CHUNK + j]));
-                k += (holds & !(first & (k > from))) as usize;
+                if cols.iter().enumerate().fold(true, |ok, (i, &c)| ok & (r.rows.get(row, c) == kv.get(i, j))) {
+                    pairs.push((p, row));
+                    if pairs.is_full() {
+                        full(pairs);
+                    }
+                    if first {
+                        break;
+                    }
+                }
             }
         }
-        // SAFETY: places [base, base + k) of `pairs` are written above, `k <= most` its room's.
-        unsafe { pairs.set_len(base + k) };
     }
 
     #[inline(always)]
-    fn emit<const S: usize>(s: &&Out, slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize) {
+    fn emit<const S: usize>(s: &&Out, slots: &[usize], c: &Chunk<S>, at: &[u16], n: usize) {
         emit_into(s, slots, c, at, n)
     }
 }

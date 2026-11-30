@@ -79,8 +79,8 @@ use rerail_blocks::vector::Vector;
         let mut got = Vec::new();
         for device in [false, true] {
             let _rooms = rooms.filter(|_| device).map(|n| crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ROOMS_MAPPED", n)]));
-            // The program's runs, whose heads it places in place (a class's run's head is read back: `run_classes`,
-            // held to the program by its own tests).
+            // The program's runs by their stages, whose heads it places in place (a class job's are held to them by
+            // its own tests).
             let _classes = device.then(|| {
                 use crate::code_rule_dsl::logic::profile;
                 let mut now = (*profile::bound::<profile::Switches>().0).clone();
@@ -1998,35 +1998,25 @@ use rerail_blocks::vector::Vector;
         assert!(in_place > 0, "the strata read their input in place");
     }
 
-    /// A wave's strata run by their classes, where the wave's batch lost an index they read after it (`Done::read_lost`:
-    /// its program stopped before the build): every stratum's runs go again by their stages, not only the first's to
-    /// resume, which took the wave's completion. A later one's classes ran over indexes never built, its heads short of
-    /// rows (the whole corpus with classes on, 2026-11-29: mn_dec_class 85,729 rows, 34,806 to 35,668).
+    /// A wave's strata run by their class jobs, each in its first stage's level of the wave's one program, its index
+    /// built there before it (each stratum probes an index of its own relation the batch builds): their rows those of
+    /// their runs alone. A class run after the batch once read an index a stopped program never built, and every
+    /// stratum's heads came up short (the whole corpus with classes on, 2026-11-29: mn_dec_class 85,729 rows, 34,806
+    /// to 35,668); a class job reads what its level's index phase built.
     #[test]
-    fn a_waves_strata_all_run_again_where_it_lost_an_index_their_classes_read() {
+    fn a_waves_strata_by_their_class_jobs_make_their_runs_rows() {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return;
         }
         let _host = rerail_accel::gpu::shared::on_host();
-        // A stratum whose wave lost an index runs again, past its one launch (`RERAIL_ONE_LAUNCH_CHECK=log`: not this
-        // test's subject).
-        let _log = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ONE_LAUNCH_CHECK", "log")]);
         use crate::code_rule_dsl::logic::lanes::wave;
-        use crate::code_rule_dsl::transducer::packed::metal_join::LOSE_READ_AFTER;
-        use std::sync::atomic::Ordering::Relaxed;
-        struct Lose;
-        impl Drop for Lose {
-            fn drop(&mut self) {
-                LOSE_READ_AFTER.store(false, Relaxed);
-            }
-        }
         let store = crate::code_rule_dsl::fixtures::temp();
         drop(crate::content_store::ContentStore::open(&store).unwrap());
         let db = Connection::open(&store).unwrap();
         crate::code_rule_dsl::logic::native::register(&db).unwrap();
         crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
         let mut got = Vec::new();
-        for (pass, (waves, lose)) in [(false, false), (true, false), (true, true)].into_iter().enumerate() {
+        for (pass, waves) in [false, true].into_iter().enumerate() {
             // A relation of its own each pass, the same rows: an index of it the pass's batch builds (one an earlier
             // pass built is found built, and none is lost).
             db.execute_batch(&format!("CREATE TEMP TABLE n{pass} (c0, c1);")).unwrap();
@@ -2034,7 +2024,7 @@ use rerail_blocks::vector::Vector;
                 db.execute(&format!("INSERT INTO n{pass} VALUES (?1, ?2)"), rusqlite::params![format!("s{}", k % 37), k]).unwrap();
             }
             let n = format!("t:x:{}:{}:si", hex(&format!("temp.n{pass}")), hex("c0, c1"));
-            // Each a probe of `n` by its first column: an index its batch builds, which its class reads after it. A
+            // Each a probe of `n` by its first column: an index its batch builds, which its class job reads after it. A
             // semi-join's (it binds nothing: a test, never measured): a probe that binds is measured as a lookup or
             // not on the host, which builds its index in the relation's block (`Csr::at_most_one`), the one the
             // device's stage then finds, so no batch builds it and none loses it.
@@ -2056,12 +2046,7 @@ use rerail_blocks::vector::Vector;
                         assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
                     }
                 }
-                let _lose = lose.then(|| {
-                    LOSE_READ_AFTER.store(true, Relaxed);
-                    Lose
-                });
                 assert_eq!(wave::flush(strata.len()).unwrap(), 1, "one commit for the level's strata");
-                drop(_lose);
                 for (name, _, _, _) in &strata {
                     let status = super::super::run(&db, name, 0).unwrap();
                     assert!(!status.ends_with(" 3"), "{name} finished: {status}");
@@ -2075,11 +2060,8 @@ use rerail_blocks::vector::Vector;
                     assert!(super::take_report().is_some_and(|r| r.refused.is_none() && r.waved == 0));
                 }
             }
-            if waves && !lose {
-                assert!(classed.iter().all(|&c| c > 0), "each stratum run by its class in the wave: {classed:?}");
-            }
-            if lose {
-                assert_eq!(classed, vec![0; strata.len()], "no stratum's class run over the indexes its wave lost");
+            if waves {
+                assert!(classed.iter().all(|&c| c > 0), "each stratum run by its class job in the wave: {classed:?}");
             }
             let mut rows = Vec::new();
             for (name, h, _, _) in &strata {
@@ -2091,8 +2073,7 @@ use rerail_blocks::vector::Vector;
             }
             got.push(rows);
         }
-        assert_eq!(got[1], got[0], "the strata's rows by their classes in a wave are their runs' alone");
-        assert_eq!(got[2], got[0], "the strata's rows where their wave lost the indexes their classes read");
+        assert_eq!(got[1], got[0], "the strata's rows by their class jobs in a wave are their runs' alone");
     }
 
     /// Decision 0386, the queue's bound: a stratum that waits for its wave leaves no command buffer open on its
@@ -2492,8 +2473,8 @@ use rerail_blocks::vector::Vector;
         assert!(cmps_by_classes > 0, "names ordered and found by the classes' parts");
     }
 
-    /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by the class, not
-    /// the program's stages (`Run::class_inputs`, `run_classes`): its rows and its steps' counts are the CPU's, and the
+    /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by its class job,
+    /// not the program's stages (`Run::by_class`, `Batch::class_item`): its rows and its steps' counts are the CPU's, and the
     /// program's (the classes off). The shape is `public_candidate`'s (s-3b1dfa1126dc106e): a scan, a name's length,
     /// two joins, an anti-join, a join by a constant, an anti-join, and a name's first character tested.
     #[test]
@@ -2544,7 +2525,10 @@ use rerail_blocks::vector::Vector;
             sym("_")
         );
         let mut got = Vec::new();
-        for (device, classes) in [(false, None), (true, Some(true)), (true, Some(false))] {
+        // The walk; the device's class; the program; setfix's class held to the walk at each call (`None, None`).
+        for (device, classes) in [(false, None), (true, Some(true)), (true, Some(false)), (false, Some(false))] {
+            super::super::set_class_mode(if !device && classes.is_some() { 3 } else { 0 });
+            super::super::take_class_checks();
             // The classes off in this test's runs alone (its context's switch, `RERAIL_JOIN_CLASSES`).
             let _off = (classes == Some(false)).then(|| {
                 use crate::code_rule_dsl::logic::profile;
@@ -2567,6 +2551,11 @@ use rerail_blocks::vector::Vector;
                 assert!(r.refused.is_none(), "classes {classes:?}: {r:?}");
                 assert_eq!(r.classed > 0, classes == Some(true), "classes {classes:?}: the run by its class: {r:?}");
             }
+            if !device && classes.is_some() {
+                let checked = super::super::take_class_checks();
+                assert!(checked.iter().any(|c| c.split(',').any(|p| p == "SubText")), "setfix's class of a substring, held to the walk: {checked:?}");
+                super::super::set_class_mode(0);
+            }
             let counts = super::super::step_counts(&db, "dev_class").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_class").unwrap();
             super::super::close(&db, "dev_class").unwrap();
@@ -2584,9 +2573,118 @@ use rerail_blocks::vector::Vector;
         assert!(got[0].0.iter().all(|r| !r.1.starts_with('_')), "a name's first character tested");
         assert_eq!(got[1].0, got[0].0, "the class's rows are the CPU's");
         assert_eq!(got[2].0, got[0].0, "the program's rows are the CPU's");
+        assert_eq!(got[3].0, got[0].0, "setfix's class's rows are the walk's");
+        assert_eq!(got[3].1, got[0].1, "setfix's class's counts are the walk's");
         for (who, g) in [("the class's", &got[1]), ("the program's", &got[2])] {
             if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2, &[]) {
                 panic!("{who} counts per step are the CPU's: {e}");
+            }
+        }
+    }
+
+    /// The text parts at both sites (the "Drop-in Join Classes" design, step 4): a cat held where it is only compared
+    /// (`Pass`, `TextOp`), made (`MadeText`: a cat, `str_concat`, a function's text), tested after it is made
+    /// (`TextIs`; a `SubText`'s: `a_run_by_its_shapes_class_is_the_cpus_and_the_programs`), a symbol's length (`TextLen`), two names' order (`TextCmp`), a symbol's test
+    /// (`TextTest`). Each rule's rows are SQL's (where SQL has the function) and the walk's: by the device's class
+    /// (its shape setfix's too), by setfix's class, and by setfix's class held to the walk at each call.
+    #[test]
+    fn a_text_rules_classes_are_the_cpus_sqls_and_the_programs() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let _host = rerail_accel::gpu::shared::on_host();
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x7e47_u64;
+        let mut next = |m: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % m
+        };
+        let names = ["_init", "get", "set", "_x", "Foo", "bar", "αβ", "__eq", "run", "é", "a_b", "Bar", "gets", "ab"];
+        db.execute_batch("CREATE TEMP TABLE w (c0, c1, c2);").unwrap();
+        for k in 0..500u64 {
+            let (a, b) = (names[next(names.len() as u64) as usize], names[next(names.len() as u64) as usize]);
+            db.execute("INSERT INTO w VALUES (?1, ?2, ?3)", rusqlite::params![k as i64, a, b]).unwrap();
+        }
+        let w = format!("t:x:{}:{}:iss", hex("temp.w"), hex("c0, c1, c2"));
+        let sym = |t: &str| format!("x:{}", hex(t));
+        // Each rule, its head's types, the parts its class has (named as the device's), and its rows as SQL makes them
+        // (`c0, c1`, the second a text where the head's is), none where SQL has no such function.
+        let rules: Vec<(String, &str, &str, Option<&str>)> = vec![
+            (format!("pos {w} v0 v1 v2\nfunc str_concat v3 v1 v2\nne v3 {}\nhead v0 v1", sym("getset")), "is", "Pass", Some("SELECT c0, c1 FROM w WHERE c1 || c2 != 'getset'")),
+            (format!("pos {w} v0 v1 v2\nfunc str_concat v3 v1 {}\nhead v0 v3", sym("_x")), "is", "MadeText", Some("SELECT c0, c1 || '_x' FROM w")),
+            (format!("pos {w} v0 v1 v2\ncat v3 v1 v2\nhead v0 v3"), "is", "MadeText", Some("SELECT c0, c1 || '.' || c2 FROM w")),
+            (format!("pos {w} v0 v1 v2\nfunc rr_strlen v3 v1\nhead v0 v3"), "ii", "TextLen", Some("SELECT c0, length(c1) FROM w")),
+            (format!("pos {w} v0 v1 v2\nfunc str_cmp v3 v1 v2\nhead v0 v3"), "ii", "TextCmp", None),
+            (format!("pos {w} v0 v1 v2\nfunc sql_replace v3 v1 {} {}\nhead v0 v3", sym("a"), sym("b")), "is", "MadeText", Some("SELECT c0, replace(c1, 'a', 'b') FROM w")),
+            (
+                format!("pos {w} v0 v1 v2\nfunc sql_replace v3 v1 {} {}\nfunc sql_replace v2 v3 {} {}\nhead v0 v1", sym("_"), sym(""), sym("a"), sym("b")),
+                "is",
+                "TextIs",
+                Some("SELECT c0, c1 FROM w WHERE replace(replace(c1, '_', ''), 'a', 'b') = c2"),
+            ),
+            (format!("pos {w} v0 v1 v2\nfunc replace_all v3 v1 {} {}\nhead v0 v3", sym("[ae]"), sym("-")), "is", "MadeText", None),
+            (format!("pos {w} v0 v1 v2\ntest prefix v1 {} 1\nhead v0 v1", sym("_")), "is", "TextTest", Some("SELECT c0, c1 FROM w WHERE substr(c1, 1, 1) = '_'")),
+            (format!("pos {w} v0 v1 v2\nfunc str_concat v3 v1 v2\ntest prefix v3 {} 1\nhead v0 v1", sym("ge")), "is", "TextOp", Some("SELECT c0, c1 FROM w WHERE substr(c1 || c2, 1, 2) = 'ge'")),
+            (format!("pos {w} v0 v1 v2\nfunc zero_pad v3 v0 i:4\nhead v0 v3"), "is", "MadeText", Some("SELECT c0, printf('%04d', c0) FROM w")),
+        ];
+        for (k, (rule, types, part, sql)) in rules.iter().enumerate() {
+            let mut got = Vec::new();
+            // The walk; the device by its class (its shape setfix's); setfix's class; setfix's class held to the walk.
+            for (device, mode) in [(false, 1u8), (true, 1), (false, 2), (false, 3)] {
+                super::super::set_class_mode(mode);
+                super::super::take_class_checks();
+                let _ = super::take_shapes();
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name text_class".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push(format!("rel h0 {types} empty"));
+                spec.push(format!("seed 0 {}", hex(rule)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "text_class", 0).unwrap();
+                let report = super::take_report();
+                if device {
+                    let r = report.as_ref().expect("a device report");
+                    assert!(r.refused.is_none(), "rule {k}: {r:?}");
+                    assert!(r.classed > 0, "rule {k}: the run by its class: {r:?}");
+                    let shapes = super::take_shapes();
+                    assert!(!shapes.is_empty(), "rule {k}: its shape named");
+                    for (dev, sf) in shapes {
+                        assert_eq!(dev, sf, "rule {k}: the device's shape and setfix's");
+                        assert!(dev.as_deref().is_some_and(|d| d.split(',').any(|p| p == *part)), "rule {k}: a {part} part: {dev:?}");
+                    }
+                }
+                if mode == 3 {
+                    let checked = super::super::take_class_checks();
+                    assert!(checked.iter().any(|c| c.split(',').any(|p| p == *part)), "rule {k}: setfix's class of a {part} part, held to the walk: {checked:?}");
+                }
+                super::super::close(&db, "text_class").unwrap();
+                let text = if types.ends_with('s') { "sym_text(c1)" } else { "CAST(c1 AS TEXT)" };
+                let mut rows: Vec<(i64, String)> = db.prepare(&format!("SELECT c0, {text} FROM temp.h0")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                rows.dedup();
+                got.push(rows);
+            }
+            super::super::set_class_mode(0);
+            assert!(got[0].len() > 5, "rule {k}: {} rows", got[0].len());
+            if let Some(sql) = sql {
+                let text = |v: rusqlite::types::Value| match v {
+                    rusqlite::types::Value::Integer(n) => n.to_string(),
+                    rusqlite::types::Value::Text(t) => t,
+                    v => format!("{v:?}"),
+                };
+                let mut want: Vec<(i64, String)> = db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, text(r.get(1)?)))).unwrap().map(Result::unwrap).collect();
+                want.sort_unstable();
+                want.dedup();
+                assert_eq!(got[0], want, "rule {k}: the walk's rows are SQL's");
+            }
+            for (who, g) in [("the device's class", &got[1]), ("setfix's class", &got[2]), ("setfix's class, checked", &got[3])] {
+                assert_eq!(*g, got[0], "rule {k}: {who}'s rows are the walk's");
             }
         }
     }
@@ -4195,7 +4293,8 @@ use rerail_blocks::vector::Vector;
                     let r = report.as_ref().expect("a device report");
                     assert!(r.refused.is_none(), "rule {k} classes {classes:?}: {r:?}");
                     assert_eq!(r.classed > 0, classes == Some("on"), "rule {k} classes {classes:?}: the run by its class: {r:?}");
-                    assert_eq!(r.class_node_texts > 0, classes == Some("on"), "rule {k} classes {classes:?}: its texts the class's: {r:?}");
+                    // Its twin's a class job too where checked.
+                    assert_eq!(r.class_node_texts > 0, classes != Some("off"), "rule {k} classes {classes:?}: its texts the class's: {r:?}");
                     assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {k} classes {classes:?}: the class held to the program: {r:?}");
                 }
                 let counts = super::super::step_counts(&db, "node_text_class").unwrap();
@@ -4838,6 +4937,7 @@ use rerail_blocks::vector::Vector;
     /// beside the program (`check`) and by the program alone (`off`).
     #[test]
     fn a_views_class_is_the_cpus_and_the_programs() {
+        // The walk's run (no device) by setfix's class too: its views read in place through the walk's reads.
         use crate::code_rule_dsl::facts::core::{self, Built};
         use crate::code_rule_dsl::facts::nearest::Binding;
         use crate::code_rule_dsl::facts::vtab::Source as _;
@@ -4914,10 +5014,17 @@ use rerail_blocks::vector::Vector;
             // The layered child by its parent, and the ids with no children.
             format!("pos {p} v0\npos {c} v0 v1 _\nhead v0 v1"),
             format!("pos {p} v0\nneg {c} v0 _ _\nhead v0 v0"),
+            // A witness past the head's slots: a node within a kind, itself within one (decision 0277).
+            format!("pos {q} v0\npos {h} v0 v1\npos {h} v1 _\nhead v0 v0"),
         ];
+        let witness = rules.len() - 1;
         for (k, rule) in rules.iter().enumerate() {
             let mut got = Vec::new();
-            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
+            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off")), (false, Some("setfix"))] {
+                // The walk's site, its class held to the walk at each call (it panics where they differ).
+                super::super::set_class_mode(if classes == Some("setfix") { 3 } else { 0 });
+                super::super::take_class_checks();
+                let _ = super::take_shapes();
                 let _switch = classes.filter(|&c| c != "on").map(|c| {
                     use crate::code_rule_dsl::logic::profile;
                     let mut now = (*profile::bound::<profile::Switches>().0).clone();
@@ -4934,6 +5041,15 @@ use rerail_blocks::vector::Vector;
                 super::super::open(&db, &spec.join("\n")).unwrap();
                 super::super::run(&db, "view_class", 0).unwrap();
                 let report = super::take_report();
+                if classes == Some("setfix") {
+                    let checked = super::super::take_class_checks();
+                    assert!(checked.iter().any(|c| c.split(',').any(|p| p.starts_with("View") || p == "Witness")), "rule {k}: setfix's class of its views, held to the walk: {checked:?}");
+                }
+                if classes == Some("on") {
+                    for (dev, sf) in super::take_shapes() {
+                        assert_eq!(dev, sf, "rule {k}: the device's shape and setfix's");
+                    }
+                }
                 if device {
                     let r = report.as_ref().expect("a device report");
                     assert!(r.refused.is_none(), "rule {k} classes {classes:?}: {r:?}");
@@ -4948,19 +5064,26 @@ use rerail_blocks::vector::Vector;
                 got.push((rows, counts, ranged, report.map_or(0, |r| r.class_views)));
             }
             assert!(got[0].0.len() > 5, "rule {k}: {} rows", got[0].0.len());
-            // Its view read in place by a view part (rule 0's is a relation in its block, scanned).
-            assert!(got[1].3 > 0, "rule {k}: its view read by a view part");
+            super::super::set_class_mode(0);
+            // Its view read in place by a view part (rule 0's is a relation in its block, scanned); the witness's
+            // through its witness part.
+            assert!(k == witness || got[1].3 > 0, "rule {k}: its view read by a view part");
             let mut wrong = Vec::new();
             for (who, g) in [("the class's", &got[1]), ("the check's", &got[2])] {
                 if g.1 != got[3].1 {
                     wrong.push(format!("{who} counts per step {:?}, the program's {:?}", g.1, got[3].1));
                 }
             }
+            if got[4].0 != got[0].0 || got[4].1 != got[0].1 {
+                wrong.push(format!("setfix's class {} rows, counts {:?}; the walk's {}, {:?}", got[4].0.len(), got[4].1, got[0].0.len(), got[0].1));
+            }
             for (who, g) in [("the class's", &got[1]), ("the check's", &got[2]), ("the program's", &got[3])] {
                 if g.0 != got[0].0 {
                     wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
                 }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2, &[]) {
+                // Past the tail the CPU counts one witness (decision 0229), the device's witness stage each candidate
+                // (decision 0277): its counts the program's alone.
+                if k != witness && let Err(e) = counts_agree(&g.1, &got[0].1, &g.2, &[]) {
                     wrong.push(format!("{who} counts per step: {e}"));
                 }
             }

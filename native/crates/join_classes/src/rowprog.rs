@@ -43,29 +43,78 @@ pub enum Bind {
     Arith(usize),
 }
 
+use crate::few::Few;
+use rerail_ukl_rust::join_program::Stage;
+use rerail_ukl_rust::join_program::rec::{BIND_ARITH, BIND_COLUMN, BIND_PARAM, CONST, NONE, RIGHT};
+
 /// The most matches a pass takes.
 pub const BATCH: usize = crate::chunk::CHUNK;
 
-/// A stage's row program, set up from its record: what of a match its program reads. Empty (`is_empty`), its matches
-/// are its rows out and its binds its relation's columns.
-#[derive(Clone, Debug, Default)]
-pub struct RowProg {
-    /// Column pairs of the row that must be equal (`test_a`, `test_b`).
-    pub tests: Vec<(usize, usize)>,
-    /// The range a row's column must lie in (`Stage::rng`), tested with the column pairs.
-    pub range: Option<Range>,
-    /// The record's columns (`col_kind`, `col_idx`, `col_doc`) and parameters (`par_*`).
-    pub cols: Vec<Read>,
-    pub pars: Vec<Read>,
-    /// Its operations (`ops`): bit x of a match's value is operation x's.
-    pub ops: Vec<[u32; 4]>,
-    /// Its arithmetic (`arith`: op, x, y, which of them are parameters).
-    pub arith: Vec<[u32; 4]>,
-    /// The bit a row out needs (`outputs[last]`), and each passed count's (`outputs[passed[q]]`, none: every defined).
-    pub last: Option<u32>,
-    pub passed: Vec<Option<u32>>,
-    /// Its binds, each into its slot.
-    pub binds: Vec<(Bind, usize)>,
+/// The relation columns a row program places at most (`RowProg::at`): a record's columns' indexes below it.
+pub const RCOLS: usize = 32;
+/// The slots a run presets at most (`Preset`).
+pub const PRESET: usize = 16;
+
+/// The values a run presets for some slots (a binding's, given before its chunks: setfix's): a program's read of one
+/// reads its value, not a chunk's column. Its run writes it before each binding's chunks; its parts' programs read it
+/// as they read their records, where it lies.
+#[derive(Default)]
+pub struct Preset {
+    v: [core::cell::Cell<Option<i64>>; PRESET],
+}
+
+impl Preset {
+    /// Slot `s` preset to `v` (none: read from the chunk).
+    pub fn set(&self, s: usize, v: Option<i64>) {
+        if let Some(c) = self.v.get(s) {
+            c.set(v);
+        }
+    }
+
+    #[inline(always)]
+    pub fn get(&self, s: usize) -> Option<i64> {
+        self.v.get(s).and_then(core::cell::Cell::get)
+    }
+}
+
+/// A record of no program: no tests, operations, outputs, passed counts or binds (`RowProg::default`'s).
+struct Empty(Stage);
+// SAFETY: its pointers are null and it is never written.
+unsafe impl Sync for Empty {}
+static EMPTY: Empty = Empty({
+    // SAFETY: a record is plain integers and pointers: all zeros is one (of no tests, operations or binds).
+    let mut s: Stage = unsafe { core::mem::zeroed() };
+    s.last = NONE;
+    s
+});
+
+/// A stage's row program: its record, read where it lies (its tests, range, columns, parameters, operations,
+/// arithmetic, outputs, passed counts and binds), each of the relation's columns it reads at its place in the part's
+/// table (`at`: its keys' first, then the columns the part reads), and each slot a run presets read as its value
+/// (`preset`). Nothing of the record is copied: a field is read where it is used, once a pass (a batch of matches).
+#[derive(Clone, Copy)]
+pub struct RowProg<'a> {
+    rec: &'a Stage,
+    at: [u8; RCOLS],
+    /// Whether its record's column tests are its own (a view part's are its reader's).
+    tested: bool,
+    /// The range a row's column must lie in (`Stage::rng`), its ends' values decoded (a key's, past its keys).
+    range: Option<Range>,
+    /// A bind past its record's: a table place's value into a slot (a level's pairs' group, setfix's).
+    extra: Option<(u8, u8)>,
+    preset: Option<&'a Preset>,
+}
+
+impl Default for RowProg<'_> {
+    fn default() -> Self {
+        RowProg { rec: &EMPTY.0, at: [0; RCOLS], tested: false, range: None, extra: None, preset: None }
+    }
+}
+
+impl core::fmt::Debug for RowProg<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RowProg").field("tests", &self.ntests()).field("ops", &self.ops().len()).field("binds", &self.binds().len()).finish()
+    }
 }
 
 /// What a pass reads of its matches: match `j`'s binding's slot `k`, and its row's table column `c`.
@@ -83,15 +132,122 @@ fn lane_of(v: i64, w: u32) -> i64 {
     }
 }
 
-impl RowProg {
+/// A program's binds decoded for a pass (`RowProg::binds`): each its value and its slot, one more than a record's.
+pub type Binds = Few<(Bind, usize), 17>;
+
+impl<'a> RowProg<'a> {
+    /// The program of record `rec`, its relation's columns at their places `at` (each read column's), its tests its
+    /// own where `tested`, its range `range` (decoded by its builder, `class::row_prog`, which checked every field).
+    pub fn of(rec: &'a Stage, at: [u8; RCOLS], tested: bool, range: Option<Range>) -> Self {
+        RowProg { rec, at, tested, range, extra: None, preset: None }
+    }
+
+    /// It, each slot `p` presets read as its value.
+    pub fn with_preset(mut self, p: &'a Preset) -> Self {
+        self.preset = Some(p);
+        self
+    }
+
+    /// It, binding table place `place`'s value into `slot` after its record's binds.
+    pub fn with_extra(mut self, place: usize, slot: usize) -> Self {
+        self.extra = Some((place as u8, slot as u8));
+        self
+    }
+
+    /// It without its column tests (a view part's: its reader tests them).
+    pub fn untested(mut self) -> Self {
+        self.tested = false;
+        self
+    }
+
+    /// Its column tests' count.
+    #[inline(always)]
+    pub fn ntests(&self) -> usize {
+        if self.tested { self.rec.ntests.min(8) as usize } else { 0 }
+    }
+
+    /// Its range.
+    #[inline(always)]
+    pub fn range(&self) -> Option<&Range> {
+        self.range.as_ref()
+    }
+
+    /// Its operations (`ops`): bit x of a match's value is operation x's.
+    #[inline(always)]
+    pub fn ops(&self) -> &'a [[u32; 4]] {
+        &self.rec.ops[..self.rec.nops.min(64) as usize]
+    }
+
+    /// The bit a row out needs (`outputs[last]`).
+    #[inline(always)]
+    pub fn last(&self) -> Option<u32> {
+        (self.rec.last != NONE).then(|| self.rec.outputs[self.rec.last as usize & 15])
+    }
+
+    /// Its passed counts' count, and count `q`'s bit (`outputs[passed[q]]`, none: every defined).
+    #[inline(always)]
+    pub fn npassed(&self) -> usize {
+        self.rec.npassed.min(16) as usize
+    }
+
+    #[inline(always)]
+    fn passed_bit(&self, q: usize) -> Option<u32> {
+        let p = self.rec.passed[q];
+        (p != NONE).then(|| self.rec.outputs[p as usize & 15])
+    }
+
+    #[inline(always)]
+    fn slot_read(&self, s: u32, doc: bool) -> Read {
+        match self.preset.and_then(|p| p.get(s as usize)) {
+            Some(v) => Read { src: Src::Const(v), doc },
+            None => Read { src: Src::Slot(s as usize), doc },
+        }
+    }
+
+    /// Its record's column `k` (`col_kind`, `col_idx`, `col_doc`): a relation's column at its place, or a slot.
+    #[inline(always)]
+    pub fn col(&self, k: usize) -> Read {
+        let (r, doc) = (self.rec, self.rec.col_doc[k] != 0);
+        if r.col_kind[k] == RIGHT { Read { src: Src::Col(self.at[r.col_idx[k] as usize & (RCOLS - 1)] as usize), doc } } else { self.slot_read(r.col_idx[k], doc) }
+    }
+
+    /// Its record's parameter `k` (`par_*`): a constant, or a slot.
+    #[inline(always)]
+    pub fn par(&self, k: usize) -> Read {
+        let (r, doc) = (self.rec, self.rec.par_doc[k] != 0);
+        if r.par_kind[k] == CONST { Read { src: Src::Const(r.par_const[k]), doc } } else { self.slot_read(r.par_slot[k], doc) }
+    }
+
+    /// Its binds, each its value and its slot (`bind_*`, then its extra), decoded for a pass.
+    #[inline(always)]
+    pub fn binds(&self) -> Binds {
+        let r = self.rec;
+        let mut b: Binds = (0..r.nbinds.min(16) as usize)
+            .map(|k| {
+                let i = r.bind_idx[k] as usize;
+                let v = match r.bind_kind[k] {
+                    BIND_COLUMN => Bind::Read(self.col(i)),
+                    BIND_PARAM => Bind::Read(self.par(i)),
+                    BIND_ARITH => Bind::Arith(i),
+                    _ => Bind::Read(Read { src: Src::Col(self.at[i & (RCOLS - 1)] as usize), doc: false }),
+                };
+                (v, r.bind_slot[k] as usize)
+            })
+            .collect();
+        if let Some((p, s)) = self.extra {
+            b.push((Bind::Read(Read { src: Src::Col(p as usize), doc: false }), s as usize));
+        }
+        b
+    }
+
     /// Whether it has nothing but binds of its relation's columns.
     pub fn is_plain(&self) -> bool {
-        self.tests.is_empty() && self.range.is_none() && self.ops.is_empty() && self.last.is_none() && self.passed.is_empty() && self.binds.iter().all(|b| matches!(b.0, Bind::Read(Read { src: Src::Col(_), doc: false })))
+        self.ntests() == 0 && self.range.is_none() && self.ops().is_empty() && self.last().is_none() && self.npassed() == 0 && self.binds().iter().all(|b| matches!(b.0, Bind::Read(Read { src: Src::Col(_), doc: false })))
     }
 
     /// Whether a bind is arithmetic (a match it cannot make is no row out: `defined`).
     fn has_arith(&self) -> bool {
-        self.binds.iter().any(|b| matches!(b.0, Bind::Arith(_)))
+        self.rec.bind_kind[..self.rec.nbinds.min(16) as usize].contains(&BIND_ARITH)
     }
 
     #[inline(always)]
@@ -108,7 +264,8 @@ impl RowProg {
     #[inline(always)]
     pub fn tested<R: Rows>(&self, r: &R, m: usize, keep: &mut [u64; BATCH / 64]) {
         set_first(keep, m);
-        for &(a, b) in &self.tests {
+        for t in 0..self.ntests() {
+            let (a, b) = (self.at[self.rec.test_a[t] as usize & (RCOLS - 1)] as usize, self.at[self.rec.test_b[t] as usize & (RCOLS - 1)] as usize);
             for (k, w) in keep[..m.div_ceil(64)].iter_mut().enumerate() {
                 let mut bits = 0u64;
                 for i in 0..64.min(m - k * 64) {
@@ -142,8 +299,8 @@ impl RowProg {
     /// Arithmetic `a` of match `j`, as the CPU's checked arithmetic gives it: none on an overflow or a zero divisor.
     #[inline(always)]
     fn arith_of<R: Rows>(&self, r: &R, a: usize, j: usize) -> Option<i64> {
-        let a = &self.arith[a];
-        let side = |par: bool, i: u32| Self::read(r, if par { self.pars[i as usize] } else { self.cols[i as usize] }, j);
+        let a = &self.rec.arith[a & 7];
+        let side = |par: bool, i: u32| Self::read(r, if par { self.par(i as usize & 15) } else { self.col(i as usize & 15) }, j);
         let (x, y) = (side(a[3] & 1 != 0, a[1]), side(a[3] & 2 != 0, a[2]));
         match a[0] {
             0 => x.checked_add(y),
@@ -164,33 +321,39 @@ impl RowProg {
         let words = m.div_ceil(64);
         passed[0] += keep[..words].iter().map(|w| u64::from(w.count_ones())).sum::<u64>();
         if self.has_arith() {
+            let arith: Few<usize, 16> = self.binds().iter().filter_map(|b| if let Bind::Arith(a) = b.0 { Some(a) } else { None }).collect();
             for (k, w) in keep[..words].iter_mut().enumerate() {
                 let mut ok = 0u64;
                 for i in 0..64.min(m - k * 64) {
                     let j = k * 64 + i;
-                    let made = self.binds.iter().all(|b| !matches!(b.0, Bind::Arith(a) if self.arith_of(r, a, j).is_none()));
+                    let made = arith.iter().all(|&a| self.arith_of(r, a, j).is_some());
                     ok |= (made as u64) << i;
                 }
                 *w &= ok;
             }
         }
-        if self.ops.is_empty() && self.passed.iter().all(Option::is_none) && self.last.is_none() {
+        let (ops, last, np) = (self.ops(), self.last(), self.npassed());
+        if ops.is_empty() && (0..np).all(|q| self.passed_bit(q).is_none()) && last.is_none() {
             let n: u64 = keep[..words].iter().map(|w| u64::from(w.count_ones())).sum();
-            for p in &mut passed[1..=self.passed.len()] {
+            for p in &mut passed[1..=np] {
                 *p += n;
             }
             return;
         }
+        // Each operation's columns, decoded once (a pass's).
+        let sides: Few<(Read, Read), 64> = ops
+            .iter()
+            .map(|o| if o[0] == 0 { (self.col(o[1] as usize & 15), if o[2] & 0x8000_0000 != 0 { self.par((o[2] & 0xffff) as usize & 15) } else { self.col(o[2] as usize & 15) }) } else { (Read { src: Src::Const(0), doc: false }, Read { src: Src::Const(0), doc: false }) })
+            .collect();
         // A word of matches at a time: each operation's bit of each of them (a pass an operation, its compare a lane
         // a match), then their passed counts and their last bits.
-        for k in 0..words {
+        for (k, kw) in keep[..words].iter_mut().enumerate() {
             let n = 64.min(m - k * 64);
             let mut v = [0u64; 64];
-            for (x, o) in self.ops.iter().enumerate() {
+            for (x, o) in ops.iter().enumerate() {
                 if o[0] == 0 {
                     let w = (o[3] >> 8) & 255;
-                    let left = self.cols[o[1] as usize];
-                    let right = if o[2] & 0x8000_0000 != 0 { self.pars[(o[2] & 0xffff) as usize] } else { self.cols[o[2] as usize] };
+                    let (left, right) = sides[x];
                     let cmp = o[3] & 255;
                     for (i, vi) in v[..n].iter_mut().enumerate() {
                         let (a, c) = (lane_of(Self::read(r, left, k * 64 + i), w), lane_of(Self::read(r, right, k * 64 + i), w));
@@ -222,17 +385,17 @@ impl RowProg {
                 let Some(b) = bit else { return !0 };
                 v[..n].iter().enumerate().fold(0u64, |out, (i, vi)| out | ((vi >> (b & 63)) & 1) << i)
             };
-            for (q, &bit) in self.passed.iter().enumerate() {
-                passed[1 + q] += u64::from((keep[k] & bits(bit)).count_ones());
+            for q in 0..np {
+                passed[1 + q] += u64::from((*kw & bits(self.passed_bit(q))).count_ones());
             }
-            keep[k] &= bits(self.last);
+            *kw &= bits(last);
         }
     }
 
-    /// Match `j`'s binds, each its slot's value, given to `put`.
+    /// Match `j`'s binds (`binds`, decoded for its pass), each its slot's value, given to `put`.
     #[inline(always)]
-    pub fn bind<R: Rows>(&self, r: &R, j: usize, mut put: impl FnMut(usize, i64)) {
-        for &(b, slot) in &self.binds {
+    pub fn bind<R: Rows>(&self, binds: &[(Bind, usize)], r: &R, j: usize, mut put: impl FnMut(usize, i64)) {
+        for &(b, slot) in binds {
             let v = match b {
                 Bind::Read(x) => Self::read(r, x, j),
                 Bind::Arith(a) => self.arith_of(r, a, j).unwrap_or(0),
@@ -240,6 +403,26 @@ impl RowProg {
             put(slot, v);
         }
     }
+}
+
+/// A record of binds and column tests alone (a site's atom of no fused program, a test's): each bind `(relation
+/// column, slot)` its column as it is (`BIND_RIGHT`), each test a pair of relation columns.
+pub fn plain_record(binds: &[(usize, usize)], tests: &[(usize, usize)]) -> Stage {
+    // SAFETY: a record is plain integers and pointers: all zeros is one (of no tests, operations or binds).
+    let mut d: Stage = unsafe { core::mem::zeroed() };
+    d.last = NONE;
+    for (k, &(c, s)) in binds.iter().enumerate().take(16) {
+        d.bind_kind[k] = rerail_ukl_rust::join_program::rec::BIND_RIGHT;
+        d.bind_idx[k] = c as u32;
+        d.bind_slot[k] = s as u32;
+    }
+    d.nbinds = binds.len().min(16) as u32;
+    for (k, &(a, b)) in tests.iter().enumerate().take(8) {
+        d.test_a[k] = a as u32;
+        d.test_b[k] = b as u32;
+    }
+    d.ntests = tests.len().min(8) as u32;
+    d
 }
 
 /// Bits `[0, m)` of `keep` set, the rest clear.

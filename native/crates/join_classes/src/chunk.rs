@@ -1,7 +1,8 @@
 //! A chunk of bindings: `CHUNK` rows, a column for each of a class's `S` slots, and a live mask.
 
-/// Rows a chunk holds (`rowcode::CHUNK`'s size).
-pub const CHUNK: usize = 1024;
+/// Rows a chunk holds: a chunk of a class's 12 slots is 24 KB, so a chain's chunks and its parts' rooms lie in the core's
+/// first caches, and a run's frame on its stack is small.
+pub const CHUNK: usize = 256;
 /// The live mask's words.
 pub const WORDS: usize = CHUNK / 64;
 
@@ -31,10 +32,19 @@ pub struct Chunk<const S: usize> {
 }
 
 impl<const S: usize> Chunk<S> {
-    /// An empty chunk, on the heap (`S` columns of `CHUNK` values are too big for a stack).
-    pub fn boxed() -> Box<Chunk<S>> {
-        // SAFETY: every field is plain integers, any bit pattern a value; `n` is 0 so no row is read before written.
-        unsafe { Box::<Chunk<S>>::new_uninit().assume_init() }
+    /// An empty chunk, where it is made (a run's room, on its stack): its rows none, its columns not yet written (each
+    /// row is written before it is read: never zeroed).
+    #[inline(always)]
+    pub fn empty() -> Chunk<S> {
+        let mut c = core::mem::MaybeUninit::<Chunk<S>>::uninit();
+        // SAFETY: `n` and `live` written here; `cols` are plain integers, each row written before a part reads it
+        // (rows past `n` are never read).
+        unsafe {
+            let p = c.as_mut_ptr();
+            core::ptr::addr_of_mut!((*p).n).write(0);
+            core::ptr::addr_of_mut!((*p).live).write([0; WORDS]);
+            c.assume_init()
+        }
     }
 
     /// Rows [0, n) live, none after.
@@ -59,17 +69,18 @@ impl<const S: usize> Chunk<S> {
         self.live[..self.n.div_ceil(64)].iter().map(|w| w.count_ones() as usize).sum()
     }
 
-    /// Its live rows' places, in order, into `at`: how many. A byte of the mask at a time: its set bits' places
-    /// (`BYTE_PLACES`) widened and offset as one 8-lane vector, stored whole and kept as far as the byte's count; a
-    /// word all live, its 64 places in one pass.
+    /// Its live rows' places, in order (`Live`), each written once: none zeroed first. A byte of the mask at a time:
+    /// its set bits' places (`BYTE_PLACES`) widened and offset as one 8-lane vector, stored whole and kept as far as
+    /// the byte's count; a word all live, its 64 places in one pass.
     #[inline(always)]
-    pub fn live_rows(&self, at: &mut [u16; CHUNK]) -> usize {
-        let mut n = 0;
+    pub fn live(&self) -> Live {
+        let mut l = Live { at: [const { core::mem::MaybeUninit::uninit() }; CHUNK], n: 0 };
+        let (at, mut n) = (&mut l.at, 0);
         for (k, &w) in self.live[..self.n.div_ceil(64)].iter().enumerate() {
             let base = (k * 64) as u16;
             if w == !0 {
                 for (i, a) in at[n..n + 64].iter_mut().enumerate() {
-                    *a = base + i as u16;
+                    a.write(base + i as u16);
                 }
                 n += 64;
                 continue;
@@ -82,17 +93,19 @@ impl<const S: usize> Chunk<S> {
                 let (p, m) = (&BYTE_PLACES[b as usize], b.count_ones() as usize);
                 let off = base + 8 * j as u16;
                 if n + 8 <= CHUNK {
-                    let lanes: [u16; 8] = core::array::from_fn(|i| off + p[i] as u16);
-                    at[n..n + 8].copy_from_slice(&lanes);
+                    for (i, a) in at[n..n + 8].iter_mut().enumerate() {
+                        a.write(off + p[i] as u16);
+                    }
                 } else {
                     for i in 0..m {
-                        at[n + i] = off + p[i] as u16;
+                        at[n + i].write(off + p[i] as u16);
                     }
                 }
                 n += m;
             }
         }
-        n
+        l.n = n;
+        l
     }
 
     /// Each live row, in order.
@@ -108,6 +121,21 @@ impl<const S: usize> Chunk<S> {
     }
 }
 
+/// A chunk's live rows' places, in order (`Chunk::live`): its first `n` written, the rest never read.
+pub struct Live {
+    at: [core::mem::MaybeUninit<u16>; CHUNK],
+    n: usize,
+}
+
+impl core::ops::Deref for Live {
+    type Target = [u16];
+    #[inline(always)]
+    fn deref(&self) -> &[u16] {
+        // SAFETY: its first `n` places are written (`Chunk::live`).
+        unsafe { core::slice::from_raw_parts(self.at.as_ptr().cast::<u16>(), self.n) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,7 +143,7 @@ mod tests {
     /// A mask's live rows listed a byte at a time are its set bits, in order.
     #[test]
     fn a_chunks_live_rows_are_its_set_bits() {
-        let mut c = Chunk::<1>::boxed();
+        let mut c = Chunk::<1>::empty();
         c.set_all_live(CHUNK);
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         for w in c.live.iter_mut().skip(1) {
@@ -124,10 +152,10 @@ mod tests {
             x ^= x << 17;
             *w = x;
         }
-        c.live[5] = 0;
+        c.live[WORDS / 2] = 0;
         c.live[WORDS - 1] = !0;
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+        let at = c.live();
+        let n = at.len();
         let want: Vec<u16> = (0..CHUNK).filter(|&i| c.is_live(i)).map(|i| i as u16).collect();
         assert_eq!(&at[..n], &want[..]);
     }
