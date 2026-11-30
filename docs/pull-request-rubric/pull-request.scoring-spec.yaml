@@ -418,8 +418,9 @@ lenses:
               open work it overlaps.
             judge_instruction: >-
               Pass when all four are answered, "nothing" included where true, with the order to
-              merge them or that none is needed. Fail when a reviewer would have to work out its
-              place among other pull requests.
+              merge them or that none is needed, and, for a change split from related work, why it
+              is a pull request of its own. Fail when a reviewer would have to work out its place
+              among other pull requests.
             tier: judged
           - id: opening.5
             text: >-
@@ -700,22 +701,25 @@ lenses:
           - id: conduct.5
             text: >-
               The branch is never force-pushed. Between a review and the author's answer to it, the
-              only other commits are merges of main, each said in a comment.
+              only other commits are merges of main, each said in a comment. A commit after an
+              approval says in one line whether it needs a new review.
             judge_instruction: >-
               Read the pull request's events and commits. Fail for a forced push. Fail for a commit
               between a person's review and the author's reply that is neither the answer nor a
-              merge of main.
+              merge of main. An approval asks no answer: fail for a commit after one that no line
+              of the pull request says needs, or needs no, new review.
             tier: mechanical
             bounded_failures: 0
           - id: conduct.6
             text: >-
               Once a maintainer pushes to the branch, edits its description, files its issue or says
-              they will finish it, the author pushes nothing more to it and posts no description
-              over theirs.
+              they will finish it, the author pushes nothing more to it, posts no description over
+              theirs, and gives only what they lack, in one comment.
             judge_instruction: >-
               n/a when no maintainer has done any of these. Fail for an author's commit or
-              description edit after it.
-            tier: mechanical
+              description edit after it, or for comments after it that do more than give what the
+              maintainer lacks.
+            tier: judged
             na_allowed: true
           - id: conduct.7
             text: >-
@@ -776,9 +780,9 @@ lenses:
               tracked or missing, hand edits to generated files, language branching outside an
               Engine Adapter, rule documents or fixtures in the wrong place or a structure exemption
               without its reason, engine behaviour without a Rust test, unrecorded grammar changes,
-              a rule shipped or promoted without its evidence in the pull request. Then against the
-              team-wide ones: a bug, a security issue or data loss on a path the change touches, or
-              a regression against main.
+              a rule shipped or promoted without its evidence in the pull request, each divergence
+              it declares checked included. Then against the team-wide ones: a bug, a security
+              issue or data loss on a path the change touches, or a regression against main.
             tier: judged
             bounded_failures: 0
           - id: repository_floor.3
