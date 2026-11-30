@@ -1004,9 +1004,13 @@ use rerail_blocks::vector::Vector;
             assert!(l.relocations > 0, "its addresses bound again");
             let ran = l.run();
             assert!(ran.dispatches > 0 && ran.groups > 0, "it ran: {ran:?}");
-            for d in l.compare(!w.exact_on(rerail_join_lab::Engine::Program)).unwrap() {
-                assert!(d.compared > 0 && d.differ == 0, "{}: the replay leaves what the launch left: {d:?}", w.dir.display());
+            // Each region it may write, as the launch left it; one it never touched (a lease no row reached: no page
+            // of it written) has nothing to compare, but the wave's outputs do.
+            let diffs = l.compare(!w.exact_on(rerail_join_lab::Engine::Program)).unwrap();
+            for d in &diffs {
+                assert!(d.differ == 0, "{}: the replay leaves what the launch left: {d:?}", w.dir.display());
             }
+            assert!(diffs.iter().any(|d| d.compared > 0), "{}: its outputs compared: {diffs:?}", w.dir.display());
             // Its runs' stratum, and what that stratum made: q's 300 seed rows and the 300 its step adds.
             let strata = crate::code_rule_dsl::logic::native::setfix::replay::records(&std::fs::read_to_string(dir.join("strata.txt")).expect("the strata's records"));
             for label in &w.labels {

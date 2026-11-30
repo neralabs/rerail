@@ -518,6 +518,9 @@ fn slot_of(s: &mut Vec<Option<shared::Pooled>>, slot: usize, bytes: usize) -> Re
 pub struct Held {
     _lease: Lease,
     pub buffer: Buffer,
+    /// The bytes a pooled lease was asked for (`new`'s), at most the buffer's: past them, its last user's bytes. None
+    /// for a buffer it keeps (a block's, a column's, a reservation's), whose bytes are its owner's.
+    asked: Option<usize>,
 }
 
 /// What keeps a held buffer's memory: a lease of the pool, a staged column whose shared buffer the device reads
@@ -532,32 +535,39 @@ impl Held {
     /// A block's own device buffer (`rerail_blocks::Block::device_buffer`), kept bound while `keep` (what holds the
     /// block) lives: the device reads the block where it is, nothing copied (decision 0325).
     pub fn kept(buffer: Buffer, keep: Box<dyn std::any::Any + Send + Sync>) -> Held {
-        Held { _lease: Lease::Kept(keep), buffer }
+        Held { _lease: Lease::Kept(keep), buffer, asked: None }
     }
 
     /// `kept`, holding the block by its own region too (`rerail_blocks::region::whole`, decision 0491 step 3): a
     /// kernel's bind of `buffer` pins that region, read or written as the kernel declares, so the block's frozenness
     /// and versions are its regions'.
     pub fn of_block(buffer: Buffer, region: rerail_blocks::region::Shared<u8>, keep: Box<dyn std::any::Any + Send + Sync>) -> Held {
-        Held { _lease: Lease::Kept(Box::new((keep, region))), buffer }
+        Held { _lease: Lease::Kept(Box::new((keep, region))), buffer, asked: None }
     }
 
     /// A buffer of at least `bytes` (its contents are a previous user's: every reader writes first).
     pub fn new(bytes: usize) -> Result<Held, String> {
         device()?;
-        Ok(Held::pooled(shared::lease_for_join(bytes, false)?))
+        Ok(Held::pooled(shared::lease_for_join(bytes, false)?, bytes))
     }
 
     /// A buffer of at least `bytes`, its first `bytes` zero.
     pub fn zeroed(bytes: usize) -> Result<Held, String> {
         device()?;
-        Ok(Held::pooled(shared::lease_for_join(bytes, true)?))
+        Ok(Held::pooled(shared::lease_for_join(bytes, true)?, bytes))
     }
 
     /// `lease`, held by its own ledger while it lives (`shared::Pooled`).
-    fn pooled(lease: shared::Pooled) -> Held {
+    fn pooled(lease: shared::Pooled, bytes: usize) -> Held {
         let buffer = bound_here(lease.device_buffer());
-        Held { _lease: Lease::Pooled(lease), buffer }
+        let asked = Some(bytes.min(buffer.length() as usize));
+        Held { _lease: Lease::Pooled(lease), buffer, asked }
+    }
+
+    /// The bytes a pooled lease was asked for, what its user writes and reads (the buffer's first, all mapped); none
+    /// for a buffer it keeps.
+    pub fn asked(&self) -> Option<usize> {
+        self.asked
     }
 
     /// A buffer holding `values`, written by the host.
@@ -1690,7 +1700,7 @@ impl Column {
         let rows = col.len();
         if let Some(p) = col.shared() {
             let buffer = p.device_buffer().clone();
-            return Ok(Column { buffer: Held { _lease: Lease::Col(col.clone()), buffer }, width: Width::W64, base: 0, bits: 64, rows });
+            return Ok(Column { buffer: Held { _lease: Lease::Col(col.clone()), buffer, asked: None }, width: Width::W64, base: 0, bits: 64, rows });
         }
         let buffer = Held::new((rows * 8).max(8))?;
         // SAFETY: the buffer holds `rows` longs, and nothing else refers to it yet.

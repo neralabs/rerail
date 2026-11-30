@@ -157,10 +157,26 @@ the CPU device inside their 1 s each (the first run after the kernels' change pa
 about 5.7 s a process, once).
 
 After the merge of the G13's `join_run` (a2cb01918a), on the CPU device, `a_launch_captured_names_its_shapes_and_regions`
-(unbound words again) and `an_index_past_a_full_directory_goes_in_a_block_beside` fail, as at 088d6999c0 (step 6,
-checked on that tree): the line above that both pass is stale from step 6 on. On the M1 Max no kernel is refused any
-more (the G13's 255), but 53 of device-metal's tests refuse in the scans' check ("record 0's word at 0 holds 0x15…, in
-no buffer the program binds"): a fault of this encoding the G13's refusal hid.
+(unbound words again) and `an_index_past_a_full_directory_goes_in_a_block_beside` failed, as at 088d6999c0 (step 6,
+checked on that tree): the line above that both pass was stale from step 6 on.
+
+- The capture's unbound words were a pooled lease's bytes past what this program wrote (a lease is not zeroed since
+  818ff222ab): its parameter block of 2,432 bytes in a lease of 16 KB, the words at 2,760 to 16,200 an earlier
+  program's. A pooled lease now knows the bytes it was asked for (`Held::asked`), and the capture keeps a hold and
+  the top that far, whole (the system's written pages are whole pages: a lease beginning inside a page another holds
+  was not found there); the unbound words are looked for in the program's own buffers alone, not a lease a job
+  reaches (another's, written as far as its owner wrote it). The test passes again; a region the launch never
+  touched has nothing to compare, so it holds every region equal and some compared.
+- The index test is open: the CPU device builds the index of `[0, 3]` (its 2,000 rows in 1,009 of 2,048 buckets), but
+  row 0 is not in the bucket the host's probe hashes its key to; `[0]` to `[3]`, `[0, 1]` and `[0, 2]` agree, and
+  the build's hash (`dedup_lanes::ix_keys_lanes`) is the host's arithmetic. It failed at 0737 already.
+
+On the M1 Max no kernel is refused any more (the G13's 255), but 53 of device-metal's tests refused in the scans'
+check ("record 0's word at 0 holds 0x15…, in no buffer the program binds"): a reservation for the device alone (a
+sort's rooms, its histogram among them) is a sparse buffer of private storage there, with no host address, which
+`Binds::new` skipped. On the M3 its device address is the host's, and the ledger found the block at it. Each is now
+bound by its reservation's own descriptor (`DeviceOnly`): device-metal 164 of 165 on the M1 Max, the one failing
+everywhere.
 
 Step 7's rule over the whole tree's `native/` runs in about 25 s on the M3 Max's CPU
 device, with three join programs' batches left undone and run on the CPU instead ("a join program left undone

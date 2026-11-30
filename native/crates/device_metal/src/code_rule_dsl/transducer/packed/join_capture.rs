@@ -100,6 +100,9 @@ struct Region {
     source: String,
     /// Whether the launch may write it: its bytes after it are kept too.
     written: bool,
+    /// Its bytes all mapped and all its user's (a pooled lease's asked bytes): kept whole, not as its written pages,
+    /// which the system finds by whole pages (a lease that begins inside a page another holds is not found there).
+    whole: bool,
 }
 
 impl Region {
@@ -110,6 +113,9 @@ impl Region {
 
     /// Its written pages' runs, as (offset, bytes).
     fn runs(&self) -> Vec<(usize, usize)> {
+        if self.whole {
+            return vec![(0, self.len)];
+        }
         rerail_blocks::mem::written_runs(self.base, self.len)
     }
 
@@ -135,8 +141,10 @@ pub(in crate::code_rule_dsl) struct Reached<'a> {
     pub(in crate::code_rule_dsl) typed: Vec<(&'static str, u64)>,
     /// The addresses its jobs reach (`Job::reach`): a word of its parameters (`hold`) that holds one is an address.
     pub(in crate::code_rule_dsl) reached: &'a [u64],
-    pub(in crate::code_rule_dsl) top: Option<&'a Buffer>,
-    pub(in crate::code_rule_dsl) holds: Vec<&'a Buffer>,
+    /// Its top, with the bytes its pooled lease was asked for (`Held::asked`).
+    pub(in crate::code_rule_dsl) top: Option<(&'a Buffer, Option<usize>)>,
+    /// Its own buffers, each with the bytes a pooled lease was asked for (`Held::asked`): past them, its last user's.
+    pub(in crate::code_rule_dsl) holds: Vec<(&'a Buffer, Option<usize>)>,
     pub(in crate::code_rule_dsl) text: Option<&'a Buffer>,
     pub(in crate::code_rule_dsl) table: Option<&'a Buffer>,
     /// Blocks and leases its jobs reach by address, each with whether it is written.
@@ -264,7 +272,7 @@ const DIR_RUN: usize = std::mem::offset_of!(rerail_blocks::atoms::DirEntry, run)
 fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {
     let name = format!("r{n}");
     if p.kind == 0 {
-        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w });
+        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, whole: false });
     }
     // Its used bytes: its top, or past it where it was laid out by its own writes, not bumped (an atoms block's
     // directory and atoms: its top its header's), to its last written page.
@@ -281,12 +289,13 @@ fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n
             source
         }
     };
-    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w })
+    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, whole: false })
 }
 
-/// A buffer of the program's own as a region (`<name>.zst`), once.
-fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer) {
-    let (base, mut len) = (b.contents() as usize, b.length() as usize);
+/// A buffer of the program's own as a region (`<name>.zst`), once. A pooled lease's, its `asked` bytes, kept whole
+/// (all mapped; past them its last user's bytes, which no launch of this program reads); another's, its written pages.
+fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer, asked: Option<usize>) {
+    let (base, mut len) = (b.contents() as usize, asked.map_or(b.length() as usize, |n| n.min(b.length() as usize)));
     // The CPU device's table of bases is the host's (decision 0740), reserved for every descriptor: the words of
     // those taken so far.
     if role == "bases" {
@@ -297,7 +306,7 @@ fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer) 
     }
     let dev = b.device_address().map_or(base, |a| a as usize);
     // address (0740): a capture's own note of the buffer's device range, to find a word's region; no device reads it
-    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true });
+    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true, whole: asked.is_some() });
 }
 
 /// The region whose device range holds `a`.
@@ -316,19 +325,19 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     rerail_blocks::mapped::make_folder(&cfg.dir.join("blocks"))?;
     let mut regions: Vec<Region> = Vec::new();
     for (role, b) in reach.binds {
-        own(&mut regions, role.to_owned(), role, b);
+        own(&mut regions, role.to_owned(), role, b, None);
     }
-    if let Some(t) = reach.top {
-        own(&mut regions, "top".into(), "top", t);
+    if let Some((t, asked)) = reach.top {
+        own(&mut regions, "top".into(), "top", t, asked);
     }
-    for (i, h) in reach.holds.iter().enumerate() {
-        own(&mut regions, format!("hold{i}"), "hold", h);
+    for (i, &(h, asked)) in reach.holds.iter().enumerate() {
+        own(&mut regions, format!("hold{i}"), "hold", h, asked);
     }
     if let Some(t) = reach.text {
-        own(&mut regions, "text".into(), "text", t);
+        own(&mut regions, "text".into(), "text", t, None);
     }
     if let Some(t) = reach.table {
-        own(&mut regions, "table".into(), "table", t);
+        own(&mut regions, "table".into(), "table", t, None);
     }
     // Its words that hold addresses (region, offset): its table of bases's (decision 0737), where every reference its
     // records hold resolves. No other word is read as one: a pair of 32-bit values may look like an address inside a
@@ -492,15 +501,18 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
             }
         }
     }
-    // Words inside a region of its own or a lease (at most 64 MB: not a reservation, whose range a pair of 32-bit
-    // values may fall in) that are not bound again: an address its encoding wrote without naming it (`Job::names`),
-    // which a replay would read or write in the engine's memory. A capture holds none. Not the table of bases': its
-    // address words are its descriptors' (`typed`), the rest a lease's bytes no launch reads (decision 0740).
+    // Words of a region of its own that point inside a region of its own or a lease (at most 64 MB: not a
+    // reservation, whose range a pair of 32-bit values may fall in) and are not bound again: an address its encoding
+    // wrote without naming it (`Job::names`), which a replay would read or write in the engine's memory. A capture
+    // holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as
+    // its owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads. Not the
+    // table of bases': its address words are its descriptors' (`typed`), the rest a lease's bytes no launch reads
+    // (decision 0740).
     let bound: std::collections::HashSet<(usize, usize)> = refs.iter().copied().collect();
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
     let mut unbound_in: Vec<(usize, usize, u64, Vec<usize>)> = Vec::new();
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts" && r.role != "bases") {
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "lease" && r.role != "text" && r.role != "counts" && r.role != "bases") {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);
