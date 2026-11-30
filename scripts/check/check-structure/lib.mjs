@@ -149,6 +149,15 @@ export function isPackRerailFile(path) {
   return /^packs\/[^/]+\/rules\/.+\.rerail$/u.test(path);
 }
 
+/**
+ * The JSON original of a shipped `.rerail` rule, `docs/rule-syntax/packs/<pack>/originals/<id>.json`: the rule document
+ * the pack shipped before its translation replaced it, kept for the translation suite's proof
+ * (scripts/ship/translations.ts), shipped by no pack and loaded as no rule set.
+ */
+export function isTranslationOriginal(path) {
+  return /^docs\/rule-syntax\/packs\/[^/]+\/originals\/[^/]+\.json$/u.test(path);
+}
+
 /** A rule document: a JSON object whose `format` is rerail.policy/v1, or a conversation rule. */
 export function isRuleDoc(repo, path) {
   if (!path.endsWith(".json")) return false;

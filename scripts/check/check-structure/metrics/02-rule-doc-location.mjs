@@ -13,9 +13,11 @@
 // Exemption `pack-test-data`: under `packs/<id>/upstream/` a rule document is pack test data (a recorded corpus, or one
 // in a publish request on its way to S3), never a rule set the engine loads.
 // Exemption `kept-records` (the `.rerail` workbench and the design notes, kept in git as they are:
-// docs/repository-structure.md, "Kept as they are"), each path with its reason in KEPT_RECORDS below.
+// docs/repository-structure.md, "Kept as they are"), each path with its reason in KEPT_RECORDS below, and the JSON
+// originals of the shipped packs' `.rerail` rules, `docs/rule-syntax/packs/<pack>/originals/` (lib.mjs
+// `isTranslationOriginal`): the rule documents the packs shipped before, kept for the translation suite's proof.
 
-import { finding, isRuleDoc, sortFindings } from "../lib.mjs";
+import { finding, isRuleDoc, isTranslationOriginal, sortFindings } from "../lib.mjs";
 
 export const id = 2;
 export const title = "Rule docs outside `packs/*/{rules,candidates}`";
@@ -30,7 +32,7 @@ const KEPT_RECORDS = new Map([
 ]);
 
 function isKeptRecord(path) {
-  return [...KEPT_RECORDS.keys()].some((kept) => (kept.endsWith("/") ? path.startsWith(kept) : path === kept));
+  return isTranslationOriginal(path) || [...KEPT_RECORDS.keys()].some((kept) => (kept.endsWith("/") ? path.startsWith(kept) : path === kept));
 }
 
 function isTestInput(path) {

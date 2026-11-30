@@ -120,8 +120,19 @@ export const GROUPS = {
     // The suite, and what product-run.ts imports at run time from the checkout it is given (src/engine/index.ts,
     // conformance/engine.ts and the runner): the product's path, which esbuild cannot follow from a computed import.
     entries: ["scripts/ship/translations.ts", "scripts/ship/product-run.ts", "src/engine/index.ts", "conformance/engine.ts", "conformance/languages/runner.ts"],
-    // The pack's rules, examples and declaration, the corpora pins, the engine's crate.
-    reads: ["packs/rerail/pack.json", "docs/rule-syntax/packs/rerail/equivalence.json", "scripts/ship/corpora.json", "native/Cargo.toml", "languages/python.json", "tsconfig.json"],
+    // The pack's rules (a .rerail rule and its parts, the JSON original it replaced), examples and declaration, the
+    // corpora pins, the engine's crate.
+    reads: [
+      "packs/rerail/pack.json",
+      "packs/rerail/rules/rerail-generator-placement.rerail",
+      "packs/rerail/rules/rerail-generator-placement.php.rerail",
+      "docs/rule-syntax/packs/rerail/originals/rerail-generator-placement.json",
+      "docs/rule-syntax/packs/rerail/equivalence.json",
+      "scripts/ship/corpora.json",
+      "native/Cargo.toml",
+      "languages/python.json",
+      "tsconfig.json",
+    ],
   },
 };
 
