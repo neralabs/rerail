@@ -2,7 +2,9 @@
 .description "Don't negate the left operand of in or instanceof in JavaScript; negate the whole parenthesized check, since the operator applies to the negated value."
 .language typescript
 .mode steer
-.scope include "**/*"
+// JavaScript files only, as the JSON port: TypeScript's compiler reports these (typescript-eslint's
+// eslint-recommended config turns the rule off for TypeScript files).
+.scope include "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
 
 // ESLint's no-unsafe-negation: `!` binds tighter than `in` and `instanceof`, so `!key in obj` is
 // `(!key) in obj`, a test of "true" or "false" as a key. Reported at the negation.
