@@ -1032,17 +1032,21 @@ impl ClDevice {
     }
 
     /// The most threads one threadgroup barrier spans in the kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
-    /// with emulated SIMD groups of more than one lane, one SIMD group, so the emulation's exchange (the threadgroup's
-    /// barrier) is the group's own; else 256. `RERAIL_MAX_BARRIER_WIDTH=N` asks for N: a power of two from the SIMD
-    /// width to 256.
+    /// with emulated SIMD groups of more than one lane, one SIMD group, always: the emulation's exchange is the
+    /// threadgroup's barrier, and the join program's text stages run a SIMD group a row, each group on its own path
+    /// (`row_strjoin`, `row_text_one`), so a threadgroup of more than one group would pair their barriers wrongly.
+    /// Else 256. `RERAIL_MAX_BARRIER_WIDTH=N` asks for N: a power of two from the SIMD width to 256, and with the
+    /// emulation only its width.
     pub fn max_barrier_width(&self) -> u32 {
         let width = self.0.width;
+        let emulated = self.0.groups == Groups::Emulated && width > 1;
         if let Ok(v) = std::env::var("RERAIL_MAX_BARRIER_WIDTH") {
             let n: u32 = v.parse().unwrap_or_else(|_| panic!("RERAIL_MAX_BARRIER_WIDTH={v}: a number"));
             assert!(n.is_power_of_two() && n >= width && n <= 256, "RERAIL_MAX_BARRIER_WIDTH={n}: a power of two from the SIMD width ({width}) to 256");
+            assert!(!emulated || n == width, "RERAIL_MAX_BARRIER_WIDTH={n}: the emulated SIMD group's threadgroup is one SIMD group ({width})");
             return n;
         }
-        if self.0.groups == Groups::Emulated && width > 1 { width } else { 256 }
+        if emulated { width } else { 256 }
     }
 
     pub fn new_shared_event(&self) -> ClSharedEvent {

@@ -942,8 +942,20 @@ barriers were placed where the lanes did not all reach them. Every SIMD-group op
 those two, so each barrier pair is now one function's, which every operation calls.
 
 On the GB10's OpenCL with the emulation (`RERAIL_OPENCL_SUBGROUPS=0`): the join program 16 of 16 in three runs in a
-row, at its default width (32) and at 256; `rerail-accel-gpu` 23 of 23. The join program's 16 tests took 3.18 s,
+row, at its default width (32), and at 256 before that width was refused (below); `rerail-accel-gpu` 23 of 23. The join program's 16 tests took 3.18 s,
 against NVIDIA's warps' 2.80 s; the index test that hung for 11.3 s took 0.35 s. The emulation's default width stays
 32: at 256 a threadgroup holds 8 SIMD groups, and `row_strjoin`'s groups past its rows return before their
 exchanges (above), which these tests do not reach.
+
+That width is now the emulation's only one. The join program's text stages (`row_strjoin`, `row_text_one`) run a
+SIMD group a row, each group on its own path: past its rows it returns, and over a row it walks that row's
+candidates or bytes, with exchanges inside, or leaves early. Each group's exchanges are its own on every backend
+whose SIMD group is the device's (Metal, CUDA, HIP, NVIDIA's warps, sub-groups), and so they are written. The
+emulation's exchange is the threadgroup's barrier, so a threadgroup of several groups would pair different groups'
+barriers. Making the stages threadgroup-uniform would put every group through every exchange of the widest row, on
+every backend, for a shape no device needs. So the emulation's threadgroup is one SIMD group: `UKL_MAX_BARRIER_WIDTH`
+defaults to `UKL_SIMD_WIDTH` under it (ukl/backend.h), its headers do not build at another (`#error`), and the host
+refuses `RERAIL_MAX_BARRIER_WIDTH` at another (`max_barrier_width`). On the GB10's OpenCL: the join program 16 of 16
+emulated and on the warps, `RERAIL_MAX_BARRIER_WIDTH=256` emulated refused with its message, the ukl crate's OpenCL
+headers' checks 4 of 4.
 
