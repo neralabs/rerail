@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 62
+VERSION = 68
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -494,7 +494,7 @@ def fresh_inode(path):
         log(f"fresh_inode: {path} kept as written: {e}")
 
 
-def same_in_every_checkout(args, out_dir, crate):
+def same_in_every_checkout(args, out_dir, crate, checkout=None):
     """Arguments that keep what rustc links (a proc macro's dylib, a build script, the engine's cdylib)
     free of its checkout's and target directory's paths: its install name and the debug map's paths
     to the objects it links. The farm's sccache caches these (`SCCACHE_CACHE_LINKED`), and every crate
@@ -507,7 +507,7 @@ def same_in_every_checkout(args, out_dir, crate):
     target = os.path.dirname(os.path.dirname(os.path.abspath(out_dir)))
     # Paths in its metadata and its crate hash, such as a build script's OUT_DIR that it includes.
     # rustc applies the last prefix that matches: the target directory may be inside the checkout.
-    checkout = checkout_of(os.getcwd())
+    checkout = checkout or checkout_of(os.getcwd())
     out = ["--remap-path-prefix", f"{checkout}=/rerail-farm/checkout"] if checkout else []
     out += ["--remap-path-prefix", f"{target}=/rerail-farm/target"]
     # ld64's own flags: a macOS link only (cargo-linux's links are lld's, for Linux).
@@ -1933,7 +1933,118 @@ def on_host(script):
     """The command that runs this farm's `script` (remote-rustc, farm-agent) on a host: its text goes
     with the command, so a host needs nothing installed and a cleaned one still works."""
     here = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
-    return "exec /usr/bin/python3 -u -c " + shlex.quote(open(here).read())
+    # Compressed (farm 68): a host's shell takes the command as one argument, at most 128 KB on
+    # Linux, and the agent with a command's job came to 117 KB.
+    import base64, zlib
+    z = base64.b64encode(zlib.compress(open(here, "rb").read(), 9)).decode()
+    boot = f"import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('{z}')),{script!r},'exec'))"
+    return "exec /usr/bin/python3 -u -c " + shlex.quote(boot)
+
+
+# ---- A host's own shared cache (farm 68; README, "A host's compile cache")
+#
+# A host's test-remote builds go through its own sccache, the farm's patched one, with the host's
+# copies of every worktree as its basedirs: a checkout's first command there, or one after its target
+# was pruned, takes the crates any checkout compiled there before (cold, the engine's tests took about
+# 400 s on the M3). The wrapper is this machine's (`wrapper`), its functions sent as they are
+# (`host_tool_text`): a crate edited in the last 2 hours compiles incrementally outside the cache, and a
+# miss compiles incrementally too.
+HOST_CACHE_PORT = "4229"
+HOST_CACHE_GB = 30
+
+
+def host_wrapper(rustc, args):
+    """cargo's RUSTC_WRAPPER for a test-remote command on a host (farm-agent's `exec` sets it with
+    RERAIL_FARM_HOST_DIR, the farm's directory there, and SCCACHE_BASEDIRS, the copies of the
+    worktrees). cargo's probes run as they are."""
+    here = os.environ["RERAIL_FARM_HOST_DIR"]
+    sccache = os.path.join(here, "bin", "sccache")
+    crate = value(args, "--crate-name")
+    dirs = [d for d in os.environ.get("SCCACHE_BASEDIRS", "").split(":") if d]
+    cwd = os.getcwd()
+    inside = [d for d in dirs if cwd == d or cwd.startswith(d + os.sep)]
+    if crate in (None, "___") or not os.path.exists(sccache) or \
+            any(a == "--print" or a.startswith("--print=") for a in args):
+        os.execv(rustc, [rustc] + args)
+    env = dict(os.environ)
+    out_dir = value(args, "--out-dir")
+    args = args + same_in_every_checkout(args, out_dir, crate, max(inside, key=len) if inside else None)
+    stripped, inc = without_incremental(args)
+    if inc is not None:
+        marker = os.path.join(here, "hot", key(out_dir or ""), crate + (codegen(args, "extra-filename") or ""))
+        try:
+            hot = time.time() - os.stat(marker).st_mtime < HOT_SECONDS
+        except OSError:
+            hot = False
+        if hot:
+            try:
+                os.utime(marker)
+            except OSError:
+                pass
+            lead = args[:1] if args and os.path.basename(args[0]).startswith("rustc") else []
+            os.execv(rustc, [rustc] + lead + sccache_remaps(cwd, out_dir, set(dirs)) + args[len(lead):])
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        env["RERAIL_FARM_INCREMENTAL"] = inc
+        env["RERAIL_FARM_HOT"] = marker
+        args = stripped
+    for k in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"):
+        env.pop(k, None)
+    shim_rustc = host_shim(here, rustc)
+    if sys.platform != "darwin" and "bin" in linked_types(args) and out_dir:
+        code = subprocess.run([sccache, shim_rustc] + args, env=env, close_fds=False).returncode
+        if code == 0:
+            fresh_inode(os.path.join(out_dir, crate + (codegen(args, "extra-filename") or "")))
+        sys.exit(code)
+    os.execve(sccache, [sccache, shim_rustc] + args, env)
+
+
+def host_shim(here, rustc):
+    """The compiler a host's sccache is given for `rustc` (`shim`'s, in the host's farm directory)."""
+    real = os.path.realpath(rustc)
+    d = os.path.join(here, "bin", "shims", key(f"{real}:{os.stat(real).st_mtime_ns}"))
+    path = os.path.join(d, "rustc")
+    if not os.path.exists(path):
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "real.tmp"), "w").write(rustc)
+        os.replace(os.path.join(d, "real.tmp"), os.path.join(d, "real"))
+        try:
+            os.symlink(os.path.join(here, "bin", "rustc-wrapper"), path)
+        except FileExistsError:
+            pass
+    return path
+
+
+def host_miss(argv0, args):
+    """The compiler a host's sccache runs (its shim): rustc, and on a miss of a crate cargo compiles
+    incrementally, incrementally (its state then starts the next edit), the crate marked hot."""
+    rustc = open(os.path.join(os.path.dirname(argv0), "real")).read().strip()
+    for k in ("MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS"):
+        os.environ.pop(k, None)
+    inc = os.environ.pop("RERAIL_FARM_INCREMENTAL", None)
+    marker = os.environ.pop("RERAIL_FARM_HOT", None)
+    compile_ = value(args, "--crate-name") is not None and "link" in emits(args) and \
+        not any(a == "--print" or a.startswith("--print=") for a in args)
+    if compile_ and inc:
+        if marker:
+            open(marker, "w").close()
+        args = args + ["-C", f"incremental={inc}"]
+    os.execv(rustc, [rustc] + args)
+
+
+def host_tool_text():
+    """The host's `rustc-wrapper`: one script, cargo's wrapper and (run as a shim's `rustc`) the
+    compiler sccache runs, from this file's own functions."""
+    import inspect
+    parts = [value, values, codegen, without_incremental, emits, linked_types, key, same_in_every_checkout,
+             sccache_remaps, fresh_inode, host_wrapper, host_shim, host_miss]
+    head = ("#!/usr/bin/python3\n\"\"\"The farm's compile cache on a host (farm.py, host_wrapper; written by farm-agent).\"\"\"\n"
+            "import hashlib, os, shutil, subprocess, sys, time\n"
+            f"HOT_SECONDS = {HOT_SECONDS}\nLINKED = {sorted(LINKED)!r}\nLINKED = set(LINKED)\n"
+            "def checkout_of(path):\n    return None\n"
+            "def log(message):\n    sys.stderr.write(f'rerail-farm: {message}\\n')\n")
+    main = ("\nif os.path.basename(sys.argv[0]) == 'rustc':\n    host_miss(sys.argv[0], sys.argv[1:])\n"
+            "else:\n    host_wrapper(sys.argv[1], sys.argv[2:])\n")
+    return head + "\n\n".join(inspect.getsource(f) for f in parts) + main
 
 
 def agent_exec(job):
@@ -1948,6 +2059,9 @@ def agent_exec(job):
         # A Mac host's GPU watchdog: the agent starts it (farm-agent, `ensure_gpu_guard`).
         job = dict(job, gpu_guard=open(guard).read())
     job.setdefault("max_target_gb", config()["max_target_gb"])
+    import base64, zlib
+    job = {k: "z:" + base64.b64encode(zlib.compress(v.encode(), 9)).decode()
+           if k in ("cleaner", "gpu_guard", "host_tool") and isinstance(v, str) else v for k, v in job.items()}
     return on_host("farm-agent") + " exec " + shlex.quote(json.dumps(job))
 
 

@@ -62,7 +62,8 @@ instead, and only that run's output is shown.
 | `bench` | the compile benchmark: a clean `gix` build at 1, 4 and 8 jobs and at its own cores on each host, kept in the farm's state for `status` ("How fast each host compiles") |
 | `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, jobs, reachability, round trip, traffic ("Dashboard") |
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
-| `free-local` | this Mac's disk floor: Rerail's least recently built builds go under `local_min_free_gb` |
+| `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
+| `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
 | `host-privacy` | keeps the farm's files on the hosts out of Time Machine, and (`--spotlight`, with sudo) Spotlight |
 | `setup` | installs all of it here, the machine's cargo configuration, a configuration to fill in, and the toolchain on each host |
 | `cargo-config` | writes the farm's part of `~/.cargo/config.toml` (`--check` reports) |
@@ -461,6 +462,22 @@ about 70 s (31 s for the start, then ssh); the first checkout sent through the t
 then about 1 s; a command 3 s warm. When `gcloud`'s sign-in has expired its state is unknown and
 nothing starts it: `gcloud auth login` brings it back.
 
+**An EC2 instance** (`"kind": "ec2"`, with `"vm"` its instance id, `"region"`, and `"profile"` when
+not the default; farm 67) is the same through this Mac's `aws`: `ec2 start-instances` and
+`stop-instances`, each waited for. ssh reaches it through an EC2 Instance Connect Endpoint (a
+`ProxyCommand` of `aws ec2-instance-connect open-tunnel --instance-id ID`), whose security group
+is the only one the instance's lets in, so no port is open to the internet. EC2 has no limit on an
+on-demand instance's run as GCE has, so what the provider holds is set before each start
+instead: an OS shutdown stops it (never terminates it), and a CloudWatch alarm stops it once its CPU
+has idled under 2% for 30 minutes (its EC2 action needs no role). The run's `max_hours` is the
+watcher's and the drop-dead switch's, which powers the VM off at that uptime as well (below; on GCE
+too). AWS's sign-in expires as gcloud's does: `aws login` brings it back.
+
+**A GPU's counters.** At each start of a cloud guest with an NVIDIA driver, the farm sets the driver's
+`NVreg_RestrictProfilingToAdminUsers=0` (`/etc/modprobe.d`) and loads the driver again with it while
+nothing but `nvidia-persistenced` holds the GPU (`GPU_COUNTERS`): `ncu` and `nsys` then read the
+counters as the farm's user, where they failed with ERR_NVGPUCTRPERM (2026-11-30, on the V100).
+
 #### Cloud cost
 
 A cloud guest bills while it runs, so four things keep that known and bounded (2026-11-20):
@@ -481,7 +498,7 @@ A cloud guest bills while it runs, so four things keep that known and bounded (2
   a systemd timer, run every minute. The VM powers itself off (a stop: the machine's billing ends,
   its disk stays) once the farm's heartbeat file has not been touched for `deadman_minutes`. The
   watcher touches it every minute, so a VM outlives the Mac that runs it (a crash, a closed lid,
-  the network gone) by half an hour at most. Tested on 2026-11-20: fired by hand, the VM stopped,
+  the network gone) by half an hour at most, and it powers off at `max_hours` of uptime whatever the heartbeat. Tested on 2026-11-20: fired by hand, the VM stopped,
   the provider reported it stopped, and the watcher closed the ledger and said so.
 - **The user told.** A notification on this Mac at every cloud start and stop, the farm's own or
   not, and each hour a guest started outside the farm runs over budget. The dashboard's header
@@ -576,6 +593,49 @@ A file the mirror writes there has the time of the write as its mtime, not this 
 cargo on the host (`test-remote`) then rebuilds what a file changed, however late the file
 arrived and however old its mtime here. The file keeps this machine's mtime and size in an
 extended attribute, and the mirror compares those.
+
+A command's target directory there is its checkout's, and only its checkout's workspace builds in
+it (farm 66). cargo names a workspace crate, and keys its fingerprint, by its path relative to the
+workspace root, so a second workspace in the same target directory (an A/B's old tree sent with
+`--tree tmp/old` and built with `cd ../tmp/old/native && cargo test`) replaces the checkout's
+crates under the same file names. The checkout's next build then takes the other's crate as fresh
+whenever its own sources are older than that build: on 2026-11-29 the M3 linked an old tree's
+`rerail-ukl-rust`, and two tests failed on its constant. The agent puts a `cargo` of its own first on
+the command's PATH (`CARGO_SHIM`), which builds any other workspace in `ws-<key of its root>` inside
+the command's target directory: under its lock, cleaned with it. A `CARGO_TARGET_DIR` the command
+sets itself is left as it is.
+
+### A host's compile cache
+
+A `test-remote` command builds on the host itself, not through this Mac's cache. Until farm 68 it
+built with no cache at all (`RUSTC_WRAPPER=""`, since this Mac's wrapper is this Mac's): a checkout's
+first command on a host, a new worktree's, or one after the cleaner pruned its target directory,
+compiled the whole tree there, about 400 s for the engine's tests on the M3, though another
+checkout had built the same crates there an hour before.
+
+Now each host has a shared cache of its own: the farm's patched sccache (`host-sccache` installs it,
+`setup` runs that), its server on port 4229 apart from any sccache of the host's owner, its cache in
+the farm's directory there (`sccache-cache`), at most 30 GB or a tenth of the host's disk, whichever is
+less, least recently used entries going first. The job carries the wrapper (`farm.host_wrapper` and
+the functions it uses, sent as they are, written to `bin/rustc-wrapper`) and this Mac's worktrees;
+the agent makes their copies under the root the server's basedirs, and restarts the server when a
+worktree is new to it. The wrapper keeps a crate's outputs the same in every checkout as this Mac's
+does (`same_in_every_checkout`, the basedirs' remaps), so a crate one checkout compiled is a hit in
+every other. A crate being edited compiles as here: a miss compiles incrementally, the crate is
+then hot for 2 hours, and a hot crate compiles incrementally outside the cache, with the remaps
+sccache would pass, so its incremental state stays valid. A host without the installed sccache
+builds as before, without a cache; a guest stopped at `setup` gets it at the next `setup` that finds
+it running.
+
+A Mac host takes this Mac's sccache. A Linux host takes one built from the same commit and patches
+without sccache's default features (a local disk cache needs no cloud backend), once per
+architecture on a host of it, kept here in the installed farm's `host-sccache/linux-<arch>`, and sent
+to the others. An install is stamped with the source's key, and a host is sent another only when
+the patches or the commit change.
+
+The agent and a job's large texts (the cleaner, the GPU watchdog, the wrapper) go compressed: a
+Linux host's shell takes the command as one argument of at most 128 KB, and with the wrapper the
+command came to 117 KB.
 
 ### The hosts' backups and indexing
 
@@ -719,12 +779,16 @@ hosts had a floor already (their agent's `free`); this Mac has one since farm 35
 
 - Every Rerail build records its target directory (`farm.record`, in the farm's `targets/`) and,
   at most every 2 minutes across all builds, looks at the free disk (`guard_disk`).
-- Under `local_min_free_gb` (default 200 GB) it starts `free-local`, which removes Rerail's
-  builds until 100 GB more is free, the least recently built targets first, in stages:
+- Under `local_min_free_gb` (default 200 GB) it starts `free-local`. It first empties the trash:
+  what agents moved into `/tmp/ai-trash` (where they move what they delete) over 2 hours ago,
+  oldest first (farm 65; it held 165 GB of moved targets when this Mac fell to 1 GB free on
+  2026-11-28). Then it removes Rerail's builds until 100 GB more is free, the least recently built
+  targets first, in stages:
   incremental state of targets not built for 30 minutes; profiles but `debug` (`profiling`,
   `release`, other triples) not built for 2 hours; whole targets not built for 12 hours.
 - Never a profile a cargo build runs in (its `.cargo-lock`), and only directories of Rerail
-  checkouts' targets the farm saw a build in: no other project's data, no scratch, no store.
+  checkouts' targets the farm saw a build in, and the trash: no other project's data, no scratch,
+  no store.
 - Each removal is logged (`free-local.log` in the farm's state) and a notification says what
   went. When Rerail's builds are not what fills the disk, the notification says so.
 
