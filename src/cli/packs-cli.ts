@@ -9,9 +9,10 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { shellWord } from "../engine/command-line.js";
+import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
-import { checkoutStatus, lookupCheckout } from "../engine/catalog/repository-registry.js";
+import { checkoutStatus, lookupCheckout, lookupCheckoutAt } from "../engine/catalog/repository-registry.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
@@ -393,29 +394,57 @@ function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded
 /** Checkouts of one repository, the first named for it: at least one. */
 type RepositoryCheckouts = readonly [CheckoutContext, ...CheckoutContext[]];
 
+/** A Git repository Rerail does not know, its top folder `root`, holding `folders`, the folders packs came from. */
+interface UnknownRepository {
+  readonly root: string;
+  readonly folders: readonly string[];
+}
+
 /**
  * Where `addInDatabase` put packs: a repository, with its checkouts the packs came from, what `addPacksTo` did there
- * and, when the command does not run in it, the pack folders it is the repository of; or the packs it could put nowhere.
+ * and, when the command does not run in it, the pack folders it is the repository of; or the packs it could put nowhere,
+ * with the Git repository Rerail does not know that holds their folders, when one does.
  */
 type Placement =
   | { readonly checkouts: RepositoryCheckouts; readonly added: CheckoutPacksAdded | AgentRefused; readonly folders?: readonly string[] }
-  | { readonly unplaced: readonly string[] };
+  | { readonly unplaced: readonly string[]; readonly repository?: UnknownRepository };
+
+/** What holds a pack's folder: a checkout Rerail knows, or the top folder of a Git repository it does not. */
+type Holder = { readonly checkout: CheckoutContext } | { readonly root: string };
 
 /**
- * The checkout Rerail knows that holds `path`. Inside Git that is the checkout Git places it in. Outside Git
- * `lookupCheckout` takes a folder for its own checkout, so the nearest parent folder Rerail recorded as one holds it.
+ * What holds `path`. Inside Git that is the checkout Git places it in, known to Rerail or not: a folder in a clone or
+ * submodule Rerail does not know is that repository's, never the one around it. Outside Git `lookupCheckout` takes a
+ * folder for its own checkout, so the nearest parent folder Rerail recorded as one holds it, up to the first folder Git
+ * places. Nothing holds a folder outside every checkout, nor one Git gave no answer for: no parent is taken in its place.
  */
-function checkoutHolding(database: RerailDatabase, path: string): CheckoutContext | undefined {
+function checkoutHolding(database: RerailDatabase, path: string): Holder | undefined {
   for (let folder = path; ; folder = dirname(folder)) {
-    const checkout = lookupCheckout(database, folder);
-    if (checkout !== undefined || dirname(folder) === folder) return checkout;
+    const location = repositoryIdentityLocation(folder);
+    if (location.unanswered !== undefined) return undefined;
+    const checkout = lookupCheckoutAt(database, location);
+    if (checkout !== undefined) return { checkout };
+    if (location.git) return { root: location.workspaceRoot };
+    if (dirname(folder) === folder) return undefined;
   }
 }
 
-/** The checkout Rerail knows that holds the folder `pack` came from, with that folder; undefined for a pack from npm or a folder outside one. */
-function holdingCheckout(database: RerailDatabase, { folder }: NamedPack): { checkout: CheckoutContext; folder: string } | undefined {
-  const checkout = folder === undefined ? undefined : checkoutHolding(database, folder);
-  return checkout === undefined || folder === undefined ? undefined : { checkout, folder };
+/** Whether Git is installed: without it, as for `lookupCheckout`, no folder is placed in a checkout. */
+function gitInstalled(): boolean {
+  try {
+    gitExecutable();
+    return true;
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return false;
+    throw error;
+  }
+}
+
+/** What holds the folder `pack` came from (`checkoutHolding`), with that folder; undefined for a pack from npm or a folder nothing holds. */
+function holdingOf(database: RerailDatabase, { folder }: NamedPack): (Holder & { readonly folder: string }) | undefined {
+  if (folder === undefined || !gitInstalled()) return undefined;
+  const holder = checkoutHolding(database, folder);
+  return holder === undefined ? undefined : { ...holder, folder };
 }
 
 /** The packs `placeByFolder` adds to one repository: the checkouts and folders they came from, and their ids. */
@@ -436,27 +465,35 @@ function withPack(group: RepositoryGroup | undefined, { checkout, folder }: { ch
   };
 }
 
+/** The packs a Git repository Rerail does not know holds, `held`, with pack `id` from `folder` added: each folder once. */
+function withUnknownPack(held: { folders: readonly string[]; ids: readonly string[] } | undefined, folder: string, id: string): { folders: readonly string[]; ids: readonly string[] } {
+  const folders = held?.folders ?? [];
+  return { folders: folders.includes(folder) ? folders : [...folders, folder], ids: [...(held?.ids ?? []), id] };
+}
+
 /**
  * Adds each of `packs` to the repository of the checkout holding the folder it came from, for when the command runs in
- * no checkout Rerail knows: a pack kept in a repository is that repository's. Packs from npm, and those from a folder
- * outside such a checkout, are unplaced.
+ * no checkout Rerail knows: a pack kept in a repository is that repository's. Packs from npm, from a Git repository
+ * Rerail does not know, and from a folder outside every checkout are unplaced. Every repository is written in one
+ * transaction, so a failure adds the packs to none of them.
  */
 function placeByFolder(database: RerailDatabase, packs: readonly NamedPack[], session: AgentSession | undefined): Placement[] {
   // By repository, so packs kept in two worktrees of one are added together: from a coding agent's session the second
   // would otherwise meet the set-up repository the first just made.
   const held = new Map<string, RepositoryGroup>();
+  const unknown = new Map<string, { folders: readonly string[]; ids: readonly string[] }>();
   const unplaced: string[] = [];
   for (const pack of packs) {
-    const holding = holdingCheckout(database, pack);
-    if (holding === undefined) {
-      unplaced.push(pack.id);
-      continue;
-    }
-    const key = holding.checkout.repositoryKey;
-    held.set(key, withPack(held.get(key), holding, pack.id));
+    const holding = holdingOf(database, pack);
+    if (holding === undefined) unplaced.push(pack.id);
+    else if ("root" in holding) unknown.set(holding.root, withUnknownPack(unknown.get(holding.root), holding.folder, pack.id));
+    else held.set(holding.checkout.repositoryKey, withPack(held.get(holding.checkout.repositoryKey), holding, pack.id));
   }
+  const added = held.size === 0 ? [] : database.transaction(() => [...held.values()].map(({ checkouts, folders, ids }): Placement =>
+    ({ checkouts, added: addPacksTo(database, checkouts[0], ids, session), folders })), { behavior: "immediate" });
   return [
-    ...[...held.values()].map(({ checkouts, folders, ids }): Placement => ({ checkouts, added: addPacksTo(database, checkouts[0], ids, session), folders })),
+    ...added,
+    ...[...unknown].map(([root, { folders, ids }]): Placement => ({ unplaced: ids, repository: { root, folders } })),
     ...(unplaced.length === 0 ? [] : [{ unplaced }]),
   ];
 }
@@ -483,6 +520,15 @@ function unknownLine(cwd: string, ids?: readonly string[]): string {
     + "Run `rerail packs add` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).";
 }
 
+/**
+ * Why `rerail packs add` added packs `ids` to no repository: Git repository `root` holds their `folders`, and Rerail
+ * does not know it.
+ */
+function unknownRepositoryLine(ids: readonly string[], { root, folders }: UnknownRepository): string {
+  return `Not added to a repository: ${ids.map(clean).join(", ")}: ${folders.map(clean).join(" and ")} ${folders.length === 1 ? "is" : "are"} in ${clean(root)}, `
+    + "a Git repository Rerail does not know. Start Rerail there with `rerail start`, which sets it up, then run `rerail packs add` in it.";
+}
+
 /** Why `rerail packs add` added nothing after installing: the database's `error`, and what adds the pack then. */
 function notAddedProblem(error: unknown): string {
   return `Not added to a repository: ${clean(error instanceof Error ? error.message : String(error))}. `
@@ -496,11 +542,13 @@ function refusedLine(name: string, { refused }: AgentRefused, args: readonly str
 }
 
 /**
- * What `rerail packs add`, run in `cwd` with `args`, prints of `placement`: `someAdded` says whether another placement
- * put packs in a repository, so the packs put nowhere are named.
+ * What `rerail packs add`, run in `cwd` with `args`, prints of `placement`: `others` says whether there are other
+ * placements, so the packs put nowhere are named.
  */
-function placementLines(placement: Placement, { args, home, cwd, someAdded }: { args: readonly string[]; home: string; cwd: string; someAdded: boolean }): string[] {
-  if ("unplaced" in placement) return [unknownLine(cwd, someAdded ? placement.unplaced : undefined)];
+function placementLines(placement: Placement, { args, home, cwd, others }: { args: readonly string[]; home: string; cwd: string; others: boolean }): string[] {
+  if ("unplaced" in placement) {
+    return [placement.repository === undefined ? unknownLine(cwd, others ? placement.unplaced : undefined) : unknownRepositoryLine(placement.unplaced, placement.repository)];
+  }
   const { checkouts, added, folders } = placement;
   const name = repositoryName(checkouts[0].checkoutPath);
   const roots = checkouts.map(checkout => checkout.checkoutPath);
@@ -529,8 +577,8 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
   } catch (error) {
     return { lines: [], problem: notAddedProblem(error) };
   }
-  const someAdded = placements.some(placement => !("unplaced" in placement));
-  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, someAdded })) };
+  const others = placements.length > 1;
+  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, others })) };
 }
 
 /**

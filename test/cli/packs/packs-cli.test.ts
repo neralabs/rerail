@@ -309,6 +309,65 @@ describe("rerail packs add in a checkout", () => {
     expect(text).not.toContain("Not added to a repository");
   });
 
+  /** Runs Git in `cwd` with an identity, signing off, and local clones allowed, as a test's own repositories need. */
+  function git(cwd: string, args: readonly string[]): void {
+    const settings = ["user.name=Rerail test", "user.email=test@example.com", "commit.gpgsign=false", "protocol.file.allow=always"];
+    execFileSync("git", [...settings.flatMap(setting => ["-c", setting]), ...args], { cwd, stdio: "ignore" });
+  }
+
+  it("does not add a pack kept in a Git repository Rerail does not know to the checkout around it, nor set that one up", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    const inner = join(checkout, "vendor", "acme");
+    mkdirSync(inner, { recursive: true });
+    git(inner, ["init", "-q"]);
+    renameSync(thirdPartyPack(inner, "rerail-pack-acme", "acme"), join(inner, ".rerail"));
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/vendor/acme/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: [], setUp: false });
+    expect(text).toContain(`Not added to a repository: acme: ${join(inner, ".rerail")} is in ${inner}, a Git repository Rerail does not know. `
+      + "Start Rerail there with `rerail start`, which sets it up, then run `rerail packs add` in it.");
+    expect(text).not.toContain(`Added to ${basename(checkout)}`);
+  });
+
+  it("does not add a pack kept in a submodule Rerail does not know to the checkout holding the submodule", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const upstream = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-upstream-")));
+    homes.push(upstream);
+    git(upstream, ["init", "-q"]);
+    renameSync(thirdPartyPack(upstream, "rerail-pack-acme", "acme"), join(upstream, ".rerail"));
+    git(upstream, ["add", "."]);
+    git(upstream, ["commit", "-qm", "acme's pack"]);
+    git(checkout, ["submodule", "add", "-q", upstream, "vendor/acme"]);
+    const submodule = join(checkout, "vendor", "acme");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/vendor/acme/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to a repository: acme: ${join(submodule, ".rerail")} is in ${submodule}, a Git repository Rerail does not know.`);
+  });
+
+  it("adds no pack to any repository when the database fails while it adds packs kept in two checkouts", { timeout: 30_000 }, async () => {
+    const home = temporaryHome();
+    const first = recordedCheckout(home);
+    const second = recordedCheckout(home);
+    renameSync(thirdPartyPack(first.checkout, "rerail-pack-web-client", "web-client"), join(first.checkout, ".rerail"));
+    renameSync(thirdPartyPack(second.checkout, "rerail-pack-conventions", "conventions"), join(second.checkout, ".rerail"));
+    // The second repository's write fails after the first repository's is made.
+    const writer = new Database(join(home, "rerail.sqlite"));
+    writer.exec("CREATE TRIGGER fail_conventions BEFORE INSERT ON rule_attachments WHEN NEW.source_id = 'conventions' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+    writer.close();
+
+    await expect(addIn(dirname(first.checkout), [`./${basename(first.checkout)}/.rerail`, `./${basename(second.checkout)}/.rerail`], linkingPackStore(home, {})))
+      .rejects.toThrow(/^Not added to a repository: disk I\/O error\. The pack is installed: run `rerail packs add` again/u);
+
+    expect(addedPacks(home, first.checkout, first.repositoryKey).packs).toEqual([]);
+    expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual([]);
+  });
+
   it("adds a pack kept in a checkout outside Git that Rerail knows to its repository, run from a folder it does not know", async () => {
     const home = temporaryHome();
     const checkout = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-notes-")));
