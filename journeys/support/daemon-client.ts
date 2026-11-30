@@ -3,7 +3,7 @@
  * which the daemon writes when it starts and removes when it stops, and the token sent in the header the dashboard
  * page sends. Read again on every request, so a daemon that restarted is followed.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import type { Sandbox } from "./sandbox.js";
@@ -78,4 +78,48 @@ export function daemonClient(sandbox: Pick<Sandbox, "rerailHome">): DaemonClient
     get: (path, query = {}) => send("GET", path, query),
     post: (path, body) => send("POST", path, {}, body),
   };
+}
+
+/**
+ * Fields whose value differs between two reads of the same state, removed from {@link apiSnapshot} wherever they appear.
+ * Each is a point in time, an address of the running daemon, or a position in a list; none is data a person keeps.
+ * A field whose value an update legitimately changes (a version) is not listed: the journey asserts that change.
+ */
+const VOLATILE_FIELDS: ReadonlySet<string> = new Set([
+  // Points in time: when a record was written, read or last seen, and the `since` a response echoes.
+  "at", "since", "startedAt", "endedAt", "lastSeen", "lastEventAt", "createdAt", "updatedAt", "installedAt", "checkedAt", "approvedAt", "timestamp", "generatedAt",
+  // Where the running daemon listens, its process, and the cursor of a page.
+  "port", "pid", "url", "nextCursor",
+]);
+
+/** `value` without the {@link VOLATILE_FIELDS}, at any depth. */
+function withoutVolatileFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutVolatileFields);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).filter(([name]) => !VOLATILE_FIELDS.has(name)).map(([name, inner]) => [name, withoutVolatileFields(inner)]));
+  }
+  return value;
+}
+
+/**
+ * What the dashboard reads of the repository's rules, the library, the packs, the sessions, the violations and the
+ * rules' activity, as the daemon answers now, with the volatile fields removed. Two snapshots of the same state are
+ * equal, so a journey can compare one taken before an update with one taken after it.
+ */
+export async function apiSnapshot(sandbox: Pick<Sandbox, "rerailHome" | "repo">): Promise<Record<string, unknown>> {
+  const api = daemonClient(sandbox);
+  const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+  if (repositories.length !== 1) throw new Error(`expected the one repository set-up started, the daemon lists ${repositories.length}`);
+  const repository = repositories[0]!.repositoryKey;
+  const checkout = realpathSync(sandbox.repo);
+  const all = { since: "0", limit: "200" };
+  const reads: Record<string, Promise<unknown>> = {
+    "/api/repository/rules": api.get("/api/repository/rules", { repository, checkout }),
+    "/api/library-rules": api.get("/api/library-rules"),
+    "/api/rule-packs": api.get("/api/rule-packs", { checkout }),
+    "/api/sessions": api.get("/api/sessions", { limit: "200" }),
+    "/api/violations": api.get("/api/violations", all),
+    "/api/rules/activity": api.get("/api/rules/activity", { since: "0" }),
+  };
+  return Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([path, read]) => [path, withoutVolatileFields(await read)])));
 }

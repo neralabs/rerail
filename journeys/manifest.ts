@@ -34,4 +34,14 @@ export const JOURNEYS: JourneyDeclaration[] = [
       hosts: ["claude-code", "codex", "cursor"],
     },
   },
+  {
+    id: "upgrade",
+    file: "flows/upgrade.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["update", "update status", "rules add", "rules approve", "packs list"],
+      routes: ["GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
+      hosts: ["claude-code"],
+    },
+  },
 ];
