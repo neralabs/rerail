@@ -2448,8 +2448,9 @@ fn node_path_table_command(args: &[String]) -> Result<String, String> {
 }
 
 /// `code-counts <root>... --out <counts.tsv>`: how often each code of each language's format 16 table is a node's,
-/// over every file under the roots the engine parses (as `capture-tapes` walks them): `tag<TAB>number<TAB>count`, the
-/// number the shipped table's, and a `nodes` line per language. The lab's `tape16 table --counts` numbers a
+/// over every file under the roots the engine parses (as `capture-tapes` walks them), and every document a file embeds
+/// (counted under its dialect's tag): `tag<TAB>number<TAB>count`, the number the shipped table's, and a `nodes` line per
+/// language. The lab's `tape16 table --counts` numbers a
 /// language's codes by it (most frequent first); what a table holds is the grammar's alone (decision 0631).
 fn code_counts_command(args: &[String]) -> Result<String, String> {
     use crate::code_rule_dsl::language::tape_tag;
@@ -2528,15 +2529,20 @@ fn code_counts_command(args: &[String]) -> Result<String, String> {
                             refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             continue;
                         };
-                        let tag = tape_tag(*lang).expect("filtered");
-                        let n = rerail_tape_format::with_tape!(file.primary.tape(), |t| {
-                            for k in 0..t.len() {
-                                *mine.entry((tag, t.code(k))).or_default() += 1;
-                            }
-                            t.len() as u64
-                        });
-                        let e = seen.entry(tag).or_default();
-                        (e.0, e.1) = (e.0 + 1, e.1 + n);
+                        // The file's own tape, and each document derived from it (an embedded program: an UglyKL kernel's
+                        // expansion, a Vue file's script) under its own dialect's tag.
+                        let docs = std::iter::once((tape_tag(*lang).expect("filtered"), &file.primary))
+                            .chain(file.derived.iter().filter_map(|d| Some((tape_tag(d.dialect())?, &d.tape))));
+                        for (tag, tape) in docs {
+                            let n = rerail_tape_format::with_tape!(tape.tape(), |t| {
+                                for k in 0..t.len() {
+                                    *mine.entry((tag, t.code(k))).or_default() += 1;
+                                }
+                                t.len() as u64
+                            });
+                            let e = seen.entry(tag).or_default();
+                            (e.0, e.1) = (e.0 + 1, e.1 + n);
+                        }
                     }
                     let mut c = counts.lock().unwrap();
                     for (k, v) in mine {

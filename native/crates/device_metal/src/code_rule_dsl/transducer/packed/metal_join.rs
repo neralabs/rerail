@@ -113,6 +113,8 @@ pub(in crate::code_rule_dsl) const ROWTEXT: u32 = 10;
 pub(in crate::code_rule_dsl) const WITNESS: u32 = 11;
 /// A witness probe's key from the candidate's row: its column.
 pub(in crate::code_rule_dsl) const ACOL: u32 = 2;
+/// A lookup's key from an earlier lookup's row (`Stage::nlooks`): `key_slot` is `k << 16 | c`, lookup k's column c.
+pub(in crate::code_rule_dsl) const LCOL: u32 = 3;
 /// The most probes a witness makes per candidate.
 pub(in crate::code_rule_dsl) const WITNESS_PROBES: usize = 3;
 /// `cat`'s text of X and Y ("." between when X is not empty).
@@ -226,12 +228,18 @@ pub(in crate::code_rule_dsl) fn reads_cell_documents(stage: &Stage) -> bool {
     stage.r_view == 0 && stage.v_dir == 0 && (stage.col_doc.iter().any(|&d| d != 0) || stage.par_doc.iter().any(|&d| d != 0) || stage.rng & RNG_DOC != 0)
 }
 
-/// Whether `stage` reads a node's preorder key (`ARITH_NODE_ORDER`) through its `v_dir`: a filter's bind, or a call
-/// its row program reads (`CALL`, a stage of any mode).
+/// Whether `stage` reads a node's preorder key or its text (`ARITH_NODE_ORDER`, `ARITH_NODE_TEXT`) through its
+/// `v_dir`: a filter's bind, or a call its row program reads (`CALL`, a stage of any mode).
 pub(in crate::code_rule_dsl) fn reads_node_orders(stage: &Stage) -> bool {
-    let order = |j: u32| stage.arith.get(j as usize).is_some_and(|a| a[0] == ARITH_NODE_ORDER);
+    let order = |j: u32| stage.arith.get(j as usize).is_some_and(|a| matches!(a[0], ARITH_NODE_ORDER | ARITH_NODE_TEXT));
     let bound = stage.mode == FILTER && (0..(stage.nbinds as usize).min(stage.bind_kind.len())).any(|b| stage.bind_kind[b] == BIND_ARITH && order(stage.bind_idx[b]));
     bound || (0..(stage.ncols as usize).min(stage.col_kind.len())).any(|k| matches!(stage.col_kind[k], CALL | CALLED) && order(stage.col_idx[k]))
+}
+
+/// Whether `stage`'s row program makes a node's text into the batch's arena: a call column (`CALL`) of
+/// `ARITH_NODE_TEXT`, which its bind writes (`join_stages`' `text_made`).
+pub(in crate::code_rule_dsl) fn makes_texts(stage: &Stage) -> bool {
+    (0..(stage.ncols as usize).min(stage.col_kind.len())).any(|k| stage.col_kind[k] == CALL && stage.arith.get(stage.col_idx[k] as usize).is_some_and(|a| a[0] == ARITH_NODE_TEXT))
 }
 
 /// A held text's form (`setfix::device`'s `deferred`, beside `CAT_DOT` and `CAT_PLAIN`): a node's text (`OPND_NODE`).
@@ -247,6 +255,11 @@ pub(in crate::code_rule_dsl) const LEFT: u32 = 1;
 pub(in crate::code_rule_dsl) const CALL: u32 = 2;
 /// Whether arithmetic entry `col_idx` has a value for the row, 1 or 0 (`rowcode::Word::Has`), which the program tests.
 pub(in crate::code_rule_dsl) const CALLED: u32 = 3;
+/// A lookup's value (`rowcode::Word::Look`): `col_idx` is `k << 16 | c`, lookup k's row's column c; 0 where it found
+/// none.
+pub(in crate::code_rule_dsl) const LOOK: u32 = 4;
+/// Whether lookup `col_idx` found a row, 1 or 0 (`rowcode::Word::Held`; a negated one's, whether it found none).
+pub(in crate::code_rule_dsl) const LOOKED: u32 = 5;
 /// A bind's value: a program column, a parameter, or a candidate's column as it is.
 pub(in crate::code_rule_dsl) const BIND_COLUMN: u32 = 0;
 pub(in crate::code_rule_dsl) const BIND_PARAM: u32 = 1;
@@ -269,6 +282,13 @@ pub(in crate::code_rule_dsl) const ARITH_MIN: u32 = 6;
 /// the stage's node view (`v_dir`), its numbered node's order there. A node the view does not number has none, as the
 /// host's read (`LongTexts::order_any`, through the same chunk and values) has none.
 pub(in crate::code_rule_dsl) const ARITH_NODE_ORDER: u32 = 7;
+/// A node's text (`@rr_node_text_any`) of its id, the first operand, read where its document's source lies through the
+/// stage's node view (`v_dir`, `node_txt`): as a test reads it, whether the node has one (none: a node the view does not
+/// hold, or a line's span the long-text twin reads); as the head's bind of the call (`BIND_COLUMN` of its `CALL`
+/// column), its bytes made into the batch's text arena there, its value the arena text's (`ARENA_TEXT`), and where the
+/// arena is full the program's flag 64 (`ctl[6]`): the phase parks and runs again once the host maps the arena further.
+/// A stage of the CPU's fusion makes it, not a copy stage of its own (`setfix::device`'s `device_call`).
+pub(in crate::code_rule_dsl) const ARITH_NODE_TEXT: u32 = 8;
 /// A key's or a parameter's source: a slot of the binding, or a constant.
 pub(in crate::code_rule_dsl) const SLOT: u32 = 1;
 pub(in crate::code_rule_dsl) const CONST: u32 = 0;
@@ -382,10 +402,16 @@ pub(in crate::code_rule_dsl) struct Stage {
     /// binding's past its keys', read as keys are (`key_kind[nkeys..]`).
     pub(in crate::code_rule_dsl) rng_col: u32,
     pub(in crate::code_rule_dsl) rng: u32,
-    pub(in crate::code_rule_dsl) rng_pad: [u32; 2],
+    /// A join's or a scan's lookups (`Batch::stage`'s `looks`, `join_stages`' `Looks`): the steps after its atom whose
+    /// keys name one row of their relation, at most `WITNESS_PROBES`, each a probe block of the job's.
+    pub(in crate::code_rule_dsl) nlooks: u32,
+    pub(in crate::code_rule_dsl) rng_pad: u32,
+    /// The node view a stage that reads another view reads nodes' texts through (`bind_node_texts`; 0: its `v_dir`).
+    pub(in crate::code_rule_dsl) n_dir: u64,
+    pub(in crate::code_rule_dsl) n_pad: u64,
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2368 && std::mem::size_of::<Stage>().is_multiple_of(16));
+const _: () = assert!(std::mem::size_of::<Stage>() == 2384 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 /// `Stage::rng`'s bits.
 pub(in crate::code_rule_dsl) const RNG_LO: u32 = 1;
@@ -436,22 +462,11 @@ pub(in crate::code_rule_dsl) fn kernels_ahead() -> Vec<super::device::KernelAhea
     v
 }
 
-/// Every join kernel's source (`join_stages.uglykl`): the relation's reads written once (`rerail_blocks::RELATION_READS`,
-/// decision 0325), which a stage reads a relation in its block with, and the views' reads (decision 0353 step 4d),
-/// which a stage reads a view in place with: the tape's, the numbering's and the views' own, each document's view read
-/// where the batch's directory holds it (`UKL_GLOBAL`).
-static SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "#define CLIF_VIEW_SPACE UKL_GLOBAL\n{}{}{}{}{}{}",
-        rerail_accel_gpu::gpu::join::COMMON,
-        rerail_blocks::RELATION_READS,
-        // The reads that read a 16z tape too, through its batch's cache (decision 0353 step 4b).
-        "#include <ukl/reads/tape_z.h>\n",
-        "#include <ukl/reads/ids.h>\n",
-        "#include <ukl/reads/view.h>\n#include <ukl/bits.h>\n",
-        include_str!("join_stages.uglykl")
-    )
-});
+/// Every join kernel's source (`join_stages.uglykl`), which includes what it reads: the relation's reads written once
+/// (`<ukl/reads/relation.h>`, decision 0325), which a stage reads a relation in its block with, and the views' reads
+/// (decision 0353 step 4d), which a stage reads a view in place with: the tape's, the numbering's and the views' own,
+/// each document's view read where the batch's directory holds it (`UKL_GLOBAL`).
+const SOURCE: &str = include_str!("join_stages.uglykl");
 
 /// The axes' solve's kernels (`axis_in_place`), which read the views where they lie: each compiled for the tape format of
 /// the views it reads (decision 0576), as the program's worker is (`program_pipe`).
@@ -468,7 +483,7 @@ fn view_source(format: u32) -> String {
         return SOURCE.to_owned();
     }
     let at = std::mem::offset_of!(rerail_clif::view::TapeView, format);
-    format!("#define clif_view(v,a) (((a)=={at}u)?{format}u:(v)[(a)/4u])\n{}", *SOURCE)
+    format!("#define clif_view(v,a) (((a)=={at}u)?{format}u:(v)[(a)/4u])\n{SOURCE}")
 }
 
 /// The format a run's views are of, as it stores its tapes (`Format::of_run`): the view kernels compiled ahead.
@@ -2206,8 +2221,13 @@ impl Batch {
             return Ok(());
         }
         let Some(dir) = self.node_texts.as_ref().and_then(|v| v.view.as_ref()).map(|v| v.dir) else { return Err(Error::BackendCapacity) };
-        stage.v_dir = dir;
-        stage.r_view = 0;
+        // A stage that reads a view (`r_view`) reads it through its own directory and the nodes through the node
+        // view's (`n_dir`); another reads the node view's as its own.
+        if stage.r_view != 0 {
+            stage.n_dir = dir;
+        } else {
+            stage.v_dir = dir;
+        }
         self.open()?;
         if let (Some(pass), Some(nodes)) = (self.pass.as_ref(), self.node_texts.as_ref()) {
             nodes.resident_in(pass);
@@ -2803,7 +2823,8 @@ impl Batch {
                 }
                 if queued {
                     let f = held.iter().find(|f| f.at == at && f.room.index == room.index).expect("a committed build is told to its block");
-                    taken = Some((room, f.done.clone(), f.whole.clone()));
+                    // This batch's own: not lent (`InFlight::lent` counts other batches').
+                    taken = Some((room, f.done.clone(), f.whole.clone(), false));
                     break 'room None;
                 }
                 // Bound by the builder's buffer: its launches, before this batch's probes in the open submission,
@@ -2825,7 +2846,7 @@ impl Batch {
             let at = home.block.offset_of(std::ptr::from_ref(r));
             if let Some(f) = held.iter_mut().find(|f| f.at == at && f.room.key[..f.room.ncols] == *key && f.room.from == rel.from && f.room.rows_n as usize == rel.rows).filter(|_| !rel.live) {
                 f.lent += 1;
-                taken = Some((f.room, f.done.clone(), f.whole.clone()));
+                taken = Some((f.room, f.done.clone(), f.whole.clone(), true));
                 crate::code_rule_dsl::prof::count_named("device.index taken from another batch's build".into(), 4 * rel.rows);
                 break 'room None;
             }
@@ -2838,7 +2859,7 @@ impl Batch {
         // parked before the build (flag 128: a room or an arena's pages short, the rest of the program a later
         // submission's), its last bucket offset `UNBUILT` (decision 0664): this batch's work is ordered after none of
         // what is left of it. Not taken: this batch builds its own, its claim given back.
-        if let Some((t, done, whole)) = taken {
+        if let Some((t, done, whole, lent)) = taken {
             if !rerail_accel_gpu::gpu::join::Submitted::watching(&done).wait_ok().1 {
                 return Err(Error::BackendFailure);
             }
@@ -2852,7 +2873,8 @@ impl Batch {
             crate::code_rule_dsl::prof::count_named("device.index taken in flight, its builder's program not at its end: built again here".into(), 4 * rel.rows);
             let at = home.block.offset_of(std::ptr::from_ref(r));
             let mut held = home.ix.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(f) = held.iter_mut().find(|f| f.at == at && f.room.index == t.index) {
+            // Given back where it was lent: this batch's own build was not.
+            if lent && let Some(f) = held.iter_mut().find(|f| f.at == at && f.room.index == t.index) {
                 f.lent -= 1;
             }
             // Its builder's batch may have marked it built meanwhile.
@@ -3004,9 +3026,14 @@ impl Batch {
     /// A stage from `left` into `out`, over `right` (its relation and, read by keys, its index), queued in the batch's
     /// level (`queue`): count, the level's scan, scatter. `stage`'s sizes are set here.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn stage(&mut self, mut stage: Stage, left: &Table, right: Option<(&DevRel, Option<&DevIndex>)>, screen: Option<&Screen>, in_slot: usize, out_slot: usize,
-                                          totals: &Words, counters: &Words, counter: Option<usize>, out: &Table) -> Result<(), Error> {
-        let format = views_format(right.map(|(rel, index)| probed(rel, index)));
+    /// `looks`: its lookups (`Stage::nlooks`, at most `WITNESS_PROBES`), each a probe block over its relation, found
+    /// per candidate as a witness's probes are bound.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::code_rule_dsl) fn stage(&mut self, mut stage: Stage, left: &Table, right: Option<(&DevRel, Option<&DevIndex>)>, looks: &[(Stage, &DevRel, Option<&DevIndex>)], screen: Option<&Screen>,
+                                          in_slot: usize, out_slot: usize, totals: &Words, counters: &Words, counter: Option<usize>, out: &Table) -> Result<(), Error> {
+        assert!(looks.len() <= WITNESS_PROBES, "a stage of more lookups than it takes");
+        let format = views_format(right.map(|(rel, index)| probed(rel, index)).into_iter().chain(looks.iter().map(|(_, rel, index)| probed(rel, *index))));
+        stage.nlooks = looks.len() as u32;
         stage.cap_in = left.room() as u32;
         stage.cap_out = out.room() as u32;
         stage.in_slot = in_slot as u32;
@@ -3023,12 +3050,31 @@ impl Batch {
             }
             None => self.dummy.buffer.clone(),
         };
+        // Its lookups' blocks and relations, bound as a witness's probes are.
+        let mut probes = [Stage::default(); WITNESS_PROBES];
+        let mut look_bufs: Vec<Buffer> = Vec::new();
+        let mut look_fars: Vec<Buffer> = Vec::new();
+        for (k, (b, rel, ix)) in looks.iter().enumerate() {
+            let mut b = *b;
+            let rel = ix.map_or(*rel, |ix| ix.of(rel));
+            bind_right(&mut b, rel, *ix);
+            rel.resident_in(self.open()?);
+            probes[k] = b;
+            let bound = rel.wrap()?;
+            look_fars.push(rel.far_or(&bound).clone());
+            look_bufs.push(bound);
+        }
         self.bind_node_texts(&mut stage)?;
         let fbuf = self.screen(&mut stage, screen);
         // From one binding: a thread per candidate row (`scan_count`), its rows in the relation's order. Not a `has`
         // walk's: its candidates are the walk's, not every row with its keys tested (`matches` takes them as found).
         let from_one = left.room() == 1 && !left.placed() && stage.mode == JOIN && right.is_some() && stage.v_has == 0;
-        let arena: Buffer = if matches!(stage.mode, STRCMP | TEXTOP) && (stage.agg[1] & 15 == OPND_ARENA || stage.agg[1] >> 4 == OPND_ARENA) {
+        // A stage that makes nodes' texts (`makes_texts`) writes them into the batch's arena, never a canonical one
+        // (a recursive component's made texts, one value a content: `setfix::device`'s `device_call` fuses none there).
+        if makes_texts(&stage) && self.arena()?.canon.is_some() {
+            return Err(Error::BackendCapacity);
+        }
+        let arena: Buffer = if makes_texts(&stage) || matches!(stage.mode, STRCMP | TEXTOP) && (stage.agg[1] & 15 == OPND_ARENA || stage.agg[1] >> 4 == OPND_ARENA) {
             self.arena()?.buffer()
         } else {
             self.dummy.buffer.clone()
@@ -3045,6 +3091,13 @@ impl Batch {
         job.makes_placed(out, &[(0, CAP_OUT)]);
         job.desc.l = left.reach_by(&mut job, false)?;
         job.desc.r = job.reach(&rbuf, 0, false)?;
+        if !looks.is_empty() {
+            job.probes = Some(Box::new(probes));
+            for k in 0..looks.len() {
+                job.desc.w[k] = job.reach(&look_bufs[k], 0, false)?;
+                job.desc.wf[k] = job.reach(&look_fars[k], 0, false)?;
+            }
+        }
         if let Some((rel, index)) = right {
             job.desc.rf = index.map_or(rel, |ix| ix.of(rel)).far_reach(&mut job)?;
         }
@@ -3082,7 +3135,7 @@ impl Batch {
         // counted its relation's, as its prep runs after them.
         job.m_late = (stage.r_len != 0).then(|| job.desc.r + stage.r_at + REL_ROWS + ROWS_LEN);
         let (l, o) = (left.key(job.desc.l), out.key(job.desc.o));
-        job.order(&[l, job.desc.r, job.desc.totals], &[o, job.desc.totals]);
+        job.order(&[l, job.desc.r, job.desc.w[0], job.desc.w[1], job.desc.w[2], job.desc.totals], &[o, job.desc.totals]);
         self.queue(job)
     }
 
@@ -6748,7 +6801,7 @@ pub mod tests {
         scan.bind_slot[..2].copy_from_slice(&[0, 1]);
         scan.bind_kind[..2].copy_from_slice(&[BIND_RIGHT, BIND_RIGHT]);
         scan.bind_idx[..2].copy_from_slice(&[0, 1]);
-        batch.stage(scan, &t0, Some((&ra, None)), None, 0, 1, &totals, &counters, None, &t1).unwrap();
+        batch.stage(scan, &t0, Some((&ra, None)), &[], None, 0, 1, &totals, &counters, None, &t1).unwrap();
         // Too small on purpose: the stage reports its true count.
         let t2 = Table::new(slots, 1000).unwrap();
         let mut join = Stage { mode: JOIN, nkeys: 1, nbinds: 1, nops: 1, ncols: 1, nparams: 1, noutputs: 1, last: 0, npassed: 1, ..Stage::default() };
@@ -6765,7 +6818,7 @@ pub mod tests {
         join.ops[0] = [OP_CMP, 0, RHS_PARAM, 2 | (64 << 8)];
         join.outputs[0] = 0;
         join.passed[0] = 0;
-        batch.stage(join, &t1, Some((&rb, Some(&ib))), None, 1, 2, &totals, &counters, Some(0), &t2).unwrap();
+        batch.stage(join, &t1, Some((&rb, Some(&ib))), &[], None, 1, 2, &totals, &counters, Some(0), &t2).unwrap();
         batch.finish().unwrap();
         // The nested loops.
         let mut want2: Vector<[i64; 3]> = rerail_blocks::vector::Vector::new();
@@ -6786,18 +6839,18 @@ pub mod tests {
         assert!(want2.len() > 1000, "the test overflows the first table: {}", want2.len());
         // Again with room for every row; then the anti-join and the semi-join.
         let t2 = Table::new(slots, want2.len()).unwrap();
-        batch.stage(join, &t1, Some((&rb, Some(&ib))), None, 1, 2, &totals, &counters, None, &t2).unwrap();
+        batch.stage(join, &t1, Some((&rb, Some(&ib))), &[], None, 1, 2, &totals, &counters, None, &t2).unwrap();
         let t3 = Table::new(slots, want2.len()).unwrap();
         let mut anti = Stage { mode: ANTI, nkeys: 1, ..Stage::default() };
         anti.key_kind[0] = SLOT;
         anti.key_slot[0] = 2;
-        batch.stage(anti, &t2, Some((&rc, Some(&ic))), None, 2, 3, &totals, &counters, None, &t3).unwrap();
+        batch.stage(anti, &t2, Some((&rc, Some(&ic))), &[], None, 2, 3, &totals, &counters, None, &t3).unwrap();
         let t4 = Table::new(slots, want2.len()).unwrap();
         let mut semi = Stage { mode: SEMI, nkeys: 1, ..Stage::default() };
         semi.key_kind[0] = SLOT;
         semi.key_slot[0] = 0;
         semi.key_rcol[0] = 1;
-        batch.stage(semi, &t3, Some((&rb, Some(&ib1))), None, 3, 4, &totals, &counters, None, &t4).unwrap();
+        batch.stage(semi, &t3, Some((&rb, Some(&ib1))), &[], None, 3, 4, &totals, &counters, None, &t4).unwrap();
         batch.finish().unwrap();
         let got = |t: &Table, n: usize| (0..n).map(|r| [t.column(0, n)[r], t.column(1, n)[r], t.column(2, n)[r]]).collect::<Vec<_>>();
         assert_eq!(got(&t2, totals.get(2) as usize), want2, "the join's rows, in the bindings' order");
@@ -6853,7 +6906,7 @@ pub mod tests {
             scan.bind_slot[..2].copy_from_slice(&[0, 1]);
             scan.bind_kind[..2].copy_from_slice(&[BIND_RIGHT, BIND_RIGHT]);
             scan.bind_idx[..2].copy_from_slice(&[0, 1]);
-            batch.stage(scan, &t0, Some((&ra, None)), None, 0, 1, &totals, &counters, None, &t1).unwrap();
+            batch.stage(scan, &t0, Some((&ra, None)), &[], None, 0, 1, &totals, &counters, None, &t1).unwrap();
             let cap = 4 * na;
             let t2 = Table::new(slots, cap).unwrap();
             let mut join = Stage { mode: JOIN, nkeys: 1, nbinds: 1, ..Stage::default() };
@@ -6863,18 +6916,18 @@ pub mod tests {
             join.bind_slot[0] = 2;
             join.bind_kind[0] = BIND_RIGHT;
             join.bind_idx[0] = 1;
-            batch.stage(join, &t1, Some((&rb, Some(&ib))), join_screen, 1, 2, &totals, &counters, None, &t2).unwrap();
+            batch.stage(join, &t1, Some((&rb, Some(&ib))), &[], join_screen, 1, 2, &totals, &counters, None, &t2).unwrap();
             let t3 = Table::new(slots, cap).unwrap();
             let mut anti = Stage { mode: ANTI, nkeys: 1, ..Stage::default() };
             anti.key_kind[0] = SLOT;
             anti.key_slot[0] = 2;
-            batch.stage(anti, &t2, Some((&rc, Some(&ic))), anti_screen, 2, 3, &totals, &counters, None, &t3).unwrap();
+            batch.stage(anti, &t2, Some((&rc, Some(&ic))), &[], anti_screen, 2, 3, &totals, &counters, None, &t3).unwrap();
             let t4 = Table::new(slots, cap).unwrap();
             let mut semi = Stage { mode: SEMI, nkeys: 1, ..Stage::default() };
             semi.key_kind[0] = SLOT;
             semi.key_slot[0] = 0;
             semi.key_rcol[0] = 1;
-            batch.stage(semi, &t3, Some((&rb, Some(&ib1))), semi_screen, 3, 4, &totals, &counters, None, &t4).unwrap();
+            batch.stage(semi, &t3, Some((&rb, Some(&ib1))), &[], semi_screen, 3, 4, &totals, &counters, None, &t4).unwrap();
             let done = batch.finish().unwrap();
             let got = |t: &Table, n: usize| (0..n).map(|r| [t.column(0, n)[r], t.column(1, n)[r], t.column(2, n)[r]]).collect::<Vec<_>>();
             assert!((2..5).all(|s| (totals.get(s) as usize) <= cap), "the tables held the rows");
@@ -7320,7 +7373,7 @@ pub mod tests {
         scan.bind_slot[..2].copy_from_slice(&[0, 1]);
         scan.bind_kind[..2].copy_from_slice(&[BIND_RIGHT, BIND_RIGHT]);
         scan.bind_idx[..2].copy_from_slice(&[0, 1]);
-        batch.stage(scan, &t0, Some((&ra, None)), None, 0, 1, &totals, &counters, None, &t1).unwrap();
+        batch.stage(scan, &t0, Some((&ra, None)), &[], None, 0, 1, &totals, &counters, None, &t1).unwrap();
         batch.finish().unwrap();
         let live_a: Vector<usize> = (0..na).filter(|&i| !is_dead(&da, i)).collect();
         assert_eq!(totals.get(1) as usize, live_a.len(), "the scan's rows are the live ones");
@@ -7340,12 +7393,12 @@ pub mod tests {
         join.bind_slot[0] = 2;
         join.bind_kind[0] = BIND_RIGHT;
         join.bind_idx[0] = 1;
-        batch.stage(join, &t1, Some((&rb, Some(&ib))), None, 1, 2, &totals, &counters, None, &t2).unwrap();
+        batch.stage(join, &t1, Some((&rb, Some(&ib))), &[], None, 1, 2, &totals, &counters, None, &t2).unwrap();
         let t3 = Table::new(slots, want2.len().max(1)).unwrap();
         let mut anti = Stage { mode: ANTI, nkeys: 1, ..Stage::default() };
         anti.key_kind[0] = SLOT;
         anti.key_slot[0] = 2;
-        batch.stage(anti, &t2, Some((&rc, Some(&ic))), None, 2, 3, &totals, &counters, None, &t3).unwrap();
+        batch.stage(anti, &t2, Some((&rc, Some(&ic))), &[], None, 2, 3, &totals, &counters, None, &t3).unwrap();
         batch.finish().unwrap();
         let got = |t: &Table, n: usize| (0..n).map(|r| [t.column(0, n)[r], t.column(1, n)[r], t.column(2, n)[r]]).collect::<Vec<_>>();
         assert_eq!(got(&t2, totals.get(2) as usize), want2, "the join's rows: live rows of both");

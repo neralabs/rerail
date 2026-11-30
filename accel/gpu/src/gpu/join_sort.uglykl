@@ -1,9 +1,11 @@
 // The radix sort's keys, its runs, the gather and the column statistics (decision 0095 §4, 0209 §6), in UKL (decision
 // 0440 step C), for a column word `COL_T` (16, 32 or 64 bits) read into sort words `KEY_T` (32 or 64): defined in front of
-// the source by `join.rs` (`sort_source`), with `join_common.h`. One variant per column width.
+// the source by `join.rs` (`sort_source`). One variant per column width.
 //
 // The sort itself is the UKL library's radix sort (`ukl/radix.h`, decision 0440 step D): these are its keys and rows
 // before it, and its runs and the gather after it.
+
+#include <ukl/join_common.h>
 
 // Each row's key and its place. p0: the rows.
 DEFINE_KERNEL2(join, sort_init,

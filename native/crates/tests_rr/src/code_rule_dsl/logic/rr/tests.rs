@@ -3792,7 +3792,9 @@ group(n) :- n = count : { order(_, _) }.
 
 /// The native steps a string rule takes: a concatenation (`q = cat("m", ".", x)`), a split read back
 /// (`split_dot`'s `$s = @cat($m, $x)`), a set of constant patterns (`contains(…, {…})` once they are symbols) and
-/// a set membership (`x = "a" ; x = "b"` as `@equals`). Their rows are the SQL backend's.
+/// a set membership (`x = "a" ; x = "b"` as `@equals`). Their rows are the SQL backend's. A split after the atom
+/// that binds its whole is fused into the atom's row program (`rowcode::Call::part`): at the last "." of a whole
+/// with dots in its first part (`deep`), and `""` and the whole of one with none (`bare`), as the walk splits.
 #[test]
 fn string_steps_give_the_rows_sql_gives() {
     let rule = r#"
@@ -3806,9 +3808,22 @@ last(n, x) :- dotted(n, q), split_dot(q, m, x), m != "".
 hit(x) :- ident(_, x), (contains("ol", x) ; contains("et", x)).
 .decl one(x: symbol)
 one(x) :- ident(_, x), (x = "alpha" ; x = "beta").
-.output last, hit, one
+.decl nested(n: node, q: symbol)
+nested(n, q) :- ident(n, x), q = cat("p.m", ".", x).
+.decl deep(m: symbol, x: symbol)
+deep(m, x) :- nested(_, q), split_dot(q, m, x).
+.decl bare(m: symbol, x: symbol)
+bare(m, x) :- ident(_, q), split_dot(q, m, x).
+.output last, hit, one, deep, bare
 "#;
-    let [last, hit, one] = <[Vec<Vec<String>>; 3]>::try_from(guests_run("stringsteps", &[("a.py", "alpha = beta + gamma\nwolf = 1\n")], rule, &["last", "hit", "one"])).unwrap();
+    let [last, hit, one, deep, bare] = <[Vec<Vec<String>>; 5]>::try_from(guests_run("stringsteps", &[("a.py", "alpha = beta + gamma\nwolf = 1\n")], rule, &["last", "hit", "one", "deep", "bare"])).unwrap();
+    let sorted = |mut v: Vec<Vec<String>>| {
+        v.sort();
+        v
+    };
+    let words = ["alpha", "beta", "gamma", "wolf"];
+    assert_eq!(sorted(deep), words.map(|w| vec!["p.m".to_owned(), w.to_owned()]));
+    assert_eq!(sorted(bare), words.map(|w| vec![String::new(), w.to_owned()]));
     let mut words: Vec<String> = last.iter().map(|l| l[1].clone()).collect();
     words.sort();
     assert_eq!(words, ["alpha", "beta", "gamma", "wolf"]);

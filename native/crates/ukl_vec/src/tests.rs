@@ -1609,14 +1609,13 @@ fn a_uniform_atomic_add_is_each_lanes() {
 }
 
 /// The label passes' source (`label_passes.uglykl`) as the engine assembles it for a batch of format 16
-/// (`metal_program_backend::VIEW_PIECES`, `metal_label_passes::pipelines`): the view's struct, the format as its
-/// specialization constant, the tape's reads, the device's tape helpers, and the passes.
+/// (`metal_program_backend::VIEW_PIECES`, `metal_label_passes::pipelines`): the format's read, then the passes, which
+/// include the tape view (`<ukl/tape_view.h>`: the view's struct, the format as its specialization constant, the
+/// tape's reads, the device's tape helpers).
 fn label_passes_text() -> String {
     format!(
-        "#define UKL_CONSTANT_0 16\n{}UKL_CONSTANT_U32(tape_format)\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n#include <ukl/reads/tape.h>\n{}{}",
-        rerail_clif::view::ukl(),
+        "#define UKL_CONSTANT_0 16\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{}",
         std::mem::offset_of!(rerail_clif::view::TapeView, format),
-        include_str!("../../../src/code_rule_dsl/transducer/packed/device_tape.h"),
         include_str!("../../device_metal/src/code_rule_dsl/transducer/packed/label_passes.uglykl"),
     )
 }

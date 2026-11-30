@@ -62,7 +62,7 @@ instead, and only that run's output is shown.
 | `bench` | the compile benchmark: a clean `gix` build at 1, 4 and 8 jobs and at its own cores on each host, kept in the farm's state for `status` ("How fast each host compiles") |
 | `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, jobs, reachability, round trip, traffic ("Dashboard") |
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
-| `free-local` | this Mac's disk floor: Rerail's least recently built builds go under `local_min_free_gb` |
+| `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
 | `host-privacy` | keeps the farm's files on the hosts out of Time Machine, and (`--spotlight`, with sudo) Spotlight |
 | `setup` | installs all of it here, the machine's cargo configuration, a configuration to fill in, and the toolchain on each host |
 | `cargo-config` | writes the farm's part of `~/.cargo/config.toml` (`--check` reports) |
@@ -577,6 +577,17 @@ cargo on the host (`test-remote`) then rebuilds what a file changed, however lat
 arrived and however old its mtime here. The file keeps this machine's mtime and size in an
 extended attribute, and the mirror compares those.
 
+A command's target directory there is its checkout's, and only its checkout's workspace builds in
+it (farm 66). cargo names a workspace crate, and keys its fingerprint, by its path relative to the
+workspace root, so a second workspace in the same target directory (an A/B's old tree sent with
+`--tree tmp/old` and built with `cd ../tmp/old/native && cargo test`) replaces the checkout's
+crates under the same file names. The checkout's next build then takes the other's crate as fresh
+whenever its own sources are older than that build: on 2026-11-29 the M3 linked an old tree's
+`rerail-ukl-rust`, and two tests failed on its constant. The agent puts a `cargo` of its own first on
+the command's PATH (`CARGO_SHIM`), which builds any other workspace in `ws-<key of its root>` inside
+the command's target directory: under its lock, cleaned with it. A `CARGO_TARGET_DIR` the command
+sets itself is left as it is.
+
 ### The hosts' backups and indexing
 
 `~/Library/Caches` is not backed up by default; `host-privacy` (run by `setup`) excludes the farm's
@@ -719,12 +730,16 @@ hosts had a floor already (their agent's `free`); this Mac has one since farm 35
 
 - Every Rerail build records its target directory (`farm.record`, in the farm's `targets/`) and,
   at most every 2 minutes across all builds, looks at the free disk (`guard_disk`).
-- Under `local_min_free_gb` (default 200 GB) it starts `free-local`, which removes Rerail's
-  builds until 100 GB more is free, the least recently built targets first, in stages:
+- Under `local_min_free_gb` (default 200 GB) it starts `free-local`. It first empties the trash:
+  what agents moved into `/tmp/ai-trash` (where they move what they delete) over 2 hours ago,
+  oldest first (farm 65; it held 165 GB of moved targets when this Mac fell to 1 GB free on
+  2026-11-28). Then it removes Rerail's builds until 100 GB more is free, the least recently built
+  targets first, in stages:
   incremental state of targets not built for 30 minutes; profiles but `debug` (`profiling`,
   `release`, other triples) not built for 2 hours; whole targets not built for 12 hours.
 - Never a profile a cargo build runs in (its `.cargo-lock`), and only directories of Rerail
-  checkouts' targets the farm saw a build in: no other project's data, no scratch, no store.
+  checkouts' targets the farm saw a build in, and the trash: no other project's data, no scratch,
+  no store.
 - Each removal is logged (`free-local.log` in the farm's state) and a notification says what
   went. When Rerail's builds are not what fills the disk, the notification says so.
 

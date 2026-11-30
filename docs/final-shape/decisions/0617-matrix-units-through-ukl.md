@@ -249,6 +249,10 @@ The user: "please do step 1. Find two uses for it in the existing ukl kernels".
     `ukl_mma_at(lid)`. UKL's SIMD-group operations take their lane from the caller (`ukl/simd.h`), and a backend has
     no portable lane id. So `UKL_MMA_EACH(c, at, row, col, v)` takes it too, and `ukl_mma_owner(lid)` takes the
     thread's id.
+  - **`UKL_MMA_EACH` names the accumulator's kind, `UKL_MMA_EACH(C, c, at, row, col, v)`** (2026-11-29). C has no
+    type of an expression but GNU's `__typeof__`, which C++ spells `decltype`, and tree-sitter-c's grammar has
+    neither: a kernel's expansion, read as C by its rules (UglyKL's `uglykl-expanded`), was an error at every use.
+    `v` is a `ukl_mma_e_<C>` (`f32`: float, `i32`: int32_t), as the accumulators' elements are.
   - **A load or store from threadgroup memory is the `_local` form** (`ukl_mma_load_a_f16_local`). Metal and OpenCL
     type a pointer by its address space.
   - **Level 2 is `ukl_gemm_tile_<T>`,** one owner's 64×64 block of C, read from and written to device memory. Each

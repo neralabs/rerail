@@ -96,7 +96,7 @@ impl Counts {
                 if number as usize >= lang.table().len() {
                     return Err(format!("{p}: tag {tag} has no code {number}"));
                 }
-                *c.by.entry((tag, lang.table().entry(number).clone())).or_default() += n;
+                *c.by.entry((tag, lang.table().entry(number).to_owned())).or_default() += n;
             }
         }
         Ok(c)

@@ -340,7 +340,23 @@ pub fn view_ukl_source() -> Result<(String, String), String> {
     let (header, body) = crate::ukl::translate_view_reads(&funcs, "clif_")?;
     let (head, rest) = header.split_at(crate::ukl::HELPERS.len());
     let made = generated("view_ukl_source", "the views' reads in CLIF (decision 0353 step 4c, 0576)", "the_view_kernels_reads_are_these");
-    Ok((format!("{made}{head}#include <ukl/reads/tape_z.h>\n#include <ukl/reads/aux_index_tape.h>\n#include <ukl/reads/ids.h>\n#include <ukl/reads/lines.h>\n#include <ukl/reads/codes.h>\n{}{rest}", crate::view_reads::ukl()), format!("{made}{body}")))
+    Ok((format!("{made}{head}#include <ukl/reads/tape_z.h>\n#include <ukl/reads/aux_index_tape.h>\n#include <ukl/reads/ids.h>\n#include <ukl/reads/lines.h>\n#include <ukl/reads/codes.h>\n#include <ukl/reads/view_doc.h>\n{rest}"), format!("{made}{body}")))
+}
+
+/// The views' entry and directory as UKL (`view_reads::ukl`): `<ukl/reads/view_doc.h>`, which the views' reads
+/// include and a kernel that reads a tape's view in format 16 alone includes (the preprocessor's passes, `<ukl/pp.h>`);
+/// made again by `the_view_kernels_reads_are_these`.
+pub fn view_doc_ukl_source() -> String {
+    let made = generated("view_doc_ukl_source", "the views' entry (`view_reads::ViewDoc`, decision 0353 step 4c)", "the_view_kernels_reads_are_these");
+    // A run of the batch's block (`Run`) is the numbering's reads' (`<ukl/reads/ids.h>`), which read no tape.
+    format!("{made}#pragma once\n#include <ukl/reads/ids.h>\n{}", crate::view_reads::ukl())
+}
+
+/// A document's view as UKL (`view::ukl`, `DocView`): `<ukl/reads/doc_view.h>`, which the device's tape view includes
+/// (`<ukl/tape_view.h>`: the label and pattern kernels); made again by `the_view_kernels_reads_are_these`.
+pub fn doc_view_ukl_source() -> String {
+    let made = generated("doc_view_ukl_source", "a document's view (`view::TapeView`, decisions 0032, 0310)", "the_view_kernels_reads_are_these");
+    format!("{made}#pragma once\n#include <ukl/backend.h>\n{}", crate::view::ukl())
 }
 
 /// A document's lines' reads as UKL (decision 0612): `<ukl/reads/lines.h>`, its line index read at its base, which the
@@ -3002,7 +3018,9 @@ mod tests {
     #[test]
     fn the_view_kernels_reads_are_these() {
         let (header, body) = super::view_ukl_source().unwrap();
-        for (path, source) in [(format!("{}/view.h", super::ukl_reads()), header), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
+        let doc = super::view_doc_ukl_source();
+        let docs = super::doc_view_ukl_source();
+        for (path, source) in [(format!("{}/doc_view.h", super::ukl_reads()), docs), (format!("{}/view.h", super::ukl_reads()), header), (format!("{}/view_doc.h", super::ukl_reads()), doc), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
             if std::env::var_os("RERAIL_WRITE_READS").is_some() {
                 std::fs::write(&path, &source).unwrap();
             }

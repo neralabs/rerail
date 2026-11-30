@@ -10,8 +10,10 @@
 // Widths are the slots', gaps' and lengths' at bits 0, 4, 8, the checkpoints' at 12, the side lists' values' at 16, 20, 24, 28; columns: codes,
 // slots, gaps, lengths, checkpoints; side, parts: each side list and its part starts.
 // `tape::resident::DeviceCode`: flags are named, extra<<1, missing<<2, error<<3.
-// Written in UKL's portable subset: the reads, `<ukl/reads/tape.h>` or `tape_z.h`, are included before it; a
-// SIMD group's helpers take the lane, as UKL's do.
+// Written in UKL's portable subset: the reads, `<ukl/reads/tape.h>` or `tape_z.h`, are included before it (by
+// `<ukl/tape_view.h>`, which includes it; a test with reads of its own, after them); a SIMD group's helpers take the
+// lane, as UKL's do.
+#pragma once
 
 #include <ukl/simd.h>
 typedef struct DeviceCode{uint16_t kind,field;uint8_t flags,classCount;uint16_t reserved;uint16_t classes[8];} DeviceCode;
