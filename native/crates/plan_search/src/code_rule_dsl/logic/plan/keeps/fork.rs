@@ -87,6 +87,28 @@ fn fork_of(v: &Version, rel: RelId, key: &[usize]) -> Option<Fork> {
     if reads.iter().any(|(r, _)| r.head().rel() == d) {
         return None;
     }
+    // No fork where a reader only looks the driver up: another positive atom of the rule binds a variable of the
+    // driver's beyond the key, so the reader reads the driver's rows for those values alone, where the fork makes `F`
+    // for every driver row. `inventory(…) :- raw_function(f, name), …, docof(f, d), path_module(d, m)` forked
+    // `pn_path_module(f, d, m)`, a row a node (11.35 M on `all`, of 3,089 documents' `path_module`), and its readers
+    // indexed it: 812 G of the dead-code program's run, 591 G without the fork.
+    for (r, _) in &reads {
+        let Some(atom) = r.body().find_map(|l| match l.view() {
+            Lit::Atom(b) if !b.neg() && b.rel() == d => Some(b),
+            _ => None,
+        }) else {
+            return None;
+        };
+        let keyed: BTreeSet<_> = at.iter().filter_map(|&c| atom.args().nth(c).and_then(|t| t.var())).collect();
+        let others: Vec<_> = atom.args().filter_map(|t| t.var()).filter(|x| !keyed.contains(x)).collect();
+        let looked_up = r.body().any(|l| match l.view() {
+            Lit::Atom(b) if !b.neg() && b.rel() != d && b.rel() != rel => b.args().any(|t| t.var().is_some_and(|x| others.contains(&x))),
+            _ => false,
+        });
+        if looked_up {
+            return None;
+        }
+    }
     Some(Fork { r: rel, key: key.to_vec(), d, at, readers: ids })
 }
 
