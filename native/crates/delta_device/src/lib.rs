@@ -60,6 +60,8 @@ const TURNS_AT: usize = 5 * PHASES;
 /// The meter's words: each slot's capacity, need and front, the refusal and whether it overflowed; then the control
 /// words, after it in the launch's one state buffer.
 const METER_WORDS: usize = 3 * MAX_SLOTS + 2;
+/// A fault word's refusal of the launch's data (`ukl/delta/op.h`'s `DELTA_REFUSED`, AD-002).
+const DELTA_REFUSED: u32 = 0x8000_0000;
 const CTL_AT: usize = METER_WORDS.next_multiple_of(16);
 const STATE_WORDS: usize = CTL_AT + CTL_WORDS;
 /// A wide launch's instances at most, and each phase's words past every instance's state: its whole grid and the
@@ -421,8 +423,12 @@ impl OnDevice for GpuBound {
             for (k, f) in meter.fronts.iter_mut().enumerate() {
                 *f = word(at + 2 * MAX_SLOTS + k) as usize;
             }
-            if word(at + 3 * MAX_SLOTS) != 0 {
-                return Err(format!("{entry}: the kernel refused the launch (why {}): one its kernels do not do", word(at + 3 * MAX_SLOTS)));
+            let why = word(at + 3 * MAX_SLOTS);
+            if why & DELTA_REFUSED != 0 {
+                // Its data refused (AD-002): over, as its twin's refusal is; its control says why.
+                meter.fault = Some(rerail_delta_exec::op::Fault::Refused(why & !DELTA_REFUSED));
+            } else if why != 0 {
+                return Err(format!("{entry}: the kernel refused the launch (why {why}): one its kernels do not do"));
             }
             let overflowed = word(at + 3 * MAX_SLOTS + 1) != 0;
             for (k, ph) in phases.iter().enumerate() {

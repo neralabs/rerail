@@ -566,11 +566,6 @@ pub fn room(bytes: &[u8]) -> [u64; R] {
 }
 
 /// Document `i`'s nodes, as its symbols block counts them (read where it lies, by reference).
-fn doc_nodes(table: &Table<'_>, docs: &[u8], i: usize) -> u64 {
-    let syms = table.block(word::<u64>(docs, DOCS_AT + 8 * (DOC_WORDS * i + 3)) as u32).expect("a symbols block, reached by reference");
-    crate::intern::count(syms) as u64
-}
-
 /// `room_of`'s one item.
 fn room_of(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let table = c.table;
@@ -584,7 +579,9 @@ fn room_of(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     table.touch(probes);
-    let nodes: u64 = (0..docs_n(docs)).map(|i| doc_nodes(table, docs, i)).sum();
+    // The documents' nodes, as `docs_of` bounded them: the docs block's own word, so `room_of` reads none of the
+    // blocks it names, and runs before the host binds them (AD-002).
+    let nodes = docs_nodes(docs);
     for (r, n) in need.into_iter().enumerate() {
         set_word::<u64>(room, BODY_AT + 8 * r, n + nodes);
     }

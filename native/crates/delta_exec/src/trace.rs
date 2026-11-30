@@ -200,6 +200,8 @@ pub fn open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> BlockId {
     let b = dir.block(id).expect("just made");
     let mut w = rerail_blocks::region::pin_block(&b, "open", true).expect("a new block is unused");
     init_runs(w.bytes_mut().expect("a write pin"), shape, cap);
+    drop(w);
+    dir.note(id, cap);
     id
 }
 
@@ -231,6 +233,9 @@ pub struct Trace {
     head: Option<BlockId>,
     roll: RollUp,
     written: Option<BlockId>,
+    /// The newest layers due to merge after a commit (`due_to_merge`), with the layer it made: the commit's check's,
+    /// once its launch is done (AD-002).
+    due: std::rc::Rc<std::cell::Cell<Option<(BlockId, u64)>>>,
 }
 
 /// The room a trace's open runs first have (`Trace::write`); past it, what is open is committed and the next runs
@@ -240,7 +245,7 @@ const FIRST_WRITTEN: usize = 64;
 impl Trace {
     /// An empty trace of `shape`; refused when the shape cannot be stored (P§11.2's grouping, what is not built).
     pub fn new(shape: &Shape) -> Result<Trace, String> {
-        Ok(Trace { shape: shape.encode()?, head: None, roll: RollUp::Geometric, written: None })
+        Ok(Trace { shape: shape.encode()?, head: None, roll: RollUp::Geometric, written: None, due: Default::default() })
     }
 
     /// A kept trace (`Placement::KeptFile`) opened from its blocks' folder (`Directory::open_kept`): its head the
@@ -317,20 +322,20 @@ impl Trace {
     /// traces' layers independent; then each one's roll-up. Refused, every head as it was, when a runs block
     /// overflowed or `consolidate` refused a change; every runs block is let go.
     pub fn commit_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<(), String> {
-        let release_runs = |dir: &mut Directory, items: &[(&mut Trace, BlockId)]| items.iter().for_each(|(_, r)| dir.release(*r));
-        let mut sizes = Vec::with_capacity(items.len()); // copy: not block data (each runs block's pairs)
-        for (_, runs) in items.iter() {
-            let (n, needed) = {
-                let l = dir.read("commit", &[*runs])?;
-                let r = Runs::new(l.block(0));
-                (r.len(), r.needed())
-            };
-            if needed > 0 {
-                release_runs(dir, items);
-                return Err(format!("the run's δ outgrew its runs block by {needed} pairs: rerun at {}", n + needed));
-            }
-            sizes.push(n);
-        }
+        // Each runs block's room, its pairs' bound, as its maker noted it (`open_runs`): the new layer is made from it,
+        // and nothing is read (AD-002). A runs block that outgrew its room is the commit's check's to refuse.
+        let sizes: Vec<usize> = items.iter().map(|(_, r)| dir.noted(*r)).collect(); // copy: not block data (each runs block's room)
+        // Whether a roll-up may be due after the commit (`due_to_merge`: twice the new layer's rows past the rows of
+        // the layer below it). The new layer's rows are at most its runs' room, and a frozen head's rows are its own
+        // header's, read with no wait: under that bound no roll-up is due, and the commit's check waits for the batch.
+        // Past it, the check runs once the launch is done (a host point), and the roll-up follows, as on the CPU.
+        let may_roll = items.iter().zip(&sizes).any(|((t, _), &n)| {
+            t.roll == RollUp::Geometric
+                && t.head.is_some_and(|h| {
+                    let rows = dir.is_frozen(h).then(|| dir.block(h)).flatten().and_then(|b| Layer::new(b.bytes(0, b.used())).ok().map(|l| u64::from(l.head.added) + u64::from(l.head.ngone)));
+                    rows.is_none_or(|rows| 2 * n as u64 > rows)
+                })
+        });
         // Each trace's launch: its runs, the new layer's block over its head, control, and the scratch slot.
         let mut slots: Vec<[BlockId; 4]> = Vec::with_capacity(items.len()); // copy: not block data (the launches' slots)
         let mut params: Vec<[u8; ConsolidateP::SIZE]> = Vec::with_capacity(items.len()); // copy: not block data (the launches' params)
@@ -351,16 +356,55 @@ impl Trace {
             let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
             ops.run_wide(dir, &CONSOLIDATE, &wide, tiling)
         });
-        // The validation mode: the δ pairs the commit took in, the change its merges are bounded by.
-        if dir.validating() {
-            dir.account("consolidate", "rows in", false, sizes.iter().sum::<usize>() as u64, 0);
-        }
-        let mut codes = Vec::with_capacity(slots.len()); // copy: not block data (each launch's refusal and roll-up)
-        for s in &slots {
-            if run.is_ok() {
-                let l = dir.read("commit", &[s[2]])?;
-                codes.push((refused(l.block(0)), due(l.block(0))));
+        // The validation mode (each launch run alone): the δ pairs the commit took in, the change its merges are
+        // bounded by.
+        if dir.validating() && run.is_ok() {
+            let mut n = 0;
+            for s in &slots {
+                n += Runs::new(dir.read("commit", &[s[0]])?.block(0)).len();
             }
+            dir.account("consolidate", "rows in", false, n as u64, 0);
+        }
+        // Each launch's check, once it is done (AD-002): its runs' overflow, its refusal, and its roll-up due, which the
+        // trace takes at its next commit. A launch the device refused (`DELTA_REFUSED`) says why in its control too.
+        let mut checked = Ok(());
+        for ((t, _), s) in items.iter().zip(&slots) {
+            let (runs, control, out) = (s[0], s[2], s[1]);
+            let held = [dir.block(runs), dir.block(control)];
+            let due_cell = std::rc::Rc::clone(&t.due);
+            let check: crate::dir::Check = Box::new(move |dir: &Directory| {
+                let _held = held;
+                let (n, needed) = {
+                    let l = dir.read("commit", &[runs])?;
+                    let r = Runs::new(l.block(0));
+                    (r.len(), r.needed())
+                };
+                if needed > 0 {
+                    return Err(format!("the run's δ outgrew its runs block by {needed} pairs: rerun at {}", n + needed));
+                }
+                let l = dir.read("commit", &[control])?;
+                match refused(l.block(0)) {
+                    0 => {
+                        due_cell.set(Some((out, due(l.block(0)))));
+                        Ok(())
+                    }
+                    code => Err(format!("consolidate refused the run's change: {}", refusal_of(code))),
+                }
+            });
+            checked = match &run {
+                Ok(()) if may_roll => check(dir),
+                Ok(()) => dir.check_after(check),
+                // Refused on the device: its control's reason, if it wrote one.
+                Err(e) => match check(dir) {
+                    Err(why) if why.starts_with("consolidate refused") || why.contains("outgrew") => Err(why),
+                    _ => Err(e.clone()),
+                },
+            };
+            if checked.is_err() {
+                break;
+            }
+        }
+        for s in &slots {
             for &b in &[s[0], s[2], s[3]] {
                 dir.release(b);
             }
@@ -369,20 +413,26 @@ impl Trace {
         for (_, r) in items.iter().skip(slots.len()) {
             dir.release(*r);
         }
-        let refusal = codes.iter().find(|c| c.0 != 0).map(|c| c.0);
-        if let Err(e) = run.and_then(|()| refusal.map_or(Ok(()), |code| Err(format!("consolidate refused the run's change: {}", refusal_of(code))))) {
+        if let Err(e) = run.and(checked) {
             slots.iter().for_each(|s| dir.release(s[1]));
             return Err(e);
         }
-        for ((t, _), (s, &(_, due))) in items.iter_mut().zip(slots.iter().zip(&codes)) {
+        for ((t, _), s) in items.iter_mut().zip(&slots) {
             let out = s[1];
             dir.freeze(out)?;
             if let Some(h) = t.head {
                 dir.release(h);
             }
             t.head = Some(out);
-            if t.roll == RollUp::Geometric && due >= 2 {
-                t.roll_up(ops, dir, due as u32, tiling)?;
+            // Its check run (no batch open, or a roll-up may be due) found its roll-up due: made at once.
+            if let Some((made, due)) = t.due.get()
+                && made == out
+                && t.roll == RollUp::Geometric
+            {
+                t.due.set(None);
+                if due >= 2 {
+                    t.roll_up(ops, dir, due as u32, tiling)?;
+                }
             }
         }
         Ok(())

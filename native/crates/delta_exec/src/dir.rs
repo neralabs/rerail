@@ -63,6 +63,9 @@ struct Entry {
     /// Its capacity: how far its allocations may reach, from its start (0: its whole reservation). An operation's
     /// bound on its output's capacity grows it within the reservation (`grow`), the bytes never moving.
     cap: Cell<usize>,
+    /// What its maker noted of it, a host value (`note`): a runs block's room in pairs, the bound a commit sizes its
+    /// layer from without reading the block (AD-002).
+    noted: Cell<usize>,
 }
 
 /// The launch budget of an evaluation (0540, 0601: `KERNEL_LAUNCH_LIMIT`): an evaluation needing more is code to
@@ -123,15 +126,46 @@ pub struct Directory {
     /// The validation mode's (`validate`): each operation's work, measured inside its launches.
     work: Work,
     /// The open batch (AD-001): the device launches queued into one command, flushed when the host reaches a block
-    /// they use (`settle`).
+    /// they use (`flush_for`).
     batch: RefCell<Option<Batch>>,
+    /// The host's steps on blocks the open batch writes, put off until its launches are done (AD-002), in the order
+    /// they were made (`make_put_off`).
+    later: Vec<Later>,
+    /// The rows read and written that the open batch's checks counted (AD-002), until the step that made them takes
+    /// them (`take_late`).
+    late: Cell<(u64, u64)>,
 }
 
-/// An open batch (AD-001): its device, the launches queued (in order) and every block they pin.
+/// An open batch (AD-001): its device, the launches queued (in order) and every block they pin, and the checks of
+/// what they wrote (AD-002), each after the launches queued before it.
 pub(crate) struct Batch {
     pub(crate) device: std::rc::Rc<dyn crate::op::Kernels>,
     pub(crate) queued: Vec<crate::op::Queued>,
     touched: std::collections::HashSet<BlockId>,
+    pub(crate) checks: Vec<(usize, Check)>,
+}
+
+/// A check of what a batch's launches wrote (AD-002): a refusal's reason, a size the host keeps. Run when the launches
+/// queued before it are done, in order; its `Err` fails the flush.
+pub type Check = Box<dyn FnOnce(&Directory) -> Result<(), String>>;
+
+/// A host step on a block an open batch writes (AD-002), put off until its launches are done: a freeze, a reference
+/// from a block a queued launch writes, the hold of a block referred to (its reference written, the block frozen
+/// once its launch is done), or a release of a block a step put off names.
+enum Later {
+    Freeze(BlockId),
+    Refer(BlockId, BlockId, usize),
+    Hold(BlockId, BlockId),
+    Release(BlockId),
+}
+
+impl Later {
+    fn names(&self, id: BlockId) -> bool {
+        match *self {
+            Later::Freeze(b) | Later::Release(b) => b == id,
+            Later::Refer(f, t, _) | Later::Hold(f, t) => f == id || t == id,
+        }
+    }
 }
 
 /// One operation's phase's work over the launches since the ledger was last taken (`Directory::take_work`): its
@@ -324,7 +358,7 @@ impl Directory {
             let b = Block::map_file(path, kind, true).map_err(|e| format!("{}: {e}", path.display()))?;
             let b = Arc::new(b);
             let weak = Arc::downgrade(&b);
-            self.entries.push(Entry { own: Own::Open(b), placed: None, held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file: None, cap: Cell::new(0) });
+            self.entries.push(Entry { own: Own::Open(b), placed: None, held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
             return Ok((BlockId(self.entries.len() as u32 - 1), false));
         }
         let b = Block::file(path, kind, reserve.max(BODY_AT + body + rerail_blocks::block::PAGE)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -367,7 +401,7 @@ impl Directory {
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
         let mut dir = Directory::default().with_kept(folder);
-        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: None, held: Vec::new(), sealed: Cell::new(0), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0) }).collect();
+        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: None, held: Vec::new(), sealed: Cell::new(0), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
             let f = Block::open_file(p, kind)?;
             let e = &mut dir.entries[*id as usize];
@@ -409,7 +443,7 @@ impl Directory {
             gens::init_refs(w.bytes_mut().expect("a write pin"));
         }
         let weak = Arc::downgrade(&b);
-        self.entries.push(Entry { own: Own::Open(b), placed: None, held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file, cap: Cell::new(0) });
+        self.entries.push(Entry { own: Own::Open(b), placed: None, held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
     }
 
@@ -427,6 +461,18 @@ impl Directory {
         }
     }
 
+    /// Notes `v` of block `id`, the host's (`noted`).
+    pub fn note(&self, id: BlockId, v: usize) {
+        if let Some(e) = self.entries.get(id.0 as usize) {
+            e.noted.set(v);
+        }
+    }
+
+    /// What `note` noted of block `id` (0: nothing).
+    pub fn noted(&self, id: BlockId) -> usize {
+        self.entries.get(id.0 as usize).map_or(0, |e| e.noted.get())
+    }
+
     /// Whether block `id` is still held by anything.
     pub fn alive(&self, id: BlockId) -> bool {
         self.entries.get(id.0 as usize).is_some_and(|e| e.weak.strong_count() > 0)
@@ -436,9 +482,10 @@ impl Directory {
         self.block(id).is_some_and(|b| !b.is_writable())
     }
 
-    /// Whether block `id`'s bytes up to `end` are fixed: a frozen block, or a slab's sealed rooms.
+    /// Whether block `id`'s bytes up to `end` are fixed: a frozen block (or one whose freeze waits for the batch's
+    /// launches, AD-002: nothing writes it after them), or a slab's sealed rooms.
     pub fn is_fixed(&self, id: BlockId, end: usize) -> bool {
-        self.is_frozen(id) || self.entries.get(id.0 as usize).is_some_and(|e| end <= e.sealed.get())
+        self.is_frozen(id) || self.later.iter().any(|l| matches!(*l, Later::Freeze(b) if b == id)) || self.entries.get(id.0 as usize).is_some_and(|e| end <= e.sealed.get())
     }
 
     /// A slab with `need` bytes of room past its rooms, for a document's source and tape (the residency's slabs,
@@ -524,14 +571,59 @@ impl Directory {
 
     /// The blocks `id` refers to.
     pub fn refs(&self, id: BlockId) -> Vec<BlockId> {
-        self.entries.get(id.0 as usize).map_or(Vec::new(), |e| e.held.iter().map(|(r, _)| *r).collect())
+        let made = self.entries.get(id.0 as usize).map_or(Vec::new(), |e| e.held.iter().map(|(r, _)| *r).collect::<Vec<_>>());
+        let later = self.later.iter().filter_map(|l| match *l {
+            Later::Refer(f, t, _) | Later::Hold(f, t) if f == id => Some(t),
+            _ => None,
+        });
+        made.into_iter().chain(later).collect()
+    }
+
+    /// Whether a host step on `ids` waits for the open batch (AD-002): one of them a queued launch uses, or a step
+    /// already put off names.
+    fn puts_off(&self, ids: &[BlockId]) -> bool {
+        let touched = self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty() && ids.iter().any(|id| b.touched.contains(id)));
+        touched || ids.iter().any(|&id| self.later.iter().any(|l| l.names(id)))
+    }
+
+    /// The steps put off (AD-002) made, in order, once the batch is flushed: every one is made (a release among them),
+    /// and the first refusal returned.
+    pub fn make_put_off(&mut self) -> Result<(), String> {
+        if self.later.is_empty() {
+            return Ok(());
+        }
+        let mut err = crate::op::flush(self).err();
+        for l in std::mem::take(&mut self.later) {
+            let r = match l {
+                Later::Freeze(id) => self.freeze(id),
+                Later::Refer(from, to, at) => self.refer(from, to, at),
+                Later::Hold(from, to) => self.hold(from, to),
+                Later::Release(id) => {
+                    self.release(id);
+                    Ok(())
+                }
+            };
+            if let Err(e) = r {
+                err.get_or_insert(e);
+            }
+        }
+        err.map_or(Ok(()), Err)
     }
 
     /// Block `from` refers to what lies at `at` in block `to` from now on (O§2: by block id and offset): written in
     /// `from`'s reference table, and `to` held while `from` is. Refused for a `to` whose bytes at `at` are not fixed
     /// (a block not frozen, or a slab's room not sealed), or a `from` that is frozen.
     pub fn refer(&mut self, from: BlockId, to: BlockId, at: usize) -> Result<(), String> {
-        let target = self.block(to).ok_or_else(|| format!("a reference to {to}, which nothing holds"))?;
+        if self.block(to).is_none() {
+            return Err(format!("a reference to {to}, which nothing holds"));
+        }
+        // A reference from a block a queued launch writes (or a step put off names) is made once the batch is done,
+        // in order (AD-002); `refs` names it meanwhile, so a launch reaches the block it refers to. Nothing holds `to`
+        // meanwhile: its release, a step that names it, waits too.
+        if self.puts_off(&[from]) {
+            self.later.push(Later::Refer(from, to, at));
+            return Ok(());
+        }
         if !self.is_fixed(to, at + 1) {
             return Err(format!("a reference from {from} to {to}, a block not frozen"));
         }
@@ -541,6 +633,18 @@ impl Directory {
         let mut w = pin_block(src, "refer", true).map_err(|e| format!("a reference from {from}: {e}"))?;
         gens::add_ref(w.bytes_mut().expect("a write pin"), to.0, at).map_err(|e| format!("{from}: {e}"))?;
         drop(w);
+        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002): its
+        // reference is written now, in `from`'s own bytes, so a read of `from` sees it.
+        if self.puts_off(&[to]) {
+            self.later.push(Later::Hold(from, to));
+            return Ok(());
+        }
+        self.hold(from, to)
+    }
+
+    /// Block `from` holds block `to`, which it refers to, while it is held.
+    fn hold(&mut self, from: BlockId, to: BlockId) -> Result<(), String> {
+        let target = self.block(to).ok_or_else(|| format!("a reference to {to}, which nothing holds"))?;
         let held = match &self.entry(to)?.own {
             Own::Frozen(f) => Held::Frozen(f.clone()),
             _ if target.is_writable() => Held::Slab(target),
@@ -553,6 +657,14 @@ impl Directory {
     /// Freezes block `id`: its body trimmed to the length its writer left in its first word, then read-only. Refused
     /// while anything else holds it (a pin, a region).
     pub fn freeze(&mut self, id: BlockId) -> Result<(), String> {
+        // A block a queued launch writes is frozen once the batch is done (AD-002): it is read meanwhile as it lies.
+        // Its own hold of a block it refers to, waiting, does not keep it open: the hold is made on it frozen.
+        let waits = self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty() && b.touched.contains(&id))
+            || self.later.iter().any(|l| l.names(id) && !matches!(*l, Later::Hold(f, _) if f == id));
+        if waits {
+            self.later.push(Later::Freeze(id));
+            return Ok(());
+        }
         self.flush_for("freeze", &[id])?;
         let body = self.entry(id)?.body;
         let e = &mut self.entries[id.0 as usize];
@@ -593,6 +705,10 @@ impl Directory {
 
     /// Lets the directory's own handle of `id` go: it lives on while a block refers to it, or a launch reads it.
     pub fn release(&mut self, id: BlockId) {
+        if self.later.iter().any(|l| l.names(id)) {
+            self.later.push(Later::Release(id));
+            return;
+        }
         if let Some(e) = self.entries.get_mut(id.0 as usize) {
             e.own = Own::Released;
             e.placed = None;
@@ -667,15 +783,54 @@ impl Directory {
     pub fn open_batch(&self, device: std::rc::Rc<dyn crate::op::Kernels>) {
         let mut b = self.batch.borrow_mut();
         if b.is_none() {
-            *b = Some(Batch { device, queued: Vec::new(), touched: Default::default() });
+            *b = Some(Batch { device, queued: Vec::new(), touched: Default::default(), checks: Vec::new() });
         }
     }
 
-    /// Flushes the open batch and closes it.
-    pub fn close_batch(&self) -> Result<(), String> {
+    /// Flushes the open batch, makes the steps it put off (AD-002), and closes it.
+    pub fn close_batch(&mut self) -> Result<(), String> {
         let r = crate::op::flush(self);
+        let settled = self.make_put_off();
         *self.batch.borrow_mut() = None;
-        r
+        r.and(settled)
+    }
+
+    /// `check` of what the launches queued so far wrote (AD-002): run when they are done, at the open batch's flush,
+    /// or now with none queued. Its `Err` is the flush's.
+    pub fn check_after(&self, check: Check) -> Result<(), String> {
+        {
+            let mut b = self.batch.borrow_mut();
+            if let Some(b) = b.as_mut().filter(|b| !b.queued.is_empty()) {
+                let at = b.queued.len();
+                b.checks.push((at, check));
+                return Ok(());
+            }
+        }
+        check(self)
+    }
+
+    /// Whether a check made now waits for the open batch (`check_after`): a launch is queued.
+    pub fn puts_checks_off(&self) -> bool {
+        self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty())
+    }
+
+    /// Adds rows read and written to the late work, a check's (AD-002).
+    pub fn add_late(&self, read: u64, written: u64) {
+        let (r, w) = self.late.get();
+        self.late.set((r + read, w + written));
+    }
+
+    /// The late work's rows read and written, taken.
+    pub fn take_late(&self) -> (u64, u64) {
+        self.late.replace((0, 0))
+    }
+
+    /// The open batch's checks of the launches before `done` (all, with `None`), taken in order.
+    pub(crate) fn take_checks(&self, done: Option<usize>) -> Vec<Check> {
+        let mut b = self.batch.borrow_mut();
+        let Some(b) = b.as_mut() else { return Vec::new() };
+        let n = done.map_or(b.checks.len(), |d| b.checks.iter().take_while(|c| c.0 <= d).count());
+        b.checks.drain(..n).map(|c| c.1).collect()
     }
 
     /// The open batch's device, when one is open and the launch may queue (the validation mode runs each alone).
@@ -702,7 +857,9 @@ impl Directory {
     /// The open batch flushed when a queued launch uses one of `ids`: the host reaches them after (`why`: the host
     /// operation or the launch reaching them, logged under `RERAIL_KERNEL_TIMES`: each a host point of the run).
     pub fn flush_for(&self, why: &str, ids: &[BlockId]) -> Result<(), String> {
-        let due = self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty() && ids.iter().any(|id| b.touched.contains(id)));
+        // A frozen block no launch writes: a queued launch that reaches it only reads it, and its bytes are read as
+        // they lie with no wait (AD-002).
+        let due = self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty() && ids.iter().any(|id| b.touched.contains(id) && !self.is_frozen(*id)));
         if !due {
             return Ok(());
         }

@@ -97,8 +97,26 @@ pub fn room_of_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
 /// The room each K-form relation's runs need for a run that retracts `gone` and reads `docs`, from L1's cache
 /// `cache` (holding the run's before): one launch of `room_of`.
 pub fn room_of(ops: &Runner, dir: &mut Directory, cache: BlockId, gone: &Parts, docs: &DocsIn) -> Result<[u64; RELATIONS.len()], String> {
+    let room = room_launch(ops, dir, cache, gone, docs.first)?;
+    room_read(dir, room)
+}
+
+/// `room_of`'s launch alone, over the docs block `docs` (written, or queued to be: AD-002): the block its rooms go to,
+/// read by `room_read`.
+pub fn room_launch(ops: &Runner, dir: &mut Directory, cache: BlockId, gone: &Parts, docs: BlockId) -> Result<BlockId, String> {
     let room = dir.make(kind::CONTROL, 8 * RELATIONS.len());
-    let ran = ops.run(dir, &ROOM_OF, &[cache, gone.id(), docs.first, room], &[], Tiling::WHOLE).and_then(|()| Ok(twin::room(dir.read("room_of", &[room])?.block(0))));
+    match ops.run(dir, &ROOM_OF, &[cache, gone.id(), docs, room], &[], Tiling::WHOLE) {
+        Ok(()) => Ok(room),
+        Err(e) => {
+            dir.release(room);
+            Err(e)
+        }
+    }
+}
+
+/// The rooms `room_launch`'s block holds, read; the block let go.
+pub fn room_read(dir: &mut Directory, room: BlockId) -> Result<[u64; RELATIONS.len()], String> {
+    let ran = dir.read("room_of", &[room]).map(|l| twin::room(l.block(0)));
     dir.release(room);
     ran
 }
@@ -190,14 +208,49 @@ pub struct DocsIn {
     pub n: usize,
     /// A bound on its documents' nodes (`docs_of`'s), so on each K-form relation's rows of them.
     pub nodes: u64,
-    holders: Option<BlockId>,
+    holders: Vec<BlockId>,
+}
+
+/// A docs block `docs_of` was launched to write (`DocsIn::launch`), with the list of the blocks it names: read, and
+/// those blocks bound, by `finish`.
+pub struct DocsOf {
+    pub docs: BlockId,
+    list: BlockId,
+}
+
+impl DocsOf {
+    /// Its documents read where the docs block holds them, the blocks they name bound (the directory's to hold, the
+    /// launches' to reach), and the docs block frozen. Refused, naming the document, when a blob a row names is in no
+    /// blobs' row.
+    pub fn finish(self, dir: &mut Directory) -> Result<DocsIn, String> {
+        let DocsOf { docs, list } = self;
+        let read = (|| {
+            let l = dir.read("k0_pass's docs", &[docs])?;
+            let (n, missing, nodes) = (twin::docs_n(l.block(0)), twin::docs_missing(l.block(0)), twin::docs_nodes(l.block(0)));
+            match missing {
+                Some(d) => Err(format!("document {d}: a blob the tape port names, which nothing holds")),
+                None => Ok((n, nodes)),
+            }
+        })();
+        match read {
+            Ok((n, nodes)) => DocsIn::bound(dir, docs, list, n, nodes),
+            Err(e) => {
+                dir.release(list);
+                dir.release(docs);
+                Err(e)
+            }
+        }
+    }
+
+    /// Lets go of its blocks, unread.
+    pub fn release(self, dir: &mut Directory) {
+        dir.release(self.list);
+        dir.release(self.docs);
+    }
 }
 
 /// The blocks a holder refers to besides the holder before it.
 const PER_HOLDER: usize = rerail_blocks::gens::MAX_REFS - 1;
-
-/// Where a holder keeps the id of the holder before it (`u32::MAX`: none), for its release.
-const PREV_AT: usize = rerail_blocks::gens::BODY_AT;
 
 fn docs_write(dir: &Directory, id: BlockId, f: impl FnOnce(&mut [u8])) -> Result<(), String> {
     let b = dir.block(id).ok_or("a docs block, held by nothing")?;
@@ -209,18 +262,18 @@ fn docs_write(dir: &Directory, id: BlockId, f: impl FnOnce(&mut [u8])) -> Result
 /// Binds the blocks the sealed list `list` names (`(block << 32) | at`, sorted, so a block's entries lie together and
 /// its last is its furthest place) to the open docs block `docs`: holders made in turn, each referring to the next
 /// `PER_HOLDER` blocks at their furthest places and to the holder before it, frozen; the docs block referring to the
-/// last. The last holder.
-fn bind(dir: &mut Directory, docs: BlockId, list: BlockId) -> Result<Option<BlockId>, String> {
+/// last. The holders, in the order made: the host's list, so their release reads none of them (AD-002).
+fn bind(dir: &mut Directory, docs: BlockId, list: BlockId) -> Result<Vec<BlockId>, String> {
     let n = Parts::sealed(dir, list)?.len();
     let at = |dir: &Directory, i: usize| -> Result<(u32, usize), String> {
         let l = dir.read("k0_pass's blocks", &[list])?;
         let v = rerail_delta_twins::drop::parts(l.block(0)).nth(i).expect("a listed block");
         Ok(((v >> 32) as u32, (v & 0xffff_ffff) as usize))
     };
-    let (mut prev, mut i): (Option<BlockId>, usize) = (None, 0);
+    let (mut holders, mut i): (Vec<BlockId>, usize) = (Vec::new(), 0); // copy: not block data (the host's list of the holders it made)
     while i < n {
+        let prev = holders.last().copied();
         let h = dir.make(kind::CONTROL, 8);
-        docs_write(dir, h, |b| rerail_blocks::gens::set_word::<u32>(b, PREV_AT, prev.map_or(u32::MAX, |p| p.0)))?;
         let mut held = 0;
         while i < n && held < PER_HOLDER {
             let (b, a) = at(dir, i)?;
@@ -236,22 +289,12 @@ fn bind(dir: &mut Directory, docs: BlockId, list: BlockId) -> Result<Option<Bloc
             dir.refer(h, p, rerail_blocks::gens::BODY_AT)?;
         }
         dir.freeze(h)?;
-        prev = Some(h);
+        holders.push(h);
     }
-    if let Some(p) = prev {
+    if let Some(&p) = holders.last() {
         dir.refer(docs, p, rerail_blocks::gens::BODY_AT)?;
     }
-    Ok(prev)
-}
-
-/// Lets go of the holders from `last` down their chain.
-fn holders_release(dir: &mut Directory, last: Option<BlockId>) {
-    let mut at = last;
-    while let Some(id) = at {
-        let prev = dir.read("k0_pass's holders", &[id]).map(|l| rerail_blocks::gens::word::<u32>(l.block(0), PREV_AT)).unwrap_or(u32::MAX);
-        dir.release(id);
-        at = (prev != u32::MAX).then_some(BlockId(prev));
-    }
+    Ok(holders)
 }
 
 /// Where a selection row's module and its source's, tape's and symbols' blob ids lie (`docs_of`'s params).
@@ -269,6 +312,12 @@ impl DocsIn {
     /// directory then binds. Refused, naming the document, when a blob a row names is in no blobs' row.
     #[allow(clippy::too_many_arguments)]
     pub fn of_rows(ops: &Runner, dir: &mut Directory, rows: BlockId, cap: usize, cols: RowCols, blobs: Option<BlockId>) -> Result<DocsIn, String> {
+        DocsIn::launch(ops, dir, rows, cap, cols, blobs)?.finish(dir)
+    }
+
+    /// `of_rows`' launch alone: the docs block and its list written by `docs_of`, read later (`DocsOf::finish`), so
+    /// the launches that read the docs block where it lies queue behind it with no host point between (AD-002).
+    pub fn launch(ops: &Runner, dir: &mut Directory, rows: BlockId, cap: usize, cols: RowCols, blobs: Option<BlockId>) -> Result<DocsOf, String> {
         let docs = dir.make(kind::CONTROL, twin::docs_bytes(cap.max(1)));
         let list = match docs_write(dir, docs, twin::open_docs).and_then(|()| Parts::open(dir, 3 * cap)) {
             Ok(l) => l,
@@ -277,30 +326,16 @@ impl DocsIn {
                 return Err(e);
             }
         };
-        let made = (|| {
-            if let (Some(b), true) = (blobs, cap > 0) {
-                let mut p = [0u8; DocsOfP::SIZE];
-                DocsOfP { blobs: u64::from(b.0), module: cols.module as u32, source: cols.source as u32, tape: cols.tape as u32, syms: cols.syms as u32 }.write(&mut p);
-                ops.run(dir, &DOCS_OF, &[rows, b, docs, list], &p, Tiling::WHOLE)?;
-            }
-            let (n, missing, nodes) = {
-                let l = dir.read("k0_pass's docs", &[docs])?;
-                (twin::docs_n(l.block(0)), twin::docs_missing(l.block(0)), twin::docs_nodes(l.block(0)))
-            };
-            if let Some(d) = missing {
-                return Err(format!("document {d}: a blob the tape port names, which nothing holds"));
-            }
-            Ok((n, nodes))
-        })();
-        let (n, nodes) = match made {
-            Ok(n) => n,
-            Err(e) => {
+        if let (Some(b), true) = (blobs, cap > 0) {
+            let mut p = [0u8; DocsOfP::SIZE];
+            DocsOfP { blobs: u64::from(b.0), module: cols.module as u32, source: cols.source as u32, tape: cols.tape as u32, syms: cols.syms as u32 }.write(&mut p);
+            if let Err(e) = ops.run(dir, &DOCS_OF, &[rows, b, docs, list], &p, Tiling::WHOLE) {
                 dir.release(list);
                 dir.release(docs);
                 return Err(e);
             }
-        };
-        DocsIn::bound(dir, docs, list, n, nodes)
+        }
+        Ok(DocsOf { docs, list })
     }
 
     /// The open docs block `docs` of `n` documents, sealed, its blocks (the list `list` names) bound, and frozen.
@@ -359,7 +394,10 @@ impl DocsIn {
     /// Lets go of its docs block and its holders.
     pub fn release(self, dir: &mut Directory) {
         dir.release(self.first);
-        holders_release(dir, self.holders);
+        // The last made first, as each holds the one before it.
+        for h in self.holders.into_iter().rev() {
+            dir.release(h);
+        }
     }
 }
 
@@ -398,11 +436,28 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
         slots[twin::RUNS..twin::CACHE].copy_from_slice(runs);
         slots[twin::CACHE] = cache.or(own_cache).expect("a cache");
         slots[twin::LANG] = lang;
-        ops.run(dir, &K0_PASS, &slots, &p, Tiling::WHOLE).map_err(fail)?;
-        let l = dir.read("k0_pass", &[control]).map_err(fail)?;
-        match twin::refused(l.block(0)) {
-            Some((module, n, why)) => Err(Refused { module, rule: n as i64, why: why.to_string() }),
-            None => Ok(twin::placed(l.block(0))),
+        let run = ops.run(dir, &K0_PASS, &slots, &p, Tiling::WHOLE);
+        let read = move |dir: &Directory| -> Result<u64, Refused> {
+            let l = dir.read("k0_pass", &[control]).map_err(fail)?;
+            match twin::refused(l.block(0)) {
+                Some((module, n, why)) => Err(Refused { module, rule: n as i64, why: why.to_string() }),
+                None => Ok(twin::placed(l.block(0))),
+            }
+        };
+        match run {
+            Err(e) => Err(fail(e)),
+            // In an open batch, its refusal is its check's, once it is done (AD-002); the rows it placed are counted
+            // by its caller, in its runs.
+            Ok(()) if dir.puts_checks_off() => {
+                let held = dir.block(control);
+                dir.check_after(Box::new(move |dir: &Directory| {
+                    let _held = held;
+                    read(dir).map(|_| ()).map_err(|r| r.to_string())
+                }))
+                .map_err(fail)?;
+                Ok(0)
+            }
+            Ok(()) => read(dir),
         }
     })();
     dir.release(control);

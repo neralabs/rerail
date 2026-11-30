@@ -35,7 +35,7 @@ use rerail_blocks::ledger::Fence;
 use std::sync::Arc;
 use rerail_blocks::gens::Table;
 use rerail_delta_twins::{Ctx, Field, Params, Slot, Tile, Twin};
-pub use rerail_delta_twins::Meter;
+pub use rerail_delta_twins::{Fault, Meter};
 
 /// The most slots an operation binds: the twins' one definition (`rerail_delta_twins::MAX_SLOTS`).
 pub use rerail_delta_twins::MAX_SLOTS;
@@ -1323,11 +1323,16 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
 /// finishes one: each one's meters read back, its phases charged, its claims the blocks' (`claimed_to`), its fence
 /// completed, a device domain's writes brought back. An instance that needs room, and every launch the device skipped
 /// after it, is queued again (its slots grown first, D6) and flushed again; a refusal fails the flush once every
-/// launch's fence is completed.
+/// launch's fence is completed. Then the batch's checks run, in order (AD-002); a refusal's own reason is the checks'
+/// of the launches up to the refused one, in a flush that ran nothing again.
 pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
+    let mut first = true;
     loop {
         let Some((device, queued)) = dir.take_queued() else { return Ok(()) };
         if queued.is_empty() {
+            for check in dir.take_checks(None) {
+                check(dir)?;
+            }
             return Ok(());
         }
         for q in &queued {
@@ -1336,6 +1341,8 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         let skipped = device.flush_batch();
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
         let mut err: Option<String> = skipped.as_ref().err().cloned();
+        // The launch whose refusal is the flush's (its checks, and those before, say why).
+        let mut refused_at: Option<usize> = None;
         let mut again: Vec<Queue> = Vec::new();
         for (i, mut q) in queued.into_iter().enumerate() {
             let skip = skipped.as_ref().map_or(true, |s| s.get(i).copied().unwrap_or(true));
@@ -1364,7 +1371,20 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             match drove {
                 None if err.is_none() => again.push(Queue { reran: q.what.reran, ..q.what }),
                 None => {}
-                Some(Err(e)) => err = err.or(Some(e)),
+                Some(Err(e)) => {
+                    if err.is_none() {
+                        refused_at = Some(i);
+                    }
+                    err = err.or(Some(e));
+                }
+                Some(Ok(drove)) if drove.iter().any(|d| matches!(d, Drove::Refused)) => {
+                    // Its data refused (AD-002): the stop word made every later launch bail, and the flush fails
+                    // here; the checks up to this launch say why.
+                    if err.is_none() {
+                        refused_at = Some(i);
+                    }
+                    err = err.or(Some(format!("{}: refused its data: its control says how", sig.name)));
+                }
                 Some(Ok(drove)) => {
                     let mut rerun = Vec::new();
                     for (inst, d) in q.what.wide.iter().zip(drove) {
@@ -1388,8 +1408,17 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             drop(q.held);
         }
         if let Some(e) = err {
+            let checks = match refused_at {
+                Some(i) if first => dir.take_checks(Some(i + 1)),
+                _ => Vec::new(),
+            };
+            dir.take_checks(None);
+            for check in checks {
+                check(dir)?;
+            }
             return Err(e);
         }
+        first = false;
         for q in again {
             queue(dir, q, std::rc::Rc::clone(&device))?;
         }
@@ -1410,8 +1439,14 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
     let regrow = v.shape.iter().any(|p| matches!(p.capacity(), Some(Over::Grow | Over::Rerun)));
     let mut drove = Vec::with_capacity(rooms.len());
     for room in rooms.iter_mut() {
-        if let Some(f) = room.fault.take() {
-            return Err(format!("{}: {f}", sig.name));
+        match room.fault.take() {
+            // Its data refused (AD-002): over, its control saying why.
+            Some(Fault::Refused(_)) => {
+                drove.push(Drove::Refused);
+                continue;
+            }
+            Some(f) => return Err(format!("{}: {f}", sig.name)),
+            None => {}
         }
         if room.no_needs() {
             drove.push(Drove::Done);
@@ -1440,6 +1475,8 @@ fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevi
 enum Drove {
     Done,
     Rerun(Vec<(usize, usize)>),
+    /// Its data refused on the device (`DELTA_REFUSED`, AD-002): over, as `Done`; a batch's later launches bailed.
+    Refused,
 }
 
 /// Runs a version's phases by its shape, axis by axis:

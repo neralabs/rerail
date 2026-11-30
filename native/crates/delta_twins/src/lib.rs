@@ -86,6 +86,9 @@ pub enum Fault {
     Past { what: &'static str, n: u32, bound: u32 },
     /// An item asks room in a slot, and its phase's shape bounds no capacity.
     RoomUnbounded { slot: usize },
+    /// The launch refused its data, its reason in the operation's control (`DELTA_REFUSED`, AD-002): the launch is
+    /// over as a twin's refusal is, and a batch's later launches bail.
+    Refused(u32),
 }
 
 impl core::fmt::Display for Fault {
@@ -94,6 +97,7 @@ impl core::fmt::Display for Fault {
             Fault::Unbounded(what) => write!(f, "an item reports {what}, and its phase's shape bounds none"),
             Fault::Past { what, n, bound } => write!(f, "an item's {what} reached {n}, past its bound of {bound}"),
             Fault::RoomUnbounded { slot } => write!(f, "an item asks room in slot {slot}, and its phase's shape bounds no capacity"),
+            Fault::Refused(why) => write!(f, "refused its data (why {why}): its control says how"),
         }
     }
 }

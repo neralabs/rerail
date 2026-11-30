@@ -218,13 +218,15 @@ def b2(failures: list) -> None:
     code = strip_rust(trace.read_text())
     hits(trace, code, r"\bVec<\s*(Layer|Chain|BlockId)\b|\bVec<Vec<i64>>\s*[,;)]", "the host holding layers or rows", failures)
     tstruct = re.search(r"pub struct Trace \{(.*?)\}", code, flags=re.S)
-    if not tstruct or re.sub(r"\s+", " ", tstruct.group(1)).strip() != "shape: ShapeW, head: Option<BlockId>, roll: RollUp,":
+    # AD-002: and the roll-up its commit's check found due, a word of control (the cell it reads it into).
+    if not tstruct or re.sub(r"\s+", " ", tstruct.group(1)).strip() != "shape: ShapeW, head: Option<BlockId>, roll: RollUp, written: Option<BlockId>, due: std::rc::Rc<std::cell::Cell<Option<(BlockId, u64)>>>,":
         failures.append(f"{trace.relative_to(ROOT)}: a Trace is its shape, its head's block id and its roll-up policy")
     # O5: the geometric roll-up runs from commit, by the count consolidate's seal reads from the layers' headers.
     twins = (CRATE.parent / "delta_twins/src/trace.rs").read_text()
     if "fn due_to_merge(" not in twins or "due_to_merge(c.table" not in twins:
         failures.append("the twins' trace.rs: consolidate's seal counts the layers due to merge (due_to_merge)")
-    if not re.search(r"RollUp::Geometric && due >= 2 \{\s*return self\.roll_up\(", code):
+    # AD-002: at once when its check ran at once, else at the trace's next commit.
+    if not re.search(r"t\.roll == RollUp::Geometric\s*&& due >= 2\s*\{\s*t\.roll_up\(", code) or not re.search(r"if due >= 2 \{\s*t\.roll_up\(", code):
         failures.append(f"{trace.relative_to(ROOT)}: commit runs the geometric roll-up")
     if not re.search(r"head: None, roll: RollUp::Geometric", code):
         failures.append(f"{trace.relative_to(ROOT)}: a new trace rolls up geometrically")
@@ -542,7 +544,7 @@ def b6(failures: list) -> None:
         failures.append("files.rs: the blobs are not rows in a trace, as the store's objects are (P§12 item 1)")
     l1 = (CRATE / "src/l1.rs").read_text()
     k0h = (CRATE / "src/k0.rs").read_text()
-    if not re.search(r"fn delta\([^)]*\bcache: &mut CacheW", l1) or "cache.write(cx)" not in l1 or "cache.read(cx)" not in l1 or "room_of(cx.ops" not in l1 or "type Cache = Sizes;" not in l1:
+    if not re.search(r"fn delta\([^)]*\bcache: &mut CacheW", l1) or "cache.write(cx)" not in l1 or "cache_held(cx.dir" not in l1 or "room_launch(cx.ops" not in l1 or "type Cache = Sizes;" not in l1:
         failures.append("l1.rs: L1 keeps no cache, or reads none by room_of (Bootstrap, Figure 2: k0_pass rw L1's cache)")
     ops_ukl = (CRATE / "src/operations.uglykl").read_text()
     k0_decl = re.search(r"DECLARE_KERNEL2\(delta_exec, k0_pass,(.*?)\)\s*$", ops_ukl, re.S | re.M)
@@ -592,7 +594,7 @@ def b6(failures: list) -> None:
     l1_code = strip_rust(l1)
     delta = l1_code[l1_code.find("fn delta("):l1_code.find("fn run(")]
     hits(l1, delta, r"\bBTree\w*|\bHash(Map|Set)\b|\bVec\b|vec!|collect::<|\.collect\(\)|want_rows\(", "a set or list of L1's delta's own (read the want in place; write the parts and docs blocks as found)", failures)
-    if "self.select(cx" not in delta or "DocsIn::of_rows(cx.ops" not in delta or re.search(r"docs\.push\(|blobs\.get\(", delta):
+    if "self.select(cx" not in delta or "DocsIn::launch(cx.ops" not in delta or re.search(r"docs\.push\(|blobs\.get\(", delta):
         failures.append("l1.rs: L1's delta does not select by its operation and make its documents by docs_of")
     # Step 5 (0736): demand is the want trace; a want is named (`WantRows`: each row, and whether it holds one), its
     # change written into the trace's runs as found. The boot's run holds no set: its productions are every relation

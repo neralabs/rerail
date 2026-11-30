@@ -279,6 +279,9 @@ UKL_INLINE bool reach(UKL_GLOBAL uint32_t* meter, uint32_t k, uint64_t end) {
 // The launch refused, by reason `why` (not 0): it is one its kernels do not do, and the host fails it, naming it. The
 // word after the fronts (`meter[3 * MAX_SLOTS]`).
 #define FAULT(why) (meter[DELTA_FAULT_AT] = (why))
+// A refusal of the launch's data (AD-002), its reason in the operation's control (`why`, the low bits): a fault like
+// any, so the batch's later launches bail at once, and the host's check of the control names it.
+#define DELTA_REFUSED 0x80000000u
 
 // `bytes` of slot `k`'s block claimed at `align` (a power of two) from its front (`meter[2 * MAX_SLOTS + k]`): their
 // offset in the block. Past its capacity, NONE: what it needs is recorded (`reach`), and nothing is claimed. The host
