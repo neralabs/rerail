@@ -113,3 +113,32 @@ probe fails its closure test. With nothing filed before the run, the prior-rows 
 One round of 2^18 rows, each twice, with no held rows, takes 3,483 ms by `SortedRun` against 4,202 ms by `ByHash`
 for the whole component (best of 3, a Relax build). That is a relative figure only. There is no W or `flow0` run
 of them.
+
+`SortedRun` profiled (a profiling build, on the Apple M5 at loads of 46 to 82; the closure of
+`a_large_rounds_sorted_run_against_parts_by_hash`, 4.9 million keys a run; thread cycles of three runs, in ms at 4.5
+GHz; wall times swung 900 to 1,700 ms on the same code, so they are no measure). The CPU's wide sort was its cost:
+every 1,024-key tile wrote and read 256 counts across a table of every tile's, in 7 passes of 8 bits.
+
+| Phase | Before | After |
+|---|---|---|
+| The wide sort's histograms | 187.5 | 38.8 |
+| Its scatters | 176.1 | 105.5 |
+| Mark (firsts, the run's merge) | 68.7 | 48.2 |
+| Its keys (and its run made) | 57.5 | 28.7 |
+| `SortedRun`, all its phases | about 505 | about 234 |
+| `ByHash`'s, the same rows | about 363 | about 307 |
+
+- **The CPU's sort tile is 16,384 keys** (`metal_join::sort_tile`; a GPU group's stays 1,024), its rows its keys
+  over its tiles (`join_program::tile_span`).
+- **The CPU's wide sort takes 11-bit digits**, so a 54-bit key sorts in 5 passes, not 7 (`wide_digit_bits`, the
+  digit's bits in its pass's shift word). A GPU's stay a byte.
+- **The keys are made 8 rows at a time** (`head_keys`), each column's values loaded at once.
+- **Mark loads and stores whole batches**: a copy of a batch's length was a `memmove` call a batch.
+- **The run is merged in lanes**: each run key from the cursor up to the batch's last key is compared with every
+  lane at once.
+- **Write-combined scatters were dropped**: each digit's keys were held back a cache line and written a line at a
+  time. That took 36% more cycles here.
+
+Breaking the lanes' merge, or each part's least in the lanes' key, fails `SortedRun`'s closure test. `setfix::device`
+passes 87/87, also split every round, and `metal_join::tests` 15/15 on the CPU's program, its index sorts' buckets the
+host's.

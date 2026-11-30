@@ -3652,7 +3652,7 @@ impl Batch {
         // `queue` ends a level before it would.
         assert!(wide_bits + rank_bits <= 64, "a level's wide sort past 64 bits: {wide_bits} and {rank_bits} of rank");
         // None where every one's rows come sorted (`SortKey::presorted`): their keys lie in their order already.
-        let wide_passes = if wide_jobs.iter().all(|&i| jobs[i].presorted) { 0 } else { (wide_bits + rank_bits).div_ceil(8).max(1) as usize };
+        let wide_passes = if wide_jobs.iter().all(|&i| jobs[i].presorted) { 0 } else { (wide_bits + rank_bits).div_ceil(wide_digit_bits()).max(1) as usize };
         for (rank, &i) in wide_jobs.iter().enumerate() {
             let shift = if rank_bits == 0 { 64 } else { wide_bits };
             let p = jobs[i].p.as_mut().expect("a sorted dedup's key");
@@ -3745,7 +3745,7 @@ impl Batch {
         let mut sort_room = (!level_live.is_empty()).then(|| SortRoom { reserved: Vec::new(), hist: None, fixed, live: level_live.iter().map(|l| l.0).collect() });
         let (sort, ix_tags) = if ix_rows > 0 {
             let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
-            let tiles = ix_rows.div_ceil(SORT_TILE).max(1);
+            let tiles = ix_rows.div_ceil(sort_tile()).max(1);
             let mut one = |bytes: usize, now: usize, hist: bool| -> Result<Held, Error> {
                 let Some(room) = &mut sort_room else { return Held::new(bytes).map_err(|_| Error::BackendCapacity) };
                 let mut r = reserve(device, bytes, now.min(bytes), false)?;
@@ -3781,7 +3781,7 @@ impl Batch {
         // region of the arena its level's size script claims from the rows counted (`WideAt`); as many passes as its
         // keys' and ranks' bits take, a byte each. Its rows as guessed: its items and its arena's bytes.
         let wide_rows: usize = wide_jobs.iter().map(|&i| jobs[i].wide).sum();
-        let wide = (!wide_jobs.is_empty()).then(|| wide_rows.div_ceil(SORT_TILE).max(1));
+        let wide = (!wide_jobs.is_empty()).then(|| wide_rows.div_ceil(sort_tile()).max(1));
         let (mut kb, mut eb, mut total) = (0usize, 0usize, 0usize);
         let first_job = prog.descs.len();
         for (j, at) in jobs.iter().zip(&placed) {
@@ -3870,7 +3870,7 @@ impl Batch {
         let sizes = hist_scan.map(|h| SortSizes { first: sort_first, passes: passes as usize, hist: h, tiles: sort.as_ref().map_or(1, |s| s.3) });
         // The wide sort's passes after the index sort's.
         let wide_first = sort_first + if sort.is_some() { passes as usize } else { 0 };
-        let wide_sizes = wide.map(|tiles| SortSizes { first: wide_first, passes: wide_passes, hist: prog.scan_levels_sized(ScanData::Script, 256 * tiles), tiles });
+        let wide_sizes = wide.map(|tiles| SortSizes { first: wide_first, passes: wide_passes, hist: prog.scan_levels_sized(ScanData::Script, wide_digits() * tiles), tiles });
         let sized = level_sizes(prog, &jobs, first_job, total, pa, &placed, sizes, wide_sizes)?;
         job_phase(prog, &[(JobKind::Copy, PK_COPY, |j| j.count)]);
         if let (Some((a, b, hist, tiles)), Some(f)) = (&sort, sorted) {
@@ -3916,16 +3916,16 @@ impl Batch {
             for pass in 0..wide_passes {
                 debug_assert_eq!(prog.sorts.len(), wide_first + pass, "the wide sort's passes where its size script set them");
                 let x = prog.sorts.len() as u32;
-                prog.sorts.push(SortPass { keys: 0, values: 0, hist: 0, out_keys: 0, out_values: 0, w: SortWords { n: 0, shift: 8 * pass as u32, tiles: tiles as u32, wide: 0 }, pad2: 0 });
+                prog.sorts.push(SortPass { keys: 0, values: 0, hist: 0, out_keys: 0, out_values: 0, w: SortWords { n: 0, shift: wide_shift(pass as u32), tiles: tiles as u32, wide: 0 }, pad2: 0 });
                 for kind in [PK_RADIX_HIST, PK_RADIX_SCATTER] {
                     if kind == PK_RADIX_SCATTER {
-                        prog.scan_sized_phases(ws.hist, 256 * tiles);
+                        prog.scan_sized_phases(ws.hist, wide_digits() * tiles);
                     }
                     prog.phase_of((0..tiles).map(|g| (kind, x, g as u32)).collect(), vec![SegAt { count: 0, first: 0, items: tiles as u32, per: 1, plus: 0 }]);
                     prog.seg_late.push((prog.segs.len() - 1, Late::Sort(x as usize, word_at!(SortPass, w.tiles))));
                 }
             }
-            prog.arena += units(16 * wide_rows.max(1) + 4 * (256 * tiles + 1));
+            prog.arena += units(16 * wide_rows.max(1) + 4 * (wide_digits() * tiles + 1));
         }
         job_phase(prog, &[
             (JobKind::Stage, PK_STAGE_COUNT, |j| j.count),
@@ -4529,7 +4529,7 @@ fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize,
             }
             prog.op(OpAt::of(SZ_ADD, sum, sum, r));
         }
-        prog.op(OpAt::of(SZ_DIVUP, r, sum, 0).c(Late::Abs(SORT_TILE as u64)));
+        prog.op(OpAt::of(SZ_DIVUP, r, sum, 0).c(Late::Abs(sort_tile() as u64)));
         prog.op(OpAt::of(SZ_MAX, r, r, 0).c(Late::Abs(1)));
         for x in ss.first..ss.first + ss.passes {
             prog.op(OpAt::of(SZ_PUT32, sum, 0, 0).w(Late::Sort(x, word_at!(SortPass, w.n))));
@@ -4551,9 +4551,9 @@ fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize,
             prog.op(OpAt::of(SZ_LOAD, r, 0, 0).w(Late::Abs(word)));
             prog.op(OpAt::of(SZ_ADD, sum, sum, r));
         }
-        prog.op(OpAt::of(SZ_DIVUP, r, sum, 0).c(Late::Abs(SORT_TILE as u64)));
+        prog.op(OpAt::of(SZ_DIVUP, r, sum, 0).c(Late::Abs(sort_tile() as u64)));
         prog.op(OpAt::of(SZ_MAX, r, r, 0).c(Late::Abs(1)));
-        prog.op(OpAt::of(SZ_MUL, b, r, 0).c(Late::Abs(4 * 256)));
+        prog.op(OpAt::of(SZ_MUL, b, r, 0).c(Late::Abs(4 * wide_digits() as u64)));
         prog.op(OpAt::of(SZ_ADD, b, b, ZERO).c(Late::Abs(4)));
         prog.op(OpAt::of(SZ_MUL, rg, sum, 0).c(Late::Abs(16)));
         prog.op(OpAt::of(SZ_ADD, b, b, rg));
@@ -4572,8 +4572,8 @@ fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize,
         prog.op(OpAt::of(SZ_ADD, b, b, rg));
         prog.op(OpAt::of(SZ_SUB, b, b, R_ONE));
         prog.op(OpAt::of(SZ_PUT32, b, 0, 0).w(Late::Scan(ws.hist, word_at!(ScanLevel, w.at))));
-        prog.op(OpAt::of(SZ_MUL, r, r, 0).c(Late::Abs(256)));
-        size_scan(prog, top, r, 256 * ws.tiles, |level, f| Late::Scan(ws.hist + level, f));
+        prog.op(OpAt::of(SZ_MUL, r, r, 0).c(Late::Abs(wide_digits() as u64)));
+        size_scan(prog, top, r, wide_digits() * ws.tiles, |level, f| Late::Scan(ws.hist + level, f));
     }
     if total > 0 {
         // Each job's counts: its rows' and one, where its rows are a word's (its count phase's items: the rows its
@@ -5212,11 +5212,33 @@ impl Kit {
 
 /// A level sort's histograms' bytes for `rows` keys: a tile's 256 counts, and one.
 fn sort_hist_bytes(rows: usize) -> usize {
-    4 * (256 * rows.div_ceil(SORT_TILE).max(1) + 1)
+    4 * (256 * rows.div_ceil(sort_tile()).max(1) + 1)
 }
 
-/// The radix sort's tile (`UKL_RADIX_TILE`): a group's rows of a pass.
-const SORT_TILE: usize = 1024;
+/// The radix sort's tile: a GPU group's rows of a pass (`UKL_RADIX_TILE`), or on the CPU's program a thread's, where a
+/// tile's 256 counts, written and read across a table of every tile's, were its passes' cost at 1,024 (the CPU's tile
+/// its rows over its tiles, `join_program::tile_span`).
+fn sort_tile() -> usize {
+    if join_on_cpu() { 16384 } else { 1024 }
+}
+
+/// The wide sort's digit's bits (t58 increment A): a byte on a GPU (`UKL_RADIX_TILE`'s kernels), 11 on the CPU's
+/// program, so a 54-bit key sorts in 5 passes, not 7.
+fn wide_digit_bits() -> u32 {
+    if join_on_cpu() { 11 } else { 8 }
+}
+
+/// The wide sort's digits (its histograms' counts a tile).
+fn wide_digits() -> usize {
+    1 << wide_digit_bits()
+}
+
+/// The wide sort's pass `pass`'s shift word: its digit's first bit, and on the CPU's program its digit's bits at bits
+/// 8..16 (`join_program::wide_digit`; a GPU's are a byte, its word the shift alone).
+fn wide_shift(pass: u32) -> u32 {
+    let bits = wide_digit_bits();
+    (bits * pass) | if join_on_cpu() { bits << 8 } else { 0 }
+}
 /// `join_stages.uglykl`'s `IX_LIVE`: an index's rows its relation's length on the device.
 const IX_LIVE: u32 = 0x8000_0000;
 /// The scan's tile (`UKL_SCAN_TILE`): a group's values.
@@ -6501,8 +6523,9 @@ pub mod tests {
                 room.index
             };
             let (d, w) = (r.index_at(ix.index as usize), h.index_at(hosts));
-            // The case is a device buffer's binding: the host's reads its block where it lies.
-            if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() {
+            // The case is a GPU buffer's binding: the host's reads its block where it lies. A CPU device (`RERAIL_GPU=cpu`)
+            // binds none.
+            if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() && !join_on_cpu() {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
                 assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
             }

@@ -411,6 +411,9 @@ impl Codec for Bitmap {
     type Keys = Simd<u64, N>;
     #[inline(always)]
     unsafe fn keys(cx: &Cx, x: u32, n: u32) -> Simd<u64, N> {
+        if n as usize == N {
+            return ld::<u64, N>(cx.keys(true).add(x as usize));
+        }
         let mut k = [0u64; N];
         core::ptr::copy_nonoverlapping(cx.keys(true).add(x as usize), k.as_mut_ptr(), n as usize);
         Simd::from_array(k)
@@ -516,13 +519,22 @@ pub(super) struct Sort;
 impl Within<Bitmap> for Sort {
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
         let (k, p) = (cx.keys(false), cx.head_key());
-        for x in x0..x1.min(cx.n()) {
+        let (mut x, end) = (x0, x1.min(cx.n()));
+        while x + N as u32 <= end {
+            head_keys::<N>(cx.t, cx.d, p, x).copy_to_slice(core::slice::from_raw_parts_mut(k.add(x as usize), N));
+            x += N as u32;
+        }
+        for x in x..end {
             *k.add(x as usize) = head_key(cx.t, cx.d, p, x);
         }
     }
     #[inline(always)]
     unsafe fn firsts(cx: &Cx, x: u32, n: u32) -> Lanes {
         let k = cx.keys(true);
+        // A whole batch past the first position: its keys and the keys before them, loaded whole.
+        if n as usize == N && x > 0 {
+            return ld::<u64, N>(k.add(x as usize)).simd_ne(ld::<u64, N>(k.add(x as usize - 1))).cast::<i32>();
+        }
         let (mut now, mut before) = ([0u64; N], [0u64; N]);
         core::ptr::copy_nonoverlapping(k.add(x as usize), now.as_mut_ptr(), n as usize);
         // Each lane's key before it: at the batch's first position, lane 0 has none (it is a first), and lanes 1.. the
@@ -742,25 +754,29 @@ impl Held<Bitmap> for SortedRun {
     unsafe fn held(cx: &Cx, k: &Simd<u64, N>, on: Lanes) -> Lanes {
         Self::probe(cx, k, on)
     }
-    /// Its lanes' keys rise (a range of its sorted keys, one rank): each first's key sought from the cursor on.
+    /// Its lanes' keys rise (a range of its sorted keys, one rank) to its last lane `on`: each run key from the cursor
+    /// up to that last key compared with every lane at once, the cursor left at the first run key not below it (the
+    /// next batch's keys are not below it). The cursor's first place is sought (`u32::MAX`, its range's first batch).
     #[inline(always)]
     unsafe fn held_in_order(cx: &Cx, k: &Simd<u64, N>, on: Lanes, cur: &mut u32) -> Lanes {
         let Some(run) = Self::run(cx) else { return Self::probe(cx, k, on) };
-        let (mask, ks) = (Self::unranked(cx.head_key()), k.to_array());
-        let mut held = Mask::splat(false);
-        for (i, &key) in ks.iter().enumerate() {
-            if !on.test(i) {
-                continue;
-            }
-            let u = key & mask;
-            let mut c = if *cur == u32::MAX { run.partition_point(|&r| r < u) } else { *cur as usize };
-            while c < run.len() && run[c] < u {
-                c += 1;
-            }
-            *cur = c as u32;
-            held.set(i, c < run.len() && run[c] == u);
+        let bits = on.to_bitmask();
+        if bits == 0 {
+            return on;
         }
-        held
+        let u = *k & Simd::splat(Self::unranked(cx.head_key()));
+        let (lo, hi) = (u[bits.trailing_zeros() as usize], u[63 - bits.leading_zeros() as usize]);
+        let mut c = if *cur == u32::MAX { run.partition_point(|&r| r < lo) } else { *cur as usize };
+        let mut held = Mask::splat(false);
+        while let Some(&r) = run.get(c) {
+            held |= u.simd_eq(Simd::splat(r));
+            if r >= hi {
+                break;
+            }
+            c += 1;
+        }
+        *cur = c as u32;
+        held.cast::<i32>() & on
     }
     /// Its map's keys, each with its tag (`run_key`), sorted: its round's run. Not made where its buffer cannot hold
     /// them (`RUN_NONE`).
@@ -841,8 +857,12 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
         if prof {
             firsts += u64::from(keep.to_bitmask().count_ones());
         }
-        let c: [u32; N] = keep.select(Simd::splat(1), Simd::splat(0)).to_array();
-        core::ptr::copy_nonoverlapping(c.as_ptr(), cx.c.add(x as usize), m as usize);
+        let c: Simd<u32, N> = keep.select(Simd::splat(1), Simd::splat(0));
+        if m as usize == N {
+            c.copy_to_slice(core::slice::from_raw_parts_mut(cx.c.add(x as usize), N));
+        } else {
+            core::ptr::copy_nonoverlapping(c.to_array().as_ptr(), cx.c.add(x as usize), m as usize);
+        }
         x += m;
     }
     count_held(cx, held);

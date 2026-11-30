@@ -42,8 +42,8 @@ const SGW: u32 = 32;
 use crate::lanes::KEY_SEED;
 /// A scan's tile: `UKL_SCAN_ITEMS` values a thread of the group.
 const SCAN_ITEMS: u32 = 4;
-/// A sort's tile (`UKL_RADIX_TILE`) and its digits.
-const RADIX_TILE: u32 = 1024;
+/// A sort's digits. Its tile is its host's (`metal_join::sort_tile`: a GPU group's 1,024 rows, a CPU thread's
+/// 16,384), its rows `n` over its `tiles` (`tile_rows`).
 const RADIX_DIGITS: usize = 256;
 const VIEW_PLACED: u32 = 16;
 const IX_LIVE: u32 = 0x8000_0000;
@@ -2737,6 +2737,27 @@ unsafe fn head_key(t: *const i64, d: &Dedup, p: &HeadKeyP, x: u32) -> u64 {
     if p.rank_shift >= 64 { k } else { k | u64::from(p.rank) << p.rank_shift }
 }
 
+/// Rows `x..x + N`'s keys (`head_key`'s, in lanes): each column's `N` values loaded at once.
+#[inline(always)]
+unsafe fn head_keys<const N: usize>(t: *const i64, d: &Dedup, p: &HeadKeyP, x: u32) -> Simd<u64, N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let val = |c: u32| ld::<i64, N>(colp(t, d.cols[c as usize], d.cap, x)).cast::<u64>();
+    let mut k = Simd::splat(0u64);
+    if p.tagged != 0 {
+        k = (val(p.part[0][0]) * Simd::splat(0x9E37_79B9_7F4A_7C15)) >> Simd::splat(48);
+    }
+    for part in &p.part[..p.nparts.min(16) as usize] {
+        let w = part[1];
+        if w == 0 {
+            continue;
+        }
+        let v = val(part[0]) - Simd::splat(u64::from(part[2]) | u64::from(part[3]) << 32);
+        k = if w >= 64 { v } else { k << Simd::splat(u64::from(w)) | v };
+    }
+    if p.rank_shift >= 64 { k } else { k | Simd::splat(u64::from(p.rank) << p.rank_shift) }
+}
 
 /// A sorted dedup's held bitmap (`Dedup::seen`, its index bits in `hmask`, its first word at `h_at` of `vc`), and its
 /// keys' index mask: a key's low bits are its index (its tag and rank above them, `head_key`).
@@ -3108,8 +3129,8 @@ unsafe fn digits(keys: *const u32, first: u32, end: u32, shift: u32, mut f: impl
 /// four (no two adds in a row wait on one count), summed 4 digits a step.
 unsafe fn radix_hist_tile(keys: *const u32, hist: *mut u32, n: u32, shift: u32, tiles: u32, tile: u32) {
     let mut h = [[0u32; RADIX_DIGITS]; 4];
-    let first = tile.saturating_mul(RADIX_TILE);
-    digits(keys, first, first.saturating_add(RADIX_TILE).min(n), shift, |r, d| h[(r & 3) as usize][d] += 1);
+    let (first, end) = tile_span(n, tiles, tile);
+    digits(keys, first, end, shift, |r, d| h[(r & 3) as usize][d] += 1);
     for d in (0..RADIX_DIGITS).step_by(4) {
         let at = |k: usize| u32x4::from_slice(&h[k][d..d + 4]);
         let sum = ((at(0) + at(1)) + (at(2) + at(3))).to_array();
@@ -3119,13 +3140,22 @@ unsafe fn radix_hist_tile(keys: *const u32, hist: *mut u32, n: u32, shift: u32, 
     }
 }
 
-/// The wide sort's (64-bit keys, `SortWords::wide`) tile histogram, as `radix_hist_tile`'s.
-unsafe fn radix_hist_tile64(keys: *const u64, hist: *mut u32, n: u32, shift: u32, tiles: u32, tile: u32) {
+/// A wide sort's pass's shift word (`metal_join::wide_shift`): its digit's first bit, and its digit's bits (bits
+/// 8..16; a byte where none are given, a GPU's).
+#[inline(always)]
+fn wide_digit(w: u32) -> (u32, u32) {
+    match w >> 8 {
+        0 => (w, 8),
+        b => (w & 255, b),
+    }
+}
+
+/// The wide sort's (64-bit keys, `SortWords::wide`) tile histogram of `D` digits, as `radix_hist_tile`'s.
+unsafe fn radix_hist_tile64<const D: usize>(keys: *const u64, hist: *mut u32, n: u32, shift: u32, tiles: u32, tile: u32) {
     // Four tables, a key each in turn: consecutive keys of one digit do not wait on one counter.
-    let mut h = [[0u32; RADIX_DIGITS]; 4];
-    let first = tile.saturating_mul(RADIX_TILE);
-    let end = first.saturating_add(RADIX_TILE).min(n);
-    let dg = |r: u32| ((*keys.add(r as usize) >> shift) & 255) as usize;
+    let mut h = [[0u32; D]; 4];
+    let (first, end) = tile_span(n, tiles, tile);
+    let dg = |r: u32| ((*keys.add(r as usize) >> shift) as usize) & (D - 1);
     let mut r = first;
     while r + 4 <= end {
         h[0][dg(r)] += 1;
@@ -3144,17 +3174,26 @@ unsafe fn radix_hist_tile64(keys: *const u64, hist: *mut u32, n: u32, shift: u32
     }
 }
 
-/// The wide sort's tile's rows at their places, as `radix_scatter_tile`'s.
-unsafe fn radix_scatter_tile64(wa: WideAt, from: usize, n: u32, shift: u32, tiles: u32, tile: u32) {
+/// A tile's rows `[first, end)`: `n` rows over `tiles` tiles, as many each (`tile_rows`).
+#[inline(always)]
+fn tile_span(n: u32, tiles: u32, tile: u32) -> (u32, u32) {
+    let size = n.div_ceil(tiles.max(1));
+    let first = (u64::from(tile) * u64::from(size)).min(u64::from(n)) as u32;
+    (first, first.saturating_add(size).min(n))
+}
+
+/// The wide sort's tile's rows at their places, as `radix_scatter_tile`'s. (Each digit's keys held back a cache line
+/// and written a line at a time took 36% more cycles here, on the M5 with 16,384-row tiles.)
+unsafe fn radix_scatter_tile64<const D: usize>(wa: WideAt, from: usize, n: u32, shift: u32, tiles: u32, tile: u32) {
     let (keys, out_keys) = (wa.keys[from] as *const u64, wa.keys[1 - from]);
-    let mut next = [0u32; RADIX_DIGITS];
+    let mut next = [0u32; D];
     for (d, x) in next.iter_mut().enumerate() {
         *x = *wa.hist.add(d * tiles as usize + tile as usize);
     }
-    let first = tile.saturating_mul(RADIX_TILE);
-    for r in first..first.saturating_add(RADIX_TILE).min(n) {
+    let (first, end) = tile_span(n, tiles, tile);
+    for r in first..end {
         let k = *keys.add(r as usize);
-        let d = ((k >> shift) & 255) as usize;
+        let d = (k >> shift) as usize & (D - 1);
         let a = next[d] as usize;
         next[d] += 1;
         *out_keys.add(a) = k;
@@ -3167,8 +3206,8 @@ unsafe fn radix_scatter_tile(sp: &SortPass, n: u32, shift: u32, tiles: u32, tile
     for (d, x) in next.iter_mut().enumerate() {
         *x = *sp.hist.add(d * tiles as usize + tile as usize);
     }
-    let first = tile.saturating_mul(RADIX_TILE);
-    digits(sp.keys, first, first.saturating_add(RADIX_TILE).min(n), shift, |r, d| {
+    let (first, end) = tile_span(n, tiles, tile);
+    digits(sp.keys, first, end, shift, |r, d| {
         let a = next[d] as usize;
         next[d] += 1;
         *sp.out_keys.add(a) = *sp.keys.add(r as usize);
@@ -4024,11 +4063,13 @@ impl Prog {
                         break;
                     }
                     let wa = wide_at(self.counts.add(wide as usize - 1), n);
-                    let from = ((shift / 8) % 2) as usize;
-                    if kind == PK_RADIX_HIST {
-                        radix_hist_tile64(wa.keys[from], wa.hist, n, shift, tiles, tile);
-                    } else {
-                        radix_scatter_tile64(wa, from, n, shift, tiles, tile);
+                    let (shift, bits) = wide_digit(shift);
+                    let from = ((shift / bits) % 2) as usize;
+                    match (kind == PK_RADIX_HIST, bits) {
+                        (true, 11) => radix_hist_tile64::<2048>(wa.keys[from], wa.hist, n, shift, tiles, tile),
+                        (true, _) => radix_hist_tile64::<256>(wa.keys[from], wa.hist, n, shift, tiles, tile),
+                        (false, 11) => radix_scatter_tile64::<2048>(wa, from, n, shift, tiles, tile),
+                        (false, _) => radix_scatter_tile64::<256>(wa, from, n, shift, tiles, tile),
                     }
                 } else if kind == PK_RADIX_HIST {
                     radix_hist_tile(sp.keys, sp.hist as *mut u32, n, shift, tiles, tile);
