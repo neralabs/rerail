@@ -114,6 +114,10 @@ describe("rerail's command dispatch", () => {
     [["reset", "--nope"], "Unknown reset option: --nope"],
     [["feedback"], "rerail feedback needs a rule id and your reason"],
     [["scrub", "--nope"], "Unknown scrub option: --nope"],
+    [["manage", "--nope"], "Unknown manage option: --nope"],
+    [["daemon", "nope"], "Usage: rerail daemon start [options] | rerail daemon stop"],
+    [["daemon", "stop", "now"], "Usage: rerail daemon start [options] | rerail daemon stop"],
+    [["daemon", "start", "--nope"], "Unknown daemon start option: --nope"],
     [["nope"], "Unknown command: nope"],
   ])("%j says so, prints the usage and exits 1", (args, message) => {
     refuses(args, message, true);
@@ -131,6 +135,9 @@ describe("rerail's command dispatch", () => {
     [["remote", "nope"], REMOTE_USAGE],
     [["session", "nope"], SESSION_USAGE],
     [["update", "nope"], "Unknown update action: nope"],
+    [["update", "--channel"], "--channel requires an npm dist-tag"],
+    [["version", "now"], "version takes no arguments"],
+    [["-v", "now"], "-v takes no arguments"],
   ])("%j says so, and only that, and exits 1", (args, message) => {
     refuses(args, message, false);
   }, 60_000);

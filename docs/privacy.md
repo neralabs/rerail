@@ -29,8 +29,8 @@ no hosted model.
   `minishlab/potion-base-8M`), run in-process after a SHA-256 manifest check. The engine has no HTTP or socket code
   (`native/Cargo.toml`, `native/src/model.rs`).
 - **No silent updates.** Only `rerail update` or `rerail setup` installs a version (`src/setup/updater.ts`).
-- **One request on its own.** Once a day the daemon of an installed Rerail asks npm for the newest `@neralabs/rerail`
-  on your update channel, so the dashboard can say a newer version is out. It installs nothing and sends nothing about
+- **One request on its own.** Once a day the daemon of an installed Rerail asks npm for the `@neralabs/rerail` version
+  under the `latest` dist-tag, so the dashboard can say a newer version is out. It installs nothing and sends nothing about
   your work: the request carries what any npm request does, npm's user agent (npm and Node versions, operating system,
   CPU) and the credentials your npm config holds for the registry. `RERAIL_UPDATE_CHECK=0` set for the daemon turns it
   off (`src/setup/update-check.ts`).
@@ -58,8 +58,8 @@ npm runs for the daily update check, updates, set-up, recommending and adding pa
 
 | When | What npm fetches |
 | --- | --- |
-| Once a day, in the daemon of an installed Rerail, unless `RERAIL_UPDATE_CHECK=0` | The newest `@neralabs/rerail` version on your channel; nothing is installed |
-| `rerail update`, `rerail update check` | Latest `@neralabs/rerail` on your channel, then that version and this computer's engine package, `@neralabs/rerail-engine-<suffix>`, at the same version |
+| Once a day, in the daemon of an installed Rerail, unless `RERAIL_UPDATE_CHECK=0` | The `@neralabs/rerail` version under the `latest` dist-tag; nothing is installed |
+| `rerail update`, `rerail update check` | The `@neralabs/rerail` version under `latest` (or the `--channel` dist-tag, or a signed customer profile's), then that version and this computer's engine package, `@neralabs/rerail-engine-<suffix>`, at the same version |
 | `rerail update`, `rerail packs update` | The newest version of each rule pack you installed, asked by its package name on your channel (on `next` for a pack the channel has no version of), then the newest of those that fits the active core |
 | `rerail setup` from a non-managed copy (e.g. `npx`) | The managed `@neralabs/rerail` install, with this computer's engine package, `@neralabs/rerail-engine-<suffix>` |
 | Set-up, `rerail start`, `rerail packs recommend` | Every rule pack, matched to your repository **locally**; nothing about it is sent |
