@@ -11,11 +11,14 @@ import { SqliteAuditControlStore } from "../engine/audit/audit-control.js";
 import { forgetFreedOwnerLocks, holdOwnerLock, someOwnerLockFreed } from "../engine/audit/owner-lock.js";
 import {
   AdapterEventSchema,
+  decodeEngineRefusal,
   decodeRerailEventResult,
+  encodeEngineRefusal,
   encodeRerailEventResult,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_FACTS,
   RERAIL_EVENT_MAX_FRAME_BYTES,
+  type RerailEventErrorCode,
   type RerailEventSuccessFrame,
   SteerReceiptSchema,
   type SteerReceipt,
@@ -439,8 +442,8 @@ function eventSession(event: AdapterEvent): RoutedSession {
 }
 
 /**
- * The runtime the work of `session` goes to: the one its configuration and folder name, or, for a request that names
- * neither, the one runtime the session already uses.
+ * The runtime the work of `session` goes to: the one its configuration and folder name (`checkoutRoute`), or, for a
+ * request that names neither, the one runtime the session already uses.
  */
 function resolveRuntimeRoute(
   { sessionId, cwd }: RoutedSession,
@@ -451,15 +454,31 @@ function resolveRuntimeRoute(
   const workspaceRoot = configuration?.workspaceRoot ?? options.workspaceRoot ?? cwd;
   const configurationKey = configurationKeyOf(configuration, options);
   if (workspaceRoot === undefined) return { runtimeKey: knownRuntimeKey(sessionId, configurationKey, state) };
-  const runtimeOptions = routedRuntimeOptions(workspaceRoot, configuration, options);
-  const runtimeKey = JSON.stringify([
-    runtimeOptions.storageRoot,
-    runtimeOptions.modelPath,
-    runtimeOptions.databasePath,
-    runtimeOptions.workspaceRoot,
-  ]);
-  if (configurationKey !== undefined) state.runtimeKeysByConfiguration.set(configurationKey, runtimeKey);
-  return { runtimeKey, runtimeOptions };
+  const route = checkoutRoute(sessionId, routedRuntimeOptions(workspaceRoot, configuration, options), state);
+  if (configurationKey !== undefined) state.runtimeKeysByConfiguration.set(configurationKey, route.runtimeKey);
+  return route;
+}
+
+/**
+ * The runtime made with `runtimeOptions`, unless a runtime of this service already holds `sessionId` over the same
+ * database and checkout: then that one, whatever model folder or storage root it was made with. One session's hooks
+ * can name two of either: an event a hook left while the daemon did not read names the model folder of the Rerail
+ * version it ran, and the hooks after an update name the new version's; `RERAIL_MODEL_PATH` or `RERAIL_STORAGE_ROOT`
+ * can be set for some of a session's hooks and not others. A second runtime's claim on the session is refused while
+ * the first holds it, so each event sent there went unrecorded. Another database or checkout keeps a runtime of its own.
+ */
+function checkoutRoute(sessionId: string, runtimeOptions: RerailRuntimeOptions, state: EngineRoutingState): RuntimeRoute {
+  for (const runtimeKey of state.runtimeKeysBySession.get(sessionId) ?? []) {
+    const held = state.runtimeOptions.get(runtimeKey);
+    if (held !== undefined && sameCheckout(held, runtimeOptions)) return { runtimeKey, runtimeOptions: held };
+  }
+  const { storageRoot, modelPath, databasePath, workspaceRoot } = runtimeOptions;
+  return { runtimeKey: JSON.stringify([storageRoot, modelPath, databasePath, workspaceRoot]), runtimeOptions };
+}
+
+/** Whether runtimes made with `a` and `b` record one checkout in one database, whatever model folder or storage root each has. */
+function sameCheckout(a: RerailRuntimeOptions, b: RerailRuntimeOptions): boolean {
+  return a.databasePath === b.databasePath && a.workspaceRoot === b.workspaceRoot;
 }
 
 /** What names a request's configuration among the runtimes: its storage, model and database; none without one. */
@@ -514,23 +533,28 @@ async function routeEngineEvent(
   const { sessionId } = session;
   const { runtimeKey, runtimeOptions } = resolveRuntimeRoute(session, configuration, options, state);
   const lane = laneOf(runtimeKey, sessionId);
-  // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
-  // too, which notes no use.
-  const release = state.kept.claim(runtimeKey);
-  const execution = state.lanes.run(lane, async () => {
-    const runtime = runtimeFor(state, runtimeKey, runtimeOptions, sessionId);
-    // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
-    if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
-    const deliveries = await runtime.ingest(event, { signal, observedAt });
-    // Read in the session's lane, so the facts are this event's and not those of the session's next one.
-    const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
-    // A hook past its own limit has closed its connection: the steers its answer took go to the session's next answer.
-    if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
-    return routed;
-  });
-  void execution.then(release, release);
-  track(state, execution);
   try {
+    // Made and held for the session when its route is chosen, not when its lane runs: the session's next event routed
+    // meanwhile (a pass of untaken events hands on its events without waiting) goes to this runtime (`checkoutRoute`).
+    // A runtime that cannot be made holds nothing, and a session's end it fails is still handled below.
+    const runtime = runtimeFor(state, runtimeKey, runtimeOptions, sessionId);
+    if (event.kind !== "session-end") holdSessionRuntime(state, sessionId, runtimeKey);
+    // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
+    // too, which notes no use.
+    const release = state.kept.claim(runtimeKey);
+    const execution = state.lanes.run(lane, async () => {
+      // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
+      if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
+      const deliveries = await runtime.ingest(event, { signal, observedAt });
+      // Read in the session's lane, so the facts are this event's and not those of the session's next one.
+      const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
+      // A hook past its own limit has closed its connection: the steers its answer took go to the session's next
+      // answer.
+      if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
+      return routed;
+    });
+    void execution.then(release, release);
+    track(state, execution);
     return await execution;
   } finally {
     if (event.kind === "session-end") afterSessionEnd(state, sessionId, runtimeKey);
@@ -636,10 +660,15 @@ function runtimeFor(
 
 /** `sessionId` uses the runtime at `runtimeKey` from now on, and was last heard from `at`. */
 function noteSessionUse(state: EngineRoutingState, sessionId: string, runtimeKey: string, at: number): void {
+  holdSessionRuntime(state, sessionId, runtimeKey);
+  state.lastEventAt.set(laneOf(runtimeKey, sessionId), at);
+}
+
+/** `sessionId`'s work goes to the runtime at `runtimeKey` (`checkoutRoute`) until the session lets it go (`releaseSessionRuntime`). */
+function holdSessionRuntime(state: EngineRoutingState, sessionId: string, runtimeKey: string): void {
   const keys = state.runtimeKeysBySession.get(sessionId) ?? new Set<string>();
   keys.add(runtimeKey);
   state.runtimeKeysBySession.set(sessionId, keys);
-  state.lastEventAt.set(laneOf(runtimeKey, sessionId), at);
 }
 
 /** Keeps `work` among what `close` waits for until it settles. */
@@ -1257,7 +1286,8 @@ async function answerReceipt(incoming: IncomingMessage, response: ServerResponse
 /**
  * Answers one request to the engine socket: the capability proof, a hook's event, or the receipt of a steer a hook's
  * answer carried; anything else is not found. A request without the capability is refused before its body is read, so
- * nothing of it reaches a runtime; a body that cannot be read or run is answered with why.
+ * nothing of it reaches a runtime; a body that cannot be read or run is answered with why, and with the protocol's code
+ * when the error carries one (`encodeEngineRefusal`), as for an event of a session the runtime does not hold.
  */
 async function answerEngineRequest(
   incoming: IncomingMessage,
@@ -1284,7 +1314,7 @@ async function answerEngineRequest(
   try {
     await answer(incoming, response, service);
   } catch (error) {
-    response.writeHead(400).end(JSON.stringify({ error: errorMessage(error) }));
+    response.writeHead(400).end(encodeEngineRefusal(error));
   }
 }
 
@@ -1610,10 +1640,34 @@ async function postEngineEvent(
   const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
-  if (status !== 200) throw new Error(`Kernel request failed (${status}): ${text}`);
+  if (status !== 200) throw failedAnswer(status, text);
   const result = decodeRerailEventResult(text);
   if (result.eventId !== event.eventId) throw new Error("Kernel response event identity mismatch");
   return result;
+}
+
+/**
+ * The daemon refused the event with a code of the event protocol, so the stream's frame says it as a runtime in the
+ * stream's own process would have thrown it (`eventErrorCode`): an event of a session the daemon does not hold is
+ * `inactive-session`, with the runtime's own message.
+ */
+class EngineRefusalError extends Error {
+  override readonly name = "EngineRefusalError";
+  readonly code: RerailEventErrorCode;
+
+  constructor(message: string, code: RerailEventErrorCode) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/**
+ * What an event's request throws for the daemon's answer `status` with `text`: the daemon's refusal by its code when the
+ * answer carries one (`decodeEngineRefusal`), else the status and the text, as from a daemon older than the code.
+ */
+function failedAnswer(status: number, text: string): Error {
+  const refusal = decodeEngineRefusal(text);
+  return refusal === undefined ? new Error(`Kernel request failed (${status}): ${text}`) : new EngineRefusalError(refusal.message, refusal.code);
 }
 
 /** What the engine socket answered a request: its status and its text. */
