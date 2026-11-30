@@ -127,6 +127,28 @@ describe("planRun", () => {
     expect(planRun({ ...base, conflicts: ["docs/release.md"] })).toMatchObject({ kind: "conflict", conflicts: ["docs/release.md"] });
   });
 
+  it("lists only the ordinary pull request among a prep one and an ordinary one", () => {
+    const both = `${log}\n${"3".repeat(40)}\tPrep (#1203)`;
+    expect(planRun({ ...base, log: both, heads: new Map([[1201, "ggiangi/a"], [1203, PREP_BRANCH]]) })).toMatchObject({ kind: "incremental", prs: [1201] });
+  });
+
+  it("has no PRs and no since without a watermark", () => {
+    expect(planRun({ ...base, watermark: null, lastStable: null, log: "", heads: new Map() })).toMatchObject({ since: "", prs: [] });
+  });
+
+  it("counts a fork's pull request named like the prep branch as ordinary", () => {
+    expect(planRun({ ...base, heads: new Map([[1201, `fork:${PREP_BRANCH}`]]) })).toMatchObject({ kind: "incremental", prs: [1201] });
+  });
+
+  it("merges into an open prep pull request's branch and starts fresh otherwise", () => {
+    const base_ = (startedFrom) => planRun({ ...base, startedFrom }).base;
+    expect(base_({ number: 5, state: "OPEN" })).toBe("merge");
+    expect(base_({ number: 5, state: "MERGED" })).toBe("fresh");
+    expect(base_({ number: 5, state: "CLOSED" })).toBe("fresh");
+    expect(base_(null)).toBe("fresh");
+    expect(planRun({ ...base, log: "", heads: new Map(), startedFrom: { number: 5, state: "OPEN" } }).base).toBeNull();
+  });
+
   it("does not report a conflict for a run that skips", () => {
     expect(planRun({ ...base, log: "", heads: new Map(), conflicts: ["docs/release.md"] }).kind).toBe("skip");
   });
