@@ -59,18 +59,23 @@ const ARITH: u32 = 3;
 const DOC: u32 = 1 << 29;
 
 /// The control words (`parts.uglykl`'s `CTL_*`).
-const CTL_PHASE: usize = 0;
-const CTL_QCAP: usize = 1;
-const CTL_QLEN: usize = 2;
-const CTL_TMASK: usize = 51;
-const CTL_OVER: usize = 52;
-const CTL_COUNT: usize = 18;
-const CTL_GRID: usize = 64;
-const CTL_WORDS: usize = 96;
-/// A queue item's longs: the slots, then a candidate's place.
-const ITEM: usize = crate::class::SLOTS + 1;
-/// A threadgroup's threads (`JOIN_TG`).
-const TG: usize = 256;
+#[cfg(feature = "device")]
+mod ctl {
+    pub const CTL_PHASE: usize = 0;
+    pub const CTL_QCAP: usize = 1;
+    pub const CTL_QLEN: usize = 2;
+    pub const CTL_TMASK: usize = 51;
+    pub const CTL_OVER: usize = 52;
+    pub const CTL_COUNT: usize = 18;
+    pub const CTL_GRID: usize = 64;
+    pub const CTL_WORDS: usize = 96;
+    /// A queue item's longs: the slots, then a candidate's place.
+    pub const ITEM: usize = crate::class::SLOTS + 1;
+    /// A threadgroup's threads (`JOIN_TG`).
+    pub const TG: usize = 256;
+}
+#[cfg(feature = "device")]
+use ctl::*;
 
 impl ClassPart {
     fn empty() -> ClassPart {
@@ -254,6 +259,7 @@ pub fn reads_block(name: &str) -> bool {
 
 /// The device's kernel of chain `i` (`BUILT[i]`) alone: the joins' common part, the relation's reads written once,
 /// the parts, and the generated kernels with `CLASS_<i>` defined.
+#[cfg(feature = "device")]
 pub fn source(i: usize) -> String {
     format!(
         "#define CLASS_{i} 1\n{}{}{}{}",
@@ -281,6 +287,7 @@ pub struct Ran {
 /// `head` in `head_block`, whose rows it writes, distinct and none of those the head holds already (the relation in
 /// `held`, at the emit's record's `held`, by its `hindex`). Each launch is the chain of its phases; one whose queue or
 /// head ran past its room is launched again with that room grown (the head's rows reserved to what it claimed).
+#[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
     let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
     if parts.len() != chain.len() + 1 {
@@ -357,6 +364,7 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
 }
 
 /// The relation at offset `at` of `block`.
+#[cfg(feature = "device")]
 fn rel_at(block: &Block, at: u64) -> &Relation {
     // SAFETY: `at` is a relation's offset in `block` (a record's `rel`, made from one), which outlives the borrow.
     unsafe { &*block.ptr::<Relation>(at as usize) }
