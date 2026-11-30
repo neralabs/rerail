@@ -1069,6 +1069,12 @@ UKL_INLINE Txt txt_of(Bases JB, StageP s, Longs L, uint32_t t, JSPACE const uint
         bool none = false;
         return node_txt(JB, s, D, v, true, unheld, &none);
     }
+    if (kind == 3 && v >= 0) {
+        // A component's own text column holds this run's made texts as arena values (negative) and, in rows kept
+        // from before (an earlier run's, the host's named ones), symbols: a symbol is read through the atoms.
+        x.a = sym_text(JB, D, v, &x.al, unheld);
+        return x;
+    }
     if (kind == 3) {
         // A value with none (-1: the arena was full) reads as empty: the stage runs again.
         uint64_t off = ((uint64_t)v >> 24) & ((1ul << 39) - 1);

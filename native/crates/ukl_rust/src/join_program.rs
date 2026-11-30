@@ -1497,6 +1497,14 @@ impl St<'_> {
             });
         }
         if kind == 3 {
+            // A component's own text column holds this run's made texts as arena values (negative) and, in rows kept
+            // from before (an earlier run's, the host's named ones), symbols: a symbol is read through the atoms, as
+            // an arena value of offset 0 it read the arena's first bytes (a session's second run copied a text over
+            // itself).
+            if v >= 0 {
+                let (pa, al) = sym_text(d, v, unheld);
+                return Txt::raw(pa, al);
+            }
             let off = ((v as u64) >> 24) & ((1u64 << 39) - 1);
             let len = (v & 0xff_ffff) as u32;
             let ok = v != -1 && off + len as u64 <= *a.add(1) as u64;
