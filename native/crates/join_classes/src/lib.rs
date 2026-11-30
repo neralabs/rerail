@@ -12,6 +12,8 @@
 pub mod chunk;
 pub mod class;
 mod classes;
+#[cfg(feature = "device")]
+pub mod device;
 pub mod parts;
 pub mod rowprog;
 pub mod text;

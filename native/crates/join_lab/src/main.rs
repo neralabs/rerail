@@ -25,7 +25,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] -o classes.rs (and classes.uglykl beside it)\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -208,7 +208,7 @@ fn main() {
             // Its arguments as the file records them: the catalogue by its name alone (no machine's path).
             let shown: Vec<String> = args[1..].iter().enumerate().map(|(i, a)| if i == 0 { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() }).filter(|a| a != "-o").collect();
             let shown: Vec<String> = shown.into_iter().filter(|a| !a.ends_with("classes.rs")).collect();
-            let (file, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
+            let (file, kernels, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
             let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
             let mut with = 0;
             for (name, p) in &report {
@@ -232,6 +232,9 @@ fn main() {
             }
             if let Some(out) = flag(&args, "-o") {
                 std::fs::write(&out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
+                // The device's kernels of the same chains, beside it (`classes.uglykl`).
+                let k = std::path::Path::new(&out).with_file_name("classes.uglykl");
+                std::fs::write(&k, kernels).unwrap_or_else(|e| panic!("{}: {e}", k.display()));
             }
         }
         "sealed" => {

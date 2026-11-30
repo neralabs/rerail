@@ -1,0 +1,291 @@
+// A join class's parts on the device (decision 0724, step 4): each the CPU's part of its name (`parts.rs`) over one
+// binding a lane, reading the relations and their indexes where their blocks hold them (`<ukl/reads/relation.h>`,
+// the reads written once in CLIF, decision 0325) and writing the head's rows into the head's block. A chain's kernel
+// is generated from the same chains as the CPU's classes (`classes.uglykl`, `join-lab gen-classes`); these are its
+// parts, written by hand as `parts.rs` is.
+//
+// A chain runs as phases, each a dispatch of its kernel in one chain of dispatches (decision 0674, `<ukl/chain.h>`):
+// a phase's parts that do not fan out run fused, a lane a binding; a probe (a fan-out) ends its phase, each lane's
+// candidates claimed in the next phase's queue by a prefix sum over the threadgroup, each item the bindings so far
+// and its candidate's place in the index. The next phase takes an item a lane. A queue past its room counts what it
+// needed (its length) and the host launches again with the room grown: the only host work besides the binding.
+
+#include <ukl/chain.h>
+
+#define CP_NONE 0xffffffffu
+// A class's slots (`class::SLOTS`), and a queue item's longs: the slots, then the candidate's place.
+#define CP_SLOTS 12u
+#define CP_ITEM (CP_SLOTS + 1u)
+// The keys' hash's seed (`rerail_blocks::SEED`).
+#define CP_SEED 0x243F6A8885A308D3ul
+// A read (`device::read`): its kind in bits 30-31, its top half (`doc`) bit 29, its column, slot or constant below.
+#define CP_COL 0u
+#define CP_SLOT 1u
+#define CP_CONST 2u
+#define CP_ARITH 3u
+#define CP_DOC (1u << 29)
+
+// A run's control words (`device::Ctl`): the phase running, the queues' room (items each), each queue's length
+// (queue `k` the one phase `k` takes, 1 to 7), each phase's groups done, each part's rows in and rows out, the
+// phases, and each phase's dispatch's three words (`Pass::chain_at`).
+#define CTL_PHASE 0u
+#define CTL_QCAP 1u
+#define CTL_QLEN 2u
+#define CTL_DONE 10u
+#define CTL_COUNT 18u
+#define CTL_PHASES 50u
+#define CTL_GRID 64u
+#define CTL_WORDS 96u
+
+// A part's record (`device::ClassPart`, its layout asserted there): its stage's fields, as the CPU's setup holds them.
+typedef struct ClassPart {
+    int64_t consts[32];
+    uint64_t rel;
+    uint32_t index, nkeys, ncols, ntests, nops, narith, nbinds, last, nslots, pad0, pad1, pad2;
+    uint32_t key[8];
+    uint32_t cols[24];
+    uint32_t tests[8][2];
+    uint32_t rcols[16];
+    uint32_t rpars[16];
+    uint32_t ops[64][4];
+    uint32_t arith[8][4];
+    uint32_t bind_src[16];
+    uint32_t bind_slot[16];
+    uint32_t slots[16];
+} ClassPart;
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 1976, "ClassPart: size");
+
+typedef UKL_GLOBAL const ClassPart* CPP;
+typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
+
+// Column `c` of the part's relation's row `row` (its columns `cols`: a probe's keys', then the rest).
+UKL_INLINE int64_t cp_col(CPP p, CPB b, uint32_t row, uint32_t c) {
+    return (int64_t)clif_rel_get(b, p->rel, row, p->cols[c], p->rel);
+}
+
+// A read's value (`RowProg::read`): a column of the row, a slot of the binding, or a constant; its top half if `doc`.
+UKL_INLINE int64_t cp_read(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, uint32_t x) {
+    uint32_t k = x >> 30, i = x & 0xffffu;
+    int64_t v = k == CP_COL ? cp_col(p, b, row, i) : k == CP_SLOT ? s[i] : p->consts[i];
+    return (x & CP_DOC) != 0u ? v >> 32 : v;
+}
+
+// Key `i`'s value of the binding: a slot's, or a constant.
+UKL_INLINE int64_t cp_key(CPP p, UKL_PRIVATE const int64_t* s, uint32_t i) {
+    return cp_read(p, (CPB)0, 0u, s, p->key[i]);
+}
+
+UKL_INLINE int64_t cp_lane(int64_t v, uint32_t w) {
+    return w == 16u ? (int64_t)(int16_t)v : w == 32u ? (int64_t)(int32_t)v : v;
+}
+
+// Arithmetic `j` (`RowProg::arith_of`): false where the CPU's checked arithmetic has none.
+UKL_INLINE bool cp_arith(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, uint32_t j, UKL_PRIVATE int64_t* out) {
+    UKL_GLOBAL const uint32_t* a = p->arith[j];
+    int64_t x = cp_read(p, b, row, s, (a[3] & 1u) != 0u ? p->rpars[a[1]] : p->rcols[a[1]]);
+    int64_t y = cp_read(p, b, row, s, (a[3] & 2u) != 0u ? p->rpars[a[2]] : p->rcols[a[2]]);
+    uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
+    bool min_by_neg = x == (int64_t)0x8000000000000000ul && y == -1;
+    bool ok = true;
+    int64_t v = 0;
+    if (a[0] == 0u) {
+        v = (int64_t)(ux + uy);
+        ok = ((x ^ v) & (y ^ v)) >= 0;
+    } else if (a[0] == 1u) {
+        v = (int64_t)(ux - uy);
+        ok = ((x ^ y) & (x ^ v)) >= 0;
+    } else if (a[0] == 2u) {
+        v = (int64_t)(ux * uy);
+        ok = ukl_mulhi64(x, y) == (v >> 63);
+    } else if (a[0] == 3u) {
+        ok = y != 0 && !min_by_neg;
+        v = ok ? x / y : 0;
+    } else if (a[0] == 4u) {
+        ok = y != 0 && !min_by_neg;
+        v = ok ? x % y : 0;
+    } else if (a[0] == 5u) {
+        v = x > y ? x : y;
+    } else {
+        v = x < y ? x : y;
+    }
+    *out = v;
+    return ok;
+}
+
+// Whether the row passes the program's tests (`RowProg::tested`): pairs of its columns equal.
+UKL_INLINE bool cp_tested(CPP p, CPB b, uint32_t row) {
+    for (uint32_t i = 0u; i < p->ntests && i < 8u; i++) {
+        if (cp_col(p, b, row, p->tests[i][0]) != cp_col(p, b, row, p->tests[i][1])) return false;
+    }
+    return true;
+}
+
+// Whether a match is a row out (`RowProg::filter`): its arithmetic binds made, and its operations' last bit.
+UKL_INLINE bool cp_kept(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s) {
+    for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) {
+        uint32_t x = p->bind_src[k];
+        int64_t v;
+        if (x >> 30 == CP_ARITH && !cp_arith(p, b, row, s, x & 0xffffu, &v)) return false;
+    }
+    if (p->last == CP_NONE) return true;
+    uint64_t v = 0ul;
+    for (uint32_t x = 0u; x < p->nops && x < 64u; x++) {
+        UKL_GLOBAL const uint32_t* o = p->ops[x];
+        uint64_t bit;
+        if (o[0] == 0u) {
+            uint32_t w = (o[3] >> 8) & 255u;
+            uint32_t right = (o[2] & 0x80000000u) != 0u ? p->rpars[o[2] & 0xffffu] : p->rcols[o[2]];
+            int64_t l = cp_lane(cp_read(p, b, row, s, p->rcols[o[1]]), w);
+            int64_t r = cp_lane(cp_read(p, b, row, s, right), w);
+            uint32_t cmp = o[3] & 255u;
+            bit = (cmp == 0u ? l == r : cmp == 1u ? l != r : cmp == 2u ? l < r : l <= r) ? 1ul : 0ul;
+        } else {
+            uint64_t bp = (v >> (o[1] & 63u)) & 1ul, bq = (v >> (o[2] & 63u)) & 1ul;
+            uint32_t op = o[0];
+            bit = op == 1u ? (o[1] != 0u ? 1ul : 0ul) : op == 2u ? (bp ^ 1ul) : op == 3u ? (bp & bq) : op == 4u ? (bp | bq) : op == 5u ? (bp ^ bq) : (bp & (bq ^ 1ul));
+        }
+        v |= bit << x;
+    }
+    return ((v >> (p->last & 63u)) & 1ul) != 0ul;
+}
+
+// The match's binds into their slots (`RowProg::bind`): each made from the binding as it was, then written.
+UKL_INLINE void cp_bind(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s) {
+    int64_t vals[16];
+    uint32_t n = p->nbinds < 16u ? p->nbinds : 16u;
+    for (uint32_t k = 0u; k < n; k++) {
+        uint32_t x = p->bind_src[k];
+        int64_t v = 0;
+        if (x >> 30 == CP_ARITH) {
+            if (!cp_arith(p, b, row, s, x & 0xffffu, &v)) v = 0;
+        } else {
+            v = cp_read(p, b, row, s, x);
+        }
+        vals[k] = v;
+    }
+    for (uint32_t k = 0u; k < n; k++) s[p->bind_slot[k]] = vals[k];
+}
+
+// The parts' rows in and out, counted (`CTL_COUNT`): a SIMD group's sum, one atomic add a group.
+UKL_INLINE void cp_count(UKL_GLOBAL uint32_t* ctl, uint32_t at, bool live, uint32_t lane __UKL_PARAMS) {
+    uint32_t n = ukl_sg_sum(live ? 1u : 0u __UKL_ARGS);
+    if (lane == 0u && n != 0u) ukl_atomic_add(&ctl[CTL_COUNT + at], n);
+}
+
+// ---- The parts ----
+
+// `Scan`'s row `row` of its relation (a phase's first part, a lane a row): not dead, its tests and program passed,
+// its binds made.
+UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s) {
+    if (row >= clif_rel_len(b, p->rel)) return false;
+    if (clif_rel_dead(b, p->rel, row) != 0u) return false;
+    if (!cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
+    cp_bind(p, b, row, s);
+    return true;
+}
+
+// `Filter`: its program over the binding's slots, its binds made.
+UKL_INLINE bool cp_filter(CPP p, UKL_PRIVATE int64_t* s) {
+    if (!cp_kept(p, (CPB)0, 0u, s)) return false;
+    cp_bind(p, (CPB)0, 0u, s);
+    return true;
+}
+
+// `Map`: each bind's slot made in turn, a later one reading an earlier's.
+UKL_INLINE void cp_map(CPP p, UKL_PRIVATE int64_t* s) {
+    for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) s[p->bind_slot[k]] = cp_read(p, (CPB)0, 0u, s, p->bind_src[k]);
+}
+
+// The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words).
+UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
+    uint64_t h = CP_SEED;
+    for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) h = clif_rel_key_mix(b, p->rel, h, (uint64_t)cp_key(p, s, i));
+    return clif_rel_group(b, p->rel, p->index, h);
+}
+
+// Whether the index's place `at` holds the binding's keys: its row, else `CP_NONE`.
+UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_t* s) {
+    uint32_t row = clif_rel_group_row(b, p->rel, p->index, at);
+    for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
+        if (cp_col(p, b, row, i) != cp_key(p, s, i)) return CP_NONE;
+    }
+    return row;
+}
+
+// `Semi` and `Anti`: whether the binding's keys have a match whose row passes the tests (`ProbeSetup::exists`).
+UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
+    uint64_t g = cp_bucket(p, b, s);
+    uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+    for (uint32_t k = 0u; k < n; k++) {
+        uint32_t row = cp_holds(p, b, at + k, s);
+        if (row != CP_NONE && cp_tested(p, b, row)) return true;
+    }
+    return false;
+}
+
+// `Probe`'s fan-out, ending its phase: each live lane's candidates (its bucket's places) claimed in queue `k` (a
+// prefix sum over the threadgroup, one atomic add a group), each item the binding and its place. Every thread of the
+// group calls it. Past the queue's room, only the length is counted (the host grows the room and launches again).
+UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t* s, UKL_GLOBAL int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k,
+                             uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
+    uint64_t g = live ? cp_bucket(p, b, s) : 0ul;
+    uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+    uint32_t total = 0u;
+    uint32_t off = join_tg_prefix(n, l, lane, part, &total __UKL_ARGS);
+    if (l == 0u) *base = total != 0u ? ukl_atomic_add(&ctl[CTL_QLEN + k], total) : 0u;
+    ukl_tg_barrier();
+    uint32_t first = *base + off;
+    uint32_t cap = ctl[CTL_QCAP];
+    UKL_GLOBAL int64_t* items = q + (uint64_t)(k - 1u) * cap * CP_ITEM;
+    for (uint32_t j = 0u; j < n && first + j < cap; j++) {
+        UKL_GLOBAL int64_t* it = items + (uint64_t)(first + j) * CP_ITEM;
+        for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = s[c];
+        it[CP_SLOTS] = (int64_t)(at + j);
+    }
+    ukl_tg_barrier();
+}
+
+// `Probe`'s matches, a phase's first part: item `t` of queue `k` (the binding and a candidate's place), the candidate
+// holding the binding's keys, its tests and program passed, its binds made.
+UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_PRIVATE int64_t* s) {
+    uint32_t cap = ctl[CTL_QCAP];
+    uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
+    if (t >= n || t >= cap) return false;
+    UKL_GLOBAL const int64_t* it = q + (uint64_t)(k - 1u) * cap * CP_ITEM + (uint64_t)t * CP_ITEM;
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = it[c];
+    uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s);
+    if (row == CP_NONE || !cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
+    cp_bind(p, b, row, s);
+    return true;
+}
+
+// `Emit`: each live lane's slots a row of the head's relation in its block (`h`), claimed by its rows' length (a
+// prefix sum over the threadgroup, one atomic add a group) and written at its place (`clif_rows_put`). A row past
+// the chunks reserved counts into the relation's `needed` (the store's overflow protocol). Every thread calls it.
+UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* s, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
+    uint32_t total = 0u;
+    uint32_t off = join_tg_prefix(live ? 1u : 0u, l, lane, part, &total __UKL_ARGS);
+    if (l == 0u) *base = total != 0u ? ukl_atomic_add_at(h, p->rel + 40ul, total) : 0u;
+    ukl_tg_barrier();
+    if (live) {
+        for (uint32_t c = 0u; c < p->nslots && c < 16u; c++) clif_rows_put(h, p->rel + 40ul, *base + off, c, (uint64_t)s[p->slots[c]]);
+    }
+    ukl_tg_barrier();
+}
+
+// The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next
+// phase's from its queue's length (at most its room) and sets the phase; past the last, or a queue empty, the chain
+// ends. Every thread calls it.
+UKL_INLINE void cp_finish(UKL_GLOBAL uint32_t* ctl, uint32_t phase, uint32_t nphases, uint32_t l) {
+    ukl_tg_barrier();
+    if (l != 0u) return;
+    uint32_t groups = ctl[CTL_GRID + 4u * phase];
+    if (!ukl_chain_finish(&ctl[CTL_DONE + phase], groups)) return;
+    uint32_t next = phase + 1u;
+    if (next >= nphases) return;
+    uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + next]);
+    uint32_t cap = ctl[CTL_QCAP];
+    n = n < cap ? n : cap;
+    ukl_atomic_store(&ctl[CTL_PHASE], next);
+    ukl_chain_set(&ctl[CTL_GRID + 4u * next], (n + JOIN_TG - 1u) / JOIN_TG);
+}

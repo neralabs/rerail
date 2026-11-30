@@ -4373,7 +4373,10 @@ name = "rerail-join-classes"
 version = "0.1.0"
 dependencies = [
  "foldhash",
+ "rerail-accel",
+ "rerail-accel-gpu",
  "rerail-blocks",
+ "rerail-device",
  "rerail-join-classes",
  "rerail-ukl-rust",
 ]

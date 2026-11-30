@@ -54,3 +54,12 @@ the CPU (8.7 s against 10.3 s process CPU).
   (`metal_join::available` is false on it). The join lab keeps the Metal and scalar engines and the generator; the
   program's record layout it reads is its own (`join_lab::layout`) until step 4.
 - Step 3 (2026-11-30): the GPU classes' design, as a page ("GPU Join Classes").
+- Step 4, the parts that read relations (2026-11-30): `join_classes/src/parts.uglykl` holds the device's `Scan`,
+  `Filter`, `Map`, `Pass`, `Probe`, `Semi`, `Anti` and `Emit`, each the CPU part of its name over a binding a lane,
+  reading relations and their hashed indexes where their blocks lie (`clif_rel_*`) and writing the head's rows into
+  the head's block (`Rows.len` claimed, `clif_rows_put`, `needed` past the reserve). `join-lab gen-classes` writes
+  `classes.uglykl` beside `classes.rs`, from the same chains: a kernel a chain of those parts, its phases ended by
+  probes, each phase's queue claimed by a threadgroup's prefix sum, the phases one chain of dispatches (decision 0674).
+  `join_classes::device` holds the records (`ClassPart`) and the run, which launches again only to grow a queue or the
+  head. Tests: `Scan, Filter`, `Scan, Semi, Filter` and `Scan, Probe, Probe, Anti` on Metal, each the CPU class's
+  rows, each part's rows out (the kernel's own counts) its CPU part's.
