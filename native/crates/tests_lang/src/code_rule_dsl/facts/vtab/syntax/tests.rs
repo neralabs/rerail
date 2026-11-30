@@ -3912,6 +3912,49 @@ fn a_sessions_whole_read_makes_groups_the_next_run_takes_but_the_changed_ones() 
     assert_eq!(renewed.docs.made_count(), 1, "and of its documents, the changed one's projection alone");
 }
 
+/// A session's batch of 16z tapes keeps no cache's memory between runs: held for the next run, it lets its cache's
+/// bytes go (`Batch::let_go_of_caches`, a device lease back to the pool), and the next run's batch, renewed from it,
+/// reads its documents through that one cache, its bytes had again only by a read that decodes a block: every
+/// relation's rows are a fresh batch's.
+#[test]
+fn a_held_sessions_batch_keeps_no_cache_between_runs() {
+    use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
+    this_thread_stores(Format::F16Z);
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment here.
+    unsafe { std::env::set_var("RERAIL_SESSION_GROUP", "2") };
+    let store = ContentStore::open(&temp("session-zcache")).unwrap();
+    let src = |k: u32, v: u32| format!("def f{k}(x, y={v}):\n    return g(x, 'w{v}')\n\nclass C{k}:\n    pass\n");
+    let docs = |changed: bool| -> Vec<Document> { (1..=4).map(|k| document(k, &format!("m{k}.py"), "python", &src(k, if changed && k == 3 { 99 } else { k }))).collect() };
+    let reads = ["node", "child", "docof", "src_line", "doc", "text"];
+    let projection = Projection { shape: Shape::Core, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
+    let whole = |b: &Arc<Batch>| -> Vec<(String, Vec<Vec<i64>>)> {
+        made_sources(b)
+            .into_iter()
+            .map(|(name, _, s)| {
+                let mut v: Vec<Vec<i64>> = (0..s.len()).map(|r| (0..s.columns().len()).map(|c| s.value(r, c)).collect()).collect();
+                v.sort();
+                (name.to_owned(), v)
+            })
+            .collect()
+    };
+    let held = Batch::after(&store, docs(false), &projection, Earlier { held: None, session: true, ..Earlier::default() }).unwrap();
+    let before = whole(&held);
+    let cache = Arc::clone(held.zcache().expect("a batch of 16z tapes has a cache"));
+    assert!(cache.is_held(), "read: the cache holds its bytes");
+    held.let_go_of_caches();
+    assert!(!cache.is_held(), "held for the next run: its bytes went");
+    let renewed = Batch::after(&store, docs(true), &projection, Earlier { held: Some(Arc::clone(&held)), session: true, ..Earlier::default() }).unwrap();
+    assert!(renewed.zcache().is_some_and(|c| Arc::ptr_eq(c, &cache)), "the renewed batch reads through the held batch's cache");
+    let fresh = Batch::new(&store, docs(true), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
+    assert_eq!(whole(&renewed), whole(&fresh), "every relation's rows are a fresh batch's");
+    assert_ne!(before, whole(&fresh), "the changed document changed rows");
+    // Its bytes are had again only by a read that decodes a block through it; one had again holds no stale entry.
+    if cache.is_held() {
+        // SAFETY: the cache's bytes, which it holds; no read runs.
+        assert_eq!(unsafe { rerail_clif::view::cache::Counts::read(cache.at()) }.failed, 0, "every block found room");
+    }
+}
+
 /// A session's batch probed for many documents at once makes them in groups of `RERAIL_SESSION_GROUP` too (decision
 /// 0616): a derive's probe of `docof` by every node it reads reached 250 of the data layer's 334 documents in one
 /// group, and the next edit, one of them changed, took none of the 250.

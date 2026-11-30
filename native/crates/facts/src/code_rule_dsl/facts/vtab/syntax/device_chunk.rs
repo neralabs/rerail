@@ -188,26 +188,28 @@ pub struct HostDir {
 
 /// A batch's cache for `blocks` 16z blocks of entries up to `entry` bytes (`super::batch_cache`): in the device's
 /// memory where there is a device, so its host reads and its device's share it (decision 0353 step 4b), else the
-/// host's (`ZCache::host`, in the run's room). The device's is a lease of its pool, which its ledger holds while work
-/// that reads it runs (decision 0491 step 2).
+/// host's (in the run's room). The device's is a lease of its pool, which its ledger holds while work that reads it
+/// runs (decision 0491 step 2). Its bytes are its run's: a batch held for a session's next run lets them go
+/// (`Batch::let_go_of_caches`), and they are leased again at the next read that needs them.
 pub(super) fn batch_cache(blocks: usize, entry: usize) -> rerail_tape_format::f16::ZCache {
     let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
     crate::code_rule_dsl::prof::count("zcache.batches", 1);
     crate::code_rule_dsl::prof::count("zcache.blocks", blocks);
     crate::code_rule_dsl::prof::count("zcache.entries", spec.entries as usize);
     crate::code_rule_dsl::prof::count("zcache.entry_kb", spec.entry_bytes() >> 10);
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Some(device) = crate::code_rule_dsl::tape::placed::device() {
-        let _ = device;
-        if let Ok(lease) = rerail_accel::gpu::shared::lease(spec.bytes()) {
+    rerail_tape_format::f16::ZCache::made(blocks, entry, Box::new(|spec| {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if crate::code_rule_dsl::tape::placed::device().is_some()
+            && let Ok(lease) = rerail_accel::gpu::shared::lease(spec.bytes())
+        {
             let at = lease.host();
             // SAFETY: the lease's bytes (at least `spec.bytes()`), shared with the host, read by no one yet.
             spec.init(unsafe { std::slice::from_raw_parts_mut(at, spec.bytes()) }).expect("a cache's buffer of its size");
-            // SAFETY: the cache just made in the lease, which the cache holds.
-            return unsafe { rerail_tape_format::f16::ZCache::over(at, &spec, Box::new(lease)) };
+            return Some((Box::new(lease) as Box<dyn std::any::Any + Send + Sync>, at));
         }
-    }
-    rerail_tape_format::f16::ZCache::host(blocks, entry)
+        Some(rerail_tape_format::f16::ZCache::host_words(spec))
+    }))
+    .expect("a cache's bytes: the host's where the device has none")
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

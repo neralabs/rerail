@@ -1894,34 +1894,59 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What holds a cache's bytes (its own words, or the device's lease), and their first byte.
+pub type ZHolder = (Box<dyn std::any::Any + Send + Sync>, *mut u8);
+
+/// How a cache's bytes are had: `spec.bytes()` of them or more, made by `spec.init` (the cache's own words, or a lease
+/// of the device's pool); `None` where none is had.
+pub type ZMake = Box<dyn Fn(&rerail_clif::view::cache::Spec) -> Option<ZHolder> + Send + Sync>;
+
 /// The rolling cache a batch's 16z documents' blocks are decoded into (`rerail_clif::view::cache`, decision 0353
 /// step 4b): the batch's one block, which its host reads and its device's share (the device's buffer, where the batch
 /// has one). A block's entry is laid as the reads written once lay it (`z_decode`), keyed by its tape and number
 /// (`z_block`), so an entry either side decoded is read by the other.
+///
+/// Its bytes live for a run, not for whatever holds the cache: a batch a session keeps for its next run (decision
+/// 0616) lets them go when its run ends (`let_go`: a device lease goes back to the pool once no queued work reaches
+/// it), and the next read that needs them has them again (`at`), empty. Every reader takes the address at each read,
+/// so none keeps bytes that went.
 pub struct ZCache {
-    at: *mut u8,
-    bytes: usize,
-    /// The most bytes an entry takes (`Spec::entry_bytes`): a tape whose blocks take more is read uncached.
-    entry: usize,
-    /// What holds the bytes: the cache's own words, or the device's buffer.
-    _owner: Box<dyn std::any::Any + Send + Sync>,
+    /// Its first byte while it has its bytes; null once they went.
+    at: std::sync::atomic::AtomicPtr<u8>,
+    spec: rerail_clif::view::cache::Spec,
+    /// What holds the bytes, while it has them.
+    holder: std::sync::Mutex<Option<Box<dyn std::any::Any + Send + Sync>>>,
+    /// How its bytes are had again, once they went.
+    make: ZMake,
 }
 
-// SAFETY: the cache's words are read and written by any thread, with the atomics and fences of `view::cache`.
+// SAFETY: the cache's words are read and written by any thread, with the atomics and fences of `view::cache`; its
+// holder is behind its lock.
 unsafe impl Send for ZCache {}
 unsafe impl Sync for ZCache {}
 
 impl ZCache {
-    /// A cache in host memory for `blocks` blocks, its entries up to `entry` bytes (`Spec::configured`): its words in
-    /// the run's room, a block (decision 0353 step 4b), not the heap.
-    pub fn host(blocks: usize, entry: usize) -> ZCache {
+    /// A cache for `blocks` blocks, its entries up to `entry` bytes (`Spec::configured`), its bytes had by `make`.
+    /// `None` where `make` has none.
+    pub fn made(blocks: usize, entry: usize, make: ZMake) -> Option<ZCache> {
         let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
+        let (holder, at) = make(&spec)?;
+        Some(ZCache { at: std::sync::atomic::AtomicPtr::new(at), spec, holder: std::sync::Mutex::new(Some(holder)), make })
+    }
+
+    /// `spec`'s words in the run's room, a block (decision 0353 step 4b), not the heap, made by `spec.init`.
+    pub fn host_words(spec: &rerail_clif::view::cache::Spec) -> ZHolder {
         let mut words = crate::Vector::<u128>::with_capacity(spec.bytes().div_ceil(16));
         words.resize(spec.bytes().div_ceil(16), 0);
         let at = words.as_mut_ptr().cast::<u8>();
         // SAFETY: the words just made, `spec.bytes()` of them and more.
         spec.init(unsafe { std::slice::from_raw_parts_mut(at, spec.bytes()) }).expect("a cache's words of its size");
-        ZCache { at, bytes: spec.bytes(), entry: spec.entry_bytes(), _owner: Box::new(words) }
+        (Box::new(words), at)
+    }
+
+    /// A cache in host memory for `blocks` blocks, its entries up to `entry` bytes (`Spec::configured`).
+    pub fn host(blocks: usize, entry: usize) -> ZCache {
+        ZCache::made(blocks, entry, Box::new(|spec| Some(ZCache::host_words(spec)))).expect("host words")
     }
 
     /// A cache in host memory for `tapes`' blocks: a batch's 16z documents (`TapeDoc::in_batch`).
@@ -1930,12 +1955,26 @@ impl ZCache {
         ZCache::host(blocks, entry)
     }
 
-    /// The cache `at..at + spec.bytes()`, made by `spec.init`, which `owner` holds (the device's buffer).
+    /// The cache `at..at + spec.bytes()`, made by `spec.init`, which `owner` holds: had once (a test's), never again
+    /// once it lets them go.
     ///
     /// # Safety
     /// `at..at + spec.bytes()` is a live cache of `spec` while `owner` lives, and only the cache's atomics write it.
     pub unsafe fn over(at: *mut u8, spec: &rerail_clif::view::cache::Spec, owner: Box<dyn std::any::Any + Send + Sync>) -> ZCache {
-        ZCache { at, bytes: spec.bytes(), entry: spec.entry_bytes(), _owner: owner }
+        ZCache { at: std::sync::atomic::AtomicPtr::new(at), spec: *spec, holder: std::sync::Mutex::new(Some(owner)), make: Box::new(|_| None) }
+    }
+
+    /// Lets its bytes go (a device lease back to the pool once no queued work reaches it): its batch's run is over, so
+    /// no read of it runs. The next read has them again, empty (`at`).
+    pub fn let_go(&self) {
+        let mut holder = self.holder.lock().expect("a cache's holder");
+        self.at.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
+        drop(holder.take());
+    }
+
+    /// Whether it has its bytes now.
+    pub fn is_held(&self) -> bool {
+        !self.at.load(std::sync::atomic::Ordering::Acquire).is_null()
     }
 
     /// `view`, a 16z tape's whose bytes start at `tape`, read through this cache by the reads written once: the cache
@@ -1944,35 +1983,52 @@ impl ZCache {
     pub fn view_for(&self, view: &TapeView, tape: *const u8) -> TapeView {
         let mut v = *view;
         if v.format == rerail_clif::view::F16Z_FORMAT {
-            let rel = (self.at as i64).wrapping_sub(tape as i64);
+            let rel = (self.at() as i64).wrapping_sub(tape as i64);
             (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
-            (v.columns[3], v.columns[4]) = (self.entry as u32, 1);
+            (v.columns[3], v.columns[4]) = (self.spec.entry_bytes() as u32, 1);
         }
         v
     }
 
-    /// What holds its bytes (the device's buffer, where it is the device's).
-    pub fn owner(&self) -> &(dyn std::any::Any + Send + Sync) {
-        &*self._owner
+    /// `f` of what holds its bytes now (the device's lease, where it is the device's), had again if they went.
+    pub fn with_holder<R>(&self, f: impl FnOnce(&(dyn std::any::Any + Send + Sync)) -> R) -> R {
+        self.at();
+        let holder = self.holder.lock().expect("a cache's holder");
+        f(&**holder.as_ref().expect("a cache's bytes, had again"))
     }
     /// The most bytes an entry of it takes.
     pub fn entry_size(&self) -> usize {
-        self.entry
+        self.spec.entry_bytes()
     }
 
-    /// Its first byte.
+    /// Its first byte: its bytes had again, empty, where they went (`let_go`).
+    #[inline]
     pub fn at(&self) -> *mut u8 {
-        self.at
+        let at = self.at.load(std::sync::atomic::Ordering::Acquire);
+        if at.is_null() { self.had_again() } else { at }
+    }
+
+    #[cold]
+    fn had_again(&self) -> *mut u8 {
+        let mut holder = self.holder.lock().expect("a cache's holder");
+        let at = self.at.load(std::sync::atomic::Ordering::Acquire);
+        if !at.is_null() {
+            return at;
+        }
+        let (h, at) = (self.make)(&self.spec).expect("a 16z cache's bytes had again: its maker has none (a test's cache, had once)");
+        *holder = Some(h);
+        self.at.store(at, std::sync::atomic::Ordering::Release);
+        at
     }
     /// Its bytes.
     pub fn bytes(&self) -> usize {
-        self.bytes
+        self.spec.bytes()
     }
 }
 
 impl std::fmt::Debug for ZCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ZCache({} bytes)", self.bytes)
+        write!(f, "ZCache({} bytes)", self.bytes())
     }
 }
 
@@ -2007,7 +2063,7 @@ impl F16Z<'_> {
         // (`cache::still`). A hint of another cache's (the tape read in another batch) lies outside this one.
         let (hinted, hint_stamp) = (self.t.hint.0[0].load(SeqCst) as usize, self.t.hint.0[1].load(SeqCst) as u32);
         let at = c.at() as usize;
-        if hinted >= at + rerail_clif::view::cache::HEAD && hinted + size <= at + c.bytes {
+        if hinted >= at + rerail_clif::view::cache::HEAD && hinted + size <= at + c.bytes() {
             let e = hinted as *mut u8;
             // SAFETY: an entry `get` gave of this live cache (in its range, as the hint holds only those).
             if unsafe { cache::still(c.at(), e, key, hint_stamp) } {
@@ -2392,6 +2448,26 @@ mod tests {
             assert_eq!((a.start(i), a.end(i)), (b.start(i), b.end(i)), "span of {i}");
             assert_eq!(children(a, i).collect::<Vec<_>>(), children(b, i).collect::<Vec<_>>(), "children of {i}");
         }
+    }
+
+    /// A cache whose bytes went (`ZCache::let_go`: its batch's run over) has them again at its next read, empty, and a
+    /// 16z tape read through it answers as its tree does, before and after; one made once (`over`) is had no more.
+    #[test]
+    fn a_cache_let_go_is_had_again_at_its_next_read() {
+        let (nodes, table) = sample();
+        let tree = Plain(&nodes, &table);
+        let lang = lang_of(&table);
+        let number = numbers(&lang, &table).unwrap();
+        let z = sixteen(&lang, &tree, &number, 2_000).blocks();
+        let cache = ZCache::of([&z]);
+        same(&tree, &z.reader(&lang, Some(&cache)).unwrap(), &number);
+        cache.let_go();
+        assert!(!cache.is_held(), "its bytes went");
+        same(&tree, &z.reader(&lang, Some(&cache)).unwrap(), &number);
+        assert!(cache.is_held(), "had again by the read");
+        // SAFETY: the cache's bytes, which it holds; no read runs.
+        let counts = unsafe { rerail_clif::view::cache::Counts::read(cache.at()) };
+        assert_eq!(counts.failed, 0, "every block found room in the bytes had again");
     }
 
     /// Format 16 written from a tree answers every question as the tree does.

@@ -67,20 +67,49 @@ impl Layer {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).push(own);
         Ok(r)
     }
-}
 
-/// The cache's counts in the profile when the batch goes (the statistics mode's too, where it is on).
-impl Drop for Layer {
-    fn drop(&mut self) {
-        if let Some(Some(cache)) = self.cache.get() {
+    /// Its cache's counts to the profile (the statistics mode's too, where it is on), while it holds its bytes.
+    fn report(&self) {
+        if let Some(Some(cache)) = self.cache.get()
+            && cache.cache.is_held()
+        {
             for (name, n) in cache.counts().named() {
                 crate::code_rule_dsl::prof::count(name, n as usize);
             }
         }
     }
+
+    /// The ledger it gave the home at host address `host` (`home`), where it gave one: the home's bytes are going.
+    fn let_go_of_home(&self, host: usize) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).retain(|own| own.ledger().base() != host);
+    }
+}
+
+/// The cache's counts in the profile when the batch goes, where its bytes did not go before (`Docs::let_go_of_caches`).
+impl Drop for Layer {
+    fn drop(&mut self) {
+        self.report();
+    }
 }
 
 impl Docs {
+    /// Lets go of the bytes of its 16z caches (`ZCache::let_go`): the batch's and its documents' own (one projected
+    /// alone), each cache's counts to the profile first and the ledger the reads layer gave its home. For a batch a
+    /// session holds for its next run (decision 0616), its run over, so no read of it runs: the caches are a run's
+    /// working memory, and a batch held between runs keeps none (a device lease goes back to the pool once no queued
+    /// work reaches it). A read in a later run has a cache's bytes again, empty.
+    pub(in crate::code_rule_dsl::facts::vtab::syntax) fn let_go_of_caches(&self) {
+        self.layer.report();
+        let mut caches: Vec<&Arc<rerail_tape_format::f16::ZCache>> = self.context.cache.iter().collect();
+        caches.extend(self.made_projections().filter_map(|p| p.cache()));
+        for cache in caches {
+            if cache.is_held() {
+                self.layer.let_go_of_home(cache.at() as usize);
+                cache.let_go();
+            }
+        }
+    }
+
     /// Document `i`'s row of the reads layer, written on the first ask (its document made): `Err` with why where its
     /// views are not read through the directory (counted once, by why).
     pub fn reads(&self, i: usize) -> Result<&RowReads, &'static str> {
@@ -111,7 +140,7 @@ impl Docs {
                 let cache = self.cache()?;
                 // The device's buffer where the batch's cache is in the device's memory (the pool's lease).
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
-                let buffer = cache.owner().downcast_ref::<rerail_accel::gpu::shared::Pooled>().map(|lease| lease.device_buffer().clone());
+                let buffer = cache.with_holder(|h| h.downcast_ref::<rerail_accel::gpu::shared::Pooled>().map(|lease| lease.device_buffer().clone()));
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let buffer = None;
                 let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };

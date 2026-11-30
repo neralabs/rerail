@@ -356,6 +356,10 @@ impl Docs {
     pub(super) fn made_slots(&self) -> Vec<Arc<Slot>> {
         self.slots.iter().filter(|s| s.made.get().is_some()).cloned().collect()
     }
+    /// Its documents' projections made so far.
+    fn made_projections(&self) -> impl Iterator<Item = &Projected> + '_ {
+        self.slots.iter().filter_map(|s| s.made.get()).map(|m| &m.p)
+    }
     /// The files' lines its guests are placed by (`Context::lines_of`), which a batch renewed from it shares.
     pub(super) fn lines_of(&self) -> &Arc<parking_lot::RwLock<HashMap<u32, Arc<crate::code_rule_dsl::lines::LineTable>>>> {
         &self.context.lines_of

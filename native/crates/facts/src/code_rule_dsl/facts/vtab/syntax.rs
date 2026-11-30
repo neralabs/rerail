@@ -4370,6 +4370,17 @@ impl Batch {
         self.docs.given_every()
     }
 
+    /// Lets go of the bytes of its 16z caches, its run over (`Docs::let_go_of_caches`): a batch a session holds for its
+    /// next run (decision 0616) keeps no cache's memory between runs. A later read has them again, empty.
+    pub fn let_go_of_caches(&self) {
+        self.docs.let_go_of_caches();
+    }
+
+    /// The cache its documents' 16z blocks are decoded into, where it has one.
+    pub fn zcache(&self) -> Option<&Arc<ZCache>> {
+        self.docs.cache()
+    }
+
     /// How many of the batch's documents are made, of how many it holds (decision 0494): a run makes those it reads.
     pub fn documents_made(&self) -> (usize, usize) {
         (self.docs.made_count(), self.docs.len())
@@ -4479,6 +4490,9 @@ impl Batch {
         if let Some(h) = &renew {
             grown.shared = Arc::clone(&h.shared);
             grown.lines_of = Arc::clone(h.docs.lines_of());
+            // The held batch's cache, which its documents taken here read through: one cache for the run, its bytes
+            // had again (empty) at its first read, as its run let them go (`Batch::let_go_of_caches`).
+            grown.cache = h.docs.cache().cloned();
         }
         let last = grown.last.clone();
         if let Some(last) = &last {

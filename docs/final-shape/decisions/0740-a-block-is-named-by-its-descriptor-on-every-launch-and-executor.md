@@ -1,6 +1,6 @@
 # 0740: A block is named by its descriptor, the same on every launch and every executor
 
-Status: being built (2026-11-29). Steps 1 to 4 built; step 5's documents and preprocessor built, its 16z cache not yet. Asked by the user: "It should be impossible for a pointer to get
+Status: being built (2026-11-29). Steps 1 to 5 built. Asked by the user: "It should be impossible for a pointer to get
 into a device", then "most GPUs can only use a small number of blocks (31 or so), but we need a way to address them
 that is stable across launches and GPUs, so blocks will need to map to descriptors. Go ahead and build it". Answers
 0260 §4's open question (the block table's form on a device). Follows 0737 (references, not addresses, in a program's
@@ -80,6 +80,23 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
    documents, sources included); `pf_doc` and `pf_src` resolve a file's tape and source through it, where
    `data[pf_src(f) + s]` read a source at its offset from the bound slab. A batch's units (`Unit::batch`) share one
    table; nothing is rebased (`Unit::from_slab`, `rebased` went).
+12. **A 16z cache is a run's working memory, named per batch** (the user, 2026-11-29: "this cache's lifecycle should
+   be short; on a GPU, it should come out of a block that is dropped once it's not needed any more"). It is not
+   named by descriptor in a document's view: a batch's views give its cache's offset from each tape, written for that
+   batch's launches alone (the residency's `DocTable::views`; the join side's directory rows, in the batch's block,
+   which no other batch's launch reads). Its memory:
+   - **The residency's** (`slabs::zcache_for`) and every batch's table of bases (`slabs::bases_of`, the
+     preprocessor's too) are leases of the pool, each with its own ledger, so a launch that binds or makes one
+     resident holds it, and it goes back to the pool once its batch is dropped and that work is done (0487). They
+     were fresh device buffers with no ledger: made resident (`use_resource`, which holds nothing), a batch
+     dropped under queued work freed what a kernel still read and wrote.
+   - **The join side's** (`device_chunk::batch_cache`) was a lease already. Its bytes are now its run's
+     (`ZCache::let_go`): a batch a session holds for its next run (0616) lets them go as its run ends
+     (`Batch::let_go_of_caches`, the batch's and each document's own, and the ledger its home was given), and a
+     read that needs them has them again, empty (`ZCache::at`, a load and a branch at each block a read finds).
+     Held, the batch kept up to 48 MB of the device's memory between runs, and a renewed document read through it
+     beside the new batch's own: the renewed batch now takes the held one's cache (`a_held_sessions_batch_keeps_no_cache_between_runs`,
+     `a_cache_let_go_is_had_again_at_its_next_read`).
 
 ## Steps
 
@@ -89,7 +106,7 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
 | 2 | The join program's references are (descriptor, offset); its table by descriptor | built |
 | 3 | A view directory's homes are references; the reads take the table; the axis solve's record holds one | built |
 | 4 | Placed directories and the atoms directory hold references | built |
-| 5 | Documents name their homes by descriptor, not addresses apart; the preprocessor's kernels take a table | documents and the preprocessor built; the 16z cache (`side[0..1]`, an address apart from the tape) open |
+| 5 | Documents name their homes by descriptor, not addresses apart; the preprocessor's kernels take a table | built (the 16z cache is named per batch, §12) |
 | 6 | Offsets within blocks narrowed to 32 bits | |
 | 7 | A pre-commit check refuses an address written where a device reads it | |
 
