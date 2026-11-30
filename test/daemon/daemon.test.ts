@@ -1,6 +1,7 @@
 import { existsSync, watch } from "node:fs";
 import { on } from "node:events";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
+import { Server as NetServer } from "node:net";
 import { chmod, lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -14,6 +15,7 @@ import {
   defaultEngineSocketPath,
   parsePublicHosts,
   RerailDaemon,
+  relaunchArguments,
   type RerailDaemonOptions,
 } from "../../src/daemon/daemon.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
@@ -31,7 +33,7 @@ import {
   type AdapterEvent, leaveUntaken, openRerailDatabase, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore, SqliteAuditControlStore,
   UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
 } from "../../src/engine/index.js";
-import { keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
+import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -88,6 +90,22 @@ describe("Rerail daemon", () => {
     });
     daemons.push(daemon);
     return daemon;
+  }
+
+  /**
+   * A status line keeper for the daemon a case starts, writing into `folder`, which the case holds so it can run a pass
+   * itself (`refresh`) and read the file after it: after each pass of its own the keeper rests ten times as long as the
+   * pass took, so on a loaded machine its next pass can come later than a wait shorter than the case's.
+   */
+  function statusKeeper(folder: string): { statusLines: NonNullable<RerailDaemonOptions["statusLines"]>; refresh: () => Promise<void> } {
+    let keeper: ClaudeStatusFiles | undefined;
+    return {
+      statusLines: stores => {
+        keeper = keepClaudeStatusFiles({ stores, folder, checkEveryMs: 20 });
+        return keeper;
+      },
+      refresh: async () => await keeper!.refresh(),
+    };
   }
 
   async function getJson<T = unknown>(daemon: RerailDaemon, path: string): Promise<{ status: number; body: T }> {
@@ -175,15 +193,14 @@ describe("Rerail daemon", () => {
     try {
       store.openSession(session);
       store.startHudTracking(session, true);
-      const daemon = await start({
-        contentStoreProblem: () => why,
-        statusLines: stores => keepClaudeStatusFiles({ stores, folder, checkEveryMs: 20 }),
-      });
+      const status = statusKeeper(folder);
+      const daemon = await start({ contentStoreProblem: () => why, statusLines: status.statusLines });
       // `/api/presentation` carries only whether the engine is ok; `/healthz` carries the reason.
       expect((await getJson<DaemonHealth>(daemon, "/healthz")).body).toMatchObject({ native: { ok: false, error: `no code rule can run: ${why}` }, healthy: false });
       // The footer's line for a terminal with no colour.
       const line = async (): Promise<string> => (await readFile(join(folder, session.sessionId), "utf8")).split("\n")[2]!;
-      await vi.waitFor(async () => expect(await line()).toContain("engine unavailable"), { timeout: 10_000 });
+      await status.refresh();
+      expect(await line()).toContain("engine unavailable");
       await daemon.close();
     } finally {
       store.close();
@@ -393,19 +410,25 @@ describe("Rerail daemon", () => {
     try {
       store.openSession(session);
       store.startHudTracking(session, true);
-      const daemon = await start({ statusLines: stores => keepClaudeStatusFiles({ stores, folder, checkEveryMs: 20 }) });
+      const status = statusKeeper(folder);
+      const daemon = await start({ statusLines: status.statusLines });
+      const file = join(folder, session.sessionId);
       // The file's last line is the one for a terminal with no colour.
-      const line = async (): Promise<string> => (await readFile(join(folder, session.sessionId), "utf8")).split("\n")[2]!;
-      await vi.waitFor(async () => expect(await line()).toContain("rules unavailable"), { timeout: 10_000 });
+      const line = async (): Promise<string> => (await readFile(file, "utf8")).split("\n")[2]!;
+      await status.refresh();
+      expect(await line()).toContain("rules unavailable");
       // The links are into this daemon's own dashboard.
       expect(await line()).toContain(`\u001b]8;;${new URL(daemon.url).origin}/?`);
-      // A steer another process records, as Claude Code's hook does, reaches the file without anything asking for it.
+      // A steer another process records, as Claude Code's hook does, reaches the file without anything asking for it: the
+      // keeper's own check draws it once the rest its last pass earned is over, so this waits within the case's bound.
       store.recordSteer(session, "receipt", ["team:rule"]);
-      await vi.waitFor(async () => expect(await line()).toContain("steered 1×"), { timeout: 10_000 });
+      await vi.waitFor(async () => expect(await line()).toContain("steered 1×"), { timeout: 50_000 });
       store.closeSession(session.sessionId);
-      await vi.waitFor(() => expect(existsSync(join(folder, session.sessionId))).toBe(false), { timeout: 10_000 });
+      await status.refresh();
+      expect(existsSync(file)).toBe(false);
       store.openSession(session);
-      await vi.waitFor(() => expect(existsSync(join(folder, session.sessionId))).toBe(true), { timeout: 10_000 });
+      await status.refresh();
+      expect(existsSync(file)).toBe(true);
       await daemon.close();
       expect(await line()).toBe("R E R A I L ✕ not running");
     } finally {
@@ -996,6 +1019,68 @@ describe("Rerail daemon", () => {
     }
   });
 
+  /** `count` distinct ports free a moment ago on loopback: each held at once, then all let go. */
+  async function freePorts(count: number): Promise<number[]> {
+    const servers = Array.from({ length: count }, () => createServer());
+    await Promise.all(servers.map(async server => await new Promise<void>((resolveListening) => server.listen(0, "127.0.0.1", () => resolveListening()))));
+    const ports = servers.map(server => (server.address() as { port: number }).port);
+    await Promise.all(servers.map(async server => await new Promise<void>((resolveClosed) => server.close(() => resolveClosed()))));
+    return ports;
+  }
+
+  // A daemon started in place of another tries that daemon's port first, so a dashboard link shown for it still answers:
+  // OMP's and Pi's attach asks for any free port, a hook's replacement and the daemon's own restart for none. Where
+  // another program holds that port it goes on as it would without one, and its start does not fail. Either way that
+  // port stays the other daemon's, so later starts keep the port the home remembers.
+  it.each([
+    { asked: "any free port", port: 0, then: "a free one" },
+    { asked: "no port", port: undefined, then: "the remembered one" },
+  ])("asked for $asked in place of another daemon, takes that daemon's port or else $then, and remembers neither", async ({ port }) => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    process.env.RERAIL_HOME = join(root, "home");
+    const portFile = join(root, "daemon-port.json");
+    const stateFile = join(root, "daemon.json");
+    const [old = 0, remembered = 0] = await freePorts(2);
+    await writeFile(portFile, `${JSON.stringify({ port: remembered })}\n`);
+    const options = { version: "0.0.0-test", databasePath: join(root, "rerail.sqlite"), workspaceRoot: root, nativeHealth: healthyNative, portFile, stateFile, preferredPort: old, ...(port === undefined ? {} : { port }) };
+
+    const blocker = createServer();
+    await new Promise<void>((resolveListening) => blocker.listen(old, "127.0.0.1", () => resolveListening()));
+    try {
+      const moved = await RerailDaemon.start(options);
+      daemons.push(moved);
+      if (port === undefined) expect(moved.port).toBe(remembered);
+      else expect([old, remembered]).not.toContain(moved.port);
+      // Every link Rerail shows comes from the state file.
+      expect((JSON.parse(await readFile(stateFile, "utf8")) as DaemonState).url).toBe(`http://127.0.0.1:${moved.port}/`);
+      await moved.close();
+    } finally {
+      await new Promise<void>((resolveClosed) => blocker.close(() => resolveClosed()));
+    }
+
+    const back = await RerailDaemon.start(options);
+    daemons.push(back);
+    expect(back.port).toBe(old);
+    expect(JSON.parse(await readFile(portFile, "utf8"))).toEqual({ port: remembered });
+  });
+
+  // A daemon started on a port the person named restarts with that port and the same one to try first; it is theirs.
+  it("remembers a port it was given, even where it is also the port to try first", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const portFile = join(root, "daemon-port.json");
+    const [named = 0] = await freePorts(1);
+    const daemon = await start({ port: named, preferredPort: named, portFile });
+    expect(daemon.port).toBe(named);
+    expect(JSON.parse(await readFile(portFile, "utf8"))).toEqual({ port: named });
+  });
+
+  it("restarts itself trying first the port it listens on, in place of any it was given to try", () => {
+    const entry = "/package/dist/daemon/daemon-entry.js";
+    expect(relaunchArguments([entry, "--port", "0", "--state-file", "/home/daemon.json"], 41234))
+      .toEqual([entry, "--port", "0", "--state-file", "/home/daemon.json", "--prefer-port", "41234"]);
+    expect(relaunchArguments([entry, "--prefer-port", "4737", "--port", "0"], 41234)).toEqual([entry, "--port", "0", "--prefer-port", "41234"]);
+  });
+
   // A port below 1024 is refused (EACCES) to an unprivileged process on most systems, as a port Windows reserved is.
   it("moves on from a remembered port it is refused", async (context) => {
     const probe = createServer();
@@ -1010,6 +1095,44 @@ describe("Rerail daemon", () => {
     const daemon = await RerailDaemon.start({ version: "0.0.0-test", databasePath: join(root, "rerail.sqlite"), workspaceRoot: root, nativeHealth: healthyNative, portFile });
     daemons.push(daemon);
     expect(daemon.port).not.toBe(1);
+  });
+
+  /**
+   * Runs `body` while a listen on `port` fails as on an address the machine cannot bind (EADDRNOTAVAIL), an error that
+   * is neither held nor refused; a listen on any other port goes through. No socket binds `port`, so every system
+   * gives the same error.
+   */
+  async function withPortUnbindable<T>(port: number, body: () => Promise<T>): Promise<T> {
+    const listen = NetServer.prototype.listen;
+    const unbindable = vi.spyOn(NetServer.prototype, "listen").mockImplementation(function (this: NetServer, ...args: Parameters<NetServer["listen"]>) {
+      if (args[0] !== port) return listen.apply(this, args);
+      const error = Object.assign(new Error(`listen EADDRNOTAVAIL: address not available 127.0.0.1:${port}`), { code: "EADDRNOTAVAIL" });
+      process.nextTick(() => this.emit("error", error));
+      return this;
+    });
+    try {
+      return await body();
+    } finally {
+      unbindable.mockRestore();
+    }
+  }
+
+  // The port a daemon started in place of another tries first is only a first try: where it cannot be had for any
+  // reason, the start goes on as `port` says, as from the remembered port, so the person still has a daemon.
+  it("moves on from the port it tries first whatever the error, and runs on a free port", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const tried = DEFAULT_DAEMON_PORT + 1;
+    const daemon = await withPortUnbindable(tried, async () => await start({ preferredPort: tried, portFile: join(root, "daemon-port.json") }));
+    expect(daemon.port).not.toBe(tried);
+    expect((await getJson(daemon, "/healthz")).status).toBe(200);
+  });
+
+  // The default port is no wish: an error on it that is neither held nor refused fails the start.
+  it("fails the start on an error on the default port that is neither held nor refused", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    process.env.RERAIL_HOME = join(root, "home");
+    const options = { version: "0.0.0-test", databasePath: join(root, "rerail.sqlite"), workspaceRoot: root, nativeHealth: healthyNative, portFile: join(root, "daemon-port.json") };
+    await expect(withPortUnbindable(DEFAULT_DAEMON_PORT, async () => await RerailDaemon.start(options))).rejects.toMatchObject({ code: "EADDRNOTAVAIL" });
   });
 
   it("records the engine pipe it listens on when another process holds the default one", async () => {

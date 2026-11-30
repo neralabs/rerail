@@ -18,13 +18,18 @@ import {
   normalizeRemoteAddress,
   outsideGit,
   readCloneIdAt,
-  readRemoteAddress,
+  readRemoteAnswer,
+  remoteAnswerAwaited,
   repositoryFolderName,
   repositoryIdentityLocation,
   resolveCloneId,
   WorktreeRegistryPass,
+  type RemoteAnswer,
   type RepositoryIdentityLocation,
 } from "./repository-identity.js";
+import { placementInputs } from "./checkouts/git-placement.js";
+import { foldersBelowTop, noneBecameRepository, type FolderBelowTop } from "./checkouts/folders-below-top.js";
+import { configFilesText, remoteConfigFiles } from "./checkouts/kept-remote.js";
 import { checkouts, mergeAssistState, repositories, ruleSettings } from "../storage/schema.js";
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
@@ -71,12 +76,21 @@ function repositoryByKeyOrAlias(db: FileReader, key: RepositoryKey): StoredRow |
  * places in a repository, a bare repository or a folder inside a `.git`, is keyed by that repository's remote.
  */
 function remoteKeyOf(location: RepositoryIdentityLocation): RepositoryKey | undefined {
-  if (!location.git && outsideGit(location.workspaceRoot)) return undefined;
+  return remoteKeyAnswer(location).key;
+}
+
+/**
+ * {@link remoteKeyOf}, whether Git answered every question it was asked for it, and whether a Git asked ran to its time
+ * limit ({@link readRemoteAnswer}): a folder outside Git, for which no Git is asked, answered; where no Git is found,
+ * none did.
+ */
+function remoteKeyAnswer(location: RepositoryIdentityLocation): { readonly key: RepositoryKey | undefined } & Omit<RemoteAnswer, "remote"> {
+  if (!location.git && outsideGit(location.workspaceRoot)) return { key: undefined, answered: true, ranToLimit: false };
   try {
-    const remote = readRemoteAddress(location.workspaceRoot);
-    return remote === undefined ? undefined : normalizeRemoteAddress(remote.url);
+    const { remote, ...answer } = readRemoteAnswer(location.workspaceRoot);
+    return { key: remote === undefined ? undefined : normalizeRemoteAddress(remote.url), ...answer };
   } catch (error) {
-    if (error instanceof GitUnavailableError) return undefined;
+    if (error instanceof GitUnavailableError) return { key: undefined, answered: false, ranToLimit: false };
     throw error;
   }
 }
@@ -351,7 +365,7 @@ export function lookupCheckout(db: FileReader, workspace: string): CheckoutConte
     throw error;
   }
   const location = repositoryIdentityLocation(workspace);
-  return lookupAt(db, location, {}, readCloneIdAt(location.identityPath));
+  return lookupAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath));
 }
 
 /**
@@ -359,86 +373,159 @@ export function lookupCheckout(db: FileReader, workspace: string): CheckoutConte
  * the thread): a recorded checkout is found with no Git process.
  */
 export function lookupCheckoutAt(db: FileReader, location: RepositoryIdentityLocation): CheckoutContext | undefined {
-  return lookupAt(db, location, {}, readCloneIdAt(location.identityPath));
+  return lookupAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath));
 }
 
-/** Where a lookup keeps its checkout's remote: unset until it is read, then its key, undefined where it names none. */
-interface RemoteHolder {
-  remote?: { readonly key: RepositoryKey | undefined };
-}
-
-/** {@link lookupCheckout} at `location`, given the clone id read at its identity path. */
+/**
+ * {@link lookupCheckout} at `location`, given the clone id read at its identity path; `remoteKey` gives the key of the
+ * checkout's remote, asked only for a checkout neither recorded nor of a recorded clone.
+ */
 function lookupAt(
   db: FileReader,
   location: RepositoryIdentityLocation,
-  holder: RemoteHolder,
+  remoteKey: () => RepositoryKey | undefined,
   readId: string | undefined,
 ): CheckoutContext | undefined {
   const cloneId = readId ?? null;
   const checkoutPath = physicalPath(location.workspaceRoot);
   const repositoryKey = recordedRepositoryAt(db, location, checkoutPath, cloneId)
     ?? (cloneId === null ? undefined : cloneRepository(db, cloneId))
-    ?? remoteRepository(db, location, holder);
+    ?? remoteRepository(db, location, remoteKey);
   return repositoryKey === undefined ? undefined : contextOf(location, checkoutPath, repositoryKey, cloneId);
 }
 
-/**
- * The repository of the row recorded at `checkoutPath` when that row is the checkout's own: its clone id is the one
- * read there; a different id is a re-clone. Two folders have no id this read can find and the row still names them: a
- * linked worktree whose Git folder is gone, as {@link refusedCheckoutCloneId} takes it when recording, and a folder
- * whose Git gave no answer to where its repository is ({@link RepositoryIdentityLocation.unanswered}), read as outside
- * Git for that ask alone. Any other folder without an id file was not recorded, since recording writes the id: a row
- * at its path is a removed clone's, which {@link recordCheckout} records over as a re-clone.
- */
+/** The repository of the row recorded at `checkoutPath` when that row is the checkout's own ({@link isOwnRow}). */
 function recordedRepositoryAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string | null): RepositoryKey | undefined {
   const recorded = db.select({ key: checkouts.repositoryKey, cloneId: checkouts.cloneId }).from(checkouts)
     .where(eq(checkouts.checkoutPath, checkoutPath)).get();
-  if (recorded === undefined) return undefined;
-  const idUnread = location.gitFolderGone === true || location.unanswered !== undefined;
-  return recorded.cloneId === cloneId || (cloneId === null && idUnread) ? recorded.key : undefined;
-}
-
-/** The known repository the checkout's remote names, its remote read once per `holder`; a folder outside git has none. */
-function remoteRepository(db: FileReader, location: RepositoryIdentityLocation, holder: RemoteHolder): RepositoryKey | undefined {
-  if (!location.git) return undefined;
-  holder.remote ??= { key: remoteKeyOf(location) };
-  const remoteKey = holder.remote.key;
-  return remoteKey === undefined ? undefined : repositoryByKeyOrAlias(db, remoteKey)?.repositoryKey;
+  return recorded !== undefined && isOwnRow(recorded.cloneId, { location, cloneId: cloneId ?? undefined }) ? recorded.key : undefined;
 }
 
 /**
- * A Git location the resolver read for a workspace, with what was there then: the clone id at its identity path, the
- * identity of its top level's `.git` ({@link folderIdentity}; undefined where it could not be read), and the checkout's
- * remote once it was read. Each workspace keeps its own, so a second folder of a checkout reads the remote at its first
- * read, which {@link readRemoteAddress} answers from Git's kept answer while the clone's config files read the same.
+ * Whether the row recorded at a checkout's path with clone id `rowCloneId` is the checkout's own, the checkout being as
+ * `placed` read it: its clone id is the one read there; a different id is a re-clone. Two folders have no id this read
+ * can find and the row still names them: a linked worktree whose Git folder is gone, as {@link refusedCheckoutCloneId}
+ * takes it when recording, and a folder whose Git gave no answer to where its repository is
+ * ({@link RepositoryIdentityLocation.unanswered}), read as outside Git for that ask alone. Any other folder without an id
+ * file was not recorded, since recording writes the id: a row at its path is a removed clone's, which
+ * {@link recordCheckout} records over as a re-clone.
  */
-interface KeptLocation extends RemoteHolder {
+export function isOwnRow(rowCloneId: string, placed: Pick<KeptLocation, "location" | "cloneId">): boolean {
+  const { location, cloneId } = placed;
+  if (cloneId !== undefined) return rowCloneId === cloneId;
+  return location.gitFolderGone === true || location.unanswered !== undefined;
+}
+
+/** The known repository the checkout's remote names (`remoteKey`); a folder outside git has none. */
+function remoteRepository(db: FileReader, location: RepositoryIdentityLocation, remoteKey: () => RepositoryKey | undefined): RepositoryKey | undefined {
+  if (!location.git) return undefined;
+  const key = remoteKey();
+  return key === undefined ? undefined : repositoryByKeyOrAlias(db, key)?.repositoryKey;
+}
+
+/**
+ * A checkout's remote as the resolver keeps it: its key, undefined where it names none; the config files it is read
+ * from ({@link remoteFilesOf}); and what they held just before Git was asked ({@link configFilesText}).
+ */
+interface KeptRemote {
+  readonly key: RepositoryKey | undefined;
+  readonly files: readonly string[];
+  readonly text: string;
+  /** False for a read whose Git ran to its time limit, kept with no key ({@link keptRemoteKey}). */
+  readonly answered: boolean;
+}
+
+/**
+ * A location the resolver or a session's rule checks (`CheckoutCatalogs`) read for a workspace, with what was there then:
+ * the clone id at its identity path, the identity of its top level's `.git` ({@link folderIdentity}; undefined where it
+ * could not be read), the folders Git's search passed between the workspace and that top level (`below`), and the
+ * checkout's remote once the resolver read it ({@link keptRemoteKey}); a location read afresh
+ * ({@link locationNow}) has none. Each workspace keeps its own, so a second folder of a checkout reads the remote at its
+ * first read, which {@link readRemoteAnswer} answers from Git's kept answer while the clone's config files read the same.
+ */
+export interface KeptLocation {
   readonly location: RepositoryIdentityLocation;
   readonly cloneId: string | undefined;
   readonly gitEntry: string | undefined;
+  /** The folders between the workspace and its top level ({@link foldersBelowTop}); undefined where they could not be read. */
+  readonly below: readonly FolderBelowTop[] | undefined;
+  remote?: KeptRemote;
 }
 
 /**
- * Whether `kept` still places its workspace. A main checkout whose id file is in its own `.git` keeps it there, and
- * the same id is the same clone. A linked worktree's is in its clone's common Git folder, a submodule's in its parent's
- * `.git/modules`, a `--separate-git-dir` clone's in the folder it names, each of which outlives the working tree, and a
- * folder without an id tells nothing by it: for those the `.git` at the top level must be the same entry too, as a
- * checkout made again at the path makes a new one.
+ * The config files `location`'s remotes are read from ({@link remoteConfigFiles}): its common Git folder's, and its own
+ * Git folder's, which is the common one for a main checkout. A linked worktree's is found from its `.git` file with no
+ * Git process ({@link placementInputs}); where Git's placement of it is not read from its files, the first alone.
  */
-function stillPlaces(kept: KeptLocation): boolean {
+function remoteFilesOf(location: RepositoryIdentityLocation): readonly string[] {
+  const common = dirname(location.identityPath);
+  return remoteConfigFiles(common, location.main ? common : placementInputs(location.workspaceRoot)?.gitFolder);
+}
+
+/**
+ * `kept`'s remote key, kept while the config files it is read from hold what they held when it was read
+ * ({@link configFilesText}: their text, or what the file system says of one whose text cannot be read), so no Git
+ * runs; `git remote set-url` rewrites the common `config`, and the next lookup reads the remote again
+ * ({@link remoteKeyOf}). A read whose Git gave no answer otherwise (it could not start, was killed or failed) is kept by
+ * nothing, so the next lookup asks Git again. A read whose Git ran to its time limit is kept with no key, as that lookup
+ * answered, until a fact says Git answers for the clone again ({@link servingRemote}), so a Git that keeps running to
+ * its limit holds the daemon's thread once, not at every lookup; for a clone whose remote no answer of Git's is kept
+ * for, which no such fact can reach, the next lookup asks Git again.
+ */
+function keptRemoteKey(kept: KeptLocation): RepositoryKey | undefined {
+  const files = kept.remote?.files ?? remoteFilesOf(kept.location);
+  // Read before Git is asked: a config written between the two reads as changed at the next lookup.
+  const text = configFilesText(files);
+  const serving = servingRemote(kept, text);
+  if (serving !== undefined) return serving.key;
+  const { key, answered, ranToLimit } = remoteKeyAnswer(kept.location);
+  if (answered || ranToLimit) kept.remote = { key, files, text, answered };
+  else delete kept.remote;
+  return key;
+}
+
+/**
+ * `kept`'s remote where it serves with no Git: read when the config files held `text`, what they hold now, and either
+ * answered by Git or, where its Git ran to its time limit, while an answer of Git's for the clone's remote can be kept
+ * and none is yet ({@link remoteAnswerAwaited}), as a session's open learns it off the thread or a recording reads it.
+ */
+function servingRemote(kept: KeptLocation, text: string): KeptRemote | undefined {
+  const { remote } = kept;
+  return remote?.text === text && (remote.answered || remoteAnswerAwaited(kept.location.workspaceRoot)) ? remote : undefined;
+}
+
+/**
+ * Whether `kept` still places its workspace. No folder between the workspace and its top level may have become a place
+ * where Git's search ends ({@link noneBecameRepository}): `git init` in a subfolder makes it a repository of its own. A
+ * main checkout whose id file is in its own `.git` keeps it there, and the same id is the same clone. A linked
+ * worktree's is in its clone's common Git folder, a submodule's in its parent's `.git/modules`, a `--separate-git-dir`
+ * clone's in the folder it names, each of which outlives the working tree, and a folder without an id tells nothing by
+ * it: for those the `.git` at the top level must be the same entry too, as a checkout made again at the path makes a
+ * new one.
+ */
+export function stillPlaces(kept: KeptLocation): boolean {
   const { location } = kept;
-  if (readCloneIdAt(location.identityPath) !== kept.cloneId) return false;
+  if (readCloneIdAt(location.identityPath) !== kept.cloneId || !noneBecameRepository(kept.below)) return false;
   const ownGitFolder = join(location.workspaceRoot, ".git");
   if (location.main && kept.cloneId !== undefined && dirname(location.identityPath) === ownGitFolder) return true;
   return folderIdentity(ownGitFolder) === kept.gitEntry;
 }
 
-/** `workspace`'s location read afresh, with the clone id there, kept in `located` when it is in Git. */
-function locatedAfresh(located: Map<string, KeptLocation>, workspace: string): KeptLocation {
+/**
+ * `workspace`'s location read afresh, with the clone id there, the identity of its top level's `.git`, and the folders
+ * between the two as Git's search reads them ({@link foldersBelowTop}).
+ */
+export function locationNow(workspace: string): KeptLocation {
   const location = repositoryIdentityLocation(workspace);
   const gitEntry = location.git ? folderIdentity(join(location.workspaceRoot, ".git")) : undefined;
-  const kept: KeptLocation = { location, cloneId: readCloneIdAt(location.identityPath), gitEntry };
-  if (location.git) located.set(workspace, kept);
+  const below = location.git ? foldersBelowTop(workspace, location.workspaceRoot) : [];
+  return { location, cloneId: readCloneIdAt(location.identityPath), gitEntry, below };
+}
+
+/** {@link locationNow}, kept in `located` when it is in Git. */
+function locatedAfresh(located: Map<string, KeptLocation>, workspace: string): KeptLocation {
+  const kept = locationNow(workspace);
+  if (kept.location.git) located.set(workspace, kept);
   else located.delete(workspace);
   return kept;
 }
@@ -446,12 +533,15 @@ function locatedAfresh(located: Map<string, KeptLocation>, workspace: string): K
 /**
  * A `lookupCheckout` for many workspaces over one connection, as the daemon answers per request: each workspace's Git
  * location is kept while the clone there is the one it was read with ({@link stillPlaces}), and read afresh, its remote
- * too, once another checkout takes its path; a folder outside Git is located again each time, so a later `git init` is
- * seen. The database is read on every call, so adoption and new records show at once.
+ * too, once another checkout takes its path or a folder between the workspace and its top level becomes a repository of
+ * its own; a folder outside Git is located again each time, so a later `git init` is seen. A checkout's remote is kept
+ * while its repository's config files read the same and Git answered its read or ran to its time limit
+ * ({@link keptRemoteKey}), so a remote changed in place names its repository at the next lookup. The database is read
+ * on every call, so adoption and new records show at once.
  */
 export function createCheckoutResolver(db: FileReader): (workspace: string) => CheckoutContext | undefined {
   const located = new Map<string, KeptLocation>();
-  return workspace => {
+  const resolve = (workspace: string): CheckoutContext | undefined => {
     try {
       gitExecutable();
     } catch (error) {
@@ -460,8 +550,22 @@ export function createCheckoutResolver(db: FileReader): (workspace: string) => C
     }
     const known = located.get(workspace);
     const kept = known !== undefined && stillPlaces(known) ? known : locatedAfresh(located, workspace);
-    return lookupAt(db, kept.location, kept, kept.cloneId);
+    return lookupAt(db, kept.location, () => keptRemoteKey(kept), kept.cloneId);
   };
+  resolverLocations.set(resolve, located);
+  return resolve;
+}
+
+/** The locations in Git each resolver keeps ({@link createCheckoutResolver}), by resolver, for {@link resolverPlaced}. */
+const resolverLocations = new WeakMap<(workspace: string) => CheckoutContext | undefined, ReadonlyMap<string, KeptLocation>>();
+
+/**
+ * The location `resolver` keeps in Git for `workspace` while it still places it ({@link stillPlaces}), read with no Git;
+ * undefined where it keeps none, as for a folder its last read found outside Git, and for a resolver it did not make.
+ */
+export function resolverPlaced(resolver: (workspace: string) => CheckoutContext | undefined, workspace: string): KeptLocation | undefined {
+  const kept = resolverLocations.get(resolver)?.get(workspace);
+  return kept !== undefined && stillPlaces(kept) ? kept : undefined;
 }
 
 /** `fromKey`'s settings become `toKey`'s, its Merge Assist settings too; its `gh` readiness is read again for `toKey`. */

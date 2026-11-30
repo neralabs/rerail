@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,34 +16,65 @@ vi.mock("node:fs", async importOriginal => {
       if (fileChecks.counting) fileChecks.existsSync += 1;
       return original.existsSync(...parameters);
     },
+    statSync: ((...parameters: Parameters<typeof original.statSync>) => {
+      if (reads.counting && parameters[1]?.bigint === true) reads.stamps += 1;
+      return original.statSync(...parameters);
+    }) as typeof original.statSync,
+    lstatSync: ((...parameters: Parameters<typeof original.lstatSync>) => {
+      if (reads.counting) reads.looked.push(String(parameters[0]));
+      return original.lstatSync(...parameters);
+    }) as typeof original.lstatSync,
   };
 });
 
-/** Git locations placed, remotes read and processes started while `counting` is on. */
-const reads = vi.hoisted(() => ({ counting: false, placements: 0, remotes: 0, starts: 0 }));
+/**
+ * Git locations placed, remotes read, processes started, files stamped (one `stat` in `bigint`) and paths looked at
+ * (`lstat`) while `counting` is on.
+ */
+const reads = vi.hoisted(() => ({ counting: false, placements: 0, remotes: 0, starts: 0, stamps: 0, looked: [] as string[] }));
+/** What the next placement runs once Git placed the folder, before Rerail reads anything more of it. */
+const placing = vi.hoisted(() => ({ after: undefined as (() => void) | undefined }));
 vi.mock("../../src/engine/catalog/repository-identity.js", async () => {
   const original = await vi.importActual<typeof import("../../src/engine/catalog/repository-identity.js")>("../../src/engine/catalog/repository-identity.js");
   return {
     ...original,
     repositoryIdentityLocation: (...parameters: Parameters<typeof original.repositoryIdentityLocation>) => {
       if (reads.counting) reads.placements += 1;
-      return original.repositoryIdentityLocation(...parameters);
+      const location = original.repositoryIdentityLocation(...parameters);
+      const after = placing.after;
+      placing.after = undefined;
+      after?.();
+      return location;
     },
-    readRemoteAddress: (...parameters: Parameters<typeof original.readRemoteAddress>) => {
+    readRemoteAnswer: (...parameters: Parameters<typeof original.readRemoteAnswer>) => {
       if (reads.counting) reads.remotes += 1;
-      return original.readRemoteAddress(...parameters);
+      return original.readRemoteAnswer(...parameters);
     },
   };
 });
+
+/**
+ * While `remotes` is on, each Git asked for a checkout's remote (`ls-remote --get-url origin`, `remote`) is a process
+ * that ends as a Git that could not start ends, with no answer (on Linux the loader's exit 127), or with `pastLimit` one
+ * ended at its time limit, as `spawnSync` ends a Git that runs past Rerail's; `failed` counts them.
+ */
+const noAnswer = vi.hoisted(() => ({ remotes: false, pastLimit: false, failed: 0 }));
 vi.mock("../../src/engine/child-process.js", async () => {
   const original = await vi.importActual<typeof import("../../src/engine/child-process.js")>("../../src/engine/child-process.js");
+  const remoteAsk = (args: unknown): boolean => {
+    const asked = ` ${Array.isArray(args) ? args.join(" ") : ""}`;
+    return noAnswer.remotes && (asked.endsWith(" ls-remote --get-url origin") || asked.endsWith(" remote"));
+  };
   const spawn = ((...parameters: Parameters<typeof original.spawn>) => {
     if (reads.counting) reads.starts += 1;
     return original.spawn(...parameters);
   }) as typeof original.spawn;
   const spawnSync = ((...parameters: Parameters<typeof original.spawnSync>) => {
     if (reads.counting) reads.starts += 1;
-    return original.spawnSync(...parameters);
+    if (!remoteAsk(parameters[1])) return original.spawnSync(...parameters);
+    noAnswer.failed += 1;
+    if (noAnswer.pastLimit) return original.spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { encoding: "utf8", timeout: 200 });
+    return original.spawnSync(process.execPath, ["-e", "process.exit(127)"], { encoding: "utf8" });
   }) as typeof original.spawnSync;
   return { ...original, spawn, spawnSync };
 });
@@ -53,6 +84,7 @@ import { createRerailApi } from "../../src/api/http.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import { checkouts, lookupCheckout, recordCheckout, repositories } from "../../src/engine/index.js";
+import { loopInPlace } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /** Statements run on any connection while `counting` is on, prepared once or for one run. */
@@ -362,6 +394,252 @@ describe("a checkout replaced at its path while the daemon runs", () => {
       reads.counting = false;
       expect({ again, placements: reads.placements, remotes: reads.remotes, starts: reads.starts }, checkout)
         .toEqual({ again: first.repositoryKey, placements: 0, remotes: 0, starts: 0 });
+    }
+  });
+});
+
+describe("a remote changed in place in a checkout not recorded, while the daemon runs", () => {
+  const APP = "git@github.com:acme/app.git";
+  const OTHER = "git@github.com:acme/other.git";
+  const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+
+  /** Two known repositories, acme/app and acme/other, each recorded at a clone of its own, and the daemon's own resolver. */
+  async function twoRepositories() {
+    const { root, stores, db, app } = await daemonStores();
+    const first = recordCheckout(db, cloneAt(join(root, "app"), APP)).repositoryKey;
+    const second = recordCheckout(db, cloneAt(join(root, "other"), OTHER)).repositoryKey;
+    return { root, db, api: app, first, second, resolveCheckout: stores.checkouts() };
+  }
+
+  /** One read of `checkout` through `resolveCheckout`: the repository it names, the remotes it read, the processes it started and the files it stamped. */
+  function counted(resolveCheckout: (workspace: string) => { repositoryKey: string } | undefined, checkout: string) {
+    Object.assign(reads, { remotes: 0, starts: 0, stamps: 0, counting: true });
+    try {
+      const named = resolveCheckout(checkout)?.repositoryKey;
+      return { named, remotes: reads.remotes, starts: reads.starts, stamps: reads.stamps };
+    } finally {
+      reads.counting = false;
+    }
+  }
+
+  it("names the new remote's repository at the next read, and asks Git for that read alone", async () => {
+    const { root, api, first, second, resolveCheckout } = await twoRepositories();
+    const checkout = cloneAt(join(root, "fresh"), APP);
+    expect(await namedRepositories(api, checkout)).toEqual(allNaming(first));
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 0, starts: 0, stamps: 0 });
+
+    gitIn(checkout, "remote", "set-url", "origin", OTHER);
+
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: second, remotes: 1, starts: 1, stamps: 0 });
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: second, remotes: 0, starts: 0, stamps: 0 });
+    expect(await namedRepositories(api, checkout)).toEqual(allNaming(second));
+  });
+
+  /** Checkouts whose remotes are in a Git folder that is not their own `.git`, made in `root`, with no remote yet. */
+  const layouts: Record<string, (root: string) => string> = {
+    "a linked worktree, whose remotes are in its clone's common config": root => {
+      gitIn(cloneAt(join(root, "clone"), "https://example.invalid/clone.git"), "worktree", "add", "-q", "-b", "side", join(root, "linked"));
+      gitIn(join(root, "linked"), "remote", "remove", "origin");
+      return join(root, "linked");
+    },
+    "a submodule, whose Git folder is in its parent's": root => {
+      const parent = cloneAt(join(root, "parent"), "https://example.invalid/parent.git");
+      const source = cloneAt(join(root, "source"), "https://example.invalid/source.git");
+      gitIn(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "lib");
+      gitIn(join(parent, "lib"), "remote", "remove", "origin");
+      return join(parent, "lib");
+    },
+    "a clone made with --separate-git-dir": root => {
+      gitIn(root, "init", "-q", "-b", "main", `--separate-git-dir=${join(root, "separate.git")}`, join(root, "separate"));
+      return join(root, "separate");
+    },
+  };
+  for (const [layout, make] of Object.entries(layouts)) {
+    it(`names the new remote's repository at the next read in ${layout}`, async () => {
+      const { root, api, first, second } = await twoRepositories();
+      const checkout = make(root);
+      gitIn(checkout, "remote", "add", "origin", APP);
+      expect(await namedRepositories(api, checkout)).toEqual(allNaming(first));
+
+      gitIn(checkout, "remote", "set-url", "origin", OTHER);
+
+      expect(await namedRepositories(api, checkout)).toEqual(allNaming(second));
+    });
+  }
+
+  it("reads the remote again when only a linked worktree's own config.worktree changed, where extensions.worktreeConfig is on", async () => {
+    const { root, api, first, second } = await twoRepositories();
+    const clone = cloneAt(join(root, "clone"), APP);
+    gitIn(clone, "remote", "remove", "origin");
+    gitIn(clone, "config", "extensions.worktreeConfig", "true");
+    const linked = join(root, "linked");
+    gitIn(clone, "worktree", "add", "-q", "-b", "side", linked);
+    gitIn(linked, "config", "--worktree", "remote.origin.url", APP);
+    expect(await namedRepositories(api, linked)).toEqual(allNaming(first));
+
+    gitIn(linked, "config", "--worktree", "remote.origin.url", OTHER);
+
+    expect(await namedRepositories(api, linked)).toEqual(allNaming(second));
+  });
+
+  it("keeps the remote while a config file whose text cannot be read keeps its size, time and file id, and reads it again once one changes", async () => {
+    const { root, first, resolveCheckout } = await twoRepositories();
+    const checkout = cloneAt(join(root, "fresh"), APP);
+    // Larger than Rerail reads a config file, where Git, with extensions.worktreeConfig off, reads no file.
+    const file = join(checkout, ".git", "config.worktree");
+    const large = "#".repeat(2 ** 20 + 1);
+    writeFileSync(file, large);
+    expect(resolveCheckout(checkout)?.repositoryKey).toBe(first);
+    const kept = { named: first, remotes: 0, starts: 0, stamps: 1 };
+    const readAgain = { named: first, remotes: 1, starts: 1, stamps: 1 };
+    const twice = () => [counted(resolveCheckout, checkout), counted(resolveCheckout, checkout)];
+    expect(twice()).toEqual([kept, kept]);
+
+    utimesSync(file, 1000, 1000); // Its time alone.
+    expect(twice()).toEqual([readAgain, kept]);
+    appendFileSync(file, "#"); // Its size alone.
+    utimesSync(file, 1000, 1000);
+    expect(twice()).toEqual([readAgain, kept]);
+    writeFileSync(`${file}.new`, `${large}#`); // Its file id alone.
+    utimesSync(`${file}.new`, 1000, 1000);
+    renameSync(`${file}.new`, file);
+    expect(twice()).toEqual([readAgain, kept]);
+    loopInPlace(file); // A file that cannot even be looked at.
+    expect(twice()).toEqual([readAgain, kept]);
+  });
+
+  it("asks Git again at the next read after a remote read Git gave no answer to, and keeps the answer Git then gives", async () => {
+    const { root, api, first, resolveCheckout } = await twoRepositories();
+    const checkout = cloneAt(join(root, "fresh"), APP);
+    noAnswer.remotes = true;
+    try {
+      expect(resolveCheckout(checkout)?.repositoryKey).toBeUndefined();
+    } finally {
+      noAnswer.remotes = false;
+    }
+    expect(noAnswer.failed).toBeGreaterThan(0);
+
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 1, starts: 1, stamps: 0 });
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 0, starts: 0, stamps: 0 });
+    expect(await namedRepositories(api, checkout)).toEqual(allNaming(first));
+  });
+
+  it("asks a Git that could not start again at each read, one start a read, and names the repository once Git answers", async () => {
+    const { root, first, resolveCheckout } = await twoRepositories();
+    const checkout = cloneAt(join(root, "fresh"), APP);
+    Object.assign(noAnswer, { remotes: true, failed: 0 });
+    try {
+      expect(resolveCheckout(checkout)?.repositoryKey).toBeUndefined();
+      const later = [1, 2, 3].map(() => counted(resolveCheckout, checkout));
+      expect({ failed: noAnswer.failed, later }).toEqual({ failed: 4, later: Array(3).fill({ named: undefined, remotes: 1, starts: 1, stamps: 0 }) });
+    } finally {
+      noAnswer.remotes = false;
+    }
+
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 1, starts: 1, stamps: 0 });
+  });
+
+  it("asks a Git that ran to its time limit once, and at no later read until Git's answer for the clone's remote is kept", async () => {
+    const { root, db, first, resolveCheckout } = await twoRepositories();
+    const checkout = cloneAt(join(root, "fresh"), APP);
+    Object.assign(noAnswer, { remotes: true, pastLimit: true, failed: 0 });
+    try {
+      expect(resolveCheckout(checkout)?.repositoryKey).toBeUndefined();
+      const later = [1, 2, 3].map(() => counted(resolveCheckout, checkout));
+      expect({ failed: noAnswer.failed, later }).toEqual({ failed: 1, later: Array(3).fill({ named: undefined, remotes: 0, starts: 0, stamps: 0 }) });
+    } finally {
+      Object.assign(noAnswer, { remotes: false, pastLimit: false });
+    }
+
+    // Git answers again, and another read keeps its answer for the clone's remote, as a session's open learns it.
+    expect(lookupCheckout(db, checkout)?.repositoryKey).toBe(first);
+
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 1, starts: 0, stamps: 0 });
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 0, starts: 0, stamps: 0 });
+  });
+
+  it("asks a Git that ran to its time limit again at the next read for a clone whose remote no answer of Git's is kept for, and names the repository once Git answers", async () => {
+    const { root, first, resolveCheckout } = await twoRepositories();
+    const checkout = cloneAt(join(root, "fresh"), APP);
+    // A config that includes another file, as a person's may: no answer of Git's for this clone's remote is kept.
+    gitIn(checkout, "config", "include.path", "more.config");
+    Object.assign(noAnswer, { remotes: true, pastLimit: true, failed: 0 });
+    try {
+      expect(resolveCheckout(checkout)?.repositoryKey).toBeUndefined();
+      expect(counted(resolveCheckout, checkout)).toEqual({ named: undefined, remotes: 1, starts: 1, stamps: 0 });
+    } finally {
+      Object.assign(noAnswer, { remotes: false, pastLimit: false });
+    }
+
+    expect(counted(resolveCheckout, checkout)).toEqual({ named: first, remotes: 1, starts: 1, stamps: 0 });
+  });
+});
+
+describe("a folder of a checkout made a repository of its own, while the daemon runs", () => {
+  const OTHER = "git@github.com:acme/other.git";
+
+  /** Two known repositories, each recorded at a clone of its own, `app` (acme/app) and `other` (acme/other), and the daemon's own resolver. */
+  async function twoRepositories() {
+    const { root, stores, db, app } = await daemonStores();
+    const top = cloneAt(join(root, "app"), "git@github.com:acme/app.git");
+    const first = recordCheckout(db, top).repositoryKey;
+    const second = recordCheckout(db, cloneAt(join(root, "other"), OTHER)).repositoryKey;
+    return { top, api: app, first, second, resolveCheckout: stores.checkouts() };
+  }
+
+  /** Folders of `top` the daemon reads, and how each is then made a repository of its own whose remote is acme/other. */
+  const layouts: Record<string, (top: string) => { readonly read: string; readonly make: () => void }> = {
+    "the folder read, by `git init`": top => {
+      const read = join(top, "tools");
+      mkdirSync(read);
+      return { read, make: () => cloneAt(read, OTHER) };
+    },
+    "a folder between the one read and the top level, by `git init`": top => {
+      const read = join(top, "tools", "src", "lib");
+      mkdirSync(read, { recursive: true });
+      return { read, make: () => cloneAt(join(top, "tools"), OTHER) };
+    },
+    "the folder read, whose empty `.git` folder Git passed over, by `git init` filling it in place": top => {
+      const read = join(top, "tools");
+      mkdirSync(join(read, ".git"), { recursive: true });
+      return { read, make: () => cloneAt(read, OTHER) };
+    },
+  };
+  for (const [layout, prepare] of Object.entries(layouts)) {
+    it(`names the new repository at the next read once ${layout} makes it one`, async () => {
+      const { top, api, first, second } = await twoRepositories();
+      const { read, make } = prepare(top);
+      expect(await namedRepositories(api, read)).toEqual(allNaming(first));
+
+      make();
+
+      expect(await namedRepositories(api, read)).toEqual(allNaming(second));
+    });
+  }
+
+  it("names the new repository at the next read when the folder became one while Git placed it in the checkout around it", async () => {
+    const { top, api, first, second, resolveCheckout } = await twoRepositories();
+    const read = join(top, "tools");
+    mkdirSync(read);
+    placing.after = () => cloneAt(read, OTHER);
+    expect(resolveCheckout(read)?.repositoryKey).toBe(first);
+
+    expect(await namedRepositories(api, read)).toEqual(allNaming(second));
+  });
+
+  it("keeps an unchanged folder's location: its next read starts no process, places nothing, and looks at one `.git` entry per folder below the top level", async () => {
+    const { top, first, resolveCheckout } = await twoRepositories();
+    const names = Array.from({ length: 10 }, (_, index) => `level${index + 1}`);
+    for (const depth of [1, 3, 10]) {
+      const folder = join(top, ...names.slice(0, depth));
+      mkdirSync(folder, { recursive: true });
+      expect(resolveCheckout(folder)?.repositoryKey, folder).toBe(first);
+      Object.assign(reads, { placements: 0, starts: 0, looked: [], counting: true });
+      const again = resolveCheckout(folder)?.repositoryKey;
+      reads.counting = false;
+      const gitEntries = reads.looked.filter(path => basename(path) === ".git").length;
+      expect({ again, placements: reads.placements, starts: reads.starts, gitEntries }, folder)
+        .toEqual({ again: first, placements: 0, starts: 0, gitEntries: depth });
     }
   });
 });

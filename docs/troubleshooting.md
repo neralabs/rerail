@@ -447,6 +447,18 @@ Rerail is not installed on this computer. Install it with npx @neralabs/rerail s
 
 There is no installation in `~/.rerail` (or `RERAIL_HOME`, when set). Run set-up.
 
+### `rerail status` says `Rerail's install at … is gone`
+
+```text
+Rerail's install at /home/me/.rerail/current is gone: Rerail does not run in Codex, so nothing is recorded, and the rerail command, which runs from there, does not start. Run npx @neralabs/rerail setup first.
+```
+
+The version folders under `~/.rerail/versions` were deleted, by hand or by a clean-up tool, so `~/.rerail/current`
+points at nothing. Each coding agent the line names is connected to `current`, so Rerail does not run in its sessions,
+and the `rerail` command fails with `Cannot find module`, since it runs from `current` too. Run set-up through npx: it
+installs a version and points `current` at it again. `rerail status` prints this line first; the steps the lines after
+it name work once set-up has run.
+
 ### `Git could not say where the repository of … is`
 
 ```text
@@ -475,6 +487,19 @@ rerail hook: Rerail needs Node 24 or newer and this is Node 22.12.0, so it is of
 
 Put Node 24 or newer first on `PATH` and run `rerail install --refresh` (or `rerail update`). It records that Node in
 the launcher, every connected agent's hooks and the status line.
+
+If an older Node took the place of the recorded one at the same path (a package downgraded, Homebrew's `node` linked
+to an older formula), `rerail` still runs that path whatever `PATH` holds, and the hooks' line names the launcher's
+own command with `node` from `PATH` in its place:
+
+```text
+rerail hook: Rerail needs Node 24 or newer and this is Node 22.12.0, so it is off in this session. Put Node 24 or newer first on PATH, then run node /home/me/.rerail/current/dist/cli/cli.js install --refresh: the rerail command runs /usr/local/bin/node while that file is there, whatever PATH holds.
+```
+
+Run that with Node 24 or newer first on `PATH`; it records that Node as `rerail install --refresh` does. Putting Node
+24 or newer back at the recorded path works too. On Windows the line puts the path in double quotes, which `cmd.exe`
+and PowerShell both take; a path holding `%`, `!`, `$`, a backtick or a typographic double quote gets PowerShell's
+single quotes instead, and the line says to run it in PowerShell.
 
 <details>
 <summary>How Node is found, and no `node` at all</summary>
@@ -677,17 +702,23 @@ an event it could not check, and is removed where it can be. While events wait, 
 has checked them it says how many it checked late, and how many it could not check. In Cursor, prompts and answers
 read from the transcript stay unread until the next hook the daemon answers, which checks them.
 
-With `RERAIL_AUTOSTART=0` (or `false`) hooks start no daemon, and a hook that finds none logs nothing, since that is
-what you asked for. A session that starts with no daemon running says so as it starts: Claude Code and Codex
-show the line under the session's start, and Cursor's agent is asked to begin its first reply with it. The line, which
-`rerail status` prints too, says the daemon is not running, that `RERAIL_AUTOSTART=0` keeps hooks from starting it, so
-nothing is recorded until it runs, and to start it with `rerail daemon start`. A daemon that runs but that hooks may
+With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
+nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
+Code, Codex, OMP and Pi show the line under the session's start, and Cursor's agent is asked to begin its first reply
+with it. The line, which `rerail status` and `rerail start` print too, says the daemon is not running, that
+`RERAIL_AUTOSTART=0` keeps hooks from starting it, so nothing is recorded until it runs, and to start it with
+`rerail daemon start`; an OMP or Pi session attaches once it runs. A daemon that runs but that hooks may
 not use, one of another Rerail package or, on Windows, one of Rerail 0.1.4 or earlier, is not replaced either: the
 session's start says that nothing is recorded until a daemon from the active package runs, and to run
 `rerail daemon stop`, then `rerail daemon start`. Each event lost beside it goes to the hook failure log above.
 
-If `rerail status` instead names Claude Code hook scripts that are missing, Claude Code's settings point at a Rerail
-that is gone, and every hook fails before Rerail runs. Run `rerail install --refresh` and open a new session.
+If `rerail status` instead names Claude Code hook or status line scripts that are missing, Claude Code's settings point
+at a Rerail that is gone, and every hook fails before Rerail runs. Run the command the line ends with, then open a new
+session: `rerail install --refresh` while `~/.rerail/current` holds an install, as after an update to a version without
+a script the settings name; otherwise `npx @neralabs/rerail setup`, since set-up installs a version again and the
+`rerail` command itself runs from `current`. Once the version folders under `~/.rerail/versions` are gone, the first
+line of `rerail status` says so for Claude Code and every other coding agent connected to `current`
+([above](#rerail-status-says-rerails-install-at--is-gone)).
 
 ### Windows: a build from a checkout records nothing
 
@@ -786,7 +817,11 @@ there too. `rerail status` says whether the daemon is running.
 
 The daemon reuses the port in `~/.rerail/daemon-port.json`: 4737 at first, or the one `rerail daemon start --port <n>`
 named. Only when another program holds that port and 4737 does it take a free port, and keep it, so old links stop
-working. A taken `--port` fails the start instead (below).
+working. A taken `--port` fails the start instead (below). A daemon an OMP or Pi session starts takes a free port and
+does not keep it. A daemon started in place of another, by a coding agent's hook or session when the running one is
+another Rerail version's, or by the daemon's own restart, tries that daemon's port first, so links shown for it keep
+working, but does not keep it in place of the remembered port; where another program took that port meanwhile, it
+goes on as above.
 
 </details>
 
