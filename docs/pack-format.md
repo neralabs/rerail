@@ -365,6 +365,10 @@ reported; its scores never fail a check. A port may also set:
   option sets is scored with one document per option set, each on its own tests.
 - **`lints`**: the file types the port covers, when fewer than its tool-pack's (`gates.yaml`'s `upstream.lints`).
   `loads`'s in-scope check then asks for those alone, as for complexity's one port per language.
+- **`config`**: option values (option name to value) the port is evaluated and scored at, applied as a rule setting's
+  `config` is, when the tool's findings were recorded at another setting than the document's defaults. Complexity's
+  ports set `{ "ceiling": 6 }`, the ceiling lizard's findings are recorded at. `pack.json`'s examples still run at the
+  document's defaults.
 
 </details>
 

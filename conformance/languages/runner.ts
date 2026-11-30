@@ -3,7 +3,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { isPackFixture, packFixtureAbsence, requirePackFixture, samplesTree } from "../../scripts/s3/pack-fixtures.mjs";
 import { LABELS_SUFFIX, SAMPLE_ID, sampleLabelsSchema } from "../../scripts/samples/format.js";
-import type { CodeRuleDslValue, CodeRuleSourceLanguage } from "../../src/engine/index.js";
+import type { CodeRuleSourceLanguage } from "../../src/engine/index.js";
 import {
   applyCodeRuleConfig,
   languageFor,
@@ -261,7 +261,7 @@ const codeRuleDocumentSchema = z.object({
 function portDocument(rule: PackRule, path: string): string {
   const shipped = readFileSync(path, "utf8");
   if (rule.config === undefined) return shipped;
-  return JSON.stringify(applyCodeRuleConfig(JSON.parse(shipped) as unknown, rule.config as Record<string, CodeRuleDslValue>));
+  return JSON.stringify(applyCodeRuleConfig(JSON.parse(shipped) as unknown, rule.config));
 }
 
 /**
