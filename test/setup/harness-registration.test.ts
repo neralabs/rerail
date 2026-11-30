@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
@@ -666,24 +666,40 @@ describe("Claude Code settings.json", () => {
     expect((await readJson(path)).hooks).toEqual({ SessionStart: [{ hooks: [theirs] }] });
   });
 
+  /** What an install holds before its hook first starts (`windowsHookEntry`); each field's first value is its default. */
+  interface WindowsInstall {
+    /** The node set-up's PATH finds first. Claude Code's PATH finds another. */
+    setUpWith?: "another node first" | "the recorded node first";
+    /** What is at the recorded node's path: nothing, for a node gone since set-up ran. */
+    recordedNode?: "a copy of this node" | "a file that is no program" | "nothing";
+    /** Whether the launcher this package ships is in the install. */
+    launcher?: "there" | "gone";
+  }
+
   /**
    * Set-up on Windows with the launcher this package ships and `hookSource` as Claude Code's hook: the recorded node in a
    * folder cmd.exe reads whole only inside quotes, another node first on PATH, and a repository that holds a node.exe of
-   * its own, which the fallback must not run. Gives the entry set-up wrote, the recorded node, and a start of the entry
+   * its own, which the fallback must not run. Gives the recorded node and a start of the entry set-up wrote
    * as Claude Code starts an exec-form hook: no shell, no window, the event on stdin, from the repository.
+   * A case that needs the recorded node or the launcher gone sets up an install without it rather than renaming or
+   * removing a file once a hook has started: Windows may keep a program a process ran from open for a while after that
+   * process ends, and then refuses the rename (EBUSY).
    */
-  async function windowsHookEntry(hookSource: string, setUpWith: "another node first" | "the recorded node first" = "another node first") {
+  async function windowsHookEntry(hookSource: string, install: WindowsInstall = {}) {
+    const { setUpWith = "another node first", recordedNode = "a copy of this node", launcher = "there" } = install;
     const { home, root } = await fixture();
     const launcherPath = join(root, "dist", "harness", "hook-launcher.js");
     const hookPath = join(root, "dist", "hosts", "claude", "claude-hook.js");
     await mkdir(dirname(hookPath), { recursive: true });
     await writeFile(join(root, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0", type: "module" }));
     // The launcher this package ships, in one file.
-    await build({ entryPoints: ["src/harness/hook-launcher.ts"], bundle: true, platform: "node", format: "esm", outfile: launcherPath, logLevel: "silent" });
+    if (launcher === "there") await build({ entryPoints: ["src/harness/hook-launcher.ts"], bundle: true, platform: "node", format: "esm", outfile: launcherPath, logLevel: "silent" });
     await writeFile(hookPath, hookSource);
     const nodePath = join(dirname(home), "node (24) & é", "node.exe");
     await mkdir(dirname(nodePath));
-    await copyFile(process.execPath, nodePath);
+    if (recordedNode === "a copy of this node") await copyFile(process.execPath, nodePath);
+    // A file that is no program: an upgrade cut short, a build for another processor.
+    if (recordedNode === "a file that is no program") await writeFile(nodePath, Buffer.alloc(4096, 0x41));
     const repository = join(dirname(home), "repository");
     await mkdir(repository);
     await copyFile(process.execPath, join(repository, "node.exe"));
@@ -693,8 +709,11 @@ describe("Claude Code settings.json", () => {
     vi.stubEnv("PATH", dirname(process.execPath));
     const settings = await readJson(join(home, ".claude", "settings.json"));
     const [{ hooks: [entry] }] = (settings.hooks as { SessionStart: [{ hooks: [{ command: string; args: string[] }] }] }).SessionStart;
+    // Every install these cases start is set up here, so each one checks that set-up wrote the cmd.exe entry whatever
+    // the install holds: a `node` entry gives the same results in several of them.
+    expect(entry).toEqual(cmdEntry(launcherPath, nodePath, hookPath));
     const start = () => spawnSync(entry.command, entry.args, { cwd: repository, input: "{}", encoding: "utf8", windowsHide: true });
-    return { entry, nodePath, launcherPath, start };
+    return { nodePath, start };
   }
 
   /** Stands in for the hook: answers with the node that runs it, the program its parent process runs and the event. */
@@ -710,7 +729,7 @@ describe("Claude Code settings.json", () => {
   }
 
   it.runIf(process.platform === "win32")("starts a Windows hook in one node where set-up's PATH found the recorded node and Claude Code's finds another", async () => {
-    const { nodePath, start } = await windowsHookEntry(parentReportingHook(), "the recorded node first");
+    const { nodePath, start } = await windowsHookEntry(parentReportingHook(), { setUpWith: "the recorded node first" });
     // The hook's parent is the cmd.exe Claude Code started. A `node` entry would start the launcher on the node Claude
     // Code's PATH finds first, and the launcher would start the recorded node: the hook's parent would be node.exe.
     const run = start();
@@ -725,37 +744,35 @@ describe("Claude Code settings.json", () => {
 
     const recorded = start();
     expect(JSON.parse(recorded.stdout), recorded.stderr).toEqual(answer(nodePath));
-    await rename(nodePath, `${nodePath}.gone`);
-    const fallback = start();
+    // The recorded node gone: an install of its own whose recorded node was never there, so no file is renamed after a
+    // start.
+    const gone = await windowsHookEntry(parentReportingHook(), { recordedNode: "nothing" });
+    const fallback = gone.start();
     expect(fallback.error).toBeUndefined();
     expect(JSON.parse(fallback.stdout), fallback.stderr).toEqual(answer(process.execPath));
   }, 60_000);
 
   it.runIf(process.platform === "win32")("fails a Windows hook open where the recorded node cannot start or ends in a native crash, and shows a missing node.exe or launcher", async () => {
     // A hook that ends in a native crash once it has read the event, as an out-of-memory abort does.
-    const { entry, nodePath, launcherPath, start } = await windowsHookEntry('import { readFileSync } from "node:fs";\nreadFileSync(0);\nprocess.abort();\n');
-    expect(entry.command).toMatch(/cmd\.exe$/iu);
+    const crash = 'import { readFileSync } from "node:fs";\nreadFileSync(0);\nprocess.abort();\n';
+    const { start } = await windowsHookEntry(crash);
     // A `node` entry's launcher, on another node, starts the recorded node as a child and answers each failure below
     // with exit 0: no hook error under every tool call. Claude Code goes on after an empty answer as after `{}`.
     const failedOpen = (run: ReturnType<typeof start>) => expect({ status: run.status, stdout: run.stdout }, run.stderr).toEqual({ status: 0, stdout: "" });
+    // Each state below is an install of its own, set up so before its hook first starts.
     // The recorded node's file is there but is no program: an upgrade cut short, a build for another processor.
-    await rename(nodePath, `${nodePath}.aside`);
-    await writeFile(nodePath, Buffer.alloc(4096, 0x41));
-    failedOpen(start());
+    failedOpen((await windowsHookEntry(crash, { recordedNode: "a file that is no program" })).start());
     // Once it is gone, with no node.exe on PATH, the hook fails as a `node` entry's does where PATH has no node.
-    await rm(nodePath);
+    const gone = await windowsHookEntry(crash, { recordedNode: "nothing" });
     vi.stubEnv("PATH", "");
-    const missing = start();
+    const missing = gone.start();
     expect(missing.status, missing.stderr).not.toBe(0);
     vi.stubEnv("PATH", dirname(process.execPath));
-    await rename(`${nodePath}.aside`, nodePath);
     // The launcher gone with the install it came in: an entry left over shows a hook error, as a `node` entry's does.
-    await rename(launcherPath, `${launcherPath}.gone`);
-    const leftOver = start();
+    const leftOver = (await windowsHookEntry(crash, { launcher: "gone" })).start();
     expect(leftOver.status, leftOver.stderr).toBe(1);
     expect(leftOver.stderr).toContain("Cannot find module");
-    await rename(`${launcherPath}.gone`, launcherPath);
-    // Last, since Windows may keep a crashed program's file open for a while to report the crash.
+    // The recorded node and the launcher there: the hook itself ends in a native crash.
     failedOpen(start());
   }, 60_000);
 

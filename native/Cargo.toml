@@ -85,7 +85,7 @@ dunce = "=1.0.5"
 tempfile = { version = "=3.27.0", optional = true }
 # `.rerail`'s @ed25519_ok (code_rule_dsl/logic/crypto.rs): W's verify_ed25519, with the crates and versions it used.
 base64 = "=0.22.1"
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
 # Relational kernels on every lane and the executor that batches their launches (decision 0098).
 rerail-accel = { path = "../accel" }
 # The tree watch, built apart (`crates/tree_watch`) so its tests build without the engine; its sources stay in `src/`.
