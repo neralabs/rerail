@@ -48,9 +48,9 @@ HostHeaderWithoutGetHost(n, key) :- hhg_read(n, key), !hhg_logged(n), docof(n, d
 // The cases, `upstream/django-practice/authored/django-practice-host-header-without-get-host/`, read as one repository:
 // each line ending in `# caught` is reported, and no other line.
 .test cases exactly
-    .fixture "site/__init__.py" from "../upstream/django-practice/authored/django-practice-host-header-without-get-host/site/__init__.py"
-    .fixture "site/tests/test_views.py" from "../upstream/django-practice/authored/django-practice-host-header-without-get-host/site/tests/test_views.py"
-    .fixture "site/views.py" from "../upstream/django-practice/authored/django-practice-host-header-without-get-host/site/views.py"
+    .fixture "site/__init__.py" from "../../upstream/django-practice/authored/django-practice-host-header-without-get-host/site/__init__.py"
+    .fixture "site/tests/test_views.py" from "../../upstream/django-practice/authored/django-practice-host-header-without-get-host/site/tests/test_views.py"
+    .fixture "site/views.py" from "../../upstream/django-practice/authored/django-practice-host-header-without-get-host/site/views.py"
     .expect _ at "site/views.py":9
     .expect _ at "site/views.py":10
     .expect _ at "site/views.py":11

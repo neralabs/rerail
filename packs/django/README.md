@@ -2,33 +2,31 @@
 
 Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add django`, then add it to a repository in the dashboard. It needs Rerail 0.2.2 or newer.
 
-The 29 `django-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice that the Django docs
+The 22 `django-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice that the Django docs
 give, or that Django maintainers give again and again in code review, and that no linter checks. A rule was kept when
 at least two independent sources gave the advice, one of them the Django docs or a Django core developer or Fellow;
 when public apps held real violations of it; and when no existing lint rule makes the same check. The tools checked
 were Ruff (its DJ, DTZ, INT, S and ASYNC rules among them), flake8-django, pylint-django, Bandit, django-upgrade,
 django-migration-linter and Django's system checks; the Semgrep registry and orm-lens were read too, and their partial
-overlaps are listed in [NOTES-django.md](NOTES-django.md). The first 27 rules were measured on 31 public Django apps;
+overlaps are listed in [NOTES-django.md](NOTES-django.md). The first 20 rules were measured on 31 public Django apps;
 the two later ones (`bulk_create` and data migrations: [the second table](#the-two-later-rules)) on 10 Django
-repositories of a second corpus, listed in their details.
+repositories of a second corpus, listed in their details. Twelve more written with them did not pass the release bar
+and are [candidates](candidates/README.md), not shipped.
 
 Each rule reads the repository's Python files through the pack's own library
 [`rules/lib/django.rerail`](rules/lib/django.rerail). Most rules read one file at a
 time; many also follow names into the repository's other files. The model rules follow a model's bases, so fields,
 Meta options and save()/delete()
 overrides declared on a base in another module count (fk-id-not-relation, select-related-in-loop, model-init-override,
-save-ignores-update-fields, bulk-write-skips-hooks, read-modify-write, get-or-create-needs-unique, which also reads the
-model's managers); bulk-write-skips-hooks also finds a model's pre_save/post_save receivers in any file.
-function-decorator-on-method follows view bases; clean-field-returns-value and modelform-clean-calls-super follow
-form bases; default-called-once follows the project's field classes derived from Django's; enqueue-on-commit and
-task-arg-model-instance follow Celery tasks and task classes into the modules that define them; settings-module-import
-finds the project's settings modules among all its files; dispatch-in-atomic-request and
-select-for-update-outside-atomic read the ATOMIC_REQUESTS setting wherever the project sets it. Four rules follow calls across
-files through the call graph of `python/calls`: get-handler-writes (from a GET handler to the writes it reaches),
-dispatch-in-atomic-request (from a view to the dispatches it reaches), select-for-update-outside-atomic (from a lock up
-to the callers that run it outside a transaction) and sync-orm-reached-from-async (from an `async def` to the queries
-it reaches). These four do the most work across files ([what a run costs](#starting-values-and-what-a-run-costs)).
-Each rule's details below list what it misses.
+save-ignores-update-fields). function-decorator-on-method follows view bases; clean-field-returns-value and
+modelform-clean-calls-super follow form bases; default-called-once follows the project's field classes derived from
+Django's; task-arg-model-instance follows Celery tasks and task classes into the modules that define them;
+settings-module-import finds the project's settings modules among all its files; dispatch-in-atomic-request and
+select-for-update-outside-atomic read the ATOMIC_REQUESTS setting wherever the project sets it. Three rules follow
+calls across files through the call graph of `python/calls`: dispatch-in-atomic-request (from a view to the dispatches
+it reaches), select-for-update-outside-atomic (from a lock up to the callers that run it outside a transaction) and
+sync-orm-reached-from-async (from an `async def` to the queries it reaches). These three do the most work across files
+([what a run costs](#starting-values-and-what-a-run-costs)). Each rule's details below list what it misses.
 
 Each rule is proven three ways: by its cases in `upstream/django-practice/authored/<id>/`, where a line ending in
 `# caught` must be reported and no other line may be, run by the rule file's own test (`.test cases exactly`, which
@@ -38,48 +36,44 @@ or not (every match where a rule had at most 80, otherwise a spread sample of at
 represented); and by an independent review of each rule that tried counterexamples against it, which were added to its
 cases.
 
-| Rule | Mode | Catches | Matches (repos) on 31 apps | Precision of read matches |
-|---|---|---|---|---|
-| `django-practice-exists-for-existence` | Steer | an inline queryset counted, loaded or truth-tested only to learn whether it has rows | 42 (17) | 100% (42 of 42) |
-| `django-practice-count-not-len` | Steer | `len()` of an inline queryset whose rows are thrown away | 2 (2) | 100% (2 of 2) |
-| `django-practice-fk-id-not-relation` | Steer | `<obj>.<fk>.id` or `.pk` where the row already holds `<fk>_id` | 149 (25) | 99.3% (148 of 149) |
-| `django-practice-select-related-in-loop` | Steer | a loop over an inline queryset that reads a relation of every row | 46 (17) | 100% (46 of 46) |
-| `django-practice-bulk-not-loop` | Log | one create, save or get query per loop iteration | 1,533 (31) | 98.9% (89 of 90 read, a spread sample) |
-| `django-practice-bulk-write-skips-hooks` | Steer | a queryset bulk write on a model whose save()/delete() override or pre/post_save receiver it skips | 340 (20) | 100% (89 of 89 read, a spread sample) |
-| `django-practice-read-modify-write` | Steer | a numeric field read into Python, changed and saved back instead of updated with `F()` | 18 (8) | 100% (18 of 18) |
-| `django-practice-get-or-create-needs-unique` | Steer | `get_or_create()`/`update_or_create()` whose lookup no unique field or constraint covers | 92 (19) | 100% (82 of 82 read, a spread sample) |
-| `django-practice-atomic-around-caught-db-error` | Steer | a database error caught inside atomic, around queries with no savepoint of their own | 5 (4) | 100% (5 of 5) |
-| `django-practice-select-for-update-outside-atomic` | Log | a `select_for_update()` in a function that a caller chain or a framework runs with no transaction open | 2 (2) | 100% (2 of 2) |
-| `django-practice-enqueue-on-commit` | Steer | a task enqueued or a mail sent inside `transaction.atomic` | 30 (6) | 100% (30 of 30) |
-| `django-practice-dispatch-in-atomic-request` | Steer | a task enqueued or a mail sent from a view, or code it calls, while ATOMIC_REQUESTS wraps the request in a transaction | 22 (2) | 100% (22 of 22) |
-| `django-practice-task-arg-model-instance` | Steer | a model instance passed as an argument to a Celery task | 5 (2) | 100% (5 of 5) |
-| `django-practice-default-called-once` | Steer | a model field default that calls uuid4, random, now and the like once, at import | 1 (1) | 100% (1 of 1) |
-| `django-practice-model-init-override` | Steer | a model `__init__` that reads a field or changes the calling signature | 12 (10) | 100% (12 of 12) |
-| `django-practice-save-ignores-update-fields` | Steer | a model `save()` that sets a field and forwards `**kwargs` without handling `update_fields` | 155 (20) | 100% (155 of 155) |
-| `django-practice-lazy-translation-at-import` | Steer | non-lazy `gettext` called when the module is imported | 1,699 (14) | 100% (82 of 82 read, a spread sample) |
-| `django-practice-clean-field-returns-value` | Steer | a form `clean_<field>()` that can end without returning the cleaned value | 21 (6) | 100% (21 of 21) |
-| `django-practice-modelform-clean-calls-super` | Steer | a `clean()` override on a ModelForm or model formset that never calls the parent's `clean()` | 30 (9) | 100% (30 of 30) |
-| `django-practice-function-decorator-on-method` | Steer | a view decorator put on a method without `method_decorator` | 8 (2) | 100% (8 of 8) |
-| `django-practice-get-handler-writes` | Log, starts off | a GET/HEAD handler that writes rows, itself or through what it calls | 122 (12) | 72% (61 of 85 read, a spread sample) |
-| `django-practice-host-header-without-get-host` | Log, starts off | the Host or X-Forwarded-Host header read directly instead of `request.get_host()` | 12 (5) | 83% (10 of 12) |
-| `django-practice-middleware-ignores-streaming` | Steer | middleware reading `response.content` without handling streaming responses | 1 (1) | 100% (1 of 1) |
-| `django-practice-settings-runtime-assignment` | Steer | a runtime write to `django.conf.settings` | 92 (11) | 100% (92 of 92) |
-| `django-practice-settings-module-import` | Steer | an import of the project's settings module instead of `django.conf.settings` | 49 (11) | 100% (49 of 49) |
-| `django-practice-async-request-user` | Steer | `request.user` read inside `async def` instead of `await request.auser()` | 45 (1) | 100% (45 of 45) |
-| `django-practice-sync-orm-reached-from-async` | Log | a blocking ORM query in an `async def`, written there or reached through the sync functions it calls | 12 (1) | 100% (12 of 12) |
+| Rule | Mode | Catches | Matches (repos) on 31 apps | Precision of read matches | Unseen apps (benchmark): judged matches real |
+|---|---|---|---|---|---|
+| `django-practice-exists-for-existence` | Steer | an inline queryset counted, loaded or truth-tested only to learn whether it has rows | 42 (17) | 100% (42 of 42) | 13 of 13 (5 apps) |
+| `django-practice-count-not-len` | Steer | `len()` of an inline queryset whose rows are thrown away | 2 (2) | 100% (2 of 2) | no match |
+| `django-practice-fk-id-not-relation` | Steer | `<obj>.<fk>.id` or `.pk` where the row already holds `<fk>_id` | 149 (25) | 99.3% (148 of 149) | 15 of 15 (4 apps) |
+| `django-practice-select-related-in-loop` | Steer | a loop over an inline queryset that reads a relation of every row | 46 (17) | 100% (46 of 46) | 11 of 11 (2 apps) |
+| `django-practice-bulk-not-loop` | Log | one create, save or get query per loop iteration | 1,533 (31) | 98.9% (89 of 90 read, a spread sample) | 29 of 30 (8 apps) |
+| `django-practice-atomic-around-caught-db-error` | Steer | a database error caught inside atomic, around queries with no savepoint of their own | 5 (4) | 100% (5 of 5) | no match |
+| `django-practice-select-for-update-outside-atomic` | Log | a `select_for_update()` in a function that a caller chain or a framework runs with no transaction open | 2 (2) | 100% (2 of 2) | no match |
+| `django-practice-dispatch-in-atomic-request` | Steer | a task enqueued or a mail sent from a view, or code it calls, while ATOMIC_REQUESTS wraps the request in a transaction | 22 (2) | 100% (22 of 22) | 14 of 14 (2 apps) |
+| `django-practice-task-arg-model-instance` | Steer | a model instance passed as an argument to a Celery task | 5 (2) | 100% (5 of 5) | no match |
+| `django-practice-default-called-once` | Steer | a model field default that calls uuid4, random, now and the like once, at import | 1 (1) | 100% (1 of 1) | no match |
+| `django-practice-model-init-override` | Steer | a model `__init__` that reads a field or changes the calling signature | 12 (10) | 100% (12 of 12) | 1 of 1 (1 app) |
+| `django-practice-save-ignores-update-fields` | Steer | a model `save()` that sets a field and forwards `**kwargs` without handling `update_fields` | 155 (20) | 100% (155 of 155) | 21 of 23, 91% (7 apps) |
+| `django-practice-lazy-translation-at-import` | Steer | non-lazy `gettext` called when the module is imported | 1,699 (14) | 100% (82 of 82 read, a spread sample) | 30 of 30 (6 apps) |
+| `django-practice-clean-field-returns-value` | Steer | a form `clean_<field>()` that can end without returning the cleaned value | 21 (6) | 100% (21 of 21) | 3 of 3 (1 app) |
+| `django-practice-modelform-clean-calls-super` | Steer | a `clean()` override on a ModelForm or model formset that never calls the parent's `clean()` | 30 (9) | 100% (30 of 30) | no match |
+| `django-practice-function-decorator-on-method` | Steer | a view decorator put on a method without `method_decorator` | 8 (2) | 100% (8 of 8) | no match |
+| `django-practice-middleware-ignores-streaming` | Steer | middleware reading `response.content` without handling streaming responses | 1 (1) | 100% (1 of 1) | 1 of 1 (1 app) |
+| `django-practice-settings-runtime-assignment` | Steer | a runtime write to `django.conf.settings` | 92 (11) | 100% (92 of 92) | 4 of 4 (1 app) |
+| `django-practice-settings-module-import` | Steer | an import of the project's settings module instead of `django.conf.settings` | 49 (11) | 100% (49 of 49) | 28 of 28 (3 apps) |
+| `django-practice-sync-orm-reached-from-async` | Log | a blocking ORM query in an `async def`, written there or reached through the sync functions it calls | 12 (1) | 100% (12 of 12) | 14 of 14 (1 app) |
 
 Matches are the engine's findings; a line that holds two matched shapes counts once per shape. In distinct lines:
 lazy-translation-at-import 1,671, fk-id-not-relation 147, settings-module-import 48, select-related-in-loop 43,
-exists-for-existence 41, get-handler-writes 121 and task-arg-model-instance 4; every other rule's matches are on
-distinct lines.
+exists-for-existence 41 and task-arg-model-instance 4; every other rule's matches are on distinct lines.
 
 A match is real when the file holds the pattern, even if code elsewhere (a caller, a middleware, a settings wrapper,
 a task class) makes it harmless there; a repository that disagrees turns the rule off. A rule steers where nearly
 every read match was real in that sense. It logs where many matches do not hold the pattern, or where the pattern
 holds but the advised rewrite is often unsafe in ways one file cannot show; each Log rule's details give the reason.
-A rule starts on only when at least 90% of its read matches were real, counting the corpus and the benchmark on
-#1120's engine together. Rules written later ship only above the release bar, more than 90% of their judged matches
-real on apps they were not tuned on; the ones below it are [candidates](candidates/README.md), not shipped.
+A rule ships, and starts on, only when more than 90% of its judged matches on apps it was not tuned or fixed on are
+real, with at least 5 such matches in at least 2 apps; under that floor, only when no false match of it is known. For
+the first 20 rules the tuning apps are the 31 of the corpus, and the unseen ones the other repositories of the benchmark
+run on #1120's engine, whose matches were judged one by one (`bench/judge/<rule>.tsv` under
+`~/rerail-bench/python-arch/`, one row per judged match): the last column above. For the two later rules the tuning
+apps are the second corpus's 10 ([the second table](#the-two-later-rules)). The rules below the bar left the pack on
+2026-11-30 and are [candidates](candidates/README.md).
 
 Each rule also says what it guards against (its risk, such as data safety or performance), where its code lives
 and how badly a violation can go. The Django pack's page in the dashboard filters its rules by risk and shows each
@@ -93,27 +87,25 @@ consequence; each rule's details give the criterion and the commits. Five more r
 settings writes in tests and migrations) left the pack on 2026-11-30, below the release bar on the benchmark's
 repositories: they are [candidates](candidates/README.md).
 
-| Rule | Mode | Catches | Matches (repos) on 10 apps | Precision of read matches |
-|---|---|---|---|---|
-| `django-practice-bulk-ignore-conflicts-used` | Steer | objects from `bulk_create(ignore_conflicts=True)` used as the inserted rows, on a model a row can conflict on | 8 (3) | 100% (8 of 8) |
-| `django-practice-runpython-live-model` | Steer | RunPython code that reaches live model classes through a helper in another module | 8 (3) | 100% (8 of 8) |
+| Rule | Mode | Catches | Matches (repos) on 10 apps | Precision of read matches | Unseen apps (benchmark): judged matches real |
+|---|---|---|---|---|---|
+| `django-practice-bulk-ignore-conflicts-used` | Steer | objects from `bulk_create(ignore_conflicts=True)` used as the inserted rows, on a model a row can conflict on | 8 (3) | 100% (8 of 8) | no match |
+| `django-practice-runpython-live-model` | Steer | RunPython code that reaches live model classes through a helper in another module | 8 (3) | 100% (8 of 8) | no match |
 
 On #1120's engine, a benchmark on more repositories left both unchanged, with no match on its new repositories: still
 100%.
 
 ## Starting values and what a run costs
 
-27 of 29 rules start on, in the mode the tables above give them: 24 steer and 3 log. get-handler-writes (72%) and
-host-header-without-get-host (83%) start off (`"on": false`), because their read-match precision is below 90%; they
-ship in the pack and log when turned on. To turn one on, use its switch in the On/off column of the Django pack's
-page in the dashboard, or set `on: true` for it with `repository_settings_set` (`PUT /api/repository/settings`) for a
-repository or a checkout ([rule scoping](../../docs/rule-scoping.md#management-surfaces)); the same turns any rule off
-or changes its mode.
+All 22 rules start on, in the mode the tables above give them: 19 steer and 3 log. To turn one off, use its switch in
+the On/off column of the Django pack's page in the dashboard, or set `on: false` for it with `repository_settings_set`
+(`PUT /api/repository/settings`) for a repository or a checkout
+([rule scoping](../../docs/rule-scoping.md#management-surfaces)); the same turns a rule back on or changes its mode.
 
 The rules are written in `.rerail`, so they run apart from JSON rules: in the background, once the coding agent's
 writes have settled (no write for 10 seconds, or the end of its turn), and in audits and `rerail scan` (internal testing). Each run reads
-every Python file of the checkout, so an edit costs a whole run. Measured with all 27 rules on, the 2 that start off
-included (get-handler-writes is one of the four call-graph rules), on a 32-core machine, 16 threads:
+every Python file of the checkout, so an edit costs a whole run. Measured with the first 27 rules on (seven of them,
+one a call-graph rule, are candidates now), on a 32-core machine, 16 threads:
 
 | App | Python files | Time | Peak memory |
 |---|--:|--:|--:|
@@ -302,8 +294,8 @@ the newest row per group, which needs a Subquery or window query rather than in_
 `zerver/migrations/0509_fix_emoji_metadata.py`, kiwitcms `tcms/testcases/migrations/0006_merge_text_field_into_testcase_model.py`);
 a `.save()` whose loop moves a number field of the target from its old value (`v.hits -= 1`, `v.hits = v.hits + n`,
 with a number literal step or a field some model of the run declares numeric): bulk_update would write the
-Python-computed values and keep the lost update, and `django-practice-read-modify-write` gives the
-`update(hits=F("hits") - 1)` fix (1 corpus line, openedx `lms/djangoapps/lti_provider/signals.py`; a string built on
+Python-computed values and keep the lost update; the fix is
+`update(hits=F("hits") - 1)` (1 corpus line, openedx `lms/djangoapps/lti_provider/signals.py`; a string built on
 its old value, `v.name = v.name + suffix`, stays reported); test code (including `test.py`, `testing/` and `unittests/`).
 
 **Gaps:** the commonest bulk_create shape, `book = Book(...); book.save()` (only the loop's own target's save() is
@@ -335,110 +327,6 @@ would change behaviour; felixxm's caveat says the same. Many loops are also smal
 rows in a migration). The rule records where per-row queries are; a Steer variant could be limited to migrations
 using `apps.get_model` (historical models have no custom save()), which hold 628 of the 1,533 matches.
 
-### `django-practice-bulk-write-skips-hooks`
-
-Rerail's own rule, not a port. It matches a queryset bulk write, `update()`, `bulk_create()` or `bulk_update()`, on a
-chain that starts at `M.objects` (or `_default_manager`, `_base_manager`), when M or a base class of M in the run
-(abstract bases and mixins in other modules included) overrides `save()` with more than a bare base-class call, or a
-`pre_save`/`post_save` receiver for `sender=M` is connected in any non-test file of the run
-(`@receiver(sig, sender=M)`, sig maybe a list or tuple; `sig.connect(fn, sender=M)`); and a queryset `delete()` when M
-or a base overrides `delete()` (a bulk delete still sends pre_delete/post_delete). Signals and senders resolve through
-imports to `django.db.models.signals`. The message names every hook the write skips, with its path and line, and says
-to do their work at the call site or save the objects one by one, with `F()` for a counter.
-
-It leaves alone: an `update()` whose every value is `F("x") ± n` on its own field x, an atomic counter bump, the write
-Django documents for counters and `django-practice-read-modify-write` recommends (pretix `orders.py`, zulip
-`stream_subscription.py`); an override whose body, docstring aside, is only `super().save(…)` or the old style
-`models.Model.save(self, …)`; a write inside M's own save()/delete() or inside one of M's receivers, decorated or
-named by `.connect(fn, …)` (they write in bulk on purpose, to avoid recursion); migrations; test code.
-
-**Gaps:** querysets not rooted at a manager name (related managers, custom manager names, `self.get_queryset()`, a
-queryset held in a variable); string senders (`sender="app.Model"`); hooks in base classes outside the run; a counter
-bump wrapped in a function (pretix `Greatest(0, F('redeemed') - usage_count)` is reported); a counter bump whose
-model's hooks do depend on that counter is left alone. Many matches are deliberate (comments such as "QuerySet.update()
-bypasses Django signals — intentional"); they hold the pattern. Examples: sissbruecker/linkding
-`bookmarks/services/bookmarks.py` (`Bookmark…update()` skips Bookmark.save(), which recomputes `url_normalized`),
-pretix/pretix `src/pretix/base/models/event.py` (`Checkin…delete()` skips Checkin.delete(), which touches the order and
-the check-in list), zulip/zulip `zerver/lib/alert_words.py` (`AlertWord…bulk_create()` skips the post_save receiver
-`flush_alert_word`), ansible/awx `awx/main/scheduler/task_manager.py` (`bulk_update()` skips
-CreatedModifiedModel.save(), which maintains `modified`). By method: update 177, bulk_create 109, bulk_update 40,
-delete 14. The precision is from a spread sample of 89 matches, 4-5 per repository, every repository represented.
-
-**Sources:**
-- Django docs, [Overriding predefined model methods](https://docs.djangoproject.com/en/5.2/topics/db/models/#overriding-predefined-model-methods): "Note that the delete() method for an object is not necessarily called when deleting objects in bulk using a QuerySet or as a result of a cascading delete. To ensure customized delete logic gets executed, you can use pre_delete and/or post_delete signals. Unfortunately, there isn’t a workaround when creating or updating objects in bulk, since none of save(), pre_save, and post_save are called."
-- Django docs, [QuerySet API reference](https://docs.djangoproject.com/en/5.2/ref/models/querysets/): bulk_create: "The model’s save() method will not be called, and the pre_save and post_save signals will not be sent."; update(): "Finally, realize that update() does an update at the SQL level and, thus, does not call any save() methods on your models, nor does it emit the pre_save or post_save signals (which are a consequence of calling Model.save())."; delete(): "The delete() method does a bulk delete and does not call any delete() methods on your models. It does, however, emit the pre_delete and post_delete signals for all deleted objects (including cascaded deletions)."
-- djangoproject.in, [Django bulk_create and bulk_update: Performance and the …](https://djangoproject.in/blog/django-bulk-operations): "But bulk_create bypasses Django's save machinery entirely: no pre_save , no post_save , no auto_now update for existing rows. If your application depends on those signals for correctness — not just performance — bulk_create introduces silent data inconsistency."
-- Stack Overflow, [How can i use signals in django bulk create](https://stackoverflow.com/a/30632974), accepted answer: "As mentioned bulk_create does not trigger these signals"
-
-### `django-practice-read-modify-write`
-
-Rerail's own rule, not a port. In one function (outside test code), it matches `o.x += n`, `o.x -= n`,
-`o.x = o.x ± n` or `o.x = n + o.x`, followed later in the same function (not a nested def) by `o.save(...)`, where o
-is a plain name, x is a numeric field (IntegerField and its small, big and positive variants, DecimalField,
-FloatField, DurationField) that o's model declares in its body or in a base class of the run, and o's model is
-known: `self` in a method of model M; or o bound in the function by `M.objects….get()/first()/last()/latest()/
-earliest()`, `o, created = M.objects….get_or_create(...)` (or update_or_create), `get_object_or_404(M or
-M.objects…, ...)`, or `for o in M.objects…:`, M resolved across files. The message offers both F() forms:
-`o.x = F("x") + n` before save(), which still runs save() and its signals, and
-`M.objects.filter(pk=o.pk).update(x=F("x") + n)`, which skips them (`django-practice-bulk-write-skips-hooks` leaves
-such a counter update alone); or a row lock with select_for_update() inside transaction.atomic().
-
-It leaves alone: a function that calls `select_for_update()` anywhere; `o.x = F("x") + n`; a new instance
-(`o = M(...)`), which is inserted, not updated; a non-numeric field (`a.title = a.title + "!"`); a change with no
-later save() of the same name; test code.
-
-**Gaps:** o as an attribute chain (`self.object.hits += 1` in a DetailView); a parameter whose model only callers
-know; a save() in a helper; a row the caller locks: a model method is reported even when every caller holds
-select_for_update(), since the method itself holds the pattern (14 of the 18 matches are model methods). Examples:
-django-oscar/django-oscar `src/oscar/apps/voucher/abstract_models.py` (`self.num_orders += 1; self.save()`),
-healthchecks/healthchecks `hc/api/models.py` (token bucket `obj.tokens -= …`, under the file's own comment "Race
-condition: two concurrent authorize calls can overwrite each other's changes"), allegro/ralph
-`src/ralph/accessories/models.py` (after get_or_create), openedx/edx-platform
-`common/djangoapps/student/models/user.py` (login failure counter), inventree/InvenTree
-`src/backend/InvenTree/stock/models.py` (stock quantity). pretix and saleor, which lock with select_for_update(), have
-no match.
-
-**Sources:**
-- Django docs, [Avoiding race conditions using F()](https://docs.djangoproject.com/en/stable/ref/models/expressions/#avoiding-race-conditions-using-f): "If two Python threads execute the code in the first example above, one thread could retrieve, increment, and save a field's value after the other has retrieved it from the database. The value that the second thread saves will be based on the original value; the work of the first thread will be lost."
-- freeCodeCamp, [How to Prevent Race Conditions in Django](https://www.freecodecamp.org/news/how-to-prevent-race-conditions-in-django): "Imagine two requests try to increase a post’s view count from 100. Both read 100 before either saves a change. Each adds one and writes 101. The counter should have reached 102, so one update disappears. This is a lost update, …".
-
-### `django-practice-get-or-create-needs-unique`
-
-Rerail's own rule, not a port. It matches `M.objects.get_or_create(...)` or `update_or_create(...)` (also after
-`.all()`, `.using()` or `.select_for_update()`, and `cls.objects…` in a method of a model whose own Meta is not
-abstract), outside test code, where M is a model class of the run, every lookup keyword (all but `defaults` and
-`create_defaults`) names a field M declares in its body or a base class of the run (`x_id` read as relation x), and
-the database keeps none of them unique: no lookup is `pk` or `id`, a OneToOneField, or a field with `unique=` or
-`primary_key=` other than False, and no `unique_together` group (flat or nested) or `UniqueConstraint(fields=[...])`
-without a condition lies within the lookup. M's Meta options are read as Django inherits them: M's own Meta; an
-abstract base's when M declares no Meta or its Meta subclasses the base's (`class Meta(Base.Meta)`); and a concrete
-base's (multi-table inheritance or a proxy: that table's constraints hold for M's rows too). The message names the
-lookup and suggests the UniqueConstraint to add.
-
-It leaves alone, as unknown: a `__` lookup or any keyword that is not a field the run declares (a field from a base
-outside the run such as AbstractUser.username), `**kwargs`, a positional Q; a conditional UniqueConstraint within
-the lookup (the row may meet the condition: Weblate's MachineryExclusion, Mathesar's Server); a Meta whose
-unique_together or constraints are not literal lists, an expression UniqueConstraint (`Lower("name")`), `fields=`
-not a literal; an unmanaged model (`managed = False`: its table and indexes are made outside Django); a manager the
-model sets itself whose class, queryset class (`as_manager()`, `from_queryset()`) or the class its `get_queryset()`
-returns overrides the method in the run (Read the Docs' BuildConfigManager turns `get_or_create(data=...)` into a
-lookup on a unique `data_hash`). Related managers (`author.book_set.get_or_create(...)`) and querysets after
-`filter()`/`exclude()` are not followed.
-
-**Gaps:** related managers and custom manager names; uniqueness added only in a migration (RunSQL, an AddConstraint
-not mirrored in Meta) or enforced only by `validate_unique()` (nautobot Device names) is not read, so such a call is
-reported. Many matches are in management commands and data generators; they hold the pattern. Examples:
-django/djangoproject.com `fundraising/views.py` (the model says `# TODO: Make this unique.`), DefectDojo/django-DefectDojo
-`dojo/finding/ui/views.py` (catches MultipleObjectsReturned right after), LibrePhotos/librephotos
-`apps/backend/api/models/cluster.py` (same), goauthentik/authentik `authentik/sources/telegram/api/source.py`,
-openedx/edx-platform `common/djangoapps/student/models/user.py`. Borderline but real: taigaio/taiga-back Points looked
-up by (project, value) under unique (project, name), whose IntegrityError path re-gets the row. The precision is from
-a spread sample of 82 matches, every repository represented, each checked against its model's fields and Meta.
-
-**Sources:**
-- Django docs, [get_or_create()](https://docs.djangoproject.com/en/stable/ref/models/querysets/#get-or-create): "This method is atomic assuming that the database enforces uniqueness of the keyword arguments (see unique or unique_together). If the fields used in the keyword arguments do not have a uniqueness constraint, concurrent calls to this method may result in multiple rows with the same parameters being inserted."
-- BaoDev.studio, [Django get_or_create: the race condition nobody expects](https://baodev.studio/blog/django-get-or-create-race-condition): "get_or_create is SELECT-then-INSERT with a gap, not atomic on its own. Under concurrency both callers miss the get and both insert. A DB UniqueConstraint on the lookup fields is the real fix; the method's error handling is built to rely on it." and "update_or_create carries the same risk."
-
 ### `django-practice-atomic-around-caught-db-error`
 
 Rerail's own rule, not a port. It matches an `except` clause of a `try` that runs inside an atomic region (a
@@ -464,7 +352,7 @@ usually log and re-raise); test files. On the corpus this leaves alone archespro
 (`select_for_update().update_or_create(...)`).
 
 **Gaps:** `ATOMIC_REQUESTS` and an atomic in a caller, helpers that write, and wrappers such as Saleor's
-`traced_atomic_transaction()` (not treated as atomic here, unlike enqueue-on-commit).
+`traced_atomic_transaction()` (not treated as atomic here).
 Handlers that re-raise inside a nested `try`/`with`/`match` count as not re-raising. Matches (all real):
 archesproject/arches `arches/management/commands/packages.py` (map layer `save()` in a loop, IntegrityError printed,
 loop continues), goauthentik/authentik `authentik/core/api/users.py` (`service_account`: creates inside
@@ -533,54 +421,6 @@ kind. Most `select_for_update()` calls written outside a lexical atomic block ar
 the transaction (293 such calls in non-test code of the 32 cloned apps, 155 of them PostHog's); the rule reports only
 the ones it can show to run bare, and the bare path it shows may not be one production takes.
 
-### `django-practice-enqueue-on-commit`
-
-Rerail's own rule, not a port. It matches, inside an atomic region (a `with transaction.atomic():` body or an
-`@transaction.atomic` function, or the body of a `with` whose item calls a function whose name contains `atomic`, e.g.
-Saleor's `traced_atomic_transaction()`; no nested def, lambda or class in between): `<x>.delay(...)`,
-`<x>.apply_async(...)`, `<x>.send_task(...)`, `<x>.enqueue(...)`/`<x>.aenqueue(...)` (Django 6 tasks; also
-`task.using(...).enqueue`), django-q `async_task(...)`, `django.core.mail.send_mail`/`send_mass_mail`/`mail_admins`/
-`mail_managers`, and `.send()` on an `EmailMessage`/`EmailMultiAlternatives` built inline or bound to a name in the
-same function. The message names the call. A task method needs a receiver that can be a task: a name an import
-binds and `sym_of` resolves, or an attribute of one, other than a plain undecorated function of the run, or a call on
-one (`t.s(...)`, `t.using(...)`).
-
-It leaves alone: what a `transaction.on_commit(...)` argument defers (`partial(...)`, a lambda, `task.s(...).delay`;
-a call written as the argument itself, `on_commit(task.delay(1))`, runs at once and is reported);
-`.delay_on_commit()`/`apply_async_on_commit()`; calls after the atomic block; nested defs; signal `.send(...)`; test
-files; and tasks that already wait for the commit: a task declared `@app.task(base=X)` where X's own or inherited
-`apply_async`/`delay` calls `transaction.on_commit` (pretix's `TransactionAwareTask`,
-`TransactionAwareProfiledEventTask`), and every `.delay`/`.apply_async` in a run whose app is
-`Celery(..., task_cls=X)` for such an X (mozilla/addons-server's `AMOTask`). Also left alone: calls in an except
-handler whose every path re-raises (the block rolls back, so an on_commit callback would never run: a failure mail
-belongs there); `r = t.apply_async(...)` / `r = t.delay(...)` whose result the function reads afterwards (Weblate
-`weblate/trans/views/create.py`, which stores `task.id` for a progress page: on_commit returns nothing, so the call
-cannot simply move); `.delay()` on a parameter or local (`client.delay(2.0)`). Cache writes and HTTP calls inside
-atomic are not matched ([NOTES-django.md](NOTES-django.md)).
-
-**Gaps:** `ATOMIC_REQUESTS` (`django-practice-dispatch-in-atomic-request` takes those views) and a caller's atomic
-(the saleor#18906 source below: the atomic wraps the whole `perform_mutation`); signal receivers that run inside
-`save()`; tasks called through helpers; a task kept in a local before `.delay()`; `task_cls` given as a string
-(`Celery("saleor", task_cls="saleor.core.tasks:RestrictWriterDBTask")` is not resolved; there it would not matter, as
-that class does not defer). Harmless in context: saleor/saleor
-`saleor/webhook/transport/asynchronous/transport.py` (the atomic is
-`transaction.atomic(using=<replica>, savepoint=False)`, a read-only snapshot on a replica, so there is nothing to
-commit first) and ansible/awx `awx/main/models/inventory.py` (`delete_inventory.delay` comes from
-`dispatcherd.publish.task`, not Celery; whether its broker waits for the commit is not visible from the repo). The
-rest: WeblateOrg/weblate (5, `@transaction.atomic` views and `billing/tasks.py`; its `OriginTask` offers
-`delay_on_commit` but these calls do not use it), makeplane/plane (2, batch reschedules inside
-`with transaction.atomic()`), mozilla/pontoon (2), pretix/pretix (16: `tickets.invalidate_cache` on `EventTask`,
-`send_webhook` on `ProfiledTask`, scheduled exports; none of these task classes defers), saleor/saleor (3 inside
-`traced_atomic_transaction()`).
-
-**Sources:**
-- Django docs, [Performing actions after commit](https://docs.djangoproject.com/en/5.2/topics/db/transactions/#performing-actions-after-commit): "Sometimes you need to perform an action related to the current database transaction, but only if the transaction successfully commits. Examples might include a background task, an email notification, or a cache invalidation."
-- Django 6.0 docs, [Tasks](https://docs.djangoproject.com/en/6.0/topics/tasks/) (Transactions): "When using a transaction, without waiting for it to commit, workers could start to process a Task which uses objects it can't access yet."
-- Celery docs, [First steps with Django](https://docs.celeryq.dev/en/stable/django/first-steps-with-django.html): "A common pitfall with Django is triggering a task immediately and not wait until the end of the database transaction, which means that the Celery task may run before all changes are persisted to the database."
-- Simon Charette (core), [django#18627](https://github.com/django/django/pull/18627#discussion_r2353820975): "encourage usage of `transaction.on_commit(partial(tasks.enqueue, ...), alias)` instead of providing `ENQUEUE_ON_COMMIT` at first?"
-- korycins, [saleor#18906](https://github.com/saleor/saleor/pull/18906#discussion_r2894325732): "You're inside transaction here. This needs to be called as `on_commit` action. (till end of the transaction block, created for the whole `perform_mutation`, your changes are isolated and not visible by other queries.)"
-- Adam Johnson, [Common Celery issues on Django projects](https://adamj.eu/tech/2020/02/03/common-celery-issues-on-django-projects/): "If you enqueue a task from within a database transaction, it might execute before the database commits the transaction. … The solution is to enqueue your tasks after the transaction commits, using Django's transaction.on_commit."
-
 ### `django-practice-dispatch-in-atomic-request`
 
 Rerail's own rule, not a port. It reports nothing unless a non-test file of the run (in practice a settings module)
@@ -593,15 +433,14 @@ nor the inner `def middleware(request)` of a function-style middleware `def m(ge
 resolved view in the transaction), or any method of a Django or DRF view class; not an async def, and not a view
 marked non-atomic: `@non_atomic_requests` on the def or the class (`method_decorator` included),
 `non_atomic_requests(...)` anywhere in the class body (on a method, or allegro/ralph's and addons-server's `as_view`
-overrides), or a urls-level `non_atomic_requests(views.f)`. A dispatch is what `django-practice-enqueue-on-commit`
+overrides), or a urls-level `non_atomic_requests(views.f)`. A dispatch is what lib/django's side-effect vocabulary
 matches: `.delay()`, `.apply_async()`, `.send_task()`, `.enqueue()`/`.aenqueue()` on a receiver that can be a task,
 django-q `async_task()`, `send_mail`/`send_mass_mail`/`mail_admins`/`mail_managers`, and `.send()` on an
 `EmailMessage`. The message names the call.
 
 It leaves alone: calls in a lambda or def written inside `transaction.on_commit(...)` or `<connection>.on_commit(...)`
 (a call that is the argument itself runs at once and is reported); `.delay_on_commit()`;
-calls inside an atomic block (enqueue-on-commit reports those, so no line is reported twice); and, as
-enqueue-on-commit does, tasks that already wait for the commit (`@app.task(base=X)` where X's `apply_async`/`delay`
+calls inside an atomic block; and tasks that already wait for the commit (`@app.task(base=X)` where X's `apply_async`/`delay`
 calls `transaction.on_commit`, every send of a run whose app is `Celery(..., task_cls=X)` for such an X, as
 addons-server's `AMOTask`), calls in an except handler whose every path re-raises (the request rolls back, so an
 on_commit callback would drop the failure mail), `r = t.apply_async(...)` whose result the function reads afterwards,
@@ -910,90 +749,6 @@ dead code that suggests the view is exempt, reported with the "remove it" messag
 - Luke Plant (core developer), [ticket #15794](https://code.djangoproject.com/ticket/15794#comment:1): "I agree that we should fix the documentation to say that you should decorate the dispatch method. In some cases, it may be possible to decorate the get/post/etc methods etc. but that depends on the nature of the decorator."
 - Django fix commit [16056] for that ticket: "Corrected an error in the docs which indicated applying decorators to any of the view-like methods would work when it will only work reliably with dispatch."
 
-### `django-practice-get-handler-writes`
-
-Rerail's own rule, not a port. The handlers it reads, outside test code: for each view class K (Django's View and
-generic views, DRF views and viewsets, through the run's classes), the method K resolves `get` or `head` to, its own
-or inherited, and for a DRF class (a `rest_framework` base, or a vendored copy's `ViewSetMixin` such as taiga's
-`taiga.base.api`) also `list` and `retrieve`; and a function decorated `@require_GET`, `@require_safe`,
-`@require_http_methods([...])` or DRF's `@api_view([...])` listing only GET, HEAD or OPTIONS (any case), or a bare
-`@api_view()`. It matches such a handler when it, or a function it reaches through the call graph (python/calls,
-across files), runs a QuerySet write (`create`, `update`, `delete`, `get_or_create`, `update_or_create`,
-`bulk_create`, `bulk_update`, or their async twins) or `save()`/`delete()` on a model instance: `self` in a model
-method, a name bound to `M(...)`, to a fetch (`M.objects….get()/first()/…`, `get_object_or_404(M, …)`), to
-`self.get_object()` in a view class with `model = M` or `queryset = M.objects…`, a for-loop target over
-`M.objects…`, or a receiver the type program proves is a model; where the call graph has no target for `obj.m()` on
-such an instance, it runs M's method m. `self.m()` in K's methods goes to what K resolves m to, so a base view's get
-is judged with the overrides of the class that inherits it. One finding per handler, naming one write: at the def for
-a view's own method or a function view, at `class K` when K inherits the handler and only K's overrides make it
-write.
-
-It leaves alone: handlers of unsafe methods (`post`, `@require_POST`, `@require_http_methods(["GET", "POST"])`);
-`list`/`retrieve` on a plain Django View, which never routes to them; a `get` on a class that is not a view; test
-code.
-
-**Gaps:** writes through related managers (`obj.tags.add`), custom managers, `form.save()` or raw SQL; handlers chosen
-by URLconf or `http_method_names`; calls the call graph cannot resolve; views whose base only a two-dot relative
-import names (`from .. import BaseAPIView`, makeplane/plane: [ENGINE-BUGS.md](ENGINE-BUGS.md) #4). A call resolved
-late-bound, to whichever class runs at run time, may lead to a write this request never runs: goauthentik/authentik's
-flow views reach every flow stage's writes through `plan.to_redirect()` and `executor.stage_ok()`/`stage_invalid()`
-(18 of its 41 matches are unclear for that reason, e.g. `authentik/sources/telegram/views.py`,
-`authentik/stages/consent/stage.py`). The write the message names is any one of those reachable, not the nearest:
-zulip/zulip `zerver/views/auth.py` (`api_get_server_settings`) names a push-device registration reached through its
-queue workers, while its real write is `process_client`'s lazy `get_client` row. Real examples: python-discord/site
-`pydis_site/apps/home/views.py` (`get` refreshes cached repository metadata with bulk_create), taigaio/taiga-back
-`taiga/projects/settings/api.py` (`list` lazily creates per-user settings), archesproject/arches
-`arches/app/views/api/search.py` (`get` saves a SearchExportHistory row), inventree/InvenTree
-`src/backend/InvenTree/users/api.py` (`get` deletes and creates an API token), WeblateOrg/weblate
-`weblate/accounts/views.py` (an AuditLog row on viewing recovery codes; a TOTP device on GET), openedx/edx-platform
-`lms/djangoapps/user_tours/v1/views.py` (bulk_create on GET) and its lazy writes on read: anonymous user ids, cohort
-assignment, course grades, user activity (59 matches). The precision is from 85 matches read: all 63 outside
-openedx/edx-platform and a random 22 of its 59, every repository represented; the 24 not counted are unclear, not
-wrong. The 122 matches fall on 121 lines: taigaio/taiga-back `taiga/projects/notifications/api.py` reports one class for
-both its inherited list and retrieve.
-
-**Sources:**
-- Django docs, [Cross Site Request Forgery protection](https://docs.djangoproject.com/en/stable/ref/csrf/): "The first defense against CSRF attacks is to ensure that GET requests (and other 'safe' methods, as defined by :rfc:`9110#section-9.2.1`) are side effect free." and "It deliberately ignores GET and QUERY requests (and other requests that are defined as 'safe' by :rfc:`9110#section-9.2.1`). These requests ought never to have any potentially dangerous side effects, and so a CSRF attack with a GET request ought to be harmless."
-- RFC 9110, [§9.2.1 Safe Methods](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.1): "Request methods are considered "safe" if their defined semantics are essentially read-only; i.e., the client does not request, and does not expect, any state change on the origin server as a result of applying a safe method to a target resource." The same section allows incidental effects: "most servers append request information to access log files at the completion of every response, regardless of the method, and that is considered safe".
-
-Why Log: the handler-to-write chains go through the call graph, which follows late-bound calls to every class that
-may run; in plugin-style code (authentik's flow stages, zulip's queue workers) that reaches writes a given request
-never makes, and 24 of the 85 read could not be shown to write. Many real matches are deliberate lazy writes on read
-(openedx's anonymous ids, cohort assignment and grade caching; read tracking in Misago; audit rows in Weblate), which
-RFC 9110's allowance for incidental effects covers in spirit and a team may keep. The rule records where GET
-handlers write.
-
-Why it starts off: 61 of the 85 read matches (72%) were real, below the 90% a rule needs to start on.
-
-### `django-practice-host-header-without-get-host`
-
-Rerail's own rule, not a port. It matches a load of `<x>.META["HTTP_HOST"]`, `<x>.META.get("HTTP_HOST")`,
-`<x>.headers["host"]`, `<x>.headers.get("Host")` and the X-Forwarded-Host spellings (`HTTP_X_FORWARDED_HOST`,
-`x-forwarded-host`, `x_forwarded_host`), the key a string literal in any case. django-upgrade's `headers` fixer
-rewrites the META form to the headers form, so both are matched.
-
-It leaves alone: stores and `del` (`request.META["HTTP_HOST"] = ...`, test and RequestFactory setup); reads in the
-arguments of a logger call (`<…log…>.warning/info/error/…(…)`), such as pretix `src/pretix/control/views/auth.py`
-lines 140 and 177, which log the raw header in an origin-mismatch warning; test files.
-
-**Gaps:** keys built dynamically; WSGI `environ["HTTP_HOST"]`; `"HTTP_HOST" in request.META` (only a presence test).
-Not real: pretix `src/pretix/multidomain/middlewares.py:144` shows the raw X-Forwarded-Host on a 400 "unknown host"
-page, and taiga-back `taiga/feedback/api.py:36` puts the raw header in a feedback email's metadata: both diagnostics.
-Harmless in context but real: pretix `src/pretix/multidomain/middlewares.py:75,77`, which resolves custom domains
-itself and raises DisallowedHost for unknown ones. Real: DefectDojo `dojo/reports/ui/views.py` (URL built from the
-header), edx-platform `common/djangoapps/util/cache.py` (cache key), `lms/djangoapps/branding/views.py`,
-`xmodule/util/xmodule_django.py`, Misago `misago/core/utils.py` (four reads in the referrer check).
-
-**Sources:**
-- Django docs, [Host header validation](https://docs.djangoproject.com/en/5.2/topics/security/#host-header-validation): "Django validates Host headers against the ALLOWED_HOSTS setting in the django.http.HttpRequest.get_host() method. This validation only applies via get_host(); if your code accesses the Host header directly from request.META you are bypassing this security protection."
-- David Cramer (Sentry), [commit b5c36ac "Use request.get_host instead of HTTP_HOST"](https://github.com/getsentry/sentry/commit/b5c36accdb6448ecb9493ca4ae2a20fb3bef05b4): `member.get_dsn(request.META['HTTP_HOST'], …)` replaced by `member.get_dsn(request.get_host(), …)`.
-
-Why Log: 2 of 12 matches are diagnostics that show the raw header on purpose (an error page, a feedback email), which
-one file cannot tell from a host used to build links or keys; the message says to leave the raw read for logging or
-diagnostics.
-
-Why it starts off: 10 of the 12 read matches (83%) were real, below the 90% a rule needs to start on.
-
 ### `django-practice-middleware-ignores-streaming`
 
 Rerail's own rule, not a port. It matches `<r>.content` where r is the response of a middleware's response phase: the
@@ -1083,34 +838,6 @@ netbox `netbox/utilities/templatetags/helpers.py:11` imports two settings on one
 **Sources:**
 - Django docs, [Settings: Using settings in Python code](https://docs.djangoproject.com/en/5.2/topics/settings/#using-settings-in-python-code): "Also note that your code should *not* import from either `global_settings` or your own settings file. `django.conf.settings` abstracts the concepts of default settings and site-specific settings; it presents a single interface. It also decouples the code that uses settings from the location of your settings."
 - Adam Johnson, [Django settings patterns to avoid: Don't import your project settings module](https://adamj.eu/tech/2022/11/24/django-settings-patterns-to-avoid/): "It's possible to directly import your settings module and read from it directly, bypassing Django's settings machinery ... You should avoid doing so though. If settings are loaded from a different place, or overridden with override_settings etc., they won't be reflected in the original module. You should always import and use Django's settings object"; "It can occasionally be legitimate to import your settings modules directly, such as when testing them".
-
-### `django-practice-async-request-user`
-
-Rerail's own rule, not a port. It matches, outside test code, a load of the attribute `user` on `request` or
-`self.request`, and `getattr(request, "user", …)`, where `request` is a name whose lookup lands on a function
-parameter named `request` (any position, so closures over an outer view's `request` count), and the read's nearest
-def, lambda or class is an `async def`.
-
-It leaves alone: files that import neither Django nor DRF (a Starlette or FastAPI `async def me(request)` handler is
-not a Django view); `await request.auser()`; writes (`request.user = …` in middleware); reads inside a nested sync def
-or lambda (code handed to `sync_to_async`); `request.user` passed whole as an argument of `sync_to_async(f)(…)` /
-`database_sync_to_async(f)(…)`, where only the lazy object crosses into the thread; a `request` that is not a
-parameter (a module global); test code.
-
-**Gaps:** a request passed to a helper coroutine under another name (`req.user`); templates rendered from async views
-that read `user`; `request.user` passed whole to an ordinary call (`await service.asearch(unit, request.user)`) is
-matched although passing it does not evaluate the lazy object (the callee then uses it in async code, which is the
-same problem one call later). All 45 matches are in WeblateOrg/weblate (`weblate/vcs/views.py`,
-`weblate/accounts/views.py`, `weblate/screenshots/views.py`, …), whose own
-`weblate.accounts.middleware.AuthenticationMiddleware` resolves the user in a thread
-(`sync_to_async(self.prepare_request)`) and stores a loaded user in `request.user`, so these reads are harmless in
-context; chained relations on it (`request.user.profile.watched`, `request.user.subscription_set`) still query
-lazily. The message names this case.
-
-**Sources:**
-- Django docs, [Authentication in web requests](https://docs.djangoproject.com/en/5.2/topics/auth/default/#authentication-in-web-requests): "These provide a request.user attribute and a request.auser async method on every request which represents the current user." followed by "Or in an asynchronous view: `user = await request.auser()`".
-- Django docs, [HttpRequest.auser()](https://docs.djangoproject.com/en/5.2/ref/request-response/#django.http.HttpRequest.auser): "This is similar to the user attribute but it works in async contexts."
-- Carlton Gibson (former Django fellow), [Django Forum: Workaround for SynchronousOnlyOperation when using AuthenticationMiddleware](https://forum.djangoproject.com/t/workaround-for-synchronousonlyoperation-when-using-authenticationmiddleware/22889) (post #5): "I'm going to assume — but guessing — it's this issue that you're hitting: https://code.djangoproject.com/ticket/31920 Unwrapping request.user in an async view… So is there a workaround? — You can use one of the examples from the report (Cases 4 and 5 from the description there.)"
 
 ### `django-practice-sync-orm-reached-from-async`
 
@@ -1411,11 +1138,11 @@ working tree; main runs the whole pack over netbox with it in 164 s.
 
 | Path | What it is |
 |---|---|
-| `rules/django-practice-<id>.rerail` | The 29 rules, written by hand. Each opens with a comment on what it matches and leaves alone, with an example of each |
+| `rules/django-practice-<id>.rerail` | The 22 rules, written by hand. Each opens with a comment on what it matches and leaves alone, with an example of each |
 | [`rules/lib/django.rerail`](rules/lib/django.rerail) | `lib/django`, the shared vocabulary: models and their fields, querysets, transactions, views, test and migration files, migration history (a field's definition at a point, through renames and squashes; a relation's key type), one-row tables, settings |
 | `upstream/django-practice/authored/<id>/` | Each rule's cases, a small repository: a line ending in `# caught` must be reported, no other line may be (the rule file's `.test cases`). Pack test data in S3 (`npm run fixtures:pull -- --pack django`), not in git |
 | [`candidates/`](candidates/README.md) | Rules below the release bar, not published and not in `pack.json`: their rule files, a copy of `lib/django` and `lib/django_tests`, which only they read |
-| [`NOTES-django.md`](NOTES-django.md) | The batch notes: dropped candidates, open library proposals, overlaps with other tools |
+| [`NOTES-django.md`](NOTES-django.md) | The batch notes of the first 27 rules (seven of them candidates now): dropped candidates, open library proposals, overlaps with other tools |
 | [`NOTES-django-stack.md`](NOTES-django-stack.md) | The notes of the six later rules: the two the pack ships and four of the candidates |
 | [`REVIEW-django-stack.md`](REVIEW-django-stack.md) | The independent review of the six later rules, and what was applied |
 | [`ENGINE-BUGS.md`](ENGINE-BUGS.md) | Engine and library bugs found while writing and measuring these rules |
