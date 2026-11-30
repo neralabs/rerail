@@ -127,6 +127,36 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
   });
 });
 
+describe("Cursor's postToolUseFailure without its call's id, as its cloud agents send one", () => {
+  const common = { conversation_id: "failing-session", generation_id: "g1", cwd: "" };
+  const read = (path: string) => ({ ...common, tool_name: "Read", tool_input: { file_path: path } });
+  const failure = (path: string) => ({ ...read(path), hook_event_name: "postToolUseFailure", tool_use_id: "", error_message: "File not found", failure_type: "error", is_interrupt: false });
+
+  it("ends the latest call of the same tool and input, and one that matches no call is recorded on its own", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const hooks = [
+      { ...read("a.ts"), hook_event_name: "preToolUse", tool_use_id: "t1" },
+      { ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: "t2" },
+      { ...read("a.ts"), hook_event_name: "preToolUse", tool_use_id: "t3" },
+      failure("a.ts"),
+      failure("missing.ts"),
+      failure("never-called.ts"),
+    ];
+    const events: AdapterEvent[] = [];
+    for (const input of hooks) {
+      const loop = daemonLoop();
+      await handleCursorEvent(input, loop, storage);
+      events.push(...loop.events);
+    }
+    expect(events.filter(event => event.kind === "result").map(event => event.kind === "result" && [event.toolCallId, event.failed])).toEqual([
+      ["t3", true],
+      ["t2", true],
+      [expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u), true],
+    ]);
+  });
+});
+
 /** A code rule that steers every `print(` in a Python file. */
 const NO_PRINT = codeRuleSchema.parse({
   format: "rerail.policy/v1", id: "test:no-print", revision: 1, mode: "steer",

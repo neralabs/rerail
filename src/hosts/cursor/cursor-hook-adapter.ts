@@ -7,6 +7,7 @@ import {
 import { missedSteerDigestEnabled } from "../../engine/experimental-features.js";
 import { ingestCursorTranscript, transcriptCarriesText } from "./cursor-transcript.js";
 import { cloudSessionStart, owedCloudNote, recordCloudNoteGiven, recordLeftCloudStart } from "./cursor-cloud-session.js";
+import { forgetToolCalls, withToolUseId } from "./cursor-tool-calls.js";
 import {
   deliveryRuleIds,
   deliveryRules,
@@ -215,16 +216,17 @@ export function cursorHookOutput(hook: string, deliveries: readonly AdapterDeliv
  * before its own event (`cloudSessionStart`), and its first `postToolUse` gives the model the note the start owes.
  */
 export async function handleCursorEvent(
-  input: CursorHookInput,
+  received: CursorHookInput,
   eventLoop: RerailEventLoop,
   storageRoot: string,
   lock?: SessionLock,
   cloud = false,
 ): Promise<CursorHookOutput> {
-  const hook = requiredText(input, "hook_event_name");
+  const hook = requiredText(received, "hook_event_name");
+  const path = pendingPath(storageRoot, "cursor", cursorSession(received).sessionId);
+  const input = await keptBy(lock, async () => await withToolUseId(received, path));
   const event = cursorHookEvent(input);
   const descriptor = event.session ?? cursorSession(input);
-  const path = pendingPath(storageRoot, "cursor", descriptor.sessionId);
   const startLeft = cloud && hook !== "sessionStart" && await keptBy(lock, async () => await cloudSessionStart(descriptor, eventLoop, path));
   const transcriptOwnsText = hook !== "sessionStart" && await keptBy(lock, transcriptStep(input, descriptor, eventLoop, storageRoot));
   const deliveries = transcriptOwnsText && (hook === "afterAgentResponse" || hook === "stop")
@@ -252,7 +254,7 @@ async function leftAnswer(input: CursorHookInput, descriptor: AdapterSession, st
       if (hook === "beforeSubmitPrompt") await transcriptCarriesText(input, descriptor, storageRoot);
     });
   }
-  if (hook === "sessionEnd") await rm(path, { force: true });
+  if (hook === "sessionEnd") await Promise.all([rm(path, { force: true }), forgetToolCalls(path)]);
   return cursorHookOutput(hook, []);
 }
 
@@ -279,7 +281,7 @@ async function answerCursorHook(
       await persistPending(path, linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), at.answered));
       return cursorHookOutput(hook, []);
     case "sessionEnd":
-      await rm(path, { force: true });
+      await Promise.all([rm(path, { force: true }), forgetToolCalls(path)]);
       return {};
     default:
       return cursorAnswer(input, at, deliveries);
