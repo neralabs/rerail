@@ -5500,6 +5500,169 @@ fn idc_resolves_each_base_of_a_class_on_its_own() {
     assert_ne!(got[0][2], got[1][2], "each base at its own ordinal: {got:?}");
 }
 
+/// The join rows a run's components made, from the frames file (`RERAIL_JOIN_FRAMES`, `forms::account`): each
+/// `rows <form> <component> made R walked W generic G` line's rows made and its generic joins' rows. A count of the
+/// run's join work that the machine's load and the build do not move.
+fn join_rows_of(frames: &std::path::Path) -> u64 {
+    std::fs::read_to_string(frames).unwrap_or_default().lines().filter(|l| l.starts_with("rows ")).map(join_rows_of_line).sum()
+}
+
+/// One `rows` line's rows made and generic joins' rows (`join_rows_of`).
+fn join_rows_of_line(l: &str) -> u64 {
+    let w: Vec<&str> = l.split(' ').collect();
+    let at = |k: &str| w.iter().position(|x| *x == k).and_then(|i| w.get(i + 1)).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    at("made") + at("generic")
+}
+
+/// `program` over `files` in a fresh store, its join rows counted (`join_rows_of`), with `env` set for the run; the
+/// outputs `shown`.
+fn counted_run(name: &str, files: &[(String, String)], program: &str, env: &[(&str, &str)], shown: &[&str]) -> (u64, Vec<Vec<Vec<String>>>) {
+    let (rows, got, _) = counted_run_report(name, files, program, env, shown);
+    (rows, got)
+}
+
+/// Each run's documents built from a kept tape and built by a parse (`Report::file_tapes`): the program's, then each
+/// phase's run (`sources`, the stage's, `phase_runs`) by name.
+fn documents_of(r: &super::Report) -> Vec<(String, usize, usize)> {
+    let one = |name: &str, r: &super::Report| (name.to_owned(), r.file_tapes.0, r.file_tapes.1);
+    std::iter::once(one("program", r)).chain(r.phase_runs.iter().map(|p| one(&p.name, &p.report))).collect()
+}
+
+/// `counted_run`, with the run's documents (`documents_of`).
+fn counted_run_report(name: &str, files: &[(String, String)], program: &str, env: &[(&str, &str)], shown: &[&str]) -> (u64, Vec<Vec<Vec<String>>>, Vec<(String, usize, usize)>) {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    let frames = dir.with_extension("frames");
+    let _ = std::fs::remove_file(&frames);
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    unsafe { std::env::set_var("RERAIL_JOIN_FRAMES", &frames) };
+    for (k, v) in env {
+        unsafe { std::env::set_var(k, v) };
+    }
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let out = dir.join("out");
+    let ran = super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 20);
+    let got = shown.iter().map(|rel| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default()).collect();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    for (k, _) in env {
+        unsafe { std::env::remove_var(k) };
+    }
+    let rows = join_rows_of(&frames);
+    // RERAIL_TEST_FRAMES_TOP=1: the run's largest join components, to find what a failed budget spent.
+    if std::env::var_os("RERAIL_TEST_FRAMES_TOP").is_some() {
+        let text = std::fs::read_to_string(&frames).unwrap_or_default();
+        let mut lines: Vec<&str> = text.lines().filter(|l| l.starts_with("rows ")).collect();
+        lines.sort_by_key(|l| std::cmp::Reverse(join_rows_of_line(l)));
+        eprintln!("FRAMES {name}:\n{}", lines.iter().take(12).copied().collect::<Vec<_>>().join("\n"));
+        let mut by: std::collections::BTreeMap<&str, u64> = Default::default();
+        for l in &lines { *by.entry(l.split(' ').nth(2).unwrap_or("")).or_default() += join_rows_of_line(l); }
+        eprintln!("COMPONENTS {name}: {by:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&frames);
+    let ran = ran.unwrap_or_else(|e| panic!("{e}"));
+    (rows, got, documents_of(&ran))
+}
+
+/// A small package for internal_dead_code: modules that import each other, classes with bases and methods, functions
+/// called across files and some called by none. Fixed, so its join rows are a fixed number.
+fn idc_package() -> Vec<(String, String)> {
+    let mut files = vec![("impl/__init__.py".to_owned(), String::new())];
+    for i in 0..6 {
+        let next = (i + 1) % 6;
+        let text = format!(
+            "from impl.m{next} import C{next}, f{next}\n\n\nclass _Mixin{i}:\n    def helper(self):\n        return 1\n\n\nclass C{i}(_Mixin{i}):\n    def run(self):\n        return f{next}() + self.helper()\n\n    def _unused(self):\n        pass\n\n\ndef f{i}():\n    return C{next}().run()\n\n\ndef _dead{i}():\n    return 0\n"
+        );
+        files.push((format!("impl/m{i}.py"), text));
+    }
+    files
+}
+
+/// The internal_dead_code program, on its prelude, as `idc_resolves_each_base_of_a_class_on_its_own` runs it.
+fn idc_program() -> String {
+    let programs = crate::source_tree::native().join("src/code_rule_dsl/logic/programs/data_layer");
+    let read = |name: &str| std::fs::read_to_string(programs.join(name)).unwrap();
+    let prelude = read("prelude.rerail")
+        .replace(".decl reference_edge(src: symbol, dst: symbol, via: symbol)\n", ".decl reference_edge(src: symbol, dst: symbol, via: symbol) cross_file\n")
+        .replace(".input reference_def, reference_edge\n", "reference_def(n, s) :- kind(n, \"\\u0000\"), text(n, s).\nreference_edge(s, s, s) :- reference_at(_, _, s).\n");
+    format!("{prelude}\n{}\n", read("internal_dead_code.rerail"))
+}
+
+/// The dead-code program's join work over a fixed package is held under a budget: a change that makes it derive more
+/// fails here, not on a cost run. The budget is the work measured when it was set (2026-11-30, 9485fdfaf6), and a
+/// change that lowers the work lowers it. What it caught, measured on this package before it was set: the per-name
+/// fork's `pn_path_module` (a row a node for each document's module, 812 G of 591 G on `all`) and the push of
+/// `flow0`'s join of `dead_traits` with itself into a run constant (20 M rows on `all`).
+#[test]
+fn the_dead_code_programs_join_work_is_within_its_budget() {
+    let budget_file = crate::source_tree::native().join("crates/tests_corpus/budgets/dead_code_join_rows.txt");
+    let text = std::fs::read_to_string(&budget_file).unwrap();
+    let budget: u64 = text.lines().find(|l| !l.starts_with('#') && !l.trim().is_empty()).and_then(|l| l.trim().parse().ok()).expect("a budget");
+    // The process loads its rule files once (phase 0, `bootstrap.rerail`): a first run pays it, the run measured not.
+    let _ = counted_run("idc-budget-warm", &idc_package(), &idc_program(), &[], &[]);
+    let (rows, got) = counted_run("idc-budget", &idc_package(), &idc_program(), &[], &["finding"]);
+    let dead: Vec<String> = got[0].iter().map(|r| r[1].trim_matches('"').to_owned()).collect();
+    assert!(dead.iter().any(|x| x == "impl.m0::_dead0"), "the program ran: {dead:?}");
+    eprintln!("JOIN_ROWS {rows}");
+    assert!(rows <= budget, "{rows} join rows over the budget of {budget} (tests_corpus/budgets/dead_code_join_rows.txt)");
+}
+
+/// A program with one staged relation, `called`, read by a per-file rule (`unused`, each file's functions no file
+/// calls): the stage derives `called` before the program (decisions 0709, 0727).
+const STAGED_PROGRAM: &str = r##"
+.decl fn_def(f: node, d: doc, name: symbol)
+fn_def(f, d, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
+.decl call_of(c: node, d: doc, name: symbol)
+call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol) cross_file staged
+called(x) :- call_of(_, _, x).
+.decl unused(f: node)
+unused(f) :- fn_def(f, _, x), !called(x).
+.output unused
+"##;
+
+/// A staged run parses each file once (`sources`) and builds each document at most twice: in the stage, and in the
+/// program after it (`Report::file_tapes`, the program's and each phase's). The program's second build is the gap still
+/// open: its own per-file relations (`fn_def` here), which no staged relation reads, are not the stage's (decision 0734
+/// hands the program only those below the stage), so it builds every document again to derive them. On `all` the hub's
+/// dead-code program built 109 G of documents in its stage and 6.7 G in the program; here, every document twice. When
+/// the stage derives them too, the bound is one build a file.
+#[test]
+fn a_staged_run_parses_each_file_once_and_builds_it_at_most_twice() {
+    let program = STAGED_PROGRAM;
+    let files = idc_package();
+    let (_, got, docs) = counted_run_report("built-at-most-twice", &files, program, &[], &["unused"]);
+    assert!(docs.iter().any(|(n, _, _)| n.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE)), "the run is staged: {docs:?}");
+    assert!(!got[0].is_empty(), "the program ran: {got:?}");
+    let py = files.iter().filter(|(p, _)| p.ends_with(".py")).count();
+    let (taped, parsed) = docs.iter().fold((0, 0), |(b, p), (_, x, y)| (b + x, p + y));
+    assert!(parsed <= py, "{parsed} files parsed for {py} files: {docs:?}");
+    assert!(taped <= 2 * py, "{taped} documents built from tapes for {py} files: {docs:?}");
+    let program = docs.iter().find(|(n, _, _)| n == "program").map_or(0, |(_, x, y)| x + y);
+    assert!(program <= py, "the program built {program} documents for {py} files: {docs:?}");
+}
+
+/// The stage's relations handed to the program (decision 0734) add no join work: the run makes no more join rows than
+/// with the program deriving them again (`RERAIL_STAGE_SHARED=off`), and the same rows. (Unstaged, `RERAIL_STAGE=off`,
+/// the program is refused: its per-file `unused` reads the cross-file `called`, decision 0677.) Each run's rule files
+/// are loaded first (phase 0, `bootstrap.rerail`, once a process), so the runs measured count their own work alone.
+#[test]
+fn a_staged_relation_adds_no_join_work() {
+    let program = STAGED_PROGRAM;
+    let files = idc_package();
+    // The process loads its rule files once (phase 0, `bootstrap.rerail`): a first run pays it, the runs measured not.
+    let _ = counted_run("staged-work-warm", &files, program, &[], &[]);
+    let (staged, got) = counted_run("staged-work", &files, program, &[], &["unused"]);
+    let (apart, want) = counted_run("unshared-work", &files, program, &[("RERAIL_STAGE_SHARED", "off")], &["unused"]);
+    assert_eq!(got, want, "the same rows, the stage's relations shared or not");
+    assert!(!got[0].is_empty(), "{got:?}");
+    assert!(staged <= apart, "shared: {staged} join rows; the program deriving them again: {apart}");
+}
+
 /// An `ast` atom's capture naming a group of a regex on the root node binds the group's text, as the data layer's
 /// `capture.BASE` reads it: none where the group takes no part (`import z`), one row per binding under `each`
 /// (`ENTRY` twice in one module), and a name W binds stays W's.
