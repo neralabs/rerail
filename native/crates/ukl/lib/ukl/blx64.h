@@ -195,13 +195,28 @@ UKL_INLINE UklB64 ukl_b64_gt_bits(UklB64 a, UklB64 b)
 // Bit `8 * j + k` from each byte's high bit (`high`: only high bits set).
 UKL_INLINE uint64_t ukl_b64_gather_high(UklB64 high)
 {
+    // Each word's 8 high bits by one multiply: bit `8k` (byte `k`'s high bit, shifted down) moved to bit `56 + k`.
     uint64_t m = 0u;
-    for (uint32_t j = 0u; j < 8u; j++) {
-        uint64_t x = high.w[j & 7u];
-        for (uint32_t k = 0u; k < 8u; k++)
-            m |= ((x >> (8u * k + 7u)) & 1u) << (8u * j + k);
-    }
+    for (uint32_t j = 0u; j < 8u; j++)
+        m |= ((((high.w[j & 7u] >> 7) & UKL_B64_ONES) * 0x0102040810204080ull) >> 56) << (8u * j);
     return m;
+}
+
+// The high bit of each byte of `x` that is `c`.
+UKL_INLINE uint64_t ukl_swar_eq(uint64_t x, uint32_t c) { return ukl_b64_nonzero_high(x ^ ((uint64_t)(c & 255u) * UKL_B64_ONES)) ^ UKL_B64_HIGH; }
+
+// The high bit of each byte of `x` below `c` (at most 0x80) among those below 0x80.
+UKL_INLINE uint64_t ukl_swar_lt7(uint64_t x, uint32_t c)
+{
+    return ~((((x & UKL_B64_LOW7) + (uint64_t)(0x80u - c) * UKL_B64_ONES)) | x) & UKL_B64_HIGH;
+}
+
+// The high bit of each byte of `x` from `a` to `b`, both below 0x80 or both from it.
+UKL_INLINE uint64_t ukl_swar_in(uint64_t x, uint32_t a, uint32_t b)
+{
+    uint32_t h = a & 0x80u;
+    uint64_t y = x ^ ((uint64_t)h * UKL_B64_ONES);
+    return ukl_swar_lt7(y, b + 1u - h) & ~ukl_swar_lt7(y, a - h);
 }
 
 // Bit `i`: byte `i` is `x`.
@@ -230,8 +245,24 @@ UKL_INLINE uint64_t ukl_b64_nonzero(UklB64 a)
 }
 
 // The 32 bytes at `p`: the bits of the bytes that are `x` (`*a`) and of those that are `y` (`*b`) (`s::marks32`).
+// A word's bytes that are `x`: each one's high bit, exactly (no borrow from the byte below).
+UKL_INLINE uint32_t ukl_w32_eq_high(uint32_t w, uint32_t x)
+{
+    uint32_t t = w ^ (x * 0x01010101u);
+    return ~(((t & 0x7f7f7f7fu) + 0x7f7f7f7fu) | t | 0x7f7f7f7fu);
+}
+
+// A word's bytes' high bits as 4 bits, bit `i` byte `i`'s.
+UKL_INLINE uint32_t ukl_w32_gather_high(uint32_t h) { return (((h >> 7) * 0x00204081u) >> 21) & 15u; }
+
+// Read as 9 aligned words, 4 bytes compared at a time, where not Metal: on the GB10 a lane's 32 loads of a byte each
+// touched up to 32 sectors a SIMD group, the lanes at their own places, and the words took the token pass from 8.3 to
+// 7.7 ms (CUDA faults on an unaligned word; the sources are padded past their end). Metal keeps the bytes: its
+// compiler's loop was faster than the words' shifts on the M1 Max (11.9 ms against 12.6), and an unaligned word reads
+// the wrong bytes there (decision 0656).
 UKL_INLINE void ukl_b32_marks(UKL_GLOBAL const uint8_t* p, uint32_t x, uint32_t y, UKL_PRIVATE uint32_t* a, UKL_PRIVATE uint32_t* b)
 {
+#if defined(__METAL_VERSION__)
     uint32_t ma = 0u, mb = 0u;
     for (uint32_t i = 0u; i < 32u; i++) {
         ma |= (uint32_t)(p[i] == x) << i;
@@ -239,4 +270,18 @@ UKL_INLINE void ukl_b32_marks(UKL_GLOBAL const uint8_t* p, uint32_t x, uint32_t 
     }
     *a = ma;
     *b = mb;
+#else
+    uint32_t o = (uint32_t)((uint64_t)p & 3u), s = o * 8u;
+    UKL_GLOBAL const uint32_t* w = (UKL_GLOBAL const uint32_t*)(p - o);
+    uint32_t ma = 0u, mb = 0u, cur = w[0];
+    for (uint32_t k = 0u; k < 8u; k++) {
+        uint32_t nxt = w[k + 1u];
+        uint32_t v = s == 0u ? cur : (cur >> s) | (nxt << (32u - s));
+        ma |= ukl_w32_gather_high(ukl_w32_eq_high(v, x)) << (4u * k);
+        mb |= ukl_w32_gather_high(ukl_w32_eq_high(v, y)) << (4u * k);
+        cur = nxt;
+    }
+    *a = ma;
+    *b = mb;
+#endif
 }

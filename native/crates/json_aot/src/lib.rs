@@ -13,21 +13,23 @@ mod tier1;
 #[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables, unused_assignments)]
 mod tier2;
 
-pub use tier1::{Carries, LANES, Lexed, PADDING, TYPE_NAMES, TYPES, Typed, entries, entries_in, lane_carries, lane_of, lex, lex_chunked, lex_typed, lex_typed_in, stage1_ends_best, stage1_from_best};
+pub use tier1::{Carries, LANES, LANE_ESCAPED, LANE_INSIDE, Lexed, PADDING, Rec, BEARS, LONG, SLOTS, SUM_K, SUM_W, TYPE_NAMES, TYPES, Typed, lane_carries, lane_of, Counted, lex, lex_chunked, lex_count, lex_typed, lex_typed_in, stage1_from_best, stage1_sum_best, sum_merge, sum_unit, w16, w32, w64};
 /// The code table tier 2's numbers are of: each number's kind, field and supertypes.
 pub use tier2::{ENTRIES, WIDTHS};
 /// The names of `ENTRIES`' kinds and fields, by id (the generator's ids).
 pub use tier2::{FIELD_NAMES, KIND_NAMES};
+/// The number's check and its automaton (`bitlex_check_rust`), and the string's piece: the long pass walks a long
+/// token's pieces by them.
+pub use tier2::{BRACKET, BRACKET_BITS, LONG_SUM_WORDS, NUMBER_FINAL, check_number, number_step, string_piece};
 /// Tier 1's passes as UKL, printed from its Rust (decision 0726; `bitlex_lex_rust::ukl`, held by `json_rust_is_current`):
-/// kernels `json_t1_ends` and `json_t1_from`.
+/// kernels `json_t1_sum` and `json_t1_write`, its two phases (`<ukl/lex_run.h>`).
 pub const TIER1_UKL: &str = include_str!("tier1.uglykl");
-/// Tier 2's passes as UKL, printed from its Rust (decision 0726): kernels `json_t2_tokens` and `json_t2_write`.
+/// Tier 2's passes as UKL, printed from its Rust (decision 0726): kernel `json_t2_tokens`.
 pub const TIER2_UKL: &str = include_str!("tier2.uglykl");
 
-/// Tier 2 from the middle (decision 0726): the walk from any place, the bracket scan, and the three passes over chunks
-/// of records.
+/// Tier 2 from the middle (decision 0726): the walk from any place.
 pub mod middle {
-    pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, Kinds, NONE, Out, RETS, ROOT, SEPS, Shadow, Span, Stop, TOKEN_FIRSTS, Token, Touch, Word, chunk_starts, depths, down, each, entries, in_order, kinds, parse_middle, run_range, scan, serial_entries, span, token_at, tokens, tree_of, write_range, Order, run_step, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH};
+    pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, NONE, Out, RETS, ROOT, Stop, TOKEN_FIRSTS, Token, each, in_order, Order, token_at, tokens, run_step, write_step, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH};
 }
 
 /// The tape of `buf[..n]` into `w` (a format 16 writer of a language whose table is `ENTRIES`), or the byte the parser

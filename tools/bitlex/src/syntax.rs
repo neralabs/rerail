@@ -1023,6 +1023,10 @@ pub enum Stmt {
     /// the stream: no class, `~` or token has them, the stream's first byte is the one after
     /// them, and positions stay the file's.
     Prefix(Vec<u8>),
+    /// `long N`: a record whose next record starts more than `N` bytes after it (or the file's end, where none
+    /// follows) has its token walked apart from the others, in pieces that a GPU's threads walk together. A size
+    /// from which a token's walk is shared out: no meaning for the language, and none of the code's shape.
+    Long(u32),
     Error(String, Expr),
     /// `error "WHY" by tokens when E`: an error whose bytes are the ones the token loop refuses
     /// at (decision 0177): a first byte no token begins with, a reader's region open at the
@@ -3420,6 +3424,13 @@ impl P {
                 if by_tokens { Stmt::TokenError(m, self.expr()?) } else { Stmt::Error(m, self.expr()?) }
             }
             "skip" => Stmt::Skip(self.expr()?),
+            "long" => {
+                let n = self.int()?;
+                if !(16..=1 << 24).contains(&n) {
+                    return self.err("`long` from 16 bytes to 16 MB");
+                }
+                Stmt::Long(n as u32)
+            }
             "prefix" => {
                 let items = self.class_items()?;
                 if items.len() > 8 || items.iter().any(|&(lo, hi)| lo != hi || hi > 0xff) {
@@ -4012,6 +4023,16 @@ impl P {
         Ok(m)
     }
 }
+
+/// The size from which a token is long (`Stmt::Long`): the program's, else `DEFAULT_LONG`.
+pub fn long_of(stmts: &[Stmt]) -> u32 {
+    stmts.iter().rev().find_map(|s| if let Stmt::Long(n) = s { Some(*n) } else { None }).unwrap_or(DEFAULT_LONG)
+}
+/// The size from which a token is long where a program says none (`long_of`). The token pass walks a token a thread,
+/// the long pass in pieces of a chunk, its records a thread each where they are short: 20 MB of 512-byte strings left
+/// to the token pass took it 0.49 ms on the GB10, 0.81 on the M3, 1.09 on the M1 Max, against 0.16-0.21 in the long
+/// pass; 128-byte strings took both alike (0.27-0.32 ms), ordinary JSON neither more.
+pub const DEFAULT_LONG: u32 = 256;
 
 /// The prefix a program declares (`Stmt::Prefix`), if any; and an error where it has two, or a
 /// construct whose meaning reads bytes or positions past the stream's cleaning: a machine,

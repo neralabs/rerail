@@ -73,6 +73,29 @@ pub struct Input<'a> {
     /// The mark bits tier 2 as one loop reads of a record's code, where it is written: where the loop reads the bytes,
     /// tier 1 writes no other token mark (decision 0623).
     pub tier2_reads: Option<u32>,
+    /// The language's line terminators (decision 0612): tier 1 counts and writes their ends, the tape's line index.
+    pub terminators: Option<rerail_tape_format::newlines::Terminators>,
+}
+
+/// The test that a candidate line end (one of `t`'s `last_bytes`, at `o`, the bytes padded past `n`) ends one of its
+/// terminators (`Terminators::ends_at`), as Rust the UKL printer takes: a `\r` not before a `\n`, U+2028's and U+2029's
+/// last bytes after `E2 80`, U+0085's after `C2`; a `\n` or a form feed alone. Empty where every candidate ends one.
+fn ends_test(t: rerail_tape_format::newlines::Terminators) -> String {
+    let mut any = Vec::new();
+    for &b in t.last_bytes() {
+        any.push(match b {
+            b'\n' | 0x0c => format!("src[o] == {b:#04x}"),
+            b'\r' => "src[o] == 0x0d && src[o + 1] != 0x0a".into(),
+            0xa8 | 0xa9 => format!("src[o] == {b:#04x} && o >= 2 && src[o - 1] == 0x80 && src[o - 2] == 0xe2"),
+            0x85 => "src[o] == 0x85 && o >= 1 && src[o - 1] == 0xc2".into(),
+            _ => unreachable!("a terminator's last byte"),
+        });
+    }
+    if t.last_bytes() == b"\n" {
+        String::new()
+    } else {
+        format!(" && ({})", any.iter().map(|x| format!("({x})")).collect::<Vec<_>>().join(" || "))
+    }
 }
 
 /// What the token loop knows of a mask at a byte: never, always, or a test there, as code.
@@ -941,6 +964,57 @@ fn show_in(e: &Expr) -> String {
     }
 }
 
+/// The word a mask's code is written in: stage 1's `u64`, or a warp lane's `M` (decision 0726: `M::BITS` bytes a lane,
+/// 16, 32 or 64; `rerail_simd8::lane16` and the like), one text at every width.
+#[derive(Clone, Copy)]
+enum Word {
+    U64,
+    Lane,
+}
+
+impl Word {
+    /// Its type.
+    fn ty(self) -> &'static str {
+        match self {
+            Word::U64 => "u64",
+            Word::Lane => "M",
+        }
+    }
+
+    /// Its top bit's place: a carry out's shift.
+    fn top(self) -> &'static str {
+        match self {
+            Word::U64 => "63",
+            Word::Lane => "(M::BITS - 1)",
+        }
+    }
+
+    /// Its bits less `k`: the shift that brings a word's last `k` bits to its first.
+    fn less(self, k: u32) -> String {
+        match self {
+            Word::U64 => (64 - k).to_string(),
+            Word::Lane => format!("(M::BITS - {k})"),
+        }
+    }
+
+    /// The constant `c` as a word (a lane's: `c` truncated to its bits; a shift by `k` past them is the passes' error at
+    /// build time, as a `prev` of more bytes than a lane has).
+    fn of(self, c: &str) -> String {
+        match self {
+            Word::U64 => c.to_owned(),
+            Word::Lane => format!("({}u64 as M)", c.trim_end_matches("u64")),
+        }
+    }
+
+    /// `x`'s prefix XOR in place, its lines at `pad`: each bit the parity of its own and those below it.
+    fn prefix_xor(self, x: &str, pad: &str) -> String {
+        match self {
+            Word::U64 => [1, 2, 4, 8, 16, 32].iter().map(|k| format!("{pad}{x} ^= {x} << {k};\n")).collect(),
+            Word::Lane => format!("{pad}let mut k = 1;\n{pad}while k < M::BITS {{\n{pad}    {x} ^= {x} << k;\n{pad}    k *= 2;\n{pad}}}\n"),
+        }
+    }
+}
+
 /// A mask of stage 1 (`Gen::stage1`), the one pass over the blocks: its word at block `q`, from its
 /// operands' words there.
 struct Node {
@@ -952,6 +1026,8 @@ struct Node {
     /// Its word at block `q`, as code: `lv` is the block's bits in the file, an operand's word its
     /// ring's at `q` (`q + 1` for a `next`).
     code: String,
+    /// Its code in a warp lane's word (`Word::Lane`): `code` with the word's width `M::BITS`, not 64.
+    wide: String,
     /// The blocks it is behind the classes: a `next` reads its operand's block after, so it is one
     /// block behind it.
     lag: u32,
@@ -1593,6 +1669,9 @@ struct Gen<'a> {
     /// The tokens' starts in simdjson's stage 1 (with `index`): each token's kind and the mask of its starts, its
     /// records' type (decision 0726: `lex_typed` writes the records of each type apart).
     types: Vec<(String, usize, Expr)>,
+    /// Each type's: whether its records bear tokens, the token pass's to check and write (not a `pair empty` token's,
+    /// whose byte is all it is): the masks' shape's tokens are theirs alone, dense, in record order.
+    bears: Vec<bool>,
     /// What stage 1 writes from each block's bits: the records' mask and each error ORed (`sinks`), where none holds
     /// at the padding's byte past the end, its masks need not be the file's bits (`lv`).
     outputs: Vec<Expr>,
@@ -1924,8 +2003,15 @@ impl Gen<'_> {
 
     /// A stage-1 mask of its own, `name`'s, with its word's code and lag.
     fn push_node(&mut self, key: String, name: String, what: String, code: String, lag: u32, carry: bool) -> usize {
+        let wide = code.clone();
+        self.push_node_wide(key, name, what, code, wide, lag, carry)
+    }
+
+    /// `push_node` of a mask whose code differs in a warp lane's word: `wide` its code there.
+    #[allow(clippy::too_many_arguments)]
+    fn push_node_wide(&mut self, key: String, name: String, what: String, code: String, wide: String, lag: u32, carry: bool) -> usize {
         let id = self.nodes.len();
-        self.nodes.push(Node { name, what, code, lag, kept: false, carry, class: None, also: Vec::new(), expr: None });
+        self.nodes.push(Node { name, what, code, wide, lag, kept: false, carry, class: None, also: Vec::new(), expr: None });
         self.node_of.insert(key, id);
         id
     }
@@ -2027,8 +2113,9 @@ impl Gen<'_> {
                     let (s, x) = (self.ring(s, "q"), self.ring(x, "q"));
                     // From each byte of `s` up to, not including, the next of `e`: one add, its carry
                     // the next block's.
-                    let code = format!("{{\n        let (s, e) = ({s}, {x});\n        let b = !e | s;\n        let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n        let f = s | (!e & into);\n        c_{name} = f >> 63;\n        f & lv\n    }}");
-                    return Ok(self.push_node(key, name, what, code, lag, true));
+                    let code = |w: Word| format!("{{\n        let (s, e) = ({s}, {x});\n        let b = !e | s;\n        let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n        let f = s | (!e & into);\n        c_{name} = f >> {};\n        f & lv\n    }}", w.top());
+                    let (code, wide) = (code(Word::U64), code(Word::Lane));
+                    return Ok(self.push_node_wide(key, name, what, code, wide, lag, true));
                 }
                 // `escaped_from(b, o)`: a field's write in a region token, read only by the field's windows
                 // (`field_on`, which knows the token's opener, and reads the run from after it). Its stage 1 mask, for
@@ -2039,17 +2126,19 @@ impl Gen<'_> {
                     let lag = self.nodes[a].lag;
                     let a = self.ring(a, "q");
                     // simdjson's escaped bytes: each byte after an odd run, one carry bit.
-                    let code = format!("{{\n        const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;\n        let bs = {a};\n        let potential = bs & !c_{name};\n        let series = ((potential << 1) | ODD).wrapping_sub(potential);\n        let escape_and_terminal = series ^ ODD;\n        let escaped = escape_and_terminal ^ (bs | c_{name});\n        c_{name} = (escape_and_terminal & bs) >> 63;\n        escaped & lv\n    }}");
-                    return Ok(self.push_node(key, name, what, code, lag, true));
+                    let code = |w: Word| format!("{{\n        const ODD: {} = {};\n        let bs = {a};\n        let potential = bs & !c_{name};\n        let series = ((potential << 1) | ODD).wrapping_sub(potential);\n        let escape_and_terminal = series ^ ODD;\n        let escaped = escape_and_terminal ^ (bs | c_{name});\n        c_{name} = (escape_and_terminal & bs) >> {};\n        escaped & lv\n    }}", w.ty(), w.of("0xaaaa_aaaa_aaaa_aaaa"), w.top());
+                    let (code, wide) = (code(Word::U64), code(Word::Lane));
+                    return Ok(self.push_node_wide(key, name, what, code, wide, lag, true));
                 }
                 "toggle" => {
                     let a = self.node(ea(0)?)?;
                     let lag = self.nodes[a].lag;
                     let a = self.ring(a, "q");
                     // Each byte's parity of `a`'s bits up to it, the block before's carried (simdjson's `prefix_xor`).
-                    let code = format!("{{\n        let mut x = {a};\n        x ^= x << 1;\n        x ^= x << 2;\n        x ^= x << 4;\n        x ^= x << 8;\n        x ^= x << 16;\n        x ^= x << 32;\n        let x = x ^ 0u64.wrapping_sub(c_{name});\n        c_{name} = x >> 63;\n        x & lv\n    }}");
+                    let code = |w: Word| format!("{{\n        let mut x = {a};\n{}        let x = x ^ {}.wrapping_sub(c_{name});\n        c_{name} = x >> {};\n        x & lv\n    }}", w.prefix_xor("x", "        "), w.of("0u64"), w.top());
                     let operand = ea(0)?.clone();
-                    let id = self.push_node(key, name, what, code, lag, true);
+                    let (code, wide) = (code(Word::U64), code(Word::Lane));
+                    let id = self.push_node_wide(key, name, what, code, wide, lag, true);
                     self.toggles.insert(id, operand);
                     return Ok(id);
                 }
@@ -2057,19 +2146,21 @@ impl Gen<'_> {
                     let Some(Arg::S(t)) = args.first() else { return Err("tier 1 as Rust: `text` needs a string".into()) };
                     // Its first byte here, each later one `k` bytes on.
                     let mut terms = Vec::new();
+                    let mut wide = Vec::new();
                     for (k, &c) in t.iter().enumerate() {
                         let b = self.byte_node(c);
-                        terms.push(if k == 0 { self.ring(b, "q") } else { self.shifted(b, "next", k as u32) });
+                        terms.push(if k == 0 { self.ring(b, "q") } else { self.shifted(b, "next", k as u32, Word::U64) });
+                        wide.push(if k == 0 { self.ring(b, "q") } else { self.shifted(b, "next", k as u32, Word::Lane) });
                     }
                     let lag = u32::from(t.len() > 1);
-                    let code = format!("{} & lv", terms.join(" & "));
-                    return Ok(self.push_node(key, name, what, code, lag, false));
+                    let (code, wide) = (format!("{} & lv", terms.join(" & ")), format!("{} & lv", wide.join(" & ")));
+                    return Ok(self.push_node_wide(key, name, what, code, wide, lag, false));
                 }
                 _ => {}
             }
         }
-        let (code, lag) = self.pass_word(e)?;
-        Ok(self.push_node(key, name, what, code, lag, false))
+        let ((code, wide), lag) = self.pass_word(e)?;
+        Ok(self.push_node_wide(key, name, what, code, wide, lag, false))
     }
 
     /// Mask `id`'s word at block `at`.
@@ -2079,38 +2170,40 @@ impl Gen<'_> {
 
     /// `prev(id, k)` or `next(id, k)`'s word at block `q`: its own shifted, and the bits from the
     /// block before or after.
-    fn shifted(&self, id: usize, f: &str, k: u32) -> String {
+    fn shifted(&self, id: usize, f: &str, k: u32, w: Word) -> String {
         if f == "prev" {
-            format!("({} << {k} | {} >> {})", self.ring(id, "q"), self.ring(id, "(q + RING - 1)"), 64 - k)
+            format!("({} << {k} | {} >> {})", self.ring(id, "q"), self.ring(id, "(q + RING - 1)"), w.less(k))
         } else {
-            format!("({} >> {k} | {} << {})", self.ring(id, "q"), self.ring(id, "(q + 1)"), 64 - k)
+            format!("({} >> {k} | {} << {})", self.ring(id, "q"), self.ring(id, "(q + 1)"), w.less(k))
         }
     }
 
-    /// `e`'s word at block `q` in stage 1, and its lag.
-    fn pass_word(&mut self, e: &Expr) -> Result<(String, u32), String> {
+    /// `e`'s word at block `q` in stage 1, and in a warp lane's word (`Word::Lane`), and its lag.
+    fn pass_word(&mut self, e: &Expr) -> Result<((String, String), u32), String> {
+        let both = |w: String| (w.clone(), w);
         Ok(match e {
             Expr::Name(_) => {
                 let id = self.node(e)?;
-                (self.ring(id, "q"), self.nodes[id].lag)
+                (both(self.ring(id, "q")), self.nodes[id].lag)
             }
-            Expr::Empty => ("0".to_owned(), 0),
+            Expr::Empty => (both("0".to_owned()), 0),
             Expr::Not(a) => {
-                let (w, l) = self.pass_word(a)?;
-                (if matches!(**a, Expr::And(..)) || matches!(**a, Expr::Not(_)) { format!("!({w}) & lv") } else { format!("!{w} & lv") }, l)
+                let ((w, v), l) = self.pass_word(a)?;
+                let not = |w: String| if matches!(**a, Expr::And(..)) || matches!(**a, Expr::Not(_)) { format!("!({w}) & lv") } else { format!("!{w} & lv") };
+                ((not(w), not(v)), l)
             }
             Expr::And(a, b) => {
-                let ((x, l), (y, m)) = (self.pass_word(a)?, self.pass_word(b)?);
+                let (((x, xv), l), ((y, yv), m)) = (self.pass_word(a)?, self.pass_word(b)?);
                 let p = |w: String, e: &Expr| if matches!(e, Expr::Not(_)) { format!("({w})") } else { w };
-                (format!("{} & {}", p(x, a), p(y, b)), l.max(m))
+                ((format!("{} & {}", p(x, a), p(y, b)), format!("{} & {}", p(xv, a), p(yv, b))), l.max(m))
             }
             Expr::Or(a, b) => {
-                let ((x, l), (y, m)) = (self.pass_word(a)?, self.pass_word(b)?);
-                (format!("({x} | {y})"), l.max(m))
+                let (((x, xv), l), ((y, yv), m)) = (self.pass_word(a)?, self.pass_word(b)?);
+                ((format!("({x} | {y})"), format!("({xv} | {yv})")), l.max(m))
             }
             Expr::Xor(a, b) => {
-                let ((x, l), (y, m)) = (self.pass_word(a)?, self.pass_word(b)?);
-                (format!("({x} ^ {y})"), l.max(m))
+                let (((x, xv), l), ((y, yv), m)) = (self.pass_word(a)?, self.pass_word(b)?);
+                ((format!("({x} ^ {y})"), format!("({xv} ^ {yv})")), l.max(m))
             }
             Expr::Call(f, args) if f == "prev" || f == "next" => {
                 let Some(Arg::E(a)) = args.first() else { return Err(format!("tier 1 as Rust: `{f}` needs a mask")) };
@@ -2121,12 +2214,13 @@ impl Gen<'_> {
                 };
                 let id = self.node(a)?;
                 let l = self.nodes[id].lag;
+                let (w, v) = (self.shifted(id, f, k, Word::U64), self.shifted(id, f, k, Word::Lane));
                 // A `prev` takes bits from the block before, so past the file's end it holds there too.
-                if f == "prev" { (format!("{} & lv", self.shifted(id, f, k)), l) } else { (self.shifted(id, f, k), l + 1) }
+                if f == "prev" { ((format!("{w} & lv"), format!("{v} & lv")), l) } else { ((w, v), l + 1) }
             }
             Expr::Call(f, _) if matches!(f.as_str(), "fill" | "escaped" | "escaped_from" | "text" | "toggle") => {
                 let id = self.node(e)?;
-                (self.ring(id, "q"), self.nodes[id].lag)
+                (both(self.ring(id, "q")), self.nodes[id].lag)
             }
             Expr::Call(f, _) => return Err(format!("tier 1 as Rust: `{f}` is not written yet")),
             Expr::Test { .. } => return Err(format!("tier 1 as Rust: `{}` is not written yet", show(e))),
@@ -2487,12 +2581,12 @@ impl Gen<'_> {
     /// Stage 1 from the middle of a file (the design page "Lexing From the Middle"), in two passes over chunks of blocks,
     /// each chunk on its own (`lex_chunked`):
     ///
-    /// 1. `stage1_ends`: a chunk's end from every entry state at once (`LANES`, each value of the carries). A line no
-    ///    carry reaches is the bytes' alone and runs once a block; a line a carry reaches runs once a lane. Nothing but
-    ///    the carries is written, so the compiler keeps only their lines. A lane whose carries are an earlier lane's at
-    ///    a block's end stops: its end is that lane's.
-    /// 2. `stage1_from`: with each chunk's entry known from the ends before it, the chunk's records from that entry, as
-    ///    `stage1`'s, written once.
+    /// 1. `stage1_sum`: a chunk's end and its counts (records, each type's, newlines) from every entry state at once
+    ///    (`LANES`, each value of the carries): stage 1's superposition. A line no carry reaches is the bytes' alone and
+    ///    runs once a block; a line a carry reaches runs once a lane. A lane whose carries are an earlier lane's at a
+    ///    block's end stops: from there it is that lane. Their prefix sum (`sum_merge`) gives each chunk its one entry
+    ///    and its first places.
+    /// 2. `stage1_from`: from each chunk's entry, the chunk's records, as `stage1`'s, written at their places.
     ///
     /// Empty where stage 1 is not of the shape this writes (a stage behind the classes, a mask kept, a state of more
     /// than the carries).
@@ -2553,23 +2647,6 @@ impl Gen<'_> {
         if carries.is_empty() || carries.len() > 4 {
             return String::new();
         }
-        // The carries each line reads, through the lines before it.
-        let mut reach: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
-        for i in (0..self.nodes.len()).filter(|&i| live[i]) {
-            let mut r: Vec<usize> = ring_reads(&codes[i], &by_name).iter().flat_map(|(x, _)| reach[*x].clone()).collect();
-            if self.nodes[i].carry {
-                r.push(i);
-            }
-            r.sort_unstable();
-            r.dedup();
-            reach[i] = r;
-        }
-        // A toggle no other carry reads: its end from entry 1 is its end from entry 0, inverted (a toggle is its
-        // operand's prefix xor, then its entry xored in), and nothing else depends on its entry. Pass 1 runs it from 0
-        // alone.
-        let free: Vec<bool> = (0..self.nodes.len()).map(|i| self.nodes[i].carry && self.toggles.contains_key(&i) && (0..self.nodes.len()).all(|j| j == i || !self.nodes[j].carry || !reach[j].contains(&i))).collect();
-        let run: Vec<&str> = (0..self.nodes.len()).filter(|&i| live[i] && self.nodes[i].carry && !free[i]).map(|i| self.nodes[i].name.as_str()).collect();
-        let free_names: Vec<&str> = (0..self.nodes.len()).filter(|&i| live[i] && free[i]).map(|i| self.nodes[i].name.as_str()).collect();
         // A lane's line in pass 1: each carry its lane's word.
         let lane_code = |code: &str| -> String {
             let mut out = String::new();
@@ -2624,51 +2701,92 @@ impl Gen<'_> {
         };
         let mut out = String::new();
         let fields: String = carries.iter().map(|c| format!("    pub {c}: u64,\n")).collect();
+        // The long pass's reading of a lane (a chunk's entry): the bit of the carry that is a byte's escape
+        // (`escaped(B)`), and of the one that is a region's inside (`toggle(Q)`), where one carry is each (else 0).
+        let carry_of = |f: &str| -> u32 {
+            let ks: Vec<usize> = (0..self.nodes.len())
+                .filter(|&i| live[i] && self.nodes[i].carry)
+                .enumerate()
+                .filter(|(_, i)| matches!(&self.nodes[*i].expr, Some(Expr::Call(g, _)) if g == f))
+                .map(|(k, _)| k)
+                .collect();
+            if let [k] = ks.as_slice() { 1 << k } else { 0 }
+        };
         let _ = write!(
             out,
-            "/// A chunk's entry or end state: each carry stage 1 holds from block to block, 0 or 1.\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub struct Carries {{\n{fields}}}\n\n/// The lanes `stage1_ends` runs at once: one for each value of the carries.\npub const LANES: usize = {};\n\n/// Lane `l`'s entry: carry `k` is bit `k` of `l`.\npub fn lane_carries(l: usize) -> Carries {{\n    Carries {{\n{}    }}\n}}\n\n/// The lane whose entry is `c`.\npub fn lane_of(c: Carries) -> usize {{\n    {}\n}}\n\n",
+            "/// A lane's carries as the long pass reads a chunk's entry: the bit of its byte's escape (`escaped`), and of its\n/// region's inside (`toggle`); 0 where no one carry is it.\npub const LANE_ESCAPED: u32 = {};\npub const LANE_INSIDE: u32 = {};\n\n",
+            carry_of("escaped"),
+            carry_of("toggle")
+        );
+        let _ = write!(
+            out,
+            "/// A chunk's entry or end state: each carry stage 1 holds from block to block, 0 or 1.\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub struct Carries {{\n{fields}}}\n\n/// The lanes `stage1_sum` runs at once: one for each value of the carries.\npub const LANES: usize = {};\n\n/// Lane `l`'s entry: carry `k` is bit `k` of `l`.\npub fn lane_carries(l: usize) -> Carries {{\n    Carries {{\n{}    }}\n}}\n\n/// The lane whose entry is `c`.\npub fn lane_of(c: Carries) -> usize {{\n    {}\n}}\n\n",
             1usize << carries.len(),
             carries.iter().enumerate().map(|(k, c)| format!("        {c}: (l >> {k} & 1) as u64,\n")).collect::<String>(),
             carries.iter().enumerate().map(|(k, c)| format!("(c.{c} as usize) << {k}")).collect::<Vec<_>>().join(" | ")
         );
-        // Pass 1.
+        // Pass 1: from every entry at once, its end and its counts (stage 1's superposition).
+        let nt = self.types.len();
+        let sk = nt + 2;
+        let nl = 1usize << carries.len();
+        let terms = self.x.terminators.map(|t| (t.last_bytes().iter().map(|b| format!("s::eq_mask(v, {b:#04x})")).collect::<Vec<_>>().join(" | "), ends_test(t)));
         let _ = writeln!(
             out,
-            "/// Pass 1 over blocks `from..to`: each entry's end (entry `l` is `lane_carries(l)`). The block before is read for the\n/// words of the bytes alone it leaves the chunk; each block's lines of the bytes run once, its lines of the carries once\n/// a lane, and a lane whose carries are an earlier lane's at a block's end stops there, its end that lane's. A lane a\n/// value of the carries other than the toggles no other carry reads ({}): those run from 0, and an entry of 1 ends\n/// inverted.\n#[inline(always)]\nunsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] {{\n    const RUN: usize = {};",
-            if free_names.is_empty() { "none".to_owned() } else { free_names.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ") },
-            1usize << run.len()
+            "/// Pass 1 over blocks `from..to`, from every entry at once (entry `l` is `lane_carries(l)`): each entry's end, and its\n/// records, each type's and its newlines counted at `cnt[l * SUM_K..]` (`stage1_from`'s counts from that entry). The\n/// block before is read for the words of the bytes alone it leaves the chunk; each block's lines of the bytes run once,\n/// its lines of the carries once a lane. A lane whose carries are an earlier lane's at a block's end stops there: its\n/// end is that lane's, and its counts that lane's past there plus its own before.\n#[inline(always)]\nunsafe fn stage1_sum(src: &[u8], n: usize, from: usize, to: usize, cnt: &mut [usize; {}]) -> [Carries; LANES] {{\n    const RUN: usize = {nl};\n    const K: usize = {sk};",
+            nl * sk
         );
         head(&mut out);
         for c in &carries {
             let _ = writeln!(out, "    let mut c_{c} = [0u64; RUN];");
         }
-        let _ = writeln!(out, "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];", run.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as u64;\n")).collect::<String>());
+        let _ = writeln!(
+            out,
+            "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    // Each lane's met lane's counts when it met it.\n    let mut at_met = [0usize; {}];\n    for x in 0..RUN * K {{\n        cnt[x] = 0;\n        at_met[x] = 0;\n    }}\n    let mut nl = 0usize;",
+            carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as u64;\n")).collect::<String>(),
+            nl * sk
+        );
         load(&mut out);
         for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i]) {
             line(i, true, &mut out, "        ");
         }
-        out.push_str("        if warm {\n            continue;\n        }\n        for l in 0..RUN {\n            if met[l].is_some() {\n                continue;\n            }\n");
+        out.push_str("        if warm {\n            continue;\n        }\n");
+        if let Some((cand, keep)) = &terms {
+            let _ = writeln!(out, "        // The line ends (decision 0612): each terminator's last byte, the bytes' alone.\n        let mut nlm = {cand};\n        while nlm != 0 {{\n            let o = {off} + nlm.trailing_zeros() as usize;\n            nlm &= nlm - 1;\n            if o < n{keep} {{\n                nl += 1;\n            }}\n        }}");
+        }
+        out.push_str("        for l in 0..RUN {\n            if met[l].is_some() {\n                continue;\n            }\n");
         for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i]) {
             line(i, true, &mut out, "            ");
         }
-        let same: Vec<String> = carries.iter().map(|c| format!("c_{c}[k] == c_{c}[l]")).collect();
-        let lane_bits: Vec<String> = carries.iter().enumerate().filter(|(_, c)| run.contains(c)).map(|(k, _)| k).enumerate().map(|(r, k)| format!("(l >> {k} & 1) << {r}")).collect();
+        let _ = writeln!(out, "            cnt[l * K] += v_{}.count_ones() as usize;", self.nodes[index].name);
+        for (t, &(_, ti, _)) in self.types.iter().enumerate() {
+            let _ = writeln!(out, "            cnt[l * K + {}] += v_{}.count_ones() as usize;", t + 1, self.nodes[ti].name);
+        }
+        let same: Vec<String> = carries.iter().map(|c| format!("c_{c}[j] == c_{c}[l]")).collect();
         let _ = writeln!(
             out,
-            "        }}\n        // A lane whose carries are an earlier lane's: its end is that lane's.\n        for l in 1..RUN {{\n            if met[l].is_none() {{\n                met[l] = (0..l).find(|&k| met[k].is_none() && {});\n            }}\n        }}\n    }}\n    core::array::from_fn(|l| {{\n        let e = lane_carries(l);\n        let mut k = {};\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n\nrerail_simd8::kernel! {{\n    pub fn stage1_ends_best(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] = stage1_ends, on stage1_ends_on;\n}}\n",
+            "        }}\n        // A lane whose carries are an earlier lane's: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        at_met[l * K + x] = cnt[j * K + x];\n                    }}\n                }}\n            }}\n        }}\n    }}\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x] + cnt[j * K + x] - at_met[l * K + x];\n                }}\n            }}\n        }}\n    }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        let mut k = l;\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n",
             same.join(" && "),
-            if lane_bits.is_empty() { "0".to_owned() } else { lane_bits.join(" | ") },
-            carries.iter().map(|c| if free_names.contains(c) { format!("            {c}: c_{c}[k] ^ e.{c},\n") } else { format!("            {c}: c_{c}[k],\n") }).collect::<String>()
+            carries.iter().map(|c| format!("            {c}: c_{c}[k],\n")).collect::<String>()
+        );
+        let _ = writeln!(out, "rerail_simd8::kernel! {{\n    pub fn stage1_sum_best(src: &[u8], n: usize, from: usize, to: usize, cnt: &mut [usize; {}]) -> [Carries; LANES] = stage1_sum, on stage1_sum_on;\n}}\n", nl * sk);
+        // The chunks' sums as records, and their merge: the prefix sum that resolves the superposition.
+        let _ = writeln!(
+            out,
+            "/// The counts a lane: the records, each type's, the newlines.\npub const SUM_K: usize = {sk};\n/// A chunk's sum as words (`stage1_sum`'s): each entry lane's end lane, then each lane's counts (`SUM_K`).\npub const SUM_W: usize = {};\n\npub type Rec = u32;\n\n/// The sum that is `a` then `b`: lane `l` ends at `b`'s end of `a`'s, its counts `a`'s and then `b`'s from there.\n///\n/// # Safety\n/// `out` has room for `SUM_W` words, apart from `a` and `b`.\npub unsafe fn sum_merge(a: &[Rec], b: &[Rec], out: *mut Rec) {{\n    for l in 0..LANES {{\n        let m = a[l] as usize;\n        unsafe {{ *out.add(l) = b[m] }};\n        for x in 0..SUM_K {{\n            unsafe {{ *out.add(LANES + l * SUM_K + x) = a[LANES + l * SUM_K + x] + b[LANES + m * SUM_K + x] }};\n        }}\n    }}\n}}\n\n/// The sum of no blocks: each lane its own end, no counts.\n///\n/// # Safety\n/// `out` has room for `SUM_W` words.\npub unsafe fn sum_unit(out: *mut Rec) {{\n    for l in 0..LANES {{\n        unsafe {{ *out.add(l) = l as u32 }};\n        for x in 0..SUM_K {{\n            unsafe {{ *out.add(LANES + l * SUM_K + x) = 0 }};\n        }}\n    }}\n}}\n",
+            nl * (1 + sk)
         );
         // Pass 2.
-        let nt = self.types.len();
         let _ = writeln!(
             out,
-            "/// The records' types: the grammar's tokens, each a mask of its starts (decision 0726).\npub const TYPES: usize = {nt};\npub const TYPE_NAMES: [&str; TYPES] = [{}];\n",
-            self.types.iter().map(|(k, _, _)| format!("{k:?}")).collect::<Vec<_>>().join(", ")
+            "/// The records' types: the grammar's tokens, each a mask of its starts (decision 0726).\npub const TYPES: usize = {nt};\npub const TYPE_NAMES: [&str; TYPES] = [{}];\n/// Each type's: whether its records bear tokens (the masks' shape's tokens are theirs alone, dense, in record order).\npub const BEARS: [bool; TYPES] = [{}];\n/// The masks' shape: a lane block's 16-bit words (its records', each type's, its newlines', its first record's, first\n/// newline's and first token's ranks in its chunk).\npub const SLOTS: usize = {};\n/// The size from which a record's token is long (`long N`, the grammar's or the compiler's): its next record more\n/// than this many bytes after it, or the file's end where none follows. A long token is walked in pieces, apart.\npub const LONG: u32 = {};\n",
+            self.types.iter().map(|(k, _, _)| format!("{k:?}")).collect::<Vec<_>>().join(", "),
+            self.bears.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", "),
+            (nt + 5).next_multiple_of(2),
+            ::bitlex::syntax::long_of(self.x.stmts)
         );
-        out.push_str("/// Block bits `bits` from `base` as indexes at `si[*count..]`, one write a bit: no write past the chunk's records.\n///\n/// # Safety\n/// `si` has room for `*count` and the bits' count.\n#[inline(always)]\nunsafe fn write_exact(si: *mut u32, count: &mut usize, base: u32, mut bits: u64) {\n    while bits != 0 {\n        // SAFETY: the caller's.\n        unsafe { *si.add(*count) = base.wrapping_add(bits.trailing_zeros()) };\n        bits &= bits.wrapping_sub(1);\n        *count += 1;\n    }\n}\n\n/// Of block bits `all` (its records, the first numbered `first`), those of `mine` as their records' numbers at\n/// `ti[*count..]`.\n///\n/// # Safety\n/// `ti` has room for `*count` and the bits of `mine`.\n#[inline(always)]\nunsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64, mut mine: u64) {\n    while mine != 0 {\n        let below = all & ((1u64 << mine.trailing_zeros()) - 1);\n        // SAFETY: the caller's.\n        unsafe { *ti.add(*count) = (first + below.count_ones() as usize) as u32 };\n        mine &= mine.wrapping_sub(1);\n        *count += 1;\n    }\n}\n\n");
-        out.push_str("/// Pass 2 over blocks `from..to`, from entry `e`, run twice (decision 0726): counting (`write` false), the chunk's\n/// records and each type's added to `at` (the records, then each type's); then writing, each record at its index in\n/// the file (`starts`, from `at[0]`) and each type's records' numbers at their index among the type's (`types[t]`,\n/// from `at[1 + t]`). Whether the chunk refuses, and its end.\n#[inline(always)]\nunsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 1], starts: *mut u32, types: [*mut u32; TYPES], write: bool) -> (bool, Carries) {\n");
+        out.push_str("/// Block bits `bits` from `base` as indexes at `si[*count..]`, one write a bit: no write past the chunk's records.\n///\n/// # Safety\n/// `si` has room for `*count` and the bits' count.\n#[inline(always)]\nunsafe fn write_exact(si: *mut u32, count: &mut usize, base: u32, mut bits: u64) {\n    while bits != 0 {\n        // SAFETY: the caller's.\n        unsafe { *si.add(*count) = base.wrapping_add(bits.trailing_zeros()) };\n        bits &= bits.wrapping_sub(1);\n        *count += 1;\n    }\n}\n\n/// Of block bits `all` (its records, the first numbered `first`), those of `mine` as their records' numbers at\n/// `ti[*count..]`.\n///\n/// # Safety\n/// `ti` has room for `*count` and the bits of `mine`.\n#[inline(always)]\nunsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64, mut mine: u64) {\n    while mine != 0 {\n        let below = all & ((1u64 << mine.trailing_zeros()) - 1);\n        // SAFETY: the caller's.\n        unsafe { *ti.add(*count) = (first + below.count_ones() as usize) as u32 };\n        mine &= mine.wrapping_sub(1);\n        *count += 1;\n    }\n}\n\n/// Of block bits `all` (its records, the first numbered `first`), those of `mine` (the records no type takes) given\n/// the token none at `tk[record]` (`<ukl/token.h>`'s word: the tag `NONE`, 13): the token pass writes every typed\n/// record's.\n///\n/// # Safety\n/// `tk` has room for the records' tokens.\n#[inline(always)]\nunsafe fn write_none(tk: *mut u32, first: usize, all: u64, mut mine: u64) {\n    while mine != 0 {\n        let r = first + (all & ((1u64 << mine.trailing_zeros()) - 1)).count_ones() as usize;\n        // SAFETY: the caller's.\n        unsafe { *tk.add(r) = 13 };\n        mine &= mine.wrapping_sub(1);\n    }\n}\n\n");
+        out.push_str("/// Word `k` of `p` ORed with `v`: a device's atomic OR (each newline's bits its own, a word shared at a chunk's\n/// ends).\n///\n/// # Safety\n/// Word `k` of `p` is the line index's.\n#[inline(always)]\nunsafe fn or_word(p: *mut u32, k: usize, v: u32) {\n    // SAFETY: the caller's.\n    unsafe { core::sync::atomic::AtomicU32::from_ptr(p.add(k)).fetch_or(v, core::sync::atomic::Ordering::Relaxed) };\n}\n\n/// Newline `i` (its rank) at byte `o` into the line index's words at `lines` (decision 0612, `LineSink::words`): its\n/// high bit at `(o >> L) + i` past word `shape[1]`, its low `L` bits (`L` is `shape[0]`) at bit `i * L` past word\n/// `shape[2]`. Each bit its newline's alone, ORed in.\n///\n/// # Safety\n/// `lines` is the index's words, `i` and `o` a newline's rank and offset.\n#[inline(always)]\nunsafe fn put_line(lines: *mut u32, shape: [u32; 4], i: usize, o: usize) {\n    let l = shape[0] as usize;\n    let h = (o >> l) + i;\n    unsafe { or_word(lines, shape[1] as usize + h / 32, 1u32 << (h % 32)) };\n    if l > 0 {\n        let part = (o & ((1usize << l) - 1)) as u64;\n        let bit = i * l;\n        let w = shape[2] as usize + bit / 32;\n        let sh = bit % 32;\n        unsafe { or_word(lines, w, (part << sh) as u32) };\n        if sh + l > 32 {\n            unsafe { or_word(lines, w + 1, (part >> (32 - sh)) as u32) };\n        }\n    }\n}\n\n");
+        out.push_str("/// Pass 2 over blocks `from..to`, from entry `e`, run twice (decision 0726): counting (`write` false), the chunk's\n/// records and each type's added to `at` (the records, then each type's); then writing, each record at its index in\n/// the file (`starts`, from `at[0]`) and each type's records' numbers at their index among the type's (`types[t]`,\n/// from `at[1 + t]`); and each newline (a line terminator's last byte, the tape's line index's: decision 0612) its\n/// rank among them (from `at[1 + TYPES]`), its bits put in the index's words at `lines` where `shape[3]`. Whether the chunk refuses, and its end.\n#[inline(always)]\nunsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {\n");
         head(&mut out);
         for c in &carries {
             let _ = writeln!(out, "    let mut c_{c} = e.{c};");
@@ -2680,6 +2798,7 @@ impl Gen<'_> {
         for t in 0..nt {
             let _ = writeln!(out, "    let mut tc_{t} = at[{}];\n    let mut prev_type_{t} = 0u64;", t + 1);
         }
+        let _ = writeln!(out, "    let mut nl = at[{}];", nt + 1);
         // The block before's records and its types', written (or counted) at the next block and after the last.
         let flush = |base: &str| -> String {
             let mut w = format!("        if write {{\n            let first = count;\n            unsafe {{ write_exact(si, &mut count, {base}, prev_structurals) }};\n");
@@ -2715,6 +2834,12 @@ impl Gen<'_> {
         }
         out.push_str("    }\n    for q in from..to {\n");
         block(&mut out, "        ");
+        // The line terminators' last bytes in the block (`Terminators::last_bytes`), each kept where it ends one.
+        if let Some(t) = self.x.terminators {
+            let cand = t.last_bytes().iter().map(|b| format!("s::eq_mask(v, {b:#04x})")).collect::<Vec<_>>().join(" | ");
+            let keep = ends_test(t);
+            let _ = writeln!(out, "        // The line ends (decision 0612): each terminator's last byte, its rank, and its bits in the index where `shape[3]`.\n        let mut nlm = {cand};\n        while nlm != 0 {{\n            let o = off + 64 * q + nlm.trailing_zeros() as usize;\n            nlm &= nlm - 1;\n            if o < n{keep} {{\n                if write && shape[3] != 0 {{\n                    unsafe {{ put_line(lines, shape, nl, o) }};\n                }}\n                nl += 1;\n            }}\n        }}");
+        }
         // The lines in `stage1`'s order, each record and error where `stage1` has it.
         for i in (0..self.nodes.len()).filter(|&i| live[i]) {
             line(i, false, &mut out, "        ");
@@ -2732,6 +2857,7 @@ impl Gen<'_> {
         for t in 0..nt {
             let _ = writeln!(out, "    at[{}] = tc_{t};", t + 1);
         }
+        let _ = writeln!(out, "    at[{}] = nl;", nt + 1);
         out.push_str("    let mut refused = errors != 0;\n");
         for (why, id) in &self.end_sinks {
             let name = &self.nodes[*id].name;
@@ -2747,16 +2873,334 @@ impl Gen<'_> {
         }
         let _ = writeln!(
             out,
-            "    (refused, Carries {{\n{}    }})\n}}\n\nrerail_simd8::kernel! {{\n    pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 1], starts: *mut u32, types: [*mut u32; TYPES], write: bool) -> (bool, Carries) = stage1_from, on stage1_from_on;\n}}\n",
+            "    (refused, Carries {{\n{}    }})\n}}\n\nrerail_simd8::kernel! {{\n    pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) = stage1_from, on stage1_from_on;\n}}\n",
             carries.iter().map(|c| format!("        {c}: c_{c},\n")).collect::<String>()
         );
+        // The passes as a warp's (`rerail_simd8::warp`, `<ukl/warp.h>`): a block a lane, the warp's width of blocks a
+        // step. A line of the bytes alone reads the block before's words from the lane before (`w::up`, lane 0 the step
+        // before's last lane's); a carry's in at each lane is the lanes' outs from an in of 0 and of 1 composed
+        // (`w::ballot`, `w::carry_pick`), the step's out the in after its last lane; the records, each type's and the newlines each lane's at its
+        // place among the lanes' (`w::exclusive_sum`). With one lane (the CPU's) each is `stage1_sum`'s and
+        // `stage1_from`'s.
+        let word = |code: &str, from: &str, to: &str| -> String {
+            let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let mut out = String::new();
+            let mut last = 0;
+            for (i, _) in code.match_indices(from) {
+                let end = i + from.len();
+                if i < last || code[..i].chars().next_back().is_some_and(ident) || code[end..].chars().next().is_some_and(ident) {
+                    continue;
+                }
+                out.push_str(&code[last..i]);
+                out.push_str(to);
+                last = end;
+            }
+            out.push_str(&code[last..]);
+            out
+        };
+        // A mask's code in the lane's word (`Node::wide`; a class's is its tables', the same at every width).
+        let wcode = |i: usize| -> String {
+            let code = if self.nodes[i].class.is_some() { &codes[i] } else { &self.nodes[i].wide };
+            without_lv(&local_reads(code, &by_name, &self.nodes, 0).replace(" & lv & lv", " & lv"))
+        };
+        // Line `i` at a step: its carry's in from the lanes' outs (`chunk` the step's in, written back its out), or the
+        // words the next lane reads of it.
+        // A carried line whose reads are of the bytes alone (no carry's but its own): its outs from an in of 0 and of
+        // 1 are every entry lane's, made once a step.
+        let shared = |i: usize| self.nodes[i].carry && ring_reads(&codes[i], &by_name).iter().all(|&(x, _)| x == i || !lane[x]);
+        let wouts = |i: usize, out: &mut String, pad: &str| {
+            let n = &self.nodes[i];
+            let code = wcode(i);
+            let c = format!("c_{}", n.name);
+            let at = |k: &str| indent(&word(&code, &c, &format!("{k}_{}", n.name)), pad);
+            let _ = writeln!(
+                out,
+                "{pad}// {}: its outs from an in of 0 and of 1, and the lanes' as ballots.\n{pad}let mut w0_{0} = 0 as M;\n{pad}let f0_{0} = {1};\n{pad}let mut w1_{0} = 1 as M;\n{pad}let f1_{0} = {2};\n{pad}let b0_{0} = w::ballot(w0_{0});\n{pad}let b1_{0} = w::ballot(w1_{0});",
+                n.name,
+                at("w0").trim(),
+                at("w1").trim(),
+            );
+        };
+        let wline = |i: usize, chunk: &str, out: &mut String, pad: &str, hoisted: bool| {
+            let n = &self.nodes[i];
+            let code = wcode(i);
+            let _ = writeln!(out, "{pad}// {}", n.what);
+            if n.carry && live[i] {
+                // Its outs from an in of 0 and of 1 (`f0_`, `f1_`, `b0_`, `b1_`), here unless the entry lanes share
+                // them; each lane's in from the lanes' outs, and the step's out (the in after its last lane), from the
+                // two ballots alone; its word the one of its two its in picks.
+                if !(hoisted && shared(i)) {
+                    wouts(i, out, pad);
+                }
+                let _ = writeln!(
+                    out,
+                    "{pad}let wl_{0} = w::carry_pick(b0_{0}, b1_{0}, {chunk}, lane);\n{pad}{chunk} = w::carry_pick(b0_{0}, b1_{0}, {chunk}, last + 1);\n{pad}let v_{0} = if wl_{0} != 0 {{ f1_{0} }} else {{ f0_{0} }};",
+                    n.name
+                );
+            } else {
+                let _ = writeln!(out, "{pad}let v_{} = {};", n.name, indent(&code, pad).trim());
+            }
+            if needs_p[i] {
+                let _ = writeln!(out, "{pad}let p_{0} = w::up(v_{0}, last_{0}, lane);\n{pad}last_{0} = w::at(v_{0}, last);", n.name);
+            }
+        };
+        let wload = |out: &mut String, pad: &str, q: &str| {
+            let o = if self.prefix.is_some() { format!("off + BYTES * {q}") } else { format!("BYTES * {q}") };
+            let _ = writeln!(out, "{pad}let b: &[u8; BYTES] = src[{o}..{o} + BYTES].try_into().expect(\"a padded block\");\n{pad}let v = s::load(b);");
+            for p in 0..pairs.len() {
+                let _ = writeln!(out, "{pad}let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
+            }
+        };
+        let base_of = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
+        // The block before the chunk, every lane's the same: the words of the bytes alone it leaves the first lane.
+        let warm = |out: &mut String, keep: &dyn Fn(usize) -> bool| {
+            wload(out, "        ", "q");
+            for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i] && keep(i)) {
+                let n = &self.nodes[i];
+                if needs_p[i] {
+                    let _ = writeln!(out, "        let p_{0} = last_{0};", n.name);
+                }
+                let _ = writeln!(out, "        // {}\n        let v_{} = {};", n.what, n.name, indent(&wcode(i), "        ").trim());
+                if needs_p[i] {
+                    let _ = writeln!(out, "        last_{0} = v_{0};", n.name);
+                }
+            }
+        };
+        let step = "    let width = w::width();\n    let mut q0 = from;\n    while q0 < to {\n        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last\n        // lane in the chunk.\n        let q = q0 + lane;\n        let live = q < to;\n        let lm = if live { !(0 as M) } else { 0 as M };\n        let qb = if live { q } else { to - 1 };\n        let last = (to - 1 - q0).min(width - 1);\n";
+        let lasts: String = (0..self.nodes.len()).filter(|&i| live[i] && needs_p[i]).map(|i| format!("    let mut last_{} = 0 as M;\n", self.nodes[i].name)).collect();
+        // The lane's blocks: `BYTES` each; the chunk's ends, `from` and `to`, are 64-byte blocks (every width's).
+        let off_line = match &self.prefix {
+            Some(b) => format!("    let off = if src.starts_with(&[{}]) {{ {} }} else {{ 0 }};\n    let nw = (n - off).div_ceil(BYTES);\n", b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", "), b.len()),
+            None => "    let nw = n.div_ceil(BYTES);\n".to_owned(),
+        } + "    let from = from * (64 / BYTES);\n";
+        let newlines = |out: &mut String| {
+            if let Some((cand, keep)) = &terms {
+                let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
+                let _ = writeln!(out, "        // The line ends (decision 0612): each terminator's last byte, the lane's.\n        let mut nlm = ({cand}) & lm;\n        let mut kept = 0 as M;\n        while nlm != 0 {{\n            let i = nlm.trailing_zeros();\n            let o = {o} + i as usize;\n            nlm &= nlm - 1;\n            if o < n{keep} {{\n                kept |= (1 as M) << i;\n            }}\n        }}");
+            }
+        };
+        // The passes once, as a macro's items: each width's module (`w16`, `w32`, `w64`) has them in its lane's word
+        // and block (`M`, `BYTES`, `s` its `rerail_simd8::lane16` and the like).
+        out.push_str("/// Tier 1's warp passes, in a lane's word `M` and its block of `BYTES` bytes (`s`): each width's module's.\nmacro_rules! warp_passes {\n    () => {\n");
+        // The lines a carry reads, itself among them, transitively: the carries' pass's lines alone.
+        let mut cneed = vec![false; self.nodes.len()];
+        for i in (0..self.nodes.len()).rev() {
+            if live[i] && (self.nodes[i].carry || cneed[i]) {
+                cneed[i] = true;
+                for (x, _) in ring_reads(&codes[i], &by_name) {
+                    cneed[x] = true;
+                }
+            }
+        }
+        // Pass 0: the carries alone, from every entry lane: each lane's end lane, the chunk's map of its entry lanes.
+        let clasts: String = (0..self.nodes.len()).filter(|&i| live[i] && needs_p[i] && cneed[i]).map(|i| format!("    let mut last_{} = 0 as M;\n", self.nodes[i].name)).collect();
+        let _ = writeln!(
+            out,
+            "/// `stage1_sum`'s carries alone, as a warp's, lane `lane` of it: each entry lane's end lane, no count made.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`.\n#[inline(always)]\npub unsafe fn stage1_carry_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize) -> [Carries; LANES] {{\n    const RUN: usize = {nl};\n{off_line}    let to = (to * (64 / BYTES)).min(nw);\n{clasts}"
+        );
+        for c in &carries {
+            let _ = writeln!(out, "    let mut c_{c} = [0 as M; RUN];");
+        }
+        let _ = writeln!(
+            out,
+            "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
+            carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as M;\n")).collect::<String>(),
+        );
+        warm(&mut out, &|i| cneed[i]);
+        out.push_str("    }\n");
+        out.push_str(step);
+        wload(&mut out, "        ", "qb");
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i] && cneed[i]) {
+            wline(i, "", &mut out, "        ", false);
+        }
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i] && cneed[i] && shared(i)) {
+            wouts(i, &mut out, "        ");
+        }
+        for l in 0..nl {
+            let _ = writeln!(out, "        {{\n            let l = {l};\n            if met[l].is_none() {{");
+            for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i] && cneed[i]) {
+                let chunk = format!("c_{}[l]", self.nodes[i].name);
+                wline(i, &chunk, &mut out, "                ", true);
+            }
+            out.push_str("            }\n        }\n");
+        }
+        let _ = writeln!(
+            out,
+            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // A met lane's ends its root's (the lane it met already its root's).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n{}            }}\n        }}\n    }}\n    core::array::from_fn(|l| {{\n        Carries {{\n{}        }}\n    }})\n}}\n",
+            same.join(" && "),
+            carries.iter().map(|c| format!("                c_{c}[l] = c_{c}[j];\n")).collect::<String>(),
+            carries.iter().map(|c| format!("            {c}: c_{c}[l] as u64,\n")).collect::<String>()
+        );
+        // Pass 1.
+        let _ = writeln!(
+            out,
+            "/// `stage1_sum` as a warp's, lane `lane` of it: a block a lane, every lane given the warp's ends and counts.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`.\n#[inline(always)]\npub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, cnt: &mut [usize; {}]) -> [Carries; LANES] {{\n    const RUN: usize = {nl};\n    const K: usize = {sk};\n{off_line}    let to = (to * (64 / BYTES)).min(nw);\n{lasts}",
+            nl * sk
+        );
+        for c in &carries {
+            let _ = writeln!(out, "    let mut c_{c} = [0 as M; RUN];");
+        }
+        let _ = writeln!(
+            out,
+            "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    // Each lane's counts (this lane's part); a lane that met another, its own less that lane's when it met it,\n    // wrapping, that lane's totals added at the end: no copy of the met lane's counts held.\n    for x in 0..RUN * K {{\n        cnt[x] = 0;\n    }}\n    let mut nl = 0usize;\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
+            carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as M;\n")).collect::<String>(),
+        );
+        warm(&mut out, &|_| true);
+        out.push_str("    }\n");
+        out.push_str(step);
+        wload(&mut out, "        ", "qb");
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i]) {
+            wline(i, "", &mut out, "        ", false);
+        }
+        if terms.is_some() {
+            newlines(&mut out);
+            out.push_str("        nl += kept.count_ones() as usize;\n");
+        }
+        // The carried lines every entry lane shares: their outs once.
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i] && shared(i)) {
+            wouts(i, &mut out, "        ");
+        }
+        // Each entry lane apart, its index a constant (its carries and counts registers, not memory indexed at run time).
+        for l in 0..nl {
+            let _ = writeln!(out, "        {{\n            let l = {l};\n            if met[l].is_none() {{");
+            for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i]) {
+                let chunk = format!("c_{}[l]", self.nodes[i].name);
+                wline(i, &chunk, &mut out, "                ", true);
+            }
+            let _ = writeln!(out, "                cnt[l * K] += (v_{} & lm).count_ones() as usize;", self.nodes[index].name);
+            for (t, &(_, ti, _)) in self.types.iter().enumerate() {
+                let _ = writeln!(out, "                cnt[l * K + {}] += (v_{} & lm).count_ones() as usize;", t + 1, self.nodes[ti].name);
+            }
+            out.push_str("            }\n        }\n");
+        }
+        let _ = writeln!(
+            out,
+            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        cnt[l * K + x] = cnt[l * K + x].wrapping_sub(cnt[j * K + x]);\n                    }}\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // The warp's counts, its lanes' added.\n    for x in 0..RUN * K {{\n        cnt[x] = w::sum(cnt[x]);\n    }}\n    nl = w::sum(nl);\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x].wrapping_add(cnt[j * K + x]);\n                }}\n{}                }}\n            }}\n        }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        Carries {{\n{}        }}\n    }})\n}}\n",
+            same.join(" && "),
+            carries.iter().map(|c| format!("                // Its ends its root's (the lane it met already its root's): no index made at run time.\n                c_{c}[l] = c_{c}[j];\n")).collect::<String>(),
+            carries.iter().map(|c| format!("            {c}: c_{c}[l] as u64,\n")).collect::<String>()
+        );
+        // Pass 2.
+        let _ = writeln!(
+            out,
+            "/// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by\n/// its block's lane at its place among the lanes', and each record no type takes its token none at `tokens` (2 words a\n/// record; the token pass writes every typed record's). Every lane given the warp's counts, verdict and end.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.\n#[inline(always)]\npub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4], tokens: *mut u32, lg: u32) -> (bool, Carries) {{\n{off_line}    let to = (to * (64 / BYTES)).min(nw);\n{lasts}"
+        );
+        for c in &carries {
+            let _ = writeln!(out, "    let mut c_{c} = e.{c} as M;");
+        }
+        if self.lookup.is_some() {
+            out.push_str("    let mut error = s::splat(0);\n    // Whether the file's last block leaves a sequence open (its lane's).\n    let mut open = false;\n    let max_value = s::tail(&MAX_VALUE);\n");
+        }
+        out.push_str("    let mut errors = 0 as M;\n    let si = starts;\n    let mut count = at[0];\n");
+        for t in 0..nt {
+            let _ = writeln!(out, "    let mut tc_{t} = at[{}];", t + 1);
+        }
+        let _ = writeln!(out, "    let mut nl = at[{}];", nt + 1);
+        for (_, id) in self.end_sinks.iter().filter(|(_, id)| !carried(*id)) {
+            let _ = writeln!(out, "    let mut end_{} = 0 as M;", self.nodes[*id].name);
+        }
+        out.push_str("    if from > 0 {\n        let q = from - 1;\n");
+        warm(&mut out, &|_| true);
+        out.push_str("    }\n");
+        out.push_str(step);
+        wload(&mut out, "        ", "qb");
+        if let Some(l) = &self.lookup {
+            let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
+            let _ = writeln!(out, "        // The byte-pair check of the lane's block, the block before it read where it lies (none before the file's\n        // first): no block held from step to step.\n        let mut prev_input = s::splat(0);\n        if qb > 0 {{\n            let pb: &[u8; BYTES] = src[{o} - BYTES..{o}].try_into().expect(\"a padded block\");\n            prev_input = s::load(pb);\n        }}\n        let prev_incomplete = s::gt_bits(prev_input, max_value);\n        if live && qb + 1 == nw {{\n            open = s::nonzero(s::gt_bits(v, max_value)) != 0;\n        }}\n        if live {{");
+            for x in lookup_code(l).lines() {
+                let t = x.trim();
+                if t == "prev_input = v;" || t == "prev_incomplete = s::gt_bits(v, max_value);" {
+                    continue;
+                }
+                let _ = writeln!(out, "    {x}");
+            }
+            out.push_str("        }\n");
+        }
+        if terms.is_some() {
+            newlines(&mut out);
+            let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
+            let _ = writeln!(out, "        let k = kept.count_ones() as usize;\n        let nl_first = nl + w::exclusive_sum(k, lane);\n        if write && shape[3] != 0 {{\n            let mut r = nl_first;\n            let mut m = kept;\n            while m != 0 {{\n                let o = {o} + m.trailing_zeros() as usize;\n                m &= m - 1;\n                unsafe {{ put_line(lines, shape, r, o) }};\n                r += 1;\n            }}\n        }}\n        nl += w::sum(k);");
+        }
+        for i in (0..self.nodes.len()).filter(|&i| live[i]) {
+            let chunk = format!("c_{}", self.nodes[i].name);
+            wline(i, &chunk, &mut out, "        ", false);
+            for (why, _) in self.sinks.iter().filter(|(_, s)| *s == i) {
+                let _ = writeln!(out, "        // {why}\n        errors |= v_{} & lm;", self.nodes[i].name);
+            }
+            if self.end_sinks.iter().any(|(_, s)| *s == i && !carried(*s)) {
+                let _ = writeln!(out, "        end_{0} = w::at(v_{0}, last);", self.nodes[i].name);
+            }
+        }
+        if terms.is_none() {
+            out.push_str("        let (kept, nl_first) = (lm & 0, 0usize);\n");
+        }
+        let _ = writeln!(out, "        // The lane's records and each type's, at their places among the lanes'.\n        let rec = v_{} & lm;\n        let k = rec.count_ones() as usize;\n        let first = count + w::exclusive_sum(k, lane);", self.nodes[index].name);
+        for (t, &(_, ti, _)) in self.types.iter().enumerate() {
+            let _ = writeln!(out, "        let ty_{t} = v_{} & lm;\n        let k_{t} = ty_{t}.count_ones() as usize;\n        let tw_{t} = tc_{t} + w::exclusive_sum(k_{t}, lane);", self.nodes[ti].name);
+        }
+        // The step's records and each type's numbers: the warp's runs (each lane's at its place in them), written by
+        // the warp's stores (`w::put_exact`, `w::put_numbers`: the device's SIMD group writes each run out together).
+        // The masks' shape (the device's `UKL_T1_SHAPE` 2, `w::put_mask`): the lane's block's records, each type's and
+        // its newlines as masks, then its first record's and first newline's ranks, `slots` words of 16 bits a block.
+        // Only a live lane's: a lane past the chunk reads the chunk's last block as its own, and its masks (none, as
+        // its `lm`'s) at that block's place would race the live lane's (which store wins is the device's: the M1 Max
+        // kept the live lane's, the M3 and M5 the idle lanes').
+        let slots = (nt + 5).next_multiple_of(2);
+        // Its first token's rank in its chunk: the token-bearing types' ranks' sum (`bears`).
+        let toks = (0..nt).filter(|&t| self.bears[t]).map(|t| format!("tw_{t}")).collect::<Vec<_>>();
+        let tok_first = if toks.is_empty() { "0usize".to_string() } else { toks.join(" + ") };
+        let _ = writeln!(out, "        if write {{\n            if live {{\n                unsafe {{ w::put_mask(si, qb as u32, 0, {slots}, rec as u64) }};");
+        for t in 0..nt {
+            let _ = writeln!(out, "                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, ty_{t} as u64) }};", 1 + t);
+        }
+        let _ = writeln!(out, "                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, kept as u64) }};\n                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, first as u64) }};\n                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, nl_first as u64) }};\n                unsafe {{ w::put_mask(si, qb as u32, {}, {slots}, ({tok_first}) as u64) }};\n            }}", nt + 1, nt + 2, nt + 3, nt + 4);
+        // The long records among the step's (the masks' shape's, `lg` its chunk's words of their state: every lane of
+        // the warp, a lane past the chunk with none).
+        let _ = writeln!(out, "            unsafe {{ w::put_long(lg, ({base_of}) as u32, rec as u64, lane) }};");
+        let _ = writeln!(out, "            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane, qb as u32) }};");
+        for t in 0..nt {
+            let _ = writeln!(out, "            unsafe {{ w::put_numbers(types[{t}], tc_{t}, w::sum(k_{t}), tw_{t}, first, rec as u64, ty_{t} as u64, lane, qb as u32, {t}) }};");
+        }
+        // The records no type takes: their tokens none (the token pass writes every typed record's).
+        let typed = (0..nt).map(|t| format!("ty_{t}")).collect::<Vec<_>>().join(" | ");
+        let untyped = if nt == 0 { "rec".to_string() } else { format!("rec & !({typed})") };
+        let _ = writeln!(out, "            let untyped = {untyped};\n            if w::lists() {{\n                unsafe {{ write_none(tokens, first, rec as u64, untyped as u64) }};\n            }}");
+        out.push_str("        }\n        count += w::sum(k);\n");
+        for t in 0..nt {
+            let _ = writeln!(out, "        tc_{t} += w::sum(k_{t});");
+        }
+        out.push_str("        q0 += width;\n    }\n    at[0] = count;\n");
+        for t in 0..nt {
+            let _ = writeln!(out, "    at[{}] = tc_{t};", t + 1);
+        }
+        let _ = writeln!(out, "    at[{}] = nl;\n    let mut refused = w::any(errors != 0);", nt + 1);
+        for (why, id) in &self.end_sinks {
+            let name = &self.nodes[*id].name;
+            if carried(*id) {
+                let _ = writeln!(out, "    // {why}: the carry out of the file's last block.\n    refused |= to == nw && c_{name} != 0;");
+            } else {
+                let o = if self.prefix.is_some() { "off" } else { "0" };
+                let _ = writeln!(out, "    // {why}: at the file's last byte.\n    refused |= to == nw && n > {o} && end_{name} >> ((n - 1 - {o}) % BYTES) & 1 != 0;");
+            }
+        }
+        if self.lookup.is_some() {
+            out.push_str("    // The byte-pair errors, and at the file's end a sequence left open.\n    refused |= w::any(s::nonzero(error) != 0 || open);\n");
+        }
+        let _ = writeln!(out, "    (refused, Carries {{\n{}    }})\n}}\n", carries.iter().map(|c| format!("        {c}: c_{c} as u64,\n")).collect::<String>());
+        out.push_str("    };\n}\n\n");
+        for b in [16, 32, 64] {
+            let _ = writeln!(
+                out,
+                "/// Tier 1's warp passes with {b} bytes a lane, its masks `u{b}` (decision 0726).\npub mod w{b} {{\n    #![allow(unused_imports)]\n    use super::*;\n    use rerail_simd8::lane{b} as s;\n    use rerail_simd8::lane{b}::{{BYTES, M}};\n    warp_passes!();\n}}\n"
+            );
+        }
         let off_of = match &self.prefix {
             Some(b) => format!("if buf.starts_with(&[{}]) {{ {} }} else {{ 0 }}", b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", "), b.len()),
             None => "0".to_owned(),
         };
         let _ = writeln!(
             out,
-            "/// Pass 3, across the chunks: each chunk's one entry, from the chunks' maps of entry to end (pass 1), by a prefix scan\n/// of their compositions. Round `r` composes each chunk's map after the map `2^r` chunks before it, so that after\n/// `log2` of the chunks rounds each chunk's map is the file's start's to its end. In a round each chunk is on its own,\n/// as a device's scan; the two buffers a round reads and writes swap.\npub fn entries(ends: &[[Carries; LANES]]) -> Vec<Carries> {{\n    entries_in(ends, &in_order)\n}}\n\n/// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is\n/// on its own, so any order gives the same answer (`in_order`; the tests' random ones).\npub type Order<'a> = &'a dyn Fn(usize) -> Vec<usize>;\n\n/// The chunks in order.\npub fn in_order(n: usize) -> Vec<usize> {{\n    (0..n).collect()\n}}\n\n/// `f` of each of `n` chunks, run in `order`'s order: each chunk's result in its place.\nfn each<T>(n: usize, order: Order<'_>, mut f: impl FnMut(usize) -> T) -> Vec<T> {{\n    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();\n    for c in order(n) {{\n        assert!(out[c].is_none(), \"a chunk run twice\");\n        out[c] = Some(f(c));\n    }}\n    out.into_iter().map(|x| x.expect(\"every chunk run\")).collect()\n}}\n\n/// Hillis and Steele's inclusive scan of `xs` by `op` (`op(a, b)`, `a` the earlier), each round's chunks in `order`'s\n/// order, the two buffers apart.\nfn scan<T: Clone>(xs: Vec<T>, order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec<T> {{\n    let mut acc = xs;\n    let mut d = 1;\n    while d < acc.len() {{\n        let next = each(acc.len(), order, |c| if c < d {{ acc[c].clone() }} else {{ op(&acc[c - d], &acc[c]) }});\n        acc = next;\n        d *= 2;\n    }}\n    acc\n}}\n\n/// `entries`, each round's chunks in `order`'s order.\npub fn entries_in(ends: &[[Carries; LANES]], order: Order<'_>) -> Vec<Carries> {{\n    let maps: Vec<[u8; LANES]> = each(ends.len(), order, |c| core::array::from_fn(|l| lane_of(ends[c][l]) as u8));\n    let maps = scan(maps, order, |a, b| core::array::from_fn(|l| b[usize::from(a[l])]));\n    // Chunk `c`'s entry: the file's start, through the chunks before it.\n    let start = lane_of(Carries::default());\n    each(maps.len(), order, |c| if c == 0 {{ Carries::default() }} else {{ lane_carries(usize::from(maps[c - 1][start])) }})\n}}\n\n/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's ends from every entry\n/// (pass 1), each chunk's one entry by a scan of those (pass 3), then each chunk's records from its entry (pass 2).\n/// Each pass's chunks are each on their own. The records are `lex`'s.\npub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {{\n    lex_typed(buf, n, blocks).lexed\n}}\n\n/// The records of `buf[..n]`, and each type's (`TYPES`): each a record's number, in order.\npub struct Typed {{\n    pub lexed: Lexed,\n    pub types: Vec<Vec<u32>>,\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart (`lex_typed_in`, the chunks in order).\npub fn lex_typed(buf: &[u8], n: usize, blocks: usize) -> Typed {{\n    lex_typed_in(buf, n, blocks, &in_order)\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart: pass 2 run twice, counting then writing (decision\n/// 0726). Each chunk's places in the records and in each type's from an exclusive scan of the chunks' counts, so each\n/// chunk writes on its own. Every pass's chunks, and each round of its scans, in `order`'s order.\npub fn lex_typed_in(buf: &[u8], n: usize, blocks: usize, order: Order<'_>) -> Typed {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    let blocks = blocks.max(1);\n    let off = {off_of};\n    let nw = (n - off).div_ceil(64);\n    let chunks = nw.div_ceil(blocks);\n    let ends: Vec<[Carries; LANES]> = each(chunks, order, |c| stage1_ends_best(buf, n, c * blocks, c * blocks + blocks));\n    let entries = entries_in(&ends, order);\n    let none = [core::ptr::null_mut::<u32>(); TYPES];\n    // Counting: each chunk's records and each type's.\n    let counts: Vec<[usize; TYPES + 1]> = each(chunks, order, |c| {{\n        let mut at = [0usize; TYPES + 1];\n        stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, core::ptr::null_mut(), none, false);\n        at\n    }});\n    // Each chunk's first places: an exclusive scan of the counts.\n    let sums = scan(counts, order, |a, b| core::array::from_fn(|k| a[k] + b[k]));\n    let firsts: Vec<[usize; TYPES + 1]> = each(chunks + 1, order, |c| if c == 0 {{ [0; TYPES + 1] }} else {{ sums[c - 1] }});\n    let total = firsts[chunks];\n    let mut starts: Vec<u32> = Vec::with_capacity(total[0] + 3);\n    let mut types: Vec<Vec<u32>> = (0..TYPES).map(|t| Vec::with_capacity(total[t + 1])).collect();\n    let ptrs: [*mut u32; TYPES] = core::array::from_fn(|t| types[t].as_mut_ptr());\n    let si = starts.as_mut_ptr();\n    // Writing: each chunk from its places.\n    let refusals = each(chunks, order, |c| {{\n        let mut at = firsts[c];\n        let (r, end) = stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, si, ptrs, true);\n        debug_assert_eq!(end, ends[c][lane_of(entries[c])], \"pass 2 ends where pass 1 did\");\n        debug_assert_eq!(at, firsts[c + 1], \"pass 2 writes what it counted\");\n        r\n    }});\n    let refused = refusals.iter().any(|&r| r);\n    // SAFETY: every place below the totals written, each once.\n    unsafe {{\n        starts.set_len(total[0]);\n        for (t, v) in types.iter_mut().enumerate() {{\n            v.set_len(total[t + 1]);\n        }}\n    }}\n    starts.extend([n as u32, n as u32, 0]);\n    Typed {{ lexed: Lexed {{ starts, count: total[0], len: n, refused }}, types }}\n}}\n"
+            "/// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is\n/// on its own, so any order gives the same answer (`in_order`; the tests' random ones).\npub type Order<'a> = &'a dyn Fn(usize) -> Vec<usize>;\n\n/// The chunks in order.\npub fn in_order(n: usize) -> Vec<usize> {{\n    (0..n).collect()\n}}\n\n/// `f` of each of `n` chunks, run in `order`'s order: each chunk's result in its place.\nfn each<T>(n: usize, order: Order<'_>, mut f: impl FnMut(usize) -> T) -> Vec<T> {{\n    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();\n    for c in order(n) {{\n        assert!(out[c].is_none(), \"a chunk run twice\");\n        out[c] = Some(f(c));\n    }}\n    out.into_iter().map(|x| x.expect(\"every chunk run\")).collect()\n}}\n\n/// Hillis and Steele's inclusive scan of `xs` by `op` (`op(a, b)`, `a` the earlier), each round's chunks in `order`'s\n/// order, the two buffers apart.\nfn scan<T: Clone>(xs: Vec<T>, order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec<T> {{\n    let mut acc = xs;\n    let mut d = 1;\n    while d < acc.len() {{\n        let next = each(acc.len(), order, |c| if c < d {{ acc[c].clone() }} else {{ op(&acc[c - d], &acc[c]) }});\n        acc = next;\n        d *= 2;\n    }}\n    acc\n}}\n\n/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's end and counts from every\n/// entry (pass 1), each chunk's one entry and its first places by a prefix sum of those, then each chunk's records\n/// from its entry (pass 2). Each pass's chunks are each on their own. The records are `lex`'s.\npub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {{\n    lex_typed(buf, n, blocks).lexed\n}}\n\n/// The records of `buf[..n]`, and each type's (`TYPES`): each a record's number, in order.\npub struct Typed {{\n    pub lexed: Lexed,\n    pub types: Vec<Vec<u32>>,\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart (`lex_typed_in`, the chunks in order).\npub fn lex_typed(buf: &[u8], n: usize, blocks: usize) -> Typed {{\n    lex_typed_in(buf, n, blocks, &in_order)\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart: L1 (`lex_count`) each chunk's end and its records',\n/// each type's and its newlines' counts from every entry, and their prefix sum (`sum_merge`); L2 (`Counted::write`)\n/// each written at its place (decision 0726). Every pass's chunks, and each round of its scans, in `order`'s order.\npub fn lex_typed_in(buf: &[u8], n: usize, blocks: usize, order: Order<'_>) -> Typed {{\n    lex_count(buf, n, blocks, order).write(None, order)\n}}\n\n/// L1 of `buf[..n]` (`lex_typed_in`): each chunk's entry, and its first places in the records, in each type's and among\n/// the newlines (the tape's line index, decision 0612), from the prefix sum of the chunks' sums.\npub struct Counted<'b> {{\n    buf: &'b [u8],\n    n: usize,\n    blocks: usize,\n    ends: Vec<[Carries; LANES]>,\n    entries: Vec<Carries>,\n    firsts: Vec<[usize; TYPES + 2]>,\n}}\n\n/// L1 of `buf[..n]`, its blocks in chunks of `blocks`: each chunk's sum from every entry, and their prefix sum.\npub fn lex_count<'b>(buf: &'b [u8], n: usize, blocks: usize, order: Order<'_>) -> Counted<'b> {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    let blocks = blocks.max(1);\n    let off = {off_of};\n    let nw = (n - off).div_ceil(64);\n    let chunks = nw.div_ceil(blocks);\n    // Each chunk's sum: from every entry, its end and its counts.\n    let sums: Vec<([Carries; LANES], Vec<Rec>)> = each(chunks, order, |c| {{\n        let mut cnt = [0usize; LANES * SUM_K];\n        let ends = stage1_sum_best(buf, n, c * blocks, c * blocks + blocks, &mut cnt);\n        let mut r: Vec<Rec> = ends.iter().map(|&e| lane_of(e) as Rec).collect();\n        r.extend(cnt.iter().map(|&x| x as Rec));\n        (ends, r)\n    }});\n    let (ends, recs): (Vec<[Carries; LANES]>, Vec<Vec<Rec>>) = sums.into_iter().unzip();\n    // Their prefix sum: each chunk's from the file's start, its entry and its first places the start lane's.\n    let pre = scan(recs, order, |a, b| {{\n        let mut o = vec![0; SUM_W];\n        // SAFETY: `o` has `SUM_W` words, apart from `a` and `b`.\n        unsafe {{ sum_merge(a, b, o.as_mut_ptr()) }};\n        o\n    }});\n    let start = lane_of(Carries::default());\n    let entries: Vec<Carries> = each(chunks, order, |c| if c == 0 {{ Carries::default() }} else {{ lane_carries(pre[c - 1][start] as usize) }});\n    let firsts: Vec<[usize; TYPES + 2]> = each(chunks + 1, order, |c| if c == 0 {{ [0; TYPES + 2] }} else {{ core::array::from_fn(|k| pre[c - 1][LANES + start * SUM_K + k] as usize) }});\n    Counted {{ buf, n, blocks, ends, entries, firsts }}\n}}\n\nimpl Counted<'_> {{\n    /// The source's newlines: the line index's `m`.\n    pub fn newlines(&self) -> usize {{\n        self.firsts[self.ends.len()][TYPES + 1]\n    }}\n\n    /// L3: each chunk's records, each type's, and where `lines` its newlines into the line index (begun there, its\n    /// samples and head after), each at its place.\n    pub fn write(&self, lines: Option<&mut rerail_tape_format::Vector<u8>>, order: Order<'_>) -> Typed {{\n        let Counted {{ buf, n, blocks, ref ends, ref entries, ref firsts }} = *self;\n        let chunks = ends.len();\n        let total = firsts[chunks];\n        let mut starts: Vec<u32> = Vec::with_capacity(total[0] + 3);\n        let mut types: Vec<Vec<u32>> = (0..TYPES).map(|t| Vec::with_capacity(total[t + 1])).collect();\n        let ptrs: [*mut u32; TYPES] = core::array::from_fn(|t| types[t].as_mut_ptr());\n        let si = starts.as_mut_ptr();\n        let sink = lines.map(|out| {{\n            let s = rerail_tape_format::newlines::LineSink::begin(out, n as u64, total[TYPES + 1] as u64);\n            (s, out as *mut rerail_tape_format::Vector<u8>)\n        }});\n        let (lw, shape) = sink.as_ref().map_or((core::ptr::null_mut(), [0; 4]), |s| s.0.words());\n        let refusals = each(chunks, order, |c| {{\n            let mut at = firsts[c];\n            let (r, end) = stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, si, ptrs, true, lw, shape);\n            debug_assert_eq!(end, ends[c][lane_of(entries[c])], \"pass 2 ends where pass 1 did\");\n            debug_assert_eq!(at, firsts[c + 1], \"pass 2 writes what it counted\");\n            r\n        }});\n        if let Some((s, out)) = sink {{\n            // SAFETY: the index's room, which nothing moved since `begin`.\n            s.finish(unsafe {{ &mut *out }}, blocks, order);\n        }}\n        let refused = refusals.iter().any(|&r| r);\n        // SAFETY: every place below the totals written, each once.\n        unsafe {{\n            starts.set_len(total[0]);\n            for (t, v) in types.iter_mut().enumerate() {{\n                v.set_len(total[t + 1]);\n            }}\n        }}\n        starts.extend([n as u32, n as u32, 0]);\n        Typed {{ lexed: Lexed {{ starts, count: total[0], len: n, refused }}, types }}\n    }}\n}}\n"
         );
         out
     }
@@ -7506,6 +7950,7 @@ impl Gen<'_> {
                 let f = factored(start, x.stmts);
                 let t = self.node(&f)?;
                 self.types.push((format!("{kind}"), t, f));
+                self.bears.push(!matches!(rule, Some(TokenRule::Pair(Expr::Empty))));
             }
             let k = self.kind_of(*row);
             let _ = write!(chain, "{}if bit(&{st}, s) {{\n                // `{kind}`\n                {k}\n            }} ", if chain.is_empty() { "" } else { "else " });
@@ -7537,7 +7982,7 @@ impl Gen<'_> {
             let _ = writeln!(fields_init, "            {f}: {v},");
         }
         let mut out = String::new();
-        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs: NEVER edit this file by hand; change the generator and write it again (RERAIL_BLESS=1). The Bitlex compiler's Rust from the grammar's lexer statements.\n\n#[allow(unused_imports)]\nuse rerail_simd8::portable as s;\n\n");
+        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs: NEVER edit this file by hand; change the generator and write it again (RERAIL_BLESS=1). The Bitlex compiler's Rust from the grammar's lexer statements.\n\n#[allow(unused_imports)]\nuse rerail_simd8::portable as s;\n#[allow(unused_imports)]\nuse rerail_simd8::warp as w;\n\n");
         if !in_pass {
             let _ = write!(out, "/// The masks tier 2 reads, a bit a byte: those it finds a token's end by, and splits a region by.\npub struct Masks {{\n{decl}}}\n\n");
         }
@@ -9633,7 +10078,7 @@ impl Gen<'_> {
         acc_after = shared(&acc_after);
         span_after.push_str(&fill_end);
         let mut out = String::new();
-        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs: NEVER edit this file by hand; change the generator and write it again (RERAIL_BLESS=1). The Bitlex compiler's Rust from the grammar's lexer statements.\n\n#[allow(unused_imports)]\nuse rerail_simd8::portable as s;\n\n");
+        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs: NEVER edit this file by hand; change the generator and write it again (RERAIL_BLESS=1). The Bitlex compiler's Rust from the grammar's lexer statements.\n\n#[allow(unused_imports)]\nuse rerail_simd8::portable as s;\n#[allow(unused_imports)]\nuse rerail_simd8::warp as w;\n\n");
         if fields.is_empty() {
             // No region tier 2 reads in parts (decision 0619, as 0586's): no mask for it.
             out.push_str("/// A token's record (the lean lexer's `Tok`): its first and last byte, and its code (its kind, its word and its marks).\n#[derive(Clone, Copy)]\npub struct Rec {\n    pub start: u32,\n    pub last: u32,\n    pub code: u32,\n}\n\n/// Tier 1's records, one a grammar token; the comments (the extras) apart, as the lean lexer keeps its comments; and\n/// whether the file goes to tree-sitter.\npub struct Lexed {\n    pub recs: Vec<Rec>,\n    pub extras: Vec<Rec>,\n    pub refused: bool,\n}\n\n");
@@ -11633,7 +12078,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
     let chunk_reader = std::cell::RefCell::new(None);
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), passes: Vec::new(), open_pass: None, lane_passes: HashSet::new(), in_lane: false, walk_writes: false, walk_read: Vec::new(), region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, t2_spans: Vec::new(), gap_escapes: Vec::new(), types: Vec::new(), chunk_reader: &chunk_reader, fold_pick: false, sigil_ends: HashMap::new(), sigil_bytes: None }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t)).map(|t| picks_tidied(&t)).and_then(|t| layout::with_layout(strata::with_strata(t, x), x))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), passes: Vec::new(), open_pass: None, lane_passes: HashSet::new(), in_lane: false, walk_writes: false, walk_read: Vec::new(), region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, t2_spans: Vec::new(), gap_escapes: Vec::new(), types: Vec::new(), bears: Vec::new(), chunk_reader: &chunk_reader, fold_pick: false, sigil_ends: HashMap::new(), sigil_bytes: None }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t)).map(|t| picks_tidied(&t)).and_then(|t| layout::with_layout(strata::with_strata(t, x), x))
 }
 
 /// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides

@@ -17,6 +17,8 @@ rerail-ukl-vec = { path = "../native/crates/ukl_vec" }
 rerail-ukl-rust = { path = "../native/crates/ukl_rust" }
 # UglyCL programs (decision 0731): checked against their kernels' rows and walked; `uglycl` runs them here.
 rerail-uglycl = { path = "../native/crates/uglycl" }
+# The token pass's two words a token (`<ukl/token.h>`), read back by `lex` (`rerail_simd8::token::unpack`).
+rerail-simd8 = { path = "../native/crates/simd8" }
 
 [dev-dependencies]
 # The auxiliary index's builder is held to the crate's (`aux_index::build`), over its sample document (decision 0656).

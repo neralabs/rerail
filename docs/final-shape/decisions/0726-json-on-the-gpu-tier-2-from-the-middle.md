@@ -1,6 +1,6 @@
 # 0726: JSON on the GPU: tier 2 from the middle, then the tape, LZ4 and UKL
 
-Status: in progress (2026-11-27). The user's: "I want to get the JSON parsing on the GPU via bitlex", every stage "in
+Status: in progress (2026-11-27). Tier 2 as phases (§12, 2026-11-28) replaced tier 2 from the middle (§1, §8). The user's: "I want to get the JSON parsing on the GPU via bitlex", every stage "in
 ukl and all driven by the bitlex grammar". The design is the page the user reviewed (version 2), with the user's
 corrections: the lexer from the middle is the one already built, and tier 2's chunked form is JSON's own.
 
@@ -24,6 +24,9 @@ it, don't re-invent anything". LZ4: "using the greedy one is fine, we can do the
 ## Decision
 
 ### 1. Tier 2's chunked form is JSON's own, from its loop
+
+Replaced by tier 2 as phases (§12), on the CPU and the device. The walk's state at a place (`Entry`, `At`) and the walk
+a record at a time stay; the chunk starts, the bracket scan, the spans and the entries' scan below are gone.
 
 The user (2026-11-27), on how to hold tier 2's nest (1,024 levels deep): "We are doing JSON, not Kotlin, rr and
 Python. … We just need to know enough to superpose the states at the beginning and end of the blocks. We will also
@@ -217,6 +220,8 @@ have) and finishes the tape after (`finish`).
 
 ### 7. Every chunk on its own, in any order
 
+Tier 2's passes here are replaced by its phases (§12), which run in random orders too.
+
 The user (2026-11-27): "run the blocks in random order (including the prefix sum). This should allow us to validate the
 shape." Every pass of both tiers runs its chunks in the order an `Order` gives (a permutation asked each time a pass
 runs them), and each round of every scan too (`each`, `scan`: Hillis and Steele's, its two buffers apart):
@@ -232,6 +237,10 @@ chunk reads what another wrote but through a scan's rounds, and the shape is the
 scan round, each chunk a thread or a group.
 
 ### 8. Two programs, a launch a phase, the tape finished and stored as 16z on the device
+
+Replaced by tier 2 as phases on the device (§12): `<ukl/middle_run.h>`, `<ukl/middle.h>` and `<ukl/z16_run.h>` are
+removed. The runner's shape (a launch a phase, items by ticket, a scan's tree by arrivals) is kept in
+`<ukl/phases_run.h>`. The timings in §9 to §11 are this program's: the baseline for the phases' timings.
 
 The user (2026-11-27): "Chunk starts and depths computed on the device. The passes run with a fixed number of launches:
 today they take each tree's height twice plus three. The tape finished on the device, then the LZ4 encoding of its
@@ -298,7 +307,7 @@ The user (2026-11-27): "which part of parsing JSON on the GPU meant parsing JSON
 tier 2 tier 1's records and the token pass's answers computed on the host. Now nothing but the source and its
 length goes to the device:
 
-- `<ukl/body/lex_run.h>` (`json_t1_lex`), tier 1 in three phases, a launch each, the scans of `lex_typed_in` on the
+- `<ukl/lex_run.h>` (`json_t1_lex`), tier 1 in three phases, a launch each, the scans of `lex_typed_in` on the
   device. ENDS: pass 1, each chunk's end lane from each entry lane, a map, a leaf of the maps' scan. COUNT: each
   chunk's entry (the maps before it composed, walked down from the top, applied to the file's start lane), pass 2
   counting, a leaf of the counts' scan, whose root says the totals and ends the records. WRITE: each chunk's places
@@ -410,7 +419,314 @@ tape, built once and searched by every piece at once), and that is a change to 1
 multiply small float matrices; finding byte matches in them would spend a 256-wide one-hot product on each
 comparison a SIMD group's ballot makes in one instruction, so they are not a fit.
 
+### 12. Tier 2 as phases, on the CPU and the device (2026-11-28)
+
+The user (2026-11-28): "no loops that allow state to be carried at all"; "there can be no serial or prefix-dependent
+pass in file order ANYWHERE. Only prefix sums may be used". No chunk forks, and nothing underflows.
+
+**The phases.** Each phase runs a block operator over fixed-size chunks: of records, or of items in level order. A
+chunk reads only its own elements, the arrays earlier phases wrote, and its sum at its start. It returns a
+fixed-size summary, and it may write an array. One exclusive prefix sum of the summaries, by the phase's associative
+merge, gives each chunk its sum. Nothing is carried from one chunk to the next.
+
+| Phase | Over | Summary and merge | Writes |
+|---|---|---|---|
+| P1 depth | records | change of depth and lowest depth, `(d, m) · (d', m') = (d + d', min(m, d + m'))` | each record's depth; its items |
+| P2 level sort | items | 256 keyed counts a digit, added | items by level (two 8-bit digits) |
+| P3 containers | items in level order | segmented last value | each record's container |
+| P4 places | records | a map over the split loop's places, composed | none |
+| P5 shape, events | records | events, nodes, frame depth and lowest frame depth | events at their numbers |
+| P7 frame sort | event items | keyed counts, added | items by frame depth |
+| P8 frames, children | event items | segmented last value; segmented count and last value | each item's frame, its children |
+| P6 rows | records | none | rows, from each chunk's state (`write_step`) |
+
+A pop below a chunk's start in P4 reads the return place of its containers' kinds, which P3 gave: it is known, so
+nothing forks. P6 finds a chunk's frames by binary search over the event items (`chunk_frames`). The finish
+(`finish_by_phases`) and 16z (`zfinish_by_phases`) are phases over blocks and pieces too. 16z's repeats are a hash
+sort of the pieces (keyed counts) and a segmented last value.
+
+**One source.** The phases are `phases.in.rs` in the printer's closed form: plain functions for each phase's `run`,
+`merge` and `write`, over u32 records and raw pointers. The generator appends them to tier 2 (`one_loop.rs`), with
+`run_step` and `write_step` cut from the split loop. The printer (`bitlex_lex_rust::ukl`) prints them into
+`tier2.uglykl`. So the CPU and the device run the same functions.
+
+**The device.** `<ukl/phases_run.h>` is the runner, written once: the pool, tickets, one launch a phase, and the
+arrival tree generic over a record's width and its merge. Add-only scans and the radix digits use the same tree, by
+its built-in add (agreed 2026-11-28: a scan whose merge is not a sum runs on the arrival tree, not `<ukl/stages.h>`,
+which only adds u32s). `<ukl/t2_phases.h>` is JSON's program: 50 phases in two kernels. `json_t2_phases` runs P1 to P8,
+P6 and the finish. `json_t2_zphases` runs 16z by phases, two of its phases a SIMD group an item (`UKL_PH_GROUP`). The
+launch count is the same for every file. The finished tape's pieces are read by `<ukl/z16_pieces.h>`.
+
+**16z's encoder.** The device stores 16z with its own greedy encoder (§5), to be improved with what this work taught
+(the user, 2026-11-28: "use the device encoder, which we will gradually improve using the things we have learnt from
+this work"). So the device's 16z is compared with the CPU phases run with the same encoder
+(`finish_by_phases_with(order, Some(&lz4_greedy))`). Format 16 is the CPU's byte for byte. A repeat is found by a
+16-bit hash key and a byte compare, which gives the CPU's 64-bit hash's answer.
+
+**Removed, on both sides.** The device's `<ukl/middle_run.h>`, `<ukl/middle.h>` and `<ukl/z16_run.h>`, and their kernels
+(`json_t2_run_scan`, `json_t2_run_walk`, `json_t2_run_write`, `json_t2_z_count`, `json_t2_z_write`). On the CPU,
+tier 2's `chunk_starts`, `depths`, the bracket words and kinds, the spans, the entries' scan, `serial_entries`,
+`parse_middle`, the shadow out, and the whole loop's `run_range` and `write_range`.
+
+### 13. Tier 2 as phases timed, against the old program (2026-11-28)
+
+Both programs on the farm's M1 Max, minutes apart, at load averages of 4 to 17 (the M3 Max was off the network):
+the phases from 1b4e610f92's tree, the old program from adfe543212's (the commit before its removal), each
+`json_tier2_timings` and `json_batch_timings` under `--profile profiling`. The 2 MB file of §9: 602,915 records, a
+tape of 2,678,063 bytes. GPU time by the device's clock, warm, the best of 5.
+
+| GPU ms, one file | old program | phases |
+|---|---|---|
+| tier 2 and 16z, chunks of 16 records | 14.6 | 88.2 |
+| chunks of 64 | 13.9 | 52.7 |
+| chunks of 256 | 32.5 | 99.3 |
+| buffers held | 648 MB | 5,831 MB |
+| a batch of 8 files of 2 MB | 184 MB/s | 27 MB/s |
+| a batch of 16 | 189 MB/s | out of the GPU's memory |
+
+The CPU's whole path to 16z on one thread, the writer kept, is 11.3 ms. So the phases are 4 to 6 times the old
+program and slower than one CPU thread.
+
+**Each phase** (`RERAIL_T2_PHASE_TIMES`: a command buffer a phase), with the GPU's counters (Instruments' Metal GPU
+Counters, the M1 Max; each phase's mean over its buffers):
+
+| phase | chunks of 16 | of 64 | of 256 | counters at 16 and 64 |
+|---|---|---|---|---|
+| P2, the level sort | 40.2 ms | 9.4 | 5.5 | read bandwidth 86–88%, write 73%, MMU limiter 65–81%, ALU 0.5% |
+| P7, the frame sort | 30.7 | 8.5 | 5.7 | read bandwidth 85–100%, write 71–86% |
+| P6, the rows | 10.2 | 12.0 | 50.0 | occupancy 8–11%, ALU 7–8%, bandwidth under 10%; 1.7% occupancy at 256 |
+| 16z | 5.3 | 10.6 | 18.4 | occupancy 0.4–1.4%, all else under 3% |
+| FIN and TAIL | 3.1 | 3.3 | 3.0 | occupancy 0.6–0.8% |
+| P1, P3, P4, P5, P8 | 7.6 | 4.6 | 11.5 | occupancy 8–11% at 16 and 64 |
+| LAY, MAKE, END | 0.3 | 0.3 | 0.3 | |
+
+The old program's walks, its count and write, took 3.2 ms each at chunks of 64. Its 16z took 2.2 ms at every chunk size.
+
+**What bounds each.** Every phase takes the parse's chunk size (`size`), which fits P1, P4, P5 and P6 alone.
+
+- The sorts keep 256 counts a chunk. At chunks of 16 there are 75,000 chunks of level items and 150,000 of event
+  items. Each digit's count tree holds 256 × 4 words a chunk, so about 460 million words for the two sorts. That is
+  most of the 5.8 GB, with the room's bound twice the records. A merge is 256 adds by one lane. So P2 and P7 move that
+  tree through memory, and run at the bandwidth's limit with no arithmetic.
+- P6 walks each chunk on one lane, as the old program's pass 2 did: latency-bound, and worse as chunks grow.
+- 16z's few thousand pieces, FIN's and TAIL's blocks, in chunks of `size` on one lane each, leave the GPU nearly
+  idle.
+
+### 14. Tier 1 in two launches: every entry's counts in its sum (2026-11-28)
+
+The user (2026-11-28), on tier 1's three reads of the bytes: the first layer gives each chunk a superposition, and it
+should carry the counts too, so tier 1 is two launches.
+
+- **One pass gives each chunk its sum** (`stage1_sum`, generated with the rest of tier 1): from every entry lane at
+  once, its end lane and its counts (records, each type's, newlines). A line no carry reaches runs once a block, a
+  carry's line once a lane; a lane whose carries meet an earlier lane's at a block's end stops, and takes that lane's
+  counts past there after its own. Every carry runs as a lane: a toggle's end from 1 is its end from 0 inverted, but
+  its counts are not.
+- **Its prefix sum resolves the superposition** (`sum_merge`, `sum_unit`, generated and printed to UKL): lane `l` of
+  `a` then `b` ends at `b`'s end of `a`'s, its counts `a`'s plus `b`'s from there. From the file's start lane, each
+  chunk's prefix gives its entry and its first places at once. The CPU (`lex_count`) and the device run the same merge.
+- **Two phases on the device** (`<ukl/lex_run.h>`): SUM (each chunk's sum, a leaf of one tree, up by arrivals; the
+  root the file's totals) and WRITE (each chunk's prefix walked down, then pass 2 writing from it, and the refusal).
+  The pass that only counted, and the maps' own tree, are gone. A launch is a thread a chunk, its grid the chunks.
+- **Tests:** `every_entrys_sum_is_pass_2s_from_it` (each chunk's end and counts from every entry are pass 2's from it,
+  in chunks of 1, 2, 3 and 16 blocks; the merge associative, its unit an identity); on the device
+  `json_tier1_as_ukl_is_its_rust` checks each chunk's sum and prefix against the CPU's.
+- **Time** (M1 Max, the 2 MB file, load averages 18–22): tier 1 and the token pass 1.02 ms of GPU in three launches,
+  against 1.58 ms in four (load 5–14).
+
+- **A batch is one launch a phase** (the user, 2026-11-28: "we should be launching a grid of widest file x num
+  files"): the grid is the widest file's chunks by the files. The files' parts share the batch's buffers, each at its
+  place, and the kernel finds file `f`'s from its row of a table (`files`: its source, pool, records, types, tokens,
+  arrivals). A file alone is a batch of one; a thread past its file's chunks does nothing. The token pass and tier 2
+  bind each file's parts at their places (`buffer_at`), a launch a file still.
+
+### 15. Tier 2's layout is a function, not a phase (2026-11-28)
+
+Tier 2's first launch was LAY: one lane of a full launch writing each tree's and array's offset into the pool, from
+the records' count, and refusing a file that needed more than the host's room. Its every word is a function of what
+the host gives, and the host already repeated its formulas to size the buffers: the layout written twice.
+
+- **The layout is one function, `t2_layout(size, recs, most, k)`**, in `phases.in.rs`, printed into `tier2.uglykl`
+  and called by the host: from the records a chunk, the records' room and the blocks' room, word `k`: each tree's
+  values and sums, the pool's words, each array's offset, the arrays' words, the arrivals' stride, each tree's width.
+- **Each phase computes what it reads** (`ukl_t2_at`, and the runner's trees through the program's `ukl_ph_tree`); a
+  tree's leaves are the file's chunks, or the count the phase before it wrote (P1W's items, P5W's events' items,
+  blocks and pieces). Nothing lays out the pool first.
+- **The room check goes**: the host sizes the buffers by the same function, so no file needs more than they hold.
+  The host's header gives the records' room and starts the two minima (refused at, stopped) at none.
+- The trees are numbered 0-8, so the arrivals take 9 strides, not 24. Tier 2 is 61 launches, at the same time (the M1
+  Max, chunks of 16 records: 23.5 ms GPU for 2 MB).
+
+### 16. Version 4 of the four functions: anti-opens pushed, no sorts; step 1, B (2026-11-28)
+
+The user, 2026-11-28: "We have designed, and you have forgotten about, pushing both opens and anti-opens rather than
+making one a push and one a pop ... We should not need any sorts. Any sort is a design fault." Version 4 of the four
+functions page (https://claude.ai/artifact/EerkqiGXoCyi7aHonVecSV) is the design; the user: "build it EXACTLY AS
+WRITEN". Tier 1 outputs the lexemes; every tier 2 phase runs over chunks of them. Tier 2 is B (the brackets), Part 1
+(the place map's lanes carrying the counts), Part 2 (the rows, once), F1, F2 + Z1, Z2 and 16z with a hash table: about
+12 launches, no sorts.
+
+Step 1 is built: B over chunks of records (`b_run`, `b_merge`, `b_write` in `phases.in.rs`, printed into
+`tier2.uglykl`). Its record is the bracket word's counts `(a, o)` (`c = min(o, a')` cancelled), the same added (the
+pushes' places), and a chunk's first closer that meets another kind's open. BW pushes each chunk's anti-opens' and
+opens' kinds at those places. `b_find` is the walk on B's tree: level `l` at chunk `c`'s start is opened by the latest
+chunk before it whose low point is below `l`, found by going up while the left siblings stay at `l` or above and down
+to the rightmost leaf below it; `b_check` checks each anti-open against the open it meets. `tree_of` lays the CPU's
+tree as the device's. B and BW are the device program's first two phases (63 launches until steps 2-5 remove P1-P8).
+
+Tests: `rerail-json-aot`'s `brackets_give_each_chunk_the_serial_stack` (418 files, chunks of 1, 2, 3 and 16 records
+and random cuts, in order and at random: 54,764 chunks' 16.8 million levels the serial stack's, every refusal the
+serial one, the merge associative). `rerail-gpu`'s `json_tier2_phases_are_the_cpus` on the M1 Max: B's tree and pushes
+the CPU's word for word, and the printed walk on the device gives 119,711 levels the CPU's walk's.
+
+### 17. Version 4, step 2: Part 1's lanes and Part 2a's frames (2026-11-28)
+
+Two corrections to the four functions page, agreed with the user (page versions 4 and 5):
+
+- Part 1 cannot push the frames in its own launch: which frames a chunk leaves open, and their nodes, depend on its
+  start place, known only from Part 1's sum. So Part 2 is two launches, Part 2a pushing each chunk's frames from its
+  resolved place, Part 2b writing the rows.
+- Part 1 cannot count the side-list entries: whether a row escapes depends on its value, a distance to its parent or
+  last sibling by which side of `K` the parent's children are, from other chunks' frames. So Part 2b marks each
+  entry's row in its block's list's mask and keeps the entry, and Part 2c places each at its rank. About 14
+  launches.
+
+Step 2 is built, in `phases.in.rs` and printed into `tier2.uglykl`. Part 1 walks each chunk from every place, its
+levels from B (`b_depth`, `b_rets`, by `b_find`: no P1 or P3), each writer event folded into a lane (`lane_event`): its
+place past it, nodes, the frames' change and lowest, the children of the frame at that lowest and the last one's node,
+the frames it leaves open, its last start and last token's end. Lanes compose by `lane_cat`, the record of a lane a
+place by `part1_merge`. Part 2a takes each chunk's sum on the tree (`part1_sum`, one lane down the tree as the
+runner's sums walk), and from its place pushes the frames it leaves open (`frame_push`) at its sum's pushes plus the
+frame's height above its lowest. `f_find` reads a level's frame at a chunk's start by a walk on Part 1's tree: the
+latest chunk whose frames go below the level pushed it, and the spans between add their children at that level. Part
+1 and Part 2a replace P4 on both sides (its place maps are removed); P5 and P6 read each chunk's place from Part 2a's
+sums until step 3 removes them.
+
+`t2_layout` is table-driven now: each tree's leaves and width and each array's size by a function, the trees and
+arrays named (`T_*`, `O_*`) as the device program names them, held equal by
+`the_device_programs_numbers_are_the_layouts`.
+
+Tests: `part1_gives_each_chunk_its_state` (410 files at chunks of 1, 2, 3 and 16 records, in order and at random:
+31,180 chunks' first node, frame depth, last start and last token's end, and 45,240 frames, by Part 1 and Part 2a,
+those P5 and P8 give, which `tier2_by_phases_is_the_serial_tape` holds to the serial tape); the lanes' merges
+associative. On the M1 Max (`json_tier2_phases_are_the_cpus`), Part 1's tree, each chunk's sum and the frames pushed
+are the CPU's word for word, the frame walk on the device gives 96,827 frames the CPU walk's, and every tape is still
+the serial one.
+
+### 18. Version 4, step 3: the rows once, the side entries placed; P1–P8 and the sorts removed (2026-11-28)
+
+Part 2b writes each chunk's rows once, from its place, its levels B's and its frames by the frame walk (`f_find`).
+A row that escapes into a side list (the slot, length or code lists) sets its bit in its block's list's mask, as
+before, and its value is kept at its row: `kept[kept_at(b, q, j)]`, a u64 a row of each of a block's four lists
+(`writer16::kept_at`; on the device two words, `ukl_wmid_kept_at`). Part 2c places a chunk's nodes' kept entries:
+each at its rank in its list, the popcount of the mask below its row (`mid_place`, `ukl_wmid_place`). A row is one
+chunk's, so each kept word is written once, and no count pass or sort is needed. The kept array is the blocks'
+`KEPT_WORDS` (8,192 words a block), scratch of the parse, read only by Part 2c, so not a 0353 copy.
+
+The other forms considered: a dense scratch a chunk needs a bound on each chunk's entries, which is the count step 2
+showed Part 1 cannot make; compacting each list in place races between chunks writing one block.
+
+Removed, on the CPU and the device: P1, P1W, P3, P5, P7, P8 and their operators (`Depth`, `Item`, `Last` as a
+struct, `Kids`, `Event`, `Shape`, `Walk`), `chunk_frames`, `known_rets`, `walk_depth_at`, the level and frame sorts
+and P6's count pass (the writer's `count` mode). The device program is 29 phases (B, BW, Part 1, Part 2a, MAKE, Part
+2b, Part 2c, END, FIN, TAIL, the pieces and 16z's), against 63; its only sort is 16z's ZS, which step 4 removes.
+
+Tests: `tier2_by_phases_is_the_serial_tape` (720 tapes, the serial tape byte for byte; 9,120 refusals at the serial
+byte); `part1_gives_each_chunk_its_state` now against the serial walk itself, with the writer's frames mirrored (410
+files: 31,180 chunks' place, first node, frame depth, last start and last token's end, and 45,240 frames). On the M1
+Max, `json_tier2_phases_are_the_cpus`: B's and Part 1's trees and the frames pushed the CPU's, 24 tapes finished on
+the device the serial walk's (754,320 bytes) and their 16z the CPU phases'; `json_batch_gives_each_files_tape`.
+
+### 19. Version 4, step 4: F and Z in three launches, 16z by a table (2026-11-28)
+
+The finish is three phases, as the page has it. F1, a block an item: the block ended (its side lists' counts from
+their masks), the last one ending the middle (its state, the checks, the last node's slot), then made final (its
+presence, its free-list entry, its laid bytes and faults a leaf of the blocks' tree). Each block checks the rooms it
+writes into first. F2 + Z1, one item, from the tree's root: the parts' lengths, the last block's columns down to its
+rows, where each list, its starts and the newline index go, the header and the presence's words. Z2: each block's
+lists, starts and faults where they go and the newline index. These were END, FIN, TAIL and PIECES. MAKE is gone as a
+phase: Part 2a's launch also makes the blocks, its items the chunks or the blocks, whichever is more, each block's
+count from Part 1's root.
+
+16z finds repeats by a hash table, not a sort, in three launches of group items. ZKEY: each piece's bytes, its LZ4
+block's length and its key (the device's hash, `NONE` taken as 0), put in the table: a slot by the key, open
+addressing, the first piece of a key by an atomic min. ZSTORE: each piece repeats the first piece of its key where
+their bytes are the same, else is stored itself; its stored bytes a leaf of their tree, a leaf a piece. ZPLACE: each
+piece at its sum on that tree, with its own entry in the piece index; the head; the tail's runs. The table is
+`Z_SLOTS` (8) slots a block, two a piece, emptied by Z2's block items before ZKEY. Removed, on both sides: the ZS sort
+(12 launches), ZH and its last-value scan (`last_unit`, `last_merge`, `OP_LAST`), ZF and ZP3W, 16z's chunks
+(`ZCHUNKS`), `json_t2_sort`, and the CPU's `phases::sort_by_key`. The CPU's 16z by phases uses the same key
+(`State::zkey`, the device's `ukl_t2z_hash` in Rust) and the same rule.
+
+The serial writer chains its buckets, so it finds the first piece of the same bytes exactly. The table keeps one
+first piece a key, so where two different pieces share a 32-bit key, a later copy of the second is stored itself, not
+as a repeat: bytes lost, never a wrong tape. The CPU phases and the device agree on it always; the serial 16z and
+the phases' agree wherever no two different pieces share a key, as in every test.
+
+The device program is 12 phases (B, BW, Part 1, Part 2a, Part 2b, Part 2c, F1, F2 + Z1, Z2, ZKEY, ZSTORE, ZPLACE),
+against 29 at step 3 and 61 before version 4, and none sorts. With tier 1's two that is 14 launches, the page's count.
+
+Tests: `the_finish_by_phases_is_the_finish` (12 tapes, 16z's 51 repeats by the table, each the serial finish's) and
+`the_writers_16z_by_phases_with_the_greedy_encoder_is_z_of`; json_aot's 10 tests; on the M1 Max,
+`json_tier2_phases_are_the_cpus` (24 tapes the serial walk's, their 16z the CPU phases' with 243 repeats) and
+`json_batch_gives_each_files_tape`.
+
+### 20. Version 4, step 5: one launch a phase, the grid by the batch's files; timings (2026-11-28)
+
+Every launch now runs every file of a batch. Tier 2's kernels (`json_t2_phases`, `json_t2_zphases`) and the token
+pass (`json_t2_tokens`) take a table of places, a row a file, as tier 1's kernel already did (§14). The grid's rows
+(`TGID1`) are the files, and each row's SIMD groups take that file's items by ticket from its own pool. Tier 2's row
+gives its pool, arrivals, arrays, levels, writer's region, frames and 16z tape; tier 1's row, the same index, gives
+its source, records and tokens. Each row has as many groups as the widest file's items need (its chunks, or four
+pieces a block), up to the groups knob. One file is a batch of one (`Ph::go`). A file that runs past tier 1's records
+room runs the whole batch again with the room it says it needs, so every file stays in one set of buffers.
+
+Launches: tier 1's two, the token pass and tier 2's twelve, 15 for every file. `json_launches_are_fixed` holds that
+for a file of 2 bytes and one of 2 MB, alone and together, each tape and 16z its own. `json_batch_gives_each_files_tape`
+and `json_batch_timings` assert it for every batch.
+
+The page's launch 2 is "L3 + T", the token pass inside tier 1's second launch. That is not built: a token's answer
+(`token_at`) reads the records after its own, a string's closing quote among them, and those can be in the next
+chunk, written in the same launch by another thread. The host also sizes tier 2's rooms by the tokens' nodes. So the
+token pass stays a launch of its own: 15 launches, not 14.
+
+Timings: the M1 Max, the 2 MB file of §9, warm, the best of 5, GPU time by the device's clock, a release build at
+load averages of 2 to 4. The old program and the 61-launch version are from the runs of §13 (`--profile
+profiling`, loads 4 to 17) and §15 (loads 18 to 22), not run again.
+
+| GPU ms, one file of 2 MB | old program (§13) | 61 launches (§13, §15) | 15 launches |
+|---|---|---|---|
+| tier 2 and 16z, chunks of 16 records | 14.6 | 88.2; 23.5 after §15 | 17.1 |
+| chunks of 64 | 13.9 | 52.7 | 17.4 |
+| chunks of 256 | 32.5 | 99.3 | 30.5 |
+| tier 1 and the token pass | | 1.02 | 1.03 |
+| buffers held | 648 MB | 5,831 MB | 967 MB |
+| a batch of 8 files of 2 MB | 184 MB/s | 27 MB/s | 153 MB/s |
+| a batch of 16 | 189 MB/s | out of memory | 157 MB/s |
+| 256 files of 64 KB | | | 168 MB/s |
+
+Each phase's GPU time at chunks of 16 (64): B 1.1 (0.6), Part 1 4.2 (2.4), Part 2a 1.2 (0.8), Part 2b 5.9 (6.3),
+Part 2c 0.1, F1 1.7, F2 + Z1 0.2, Z2 0.9, 16z 1.7 ms. At chunks of 256, Part 2b is 15.1 ms. In a batch the GPU time
+grows with the files, about 13 ms a file of 2 MB, so the device is full at one file. The CPU's path to 16z is 9.4 ms
+on one thread, and 1,672 MB/s on the M1 Max's 10.
+
 ## Tests
+
+Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
+tape byte for byte, and 9,120 refusals, each at the serial byte; 52,701 chunks' places, each the serial walk's.
+`tier2_phase_merges_are_associative` holds each merge. `the_lexers_newlines_are_the_line_index`: 4,608 line indexes
+from the lexer. `rerail-tape-format`'s `the_writers_16z_by_phases_with_the_greedy_encoder_is_z_of`: 16z by phases with
+the greedy encoder is `z_of`, and decodes to its tape. `rerail-gpu`'s `json_tier2_phases_are_the_cpus`, on Metal on
+the farm's Macs: 30 runs (6 refused at a chunk's place), 235,539 records' depths, items, containers, heads and
+places, and 131,184 events, their items in frame order, frames and children, are the CPU phases'. 24 tapes finished on
+the device are the serial walk's (754,320 bytes), and their 16z by phases is the CPU phases' with the device's encoder
+(187,440 bytes, 243 pieces repeats). `json_batch_gives_each_files_tape`: 7 files at once, twice, each file's tape and
+16z its own.
+
+The tests below that name the old program's passes are removed with it (§12): `tier2_entries_are_the_serial_walks`,
+`tier2_tape_from_the_middle_is_the_serial_tape`, `json_tier2_program_is_its_rust` and
+`json_tier2_writes_from_the_middle_as_its_rust`.
+
 
 `rerail-json-aot`'s `tier2_entries_are_the_serial_walks`: 410 files (the stage-1 cases and `trees()`: lists of
 objects and arrays, nests 40, 1,023 and 1,025 deep, empty levels, and the closer, separator and value refusals), in

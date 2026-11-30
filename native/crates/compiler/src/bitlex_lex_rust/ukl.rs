@@ -21,6 +21,10 @@ pub(crate) enum Ty {
     U32,
     Bool,
     B64,
+    /// A warp lane's mask (`M`, `<ukl/lane.h>`'s `ukl_lm`: `UKL_LANE_BITS` bits).
+    Lm,
+    /// A warp lane's block (`UklL`).
+    L,
     Carries,
     /// A pointer, its C type.
     Ptr(String),
@@ -36,6 +40,12 @@ pub(crate) enum Ty {
     Pair,
     /// A struct by value, its C name.
     Named(String),
+    /// A part of the batch's block (`blk`, `UKL_GLOBAL uint32_t*`): a byte's offset (the sources'), a word's, or the
+    /// types' lists (one part, `types[t]` is it). A `uint32_t`; the address formed where it is read, from the 32-bit
+    /// sum, so no 64-bit pointer is held.
+    Off8,
+    Off32,
+    OffLists,
 }
 
 impl Ty {
@@ -45,6 +55,8 @@ impl Ty {
             Ty::U32 => "uint32_t".into(),
             Ty::Bool => "bool".into(),
             Ty::B64 => "UklB64".into(),
+            Ty::Lm => "ukl_lm".into(),
+            Ty::L => "UklL".into(),
             Ty::Carries => format!("{p}Carries"),
             Ty::Ptr(c) => c.clone(),
             Ty::Lists => "UKL_GLOBAL uint32_t*".into(),
@@ -53,6 +65,7 @@ impl Ty {
             Ty::Res => format!("{p}R"),
             Ty::Pair => "uint32_t".into(),
             Ty::Named(c) => c.clone(),
+            Ty::Off8 | Ty::Off32 | Ty::OffLists => "uint32_t".into(),
         }
     }
 }
@@ -414,9 +427,102 @@ pub(crate) struct Fx<'a> {
     /// Whether the walk's `Out` keeps the token pass's answers (`known`), and its C struct.
     pub(crate) known: bool,
     pub(crate) out: String,
+    /// The warp's calls' prefix: `ukl_w_` (a thread's own span, `<ukl/warp.h>`'s warp of one lane) or `ukl_g_` (the
+    /// SIMD group's, a block a lane).
+    pub(crate) warp: &'static str,
+    /// A warp pass's (tier 1's `stage1_sum_w`, `stage1_from_w`): `s::` is a lane's block's (`<ukl/lane.h>`), its masks
+    /// and the warp's words `ukl_lm`.
+    pub(crate) lane: bool,
+    /// The SIMD group's pass (`stage1_from_g`): its words the same in every lane (`uni_kind`), each a slot printed as
+    /// `UKL_UNI*_DECLARE`, `_SET` and `_GET` (the variants' macros: registers, the group's block in threadgroup memory,
+    /// a lane each of one register, or recomputed where read), with its type and, recomputed, its value's text.
+    pub(crate) uni_on: bool,
+    /// The functions (their C names) that take the batch's block (`blk`, first): their parts as offsets in it.
+    pub(crate) blk_fns: &'a std::collections::HashSet<String>,
+    /// The byte classes (`byte_classes`' names): in the SIMD group's pass each is called as its group form
+    /// (`{p}{name}_g(v, v_rounds, lane)`).
+    pub(crate) classes: &'a std::collections::HashSet<String>,
+    pub(crate) uni: std::cell::RefCell<HashMap<String, (usize, Ty, Option<String>)>>,
+    /// A name read as itself while its own value's text is printed (a parameter's first assignment, recomputed).
+    pub(crate) raw: std::cell::RefCell<Option<String>>,
 }
 
 impl Fx<'_> {
+    /// A uniform word's family of macros (`UKL_UNI` held, `UKL_UNID` held but read where lanes diverge, `UKL_UNIR`
+    /// recomputable, `UKL_UNIRP` a recomputable pointer), or none: the group pass's carried counts, carries and the
+    /// words before, and its bounds.
+    pub(crate) fn uni_kind(&self, n: &str) -> Option<&'static str> {
+        if !self.uni_on {
+            return None;
+        }
+        match n {
+            "count" | "nl" | "q0" => Some("UKL_UNI"),
+            "n" => Some("UKL_UNID"),
+            "off" | "nw" | "from" | "to" => Some("UKL_UNIR"),
+            "si" => Some("UKL_UNIRP"),
+            _ if n.starts_with("tc_") || n.starts_with("c_m_") || n.starts_with("last_m_") => Some("UKL_UNI"),
+            _ => None,
+        }
+    }
+    /// Element `k` of `o` (its type `t`): the block's byte or word at offset `o` plus `k`, the sum taken in 32 bits;
+    /// a pointer's `o[k]`.
+    pub(crate) fn at(t: &Ty, o: &str, k: &str) -> String {
+        match t {
+            Ty::Off8 => format!("((UKL_GLOBAL const uint8_t*)blk)[({o} + {k})]"),
+            Ty::Off32 => format!("blk[({o} + {k})]"),
+            _ => format!("{o}[{k}]"),
+        }
+    }
+    /// A uniform word's read.
+    pub(crate) fn uni_get(&self, n: &str) -> Option<String> {
+        if self.raw.borrow().as_deref() == Some(n) {
+            return None;
+        }
+        let k = self.uni_kind(n)?;
+        let u = self.uni.borrow();
+        let (s, t, rc) = u.get(n)?;
+        Some(match rc {
+            Some(rc) => format!("{k}_GET({}, {s}, ({rc}))", t.c(self.p)),
+            None => format!("{k}_GET({}, {s})", t.c(self.p)),
+        })
+    }
+    /// A uniform word's declaration (its first) or assignment (`op` `=` or compound) of `rhs`: its statement.
+    pub(crate) fn uni_assign(&self, n: &str, t: &Ty, op: &str, rhs: &E) -> Result<Option<String>, String> {
+        let Some(k) = self.uni_kind(n) else { return Ok(None) };
+        let rec = k.starts_with("UKL_UNIR");
+        let old = self.uni.borrow().get(n).cloned();
+        let mut st = String::new();
+        let (s, t) = match &old {
+            Some((s, t, _)) => (*s, t.clone()),
+            None => {
+                let s = self.uni.borrow().len();
+                st.push_str(&format!("{k}_DECLARE({}, {s}); ", t.c(self.p)));
+                (s, t.clone())
+            }
+        };
+        // A recomputed word's value: its text, its own name read as itself (a parameter's first value). A held word's
+        // own reads in its value are its slot's.
+        *self.raw.borrow_mut() = (rec || old.is_none()).then(|| n.to_string());
+        let r = self.c(rhs);
+        *self.raw.borrow_mut() = None;
+        let r = r?;
+        let v = match op {
+            "=" => r,
+            _ => {
+                if rec {
+                    return Err(format!("the uniform `{n}` recomputed, assigned again"));
+                }
+                let get = self.uni_get(n).ok_or("a uniform's read")?;
+                format!("({get} {} ({r}))", op.trim_end_matches('='))
+            }
+        };
+        if rec && old.as_ref().is_some_and(|(_, _, rc)| rc.as_deref() != Some(n)) {
+            return Err(format!("the uniform `{n}` recomputed, assigned again"));
+        }
+        self.uni.borrow_mut().insert(n.to_string(), (s, t.clone(), rec.then(|| v.clone())));
+        st.push_str(&format!("{k}_SET({}, {s}, {v});", t.c(self.p)));
+        Ok(Some(st))
+    }
     /// The statements hoisted for the line printed last, taken.
     pub(crate) fn take_pre(&self) -> String {
         std::mem::take(&mut *self.pre.borrow_mut())
@@ -429,6 +535,14 @@ impl Fx<'_> {
     pub(crate) fn var(&self, n: &str) -> Option<&Ty> {
         self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(k, _)| k == n).map(|(_, t)| t)
     }
+    /// In the SIMD group's pass, a loaded block's rounds (`ukl_g_rounds`, declared beside it): the name of `x`'s, where
+    /// `x` is such a block.
+    pub(crate) fn rounds_of(&self, x: Option<&E>) -> Option<String> {
+        let Some(E::Id(v)) = x else { return None };
+        let r = format!("{v}_rounds");
+        (self.uni_on && self.scopes.iter().any(|s| s.iter().any(|(n, _)| *n == r))).then_some(r)
+    }
+
     pub(crate) fn in_this_scope(&self, n: &str) -> bool {
         self.scopes.last().is_some_and(|s| s.iter().any(|(k, _)| k == n))
     }
@@ -451,8 +565,20 @@ impl Fx<'_> {
                 Some((_, t)) => t.clone(),
                 None => self.var(n).cloned().unwrap_or(Ty::U32),
             },
+            E::Path(m, f) if m == "w" => match f.as_str() {
+                "at" | "up" | "carry_pick" if self.lane => Ty::Lm,
+                "at" | "up" | "carry_pick" | "ballot" => Ty::U64,
+                "at_v" | "up_v" if self.lane => Ty::L,
+                "at_v" | "up_v" => Ty::B64,
+                "any" => Ty::Bool,
+                _ => Ty::U32,
+            },
+            // `M::BITS`.
+            E::Path(m, _) if m == "M" => Ty::U32,
             E::Path(_, f) => match f.as_str() {
+                "eq_mask" | "to_bitmask" | "nonzero" if self.lane => Ty::Lm,
                 "eq_mask" | "to_bitmask" | "nonzero" => Ty::U64,
+                _ if self.lane => Ty::L,
                 _ => Ty::B64,
             },
             E::Un("!", a) => self.ty(a),
@@ -468,6 +594,8 @@ impl Fx<'_> {
                     let (x, y) = (self.ty(a), self.ty(b));
                     if x == Ty::U64 || y == Ty::U64 {
                         Ty::U64
+                    } else if x == Ty::Lm || y == Ty::Lm {
+                        Ty::Lm
                     } else if x == Ty::Bool && y == Ty::Bool {
                         Ty::Bool
                     } else {
@@ -478,7 +606,7 @@ impl Fx<'_> {
             E::Cast(_, t) => cast_ty(t),
             E::Call(f, _) => match &**f {
                 E::Id(n) => self.returns.get(n).cloned().unwrap_or(Ty::U32),
-                E::Path(m, _) if m != "s" => cast_ty(m),
+                E::Path(m, _) if m != "s" && m != "w" => cast_ty(m),
                 E::Path(..) => self.ty(f),
                 _ => Ty::U32,
             },
@@ -494,6 +622,7 @@ impl Fx<'_> {
             E::Tuple(_) => Ty::Pair,
             E::Slice(a, ..) => match self.ty(a) {
                 Ty::Ptr(c) => Ty::Ptr(c),
+                Ty::Off8 => Ty::Off8,
                 _ => Ty::Ptr("UKL_GLOBAL const uint8_t*".into()),
             },
             E::Field(a, f) => match self.ty(a) {
@@ -521,6 +650,8 @@ impl Fx<'_> {
             E::Id(n) if n == "None" => "UKL_NONE".into(),
             E::Id(n) => match self.consts.get(n) {
                 Some((v, _)) => v.clone(),
+                // A local or a parameter is itself, whatever a function of its name is printed as.
+                None if self.var(n).is_some() => self.uni_get(n).unwrap_or_else(|| n.clone()),
                 None => self.name(n),
             },
             E::Call(f, args) if matches!(&**f, E::Id(n) if n == "Ok" || n == "Err" || n == "Some") => {
@@ -538,37 +669,71 @@ impl Fx<'_> {
                 let x = args.first().ok_or("`from` of nothing")?;
                 format!("(({})({}))", cast_ty(m).c(self.p), self.c(x)?)
             }
-            E::Path(m, f) => {
-                if m != "s" {
-                    return Err(format!("a path the printer does not take: {m}::{f}"));
-                }
-                format!("ukl_b64_{f}")
-            }
+            E::Path(m, f) => match m.as_str() {
+                "s" if self.lane => format!("ukl_l_{f}"),
+                "s" => format!("ukl_b64_{f}"),
+                "M" if f == "BITS" => "UKL_LM_BITS".into(),
+                // The warp's calls across its lanes (`rerail_simd8::warp`, `<ukl/warp.h>`).
+                "w" => format!("{}{f}", self.warp),
+                _ => return Err(format!("a path the printer does not take: {m}::{f}")),
+            },
             E::Un("!", a) => {
                 if self.ty(a) == Ty::Bool {
                     format!("(!{})", self.c(a)?)
+                } else if self.ty(a) == Ty::Lm {
+                    // A lane's word narrower than C's `int` is promoted: each operation that sets bits above it is
+                    // cut back to it.
+                    format!("((ukl_lm)(~{}))", self.c(a)?)
                 } else {
                     format!("(~{})", self.c(a)?)
                 }
             }
-            // A table's address is the table; a local's is its address.
+            // A table's address is the table, a local array's the array (its first word's); a local's is its address.
             E::Un("&", a) => match &**a {
                 E::Id(n) if self.names.contains_key(n) => self.name(n),
+                E::Id(_) if matches!(self.ty(a), Ty::Arr(_)) => self.c(a)?,
                 E::Slice(..) => self.c(a)?,
                 _ => format!("(&{})", self.c(a)?),
             },
+            E::Un("*", a) if self.ty(a) == Ty::Off32 => format!("blk[{}]", self.c(a)?),
             E::Un(op, a) => format!("({op}{})", self.c(a)?),
             // `x[a..b] == *b"…"`: each byte.
             E::Bin("==", a, b) if matches!((&**a, &**b), (E::Slice(_, _, Some(_)), E::Un("*", y)) if matches!(&**y, E::Bytes(_))) => {
                 let (E::Slice(x, k, _), E::Un(_, y)) = (&**a, &**b) else { unreachable!("a slice") };
                 let E::Bytes(bytes) = &**y else { unreachable!("bytes") };
+                let t = self.ty(x);
                 let (x, k) = (self.c(x)?, self.c(k)?);
-                let v: Vec<String> = bytes.iter().enumerate().map(|(j, b)| format!("{x}[{k} + {j}u] == {b:#04x}u")).collect();
+                let v: Vec<String> = bytes.iter().enumerate().map(|(j, b)| format!("{} == {b:#04x}u", Self::at(&t, &x, &format!("{k} + {j}u")))).collect();
                 format!("({})", v.join(" && "))
             }
+            E::Bin(op @ ("<<" | "+" | "-" | "*"), a, b) if self.ty(e) == Ty::Lm => format!("((ukl_lm)({} {op} {}))", self.c(a)?, self.c(b)?),
             E::Bin(op, a, b) => format!("({} {op} {})", self.c(a)?, self.c(b)?),
             E::Cast(a, t) => format!("(({})({}))", cast_ty(t).c(self.p), self.c(a)?),
+            // A word of the line index ORed (`or_word`): the device's atomic OR.
+            E::Call(f, args) if matches!(&**f, E::Id(n) if n == "or_word") && args.len() == 3 => {
+                if self.ty(&args[0]) == Ty::Off32 {
+                    format!("ukl_atomic_or(&blk[({} + {})], {})", self.c(&args[0])?, self.c(&args[1])?, self.c(&args[2])?)
+                } else {
+                    format!("ukl_atomic_or(&({})[{}], {})", self.c(&args[0])?, self.c(&args[1])?, self.c(&args[2])?)
+                }
+            }
+            // The warp's stores (`w::put_exact`, `w::put_numbers`): the block first; the SIMD group's with its stage
+            // (`gst`) last; a thread's ring's (its records' part threadgroup memory: `stage1_from_l`) the ring's own.
+            E::Call(f, args) if matches!(&**f, E::Path(m, n) if m == "w" && (n == "put_exact" || n == "put_numbers" || n == "put_mask" || n == "put_long")) => {
+                let E::Path(_, n) = &**f else { unreachable!("a path") };
+                let mut v = args.iter().map(|a| self.c(a)).collect::<Result<Vec<_>, _>>()?;
+                if matches!(self.ty(&args[0]), Ty::Ptr(t) if t.starts_with("UKL_LOCAL")) {
+                    format!("ukl_ring_{n}({})", v.join(", "))
+                } else {
+                    v.insert(0, "blk".into());
+                    if self.warp == "ukl_g_" {
+                        v.push("gst".into());
+                    }
+                    format!("{}{n}({})", self.warp, v.join(", "))
+                }
+            }
             E::Call(f, args) => {
+                let fx_f = f;
                 // `s::load` of a table: the table's.
                 let f = match &**f {
                     E::Path(m, n) if m == "s" && n == "load" && matches!(args.first(), Some(E::Un("&", _))) => "ukl_b64_load_t".to_string(),
@@ -584,6 +749,18 @@ impl Fx<'_> {
                         v.push(t);
                     } else {
                         v.push(self.c(a)?);
+                    }
+                }
+                if self.blk_fns.contains(&f) {
+                    v.insert(0, "blk".into());
+                }
+                // The SIMD group's pass: a block's byte compare and its classes as the group's (`<ukl/warp.h>`'s
+                // `UKL_L_BALLOT`), with the block's rounds (declared at its load).
+                if let Some(rounds) = self.rounds_of(args.first()) {
+                    match &**fx_f {
+                        E::Path(m, n) if m == "s" && n == "eq_mask" && v.len() == 2 => return Ok(format!("ukl_g_eq_mask({}, {rounds}, lane, {})", v[0], v[1])),
+                        E::Id(n) if self.classes.contains(n) && v.len() == 1 => return Ok(format!("{f}_g({}, {rounds}, lane)", v[0])),
+                        _ => {}
                     }
                 }
                 format!("{f}({})", v.join(", "))
@@ -619,10 +796,14 @@ impl Fx<'_> {
                 let x = if matches!(&**a, E::Range(..)) { String::new() } else { self.c(a)? };
                 let arg = |k: usize| args.get(k).ok_or_else(|| format!("`{m}` without its argument")).and_then(|e| self.c(e));
                 let wide = self.ty(a) == Ty::U64;
+                let lm = self.ty(a) == Ty::Lm;
                 match m.as_str() {
+                    "wrapping_sub" | "wrapping_add" | "wrapping_mul" if lm => format!("((ukl_lm)({x} {} {}))", &m[9..].replace("sub", "-").replace("add", "+").replace("mul", "*"), arg(0)?),
                     "wrapping_sub" => format!("({x} - {})", arg(0)?),
                     "wrapping_add" => format!("({x} + {})", arg(0)?),
                     "wrapping_mul" => format!("({x} * {})", arg(0)?),
+                    "trailing_zeros" if lm => format!("ukl_lm_ctz({x})"),
+                    "count_ones" if lm => format!("ukl_lm_popcount({x})"),
                     "trailing_zeros" => format!("{}({x})", if wide { "ukl_ctz64" } else { "ukl_ctz32" }),
                     "count_ones" => format!("{}({x})", if wide { "ukl_popcount64" } else { "ukl_popcount32" }),
                     "div_ceil" => {
@@ -643,7 +824,11 @@ impl Fx<'_> {
                     }
                     "is_some" => format!("({x} != UKL_NONE)"),
                     "is_none" => format!("({x} == UKL_NONE)"),
+                    // A lane's ring in threadgroup memory (`stage1_from_l`'s records): its word `k` at `k` modulo its
+                    // room (`UKL_LEX_RING`, a power of two).
+                    "add" if matches!(self.ty(a), Ty::Ptr(t) if t.starts_with("UKL_LOCAL")) => format!("({x} + (({}) & (UKL_LEX_RING - 1u)))", arg(0)?),
                     "add" => format!("({x} + {})", arg(0)?),
+                    "get_unchecked" if matches!(self.ty(a), Ty::Off8 | Ty::Off32) => format!("({x} + {})", arg(0)?),
                     "get_unchecked" => format!("(&{x}[{}])", arg(0)?),
                     // `(a..=b).contains(&x)`.
                     "contains" => {
@@ -660,8 +845,9 @@ impl Fx<'_> {
                         let Some(E::Un("&", arr)) = args.first() else { return Err("`starts_with` of no bytes".into()) };
                         let E::Array(bytes) = &**arr else { return Err("`starts_with` of no bytes".into()) };
                         let mut v = Vec::new();
+                        let t = self.ty(a);
                         for (k, b) in bytes.iter().enumerate() {
-                            v.push(format!("{x}[{k}] == {}", self.c(b)?));
+                            v.push(format!("{} == {}", Self::at(&t, &x, &format!("{k}")), self.c(b)?));
                         }
                         format!("({})", v.join(" && "))
                     }
@@ -670,8 +856,11 @@ impl Fx<'_> {
             }
             E::Field(a, f) => format!("{}.{f}", self.c(a)?),
             E::Index(a, k) => {
-                if self.ty(a) == Ty::Lists {
+                let t = self.ty(a);
+                if t == Ty::Lists || t == Ty::OffLists {
                     self.c(a)?
+                } else if t == Ty::Off8 || t == Ty::Off32 {
+                    Self::at(&t, &self.c(a)?, &self.c(k)?)
                 } else {
                     format!("{}[{}]", self.c(a)?, self.c(k)?)
                 }
@@ -685,6 +874,7 @@ impl Fx<'_> {
 pub(crate) fn cast_ty(t: &str) -> Ty {
     match t {
         "u64" => Ty::U64,
+        "M" => Ty::Lm,
         "bool" => Ty::Bool,
         _ => Ty::U32,
     }
@@ -714,8 +904,11 @@ fn param_ty_of(t: &str, out: &str) -> Result<Ty, String> {
         "u8" => Ty::U32,
         _ if t.starts_with("[u32; ") => Ty::Ptr("UKL_PRIVATE const uint32_t*".into()),
         "*mut u32" => Ty::Ptr("UKL_GLOBAL uint32_t*".into()),
+        // A tree's record words (`<ukl/lex_run.h>`'s): what other groups of the launch read, coherent.
+        "&[Rec]" => Ty::Ptr("UKL_COHERENT const uint32_t*".into()),
+        "*mut Rec" => Ty::Ptr("UKL_COHERENT uint32_t*".into()),
         "&mut usize" => Ty::Ptr("UKL_PRIVATE uint32_t*".into()),
-        _ if t.starts_with("&mut [usize;") => Ty::Ptr("UKL_PRIVATE uint32_t*".into()),
+        _ if t.starts_with("&mut [usize;") || t.starts_with("&mut [u32; ") => Ty::Ptr("UKL_PRIVATE uint32_t*".into()),
         _ if t.starts_with("[*mut u32;") => Ty::Lists,
         _ => return Err(format!("a parameter type the printer does not take: `{t}`")),
     })
@@ -759,14 +952,7 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             out.insert_str(mark, &pre);
         }
         mark = out.len();
-        // A walk's stop as its constructors' calls.
-        let stopped = raw
-            .trim()
-            .replace("Stop::At(Entry { i, e, depth, st })", "stop_at(i, e, depth, st)")
-            .replace("Stop::Read(Entry { i, e, depth, st })", "stop_read(i, e, depth, st)")
-            .replace("Stop::Done(Ok(()))", "stop_ok()")
-            .replace("Stop::Done(Err(", "stop_err((");
-        let l = stopped.as_str();
+        let l = raw.trim();
         let why = |e: String| format!("as UKL: `{l}`: {e}");
         if skip > 0 {
             skip += l.matches('{').count() as i32 - l.matches('}').count() as i32;
@@ -1099,18 +1285,24 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             };
             // A block's value.
             if rhs == "{" {
-                let _ = writeln!(out, "uint64_t {name};\n{{");
-                fx.declare(name, Ty::U64);
+                let t = if fx.lane { Ty::Lm } else { Ty::U64 };
+                let _ = writeln!(out, "{} {name};\n{{", t.c(fx.p));
+                fx.declare(name, t);
                 frames.push(Frame::Value(name.into()));
                 fx.scopes.push(Vec::new());
                 continue;
             }
             let rhs = rhs.strip_suffix(';').ok_or_else(|| why("a `let` without its `;`".into()))?;
             // A block of the padded source, where it lies.
-            if annot == Some("&[u8; 64]") {
+            if annot == Some("&[u8; 64]") || annot == Some("&[u8; BYTES]") {
                 let (from, _) = rhs.strip_prefix("src[").and_then(|r| r.split_once("..")).ok_or_else(|| why("a block's bytes".into()))?;
                 let from = fx.c(&parse(from).map_err(why)?).map_err(why)?;
-                let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = src + {from};");
+                let src = E::Id("src".into());
+                if fx.ty(&src) == Ty::Off8 {
+                    let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = ((UKL_GLOBAL const uint8_t*)blk) + ({} + {from});", fx.c(&src).map_err(why)?);
+                } else {
+                    let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = src + {from};");
+                }
                 fx.declare(name, Ty::Ptr("UKL_GLOBAL const uint8_t*".into()));
                 continue;
             }
@@ -1135,12 +1327,32 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
                 Some(a) => param_ty(a).map_err(why)?,
                 None => fx.ty(&e),
             };
+            if let Some(st) = fx.uni_assign(name, &t, "=", &e).map_err(why)? {
+                if !fx.in_this_scope(name) {
+                    fx.declare(name, t);
+                }
+                let _ = writeln!(out, "{st}");
+                continue;
+            }
             let c = fx.c(&e).map_err(why)?;
             if fx.in_this_scope(name) {
                 let _ = writeln!(out, "{name} = {c};");
             } else {
                 let _ = writeln!(out, "{} {name} = {c};", t.c(fx.p));
                 fx.declare(name, t);
+            }
+            // The SIMD group's pass: a lane's block loaded, its rounds beside it (`<ukl/warp.h>`'s `ukl_g_rounds`: the
+            // step's bytes a byte a lane, where `UKL_L_BALLOT`), for its compares and classes.
+            if fx.uni_on && fx.ty(&E::Id(name.into())) == Ty::L {
+                if let E::Call(f, args) = &e {
+                    if let (E::Path(m, n), [E::Id(b)]) = (&**f, args.as_slice()) {
+                        if m == "s" && n == "load" {
+                            let r = format!("{name}_rounds");
+                            let _ = writeln!(out, "UklL {r} = ukl_g_rounds(blk, {b}, lane, {name});");
+                            fx.declare(&r, Ty::L);
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -1199,6 +1411,12 @@ fn statement(fx: &Fx<'_>, s: &str) -> Result<String, String> {
             if p.i != p.t.len() || q.i != q.t.len() {
                 return Err("an assignment the printer does not take".into());
             }
+            if let E::Id(n) = &lhs {
+                let t = fx.var(n).cloned().unwrap_or(Ty::U32);
+                if let Some(st) = fx.uni_assign(n, &t, op, &rhs)? {
+                    return Ok(st);
+                }
+            }
             format!("{} {op} {};", fx.c(&lhs)?, fx.c(&rhs)?)
         }
         None => format!("{};", fx.c(&parse(s)?)?),
@@ -1230,13 +1448,14 @@ fn item<'a, 'b>(lines: &'b [&'a str], at: usize) -> Result<&'b [&'a str], String
 /// Tier 1's Rust (`rust`, as `bitlex_lex_rust` writes it) as UKL: its tables, its `Carries`, its passes' functions and
 /// their kernels, each name prefixed with `p`.
 pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
+    let (rust, classes) = byte_classes(rust, p)?;
     let lines: Vec<&str> = rust.lines().collect();
     let mut names: HashMap<String, String> = HashMap::new();
     let mut returns: HashMap<String, Ty> = HashMap::new();
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "// Generated by native/crates/compiler/src/bitlex_lex_rust/ukl.rs from tier 1's Rust: NEVER edit this file by hand; change the generator and write it again\n// (RERAIL_BLESS=1). Tier 1's passes as UKL,\n// its passes a\n// chunk at a time, a launch a phase (decision 0726).\n\n#pragma once\n#include <ukl/blx64.h>\n#include <ukl/memory.h>\n"
+        "// Generated by native/crates/compiler/src/bitlex_lex_rust/ukl.rs from tier 1's Rust: NEVER edit this file by hand; change the generator and write it again\n// (RERAIL_BLESS=1). Tier 1's warp passes\n// as UKL: a SIMD group a chunk, a block of `UKL_LANE_BITS` bytes a lane (16, 32 or 64: `<ukl/lane.h>`; the Rust's `w16`,\n// `w32` and `w64` are one text), a launch a phase (decision 0726).\n\n#pragma once\n#include <ukl/memory.h>\n#include <ukl/warp.h>\n"
     );
     // The constants, the tables and the carries.
     let mut fields: Vec<String> = Vec::new();
@@ -1276,16 +1495,32 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         let _ = writeln!(out, "    uint64_t {f};");
     }
     let _ = writeln!(out, "}} {p}Carries;\n");
+    // Each class a block's test reads, of its bytes (`byte_classes`).
+    for (name, body) in &classes {
+        names.insert(name.clone(), format!("{p}{name}"));
+        returns.insert(name.clone(), Ty::Lm);
+        out.push_str(body);
+    }
     // The functions of the passes, in their order.
-    let wanted = ["lane_carries", "write_exact", "write_numbers", "stage1_ends", "stage1_from"];
+    let wanted = ["lane_carries", "write_exact", "write_numbers", "write_none", "put_line", "stage1_carry_w", "stage1_from_w"];
     for f in wanted {
         names.insert(f.into(), format!("{p}{f}"));
     }
+    // A lane's bytes (`rerail_simd8::lane16`'s `BYTES` and the like): `<ukl/lane.h>`'s, by `UKL_LANE_BITS`.
+    names.insert("BYTES".into(), "UKL_LANE_BYTES".into());
     returns.insert("lane_carries".into(), Ty::Carries);
-    for f in wanted {
+    // Pass 2 three times: a thread's span's (`stage1_from_w`, the counts and the writes), the SIMD group's
+    // (`stage1_from_g`, the writes, a block a lane, each step's runs staged and written out together: `ukl_g_put_*`),
+    // and a thread's span's with its records into its ring in threadgroup memory (`stage1_from_l`, `ukl_ring_put_exact`:
+    // `<ukl/lex_run.h>` writes the group's rings out together).
+    let mut blk_fns = std::collections::HashSet::new();
+    let class_names: std::collections::HashSet<String> = classes.iter().map(|(n, _)| n.clone()).collect();
+    let variants = [("stage1_from_w", "stage1_from_g", "ukl_g_"), ("stage1_from_w", "stage1_from_l", "ukl_w_")];
+    for (f, fname, warp) in wanted.iter().map(|&f| (f, f, "ukl_w_")).chain(variants) {
+        let local = fname.ends_with("_l");
         let at = lines
             .iter()
-            .position(|l| (l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("unsafe fn ")) && l.contains(&format!("fn {f}(")))
+            .position(|l| (l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("unsafe fn ") || l.starts_with("pub unsafe fn ")) && l.contains(&format!("fn {f}(")))
             .ok_or_else(|| format!("tier 1 as UKL: no `{f}`"))?;
         let sig = lines[at];
         // Its parameters: to the parenthesis that closes the first; then its return type.
@@ -1327,7 +1562,8 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
             let part = part.trim();
             let part = part.strip_prefix("mut ").unwrap_or(part);
             let (n, t) = part.split_once(": ").ok_or_else(|| format!("tier 1 as UKL: a parameter `{part}`"))?;
-            params.push((n.into(), param_ty(t)?));
+            let ty = if local && (n == "si" || n == "starts") { Ty::Ptr("UKL_LOCAL uint32_t*".into()) } else { param_ty(t)? };
+            params.push((n.into(), ty));
         }
         let (cret, kind) = match rett {
             None => ("void".to_string(), "void"),
@@ -1342,39 +1578,114 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
             }
             Some(r) => return Err(format!("tier 1 as UKL: a return type `{r}`")),
         };
+        if fname == "stage1_from_g" {
+            params.push(("uni".into(), Ty::Ptr("UKL_LOCAL uint32_t*".into())));
+            // Its SIMD group's stage of a step's records (`<ukl/warp.h>`'s `ukl_g_put_exact`).
+            params.push(("gst".into(), Ty::Ptr("UKL_LOCAL uint32_t*".into())));
+        }
+        // Its parts of the batch's block (the source, the records, the types' lists, the line index's words): offsets
+        // in it, the block first.
+        for (_, t) in params.iter_mut() {
+            *t = match &*t {
+                Ty::Ptr(c) if c == "UKL_GLOBAL const uint8_t*" => Ty::Off8,
+                Ty::Ptr(c) if c == "UKL_GLOBAL uint32_t*" => Ty::Off32,
+                Ty::Lists => Ty::OffLists,
+                t => t.clone(),
+            };
+        }
+        if params.iter().any(|(_, t)| matches!(t, Ty::Off8 | Ty::Off32 | Ty::OffLists)) {
+            params.insert(0, ("blk".into(), Ty::Ptr("UKL_GLOBAL uint32_t*".into())));
+            blk_fns.insert(format!("{p}{fname}"));
+        }
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
-        let _ = writeln!(out, "UKL_INLINE {cret} {p}{f}({plist})\n{{");
-        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new() };
+        let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
+        let lane = f == "stage1_carry_w" || f == "stage1_from_w";
+        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, classes: &class_names, uni: Default::default(), raw: Default::default() };
+        // The group pass's uniform parameters: their slots, from their values.
         let mut text = String::new();
+        if fx.uni_on {
+            text.push_str("UKL_UNI_BEGIN\n");
+            let ps: Vec<(String, Ty)> = fx.scopes[0].clone();
+            for (n, t) in ps {
+                if let Some(st) = fx.uni_assign(&n, &t, "=", &E::Id(n.clone()))? {
+                    text.push_str(&st);
+                    text.push('\n');
+                }
+            }
+        }
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
         out.push_str(&text);
         out.push_str("}\n\n");
+        if fx.uni_on {
+            let _ = writeln!(out, "// The group pass's uniform words' slots.\n#define UKL_T1_UNI_N {}u\n", fx.uni.borrow().len());
+        }
     }
-    // The program (`<ukl/body/lex_run.h>`): its hooks, from the passes, and its kernel.
+    // The program (`<ukl/lex_run.h>`): its hooks, from the passes, and its kernels.
     let c = format!("{p}Carries");
     let lane_of = fields.iter().enumerate().map(|(k, f)| format!("((uint32_t)(e[l].{f} & 1u) << {k}u)")).collect::<Vec<_>>().join(" | ");
     let _ = write!(
         out,
         r#"#define UKL_LEX_LANES {p}LANES
 #define UKL_LEX_TYPES {p}TYPES
-#include <ukl/body/lex_run.h>
+#define UKL_LEX_CARRIES {p}Carries
+#include <ukl/lex_run.h>
 
-// Pass 1 (`stage1_ends`): each entry lane's end lane (`lane_of`).
-UKL_INLINE void ukl_lex_ends(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE uint32_t* ends)
-{{
-    {c} e[{p}LANES];
-    {p}stage1_ends(src, n, from, to, e);
-    for (uint32_t l = 0u; l < {p}LANES; l++)
-        ends[l] = {lane_of};
-}}
+// Entry lane `lane`'s carries (`lane_carries`).
+UKL_INLINE {c} ukl_lex_entry(uint32_t lane) {{ return {p}lane_carries(lane); }}
 
-// Pass 2 (`stage1_from`) from entry lane `lane` (`lane_carries`).
-UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                             UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write)
+// Pass 2 (`stage1_from_l`) of blocks `from..to` from carries `e` (its end there after): its records into this thread's
+// ring `ring` (`UKL_LEX_RING` words), each type's records' numbers at `types`; whether it refuses.
+UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE {c}* e, UKL_PRIVATE uint32_t* at,
+                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg)
 {{
     {c} end;
-    return {p}stage1_from(src, n, from, to, {p}lane_carries(lane), at, starts, types, write, &end);
+    bool refused = {p}stage1_from_l(blk, src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, tokens, lg, &end);
+    *e = end;
+    return refused;
 }}
+
+// The carries' pass (`stage1_carry_w`) of a span (blocks `from..to`): its map, each entry lane's end lane (`lane_of`),
+// 4 bits an entry lane.
+UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to)
+{{
+    {c} e[{p}LANES];
+    {p}stage1_carry_w(blk, src, n, from, to, 0u, e);
+    uint32_t map = 0u;
+    for (uint32_t l = 0u; l < {p}LANES; l++)
+        map |= ({lane_of}) << (4u * l);
+    return map;
+}}
+
+// Pass 2 (`stage1_from_w`) of a span, from entry lane `lane` (`lane_carries`): its counts from `at` on, its records and
+// its types' written where `write`; whether it refuses.
+UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
+                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg)
+{{
+    {c} end;
+    return {p}stage1_from_w(blk, src, n, from, to, 0u, {p}lane_carries(lane), at, starts, types, write, lines, shape, tokens, lg, &end);
+}}
+
+// Pass 2 (`stage1_from_g`) of a chunk (blocks `from..to`) as the SIMD group's, a block a lane (lane `sg`), from entry
+// lane `lane`: the group's verdict.
+UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, uint32_t lg, UKL_LOCAL uint32_t* uni,
+                               UKL_LOCAL uint32_t* gst)
+{{
+    {c} end;
+    return {p}stage1_from_g(blk, src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, tokens, lg, &end, uni, gst);
+}}
+
+// The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:
+// `UKL_BOUNDS`); none by default.
+#ifdef UKL_T1_RESIDENT
+#undef UKL_KERNEL_ATTR
+#define UKL_KERNEL_ATTR UKL_BOUNDS(UKL_LEX_GROUP, UKL_T1_RESIDENT)
+#endif
+// Their spills into shared memory where `UKL_T1_SMEM_SPILL` is set (CUDA's, with the bounds); none by default.
+#ifdef UKL_T1_SMEM_SPILL
+#undef UKL_KERNEL_PROLOGUE
+#define UKL_KERNEL_PROLOGUE UKL_SMEM_SPILL
+#endif
 
 typedef struct {p}LArgs {{
     uint32_t n;
@@ -1382,33 +1693,178 @@ typedef struct {p}LArgs {{
 }} {p}LArgs;
 UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/body/lex_run.h>`), its phase `args.phase`: its SIMD groups take the phase's chunks by
-// ticket. The pool's header is the host's layout and what the phases say (the records, the refusal, the room they
-// need past their room); `starts` takes the records and their three words after, `types` each type's records'
-// numbers, `tokens` each record's token none; `meet` the trees' arrivals.
-UKL_DEFINE_KERNEL(tier1, {p}lex,
+// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (CARRY, COUNT, and WRITE a span a
+// lane, WRITE_G a block a lane or WRITE_L a span a lane through its ring): a SIMD group
+// a chunk, a lane a span of it, the grid the widest file's chunks' lanes by the files. File `f`'s row of `files` is
+// where its parts lie: in the batch's block `blk`, its source (a byte's offset: the block's sources first, under 4 GiB),
+// then its pool, records, types and tokens (words'); its arrivals in `meet` (words': only ever epochs, apart).
+// (`args.phase` is the kernel's own.)
+UKL_DEFINE_KERNEL(tier1, {p}carry,
                ARGS,     {p}LArgs, args,   ,
-               ROBUFFER, uint8_t,  src,    "[n + 64]",
-               RWBUFFER, uint32_t, pool,   "[pool]",
-               RWBUFFER, uint32_t, starts, "[room + 3]",
-               RWBUFFER, uint32_t, types,  "[room]",
-               RWBUFFER, uint32_t, tokens, "[room * 5]",
-               RWBUFFER, uint32_t, meet,   "[2 * tn]",
-               LANE,     uint16_t, lane,   )
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    r.src = src;
-    r.m = (UklLexPool)pool;
-    r.starts = starts;
-    r.types = types;
-    r.tokens = tokens;
-    r.meet = meet;
-    r.phase = args.phase;
-    ukl_lex_worker(&r, lane __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_CARRY);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+UKL_DEFINE_KERNEL(tier1, {p}count,
+               ARGS,     {p}LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_COUNT);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+// The masks' shape's (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) chunks' first records (`<ukl/lex_run.h>`'s BASES).
+UKL_DEFINE_KERNEL(tier1, {p}bases,
+               ARGS,     {p}LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_BASES);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+UKL_DEFINE_KERNEL(tier1, {p}write,
+               ARGS,     {p}LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+UKL_DEFINE_KERNEL(tier1, {p}write_g,
+               ARGS,     {p}LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, uni,    UKL_T1_UNI_WORDS,
+               SHARED,   uint32_t, gst,    (UKL_T1_STAGE ? UKL_LEX_GROUP * UKL_LANE_BYTES : 1u),
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_G);
+    r.uni = uni + (UKL_T1_UNI == 1 ? (lid / UKL_SIMD_WIDTH) * UKL_T1_UNI_N : 0u);
+    r.gst = gst + (UKL_T1_STAGE ? (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES : 0u);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+UKL_DEFINE_KERNEL(tier1, {p}write_l,
+               ARGS,     {p}LArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[blk]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, stage,  UKL_LEX_STAGE,
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_L);
+    r.stage = stage + lid * UKL_LEX_RING;
+    ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 "#
     );
     Ok(out)
+}
+
+/// Tier 1's Rust with each class test of a block (`s::to_bitmask(s::test(cP, s::splat(K)))`, `cP` the block's
+/// classes by nibble tables `LO_P` and `HI_P`) a test of the class's bytes, a word at a time (`class_P_K(v)`, its C
+/// printed here: each run of the bytes a SWAR range or equality in a lane's block, `<ukl/lane.h>`'s `ukl_swar32_*`), and the
+/// classifications no test reads gone. The device has no byte shuffle: a nibble table is a loop a byte.
+fn byte_classes(rust: &str, p: &str) -> Result<(String, Vec<(String, String)>), String> {
+    let table = |n: &str| -> Option<Vec<u8>> {
+        let l = rust.lines().find(|l| l.starts_with(&format!("static {n}: [u8; 16] = [")))?;
+        let v = l.split_once("= [")?.1.strip_suffix("];")?;
+        v.split(", ").map(|x| u8::from_str_radix(x.trim_start_matches("0x"), 16).ok()).collect()
+    };
+    let mut text = rust.to_string();
+    let mut classes: Vec<(String, String)> = Vec::new();
+    for c in 0.. {
+        let (Some(lo), Some(hi)) = (table(&format!("LO_{c}")), table(&format!("HI_{c}"))) else { break };
+        let mut k = 0;
+        while let Some(at) = text[k..].find(&format!("s::to_bitmask(s::test(c{c}, s::splat(")) {
+            let at = k + at;
+            let from = at + format!("s::to_bitmask(s::test(c{c}, s::splat(").len();
+            let end = text[from..].find(")))").ok_or("tier 1 as UKL: a class test's end")? + from;
+            let bits = u8::from_str_radix(text[from..end].trim_start_matches("0x"), 16).map_err(|_| format!("tier 1 as UKL: a class test `{}`", &text[from..end]))?;
+            let name = format!("class_{c}_{bits:02x}");
+            if !classes.iter().any(|(n, _)| *n == name) {
+                // The class's bytes, in runs.
+                let set: Vec<bool> = (0..256usize).map(|b| lo[b & 15] & hi[b >> 4] & bits != 0).collect();
+                let mut tests = Vec::new();
+                let mut b = 0;
+                while b < 256 {
+                    if !set[b] {
+                        b += 1;
+                        continue;
+                    }
+                    let mut e = b;
+                    // A run stays within a half (below 0x80, or from it).
+                    while e + 1 < 256 && set[e + 1] && (e + 1) != 0x80 {
+                        e += 1;
+                    }
+                    tests.push(if b == e { format!("ukl_swar32_eq(x, {b:#04x}u)") } else { format!("ukl_swar32_in(x, {b:#04x}u, {e:#04x}u)") });
+                    b = e + 1;
+                }
+                let test = if tests.is_empty() { "0u".to_string() } else { tests.join(" | ") };
+                // The same test of a byte, for the group pass's rounds (`<ukl/warp.h>`'s `UKL_L_BALLOT`).
+                let btest = byte_test(&set);
+                let body = format!("// Bit `i`: byte `i` of the lane's block is of class `c{c} & {bits:#04x}`, its bytes' runs a word at a time.\nUKL_INLINE ukl_lm {p}{name}(UklL v)\n{{\n    UklL a;\n    for (uint32_t j = 0u; j < UKL_LW; j++) {{\n        uint32_t x = v.w[j];\n        a.w[j] = {test};\n    }}\n    return ukl_l_gather_high(a);\n}}\n\n");
+                let gbody = format!("// The same, a byte a lane in the SIMD group's rounds where `UKL_L_BALLOT` (`<ukl/warp.h>`).\nUKL_INLINE ukl_lm {p}{name}_g(UklL v, UklL t, uint32_t lane)\n{{\n#if UKL_L_BALLOT\n    ukl_lm m = (ukl_lm)0u;\n    for (uint32_t r = 0u; r < UKL_LANE_BYTES; r++) {{\n        uint32_t x = ukl_g_round_byte(t, r);\n        m = ukl_g_round_take(m, {btest}, r, lane);\n    }}\n    return m;\n#else\n    return {p}{name}(v);\n#endif\n}}\n\n");
+                classes.push((name.clone(), body + &gbody));
+            }
+            text.replace_range(at..end + 3, &format!("{name}(v)"));
+            k = at;
+        }
+        // The classification, where nothing reads it now.
+        if !text.contains(&format!("(c{c},")) && !text.contains(&format!("(c{c})")) {
+            let line = format!("let c{c} = s::classify(v, &LO_{c}, &HI_{c});");
+            text = text.lines().filter(|l| l.trim() != line).map(|l| format!("{l}\n")).collect();
+        }
+    }
+    Ok((text, classes))
+}
+
+/// Byte `x`'s test of being in `set` (C, `x` a `uint32_t`): each run a range or an equality.
+fn byte_test(set: &[bool]) -> String {
+    let mut tests = Vec::new();
+    let mut b = 0;
+    while b < 256 {
+        if !set[b] {
+            b += 1;
+            continue;
+        }
+        let mut e = b;
+        while e + 1 < 256 && set[e + 1] {
+            e += 1;
+        }
+        tests.push(if b == e { format!("(x == {b:#04x}u)") } else { format!("((x - {b:#04x}u) <= {:#04x}u)", e - b) });
+        b = e + 1;
+    }
+    if tests.is_empty() { "false".to_string() } else { tests.join(" | ") }
 }
 
 /// The line where function `f` starts (`fn f(` or `fn f<`).
@@ -1469,6 +1925,8 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
         let ty = match t {
             "&crate::tier1::Lexed" => Ty::Named(format!("{p}Lx")),
             "Entry" => Ty::Named(format!("{p}Entry")),
+            // The records' starts the walks read: `UKL_T2_RECS`, tier 1's list or the thread's own word by its shape.
+            "&[u32]" if n == "starts" => Ty::Ptr("UKL_T2_RECS uint32_t*".into()),
             _ => param_ty_of(t, out_c)?,
         };
         params.push((n.into(), ty));
@@ -1483,7 +1941,8 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh"), out: out_c.to_string() };
+    let no_blk = std::collections::HashSet::new();
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, blk_fns: &no_blk, classes: &no_blk, uni: Default::default(), raw: Default::default() };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {
@@ -1493,10 +1952,43 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     Ok(())
 }
 
+/// A byte class table of `lines` (`static {name}: [u8; 256]`) as tests of its runs of one class (`b` the byte): its
+/// class without a read of memory (a table in constant memory read at 32 lanes' bytes is read a lane at a time). None
+/// where the table has more than 16 runs.
+fn class_ranges(lines: &[&str], name: &str) -> Option<String> {
+    let vals = lines.iter().find_map(|l| l.strip_prefix(&format!("pub static {name}: [u8; 256] = [")).and_then(|r| r.strip_suffix("];")))?;
+    let vals: Vec<u32> = vals.split(", ").map(|v| v.replace('_', "").parse().ok()).collect::<Option<_>>()?;
+    let mut runs = Vec::new();
+    let mut b = 0;
+    while b < vals.len() {
+        let mut e = b;
+        while e + 1 < vals.len() && vals[e + 1] == vals[b] {
+            e += 1;
+        }
+        if vals[b] != 0 {
+            runs.push((b, e, vals[b]));
+        }
+        b = e + 1;
+    }
+    if runs.len() > 16 {
+        return None;
+    }
+    let mut out = String::from("(");
+    for (lo, hi, v) in runs {
+        if lo == hi {
+            let _ = write!(out, "(b) == {lo:#x}u ? {v}u : ");
+        } else {
+            let _ = write!(out, "((uint32_t)(b) - {lo:#x}u) <= {}u ? {v}u : ", hi - lo);
+        }
+    }
+    out.push_str("0u)");
+    Some(out)
+}
+
 /// The tables of `lines` (`static X: [u8 | u32; N] = [...];`), each `UKL_TABLE`, its name prefixed.
 fn tables(lines: &[&str], p: &str, names: &mut HashMap<String, String>, out: &mut String) -> Result<(), String> {
     for l in lines {
-        let Some(r) = l.strip_prefix("static ").and_then(|r| r.strip_suffix("];")) else { continue };
+        let Some(r) = l.strip_prefix("static ").or_else(|| l.strip_prefix("pub static ")).and_then(|r| r.strip_suffix("];")) else { continue };
         let (n, r) = r.split_once(": [").ok_or("as UKL: a table")?;
         let (t, r) = r.split_once("; ").ok_or("as UKL: a table's type")?;
         let (len, vals) = r.split_once("] = [").ok_or("as UKL: a table's values")?;
@@ -1523,7 +2015,7 @@ pub fn tier2(rust: &str, p: &str) -> Result<String, String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "// Generated by native/crates/compiler/src/bitlex_lex_rust/ukl.rs from tier 2's Rust: NEVER edit this file by hand; change the generator and write it again\n// (RERAIL_BLESS=1). Tier 2's passes as\n// UKL (decision 0726): the token pass, a thread a record, and the passes from the middle as one program.\n\n#pragma once\n#include <ukl/blx64.h>\n#include <ukl/memory.h>\n#include <ukl/writer_mid.h>\n#include <ukl/middle.h>\n#include <ukl/middle_run.h>\n#include <ukl/z16_run.h>\n#include <ukl/lex_pool.h>\n"
+        "// Generated by native/crates/compiler/src/bitlex_lex_rust/ukl.rs from tier 2's Rust: NEVER edit this file by hand; change the generator and write it again\n// (RERAIL_BLESS=1). Tier 2's passes as\n// UKL (decision 0726): the token pass, a thread a record.\n\n#pragma once\n#include <ukl/blx64.h>\n#include <ukl/memory.h>\n#include <ukl/simd.h>\n#include <ukl/lex_pool.h>\n#include <ukl/token.h>\n"
     );
     tables(&lines, p, &mut names, &mut out)?;
     let depth = lines
@@ -1601,141 +2093,6 @@ UKL_INLINE void {p}Tok_leaf_in(UKL_PRIVATE {p}Tok* d, uint32_t number, uint32_t 
 }}
 UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
 
-// Pass 1's `Out` (`Shadow`): the writer's frames kept as the cursor keeps them, without writing: the nodes written
-// from the range's first (`n`), the frames the range opened (`own`, `UKL_MID_FRAME` words each, at most `most_own`),
-// what it wrote into those open at its entry, innermost first (`touch`, two words each: children, last child or
-// `NONE`; at most `most_touch`), how many of those it closed, and the start of its last node. `full` where it passed
-// its room. It reads the token pass's answers (`toks`, five words a record) where it has them.
-typedef struct {p}Sh {{
-    UKL_GLOBAL const uint32_t* toks;
-    uint32_t ntoks;
-    uint32_t n;
-    UKL_GLOBAL uint32_t* own;
-    uint32_t nown;
-    uint32_t most_own;
-    UKL_GLOBAL uint32_t* touch;
-    uint32_t ntouch;
-    uint32_t most_touch;
-    uint32_t closed;
-    uint64_t last_start;
-    bool has_last;
-    bool full;
-}} {p}Sh;
-UKL_INLINE uint32_t {p}Sh_node(UKL_PRIVATE {p}Sh* d, uint64_t start)
-{{
-    uint32_t i = d->n;
-    if (d->nown > 0u) {{
-        UKL_GLOBAL uint32_t* f = d->own + UKL_MID_FRAME * (d->nown - 1u);
-        f[1] += 1u;
-        f[2] = i;
-    }} else if (d->closed >= d->most_touch) {{
-        d->full = true;
-    }} else {{
-        uint32_t k = d->closed;
-        while (d->ntouch <= k) {{
-            d->touch[2u * d->ntouch] = 0u;
-            d->touch[2u * d->ntouch + 1u] = {p}NONE;
-            d->ntouch += 1u;
-        }}
-        d->touch[2u * k] += 1u;
-        d->touch[2u * k + 1u] = i;
-    }}
-    d->n += 1u;
-    d->last_start = start;
-    d->has_last = true;
-    return i;
-}}
-UKL_INLINE uint32_t {p}Sh_number(UKL_PRIVATE {p}Sh* d, uint32_t number) {{ (void)d; return number; }}
-UKL_INLINE void {p}Sh_open(UKL_PRIVATE {p}Sh* d, uint32_t number, uint64_t start)
-{{
-    uint32_t i = {p}Sh_node(d, start);
-    if (d->nown >= d->most_own) {{
-        d->full = true;
-        return;
-    }}
-    UKL_GLOBAL uint32_t* f = d->own + UKL_MID_FRAME * d->nown;
-    f[0] = i;
-    f[1] = 0u;
-    f[2] = {p}NONE;
-    f[3] = (uint32_t)start;
-    f[4] = (uint32_t)(start >> 32);
-    d->nown += 1u;
-}}
-UKL_INLINE void {p}Sh_leaf(UKL_PRIVATE {p}Sh* d, uint32_t number, uint64_t start, uint64_t end) {{ {p}Sh_node(d, start); }}
-UKL_INLINE void {p}Sh_leaf_in(UKL_PRIVATE {p}Sh* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end)
-{{
-    {p}Sh_node(d, start);
-    d->n += 1u;
-    d->last_start = cs;
-}}
-UKL_INLINE void {p}Sh_close(UKL_PRIVATE {p}Sh* d, uint64_t end)
-{{
-    if (d->nown > 0u)
-        d->nown -= 1u;
-    else
-        d->closed += 1u;
-}}
-// The token pass's answer at record `*ip` (`known`, then `skip`): where it has one, the token's nodes as one child of
-// the node open, the record past, and its end or the byte it is refused at in `*k`.
-UKL_INLINE bool {p}Sh_known(UKL_PRIVATE {p}Sh* d, UKL_GLOBAL const uint32_t* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE {p}R* k)
-{{
-    uint32_t i = *ip;
-    if (i >= d->ntoks)
-        return false;
-    UKL_GLOBAL const uint32_t* t = d->toks + 5u * i;
-    if (t[4] != {p}NONE) {{
-        *ip = i + 1u;
-        *k = {p}err(t[4]);
-        return true;
-    }}
-    if (t[1] == {p}NONE)
-        return false;
-    {p}Sh_node(d, (uint64_t)starts[i]);
-    *ip = i + 1u;
-    d->n += t[2] - 1u;
-    d->last_start = (uint64_t)t[3];
-    *k = {p}ok(t[0]);
-    return true;
-}}
-
-// Tier 1's records: their starts (then the index's three last entries), their count, the file's length.
-typedef struct {p}Lx {{
-    UKL_GLOBAL const uint32_t* starts;
-    uint32_t count;
-    uint32_t len;
-}} {p}Lx;
-
-// The walk's state at a place: the next record, the last token's end, the levels open, the place.
-typedef struct {p}Entry {{
-    uint32_t i;
-    uint32_t e;
-    uint32_t depth;
-    uint32_t st;
-}} {p}Entry;
-
-// Where a walk stops (`Stop`): `kind` 0 at a place at or past its end, 1 where it closes a level it does not know,
-// 2 the file's end, 3 its refusal at byte `err`.
-typedef struct {p}Stop {{
-    uint32_t kind;
-    {p}Entry en;
-    uint32_t err;
-}} {p}Stop;
-UKL_INLINE {p}Stop {p}stop_of(uint32_t kind, uint32_t i, uint32_t e, uint32_t depth, uint32_t st, uint32_t err)
-{{
-    {p}Stop r;
-    r.kind = kind;
-    r.en.i = i;
-    r.en.e = e;
-    r.en.depth = depth;
-    r.en.st = st;
-    r.err = err;
-    return r;
-}}
-UKL_INLINE {p}Stop {p}stop_at(uint32_t i, uint32_t e, uint32_t depth, uint32_t st) {{ return {p}stop_of(0u, i, e, depth, st, 0u); }}
-UKL_INLINE {p}Stop {p}stop_read(uint32_t i, uint32_t e, uint32_t depth, uint32_t st) {{ return {p}stop_of(1u, i, e, depth, st, 0u); }}
-UKL_INLINE {p}Stop {p}stop_ok() {{ return {p}stop_of(2u, 0u, 0u, 0u, 0u, 0u); }}
-UKL_INLINE {p}Stop {p}stop_err(uint32_t x) {{ return {p}stop_of(3u, 0u, 0u, 0u, 0u, x); }}
-
 "#
     );
     // The helpers: those of no walk once, the walk's for its `Out`.
@@ -1751,71 +2108,64 @@ UKL_INLINE {p}Stop {p}stop_err(uint32_t x) {{ return {p}stop_of(3u, 0u, 0u, 0u, 
         returns.insert(f.into(), Ty::Res);
     }
     returns.insert("ends".into(), Ty::Bool);
-    for f in ["stop_at", "stop_read", "stop_ok", "stop_err"] {
-        names.insert(f.into(), format!("{p}{f}"));
-    }
+    // The records' starts the walks read (`UKL_T2_RECS`): tier 1's list, or in the masks' shape (`<ukl/warp.h>`'s
+    // `UKL_T1_SHAPE` 2) the token's own start alone, in the thread's word (a walk reads its first record's only).
+    out.push_str("// Tier 1's stored shape (`<ukl/warp.h>`'s), the masks' where unset.\n#ifndef UKL_T1_SHAPE\n#define UKL_T1_SHAPE 2\n#endif\n#ifndef UKL_T2_RECS\n#if UKL_T1_SHAPE == 2\n#define UKL_T2_RECS UKL_PRIVATE const\n#else\n#define UKL_T2_RECS UKL_GLOBAL const\n#endif\n#endif\n\n");
+    let mut fns = String::new();
     for f in plain {
-        print_fn(&lines, f, &format!("{p}{f}"), "", p, &names, &returns, &mut out)?;
+        print_fn(&lines, f, &format!("{p}{f}"), "", p, &names, &returns, &mut fns)?;
     }
     for f in walk {
-        print_fn(&lines, f, &format!("{p}{f}_Tok"), &format!("{p}Tok"), p, &names, &returns, &mut out)?;
+        print_fn(&lines, f, &format!("{p}{f}_Tok"), &format!("{p}Tok"), p, &names, &returns, &mut fns)?;
     }
-    // Pass 2's: each walk helper, then the walk from a place, on the writer's cursor from the middle.
-    let mut mid = names.clone();
-    for f in walk.iter().chain(&["run_range"]) {
-        mid.insert((*f).into(), format!("{p}{f}_Mid"));
-    }
-    for f in walk.iter().chain(&["run_range"]) {
-        print_fn(&lines, f, &format!("{p}{f}_Mid"), "UklWMid", p, &mid, &returns, &mut out)?;
-    }
-    // Pass 1's: the walk helpers and the walk from a place, on the shadow of the writer's frames.
-    let mut sh = names.clone();
-    for f in walk.iter().chain(&["run_range"]) {
-        sh.insert((*f).into(), format!("{p}{f}_Sh"));
-    }
-    for f in walk.iter().chain(&["run_range"]) {
-        print_fn(&lines, f, &format!("{p}{f}_Sh"), &format!("{p}Sh"), p, &sh, &returns, &mut out)?;
-    }
-    // The places a chunk's first record can be at, those a level returns to, and each level kind's return place and
-    // cycle place, as functions of their index.
-    for (name, c) in [("CYCLES", "cycles"), ("RETS", "rets"), ("CONT", "cont"), ("CYCLE", "cycle")] {
-        let v: Vec<&str> = lines
-            .iter()
-            .find_map(|l| l.strip_prefix(&format!("pub const {name}: &[u8] = &[")).and_then(|r| r.strip_suffix("];")))
-            .ok_or(format!("as UKL: no {name}"))?
-            .split(", ")
-            .collect();
-        let mut body = format!("{}u", v[v.len() - 1]);
-        for (k, x) in v.iter().enumerate().rev().skip(1) {
-            body = format!("k == {k}u ? {x}u : {body}");
+    // The long pass's (`<ukl/long.h>`): the region's piece walker, the check's automaton, the primitive's arms.
+    let piece = lines.iter().find_map(|l| l.strip_prefix("pub unsafe fn ").and_then(|r| r.split_once("_piece(")).map(|(n, _)| format!("{n}_piece")));
+    let step = lines.iter().find_map(|l| l.strip_prefix("pub fn ").and_then(|r| r.split_once("_step(q: u32, b: u8)")).map(|(n, _)| n.to_string()));
+    let mut long = String::new();
+    if let (Some(piece), Some(check)) = (&piece, &step) {
+        names.insert(piece.clone(), format!("{p}{piece}"));
+        returns.insert(piece.clone(), Ty::Res);
+        let st = format!("{check}_step");
+        names.insert(st.clone(), format!("{p}{st}"));
+        let mut more = String::new();
+        print_fn(&lines, piece, &format!("{p}{piece}"), "", p, &names, &returns, &mut more)?;
+        print_fn(&lines, &st, &format!("{p}{st}"), "", p, &names, &returns, &mut more)?;
+        out.push_str(&fns);
+        fns = more;
+        let up = check.to_uppercase();
+        let konst = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("pub const {n}: ")).and_then(|r| r.split_once(" = ")).map(|(_, v)| v.trim_end_matches(';').to_string())).ok_or(format!("as UKL: no `{n}`"));
+        let (fin, states, classes, words) = (konst(&format!("{up}_FINAL"))?, konst(&format!("{up}_STATES"))?, konst(&format!("{up}_CLASSES"))?, konst("LONG_SUM_WORDS")?);
+        let esc = konst(&format!("{}_LEAD", piece.trim_end_matches("_piece").to_uppercase()))?;
+        let class = class_ranges(&lines, &format!("{up}_CLASS")).unwrap_or_else(|| format!("((uint32_t){p}{up}_CLASS[b])"));
+        // The primitive's arms: a first byte's pattern (`0x22 =>`, `0x2d | 0x30..=0x39 =>`), the region's read or the
+        // check's end after it; each one's first node's number (`n[k]`).
+        let at = find_fn(&lines, prim)?;
+        let (mut region, mut checked) = (None, None);
+        for (k, l) in lines[at..].iter().enumerate().take_while(|(k, l)| *k == 0 || !(l.starts_with("fn ") || l.starts_with("pub ") || l.starts_with("unsafe fn "))) {
+            let Some(pat) = l.strip_suffix(" => {") else { continue };
+            let next = lines[at + k + 1];
+            let test = pat
+                .split(" | ")
+                .map(|a| match a.split_once("..=") {
+                    Some((lo, hi)) => format!("(b >= {lo}u && b <= {hi}u)"),
+                    None => format!("b == {a}u"),
+                })
+                .collect::<Vec<_>>()
+                .join(" || ");
+            let num = |l: &str| l.split_once("n[").and_then(|(_, r)| r.split_once(']')).and_then(|(k, _)| k.parse::<u32>().ok());
+            if next.contains(&format!(" {}(src, starts, d, &mut i, [n[", piece.trim_end_matches("_piece"))) {
+                region = Some((test, num(next).ok_or("as UKL: the region arm's number")?));
+            } else if next.contains(&format!("{check}_end(src, s)")) {
+                checked = Some((test, num(lines[at + k + 2]).ok_or("as UKL: the check arm's number")?));
+            }
         }
-        let _ = writeln!(out, "#define {p}N{name} {}u\nUKL_INLINE uint32_t {p}{c}(uint32_t k) {{ return {body}; }}", v.len());
+        let (Some((rt, rk)), Some((ct, ck))) = (region, checked) else { return Err("as UKL: the primitive's region and check arms".into()) };
+        let _ = write!(
+            long,
+            "// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),\n// its piece walker, its automaton.\n#define UKL_LONG_R {p}R\n#define UKL_LONG_ARM(b) (({rt}) ? 1u : ({ct}) ? 2u : 0u)\n#define UKL_LONG_REGION_KIND {rk}u\n#define UKL_LONG_CHECK_KIND {ck}u\n#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) {p}{piece}(src, s, lo, hi, esc, a, out)\n#define UKL_LONG_STEP(q, b) {p}{st}(q, b)\n#define UKL_LONG_CLASS(b) {class}\n#define UKL_LONG_NEXT(q, k) ((uint32_t){p}{up}_NEXT[(q) * {classes}u + (k)])\n#define UKL_LONG_STATES {states}u\n#define UKL_LONG_CLASSES {classes}u\n#define UKL_LONG_FINAL {fin}u\n#define UKL_LONG_ENDS(b) {p}ends(b)\n#define UKL_LONG_SUM_WORDS {words}u\n#define UKL_LONG_ESC {esc}u\n#define UKL_LONG_SHORT(src, s, b, t) {p}long_short(src, s, b, t)\n"
+        );
     }
-    // A record's bracket by its first byte: its kind twice, plus one where it opens; `NONE` for none.
-    let at = lines.iter().position(|l| l.trim_start().starts_with("fn bracket(b: u8)")).ok_or("as UKL: no bracket")?;
-    let mut bt = String::new();
-    for l in &lines[at..] {
-        let t = l.trim();
-        if t.starts_with("_ => None") {
-            break;
-        }
-        if let Some((byte, rest)) = t.split_once(" => Some((")
-            && let Some((k, open)) = rest.trim_end_matches("),").trim_end_matches(')').split_once(", ")
-        {
-            let code = 2 * k.parse::<u32>().map_err(|_| "as UKL: a bracket's kind")? + u32::from(open == "true");
-            let _ = write!(bt, "b == {byte}u ? {code}u : ");
-        }
-    }
-    let _ = writeln!(out, "#define {p}ROOT ({p}NCONT - 1u)\nUKL_INLINE uint32_t {p}bracket(uint32_t b) {{ return {bt}{p}NONE; }}");
-    // A list's separators, the bytes a chunk starts after.
-    let seps = lines
-        .iter()
-        .find_map(|l| l.strip_prefix("pub const SEPS: &[u8] = &[").and_then(|r| r.strip_suffix("];")))
-        .ok_or("as UKL: no SEPS")?
-        .split(", ")
-        .map(|b| format!("b == {b}u"))
-        .collect::<Vec<_>>()
-        .join(" || ");
+    out.push_str(&fns);
     let nums = (0..arity).map(|k| format!("{k}u")).collect::<Vec<_>>().join(", ");
     let _ = write!(
         out,
@@ -1825,8 +2175,88 @@ UKL_INLINE {p}Stop {p}stop_err(uint32_t x) {{ return {p}stop_of(3u, 0u, 0u, 0u, 
 }} {p}TArgs;
 UKL_REFLECT_STRUCT({p}TArgs, n, count)
 
+// The token at the record starting at `s`, its first byte `b`, written as token `r` (its record's in the lists'
+// shape, its place among the tokens in the masks'); its nodes. The tokens' room `room` is the pool's,
+// read once a thread: through the pool (coherent, for tier 1's groups) every token waited on a system-scope load
+// (the GB10's token pass, ncu: 30% of its stall samples).
+UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t b, uint32_t r)
+{{
+    uint32_t t[5] = {{0u, {p}NONE, 0u, 0u, {p}NONE}};
+    if ({firsts}) {{
+        {p}Tok d;
+        d.kind = 0u;
+        d.nodes = 0u;
+        d.last = 0u;
+        uint32_t nn[{arity}] = {{{nums}}};
+        {p}R x = {p}{prim}_Tok(src, starts, &d, &i, nn);
+        if (x.ok) {{
+            t[0] = x.v;
+            t[1] = d.kind;
+            t[2] = d.nodes;
+            t[3] = d.last;
+        }} else {{
+            t[4] = x.v;
+        }}
+    }}
+    ukl_token_put(lx, tokens, room, r, s, t);
+    return t[2];
+}}
+
+#ifndef UKL_T2_BY_TYPE
+#define UKL_T2_BY_TYPE 1
+#endif
+#if UKL_T1_SHAPE == 2
+// The masks' shape's: lane block `q`'s tokens (its records' of the token-bearing types, `bears`' bits; no other record
+// has one), written; their nodes. Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its
+// newlines', its first record's, first newline's and first token's ranks in its chunk), its chunk's first token
+// `tbase`, its bytes from `at` in the source. The tokens are dense: a token's place is its chunk's first, its block's
+// rank, and the tokens before it in the block.
+//
+// A long record's token (`<ukl/lex_pool.h>`'s `ukl_long_is`: the size `big`, the file's `n` bytes, `after` lane blocks
+// after this one) is the long pass's (`<ukl/long.h>`): skipped.
+UKL_INLINE uint32_t {p}tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t bears, uint32_t tbase, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room,
+                                 uint32_t big, uint32_t after, uint32_t n)
+{{
+    uint32_t tok = 0u, nodes = 0u, k0 = tbase + mk[nt + 4u], lbb = lx[7] & 255u, sl = (lx[7] >> 8) & 255u;
+    for (uint32_t t = 0u; t < nt; t++)
+        if (((bears >> t) & 1u) != 0u)
+            tok |= mk[1u + t];
+    // The lane block's 16 bytes, read once as the 5 aligned words that hold them: each record's first byte from them,
+    // not a load of its own at the head of its walk (the GB10's token pass, ncu: a record's chain of loads, its first
+    // byte's the longest wait).
+    UKL_GLOBAL const uint8_t* lb = src + at;
+    uint32_t o = (uint32_t)((uint64_t)lb & 3u);
+    UKL_GLOBAL const uint32_t* lw = (UKL_GLOBAL const uint32_t*)(lb - o);
+    uint32_t w0 = lw[0], w1 = lw[1], w2 = lw[2], w3 = lw[3], w4 = lw[4];
+    // A type at a time (`UKL_T2_BY_TYPE`, 1 where unset), so that a SIMD group's lanes walk the same type's tokens
+    // together; else each token in order.
+#if UKL_T2_BY_TYPE
+    for (uint32_t t = 0u; t < nt; t++) {{
+        if (((bears >> t) & 1u) == 0u)
+            continue;
+        for (uint32_t m = mk[1u + t]; m != 0u; m &= m - 1u) {{
+            uint32_t p = ukl_ctz32(m);
+            if (ukl_long_is(mk, sl, p, lbb, after, at + p, n, big))
+                continue;
+            uint32_t one[1] = {{at + p}};
+            nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k0 + ukl_popcount32(tok & ((1u << p) - 1u)));
+        }}
+    }}
+#else
+    uint32_t k = k0;
+    for (uint32_t m = tok; m != 0u; m &= m - 1u, k++) {{
+        uint32_t p = ukl_ctz32(m);
+        if (ukl_long_is(mk, sl, p, lbb, after, at + p, n, big))
+            continue;
+        uint32_t one[1] = {{at + p}};
+        nodes += {p}token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k);
+    }}
+#endif
+    return nodes;
+}}
+#else
 // The token at record `list[j]` (the token pass's), written; its nodes.
-UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UKL_GLOBAL uint32_t* tokens, uint32_t j)
+UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t j)
 {{
     uint32_t r = list[j];
     uint32_t b = src[starts[r]];
@@ -1848,289 +2278,178 @@ UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
             t[4] = x.v;
         }}
     }}
-    for (uint32_t k = 0u; k < 5u; k++)
-        tokens[r * 5u + k] = t[k];
+    ukl_token_put(lx, tokens, room, r, starts[r], t);
     return t[2];
 }}
+#endif
 
 // Stage 2: the token at record `list[j]`, read on its own (`token_at`): its end, its first node's number among the
 // primitive's alternatives, its nodes, the last one's start, or the byte it is refused at (`err`, else `NONE`). The
-// list is tier 1's types' (`<ukl/body/lex_run.h>`), as many as its pool says (`lexed`); the grid `args.n` threads, at
-// least that many. A record that starts no token keeps the none tier 1 wrote. The tokens' nodes are summed in the
-// pool (`UKL_LEX_NODES`, a SIMD group's sum an add): with the records, tier 2's room for the tape's nodes.
+// list is tier 1's types' (`<ukl/lex_run.h>`), as many as its pool says (`lexed`); the grid `args.n` threads a file,
+// at least that many, by the batch's files (`files`, tier 1's rows: the source's place in bytes, then its pool's,
+// records', types' and tokens' in words). A record that starts no token keeps the none tier 1 wrote. The tokens'
+// nodes are summed in the pool (`UKL_LEX_NODES`, a SIMD group's sum an add): with the records, tier 2's room for the
+// tape's nodes.
 UKL_DEFINE_KERNEL(tier2, {p}tokens,
                ARGS,     {p}TArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
                ROBUFFER, uint32_t, starts, "[count + 3]",
                ROBUFFER, uint32_t, list,   "[n]",
                RWBUFFER, uint32_t, lexed,  "[32]",
-               RWBUFFER, uint32_t, tokens, "[count * 5]",
+               RWBUFFER, uint32_t, tokens, "[count]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
                GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
                LANE,     uint16_t, lane,   )
 {{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
+    UKL_GLOBAL uint32_t* lx = lexed + at[1];
     // Every lane goes on to the group's sum.
-    bool mine = j < args.n && j < lexed[UKL_LEX_TYPED] && lexed[UKL_LEX_REFUSED] == 0u && lexed[UKL_LEX_SHORT] == 0u;
-    uint32_t nodes = mine ? {p}token_at(src, starts, list, tokens, j) : 0u;
+#if UKL_T1_SHAPE == 2
+    // The masks' shape: a thread a lane block (`j`), its chunk's first record from its first span's words (the
+    // header's layout: word 6 a span's words, word 7 the lane block's bytes, its 16-bit words and the types).
+    UKL_GLOBAL const uint8_t* s8 = src + at[0];
+    uint32_t n = lx[UKL_LEX_LEN], lb = lx[7] & 255u, slots = (lx[7] >> 8) & 255u, nt = (lx[7] >> 16) & 255u, bears = lx[7] >> 24;
+    uint32_t off = (s8[0] == 0xefu && s8[1] == 0xbbu && s8[2] == 0xbfu) ? 3u : 0u;
+    bool mine = j < (n - off + lb - 1u) / lb && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
+    uint32_t nodes = 0u;
+    if (mine) {{
+        // Its chunk's first token: the token-bearing types' firsts (BASES's, its first span's words from `w[3]`).
+        uint32_t c = j / (UKL_SIMD_WIDTH * lx[UKL_LEX_BLOCKS] * (64u / lb));
+        UKL_GLOBAL const uint32_t* w = lx + lx[UKL_LEX_OS] + c * UKL_SIMD_WIDTH * lx[6];
+        uint32_t tbase = 0u;
+        for (uint32_t t = 0u; t < nt; t++)
+            if (((bears >> t) & 1u) != 0u)
+                tbase += w[3u + t];
+        uint32_t nw = (n - off + lb - 1u) / lb, big = (tokens + at[4] + UKL_LEX_LONGS_AT(lx))[UKL_LONG_L];
+        nodes = {p}tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, bears, tbase, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM], big, nw - 1u - j, n);
+    }}
+#else
+    bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
+    uint32_t nodes = mine ? {p}token_at(src + at[0], starts + at[2], list + at[3], (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM], j) : 0u;
+#endif
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)
-        ukl_atomic_add(&((UklLexPool)lexed)[UKL_LEX_NODES], sum);
+        ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);
 }}
-
-// Pass 2 (`write_range`), chunk `c` from its state `a` (pass 3's, in the pool), through a cursor from the middle on
-// the writer's region (its state at 0, its blocks made): counting its side-list entries, or writing them. Its frames'
-// room is placed by its first record and its number (`5 * (span + 1)` frames: those open at its entry, and as many as
-// its records open); its levels in its row of `rets`. Where it stopped: its two words of `out`, its stop's kind and
-// record (4: no state, 5: past its room, 6: after the end).
-UKL_ONCE void ukl_run_write(UKL_PRIVATE UklRun* r, uint32_t c, uint32_t a, uint32_t start, uint32_t stop, bool count)
-{{
-    UklMidPool pool = r->m;
-    UklMidPool out = pool + pool[UKL_RUN_O_OUT];
-    out[c * 2u + 1u] = 0u;
-    if (a >= UKL_MID_FULL || pool[a + 5u] != 0u) {{
-        out[c * 2u] = a >= UKL_MID_FULL ? 4u : 6u;
-        return;
-    }}
-    uint32_t span = stop - start;
-    uint32_t nret = pool[a + 9u], nf = pool[a + 10u];
-    if (nf + 3u * span + 4u > 5u * (span + 1u)) {{
-        out[c * 2u] = 5u;
-        return;
-    }}
-    UKL_GLOBAL uint32_t* room = r->f2 + UKL_WMID_FRAME * 5u * (start + c);
-    for (uint32_t k = 0u; k < nf * UKL_WMID_FRAME; k++)
-        room[k] = pool[a + UKL_AT_HEAD + nret + k];
-    UKL_GLOBAL uint8_t* ret = r->rets + c * {p}DEPTH;
-    uint32_t base = pool[a + 2u] - nret;
-    for (uint32_t k = 0u; k < nret; k++)
-        ret[base + k] = (uint8_t)pool[a + UKL_AT_HEAD + k];
-    {p}Lx lx;
-    lx.starts = r->starts;
-    lx.count = r->count;
-    lx.len = r->len;
-    {p}Entry en;
-    en.i = pool[a];
-    en.e = pool[a + 1u];
-    en.depth = pool[a + 2u];
-    en.st = pool[a + 3u];
-    uint64_t prev = (uint64_t)pool[a + 7u] | ((uint64_t)pool[a + 8u] << 32);
-    UklWMid d = ukl_wmid_resume(r->t, 0u, pool[a + 4u], prev, room, nf, count);
-    {p}Stop x = {p}run_range_Mid(r->src, lx, &d, en, ret, 0u, stop);
-    out[c * 2u] = x.kind;
-    out[c * 2u + 1u] = x.en.i;
-}}
-
-// The span of a walk that stopped at `r` (`Span::of`), from its shadow `d`: its offset in the pool, or `UKL_MID_FULL`.
-UKL_INLINE uint32_t {p}span_of(UklMidPool m, {p}Stop r, UKL_PRIVATE const {p}Sh* d)
-{{
-    bool end = r.kind >= 2u;
-    uint32_t nt = d->closed + 1u;
-    uint32_t npf = end ? 0u : d->nown;
-    uint32_t at = ukl_mid_take(m, UKL_SPAN_HEAD + 2u * nt + UKL_MID_FRAME * npf);
-    if (at == UKL_MID_FULL)
-        return at;
-    m[at] = r.kind == 0u ? r.en.i : 0u;
-    m[at + 1u] = r.kind == 0u ? r.en.e : 0u;
-    m[at + 2u] = r.kind == 0u ? r.en.depth : 0u;
-    m[at + 3u] = r.kind == 0u ? r.en.st : 0u;
-    m[at + 4u] = d->n;
-    m[at + 5u] = r.kind == 2u ? 1u : r.kind == 3u ? 2u : 0u;
-    m[at + 6u] = r.kind == 3u ? r.err : 0u;
-    m[at + 7u] = d->closed;
-    m[at + 8u] = nt;
-    m[at + 9u] = npf;
-    m[at + 10u] = d->has_last ? (uint32_t)d->last_start : 0u;
-    m[at + 11u] = d->has_last ? (uint32_t)(d->last_start >> 32) : 0u;
-    m[at + 12u] = d->has_last ? 1u : 0u;
-    uint32_t w = at + UKL_SPAN_HEAD;
-    for (uint32_t k = 0u; k < nt; k++) {{
-        bool has = !end && k < d->ntouch;
-        m[w++] = has ? d->touch[2u * k] : 0u;
-        m[w++] = has ? d->touch[2u * k + 1u] : {p}NONE;
-    }}
-    for (uint32_t k = 0u; k < UKL_MID_FRAME * npf; k++)
-        m[w++] = d->own[k];
-    return at;
-}}
-
-// Pass 1 (`span`): chunk `c`'s one walk, from the place and the levels' places its open levels' kinds `k` give (the
-// levels it closes, its word `w`'s anti-opens), so it never reads a level it does not know. Kinds of none are after
-// the file's refusal, as one deeper than the walk goes: the span ends at its first record. Its frames are kept in
-// `f1` (`2 * span + 2`), its writes into its entry's in `touch` (`span + 1`), each placed by its first record and its
-// number; its levels' places in its row of `rets`.
-UKL_ONCE uint32_t ukl_run_span(UKL_PRIVATE UklRun* r, uint32_t c, uint32_t start, uint32_t stop, uint32_t depth0, uint32_t k, uint32_t w)
-{{
-    UklMidPool pool = r->m;
-    uint32_t span = stop - start;
-    {p}Sh d;
-    d.toks = r->toks;
-    d.ntoks = r->ntoks;
-    d.n = 0u;
-    d.own = r->f1 + UKL_MID_FRAME * 2u * (start + c);
-    d.nown = 0u;
-    d.most_own = 2u * span + 2u;
-    d.touch = r->touch + 2u * (start + c);
-    d.ntouch = 0u;
-    d.most_touch = span + 1u;
-    d.closed = 0u;
-    d.last_start = 0u;
-    d.has_last = false;
-    d.full = false;
-    {p}Stop x = {p}stop_err(r->starts[start]);
-    bool walk = k != UKL_MID_NONE && depth0 <= {p}DEPTH;
-    uint32_t st = 0u, known = 0u;
-    UKL_GLOBAL uint8_t* ret = r->rets + c * {p}DEPTH;
-    if (walk) {{
-        uint32_t nk = pool[k], anti = pool[w];
-        uint32_t inner = pool[k + nk];
-        known = anti < nk - 1u ? anti : nk - 1u;
-        known = known < depth0 ? known : depth0;
-        if (start != 0u) {{
-            walk = inner != {p}ROOT;
-            st = walk ? {p}cycle(inner) : 0u;
-        }}
-        for (uint32_t j = 0u; j < known; j++)
-            ret[depth0 - 1u - j] = (uint8_t){p}cont(pool[k + 1u + nk - 2u - j]);
-    }}
-    if (walk) {{
-        {p}Lx lx;
-        lx.starts = r->starts;
-        lx.count = r->count;
-        lx.len = r->len;
-        {p}Entry en;
-        en.i = start;
-        en.e = 0u;
-        en.depth = depth0;
-        en.st = st;
-        x = {p}run_range_Sh(r->src, lx, &d, en, ret, depth0 - known, stop);
-        // A level its word does not close: the walk closes a level only at a closer.
-        if (x.kind == 1u) {{
-            x = {p}stop_err(r->starts[start]);
-            d.n = 0u;
-            d.nown = 0u;
-            d.ntouch = 0u;
-            d.closed = 0u;
-            d.has_last = false;
-        }}
-    }}
-    return d.full ? UKL_MID_FULL : {p}span_of(pool, x, &d);
-}}
-
-UKL_INLINE uint32_t ukl_run_bracket(uint32_t b) {{ return {p}bracket(b); }}
-UKL_INLINE bool ukl_run_sep(uint32_t b) {{ return {seps}; }}
-UKL_INLINE uint32_t ukl_run_root(void) {{ return {p}ROOT; }}
-UKL_INLINE uint32_t ukl_run_cont(uint32_t k) {{ return {p}cont(k); }}
 
 "#,
         firsts = tests.join(" || "),
     );
-    tier2_kernels(&mut out, p);
-    Ok(out)
-}
+    if !long.is_empty() {
+        out.push_str(&long);
+        let _ = write!(
+            out,
+            r#"
+// The token pass's walk of the token at `s` (its first byte `b`) into `t`, for the long pass: a token whose record is
+// long for the white space after it.
+UKL_INLINE void {p}long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b, UKL_PRIVATE uint32_t* t)
+{{
+    if ({firsts}) {{
+        {p}Tok d;
+        d.kind = 0u;
+        d.nodes = 0u;
+        d.last = 0u;
+        uint32_t one[1] = {{s}};
+        uint32_t i = 0u;
+        uint32_t nn[{arity}] = {{{nums}}};
+        {p}R x = {p}{prim}_Tok(src, one, &d, &i, nn);
+        if (x.ok) {{
+            t[0] = x.v;
+            t[1] = d.kind;
+            t[2] = d.nodes;
+            t[3] = d.last;
+        }} else {{
+            t[4] = x.v;
+        }}
+    }}
+}}
+#include <ukl/long.h>
 
-/// Tier 2's two programs as UKL kernels, launched a phase at a time in order (decision 0726). `<ukl/middle_run.h>`'s
-/// phases are three kernels, each its phases a constant mask, so it holds their code alone (its compile and its
-/// registers its own): `{p}run_walk` pass 1's walks, `{p}run_write` pass 2's (its count and its writes, one walk),
-/// `{p}run_scan` the rest. Compiled cold on the M3 Max (2026-11-27), a kernel a phase took 2 s each but pass 2's two,
-/// 19 and 20 s. `<ukl/z16_run.h>`'s are `{p}z_<phase>`.
-fn tier2_kernels(out: &mut String, p: &str) {
+// The long pass (`<ukl/long.h>`): each file's long records' tokens, walked in pieces by its threads (`args.n` a file,
+// the grid by the files), beside the token pass, which skips them. Their nodes summed in the pool, as the token
+// pass's.
+UKL_DEFINE_KERNEL(tier2, {p}long,
+               ARGS,     {p}TArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               ROBUFFER, uint32_t, starts, "[count + 3]",
+               RWBUFFER, uint32_t, lexed,  "[32]",
+               RWBUFFER, uint32_t, tokens, "[count]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
+    UKL_GLOBAL uint32_t* lx = lexed + at[1];
+    uint32_t nodes = 0u;
+#if UKL_T1_SHAPE == 2
+    if (lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u)
+        nodes = ukl_long_run(src + at[0], (UklLexPool)lx, (UKL_GLOBAL const uint16_t*)(starts + at[2]), tokens + at[4], tokens + at[4] + UKL_LEX_LONGS_AT(lx), j, args.n, lane __UKL_ARGS);
+#endif
+    uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
+    if (lane == 0u && sum != 0u)
+        ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);
+}}
+"#,
+            firsts = tests.join(" || "),
+        );
+    }
+    // B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte (`BRACKET`, printed with the tables),
+    // a kind's bits, the levels open at most; its kernel a thread a span, a phase a launch.
+    let bits = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("pub const BRACKET_BITS: u32 = ").and_then(|r| r.strip_suffix(';')))
+        .ok_or("as UKL: no BRACKET_BITS")?;
+    // A record's bracket by its first byte: where the grammar has few bracket bytes, compares on the byte (selects, no
+    // memory: a table's reads at different bytes in a SIMD group take turns); else the table.
+    let table: Vec<u32> = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("pub static BRACKET: [u8; 256] = [").and_then(|r| r.strip_suffix("];")))
+        .ok_or("as UKL: no BRACKET")?
+        .split(", ")
+        .map(|v| v.parse::<u32>().map_err(|e| format!("as UKL: BRACKET: {e}")))
+        .collect::<Result<_, _>>()?;
+    let brackets: Vec<(usize, u32)> = table.iter().copied().enumerate().filter(|&(_, c)| c != 0).collect();
+    let bracket = if brackets.len() <= 16 {
+        let chain: String = brackets.iter().map(|(b, c)| format!("b == {b:#04x}u ? {c}u : ")).collect();
+        format!("UKL_INLINE uint32_t {p}b_bracket(uint32_t b) {{ return {chain}0u; }}\n#define UKL_B_BRACKET(b) {p}b_bracket(b)")
+    } else {
+        format!("#define UKL_B_BRACKET(b) ((uint32_t){p}BRACKET[b])")
+    };
     let _ = write!(
         out,
         r#"
-typedef struct {p}RArgs {{
-    uint32_t count;
-    uint32_t len;
-    uint32_t ntoks;
-    uint32_t size;
-    uint32_t runs;
-    uint32_t most;
-    uint32_t phase;
-    uint32_t pad;
-}} {p}RArgs;
-UKL_REFLECT_STRUCT({p}RArgs, count, len, ntoks, size, runs, most, phase, pad)
+// B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte, a level kind's bits, the levels open at
+// most.
+{bracket}
+#define UKL_B_KIND_BITS {bits}u
+#define UKL_B_DEPTH {p}DEPTH
+#include <ukl/brackets.h>
 
-// The 16z program's kernels take nothing but their buffers.
-typedef struct {p}ZArgs {{
-    uint32_t pad;
-    uint32_t pad2;
-}} {p}ZArgs;
-UKL_REFLECT_STRUCT({p}ZArgs, pad, pad2)
+typedef struct {p}BArgs {{
+    uint32_t n;
+    uint32_t phase;
+}} {p}BArgs;
+UKL_REFLECT_STRUCT({p}BArgs, n, phase)
+
+// B's phase `args.phase` (`UKL_B_PH_*`) of each file's spans (tier 1's, a thread each, a SIMD group a chunk's:
+// `args.n` threads a file, at least its spans; the grid by the batch's files), in the batch's block (`blk`, the files'
+// parts at their rows of `files`) and its trees' arrivals (`meet`).
+UKL_DEFINE_KERNEL(tier2, {p}b,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_b_thread(blk, meet, files + 6u * file, args.phase, j, lane __UKL_ARGS);
+#endif
+}}
 "#
     );
-    // Each kernel's phases (`UKL_RUN_PH_*`'s bits).
-    let walk = 1u32 << 4;
-    let write = (1u32 << 6) | (1 << 7);
-    for (name, mask) in [("scan", ((1u32 << 11) - 1) & !walk & !write), ("walk", walk), ("write", write)] {
-        let _ = write!(
-            out,
-            r#"
-// Tier 2 from the middle (`<ukl/middle_run.h>`), its {name} phases (the mask {mask:#x}), the phase `args.phase`: its
-// SIMD groups take the phase's items by ticket until none is left. The pool holds every value an item hands on (its header the host's layout); `t` is the writer's
-// region, its state at 0, room reserved for the tape and its tail.
-UKL_DEFINE_KERNEL(tier2, {p}run_{name},
-               ARGS,     {p}RArgs, args,    ,
-               ROBUFFER, uint8_t,  src,     "[len + 64]",
-               ROBUFFER, uint32_t, starts,  "[count + 3]",
-               ROBUFFER, uint32_t, toks,    "[ntoks * 5]",
-               RWBUFFER, uint32_t, pool,    "[pool]",
-               RWBUFFER, uint8_t,  t,       "[region]",
-               RWBUFFER, uint8_t,  rets,    "[runs * {p}DEPTH]",
-               RWBUFFER, uint32_t, f1,      "[(count + 1 + runs) * 10]",
-               RWBUFFER, uint32_t, touch,   "[(count + 1 + runs) * 2]",
-               RWBUFFER, uint32_t, f2,      "[(count + 1 + runs) * 25]",
-               ROBUFFER, uint32_t, lexed,   "[32]",
-               RWBUFFER, uint32_t, meet,    "[5 * tn]",
-               LANE,     uint16_t, lane,    )
-{{
-    UklRun r;
-    r.src = src;
-    r.starts = starts;
-    r.toks = toks;
-    r.m = (UklMidPool)pool;
-    r.t = t;
-    r.rets = rets;
-    r.f1 = f1;
-    r.touch = touch;
-    r.f2 = f2;
-    r.meet = meet;
-    r.phase = args.phase;
-    // The records tier 1 found (`args.count` and `args.runs` bound them: the buffers' room).
-    r.count = lexed[UKL_LEX_COUNT];
-    r.refused = lexed[UKL_LEX_REFUSED];
-    r.len = args.len;
-    r.ntoks = r.count;
-    r.size = args.size;
-    r.runs = (r.count + args.size - 1u) / args.size;
-    r.runs = r.runs == 0u ? 1u : r.runs;
-    r.most = args.most;
-    ukl_run_worker(&r, {mask}u, lane __UKL_ARGS);
-}}
-"#
-        );
-    }
-    for (ph, name) in ["count", "write"].iter().enumerate() {
-        let _ = write!(
-            out,
-            r#"
-// The finished tape stored as 16z where it lies (`<ukl/z16_run.h>`), its phase {name}: SIMD groups, a group a
-// threadgroup, each its LZ4 table in threadgroup memory, taking the phase's items by ticket.
-UKL_DEFINE_KERNEL(tier2, {p}z_{name},
-               ARGS,     {p}ZArgs, args,    ,
-               ROBUFFER, uint8_t,  t,       "[region]",
-               RWBUFFER, uint8_t,  z,       "[zroom]",
-               RWBUFFER, uint32_t, pool,    "[pool]",
-               SHARED,   uint32_t, table,   UKL_LZ4E_TABLE,
-               LANE,     uint16_t, lane,    )
-{{
-    UklZ16 r;
-    // The tape: the writer's region's OUT part, where the chain finished it.
-    r.t = t + ukl_z16_u32(t, ukl_w_part_field(CLIF_W_PART_OUT, CLIF_W_AT_P_AT));
-    r.z = z;
-    r.m = (UklZ16Pool)pool;
-    r.phase = {ph}u;
-    r.table = table;
-    ukl_z16_worker(&r, lane __UKL_ARGS);
-}}
-"#
-        );
-    }
+    Ok(out)
 }

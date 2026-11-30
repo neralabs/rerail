@@ -5557,6 +5557,7 @@ dependencies = [
  "rerail-device",
  "rerail-json-aot",
  "rerail-json-lean",
+ "rerail-simd8",
  "rerail-simdjson",
  "rerail-tape-format",
  "rerail-uglycl",

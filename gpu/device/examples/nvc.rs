@@ -4,7 +4,7 @@
 //! ```text
 //! nvc <file.cu> <seconds> <max MB> [options...]
 //! ```
-//! The dump's first line `// options: ...` gives the options, then those given. Past the seconds or the resident
+//! The dump's first line `// options: ...` gives the options, then those given. `NVC_OUT=<file>` writes the cubin there. Past the seconds or the resident
 //! megabytes the process exits (status 124 and 125), so a compile that does not end cannot take the host with it.
 
 #[cfg(target_os = "linux")]
@@ -89,6 +89,12 @@ fn main() {
             for l in String::from_utf8_lossy(&v).lines().filter(|l| l.contains("error")).take(10) {
                 println!("  {l}");
             }
+        } else if let Some(out) = std::env::var_os("NVC_OUT") {
+            // The cubin, where `NVC_OUT` names a file: each kernel's registers and stack by `cuobjdump -res-usage`.
+            let cubin: unsafe extern "C" fn(Ptr, *mut c_char) -> i32 = std::mem::transmute(sym("nvrtcGetCUBIN"));
+            let mut v = vec![0u8; n];
+            cubin(prog, v.as_mut_ptr().cast());
+            std::fs::write(out, v).unwrap();
         }
     }
 }

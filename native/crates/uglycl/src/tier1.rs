@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use rerail_simd8::portable as s;
+#[allow(unused_imports)]
+use rerail_simd8::warp as w;
 
 /// A token's record (the lean lexer's `Tok`): its first and last byte, and its code (its kind, its word and its marks).
 #[derive(Clone, Copy)]
@@ -21,7 +23,7 @@ pub struct Lexed {
 
 /// `check number`: the end of the check's grammar's match from the start of `b` (the bytes from the token's,
 /// to the source's end), or none.
-fn check_number(b: &[u8]) -> Option<usize> {
+pub fn check_number(b: &[u8]) -> Option<usize> {
 let mut j = 0usize;
 if !matches!(b.get(j), Some(0x30..=0x39)) {
 return None;

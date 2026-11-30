@@ -562,14 +562,12 @@ impl ComputeQueue {
     }
 
     /// Launches from now on unordered between `memory_barrier`s (`true`), so independent launches fill the device together,
-    /// or each after the last (`false`, the default). Metal's concurrent compute encoders; the other backends run
-    /// their launches in order either way.
+    /// or each after the last (`false`, the default). Metal's concurrent compute encoders, CUDA's and HIP's two streams
+    /// a queue; the CPU and OpenCL run their launches in order either way.
     pub fn set_concurrent(&self, on: bool) {
-        #[cfg(target_os = "macos")]
         if let QueueKind::Native(q) = &self.kind {
             q.set_concurrent(on);
         }
-        let _ = on;
     }
 
     /// A barrier between the launches before and after it (decision 0674's chain): their writes, buffers reached by

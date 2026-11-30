@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use rerail_simd8::portable as s;
+#[allow(unused_imports)]
+use rerail_simd8::warp as w;
 
 /// The bytes the source has past its end, spaces (simdjson's padding): tier 1 loads each block where it is, and
 /// tier 2 reads the byte at the index's last entries.
@@ -230,6 +232,11 @@ rerail_simd8::kernel! {
     fn stage1_best(src: &[u8], n: usize) -> Stage1 = stage1, on stage1_on;
 }
 
+/// A lane's carries as the long pass reads a chunk's entry: the bit of its byte's escape (`escaped`), and of its
+/// region's inside (`toggle`); 0 where no one carry is it.
+pub const LANE_ESCAPED: u32 = 1;
+pub const LANE_INSIDE: u32 = 2;
+
 /// A chunk's entry or end state: each carry stage 1 holds from block to block, 0 or 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Carries {
@@ -237,7 +244,7 @@ pub struct Carries {
     pub m_in_string: u64,
 }
 
-/// The lanes `stage1_ends` runs at once: one for each value of the carries.
+/// The lanes `stage1_sum` runs at once: one for each value of the carries.
 pub const LANES: usize = 4;
 
 /// Lane `l`'s entry: carry `k` is bit `k` of `l`.
@@ -253,14 +260,15 @@ pub fn lane_of(c: Carries) -> usize {
     (c.m_escaped as usize) << 0 | (c.m_in_string as usize) << 1
 }
 
-/// Pass 1 over blocks `from..to`: each entry's end (entry `l` is `lane_carries(l)`). The block before is read for the
-/// words of the bytes alone it leaves the chunk; each block's lines of the bytes run once, its lines of the carries once
-/// a lane, and a lane whose carries are an earlier lane's at a block's end stops there, its end that lane's. A lane a
-/// value of the carries other than the toggles no other carry reads (`m_in_string`): those run from 0, and an entry of 1 ends
-/// inverted.
+/// Pass 1 over blocks `from..to`, from every entry at once (entry `l` is `lane_carries(l)`): each entry's end, and its
+/// records, each type's and its newlines counted at `cnt[l * SUM_K..]` (`stage1_from`'s counts from that entry). The
+/// block before is read for the words of the bytes alone it leaves the chunk; each block's lines of the bytes run once,
+/// its lines of the carries once a lane. A lane whose carries are an earlier lane's at a block's end stops there: its
+/// end is that lane's, and its counts that lane's past there plus its own before.
 #[inline(always)]
-unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] {
-    const RUN: usize = 2;
+unsafe fn stage1_sum(src: &[u8], n: usize, from: usize, to: usize, cnt: &mut [usize; 20]) -> [Carries; LANES] {
+    const RUN: usize = 4;
+    const K: usize = 5;
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(64);
     let to = to.min(nw);
@@ -269,8 +277,16 @@ unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries;
     let mut c_m_in_string = [0u64; RUN];
     for l in 0..RUN {
         c_m_escaped[l] = (l >> 0 & 1) as u64;
+        c_m_in_string[l] = (l >> 1 & 1) as u64;
     }
     let mut met: [Option<usize>; RUN] = [None; RUN];
+    // Each lane's met lane's counts when it met it.
+    let mut at_met = [0usize; 20];
+    for x in 0..RUN * K {
+        cnt[x] = 0;
+        at_met[x] = 0;
+    }
+    let mut nl = 0usize;
     for q in from.saturating_sub(1)..to {
         // The block before the chunk: the words of the bytes alone it leaves the chunk's first block.
         let warm = q < from;
@@ -296,6 +312,15 @@ unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries;
         let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> 63);
         if warm {
             continue;
+        }
+        // The line ends (decision 0612): each terminator's last byte, the bytes' alone.
+        let mut nlm = s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d);
+        while nlm != 0 {
+            let o = off + 64 * q + nlm.trailing_zeros() as usize;
+            nlm &= nlm - 1;
+            if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
+                nl += 1;
+            }
         }
         for l in 0..RUN {
             if met[l].is_some() {
@@ -339,34 +364,97 @@ unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries;
             let v_t4 = v_m_structural_start & v_m_op;
             // structural_start & nonquote_scalar
             let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+            cnt[l * K] += v_m_structural_start.count_ones() as usize;
+            cnt[l * K + 1] += v_t3.count_ones() as usize;
+            cnt[l * K + 2] += v_t4.count_ones() as usize;
+            cnt[l * K + 3] += v_t5.count_ones() as usize;
         }
-        // A lane whose carries are an earlier lane's: its end is that lane's.
+        // A lane whose carries are an earlier lane's: from here on it is that lane.
         for l in 1..RUN {
-            if met[l].is_none() {
-                met[l] = (0..l).find(|&k| met[k].is_none() && c_m_escaped[k] == c_m_escaped[l] && c_m_in_string[k] == c_m_in_string[l]);
+            for j in 0..l {
+                if met[l].is_none() && met[j].is_none() && c_m_escaped[j] == c_m_escaped[l] && c_m_in_string[j] == c_m_in_string[l] {
+                    met[l] = Some(j);
+                    for x in 0..K {
+                        at_met[l * K + x] = cnt[j * K + x];
+                    }
+                }
             }
         }
     }
+    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).
+    for l in 1..RUN {
+        for j in 0..l {
+            if met[l] == Some(j) {
+                for x in 0..K {
+                    cnt[l * K + x] = cnt[l * K + x] + cnt[j * K + x] - at_met[l * K + x];
+                }
+            }
+        }
+    }
+    for l in 0..RUN {
+        cnt[l * K + K - 1] = nl;
+    }
     core::array::from_fn(|l| {
-        let e = lane_carries(l);
-        let mut k = (l >> 0 & 1) << 0;
+        let mut k = l;
         while let Some(j) = met[k] {
             k = j;
         }
         Carries {
             m_escaped: c_m_escaped[k],
-            m_in_string: c_m_in_string[k] ^ e.m_in_string,
+            m_in_string: c_m_in_string[k],
         }
     })
 }
 
 rerail_simd8::kernel! {
-    pub fn stage1_ends_best(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] = stage1_ends, on stage1_ends_on;
+    pub fn stage1_sum_best(src: &[u8], n: usize, from: usize, to: usize, cnt: &mut [usize; 20]) -> [Carries; LANES] = stage1_sum, on stage1_sum_on;
+}
+
+/// The counts a lane: the records, each type's, the newlines.
+pub const SUM_K: usize = 5;
+/// A chunk's sum as words (`stage1_sum`'s): each entry lane's end lane, then each lane's counts (`SUM_K`).
+pub const SUM_W: usize = 24;
+
+pub type Rec = u32;
+
+/// The sum that is `a` then `b`: lane `l` ends at `b`'s end of `a`'s, its counts `a`'s and then `b`'s from there.
+///
+/// # Safety
+/// `out` has room for `SUM_W` words, apart from `a` and `b`.
+pub unsafe fn sum_merge(a: &[Rec], b: &[Rec], out: *mut Rec) {
+    for l in 0..LANES {
+        let m = a[l] as usize;
+        unsafe { *out.add(l) = b[m] };
+        for x in 0..SUM_K {
+            unsafe { *out.add(LANES + l * SUM_K + x) = a[LANES + l * SUM_K + x] + b[LANES + m * SUM_K + x] };
+        }
+    }
+}
+
+/// The sum of no blocks: each lane its own end, no counts.
+///
+/// # Safety
+/// `out` has room for `SUM_W` words.
+pub unsafe fn sum_unit(out: *mut Rec) {
+    for l in 0..LANES {
+        unsafe { *out.add(l) = l as u32 };
+        for x in 0..SUM_K {
+            unsafe { *out.add(LANES + l * SUM_K + x) = 0 };
+        }
+    }
 }
 
 /// The records' types: the grammar's tokens, each a mask of its starts (decision 0726).
 pub const TYPES: usize = 3;
 pub const TYPE_NAMES: [&str; TYPES] = ["\"", "punctuation", "number"];
+/// Each type's: whether its records bear tokens (the masks' shape's tokens are theirs alone, dense, in record order).
+pub const BEARS: [bool; TYPES] = [true, false, true];
+/// The masks' shape: a lane block's 16-bit words (its records', each type's, its newlines', its first record's, first
+/// newline's and first token's ranks in its chunk).
+pub const SLOTS: usize = 8;
+/// The size from which a record's token is long (`long N`, the grammar's or the compiler's): its next record more
+/// than this many bytes after it, or the file's end where none follows. A long token is walked in pieces, apart.
+pub const LONG: u32 = 256;
 
 /// Block bits `bits` from `base` as indexes at `si[*count..]`, one write a bit: no write past the chunk's records.
 ///
@@ -398,12 +486,63 @@ unsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64,
     }
 }
 
+/// Of block bits `all` (its records, the first numbered `first`), those of `mine` (the records no type takes) given
+/// the token none at `tk[record]` (`<ukl/token.h>`'s word: the tag `NONE`, 13): the token pass writes every typed
+/// record's.
+///
+/// # Safety
+/// `tk` has room for the records' tokens.
+#[inline(always)]
+unsafe fn write_none(tk: *mut u32, first: usize, all: u64, mut mine: u64) {
+    while mine != 0 {
+        let r = first + (all & ((1u64 << mine.trailing_zeros()) - 1)).count_ones() as usize;
+        // SAFETY: the caller's.
+        unsafe { *tk.add(r) = 13 };
+        mine &= mine.wrapping_sub(1);
+    }
+}
+
+/// Word `k` of `p` ORed with `v`: a device's atomic OR (each newline's bits its own, a word shared at a chunk's
+/// ends).
+///
+/// # Safety
+/// Word `k` of `p` is the line index's.
+#[inline(always)]
+unsafe fn or_word(p: *mut u32, k: usize, v: u32) {
+    // SAFETY: the caller's.
+    unsafe { core::sync::atomic::AtomicU32::from_ptr(p.add(k)).fetch_or(v, core::sync::atomic::Ordering::Relaxed) };
+}
+
+/// Newline `i` (its rank) at byte `o` into the line index's words at `lines` (decision 0612, `LineSink::words`): its
+/// high bit at `(o >> L) + i` past word `shape[1]`, its low `L` bits (`L` is `shape[0]`) at bit `i * L` past word
+/// `shape[2]`. Each bit its newline's alone, ORed in.
+///
+/// # Safety
+/// `lines` is the index's words, `i` and `o` a newline's rank and offset.
+#[inline(always)]
+unsafe fn put_line(lines: *mut u32, shape: [u32; 4], i: usize, o: usize) {
+    let l = shape[0] as usize;
+    let h = (o >> l) + i;
+    unsafe { or_word(lines, shape[1] as usize + h / 32, 1u32 << (h % 32)) };
+    if l > 0 {
+        let part = (o & ((1usize << l) - 1)) as u64;
+        let bit = i * l;
+        let w = shape[2] as usize + bit / 32;
+        let sh = bit % 32;
+        unsafe { or_word(lines, w, (part << sh) as u32) };
+        if sh + l > 32 {
+            unsafe { or_word(lines, w + 1, (part >> (32 - sh)) as u32) };
+        }
+    }
+}
+
 /// Pass 2 over blocks `from..to`, from entry `e`, run twice (decision 0726): counting (`write` false), the chunk's
 /// records and each type's added to `at` (the records, then each type's); then writing, each record at its index in
 /// the file (`starts`, from `at[0]`) and each type's records' numbers at their index among the type's (`types[t]`,
-/// from `at[1 + t]`). Whether the chunk refuses, and its end.
+/// from `at[1 + t]`); and each newline (a line terminator's last byte, the tape's line index's: decision 0612) its
+/// rank among them (from `at[1 + TYPES]`), its bits put in the index's words at `lines` where `shape[3]`. Whether the chunk refuses, and its end.
 #[inline(always)]
-unsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 1], starts: *mut u32, types: [*mut u32; TYPES], write: bool) -> (bool, Carries) {
+unsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(64);
     let to = to.min(nw);
@@ -425,6 +564,7 @@ unsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, 
     let mut prev_type_1 = 0u64;
     let mut tc_2 = at[3];
     let mut prev_type_2 = 0u64;
+    let mut nl = at[4];
     if from > 0 {
         let q = from - 1;
         let b: &[u8; 64] = src[off + 64 * q..off + 64 * q + 64].try_into().expect("a padded block");
@@ -483,6 +623,18 @@ unsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, 
             prev_incomplete = s::gt_bits(v, max_value);
         }
         prev_input = v;
+        // The line ends (decision 0612): each terminator's last byte, its rank, and its bits in the index where `shape[3]`.
+        let mut nlm = s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d);
+        while nlm != 0 {
+            let o = off + 64 * q + nlm.trailing_zeros() as usize;
+            nlm &= nlm - 1;
+            if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
+                if write && shape[3] != 0 {
+                    unsafe { put_line(lines, shape, nl, o) };
+                }
+                nl += 1;
+            }
+        }
         // class quote
         let v_m_quote = s::eq_mask(v, 0x22);
         // class backslash
@@ -578,6 +730,7 @@ unsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, 
     at[1] = tc_0;
     at[2] = tc_1;
     at[3] = tc_2;
+    at[4] = nl;
     let mut refused = errors != 0;
     // a string open at the end of the file: the carry out of the file's last block.
     refused |= to == nw && c_m_in_string != 0;
@@ -590,15 +743,964 @@ unsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, 
 }
 
 rerail_simd8::kernel! {
-    pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 1], starts: *mut u32, types: [*mut u32; TYPES], write: bool) -> (bool, Carries) = stage1_from, on stage1_from_on;
+    pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) = stage1_from, on stage1_from_on;
 }
 
-/// Pass 3, across the chunks: each chunk's one entry, from the chunks' maps of entry to end (pass 1), by a prefix scan
-/// of their compositions. Round `r` composes each chunk's map after the map `2^r` chunks before it, so that after
-/// `log2` of the chunks rounds each chunk's map is the file's start's to its end. In a round each chunk is on its own,
-/// as a device's scan; the two buffers a round reads and writes swap.
-pub fn entries(ends: &[[Carries; LANES]]) -> Vec<Carries> {
-    entries_in(ends, &in_order)
+/// Tier 1's warp passes, in a lane's word `M` and its block of `BYTES` bytes (`s`): each width's module's.
+macro_rules! warp_passes {
+    () => {
+/// `stage1_sum`'s carries alone, as a warp's, lane `lane` of it: each entry lane's end lane, no count made.
+///
+/// # Safety
+/// Every lane of the warp runs it, with the same arguments but `lane`.
+#[inline(always)]
+pub unsafe fn stage1_carry_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize) -> [Carries; LANES] {
+    const RUN: usize = 4;
+    let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+    let nw = (n - off).div_ceil(BYTES);
+    let from = from * (64 / BYTES);
+    let to = (to * (64 / BYTES)).min(nw);
+
+    let mut c_m_escaped = [0 as M; RUN];
+    let mut c_m_in_string = [0 as M; RUN];
+    for l in 0..RUN {
+        c_m_escaped[l] = (l >> 0 & 1) as M;
+        c_m_in_string[l] = (l >> 1 & 1) as M;
+    }
+    let mut met: [Option<usize>; RUN] = [None; RUN];
+    if from > 0 && from - 1 < to {
+        let q = from - 1;
+        let b: &[u8; BYTES] = src[off + BYTES * q..off + BYTES * q + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+    }
+    let width = w::width();
+    let mut q0 = from;
+    while q0 < to {
+        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last
+        // lane in the chunk.
+        let q = q0 + lane;
+        let live = q < to;
+        let lm = if live { !(0 as M) } else { 0 as M };
+        let qb = if live { q } else { to - 1 };
+        let last = (to - 1 - q0).min(width - 1);
+        let b: &[u8; BYTES] = src[off + BYTES * qb..off + BYTES * qb + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+        // m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
+        let mut w0_m_escaped = 0 as M;
+        let f0_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w0_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
+                w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let mut w1_m_escaped = 1 as M;
+        let f1_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w1_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
+                w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let b0_m_escaped = w::ballot(w0_m_escaped);
+        let b1_m_escaped = w::ballot(w1_m_escaped);
+        {
+            let l = 0;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        {
+            let l = 1;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        {
+            let l = 2;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        {
+            let l = 3;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.
+        for l in 1..RUN {
+            for j in 0..l {
+                if met[l].is_none() && met[j].is_none() && c_m_escaped[j] == c_m_escaped[l] && c_m_in_string[j] == c_m_in_string[l] {
+                    met[l] = Some(j);
+                }
+            }
+        }
+        q0 += width;
+    }
+    // A met lane's ends its root's (the lane it met already its root's).
+    for l in 1..RUN {
+        for j in 0..l {
+            if met[l] == Some(j) {
+                c_m_escaped[l] = c_m_escaped[j];
+                c_m_in_string[l] = c_m_in_string[j];
+            }
+        }
+    }
+    core::array::from_fn(|l| {
+        Carries {
+            m_escaped: c_m_escaped[l] as u64,
+            m_in_string: c_m_in_string[l] as u64,
+        }
+    })
+}
+
+/// `stage1_sum` as a warp's, lane `lane` of it: a block a lane, every lane given the warp's ends and counts.
+///
+/// # Safety
+/// Every lane of the warp runs it, with the same arguments but `lane`.
+#[inline(always)]
+pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, cnt: &mut [usize; 20]) -> [Carries; LANES] {
+    const RUN: usize = 4;
+    const K: usize = 5;
+    let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+    let nw = (n - off).div_ceil(BYTES);
+    let from = from * (64 / BYTES);
+    let to = (to * (64 / BYTES)).min(nw);
+    let mut last_m_nonquote_scalar = 0 as M;
+
+    let mut c_m_escaped = [0 as M; RUN];
+    let mut c_m_in_string = [0 as M; RUN];
+    for l in 0..RUN {
+        c_m_escaped[l] = (l >> 0 & 1) as M;
+        c_m_in_string[l] = (l >> 1 & 1) as M;
+    }
+    let mut met: [Option<usize>; RUN] = [None; RUN];
+    // Each lane's counts (this lane's part); a lane that met another, its own less that lane's when it met it,
+    // wrapping, that lane's totals added at the end: no copy of the met lane's counts held.
+    for x in 0..RUN * K {
+        cnt[x] = 0;
+    }
+    let mut nl = 0usize;
+    if from > 0 && from - 1 < to {
+        let q = from - 1;
+        let b: &[u8; BYTES] = src[off + BYTES * q..off + BYTES * q + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+        // class ws
+        let v_m_ws = s::to_bitmask(s::test(c0, s::splat(0x03)));
+        // class control
+        let v_m_control = s::to_bitmask(s::test(c0, s::splat(0x04)));
+        // class op
+        let v_m_op = s::to_bitmask(s::test(c0, s::splat(0x38)));
+        // mask scalar = ~(op | ws)
+        let v_m_scalar = !(v_m_op | v_m_ws);
+        let p_m_nonquote_scalar = last_m_nonquote_scalar;
+        // mask nonquote_scalar = scalar & ~quote
+        let v_m_nonquote_scalar = v_m_scalar & !v_m_quote;
+        last_m_nonquote_scalar = v_m_nonquote_scalar;
+        // mask follows = prev(nonquote_scalar)
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
+    }
+    let width = w::width();
+    let mut q0 = from;
+    while q0 < to {
+        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last
+        // lane in the chunk.
+        let q = q0 + lane;
+        let live = q < to;
+        let lm = if live { !(0 as M) } else { 0 as M };
+        let qb = if live { q } else { to - 1 };
+        let last = (to - 1 - q0).min(width - 1);
+        let b: &[u8; BYTES] = src[off + BYTES * qb..off + BYTES * qb + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+        // class ws
+        let v_m_ws = s::to_bitmask(s::test(c0, s::splat(0x03)));
+        // class control
+        let v_m_control = s::to_bitmask(s::test(c0, s::splat(0x04)));
+        // class op
+        let v_m_op = s::to_bitmask(s::test(c0, s::splat(0x38)));
+        // mask scalar = ~(op | ws)
+        let v_m_scalar = !(v_m_op | v_m_ws);
+        // mask nonquote_scalar = scalar & ~quote
+        let v_m_nonquote_scalar = v_m_scalar & !v_m_quote;
+        let p_m_nonquote_scalar = w::up(v_m_nonquote_scalar, last_m_nonquote_scalar, lane);
+        last_m_nonquote_scalar = w::at(v_m_nonquote_scalar, last);
+        // mask follows = prev(nonquote_scalar)
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
+        // The line ends (decision 0612): each terminator's last byte, the lane's.
+        let mut nlm = (s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d)) & lm;
+        let mut kept = 0 as M;
+        while nlm != 0 {
+            let i = nlm.trailing_zeros();
+            let o = off + BYTES * qb + i as usize;
+            nlm &= nlm - 1;
+            if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
+                kept |= (1 as M) << i;
+            }
+        }
+        nl += kept.count_ones() as usize;
+        // m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
+        let mut w0_m_escaped = 0 as M;
+        let f0_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w0_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
+                w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let mut w1_m_escaped = 1 as M;
+        let f1_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w1_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
+                w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let b0_m_escaped = w::ballot(w0_m_escaped);
+        let b1_m_escaped = w::ballot(w1_m_escaped);
+        {
+            let l = 0;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+                // mask string_tail = in_string ^ q
+                let v_m_string_tail = (v_m_in_string ^ v_m_q);
+                // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
+                let v_m_structural_start = (v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail;
+                // in_string & control
+                let v_t2 = v_m_in_string & v_m_control;
+                // q & ~string_tail
+                let v_t3 = v_m_q & !v_m_string_tail;
+                // structural_start & op
+                let v_t4 = v_m_structural_start & v_m_op;
+                // structural_start & nonquote_scalar
+                let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+                cnt[l * K] += (v_m_structural_start & lm).count_ones() as usize;
+                cnt[l * K + 1] += (v_t3 & lm).count_ones() as usize;
+                cnt[l * K + 2] += (v_t4 & lm).count_ones() as usize;
+                cnt[l * K + 3] += (v_t5 & lm).count_ones() as usize;
+            }
+        }
+        {
+            let l = 1;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+                // mask string_tail = in_string ^ q
+                let v_m_string_tail = (v_m_in_string ^ v_m_q);
+                // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
+                let v_m_structural_start = (v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail;
+                // in_string & control
+                let v_t2 = v_m_in_string & v_m_control;
+                // q & ~string_tail
+                let v_t3 = v_m_q & !v_m_string_tail;
+                // structural_start & op
+                let v_t4 = v_m_structural_start & v_m_op;
+                // structural_start & nonquote_scalar
+                let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+                cnt[l * K] += (v_m_structural_start & lm).count_ones() as usize;
+                cnt[l * K + 1] += (v_t3 & lm).count_ones() as usize;
+                cnt[l * K + 2] += (v_t4 & lm).count_ones() as usize;
+                cnt[l * K + 3] += (v_t5 & lm).count_ones() as usize;
+            }
+        }
+        {
+            let l = 2;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+                // mask string_tail = in_string ^ q
+                let v_m_string_tail = (v_m_in_string ^ v_m_q);
+                // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
+                let v_m_structural_start = (v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail;
+                // in_string & control
+                let v_t2 = v_m_in_string & v_m_control;
+                // q & ~string_tail
+                let v_t3 = v_m_q & !v_m_string_tail;
+                // structural_start & op
+                let v_t4 = v_m_structural_start & v_m_op;
+                // structural_start & nonquote_scalar
+                let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+                cnt[l * K] += (v_m_structural_start & lm).count_ones() as usize;
+                cnt[l * K + 1] += (v_t3 & lm).count_ones() as usize;
+                cnt[l * K + 2] += (v_t4 & lm).count_ones() as usize;
+                cnt[l * K + 3] += (v_t5 & lm).count_ones() as usize;
+            }
+        }
+        {
+            let l = 3;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+                // mask string_tail = in_string ^ q
+                let v_m_string_tail = (v_m_in_string ^ v_m_q);
+                // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
+                let v_m_structural_start = (v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail;
+                // in_string & control
+                let v_t2 = v_m_in_string & v_m_control;
+                // q & ~string_tail
+                let v_t3 = v_m_q & !v_m_string_tail;
+                // structural_start & op
+                let v_t4 = v_m_structural_start & v_m_op;
+                // structural_start & nonquote_scalar
+                let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+                cnt[l * K] += (v_m_structural_start & lm).count_ones() as usize;
+                cnt[l * K + 1] += (v_t3 & lm).count_ones() as usize;
+                cnt[l * K + 2] += (v_t4 & lm).count_ones() as usize;
+                cnt[l * K + 3] += (v_t5 & lm).count_ones() as usize;
+            }
+        }
+        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.
+        for l in 1..RUN {
+            for j in 0..l {
+                if met[l].is_none() && met[j].is_none() && c_m_escaped[j] == c_m_escaped[l] && c_m_in_string[j] == c_m_in_string[l] {
+                    met[l] = Some(j);
+                    for x in 0..K {
+                        cnt[l * K + x] = cnt[l * K + x].wrapping_sub(cnt[j * K + x]);
+                    }
+                }
+            }
+        }
+        q0 += width;
+    }
+    // The warp's counts, its lanes' added.
+    for x in 0..RUN * K {
+        cnt[x] = w::sum(cnt[x]);
+    }
+    nl = w::sum(nl);
+    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).
+    for l in 1..RUN {
+        for j in 0..l {
+            if met[l] == Some(j) {
+                for x in 0..K {
+                    cnt[l * K + x] = cnt[l * K + x].wrapping_add(cnt[j * K + x]);
+                }
+                // Its ends its root's (the lane it met already its root's): no index made at run time.
+                c_m_escaped[l] = c_m_escaped[j];
+                // Its ends its root's (the lane it met already its root's): no index made at run time.
+                c_m_in_string[l] = c_m_in_string[j];
+                }
+            }
+        }
+    for l in 0..RUN {
+        cnt[l * K + K - 1] = nl;
+    }
+    core::array::from_fn(|l| {
+        Carries {
+            m_escaped: c_m_escaped[l] as u64,
+            m_in_string: c_m_in_string[l] as u64,
+        }
+    })
+}
+
+/// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by
+/// its block's lane at its place among the lanes', and each record no type takes its token none at `tokens` (2 words a
+/// record; the token pass writes every typed record's). Every lane given the warp's counts, verdict and end.
+///
+/// # Safety
+/// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.
+#[inline(always)]
+pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4], tokens: *mut u32, lg: u32) -> (bool, Carries) {
+    let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+    let nw = (n - off).div_ceil(BYTES);
+    let from = from * (64 / BYTES);
+    let to = (to * (64 / BYTES)).min(nw);
+    let mut last_m_nonquote_scalar = 0 as M;
+
+    let mut c_m_escaped = e.m_escaped as M;
+    let mut c_m_in_string = e.m_in_string as M;
+    let mut error = s::splat(0);
+    // Whether the file's last block leaves a sequence open (its lane's).
+    let mut open = false;
+    let max_value = s::tail(&MAX_VALUE);
+    let mut errors = 0 as M;
+    let si = starts;
+    let mut count = at[0];
+    let mut tc_0 = at[1];
+    let mut tc_1 = at[2];
+    let mut tc_2 = at[3];
+    let mut nl = at[4];
+    if from > 0 {
+        let q = from - 1;
+        let b: &[u8; BYTES] = src[off + BYTES * q..off + BYTES * q + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+        // class ws
+        let v_m_ws = s::to_bitmask(s::test(c0, s::splat(0x03)));
+        // class control
+        let v_m_control = s::to_bitmask(s::test(c0, s::splat(0x04)));
+        // class op
+        let v_m_op = s::to_bitmask(s::test(c0, s::splat(0x38)));
+        // mask scalar = ~(op | ws)
+        let v_m_scalar = !(v_m_op | v_m_ws);
+        let p_m_nonquote_scalar = last_m_nonquote_scalar;
+        // mask nonquote_scalar = scalar & ~quote
+        let v_m_nonquote_scalar = v_m_scalar & !v_m_quote;
+        last_m_nonquote_scalar = v_m_nonquote_scalar;
+        // mask follows = prev(nonquote_scalar)
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
+    }
+    let width = w::width();
+    let mut q0 = from;
+    while q0 < to {
+        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last
+        // lane in the chunk.
+        let q = q0 + lane;
+        let live = q < to;
+        let lm = if live { !(0 as M) } else { 0 as M };
+        let qb = if live { q } else { to - 1 };
+        let last = (to - 1 - q0).min(width - 1);
+        let b: &[u8; BYTES] = src[off + BYTES * qb..off + BYTES * qb + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // The byte-pair check of the lane's block, the block before it read where it lies (none before the file's
+        // first): no block held from step to step.
+        let mut prev_input = s::splat(0);
+        if qb > 0 {
+            let pb: &[u8; BYTES] = src[off + BYTES * qb - BYTES..off + BYTES * qb].try_into().expect("a padded block");
+            prev_input = s::load(pb);
+        }
+        let prev_incomplete = s::gt_bits(prev_input, max_value);
+        if live && qb + 1 == nw {
+            open = s::nonzero(s::gt_bits(v, max_value)) != 0;
+        }
+        if live {
+                // The byte-pair errors, as simdjson's `utf8_checker`: a block of ASCII holds one only where the block before left a
+                // sequence open.
+                if s::to_bitmask(v) == 0 {
+                    error = s::or(error, prev_incomplete);
+                } else {
+                    // The byte before's nibbles and this byte's high nibble, each rule a bit (`check_special_cases`).
+                    let p1 = s::prev(v, prev_input, 1);
+                    let sc = s::and(s::and(s::lookup_16(s::high_nibbles(p1), &BYTE_1_HIGH), s::lookup_16(s::low_nibbles(p1), &BYTE_1_LOW)), s::lookup_16(s::high_nibbles(v), &BYTE_2_HIGH));
+                    // A continuation needed 2 or 3 bytes after a lead byte (`must_be_2_3_continuation`), against two in a row (bit 0x80).
+                    let must23 = s::and(s::or(s::ge(s::prev(v, prev_input, 2), 0xe0), s::ge(s::prev(v, prev_input, 3), 0xf0)), s::splat(0x80));
+                    error = s::or(error, s::xor(sc, must23));
+                    // A sequence the block's last bytes leave open (`is_incomplete`): the bytes above `MAX_VALUE`'s.
+                }
+        }
+        // The line ends (decision 0612): each terminator's last byte, the lane's.
+        let mut nlm = (s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d)) & lm;
+        let mut kept = 0 as M;
+        while nlm != 0 {
+            let i = nlm.trailing_zeros();
+            let o = off + BYTES * qb + i as usize;
+            nlm &= nlm - 1;
+            if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
+                kept |= (1 as M) << i;
+            }
+        }
+        let k = kept.count_ones() as usize;
+        let nl_first = nl + w::exclusive_sum(k, lane);
+        if write && shape[3] != 0 {
+            let mut r = nl_first;
+            let mut m = kept;
+            while m != 0 {
+                let o = off + BYTES * qb + m.trailing_zeros() as usize;
+                m &= m - 1;
+                unsafe { put_line(lines, shape, r, o) };
+                r += 1;
+            }
+        }
+        nl += w::sum(k);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+        // class ws
+        let v_m_ws = s::to_bitmask(s::test(c0, s::splat(0x03)));
+        // class control
+        let v_m_control = s::to_bitmask(s::test(c0, s::splat(0x04)));
+        // class op
+        let v_m_op = s::to_bitmask(s::test(c0, s::splat(0x38)));
+        // mask escaped = escaped(backslash)
+        // m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
+        let mut w0_m_escaped = 0 as M;
+        let f0_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w0_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
+                w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let mut w1_m_escaped = 1 as M;
+        let f1_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w1_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
+                w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let b0_m_escaped = w::ballot(w0_m_escaped);
+        let b1_m_escaped = w::ballot(w1_m_escaped);
+        let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped, lane);
+        c_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped, last + 1);
+        let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+        // mask q = quote & ~escaped
+        let v_m_q = v_m_quote & !v_m_escaped;
+        // in_string: the region `str`'s opener to its closer, `toggle(q)`
+        // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+        let mut w0_m_in_string = 0 as M;
+        let f0_m_in_string = {
+                let mut x = v_m_q;
+                let mut k = 1;
+                while k < M::BITS {
+                    x ^= x << k;
+                    k *= 2;
+                }
+                let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                w0_m_in_string = x >> (M::BITS - 1);
+                x
+            };
+        let mut w1_m_in_string = 1 as M;
+        let f1_m_in_string = {
+                let mut x = v_m_q;
+                let mut k = 1;
+                while k < M::BITS {
+                    x ^= x << k;
+                    k *= 2;
+                }
+                let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                w1_m_in_string = x >> (M::BITS - 1);
+                x
+            };
+        let b0_m_in_string = w::ballot(w0_m_in_string);
+        let b1_m_in_string = w::ballot(w1_m_in_string);
+        let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string, lane);
+        c_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string, last + 1);
+        let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+        // mask string_tail = in_string ^ q
+        let v_m_string_tail = (v_m_in_string ^ v_m_q);
+        // mask scalar = ~(op | ws)
+        let v_m_scalar = !(v_m_op | v_m_ws);
+        // mask nonquote_scalar = scalar & ~quote
+        let v_m_nonquote_scalar = v_m_scalar & !v_m_quote;
+        let p_m_nonquote_scalar = w::up(v_m_nonquote_scalar, last_m_nonquote_scalar, lane);
+        last_m_nonquote_scalar = w::at(v_m_nonquote_scalar, last);
+        // mask follows = prev(nonquote_scalar)
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
+        // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
+        let v_m_structural_start = (v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail;
+        // in_string & control
+        let v_t2 = v_m_in_string & v_m_control;
+        // a control byte in a string
+        errors |= v_t2 & lm;
+        // q & ~string_tail
+        let v_t3 = v_m_q & !v_m_string_tail;
+        // structural_start & op
+        let v_t4 = v_m_structural_start & v_m_op;
+        // structural_start & nonquote_scalar
+        let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+        // The lane's records and each type's, at their places among the lanes'.
+        let rec = v_m_structural_start & lm;
+        let k = rec.count_ones() as usize;
+        let first = count + w::exclusive_sum(k, lane);
+        let ty_0 = v_t3 & lm;
+        let k_0 = ty_0.count_ones() as usize;
+        let tw_0 = tc_0 + w::exclusive_sum(k_0, lane);
+        let ty_1 = v_t4 & lm;
+        let k_1 = ty_1.count_ones() as usize;
+        let tw_1 = tc_1 + w::exclusive_sum(k_1, lane);
+        let ty_2 = v_t5 & lm;
+        let k_2 = ty_2.count_ones() as usize;
+        let tw_2 = tc_2 + w::exclusive_sum(k_2, lane);
+        if write {
+            if live {
+                unsafe { w::put_mask(si, qb as u32, 0, 8, rec as u64) };
+                unsafe { w::put_mask(si, qb as u32, 1, 8, ty_0 as u64) };
+                unsafe { w::put_mask(si, qb as u32, 2, 8, ty_1 as u64) };
+                unsafe { w::put_mask(si, qb as u32, 3, 8, ty_2 as u64) };
+                unsafe { w::put_mask(si, qb as u32, 4, 8, kept as u64) };
+                unsafe { w::put_mask(si, qb as u32, 5, 8, first as u64) };
+                unsafe { w::put_mask(si, qb as u32, 6, 8, nl_first as u64) };
+                unsafe { w::put_mask(si, qb as u32, 7, 8, (tw_0 + tw_2) as u64) };
+            }
+            unsafe { w::put_long(lg, (off + BYTES * qb) as u32, rec as u64, lane) };
+            unsafe { w::put_exact(si, count, w::sum(k), first, (off + BYTES * qb) as u32, rec as u64, lane, qb as u32) };
+            unsafe { w::put_numbers(types[0], tc_0, w::sum(k_0), tw_0, first, rec as u64, ty_0 as u64, lane, qb as u32, 0) };
+            unsafe { w::put_numbers(types[1], tc_1, w::sum(k_1), tw_1, first, rec as u64, ty_1 as u64, lane, qb as u32, 1) };
+            unsafe { w::put_numbers(types[2], tc_2, w::sum(k_2), tw_2, first, rec as u64, ty_2 as u64, lane, qb as u32, 2) };
+            let untyped = rec & !(ty_0 | ty_1 | ty_2);
+            if w::lists() {
+                unsafe { write_none(tokens, first, rec as u64, untyped as u64) };
+            }
+        }
+        count += w::sum(k);
+        tc_0 += w::sum(k_0);
+        tc_1 += w::sum(k_1);
+        tc_2 += w::sum(k_2);
+        q0 += width;
+    }
+    at[0] = count;
+    at[1] = tc_0;
+    at[2] = tc_1;
+    at[3] = tc_2;
+    at[4] = nl;
+    let mut refused = w::any(errors != 0);
+    // a string open at the end of the file: the carry out of the file's last block.
+    refused |= to == nw && c_m_in_string != 0;
+    // The byte-pair errors, and at the file's end a sequence left open.
+    refused |= w::any(s::nonzero(error) != 0 || open);
+    (refused, Carries {
+        m_escaped: c_m_escaped as u64,
+        m_in_string: c_m_in_string as u64,
+    })
+}
+
+    };
+}
+
+/// Tier 1's warp passes with 16 bytes a lane, its masks `u16` (decision 0726).
+pub mod w16 {
+    #![allow(unused_imports)]
+    use super::*;
+    use rerail_simd8::lane16 as s;
+    use rerail_simd8::lane16::{BYTES, M};
+    warp_passes!();
+}
+
+/// Tier 1's warp passes with 32 bytes a lane, its masks `u32` (decision 0726).
+pub mod w32 {
+    #![allow(unused_imports)]
+    use super::*;
+    use rerail_simd8::lane32 as s;
+    use rerail_simd8::lane32::{BYTES, M};
+    warp_passes!();
+}
+
+/// Tier 1's warp passes with 64 bytes a lane, its masks `u64` (decision 0726).
+pub mod w64 {
+    #![allow(unused_imports)]
+    use super::*;
+    use rerail_simd8::lane64 as s;
+    use rerail_simd8::lane64::{BYTES, M};
+    warp_passes!();
 }
 
 /// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is
@@ -633,18 +1735,9 @@ fn scan<T: Clone>(xs: Vec<T>, order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec
     acc
 }
 
-/// `entries`, each round's chunks in `order`'s order.
-pub fn entries_in(ends: &[[Carries; LANES]], order: Order<'_>) -> Vec<Carries> {
-    let maps: Vec<[u8; LANES]> = each(ends.len(), order, |c| core::array::from_fn(|l| lane_of(ends[c][l]) as u8));
-    let maps = scan(maps, order, |a, b| core::array::from_fn(|l| b[usize::from(a[l])]));
-    // Chunk `c`'s entry: the file's start, through the chunks before it.
-    let start = lane_of(Carries::default());
-    each(maps.len(), order, |c| if c == 0 { Carries::default() } else { lane_carries(usize::from(maps[c - 1][start])) })
-}
-
-/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's ends from every entry
-/// (pass 1), each chunk's one entry by a scan of those (pass 3), then each chunk's records from its entry (pass 2).
-/// Each pass's chunks are each on their own. The records are `lex`'s.
+/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's end and counts from every
+/// entry (pass 1), each chunk's one entry and its first places by a prefix sum of those, then each chunk's records
+/// from its entry (pass 2). Each pass's chunks are each on their own. The records are `lex`'s.
 pub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {
     lex_typed(buf, n, blocks).lexed
 }
@@ -660,50 +1753,96 @@ pub fn lex_typed(buf: &[u8], n: usize, blocks: usize) -> Typed {
     lex_typed_in(buf, n, blocks, &in_order)
 }
 
-/// `lex_chunked`'s records, and the records of each type apart: pass 2 run twice, counting then writing (decision
-/// 0726). Each chunk's places in the records and in each type's from an exclusive scan of the chunks' counts, so each
-/// chunk writes on its own. Every pass's chunks, and each round of its scans, in `order`'s order.
+/// `lex_chunked`'s records, and the records of each type apart: L1 (`lex_count`) each chunk's end and its records',
+/// each type's and its newlines' counts from every entry, and their prefix sum (`sum_merge`); L2 (`Counted::write`)
+/// each written at its place (decision 0726). Every pass's chunks, and each round of its scans, in `order`'s order.
 pub fn lex_typed_in(buf: &[u8], n: usize, blocks: usize, order: Order<'_>) -> Typed {
+    lex_count(buf, n, blocks, order).write(None, order)
+}
+
+/// L1 of `buf[..n]` (`lex_typed_in`): each chunk's entry, and its first places in the records, in each type's and among
+/// the newlines (the tape's line index, decision 0612), from the prefix sum of the chunks' sums.
+pub struct Counted<'b> {
+    buf: &'b [u8],
+    n: usize,
+    blocks: usize,
+    ends: Vec<[Carries; LANES]>,
+    entries: Vec<Carries>,
+    firsts: Vec<[usize; TYPES + 2]>,
+}
+
+/// L1 of `buf[..n]`, its blocks in chunks of `blocks`: each chunk's sum from every entry, and their prefix sum.
+pub fn lex_count<'b>(buf: &'b [u8], n: usize, blocks: usize, order: Order<'_>) -> Counted<'b> {
     assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b"        "), "the source padded with spaces");
     let blocks = blocks.max(1);
     let off = if buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(64);
     let chunks = nw.div_ceil(blocks);
-    let ends: Vec<[Carries; LANES]> = each(chunks, order, |c| stage1_ends_best(buf, n, c * blocks, c * blocks + blocks));
-    let entries = entries_in(&ends, order);
-    let none = [core::ptr::null_mut::<u32>(); TYPES];
-    // Counting: each chunk's records and each type's.
-    let counts: Vec<[usize; TYPES + 1]> = each(chunks, order, |c| {
-        let mut at = [0usize; TYPES + 1];
-        stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, core::ptr::null_mut(), none, false);
-        at
+    // Each chunk's sum: from every entry, its end and its counts.
+    let sums: Vec<([Carries; LANES], Vec<Rec>)> = each(chunks, order, |c| {
+        let mut cnt = [0usize; LANES * SUM_K];
+        let ends = stage1_sum_best(buf, n, c * blocks, c * blocks + blocks, &mut cnt);
+        let mut r: Vec<Rec> = ends.iter().map(|&e| lane_of(e) as Rec).collect();
+        r.extend(cnt.iter().map(|&x| x as Rec));
+        (ends, r)
     });
-    // Each chunk's first places: an exclusive scan of the counts.
-    let sums = scan(counts, order, |a, b| core::array::from_fn(|k| a[k] + b[k]));
-    let firsts: Vec<[usize; TYPES + 1]> = each(chunks + 1, order, |c| if c == 0 { [0; TYPES + 1] } else { sums[c - 1] });
-    let total = firsts[chunks];
-    let mut starts: Vec<u32> = Vec::with_capacity(total[0] + 3);
-    let mut types: Vec<Vec<u32>> = (0..TYPES).map(|t| Vec::with_capacity(total[t + 1])).collect();
-    let ptrs: [*mut u32; TYPES] = core::array::from_fn(|t| types[t].as_mut_ptr());
-    let si = starts.as_mut_ptr();
-    // Writing: each chunk from its places.
-    let refusals = each(chunks, order, |c| {
-        let mut at = firsts[c];
-        let (r, end) = stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, si, ptrs, true);
-        debug_assert_eq!(end, ends[c][lane_of(entries[c])], "pass 2 ends where pass 1 did");
-        debug_assert_eq!(at, firsts[c + 1], "pass 2 writes what it counted");
-        r
+    let (ends, recs): (Vec<[Carries; LANES]>, Vec<Vec<Rec>>) = sums.into_iter().unzip();
+    // Their prefix sum: each chunk's from the file's start, its entry and its first places the start lane's.
+    let pre = scan(recs, order, |a, b| {
+        let mut o = vec![0; SUM_W];
+        // SAFETY: `o` has `SUM_W` words, apart from `a` and `b`.
+        unsafe { sum_merge(a, b, o.as_mut_ptr()) };
+        o
     });
-    let refused = refusals.iter().any(|&r| r);
-    // SAFETY: every place below the totals written, each once.
-    unsafe {
-        starts.set_len(total[0]);
-        for (t, v) in types.iter_mut().enumerate() {
-            v.set_len(total[t + 1]);
-        }
+    let start = lane_of(Carries::default());
+    let entries: Vec<Carries> = each(chunks, order, |c| if c == 0 { Carries::default() } else { lane_carries(pre[c - 1][start] as usize) });
+    let firsts: Vec<[usize; TYPES + 2]> = each(chunks + 1, order, |c| if c == 0 { [0; TYPES + 2] } else { core::array::from_fn(|k| pre[c - 1][LANES + start * SUM_K + k] as usize) });
+    Counted { buf, n, blocks, ends, entries, firsts }
+}
+
+impl Counted<'_> {
+    /// The source's newlines: the line index's `m`.
+    pub fn newlines(&self) -> usize {
+        self.firsts[self.ends.len()][TYPES + 1]
     }
-    starts.extend([n as u32, n as u32, 0]);
-    Typed { lexed: Lexed { starts, count: total[0], len: n, refused }, types }
+
+    /// L3: each chunk's records, each type's, and where `lines` its newlines into the line index (begun there, its
+    /// samples and head after), each at its place.
+    pub fn write(&self, lines: Option<&mut rerail_tape_format::Vector<u8>>, order: Order<'_>) -> Typed {
+        let Counted { buf, n, blocks, ref ends, ref entries, ref firsts } = *self;
+        let chunks = ends.len();
+        let total = firsts[chunks];
+        let mut starts: Vec<u32> = Vec::with_capacity(total[0] + 3);
+        let mut types: Vec<Vec<u32>> = (0..TYPES).map(|t| Vec::with_capacity(total[t + 1])).collect();
+        let ptrs: [*mut u32; TYPES] = core::array::from_fn(|t| types[t].as_mut_ptr());
+        let si = starts.as_mut_ptr();
+        let sink = lines.map(|out| {
+            let s = rerail_tape_format::newlines::LineSink::begin(out, n as u64, total[TYPES + 1] as u64);
+            (s, out as *mut rerail_tape_format::Vector<u8>)
+        });
+        let (lw, shape) = sink.as_ref().map_or((core::ptr::null_mut(), [0; 4]), |s| s.0.words());
+        let refusals = each(chunks, order, |c| {
+            let mut at = firsts[c];
+            let (r, end) = stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, si, ptrs, true, lw, shape);
+            debug_assert_eq!(end, ends[c][lane_of(entries[c])], "pass 2 ends where pass 1 did");
+            debug_assert_eq!(at, firsts[c + 1], "pass 2 writes what it counted");
+            r
+        });
+        if let Some((s, out)) = sink {
+            // SAFETY: the index's room, which nothing moved since `begin`.
+            s.finish(unsafe { &mut *out }, blocks, order);
+        }
+        let refused = refusals.iter().any(|&r| r);
+        // SAFETY: every place below the totals written, each once.
+        unsafe {
+            starts.set_len(total[0]);
+            for (t, v) in types.iter_mut().enumerate() {
+                v.set_len(total[t + 1]);
+            }
+        }
+        starts.extend([n as u32, n as u32, 0]);
+        Typed { lexed: Lexed { starts, count: total[0], len: n, refused }, types }
+    }
 }
 
 /// The records of `buf[..n]`, its `PADDING` bytes after it spaces.

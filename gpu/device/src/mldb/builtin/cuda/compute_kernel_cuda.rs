@@ -97,6 +97,7 @@ struct Api {
     cu_event_query: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_event_elapsed_time: unsafe extern "C" fn(*mut f32, Ptr, Ptr) -> CUresult,
     cu_event_destroy: unsafe extern "C" fn(Ptr) -> CUresult,
+    cu_stream_wait_event: unsafe extern "C" fn(Ptr, Ptr, u32) -> CUresult,
     /// CUDA's opt-in to more dynamic shared memory than the default; HIP has none (a block may take all its LDS).
     cu_func_set_attribute: Option<unsafe extern "C" fn(Ptr, i32, i32) -> CUresult>,
     /// The driver's linker (`cuLinkCreate`, `cuLinkAddData`, `cuLinkComplete`, `cuLinkDestroy`), which makes a
@@ -635,6 +636,7 @@ fn cuda_api() -> Result<Api, String> {
         cu_event_query: sym!(cuda, "cuEventQuery"),
         cu_event_elapsed_time: sym!(cuda, "cuEventElapsedTime_v2" | "cuEventElapsedTime"),
         cu_event_destroy: sym!(cuda, "cuEventDestroy_v2"),
+        cu_stream_wait_event: sym!(cuda, "cuStreamWaitEvent"),
         cu_func_set_attribute: Some(sym!(cuda, "cuFuncSetAttribute")),
         cu_link: Some(Link {
             create: sym!(cuda, "cuLinkCreate_v2" | "cuLinkCreate"),
@@ -724,6 +726,7 @@ fn hip_api() -> Result<Api, String> {
         cu_event_query: sym!(hip, "hipEventQuery"),
         cu_event_elapsed_time: sym!(hip, "hipEventElapsedTime"),
         cu_event_destroy: sym!(hip, "hipEventDestroy"),
+        cu_stream_wait_event: sym!(hip, "hipStreamWaitEvent"),
         cu_func_set_attribute: None,
         cu_link: None,
         cu_occupancy: sym!(hip, "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor"),
@@ -1838,8 +1841,8 @@ impl CudaComputeFunction {
 }
 
 /// The streams the process makes: the waiting root's and the queue root's (`CudaQueueRoot`, `rerail_device`'s
-/// `shared`), one each.
-const STREAMS: usize = 2;
+/// `shared`), two each (its stream, and the side stream its concurrent launches fork onto).
+const STREAMS: usize = 4;
 
 /// The hardware queues asked of the driver: one a stream. Not its maximum of 32: each one costs the context's creation
 /// (`os::nvidia_hardware_queues`).
@@ -1863,6 +1866,8 @@ static STREAMS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 pub struct CudaQueueRoot {
     device: CudaDevice,
     stream: Ptr,
+    /// The stream a queue's concurrent launches fork onto (`CudaComputeQueue::set_concurrent`).
+    side: Ptr,
     /// Copies and fills as kernels (`Blit`): HIP's, and a pageable device's; `None` on a CUDA device of pinned buffers,
     /// whose driver's are fast and queued.
     blit: Option<Arc<Blit>>,
@@ -1957,6 +1962,8 @@ enum Op {
     Memset { dst: u64, bytes: usize },
     Memcpy { dst: u64, src: u64, bytes: usize },
     WaitValue { at: u64, value: u64 },
+    /// A concurrent queue's barrier: the launches after it see the writes of every one before it.
+    Barrier,
 }
 
 unsafe impl Send for CudaQueueRoot {}
@@ -1965,13 +1972,14 @@ unsafe impl Sync for CudaQueueRoot {}
 impl CudaQueueRoot {
     /// A root on `device`. Made at the process's start (`shared`), the waiting root first.
     pub fn new(device: CudaDevice) -> CudaQueueRoot {
-        let made = STREAMS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        assert!(made < STREAMS, "a CUDA stream past the process's {STREAMS}: it would share a hardware queue with the waiting root's (MAX_CONNECTIONS)");
+        let made = STREAMS_MADE.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+        assert!(made + 2 <= STREAMS, "a CUDA stream past the process's {STREAMS}: it would share a hardware queue with the waiting root's (MAX_CONNECTIONS)");
         let a = device.current();
-        let mut stream = std::ptr::null_mut();
+        let (mut stream, mut side) = (std::ptr::null_mut(), std::ptr::null_mut());
         must(unsafe { (a.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
+        must(unsafe { (a.cu_stream_create)(&mut side, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
         let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| Arc::new(Blit::new(&device)));
-        CudaQueueRoot { device, stream, blit }
+        CudaQueueRoot { device, stream, side, blit }
     }
 }
 
@@ -1981,6 +1989,9 @@ impl CudaQueueRoot {
 pub struct CudaComputeQueue {
     device: CudaDevice,
     stream: Ptr,
+    side: Ptr,
+    /// Launches between barriers unordered (`set_concurrent`).
+    concurrent: std::cell::Cell<bool>,
     blit: Option<Arc<Blit>>,
     /// The operations encoded since the last flush, in order (`Op`).
     ops: RefCell<Vec<Op>>,
@@ -2008,7 +2019,25 @@ fn new_event(a: &Api) -> Ptr {
 impl CudaComputeQueue {
     /// A queue on `root`'s stream.
     pub fn new(root: &CudaQueueRoot) -> Self {
-        CudaComputeQueue { device: root.device, stream: root.stream, blit: root.blit.clone(), ops: Default::default(), staging: Default::default(), keep: Default::default() }
+        CudaComputeQueue { device: root.device, stream: root.stream, side: root.side, concurrent: Default::default(), blit: root.blit.clone(), ops: Default::default(), staging: Default::default(), keep: Default::default() }
+    }
+
+    /// Launches from now on unordered between `memory_barrier`s (`true`: the launches between two run on the root's two
+    /// streams at once, every other one on its side stream), or each after the last (`false`, the default). Metal's
+    /// concurrent compute encoders.
+    pub fn set_concurrent(&self, on: bool) {
+        if self.concurrent.replace(on) != on {
+            self.ops.borrow_mut().push(Op::Barrier);
+        }
+    }
+
+    /// A barrier between the launches before and after it (decision 0674's chain): their writes seen by those after. A
+    /// no-op while the queue runs its launches in order (one stream, each done before the next); between concurrent
+    /// launches, the two streams joined.
+    pub fn memory_barrier(&self) {
+        if self.concurrent.get() {
+            self.ops.borrow_mut().push(Op::Barrier);
+        }
     }
 
     /// `newBindContext`: one launch of `function`, on the queue's stream.
@@ -2076,24 +2105,55 @@ impl CudaComputeQueue {
         self.ops.borrow_mut().push(Op::WaitValue { at: event.word.device_address(), value });
     }
 
-    /// A barrier between two launches' memory (decision 0674's chain): none needed, the queue runs its launches in
-    /// order (one stream), each done before the next.
-    pub fn memory_barrier(&self) {}
-
     /// The work so far, issued onto the root's stream between two events, as an event to await. A launch the driver
     /// refuses fails the event (`await_`); the operations after it are not issued.
     pub fn flush(&mut self) -> CudaComputeEvent {
         let a = self.device.current();
         let (start, end) = (new_event(a), new_event(a));
         let ops = std::mem::take(&mut *self.ops.borrow_mut());
+        // The work between barriers: where it holds launches unordered, every other one goes to the side stream,
+        // forked from the stream's place and joined back at the group's end (events, destroyed once recorded: the
+        // driver keeps them until the streams pass them).
+        let mut groups: Vec<Vec<Op>> = vec![Vec::new()];
+        for op in ops {
+            match op {
+                Op::Barrier => groups.push(Vec::new()),
+                op => groups.last_mut().unwrap().push(op),
+            }
+        }
         let mut failed = None;
         {
             let _issue = ISSUE.lock().unwrap_or_else(|p| p.into_inner());
             must(unsafe { (a.cu_event_record)(start, self.stream) }, "cuEventRecord");
-            for op in ops {
-                if let Err(e) = issue(a, self.stream, self.blit.as_deref(), op) {
-                    failed = Some(e);
-                    break;
+            let link = |from: Ptr, to: Ptr| {
+                let e = new_event(a);
+                must(unsafe { (a.cu_event_record)(e, from) }, "cuEventRecord");
+                must(unsafe { (a.cu_stream_wait_event)(to, e, 0) }, "cuStreamWaitEvent");
+                unsafe { (a.cu_event_destroy)(e) };
+            };
+            'groups: for g in groups {
+                let fork = g.iter().filter(|op| matches!(op, Op::Launch { .. })).count() > 1;
+                if fork {
+                    link(self.stream, self.side);
+                }
+                let mut k = 0;
+                for op in g {
+                    let on = if fork && matches!(op, Op::Launch { .. }) {
+                        k += 1;
+                        if k % 2 == 0 { self.side } else { self.stream }
+                    } else {
+                        self.stream
+                    };
+                    if let Err(e) = issue(a, on, self.blit.as_deref(), op) {
+                        failed = Some(e);
+                        if fork {
+                            link(self.side, self.stream);
+                        }
+                        break 'groups;
+                    }
+                }
+                if fork {
+                    link(self.side, self.stream);
                 }
             }
             must(unsafe { (a.cu_event_record)(end, self.stream) }, "cuEventRecord");
@@ -2132,6 +2192,7 @@ fn issue(a: &Api, stream: Ptr, blit: Option<&Blit>, op: Op) -> Result<(), String
             (None, Some(wait)) => ck(unsafe { wait(stream, at as Ptr, value, CU_STREAM_WAIT_VALUE_GEQ, u64::MAX) }, "hipStreamWaitValue64"),
             (None, None) => unreachable!("a driver without a wait on a value"),
         },
+        Op::Barrier => Ok(()),
     }
 }
 
