@@ -25,7 +25,10 @@ pub struct ClassPart {
     pub nbinds: u32,
     pub last: u32,
     pub nslots: u32,
-    pad: [u32; 3],
+    /// An emit's: the head's relation's index of every column, in order (`NONE`: no rows held), and that relation's
+    /// offset in its block (`run`'s `held`).
+    pub hindex: u32,
+    pub held: u64,
     /// Each key's value (a read: a slot or a constant), matched to the part's column of its place.
     pub key: [u32; 8],
     /// The relation's column of each of the part's columns (a probe's keys', then the rest).
@@ -53,6 +56,7 @@ const DOC: u32 = 1 << 29;
 const CTL_PHASE: usize = 0;
 const CTL_QCAP: usize = 1;
 const CTL_QLEN: usize = 2;
+const CTL_TMASK: usize = 51;
 const CTL_COUNT: usize = 18;
 const CTL_GRID: usize = 64;
 const CTL_WORDS: usize = 96;
@@ -66,6 +70,7 @@ impl ClassPart {
         // SAFETY: integers only, every bit pattern a value.
         let mut p: ClassPart = unsafe { std::mem::zeroed() };
         p.last = NONE;
+        p.hindex = NONE;
         p
     }
 
@@ -195,6 +200,14 @@ impl ClassPart {
         Ok(p)
     }
 
+    /// An emit's, its rows checked against the head's rows held already: relation `rel` (its offset in `run`'s `held`
+    /// block), by its index `index` of every column in order.
+    pub fn holding(mut self, rel: u64, index: usize) -> ClassPart {
+        self.held = rel;
+        self.hindex = index as u32;
+        self
+    }
+
     /// `Pass`'s: nothing.
     pub fn pass() -> ClassPart {
         ClassPart::empty()
@@ -203,8 +216,8 @@ impl ClassPart {
     /// `Emit`'s: the head's relation `rel` (its offset in the head's block), a column each of `slots`.
     pub fn emit(rel: u64, slots: &[usize]) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
-        if slots.len() > 16 {
-            return Err("more columns than an emit's record holds");
+        if slots.len() > crate::class::SLOTS {
+            return Err("more columns than an emit's queue item holds");
         }
         p.rel = rel;
         for (i, &s) in slots.iter().enumerate() {
@@ -232,8 +245,8 @@ pub fn source(i: usize) -> String {
     )
 }
 
-/// What a class's run on the device did: its rows out, each part's rows out (its place in the chain; the last the
-/// emit's), its launches and the device's seconds.
+/// What a class's run on the device did: its rows out, each part's rows out (its place in the chain; then the rows
+/// into the emit, then the distinct rows it wrote), its launches and the device's seconds.
 #[derive(Debug, Default)]
 pub struct Ran {
     pub rows: u32,
@@ -243,10 +256,11 @@ pub struct Ran {
 }
 
 /// The chain `chain`'s class run on the device: its parts' records `parts` (a part a name of `chain`, then the
-/// emit's), the blocks its relation-reading parts read (`reads_block`, in the chain's order) and the head's
-/// relation `head` in `head_block`, whose rows it writes. Each launch is the chain of its phases; one whose queue or
+/// emit's), the blocks its relation-reading parts read (`reads_block`, in the chain's order), the head's relation
+/// `head` in `head_block`, whose rows it writes, distinct and none of those the head holds already (the relation in
+/// `held`, at the emit's record's `held`, by its `hindex`). Each launch is the chain of its phases; one whose queue or
 /// head ran past its room is launched again with that room grown (the head's rows reserved to what it claimed).
-pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation) -> Result<Ran, String> {
+pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
     let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
     if parts.len() != chain.len() + 1 {
         return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
@@ -255,7 +269,10 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
     if blocks.len() != reads {
         return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
     }
-    let phases = 1 + chain.iter().filter(|n| **n == "Probe").count();
+    let phases = 2 + chain.iter().filter(|n| **n == "Probe").count();
+    if (parts[chain.len()].hindex == NONE) != held.is_none() {
+        return Err("an emit's rows held and the block they are in, given together or not at all".into());
+    }
     let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
     let source_rows = rel_at(blocks[0], parts[first].rel).rows.len() as usize;
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
@@ -271,19 +288,23 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
         // The head's rows from none; its chunks reserved for those the last launch claimed.
         head.rows.len.store(0, std::sync::atomic::Ordering::Release);
         head.rows.needed.store(0, std::sync::atomic::Ordering::Release);
-        let queues = Held::new(((phases - 1).max(1) * cap * ITEM * 8).max(8))?;
+        let queues = Held::new(((phases - 1) * cap * ITEM * 8).max(8))?;
+        let slots = (2 * cap).next_power_of_two();
+        let table = Held::zeroed(slots * 4)?;
         let ctl = Held::zeroed(CTL_WORDS * 4)?;
         {
             // SAFETY: the buffer holds `CTL_WORDS` words, and no launch reads it yet.
             let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), CTL_WORDS) };
             w[CTL_QCAP] = cap as u32;
+            w[CTL_TMASK] = (slots - 1) as u32;
             w[CTL_GRID] = source_rows.div_ceil(TG) as u32;
             w[CTL_GRID + 1] = 1;
             w[CTL_GRID + 2] = 1;
         }
-        let bufs: Vec<rerail_device::device::Buffer> = blocks.iter().chain([&head_block]).map(|b| b.device_buffer(device)).collect::<Result<_, _>>()?;
+        // The blocks the parts read, the head's, and the held rows' (the head's where none are held).
+        let bufs: Vec<rerail_device::device::Buffer> = blocks.iter().chain([&head_block, &held.unwrap_or(head_block)]).map(|b| b.device_buffer(device)).collect::<Result<_, _>>()?;
         let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs.iter().map(|b| (b, 0)).collect();
-        bound.extend([(&records.buffer, 0), (&queues.buffer, 0), (&ctl.buffer, 0)]);
+        bound.extend([(&records.buffer, 0), (&queues.buffer, 0), (&table.buffer, 0), (&ctl.buffer, 0)]);
         let pass = Pass::new()?;
         let offsets: Vec<u64> = (0..phases).map(|p| 4 * (CTL_GRID + 4 * p) as u64).collect();
         pass.chain_at(&pipe, &bound, &[], &ctl.buffer, &offsets);
@@ -296,7 +317,7 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
         let short = claimed > head.rows.reserved();
         if wanted <= cap && !short {
             ran.rows = claimed;
-            ran.counts = w[CTL_COUNT..CTL_COUNT + chain.len() + 1].to_vec();
+            ran.counts = w[CTL_COUNT..CTL_COUNT + chain.len() + 2].to_vec();
             return Ok(ran);
         }
         if ran.launches > 8 {
@@ -343,6 +364,12 @@ mod tests {
 
     /// A relation of `rows` (each `width` columns) in `block`, its hashed index on column 0 built where `index`.
     fn relation<'b>(block: &'b Block, width: usize, rows: &[i64], index: bool) -> &'b Relation {
+        relation_by(block, width, rows, if index { &[0] } else { &[] })
+    }
+
+    /// A relation of `rows` in `block`, its hashed index on columns `by` built (none where `by` is empty).
+    fn relation_by<'b>(block: &'b Block, width: usize, rows: &[i64], by: &[u16]) -> &'b Relation {
+        let index = !by.is_empty();
         let spec = Spec { widths: vec![8; width], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
         let rel = Relation::create(block, &spec, None);
         let lock = Mutex::new(());
@@ -350,7 +377,7 @@ mod tests {
         if index {
             let n = rel.rows.len();
             // SAFETY: one thread; the rows are written.
-            let room = unsafe { rel.try_reserve_index(block, &[0], n) }.expect("room");
+            let room = unsafe { rel.try_reserve_index(block, by, n) }.expect("room");
             unsafe {
                 rel.build_index(&room);
                 rel.index_built(&room);
@@ -371,11 +398,12 @@ mod tests {
         rel
     }
 
-    /// The CPU class's rows, sorted.
+    /// The CPU class's rows, sorted and distinct (the store's take of them).
     fn cpu_rows(out: &Out) -> Vec<Vec<i64>> {
         let cols = out.cols();
         let mut rows: Vec<Vec<i64>> = (0..out.len()).map(|r| cols.iter().map(|c| c[r]).collect()).collect();
         rows.sort_unstable();
+        rows.dedup();
         rows
     }
 
@@ -421,11 +449,12 @@ mod tests {
             ClassPart::filter(&three_and_less()).unwrap(),
             ClassPart::emit(offset(&hb, h), &[0, 2]).unwrap(),
         ];
-        let ran = run(&["Scan", "Filter"], &parts, &[&ab], &hb, h).expect("runs");
+        let ran = run(&["Scan", "Filter"], &parts, &[&ab], &hb, h, None).expect("runs");
         eprintln!("Scan, Filter: {ran:?}");
         assert_eq!(device_rows(h, 2), want);
         assert_eq!(ran.rows as usize, want.len());
-        assert_eq!(ran.counts, vec![5_000, want.len() as u32, want.len() as u32], "rows out of the scan, the filter, the emit");
+        let n = want.len() as u32;
+        assert_eq!(ran.counts, vec![5_000, n, n, n], "rows out of the scan and the filter, into the emit, and distinct");
         assert_eq!(ran.launches, 2, "the head grown once");
     }
 
@@ -464,11 +493,12 @@ mod tests {
             ClassPart::probe(offset(&db, d), 0, &[(Val::Slot(4), 0)], &[], &RowProg::default()).unwrap(),
             ClassPart::emit(offset(&hb, h), &[0, 3, 4]).unwrap(),
         ];
-        let ran = run(&["Scan", "Probe", "Probe", "Anti"], &parts, &[&ab, &bb, &cb, &db], &hb, h).expect("runs");
+        let ran = run(&["Scan", "Probe", "Probe", "Anti"], &parts, &[&ab, &bb, &cb, &db], &hb, h, None).expect("runs");
         eprintln!("Scan, Probe, Probe, Anti: {ran:?}");
         assert_eq!(device_rows(h, 3), want);
         let (m1, m2) = (p1.passed.borrow()[0] as u32, p2.passed.borrow()[0] as u32);
-        assert_eq!(ran.counts, vec![5_000, m1, m2, want.len() as u32, want.len() as u32], "rows out of each part");
+        let n = want.len() as u32;
+        assert_eq!(ran.counts, vec![5_000, m1, m2, n, n, n], "rows out of each part");
         assert!(m2 > want.len() as u32, "the anti-join drops rows");
         assert!(ran.launches >= 2, "a queue or the head grown: {ran:?}");
     }
@@ -498,10 +528,46 @@ mod tests {
             ClassPart::filter(&three_and_less()).unwrap(),
             ClassPart::emit(offset(&hb, h), &[0, 1, 2]).unwrap(),
         ];
-        let ran = run(&["Scan", "Semi", "Filter"], &parts, &[&ab, &eb], &hb, h).expect("runs");
+        let ran = run(&["Scan", "Semi", "Filter"], &parts, &[&ab, &eb], &hb, h, None).expect("runs");
         eprintln!("Scan, Semi, Filter: {ran:?}");
         assert_eq!(device_rows(h, 3), want);
         let kept = (0..3_000).filter(|i| [3, 5].contains(&(i % 7))).count() as u32;
-        assert_eq!(ran.counts, vec![3_000, kept, want.len() as u32, want.len() as u32]);
+        let n = want.len() as u32;
+        assert_eq!(ran.counts, vec![3_000, kept, n, n, n]);
+    }
+
+    /// `Scan, Map` on the device, its rows repeating: the head's rows distinct, and none of those the head holds
+    /// already (a relation whose index of every column the last phase probes where it lies).
+    #[test]
+    fn the_heads_rows_are_distinct_and_new() {
+        if !gpu() {
+            return;
+        }
+        let ab = Block::anon(kind::FACTS, 16 << 20);
+        let a = base(&ab, 5_000);
+        let out = Out::new(2, 16);
+        let read = |s| Read { src: Src::Slot(s), doc: false };
+        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)] };
+        Join::<(Scan, crate::Map, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
+        assert_eq!(out.len(), 5_000);
+        let held_rows = [0, 0, 1, 1, 2, 2, 6, 4, 9, 9];
+        let gb = Block::anon(kind::FACTS, 16 << 20);
+        let g = relation_by(&gb, 2, &held_rows, &[0, 1]);
+        let mut want = cpu_rows(&out);
+        assert_eq!(want.len(), 35);
+        want.retain(|r| !held_rows.chunks(2).any(|x| x == r.as_slice()));
+        assert_eq!(want.len(), 31);
+        let hb = Block::anon(kind::FACTS, 16 << 20);
+        let h = head(&hb, 2);
+        let binds = RowProg { binds: (0..3).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
+        let parts = [
+            ClassPart::scan(offset(&ab, a), &[0, 1, 2], &binds).unwrap(),
+            ClassPart::map(&[(read(2), 3)]).unwrap(),
+            ClassPart::emit(offset(&hb, h), &[1, 3]).unwrap().holding(offset(&gb, g), 0),
+        ];
+        let ran = run(&["Scan", "Map"], &parts, &[&ab], &hb, h, Some(&gb)).expect("runs");
+        eprintln!("Scan, Map: {ran:?}");
+        assert_eq!(device_rows(h, 2), want);
+        assert_eq!(ran.counts, vec![5_000, 5_000, 5_000, 31], "rows out of the scan and the map, into the emit, and new");
     }
 }

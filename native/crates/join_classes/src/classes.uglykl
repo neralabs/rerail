@@ -4,13 +4,15 @@
 // `CLASS_<i>` is defined (`device::source`).
 
 #ifdef CLASS_2
-// Scan, Filter, Filter, Filter, Probe, Emit: 2 phases.
+// Scan, Filter, Filter, Filter, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_2,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -36,20 +38,26 @@ DEFINE_KERNEL2(classes, class_2,
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 1u, t, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_3
-// Scan, Semi, Filter, Emit: 1 phases.
+// Scan, Semi, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_3,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -69,19 +77,25 @@ DEFINE_KERNEL2(classes, class_3,
         live = live && cp_filter(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_5
-// Scan, Emit: 1 phases.
+// Scan, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_5,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[2]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -97,21 +111,27 @@ DEFINE_KERNEL2(classes, class_5,
         live = cp_scan(&parts[0], (CPB)b0, t, s);
         cp_count(ctl, 0u, live, lane);
         cp_count(ctl, 1u, live, lane);
+        cp_rows_out(&parts[1], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[1], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 2u, live, lane);
         cp_emit(&parts[1], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_29
-// Scan, Map, Probe, Probe, Emit: 3 phases.
+// Scan, Map, Probe, Probe, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_29,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -137,22 +157,28 @@ DEFINE_KERNEL2(classes, class_29,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_30
-// Scan, Map, Probe, Probe, Probe, Emit: 4 phases.
+// Scan, Map, Probe, Probe, Probe, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_30,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -182,14 +208,18 @@ DEFINE_KERNEL2(classes, class_30,
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_31
-// Scan, Map, Probe, Probe, Probe, Probe, Emit: 5 phases.
+// Scan, Map, Probe, Probe, Probe, Probe, Emit: 6 phases.
 DEFINE_KERNEL2(classes, class_31,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
@@ -197,8 +227,10 @@ DEFINE_KERNEL2(classes, class_31,
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -232,21 +264,27 @@ DEFINE_KERNEL2(classes, class_31,
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 4u, t, s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 5u, l, lane, part, base);
+    } else if (phase == 5u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 5u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, phase, 6u, l);
 }
 #endif
 
 #ifdef CLASS_32
-// Scan, Probe, Probe, Emit: 3 phases.
+// Scan, Probe, Probe, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_32,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -270,22 +308,28 @@ DEFINE_KERNEL2(classes, class_32,
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_33
-// Scan, Probe, Probe, Anti, Emit: 3 phases.
+// Scan, Probe, Probe, Anti, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_33,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -311,14 +355,18 @@ DEFINE_KERNEL2(classes, class_33,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_34
-// Scan, Probe, Probe, Anti, Anti, Emit: 3 phases.
+// Scan, Probe, Probe, Anti, Anti, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_34,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -326,8 +374,10 @@ DEFINE_KERNEL2(classes, class_34,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -355,22 +405,28 @@ DEFINE_KERNEL2(classes, class_34,
         live = live && !cp_exists(&parts[4], (CPB)b4, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_35
-// Scan, Probe, Probe, Probe, Emit: 4 phases.
+// Scan, Probe, Probe, Probe, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_35,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -398,14 +454,18 @@ DEFINE_KERNEL2(classes, class_35,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_36
-// Scan, Probe, Probe, Probe, Probe, Emit: 5 phases.
+// Scan, Probe, Probe, Probe, Probe, Emit: 6 phases.
 DEFINE_KERNEL2(classes, class_36,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -413,8 +473,10 @@ DEFINE_KERNEL2(classes, class_36,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -446,14 +508,18 @@ DEFINE_KERNEL2(classes, class_36,
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 4u, t, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 5u, l, lane, part, base);
+    } else if (phase == 5u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 5u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, phase, 6u, l);
 }
 #endif
 
 #ifdef CLASS_37
-// Scan, Probe, Probe, Probe, Probe, Probe, Emit: 6 phases.
+// Scan, Probe, Probe, Probe, Probe, Probe, Emit: 7 phases.
 DEFINE_KERNEL2(classes, class_37,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -462,8 +528,10 @@ DEFINE_KERNEL2(classes, class_37,
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -499,22 +567,28 @@ DEFINE_KERNEL2(classes, class_37,
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 5u, t, s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 6u, l, lane, part, base);
+    } else if (phase == 6u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 6u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 6u, l);
+    cp_finish(ctl, phase, 7u, l);
 }
 #endif
 
 #ifdef CLASS_38
-// Scan, Probe, Probe, Semi, Emit: 3 phases.
+// Scan, Probe, Probe, Semi, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_38,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -540,14 +614,18 @@ DEFINE_KERNEL2(classes, class_38,
         live = live && cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_39
-// Scan, Map, Probe, Probe, Probe, Probe, Probe, Emit: 6 phases.
+// Scan, Map, Probe, Probe, Probe, Probe, Probe, Emit: 7 phases.
 DEFINE_KERNEL2(classes, class_39,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
@@ -556,8 +634,10 @@ DEFINE_KERNEL2(classes, class_39,
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                ROBUFFER, uint8_t,   b6,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[8]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -595,22 +675,28 @@ DEFINE_KERNEL2(classes, class_39,
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 5u, t, s);
         cp_count(ctl, 6u, live, lane);
         cp_count(ctl, 7u, live, lane);
+        cp_rows_out(&parts[7], live, s, q, ctl, 6u, l, lane, part, base);
+    } else if (phase == 6u) {
+        live = cp_distinct(&parts[7], (CPB)held, q, ctl, 6u, t, tab, s);
+        cp_count(ctl, 8u, live, lane);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 6u, l);
+    cp_finish(ctl, phase, 7u, l);
 }
 #endif
 
 #ifdef CLASS_40
-// Scan, Probe, Anti, Anti, Emit: 2 phases.
+// Scan, Probe, Anti, Anti, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_40,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -634,20 +720,26 @@ DEFINE_KERNEL2(classes, class_40,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_41
-// Scan, Anti, Filter, Emit: 1 phases.
+// Scan, Anti, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_41,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -667,20 +759,26 @@ DEFINE_KERNEL2(classes, class_41,
         live = live && cp_filter(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_42
-// Scan, Anti, Filter, Filter, Emit: 1 phases.
+// Scan, Anti, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_42,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -702,20 +800,26 @@ DEFINE_KERNEL2(classes, class_42,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_43
-// Scan, Anti, Filter, Map, Emit: 1 phases.
+// Scan, Anti, Filter, Map, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_43,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -737,21 +841,27 @@ DEFINE_KERNEL2(classes, class_43,
         if (live) cp_map(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_44
-// Scan, Anti, Filter, Probe, Emit: 2 phases.
+// Scan, Anti, Filter, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_44,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -775,20 +885,26 @@ DEFINE_KERNEL2(classes, class_44,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_45
-// Scan, Anti, Map, Emit: 1 phases.
+// Scan, Anti, Map, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_45,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -808,19 +924,25 @@ DEFINE_KERNEL2(classes, class_45,
         if (live) cp_map(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_46
-// Scan, Filter, Emit: 1 phases.
+// Scan, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_46,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -838,20 +960,26 @@ DEFINE_KERNEL2(classes, class_46,
         live = live && cp_filter(&parts[1], s);
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_47
-// Scan, Filter, Anti, Emit: 1 phases.
+// Scan, Filter, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_47,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -871,19 +999,25 @@ DEFINE_KERNEL2(classes, class_47,
         live = live && !cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_48
-// Scan, Filter, Filter, Emit: 1 phases.
+// Scan, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_48,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -903,20 +1037,26 @@ DEFINE_KERNEL2(classes, class_48,
         live = live && cp_filter(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_49
-// Scan, Filter, Filter, Anti, Filter, Emit: 1 phases.
+// Scan, Filter, Filter, Anti, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_49,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -940,19 +1080,25 @@ DEFINE_KERNEL2(classes, class_49,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_50
-// Scan, Filter, Filter, Filter, Emit: 1 phases.
+// Scan, Filter, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_50,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -974,19 +1120,25 @@ DEFINE_KERNEL2(classes, class_50,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_51
-// Scan, Filter, Filter, Filter, Filter, Emit: 1 phases.
+// Scan, Filter, Filter, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_51,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1010,19 +1162,25 @@ DEFINE_KERNEL2(classes, class_51,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_52
-// Scan, Filter, Filter, Map, Emit: 1 phases.
+// Scan, Filter, Filter, Map, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_52,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1044,19 +1202,25 @@ DEFINE_KERNEL2(classes, class_52,
         if (live) cp_map(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_53
-// Scan, Filter, Filter, Map, Filter, Emit: 1 phases.
+// Scan, Filter, Filter, Map, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_53,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1080,19 +1244,25 @@ DEFINE_KERNEL2(classes, class_53,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_54
-// Scan, Filter, Map, Emit: 1 phases.
+// Scan, Filter, Map, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_54,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1112,19 +1282,25 @@ DEFINE_KERNEL2(classes, class_54,
         if (live) cp_map(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_55
-// Scan, Filter, Map, Filter, Emit: 1 phases.
+// Scan, Filter, Map, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_55,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1146,20 +1322,26 @@ DEFINE_KERNEL2(classes, class_55,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_56
-// Scan, Filter, Probe, Emit: 2 phases.
+// Scan, Filter, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_56,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1181,20 +1363,26 @@ DEFINE_KERNEL2(classes, class_56,
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_57
-// Scan, Filter, Semi, Emit: 1 phases.
+// Scan, Filter, Semi, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_57,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1214,19 +1402,25 @@ DEFINE_KERNEL2(classes, class_57,
         live = live && cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_58
-// Scan, Map, Emit: 1 phases.
+// Scan, Map, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_58,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1244,20 +1438,26 @@ DEFINE_KERNEL2(classes, class_58,
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_59
-// Scan, Map, Anti, Emit: 1 phases.
+// Scan, Map, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_59,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1277,19 +1477,25 @@ DEFINE_KERNEL2(classes, class_59,
         live = live && !cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_60
-// Scan, Map, Filter, Emit: 1 phases.
+// Scan, Map, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_60,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1309,19 +1515,25 @@ DEFINE_KERNEL2(classes, class_60,
         live = live && cp_filter(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_61
-// Scan, Map, Filter, Filter, Emit: 1 phases.
+// Scan, Map, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_61,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1343,20 +1555,26 @@ DEFINE_KERNEL2(classes, class_61,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_62
-// Scan, Map, Probe, Filter, Emit: 2 phases.
+// Scan, Map, Probe, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_62,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1380,20 +1598,26 @@ DEFINE_KERNEL2(classes, class_62,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_63
-// Scan, Map, Semi, Emit: 1 phases.
+// Scan, Map, Semi, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_63,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1413,20 +1637,26 @@ DEFINE_KERNEL2(classes, class_63,
         live = live && cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_64
-// Scan, Probe, Filter, Emit: 2 phases.
+// Scan, Probe, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_64,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1448,20 +1678,26 @@ DEFINE_KERNEL2(classes, class_64,
         live = live && cp_filter(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_65
-// Scan, Probe, Filter, Filter, Emit: 2 phases.
+// Scan, Probe, Filter, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_65,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1485,20 +1721,26 @@ DEFINE_KERNEL2(classes, class_65,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_66
-// Scan, Probe, Filter, Filter, Filter, Emit: 2 phases.
+// Scan, Probe, Filter, Filter, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_66,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1524,21 +1766,27 @@ DEFINE_KERNEL2(classes, class_66,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_67
-// Scan, Probe, Filter, Probe, Emit: 3 phases.
+// Scan, Probe, Filter, Probe, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_67,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1564,20 +1812,26 @@ DEFINE_KERNEL2(classes, class_67,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_68
-// Scan, Probe, Map, Emit: 2 phases.
+// Scan, Probe, Map, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_68,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1599,21 +1853,27 @@ DEFINE_KERNEL2(classes, class_68,
         if (live) cp_map(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_69
-// Scan, Probe, Probe, Filter, Emit: 3 phases.
+// Scan, Probe, Probe, Filter, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_69,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1639,21 +1899,27 @@ DEFINE_KERNEL2(classes, class_69,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_70
-// Scan, Semi, Probe, Emit: 2 phases.
+// Scan, Semi, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_70,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1675,21 +1941,27 @@ DEFINE_KERNEL2(classes, class_70,
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_71
-// Scan, Map, Semi, Probe, Emit: 2 phases.
+// Scan, Map, Semi, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_71,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1713,14 +1985,18 @@ DEFINE_KERNEL2(classes, class_71,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_72
-// Scan, Probe, Probe, Probe, Semi, Emit: 4 phases.
+// Scan, Probe, Probe, Probe, Semi, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_72,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -1728,8 +2004,10 @@ DEFINE_KERNEL2(classes, class_72,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1759,14 +2037,18 @@ DEFINE_KERNEL2(classes, class_72,
         live = live && cp_exists(&parts[4], (CPB)b4, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_73
-// Scan, Probe, Semi, Probe, Semi, Semi, Emit: 3 phases.
+// Scan, Probe, Semi, Probe, Semi, Semi, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_73,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -1775,8 +2057,10 @@ DEFINE_KERNEL2(classes, class_73,
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1806,21 +2090,27 @@ DEFINE_KERNEL2(classes, class_73,
         live = live && cp_exists(&parts[5], (CPB)b5, s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_74
-// Scan, Semi, Anti, Emit: 1 phases.
+// Scan, Semi, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_74,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1840,22 +2130,28 @@ DEFINE_KERNEL2(classes, class_74,
         live = live && !cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_75
-// Scan, Semi, Anti, Anti, Emit: 1 phases.
+// Scan, Semi, Anti, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_75,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1877,21 +2173,27 @@ DEFINE_KERNEL2(classes, class_75,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_76
-// Scan, Semi, Semi, Emit: 1 phases.
+// Scan, Semi, Semi, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_76,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1911,14 +2213,18 @@ DEFINE_KERNEL2(classes, class_76,
         live = live && cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_77
-// Scan, Semi, Semi, Anti, Anti, Emit: 1 phases.
+// Scan, Semi, Semi, Anti, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_77,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -1926,8 +2232,10 @@ DEFINE_KERNEL2(classes, class_77,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1951,19 +2259,25 @@ DEFINE_KERNEL2(classes, class_77,
         live = live && !cp_exists(&parts[4], (CPB)b4, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_78
-// Scan, Pass, Emit: 1 phases.
+// Scan, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_78,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -1980,20 +2294,26 @@ DEFINE_KERNEL2(classes, class_78,
         cp_count(ctl, 0u, live, lane);
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_82
-// Scan, Filter, Filter, Probe, Pass, Emit: 2 phases.
+// Scan, Filter, Filter, Probe, Pass, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_82,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2018,20 +2338,26 @@ DEFINE_KERNEL2(classes, class_82,
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_85
-// Scan, Probe, Pass, Emit: 2 phases.
+// Scan, Probe, Pass, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_85,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2052,19 +2378,25 @@ DEFINE_KERNEL2(classes, class_85,
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_90
-// Scan, Filter, Pass, Emit: 1 phases.
+// Scan, Filter, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_90,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2083,19 +2415,25 @@ DEFINE_KERNEL2(classes, class_90,
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_94
-// Scan, Pass, Filter, Filter, Emit: 1 phases.
+// Scan, Pass, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_94,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2116,19 +2454,25 @@ DEFINE_KERNEL2(classes, class_94,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_96
-// Scan, Pass, Filter, Emit: 1 phases.
+// Scan, Pass, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_96,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2147,14 +2491,18 @@ DEFINE_KERNEL2(classes, class_96,
         live = live && cp_filter(&parts[2], s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_97
-// Scan, Probe, Semi, Probe, Probe, Emit: 4 phases.
+// Scan, Probe, Semi, Probe, Probe, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_97,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -2162,8 +2510,10 @@ DEFINE_KERNEL2(classes, class_97,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2193,22 +2543,28 @@ DEFINE_KERNEL2(classes, class_97,
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_98
-// Scan, Semi, Probe, Probe, Emit: 3 phases.
+// Scan, Semi, Probe, Probe, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_98,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2234,20 +2590,26 @@ DEFINE_KERNEL2(classes, class_98,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_102
-// Scan, Filter, Filter, Probe, Filter, Emit: 2 phases.
+// Scan, Filter, Filter, Probe, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_102,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2273,19 +2635,25 @@ DEFINE_KERNEL2(classes, class_102,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_103
-// Scan, Pass, Pass, Emit: 1 phases.
+// Scan, Pass, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_103,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2303,20 +2671,26 @@ DEFINE_KERNEL2(classes, class_103,
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_106
-// Scan, Probe, Filter, Pass, Emit: 2 phases.
+// Scan, Probe, Filter, Pass, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_106,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2339,20 +2713,26 @@ DEFINE_KERNEL2(classes, class_106,
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_108
-// Scan, Filter, Pass, Probe, Filter, Filter, Emit: 2 phases.
+// Scan, Filter, Pass, Probe, Filter, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_108,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2379,20 +2759,26 @@ DEFINE_KERNEL2(classes, class_108,
         live = live && cp_filter(&parts[5], s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_111
-// Scan, Filter, Filter, Anti, Emit: 1 phases.
+// Scan, Filter, Filter, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_111,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2414,21 +2800,27 @@ DEFINE_KERNEL2(classes, class_111,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_112
-// Scan, Anti, Anti, Emit: 1 phases.
+// Scan, Anti, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_112,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2448,21 +2840,27 @@ DEFINE_KERNEL2(classes, class_112,
         live = live && !cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_115
-// Scan, Anti, Semi, Emit: 1 phases.
+// Scan, Anti, Semi, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_115,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2482,21 +2880,27 @@ DEFINE_KERNEL2(classes, class_115,
         live = live && cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_118
-// Scan, Anti, Probe, Filter, Filter, Map, Emit: 2 phases.
+// Scan, Anti, Probe, Filter, Filter, Map, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_118,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2524,19 +2928,25 @@ DEFINE_KERNEL2(classes, class_118,
         if (live) cp_map(&parts[5], s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_123
-// Scan, Filter, Filter, Filter, Map, Filter, Emit: 1 phases.
+// Scan, Filter, Filter, Filter, Map, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_123,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2562,19 +2972,25 @@ DEFINE_KERNEL2(classes, class_123,
         live = live && cp_filter(&parts[5], s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_124
-// Scan, Map, Filter, Filter, Filter, Emit: 1 phases.
+// Scan, Map, Filter, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_124,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2598,19 +3014,25 @@ DEFINE_KERNEL2(classes, class_124,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_126
-// Scan, Filter, Map, Filter, Filter, Emit: 1 phases.
+// Scan, Filter, Map, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_126,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2634,20 +3056,26 @@ DEFINE_KERNEL2(classes, class_126,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_127
-// Scan, Filter, Anti, Filter, Filter, Emit: 1 phases.
+// Scan, Filter, Anti, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_127,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2671,19 +3099,25 @@ DEFINE_KERNEL2(classes, class_127,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_131
-// Scan, Filter, Filter, Pass, Emit: 1 phases.
+// Scan, Filter, Filter, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_131,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2704,19 +3138,25 @@ DEFINE_KERNEL2(classes, class_131,
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_132
-// Scan, Map, Pass, Emit: 1 phases.
+// Scan, Map, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_132,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2735,19 +3175,25 @@ DEFINE_KERNEL2(classes, class_132,
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_133
-// Scan, Filter, Filter, Filter, Pass, Emit: 1 phases.
+// Scan, Filter, Filter, Filter, Pass, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_133,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2770,20 +3216,26 @@ DEFINE_KERNEL2(classes, class_133,
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_135
-// Scan, Filter, Probe, Filter, Filter, Emit: 2 phases.
+// Scan, Filter, Probe, Filter, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_135,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2809,19 +3261,25 @@ DEFINE_KERNEL2(classes, class_135,
         live = live && cp_filter(&parts[4], s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_137
-// Scan, Filter, Pass, Filter, Emit: 1 phases.
+// Scan, Filter, Pass, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_137,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2842,20 +3300,26 @@ DEFINE_KERNEL2(classes, class_137,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_138
-// Scan, Filter, Anti, Filter, Filter, Filter, Emit: 1 phases.
+// Scan, Filter, Anti, Filter, Filter, Filter, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_138,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2881,21 +3345,27 @@ DEFINE_KERNEL2(classes, class_138,
         live = live && cp_filter(&parts[5], s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_139
-// Scan, Probe, Anti, Filter, Emit: 2 phases.
+// Scan, Probe, Anti, Filter, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_139,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2919,14 +3389,18 @@ DEFINE_KERNEL2(classes, class_139,
         live = live && cp_filter(&parts[3], s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_167
-// Scan, Semi, Semi, Probe, Probe, Emit: 3 phases.
+// Scan, Semi, Semi, Probe, Probe, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_167,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -2934,8 +3408,10 @@ DEFINE_KERNEL2(classes, class_167,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -2963,22 +3439,28 @@ DEFINE_KERNEL2(classes, class_167,
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_170
-// Scan, Probe, Semi, Anti, Emit: 2 phases.
+// Scan, Probe, Semi, Anti, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_170,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3002,14 +3484,18 @@ DEFINE_KERNEL2(classes, class_170,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_171
-// Scan, Probe, Probe, Semi, Probe, Emit: 4 phases.
+// Scan, Probe, Probe, Semi, Probe, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_171,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -3017,8 +3503,10 @@ DEFINE_KERNEL2(classes, class_171,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3048,14 +3536,18 @@ DEFINE_KERNEL2(classes, class_171,
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_172
-// Scan, Probe, Probe, Probe, Probe, Probe, Probe, Filter, Emit: 7 phases.
+// Scan, Probe, Probe, Probe, Probe, Probe, Probe, Filter, Emit: 8 phases.
 DEFINE_KERNEL2(classes, class_172,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -3065,8 +3557,10 @@ DEFINE_KERNEL2(classes, class_172,
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                ROBUFFER, uint8_t,   b6,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[9]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3108,14 +3602,18 @@ DEFINE_KERNEL2(classes, class_172,
         live = live && cp_filter(&parts[7], s);
         cp_count(ctl, 7u, live, lane);
         cp_count(ctl, 8u, live, lane);
+        cp_rows_out(&parts[8], live, s, q, ctl, 7u, l, lane, part, base);
+    } else if (phase == 7u) {
+        live = cp_distinct(&parts[8], (CPB)held, q, ctl, 7u, t, tab, s);
+        cp_count(ctl, 9u, live, lane);
         cp_emit(&parts[8], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 7u, l);
+    cp_finish(ctl, phase, 8u, l);
 }
 #endif
 
 #ifdef CLASS_173
-// Scan, Probe, Probe, Probe, Probe, Probe, Filter, Emit: 6 phases.
+// Scan, Probe, Probe, Probe, Probe, Probe, Filter, Emit: 7 phases.
 DEFINE_KERNEL2(classes, class_173,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -3124,8 +3622,10 @@ DEFINE_KERNEL2(classes, class_173,
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[8]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3163,14 +3663,18 @@ DEFINE_KERNEL2(classes, class_173,
         live = live && cp_filter(&parts[6], s);
         cp_count(ctl, 6u, live, lane);
         cp_count(ctl, 7u, live, lane);
+        cp_rows_out(&parts[7], live, s, q, ctl, 6u, l, lane, part, base);
+    } else if (phase == 6u) {
+        live = cp_distinct(&parts[7], (CPB)held, q, ctl, 6u, t, tab, s);
+        cp_count(ctl, 8u, live, lane);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 6u, l);
+    cp_finish(ctl, phase, 7u, l);
 }
 #endif
 
 #ifdef CLASS_176
-// Scan, Probe, Probe, Probe, Filter, Semi, Emit: 4 phases.
+// Scan, Probe, Probe, Probe, Filter, Semi, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_176,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -3178,8 +3682,10 @@ DEFINE_KERNEL2(classes, class_176,
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3211,22 +3717,28 @@ DEFINE_KERNEL2(classes, class_176,
         live = live && cp_exists(&parts[5], (CPB)b5, s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_180
-// Scan, Probe, Probe, Filter, Semi, Emit: 3 phases.
+// Scan, Probe, Probe, Filter, Semi, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_180,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3254,22 +3766,28 @@ DEFINE_KERNEL2(classes, class_180,
         live = live && cp_exists(&parts[4], (CPB)b4, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_191
-// Scan, Map, Semi, Probe, Semi, Emit: 2 phases.
+// Scan, Map, Semi, Probe, Semi, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_191,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3295,14 +3813,18 @@ DEFINE_KERNEL2(classes, class_191,
         live = live && cp_exists(&parts[4], (CPB)b4, s);
         cp_count(ctl, 4u, live, lane);
         cp_count(ctl, 5u, live, lane);
+        cp_rows_out(&parts[5], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[5], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 6u, live, lane);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_193
-// Scan, Map, Semi, Probe, Probe, Probe, Emit: 4 phases.
+// Scan, Map, Semi, Probe, Probe, Probe, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_193,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
@@ -3310,8 +3832,10 @@ DEFINE_KERNEL2(classes, class_193,
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3343,21 +3867,27 @@ DEFINE_KERNEL2(classes, class_193,
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 3u, t, s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_197
-// Scan, Map, Probe, Semi, Emit: 2 phases.
+// Scan, Map, Probe, Semi, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_197,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3381,14 +3911,18 @@ DEFINE_KERNEL2(classes, class_197,
         live = live && cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_201
-// Scan, Probe, Probe, Semi, Probe, Semi, Emit: 4 phases.
+// Scan, Probe, Probe, Semi, Probe, Semi, Emit: 5 phases.
 DEFINE_KERNEL2(classes, class_201,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -3397,8 +3931,10 @@ DEFINE_KERNEL2(classes, class_201,
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3430,22 +3966,28 @@ DEFINE_KERNEL2(classes, class_201,
         live = live && cp_exists(&parts[5], (CPB)b5, s);
         cp_count(ctl, 5u, live, lane);
         cp_count(ctl, 6u, live, lane);
+        cp_rows_out(&parts[6], live, s, q, ctl, 4u, l, lane, part, base);
+    } else if (phase == 4u) {
+        live = cp_distinct(&parts[6], (CPB)held, q, ctl, 4u, t, tab, s);
+        cp_count(ctl, 7u, live, lane);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, phase, 5u, l);
 }
 #endif
 
 #ifdef CLASS_234
-// Scan, Anti, Probe, Semi, Emit: 2 phases.
+// Scan, Anti, Probe, Semi, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_234,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3469,22 +4011,28 @@ DEFINE_KERNEL2(classes, class_234,
         live = live && cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_245
-// Scan, Probe, Semi, Probe, Emit: 3 phases.
+// Scan, Probe, Semi, Probe, Emit: 4 phases.
 DEFINE_KERNEL2(classes, class_245,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3510,22 +4058,28 @@ DEFINE_KERNEL2(classes, class_245,
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 3u, l, lane, part, base);
+    } else if (phase == 3u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 3u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, phase, 4u, l);
 }
 #endif
 
 #ifdef CLASS_255
-// Scan, Semi, Semi, Anti, Emit: 1 phases.
+// Scan, Semi, Semi, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_255,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3547,20 +4101,26 @@ DEFINE_KERNEL2(classes, class_255,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_256
-// Scan, Anti, Emit: 1 phases.
+// Scan, Anti, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_256,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3578,20 +4138,26 @@ DEFINE_KERNEL2(classes, class_256,
         live = live && !cp_exists(&parts[1], (CPB)b1, s);
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_261
-// Scan, Semi, Emit: 1 phases.
+// Scan, Semi, Emit: 2 phases.
 DEFINE_KERNEL2(classes, class_261,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3609,21 +4175,27 @@ DEFINE_KERNEL2(classes, class_261,
         live = live && cp_exists(&parts[1], (CPB)b1, s);
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 1u, l, lane, part, base);
+    } else if (phase == 1u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 1u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 1u, l);
+    cp_finish(ctl, phase, 2u, l);
 }
 #endif
 
 #ifdef CLASS_265
-// Scan, Probe, Anti, Emit: 2 phases.
+// Scan, Probe, Anti, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_265,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3645,21 +4217,27 @@ DEFINE_KERNEL2(classes, class_265,
         live = live && !cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_268
-// Scan, Anti, Probe, Emit: 2 phases.
+// Scan, Anti, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_268,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3681,20 +4259,26 @@ DEFINE_KERNEL2(classes, class_268,
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_275
-// Scan, Probe, Emit: 2 phases.
+// Scan, Probe, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_275,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3714,21 +4298,27 @@ DEFINE_KERNEL2(classes, class_275,
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s);
         cp_count(ctl, 1u, live, lane);
         cp_count(ctl, 2u, live, lane);
+        cp_rows_out(&parts[2], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[2], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 3u, live, lane);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_277
-// Scan, Probe, Semi, Emit: 2 phases.
+// Scan, Probe, Semi, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_277,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3750,14 +4340,18 @@ DEFINE_KERNEL2(classes, class_277,
         live = live && cp_exists(&parts[2], (CPB)b2, s);
         cp_count(ctl, 2u, live, lane);
         cp_count(ctl, 3u, live, lane);
+        cp_rows_out(&parts[3], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[3], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 4u, live, lane);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif
 
 #ifdef CLASS_278
-// Scan, Probe, Probe, Probe, Probe, Probe, Probe, Emit: 7 phases.
+// Scan, Probe, Probe, Probe, Probe, Probe, Probe, Emit: 8 phases.
 DEFINE_KERNEL2(classes, class_278,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
@@ -3767,8 +4361,10 @@ DEFINE_KERNEL2(classes, class_278,
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                ROBUFFER, uint8_t,   b6,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[8]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3808,22 +4404,28 @@ DEFINE_KERNEL2(classes, class_278,
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 6u, t, s);
         cp_count(ctl, 6u, live, lane);
         cp_count(ctl, 7u, live, lane);
+        cp_rows_out(&parts[7], live, s, q, ctl, 7u, l, lane, part, base);
+    } else if (phase == 7u) {
+        live = cp_distinct(&parts[7], (CPB)held, q, ctl, 7u, t, tab, s);
+        cp_count(ctl, 8u, live, lane);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 7u, l);
+    cp_finish(ctl, phase, 8u, l);
 }
 #endif
 
 #ifdef CLASS_287
-// Scan, Semi, Probe, Anti, Emit: 2 phases.
+// Scan, Semi, Probe, Anti, Emit: 3 phases.
 DEFINE_KERNEL2(classes, class_287,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
                RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
                RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
                SHARED,   uint32_t,  part,  JOIN_SGS,
                SHARED,   uint32_t,  base,  1,
@@ -3847,8 +4449,12 @@ DEFINE_KERNEL2(classes, class_287,
         live = live && !cp_exists(&parts[3], (CPB)b3, s);
         cp_count(ctl, 3u, live, lane);
         cp_count(ctl, 4u, live, lane);
+        cp_rows_out(&parts[4], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[4], (CPB)held, q, ctl, 2u, t, tab, s);
+        cp_count(ctl, 5u, live, lane);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, phase, 3u, l);
 }
 #endif

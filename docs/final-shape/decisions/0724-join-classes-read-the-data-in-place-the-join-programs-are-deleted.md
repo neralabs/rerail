@@ -63,3 +63,8 @@ the CPU (8.7 s against 10.3 s process CPU).
   `join_classes::device` holds the records (`ClassPart`) and the run, which launches again only to grow a queue or the
   head. Tests: `Scan, Filter`, `Scan, Semi, Filter` and `Scan, Probe, Probe, Anti` on Metal, each the CPU class's
   rows, each part's rows out (the kernel's own counts) its CPU part's.
+- Step 4, the head's rows distinct and new (2026-11-30): each chain's last phase takes the emit's rows from its
+  queue, keeps the first of each set of equal rows (a table of item places taken by compare and swap: no lock, no
+  wait) less those the head's relation holds already (its index of every column probed where it lies), and writes
+  them into the head's block. So the head's relation is distinct and new, as `Fresh::place` takes a lot. Test: `Scan,
+  Map` of 5,000 rows, 35 distinct, 4 held: 31 written.

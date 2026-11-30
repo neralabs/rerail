@@ -34,6 +34,8 @@
 #define CTL_DONE 10u
 #define CTL_COUNT 18u
 #define CTL_PHASES 50u
+// The distinct phase's table's mask (its slots less one).
+#define CTL_TMASK 51u
 #define CTL_GRID 64u
 #define CTL_WORDS 96u
 
@@ -41,7 +43,10 @@
 typedef struct ClassPart {
     int64_t consts[32];
     uint64_t rel;
-    uint32_t index, nkeys, ncols, ntests, nops, narith, nbinds, last, nslots, pad0, pad1, pad2;
+    uint32_t index, nkeys, ncols, ntests, nops, narith, nbinds, last, nslots, hindex;
+    // An emit's: the relation the head holds already (its offset in the block `held` binds) and its index of every
+    // column, in order (`CP_NONE`: none, every row new).
+    uint64_t held;
     uint32_t key[8];
     uint32_t cols[24];
     uint32_t tests[8][2];
@@ -259,16 +264,77 @@ UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBA
     return true;
 }
 
-// `Emit`: each live lane's slots a row of the head's relation in its block (`h`), claimed by its rows' length (a
-// prefix sum over the threadgroup, one atomic add a group) and written at its place (`clif_rows_put`). A row past
-// the chunks reserved counts into the relation's `needed` (the store's overflow protocol). Every thread calls it.
-UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* s, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
+// `Emit`'s rows out, ending its phase: each live lane's head row (its slots `slots`, a column each) an item of
+// queue `k`, claimed as a probe's candidates are. Every thread of the group calls it.
+UKL_INLINE void cp_rows_out(CPP p, bool live, UKL_PRIVATE const int64_t* s, UKL_GLOBAL int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k,
+                            uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
+    uint32_t total = 0u;
+    uint32_t off = join_tg_prefix(live ? 1u : 0u, l, lane, part, &total __UKL_ARGS);
+    if (l == 0u) *base = total != 0u ? ukl_atomic_add(&ctl[CTL_QLEN + k], total) : 0u;
+    ukl_tg_barrier();
+    uint32_t at = *base + off;
+    uint32_t cap = ctl[CTL_QCAP];
+    if (live && at < cap) {
+        UKL_GLOBAL int64_t* it = q + (uint64_t)(k - 1u) * cap * CP_ITEM + (uint64_t)at * CP_ITEM;
+        for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = s[p->slots[c]];
+    }
+    ukl_tg_barrier();
+}
+
+// A head row's hash: its columns mixed in order from the seed, as an index of every column hashes its keys.
+UKL_INLINE uint64_t cp_row_hash(CPP p, UKL_PRIVATE const int64_t* v) {
+    uint64_t h = CP_SEED;
+    for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) h = clif_rel_key_mix((CPB)0, 0ul, h, (uint64_t)v[c]);
+    return h;
+}
+
+// The distinct phase's first part: item `t` of queue `k` (a head row, into `v`) is a row out where it is the first
+// of the rows equal to it to take a slot of the table `tab` (each slot an item's place plus one, taken by a compare
+// and swap from 0: no lock, no wait) and the relation the head holds already has none equal to it (its index of
+// every column probed where it lies).
+UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v) {
+    uint32_t cap = ctl[CTL_QCAP];
+    uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
+    if (t >= n || t >= cap) return false;
+    UKL_GLOBAL const int64_t* items = q + (uint64_t)(k - 1u) * cap * CP_ITEM;
+    uint32_t w = p->nslots < CP_SLOTS ? p->nslots : CP_SLOTS;
+    for (uint32_t c = 0u; c < w; c++) v[c] = items[(uint64_t)t * CP_ITEM + c];
+    uint64_t h = cp_row_hash(p, v);
+    uint32_t mask = ctl[CTL_TMASK];
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t tries = 0u; tries <= mask; tries++) {
+        uint32_t got = ukl_atomic_cas(&tab[slot], 0u, t + 1u);
+        if (got == 0u) break;
+        UKL_GLOBAL const int64_t* o = items + (uint64_t)(got - 1u) * CP_ITEM;
+        bool same = true;
+        for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
+        if (same) return false;
+        slot = (slot + 1u) & mask;
+    }
+    if (p->hindex == CP_NONE) return true;
+    uint64_t g = clif_rel_group(held, p->held, p->hindex, h);
+    uint32_t at = (uint32_t)(g >> 32), m = (uint32_t)g;
+    for (uint32_t j = 0u; j < m; j++) {
+        uint32_t row = clif_rel_group_row(held, p->held, p->hindex, at + j);
+        if (clif_rel_dead(held, p->held, row) != 0u) continue;
+        bool same = true;
+        for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
+        if (same) return false;
+    }
+    return true;
+}
+
+// `Emit`: each live lane's row (`v`, a column each) a row of the head's relation in its block (`h`), claimed by its
+// rows' length (a prefix sum over the threadgroup, one atomic add a group) and written at its place
+// (`clif_rows_put`). A row past the chunks reserved counts into the relation's `needed` (the store's overflow
+// protocol). Every thread calls it.
+UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* v, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
     uint32_t total = 0u;
     uint32_t off = join_tg_prefix(live ? 1u : 0u, l, lane, part, &total __UKL_ARGS);
     if (l == 0u) *base = total != 0u ? ukl_atomic_add_at(h, p->rel + 40ul, total) : 0u;
     ukl_tg_barrier();
     if (live) {
-        for (uint32_t c = 0u; c < p->nslots && c < 16u; c++) clif_rows_put(h, p->rel + 40ul, *base + off, c, (uint64_t)s[p->slots[c]]);
+        for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) clif_rows_put(h, p->rel + 40ul, *base + off, c, (uint64_t)v[c]);
     }
     ukl_tg_barrier();
 }
