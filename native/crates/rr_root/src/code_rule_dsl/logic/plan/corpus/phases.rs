@@ -644,7 +644,28 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
     let v = projected.as_ref().unwrap_or(v);
     // What the run folds before the program (decision 0094 §6): facts by the time any stage runs.
     let constants = super::constants::foldable_of(v)?;
-    let staging = crate::code_rule_dsl::typing::file_local::FileLocal::staging(v, &requests, &constants).map_err(Error::Plan)?;
+    let mut staging = crate::code_rule_dsl::typing::file_local::FileLocal::staging(v, &requests, &constants).map_err(Error::Plan)?;
+    // Only a staged relation the outputs read, through rules, is staged: a library's (`subclass`, `exports`, `runs`)
+    // that no output reads is derived by no one, as preparation drops any relation no output reads. Staged, it was the
+    // stage's export, and its cone ran: `subclass` reads `sym_of`, which reads `py_names`' exports, and every file ran
+    // `py_names`' rounds for rows nothing read (idc_0729 on `all`: 116 s of joins of its 321).
+    {
+        let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
+        let f = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &d);
+        let mut read: BTreeSet<&str> = f.outputs().filter_map(|o| v.rel(o).map(|r| v.rel_name(r))).collect();
+        let mut todo: Vec<&str> = read.iter().copied().collect();
+        while let Some(rel) = todo.pop() {
+            for r in v.rules().filter(|r| v.rel_name(r.head().rel()) == rel) {
+                for a in r.reads() {
+                    let x = v.rel_name(a.rel());
+                    if read.insert(x) {
+                        todo.push(x);
+                    }
+                }
+            }
+        }
+        staging.staged.retain(|rel| read.contains(rel.as_str()));
+    }
     // Why each relation of names is not staged, also when none is: the report's cause for a chain it flags.
     for (rel, cause) in &staging.refused {
         crate::code_rule_dsl::logic::profile::decision("staging", || format!("{rel}: {cause}"));

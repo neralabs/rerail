@@ -2482,6 +2482,36 @@ err(d) :- syntax_error(d, _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A relation declared `staged` that no output reads is staged by no one: the run derives it nowhere, as it derives
+/// no relation no output reads. A library declares such relations for its readers (python's `subclass`, `exports`,
+/// `runs`); staged, each was a stage's export, and its cone ran over every file (idc_0729 on `all`: `subclass` read
+/// `py_names`' exports, and every file ran its two rounds, 116 s of joins of 321, for rows nothing read).
+#[test]
+fn a_staged_relation_no_output_reads_runs_no_stage() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("unread_stage");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3 {
+        std::fs::write(dir.join(format!("m{i}.py")), format!("def f{i}(x):\n    return x\n")).unwrap();
+    }
+    let rule = dir.join("u.rerail");
+    std::fs::write(&rule, r#"
+.decl fname(n: node, x: symbol)
+fname(n, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl unread(x: symbol) cross_file staged
+unread(x) :- fname(_, x).
+.violation FIRST(at: node, x: symbol) "the first file's function {x}"
+FIRST(n, x) :- fname(n, x), x = "f0".
+"#).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    let out = dir.join("out");
+    let options = serde_json::json!({ "memo": "off" });
+    let report = crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[program.as_str()], &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+    let stages: Vec<String> = report.phase_runs.iter().map(|r| r.name.clone()).filter(|n| n.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE)).collect();
+    assert!(stages.is_empty(), "`unread` is read by no output, yet a stage derived it: {stages:?}");
+    assert_eq!(crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A run's outputs do not depend on how its files are chunked: one chunk, or chunks of a few files whose mix (small
 /// files or large ones) changes from chunk to chunk, each mix measured for itself, give the same rows, cross-file
 /// ones too.
