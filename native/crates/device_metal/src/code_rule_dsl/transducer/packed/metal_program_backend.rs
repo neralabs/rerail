@@ -1138,7 +1138,7 @@ fn dispatch_batch(
     for slab in table.reads() {
         launch = launch.uses_read(slab.device_buffer());
     }
-    if let Some(cache) = &table.cache {
+    if let Some(cache) = table.cache() {
         launch = launch.uses(cache);
     }
     // A thread a lane, and no more: `run_batch` reads its lane by its thread.

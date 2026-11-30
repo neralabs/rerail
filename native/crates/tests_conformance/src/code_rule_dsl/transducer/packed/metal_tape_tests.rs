@@ -117,7 +117,7 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
     for slab in table.reads() {
         run = run.uses_read(slab.device_buffer());
     }
-    if let Some(cache) = &table.cache {
+    if let Some(cache) = table.cache() {
         run = run.uses(cache);
     }
     run.run(&[table.nodes.div_ceil(64) as u64], &[64])

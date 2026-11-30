@@ -2322,7 +2322,7 @@ impl Runner<'_> {
         for slab in self.tapes.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = &self.tapes.table.cache {
+        if let Some(cache) = self.tapes.table.cache() {
             launch = launch.uses(cache);
         }
         launch
@@ -2341,7 +2341,7 @@ impl Runner<'_> {
         crate::code_rule_dsl::prof::count("gpu.commits", 1);
         // A 16z block that found no room in the batch's cache read its dead entry: the batch goes back to the wave,
         // to be split, before any of its results is read.
-        if let Some(cache) = &self.tapes.table.cache
+        if let Some(cache) = self.tapes.table.cache()
             && rerail_metal::slabs::zcache_failed(cache) > 0
         {
             return Err(capacity());

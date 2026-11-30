@@ -295,22 +295,26 @@ pub struct DocTable {
     pub slabs: Vec<Arc<Slab>>,
     /// The batch's table of bases (decision 0740), which its kernels bind where they read documents (their `chunk`):
     /// word `d` is the device's base of descriptor `d`'s block, written for the blocks its views name (a document's
-    /// tape and its source, each a reference). The rest is a lease's bytes no read reaches, never zeroed.
-    pub bases: Option<rerail_device::device::Buffer>,
+    /// tape and its source, each a reference). The rest is a lease's bytes no read reaches, never zeroed. A lease of
+    /// the pool (0487): the work that binds it holds it, and it goes back to the pool when the batch goes and that
+    /// work is done.
+    pub bases: Option<rerail_accel::gpu::shared::Pooled>,
     pub nodes: usize,
     /// The documents, held for the batch's life.
     pub documents: Vec<Arc<Resident>>,
     /// The cache the batch's 16z documents' reads decode their blocks into (decision 0353 step 4b, `view::cache`),
     /// which each of their views names: none where no tape is 16z. A kernel that reads them makes it resident to
-    /// be read and written, and its batch is refused where its failures rose (`cache_failed`).
-    pub cache: Option<rerail_device::device::Buffer>,
+    /// be read and written, and its batch is refused where its failures rose (`cache_failed`). The batch's own, for
+    /// its life alone: a lease of the pool (0487), held past the batch's drop only by work still queued that binds it,
+    /// then back in the pool.
+    pub cache: Option<rerail_accel::gpu::shared::Pooled>,
 }
 
 impl Drop for DocTable {
     /// Its cache's counts go to the profile (`zcache.*`), its batch done.
     fn drop(&mut self) {
         if let Some(cache) = &self.cache {
-            zcache_report(cache);
+            zcache_report(cache.device_buffer());
         }
     }
 }
@@ -320,7 +324,7 @@ impl Drop for DocTable {
 /// (shared). `Some(None)` where no view is 16z; `None` where there is no device to make it on, and then no view may
 /// be read (a 16z view's cache would be its tape's own bytes): OpenCL 1.2's kernels follow no address a buffer
 /// holds. Its shape goes to the profile (`zcache.*`).
-pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>) -> Option<Option<rerail_device::device::Buffer>> {
+pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>) -> Option<Option<rerail_accel::gpu::shared::Pooled>> {
     use rerail_clif::view::{F16Z_BLOCK, F16Z_FORMAT};
     let z: Vec<usize> = (0..views.len()).filter(|&i| views[i].format == F16Z_FORMAT).collect();
     if z.is_empty() {
@@ -329,11 +333,13 @@ pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>)
     let blocks = z.iter().map(|&i| (views[i].nodes as usize).div_ceil(F16Z_BLOCK as usize)).sum();
     let entry = z.iter().map(|&i| views[i].columns[3] as usize).max().unwrap_or(0);
     let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
-    let device = crate::device().ok()?;
-    let cache = rerail_device::device::alloc_uninitialized_array_sync::<u8>(device, spec.bytes());
-    let address = cache.device_address()?;
-    // SAFETY: the buffer's bytes, shared with the host, read by no kernel yet.
-    spec.init(unsafe { std::slice::from_raw_parts_mut(cache.contents().cast::<u8>(), spec.bytes()) }).expect("a cache's buffer of its size");
+    crate::device().ok()?;
+    // A lease of the pool (0487): its own ledger, so a kernel that binds it holds it, and it goes back when the batch
+    // and that work are done. Its bytes are an earlier lease's; `init` writes every word the cache reads first.
+    let cache = rerail_accel::gpu::shared::lease(spec.bytes()).ok()?;
+    let address = cache.device_buffer().device_address()?;
+    // SAFETY: the lease's bytes (at least `spec.bytes()`), shared with the host, read by no kernel yet.
+    spec.init(unsafe { std::slice::from_raw_parts_mut(cache.host(), spec.bytes()) }).expect("a cache's buffer of its size");
     for &i in &z {
         let rel = address.wrapping_sub(base(&views[i])?) as i64;
         let v = &mut views[i];
@@ -379,7 +385,12 @@ impl DocTable {
 
     /// The table its kernels bind where they read documents (their `chunk`, decision 0740). `None` for no documents.
     pub fn chunk(&self) -> Option<&rerail_device::device::Buffer> {
-        self.bases.as_ref()
+        self.bases.as_ref().map(|b| b.device_buffer())
+    }
+
+    /// Its 16z documents' cache (`cache`), which its kernels make resident to be read and written.
+    pub fn cache(&self) -> Option<&rerail_device::device::Buffer> {
+        self.cache.as_ref().map(|c| c.device_buffer())
     }
 
     /// The format every view is in, or `None` for an empty or mixed batch: the label kernels are specialized to it
@@ -432,7 +443,7 @@ impl DocTable {
 /// device's base of its block (its slab's device address, plus where the block lies in the slab: a tape's home may
 /// be a block of its own inside it), and those words. `Some(None)` for no documents; `None` where the device gives
 /// no addresses.
-pub fn bases_of(documents: &[Arc<Resident>]) -> Option<Option<(rerail_device::device::Buffer, Vec<(u32, u64)>)>> {
+pub fn bases_of(documents: &[Arc<Resident>]) -> Option<Option<(rerail_accel::gpu::shared::Pooled, Vec<(u32, u64)>)>> {
     if documents.is_empty() {
         return Some(None);
     }
@@ -449,10 +460,13 @@ pub fn bases_of(documents: &[Arc<Resident>]) -> Option<Option<(rerail_device::de
         }
     }
     let top = words.iter().map(|w| w.0).max().unwrap_or(0) as usize;
-    let table = rerail_device::device::alloc_uninitialized_array_sync::<u64>(device().ok()?, top + 1);
+    device().ok()?;
+    // A lease of the pool (0487), held by the work that binds it and back in the pool after it: its bytes an earlier
+    // lease's, only the words the views name written.
+    let table = rerail_accel::gpu::shared::lease(8 * (top + 1)).ok()?;
     for &(d, base) in &words {
-        // SAFETY: word `d` of the table's `top + 1`, shared with the host; no kernel reads it yet.
-        unsafe { table.contents().cast::<u64>().add(d as usize).write(base) };
+        // SAFETY: word `d` of the lease's `top + 1` or more, shared with the host; no kernel reads it yet.
+        unsafe { table.host().cast::<u64>().add(d as usize).write(base) };
     }
     Some(Some((table, words)))
 }

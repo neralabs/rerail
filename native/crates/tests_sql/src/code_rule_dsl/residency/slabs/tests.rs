@@ -355,12 +355,12 @@ DEFINE_KERNEL2(slab_tests, tape_conformance,
         for slab in table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = &table.cache {
+        if let Some(cache) = table.cache() {
             launch = launch.uses(cache);
         }
         launch.threads(table.nodes as u64, 64);
         command.run().unwrap();
-        if let Some(cache) = &table.cache {
+        if let Some(cache) = table.cache() {
             assert_eq!(rerail_metal::slabs::zcache_failed(cache), 0, "every 16z block found room");
         }
         // SAFETY: the kernel wrote `nodes * FIELDS` u32s, and the command finished.

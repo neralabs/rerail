@@ -289,12 +289,12 @@ impl PreparedAnchorScan {
         for slab in self.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = &self.table.cache {
+        if let Some(cache) = self.table.cache() {
             launch = launch.uses(cache);
         }
         launch.threads(u64::from(count), 64);
         command.run()?;
-        if self.table.cache.as_ref().is_some_and(|cache| rerail_metal::slabs::zcache_failed(cache) != 0) {
+        if self.table.cache().is_some_and(|cache| rerail_metal::slabs::zcache_failed(cache) != 0) {
             return Err(Error::BackendCapacity);
         }
         let dispatch_and_wait = dispatch_started.elapsed();

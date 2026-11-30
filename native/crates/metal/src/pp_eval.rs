@@ -31,8 +31,9 @@ pub struct Unit {
     /// Every slab its documents (tapes and sources) lie in, which its passes make resident (`Enc::over`).
     pub slabs: Vec<Arc<crate::slabs::Slab>>,
     /// Its table of bases (decision 0740, `slabs::bases_of`), which the kernels bind (`data`): each view names its
-    /// tape and source by reference, resolved through it. `None` for no documents.
-    pub bases: Option<Buffer>,
+    /// tape and source by reference, resolved through it. `None` for no documents. A lease of the pool (0487), held
+    /// by the passes that bind it and back in the pool once the unit and they are done.
+    pub bases: Option<rerail_accel::gpu::shared::Pooled>,
     /// Their views, in the unit's file order (`PpFile` in the UKL): placed in each run's arena
     /// (`Front::files`).
     pub views: Vec<DocView>,
@@ -161,7 +162,7 @@ impl Unit {
 
     /// Its table of bases, as the kernels bind it (their `data`; `None`: no documents).
     pub fn data(&self) -> Option<&Buffer> {
-        self.bases.as_ref()
+        self.bases.as_ref().map(|b| b.device_buffer())
     }
 }
 
