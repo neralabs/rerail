@@ -1806,14 +1806,14 @@ impl spike_strata::Inputs for Run<'_, '_> {
 /// its rows: in a maintained form its relation's rules are its old rows and its new ones (`maintain`), made as rules,
 /// while its `h__ins` and a stratum derived again are the definition.
 /// Decision 0707: the indexes the strata about to run probe by (their seed joins, `specs`), built before any of them
-/// runs, in one batch of the device's, where the strata run on the device (or its join programs on the host): each
+/// runs, in one batch of the device's, where the strata run on the device: each
 /// stratum finds each built, none builds its own beside another's.
 fn indexes_first(db: &Connection, specs: &[PlanJoin]) -> Result<()> {
-    if !placement::device_on() && !placement::host_joins() {
+    if !placement::device_on() {
         return Ok(());
     }
     let _wave = super::profile::span(|| "device wave (indexes)".into());
-    let built = super::native::component::prefetch_device_indexes(db, specs, !placement::device_on())?;
+    let built = super::native::component::prefetch_device_indexes(db, specs)?;
     if built > 0 {
         super::profile::decision("indexes first (decision 0707)", || format!("{built} indexes built before the {} seed joins that probe them", specs.len()));
     }
@@ -4350,7 +4350,7 @@ impl<'a> Run<'a, '_> {
                     *l = SpecLine::Join { head: h, delta: d, join, whole: None, est: Default::default() };
                 }
             }
-            spec.lines.insert(0, SpecLine::Device { host: placed.host });
+            spec.lines.insert(0, SpecLine::Device);
             None
         };
         // The spec, encoded once now that its lines are final (decision 0628 §4): what the engine opens, the lab

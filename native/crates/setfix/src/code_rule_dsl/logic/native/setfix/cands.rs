@@ -797,6 +797,6 @@ pub(super) fn by_value_on() -> bool {
 
 /// Whether a test of a derived input's whole key asks its sorted hash: `RERAIL_SORTED_HASH=off` (a measurement aid,
 /// the run's setting) asks its index runs, as before.
-fn sorted_hash_on() -> bool {
+pub(super) fn sorted_hash_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SORTED_HASH").map_or(true, |v| v != "off"))
 }

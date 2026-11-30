@@ -2015,7 +2015,6 @@ same(a, b) :- kind(n, "identifier"), text(n, t), docof(n, d), kind(m, "call"), d
 .output ids, calls, hits, same
 "#;
     let outs = ["ids", "calls", "hits", "same"];
-    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let mut runs = Vec::new();
     for how in ["walk", "class", "check"] {
         // The run's own scope, held here: its counts are read before it ends.
@@ -2062,7 +2061,6 @@ short(t) :- kind(i, "identifier"), text(i, t), n = @strlen(t), n = 3.
 .output lens, heads, dirs, short
 "#;
     let outs = ["lens", "heads", "dirs", "short"];
-    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let mut runs = Vec::new();
     for how in ["walk", "class", "check"] {
         // The run's own scope, held here: its counts are read before it ends.
@@ -2114,7 +2112,6 @@ joined(l, s) :- idl(l, _), s = join t sep "," : { idl(l, t) }.
 .output low, with_f1, dotted, other, joined
 "#;
     let outs = ["low", "with_f1", "dotted", "other", "joined"];
-    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let mut runs = Vec::new();
     for how in ["walk", "class", "check"] {
         // The run's own scope, held here: its counts are read before it ends.
@@ -2152,7 +2149,7 @@ joined(l, s) :- idl(l, _), s = join t sep "," : { idl(l, t) }.
 /// relations probed by key).
 #[test]
 fn a_views_rows_are_read_and_probed_in_place_by_setfixs_class_as_by_its_walk() {
-    use crate::code_rule_dsl::logic::native::setfix::{CLASS_BLOCK, CLASS_BUCKETS, CLASS_GROWN, CLASS_MERGED, CLASS_TAPE, CLASS_VALUE};
+    use crate::code_rule_dsl::logic::native::setfix::{CLASS_BLOCK, CLASS_BUCKETS, CLASS_GROWN, CLASS_HASHED, CLASS_MERGED, CLASS_TAPE, CLASS_VALUE};
     let source: String = (0..300).map(|i| format!("v{} = f{}(a{}, v{})\n", i % 11, i % 5, i % 13, i % 7)).collect();
     let program = r#"#include "core.rerail"
 .language python
@@ -2169,9 +2166,8 @@ named(l, m) :- callee(l, t), idl(m, t), m != l.
 .output idl, held, shared, callee, named
 "#;
     let outs = ["idl", "held", "shared", "callee", "named"];
-    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let mut runs = Vec::new();
-    for how in ["walk", "class", "check"] {
+    for how in ["walk", "class", "check", "default"] {
         // The run's own scope, held here: its counts are read before it ends.
         let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
         let counts = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_in_place.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
@@ -2182,14 +2178,16 @@ named(l, m) :- callee(l, t), idl(m, t), m != l.
         let got = match how {
             "walk" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(false, go),
             "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
-            _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
+            "check" => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
+            // No mode bound: the run's own setting, the classes (decision 0724: the CPU's joins).
+            _ => go(),
         };
         let c = counts();
         let why = || rerail_prof::stages().keys().filter(|k| k.starts_with("setfix class:")).cloned().collect::<Vec<_>>().join("\n");
-        let shown = format!("{how}: block {} tape {} value {} grown {} merged {} buckets {}\n{}", c[CLASS_BLOCK], c[CLASS_TAPE], c[CLASS_VALUE], c[CLASS_GROWN], c[CLASS_MERGED], c[CLASS_BUCKETS], why());
+        let shown = format!("{how}: block {} tape {} value {} grown {} merged {} buckets {} hashed {}\n{}", c[CLASS_BLOCK], c[CLASS_TAPE], c[CLASS_VALUE], c[CLASS_GROWN], c[CLASS_MERGED], c[CLASS_BUCKETS], c[CLASS_HASHED], why());
         eprintln!("{shown}");
         if how == "walk" {
-            assert_eq!(c, [0; 6], "{shown}");
+            assert_eq!(c, [0; 7], "{shown}");
         } else {
             assert!(c[CLASS_TAPE] > 0, "a tape view read through its directory: {shown}");
             assert!(c[CLASS_GROWN] > 0, "a view probed by many keys read by its index in a block: {shown}");
@@ -2203,6 +2201,61 @@ named(l, m) :- callee(l, t), idl(m, t), m != l.
     }
     for (how, got) in &runs[1..] {
         assert_eq!(got, walk, "{how}: the walk's rows");
+    }
+}
+
+/// Decision 0724: setfix's join classes against its walk on joins that dominate their run (the rows two lines share
+/// by an identifier, the calls naming a line's identifiers, and their join again): each run's time, by the walk
+/// and by the classes, printed; their rows equal. A measure, under Relax, not a bound.
+#[test]
+fn setfixs_classes_time_joins_against_its_walk() {
+    let source: String = (0..1200).map(|i| format!("v{} = f{}(a{}, v{})\n", i % 11, i % 5, i % 13, i % 7)).collect();
+    let program = r#"#include "core.rerail"
+.language python
+.decl idl(l: number, t: symbol)
+idl(l, t) :- kind(i, "identifier"), text(i, t), line(i, l).
+.decl shared(a: number, b: number)
+shared(a, b) :- idl(a, t), idl(b, t), a < b.
+.decl callee(l: number, t: symbol)
+callee(l, t) :- kind(c, "call"), field(c, "function", f), text(f, t), line(c, l).
+.decl named(l: number, m: number)
+named(l, m) :- callee(l, t), idl(m, t), shared(l, m).
+.decl counted(l: number, n: number)
+counted(l, n) :- idl(l, _), n = count : { shared(l, _) }.
+.output shared, named, counted
+"#;
+    let outs = ["shared", "named", "counted"];
+    let mut runs = Vec::new();
+    for how in ["walk", "class", "walk", "class"] {
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let a = format!("# {how} {}\n{source}", runs.len());
+        let dir = corpus(&format!("join-time-{how}-{}", runs.len()), &[("a.py", a.as_str())]);
+        let go = || run(&dir, program, &outs);
+        // Profiled: each join step's time, the walk's and the class's (`join step (…)` stages).
+        crate::code_rule_dsl::logic::profile::set(true);
+        let before: std::collections::BTreeMap<String, std::time::Duration> = rerail_prof::stages().iter().map(|(k, v)| (k.clone(), v.0)).collect();
+        let hashed = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_in_place[crate::code_rule_dsl::logic::native::setfix::CLASS_HASHED].load(std::sync::atomic::Ordering::Relaxed);
+        let hashed0 = hashed();
+        let t0 = std::time::Instant::now();
+        let got = crate::code_rule_dsl::logic::native::setfix::with_join_classes(how == "class", go);
+        // `named`'s test of `shared`'s whole key: the class asks its sorted hash, as the walk does.
+        if how == "class" {
+            assert!(hashed() > hashed0, "the class tests a derived input's whole key by its sorted hash");
+        }
+        let s = t0.elapsed().as_secs_f64();
+        let rows: usize = got.iter().map(Vec::len).sum();
+        // The joins' own CPU, by the walk and by the classes.
+        let ns = crate::code_rule_dsl::logic::native::setfix::run_counts().join_ns.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6);
+        eprintln!("join time {how}: run {s:.3} s, joins by the walk {:.1} ms, by classes {:.1} ms, {rows} rows", ns[0], ns[1]);
+        let mut spent: Vec<(std::time::Duration, String)> = rerail_prof::stages().iter().filter(|(k, _)| k.starts_with("join step")).map(|(k, v)| (v.0.saturating_sub(before.get(k).copied().unwrap_or_default()), k.clone())).filter(|(d, _)| !d.is_zero()).collect();
+        spent.sort_unstable_by(|a, b| b.cmp(a));
+        for (d, k) in spent.iter().take(14) {
+            eprintln!("  {:8.1} ms  {}", d.as_secs_f64() * 1e3, k.chars().take(200).collect::<String>());
+        }
+        runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
+    }
+    for (how, got) in &runs[1..] {
+        assert_eq!(got, &runs[0].1, "{how}: the walk's rows");
     }
 }
 

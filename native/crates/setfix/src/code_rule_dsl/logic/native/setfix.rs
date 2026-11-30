@@ -1180,12 +1180,11 @@ impl Rel {
     /// (decision 0112). `pend`: the rows stay in no order past this wave's end (a gate's relation, its delta set
     /// later), so they are also put in `pending` for the dedup tests until then. Whether any was new.
     fn push_fresh(&mut self, f: Fresh, pend: bool) -> bool {
-        let (from, placed, host_placed) = (self.n, !f.placed.is_empty(), f.host_placed);
+        let (from, placed) = (self.n, !f.placed.is_empty());
         let new = self.push_fresh_rows(f, pend);
         // A declared key's check over the rows written (decision 0361 step 6). Rows a GPU placed are not read on the
-        // host (decision 0384: no host work on the Metal path): their key's check is the device's, left open. Rows the
-        // host's run of the program placed are this CPU's, checked here.
-        if new && !self.keyed.is_empty() && (!placed || host_placed) {
+        // host (decision 0384: no host work on the Metal path): their key's check is the device's, left open.
+        if new && !self.keyed.is_empty() && !placed {
             self.check_keys(from);
         }
         new
@@ -1692,10 +1691,7 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    in_order: Vec<(usize, Vec<u32>)>,
                    /// A lattice relation's key map the device folded its placed rows through (decision 0384 step 5):
                    /// the relation takes it as its own with them.
-                   map: Option<keys::KeyMap>,
-                   /// `placed` was written by the host's run of the device's program (`device host`): its rows are this
-                   /// CPU's to read, so its declared keys are checked as rows written here are (decision 0361 step 6).
-                   host_placed: bool }
+                   map: Option<keys::KeyMap> }
 
 /// Only an empty one is cloned (a vector of them made): a clone of rows would be a second writer of their slots.
 impl Clone for Fresh {
@@ -2213,8 +2209,6 @@ struct Component { store: Arc<RwLock<Store>>, edges: Vec<EdgeRule>, probes: Vec<
                    /// A closure whose launches wait in this thread's device wave (`lanes::wave`), with their tickets.
                    waiting: Option<(Box<dyn forms::Form>, Vector<u64>)>,
                    device: Option<Vec<(usize, JoinPlan)>>,
-                   /// Its device plans run on the host (`device host`: `rerail_accel::gpu::shared::on_host`).
-                   device_host: bool,
                    /// Device joins waiting in this thread's wave (`submit`): their ticket.
                    device_wait: Option<u64>,
                    seed_specs: Vec<(usize, Join)>,
@@ -2839,8 +2833,6 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
     // `device`: the placement put the stratum on the device (decision 0095 §7); its seeds are parsed without the
     // CPU's indexes, and compiled for the device below.
     let mut device_wanted = false;
-    // `device host`: the device's program on the host (`rerail_accel::gpu::shared::on_host`), the run bound to the CPU.
-    let mut device_host = false;
     // The delta joins' specs, by probe, for the device's plans of a recursive component (their rules' keys).
     let mut delta_specs: Vec<(usize, String)> = Vec::new();
     let mut leveled = false;
@@ -2913,10 +2905,7 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
             }
             Line::Probe { head, delta, sql } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Sql(sql.to_string()), whole: None, wkey: None, budget: Default::default(), full: Default::default() }),
             Line::Unplanned { head, delta } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Unplanned, whole: None, wkey: None, budget: Default::default(), full: Default::default() }),
-            Line::Device { host } => {
-                device_wanted = solver().is_some();
-                device_host = *host;
-            }
+            Line::Device => device_wanted = solver().is_some(),
             Line::Leveled(rels) => { leveled = true; cyclic.extend(rels.iter().map(|&r| r as usize)); }
             Line::Measured { desc, key, keyed, cols, ranks } => maint.measured = Some(Measured { desc: *desc, key: key.as_ref().map(|k| k.to_string()), keyed: *keyed, cols: us(cols), ranks: us(ranks) }),
             Line::KeptOld => kept_old = true,
@@ -3016,7 +3005,6 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
     }
     // The device's plans of the seeds, or why it takes none of them: then they are parsed again with the CPU's indexes.
     let device_plans = if let Some(dev) = solver().filter(|_| device_wanted) {
-        let _host = device_host.then(rerail_accel::gpu::shared::on_host);
         let _plan = crate::code_rule_dsl::logic::profile::span(|| "open: device plans".into());
         let recursive = probes.iter().any(|p| p.delta != SEED);
         let refused = if !edges.is_empty() || !gates.is_empty() || !requests.is_empty() || !produced.is_empty() {
@@ -3207,36 +3195,19 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
     let mut reg = on.components.lock();
     let key = name.clone();
     let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None,
-                               device: device_plans, device_host, seed_specs, deferred: Vec::new(), presenting: false, cut: None, last_cut: None, trial_rows: None, maint };
+                               device: device_plans, seed_specs, deferred: Vec::new(), presenting: false, cut: None, last_cut: None, trial_rows: None, maint };
     // A stratum placed on the device runs there whole: a recursive one as the device's rounds (`fixpoint`), not as
     // a closure (decision 0098 §1's form, for a stratum on the CPU).
     let on_device_rounds = match (solver(), comp.device.as_ref()) {
         (Some(dev), Some(d)) => d.iter().any(|(_, p)| dev.reads_own(p)),
         _ => false,
     };
-    // The maintain mode's component neither: its first wave's delta is the rows its removals put back. On the host
-    // (`device host`, the run bound to the CPU) a closure is the closure form's still (decision 0098 §1, the user's
-    // choice 2026-11-25): its rounds are not the program's, and its seeds run as they did before the host's program.
-    if (!on_device_rounds || comp.device_host) && comp.maint.drivers.is_empty() {
+    // The maintain mode's component neither: its first wave's delta is the rows its removals put back.
+    if !on_device_rounds && comp.maint.drivers.is_empty() {
         comp.form = {
             let _h = crate::code_rule_dsl::logic::lanes::prof::host("closure", "plan: recognize the form");
             forms::open(&comp)
         };
-        if comp.form.is_some() && comp.device_host {
-            // Its seeds were parsed for the device, without the CPU's indexes: parsed again with them, as a run the
-            // device refuses has them (`run`).
-            let symbols = Arc::clone(&comp.store.read().unwrap().syms);
-            let mut syms = Interner::for_loading(&symbols);
-            for (pi, js) in std::mem::take(&mut comp.seed_specs) {
-                comp.probes[pi].body = Body::Join(Box::new(join_rule(conn, &js, &mut syms)?));
-            }
-            syms.check()?;
-            comp.device = None;
-            // Never dropped silently: the profile names it (no device refusal goes unreported).
-            if let Some(dev) = solver() {
-                dev.refuse("a closure on the host, run in its closure form (decision 0098 §1)".to_owned());
-            }
-        }
     }
     // A negation of the component's own relation (a fork's tails, the design's S1: `!cls_early` in `cls_late`) is
     // sound only in the form that makes it whole first; waves would read it growing. Never run so. (A component with
@@ -3498,9 +3469,8 @@ pub fn run(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     // Decision 0113 §3 for the device joins: when the caller can wait for its level's wave, a stratum placed on the
     // device encodes its seed joins into the wave's one command buffer and returns `3`; the run after the wave
     // finishes them (`SolverDevice::resume`). A level's small strata so share one commit and one wait. A recursive one
-    // runs its rounds here. Not on the host (`device host`): its work runs as it is flushed, on this thread, so a wave
-    // shares no commit and no wait there.
-    if !seeded && !comp.device_host && comp.cut.is_none() && comp.device_wait.is_none() && crate::code_rule_dsl::logic::lanes::wave::can_wait()
+    // runs its rounds here.
+    if !seeded && comp.cut.is_none() && comp.device_wait.is_none() && crate::code_rule_dsl::logic::lanes::wave::can_wait()
         && let Some(dev) = solver()
         && let Some(plans) = comp.device.as_ref()
         && !plans.iter().any(|(_, p)| dev.reads_own(p))
@@ -3510,7 +3480,6 @@ pub fn run(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
             Body::Join(j) => (plan, &**j, comp.probes[*pi].head),
             Body::Sql(_) | Body::Unplanned => unreachable!("a device plan is a join's"),
         }).collect();
-        let _host = comp.device_host.then(rerail_accel::gpu::shared::on_host);
         let submitted = { let syms = symbols.read().unwrap(); let s = comp.store.read().unwrap(); dev.submit(&rules, &s, &syms) };
         if let Ok(Some(t)) = submitted {
             comp.device_wait = Some(t);
@@ -3588,8 +3557,6 @@ pub fn run(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         // wave's, and the CPU's waves go on from them.
         let mut handed_back = false;
         let on_device = resumed_on_device || tried && {
-            let _host = comp.device_host.then(rerail_accel::gpu::shared::on_host);
-            let host_rows = comp.device_host;
             let dev = dev.expect("a device");
             let plans = comp.device.as_ref().expect("device plans");
             let tp = Instant::now();
@@ -3647,7 +3614,6 @@ pub fn run(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                         // Its lots in the first order with them, at their places past `f`'s own.
                         let at = f.placed.len();
                         f.in_order.extend(d.in_order.drain(..).map(|(l, r)| (at + l, r)));
-                        f.host_placed |= host_rows && !d.placed.is_empty();
                         f.placed.append(&mut d.placed);
                         if d.map.is_some() {
                             debug_assert!(f.map.is_none(), "two folds' maps for one relation");
@@ -8624,6 +8590,7 @@ impl Sorted {
     }
 }
 impl crate::code_rule_dsl::facts::vtab::Source for Stored {
+    fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
     fn columns(&self) -> Vec<String> { self.columns.clone() }
     fn len(&self) -> usize { self.n.get().copied().unwrap_or(0) }
     fn estimated_matches(&self, c: usize, batch: bool) -> usize {
@@ -9326,7 +9293,7 @@ impl StepClock {
     /// By reference, the clock's box dropped by its holder after: under Relax a step clock moved out of its box
     /// (`end(self)` on a `Box<StepClock>`) was dropped again with the box, its `Vector`s freed twice (a segfault in
     /// `scratch::Stack::free`, the relational lab's first profiled class run).
-    fn end(&mut self, j: &JoinRule) {
+    fn end(&mut self, j: &JoinRule, by: &str) {
         use crate::code_rule_dsl::logic::profile;
         let outside = self.ticks.len() - 1;
         self.to(outside);
@@ -9341,6 +9308,15 @@ impl StepClock {
         if own_span == 0 || own_cpu <= 0.0 { return; }
         let ns = own_cpu * 1e9 / own_span as f64;
         for (k, c) in j.step_ns.iter().enumerate().take(self.ticks.len()) { c.add((self.own(k) * ns) as u64); }
+        // Each place's time as a stage of the run (`rerail_prof::stages`), by who ran the join (`by`: the walk or
+        // its class) and the step: a test's and a profile's measure of where a join's time goes.
+        let steps = j.steps.len();
+        let key = shape_key(j);
+        let names: Vec<&str> = key.split(" , ").collect();
+        for k in 0..self.ticks.len() {
+            let what = if k < steps { format!("{k} {}", names.get(k).copied().unwrap_or("?")) } else if k == steps { "head".into() } else { "outside".into() };
+            rerail_prof::add_time(format!("join step ({by}): [{key}] {what}"), std::time::Duration::from_nanos((self.own(k) * ns) as u64));
+        }
     }
 }
 
@@ -9891,11 +9867,9 @@ pub fn prefetch_joins(conn: &Connection, specs: &[Join]) -> Result<usize> {
 }
 
 /// Decision 0707: the indexes the joins `specs` probe their relations by, built on the device before the strata that
-/// run them (`SolverDevice::build_indexes`), as the device would compile them (`host`: its join programs the host's).
-/// How many it built; none with no device.
-pub fn prefetch_device_indexes(conn: &Connection, specs: &[Join], host: bool) -> Result<usize> {
+/// run them (`SolverDevice::build_indexes`), as the device would compile them. How many it built; none with no device.
+pub fn prefetch_device_indexes(conn: &Connection, specs: &[Join]) -> Result<usize> {
     let Some(dev) = solver().filter(|d| d.join_available()) else { return Ok(0) };
-    let _host = host.then(rerail_accel::gpu::shared::on_host);
     let symbols = symbols(conn)?;
     let mut syms = Interner::for_loading(&symbols);
     let plans: Vec<JoinPlan> = specs.iter().filter_map(|spec| {
@@ -10068,6 +10042,17 @@ fn walk_entry(e: &'static str) {
 
 #[allow(clippy::too_many_arguments)]
 fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
+                    paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limited: Option<&mut Limited>) -> Result<u64> {
+    // The join's thread CPU, the walk's or the class's (`SetfixCounts::join_ns`).
+    let (c0, runs0) = (thread_cpu(), j.class_runs.get());
+    let out = run_join_in_each_framed(j, head, store, syms, fresh, preset, collect, paired, each, limited);
+    let by = usize::from(j.class_runs.get() != runs0);
+    run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_join_in_each_framed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
                     paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limited: Option<&mut Limited>) -> Result<u64> {
     if join_frames() {
         let mut args = Some((syms, fresh, collect, each, limited));
@@ -11644,7 +11629,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let counts = w.counts.iter().map(|[a, b]| [a.get(), b.get()]).collect();
                     if let Some(f) = w.screen { f.record(&w.screening); }
                     // Its own thread's CPU, by step: added to the join's as it ends (the counts go by the walk's).
-                    if let Some(mut clock) = w.clock.take() { clock.end(j); }
+                    if let Some(mut clock) = w.clock.take() { clock.end(j, "walk"); }
                     drop(w);
                     let mut mine = if collecting { Fresh::default() } else { std::mem::take(&mut fresh[head]) };
                     let texts = syms.deferred.take().map_or_else(Vec::new, |d| d.texts);
@@ -11907,7 +11892,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         c.compare(j, cx.n, &counts, cx.work);
     }
     if let Some(f) = cx.screen { f.record(&cx.screening); }
-    if let Some(mut clock) = cx.clock.take() { clock.end(j); }
+    if let Some(mut clock) = cx.clock.take() { clock.end(j, "walk"); }
     scalars::explain(j,store);
     // Each passed-over row was read and tested against a hash set, as a probe is.
     if cx.skipped > 0 { charge(Unit::JoinRow, cx.skipped); j.passed_over.add(cx.skipped); }
@@ -13003,8 +12988,11 @@ pub struct SetfixCounts {
     pub class_funcs: std::sync::atomic::AtomicU64,
     /// Join-class reads and probes in place (`class_site`, decision 0724), by `CLASS_*`: views read in their source's
     /// block, through their tapes' directory, through their source's values; views' indexes grown; chunks of keys
-    /// searched in sorted runs as one merge; chunks of keys read from a block index's buckets.
-    pub class_in_place: [std::sync::atomic::AtomicU64; 6],
+    /// searched in sorted runs as one merge; chunks of keys read from a block index's buckets; chunks of whole keys
+    /// tested by a derived input's sorted hash.
+    pub class_in_place: [std::sync::atomic::AtomicU64; 7],
+    /// The thread CPU, in ns, of rule joins run by the walk (0) and by their class (1): a join's own measure.
+    pub join_ns: [std::sync::atomic::AtomicU64; 2],
 }
 
 /// `SetfixCounts::class_in_place`'s places.
@@ -13014,6 +13002,7 @@ pub const CLASS_VALUE: usize = 2;
 pub const CLASS_GROWN: usize = 3;
 pub const CLASS_MERGED: usize = 4;
 pub const CLASS_BUCKETS: usize = 5;
+pub const CLASS_HASHED: usize = 6;
 
 /// The run's `SetfixCounts`.
 #[inline]

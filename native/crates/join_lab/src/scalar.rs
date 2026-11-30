@@ -4,7 +4,7 @@
 //! compiled policy, its phases and its typing: the batch is made as the engine makes it by running the engine. So the
 //! capture's run (`run.txt`: its working directory, arguments and `RERAIL_` settings) is run again, linked into this
 //! binary (`join-lab rerun`, a process of its own, as each setting is read once at its first use), with the scalar
-//! joins on the host (`RERAIL_GPU=cpu`, `RERAIL_CPU_JOINS=scalar`), over the run's stores (the tape cache, the image
+//! joins on the host (`RERAIL_GPU=cpu`, `RERAIL_SETFIX_CLASS=off`: each rule by setfix's walk), over the run's stores (the tape cache, the image
 //! store) but a costs store of its own, one thread as the capture's run had, and its outputs in a directory of its own.
 //! Each stratum a captured launch ran is known in it by its identity across runs (`setfix::replay`), and its record
 //! (each relation's live rows and their digest) is held to the capture's (`strata.txt`). A launch is the same where
@@ -49,7 +49,7 @@ impl RunOf {
     /// own), a costs store of its own (the capture's run started from none), the scalar joins on the host, its strata
     /// replayed to `out`.
     fn env_for(&self, capture: &Path, out: &Path) -> Vec<(String, String)> {
-        const OFF: [&str; 6] = ["RERAIL_PROFILE", "RERAIL_JOIN_SHAPES", "RERAIL_COSTS", "RERAIL_GPU", "RERAIL_CPU_JOINS", "RERAIL_JOIN_REPLAY"];
+        const OFF: [&str; 6] = ["RERAIL_PROFILE", "RERAIL_JOIN_SHAPES", "RERAIL_COSTS", "RERAIL_GPU", "RERAIL_SETFIX_CLASS", "RERAIL_JOIN_REPLAY"];
         let mut env: Vec<(String, String)> = self.env.iter().filter(|(k, _)| !OFF.iter().any(|o| k.starts_with(o))).cloned().collect();
         if !env.iter().any(|(k, _)| k == "RERAIL_THREADS") {
             // As a capturing run has it (`rerail_context::threads`): its strata in one order.
@@ -59,7 +59,7 @@ impl RunOf {
         env.extend([
             ("RERAIL_COSTS".into(), path(out.join("costs.sqlite"))),
             ("RERAIL_GPU".into(), "cpu".into()),
-            ("RERAIL_CPU_JOINS".into(), "scalar".into()),
+            ("RERAIL_SETFIX_CLASS".into(), "off".into()),
             ("RERAIL_JOIN_REPLAY".into(), path(capture.to_path_buf())),
             ("RERAIL_JOIN_REPLAY_OUT".into(), path(out.join("replay.txt"))),
         ]);

@@ -104,6 +104,18 @@ enum Data<'a> {
     View(&'a View),
     Block(&'a View, Rc<crate::code_rule_dsl::facts::rows::InBlock>),
     Tape(&'a View, Rc<TapeRows>),
+    /// A view of a relation of setfix's own (`Derived`): its rows where they lie, its live rows' ids where it reads
+    /// some (`Derived`'s third).
+    Rel(&'a View, &'a FactRows, Option<&'a [u32]>),
+    /// A view of a held relation (`held::Held`): its rows where they lie, each column at its slot (a column not held
+    /// reads 0), read by its own code, no call a value through the source.
+    Held(&'a View, &'a super::held::Held),
+    /// A view of a relation of setfix's own that is itself a view of some of another's rows (a version's, `picked`):
+    /// its live rows' ids, then the inner view's rows' ids into its source, read where that one's lie (`inner`).
+    Through(&'a View, Option<&'a [u32]>, &'a View, Rc<Data<'a>>),
+    /// A view of a stored table (`Stored`): each of its columns one array, read where it lies (a column not read
+    /// reads 0).
+    Stored(&'a View, &'a super::Stored),
 }
 
 /// A view's rows read through its batch's directory (`dir_reads::Rows`), and what keeps the directory.
@@ -133,7 +145,30 @@ impl<'a> Data<'a> {
             counted(super::CLASS_TAPE);
             return Data::Tape(v, Rc::new(TapeRows { rows, _keep: h.keep }));
         }
+        // A relation of setfix's own read as a view: its rows where they lie.
+        if let Some(d) = v.src.as_any().and_then(|a| a.downcast_ref::<super::Derived>()) {
+            match &d.0.view {
+                None => {
+                    counted(super::CLASS_BLOCK);
+                    return Data::Rel(v, &d.0.rows, d.2.as_deref());
+                }
+                Some(inner) => return Data::Through(v, d.2.as_deref(), inner, Rc::new(Data::of_view(inner))),
+            }
+        }
+        if let Some(t) = v.src.as_any().and_then(|a| a.downcast_ref::<super::Stored>()) {
+            counted(super::CLASS_BLOCK);
+            return Data::Stored(v, t);
+        }
+        if let Some(h) = v.src.as_any().and_then(|a| a.downcast_ref::<super::held::Held>()) {
+            counted(super::CLASS_BLOCK);
+            return Data::Held(v, h);
+        }
         counted(super::CLASS_VALUE);
+        // Which sources (the source's own type's, where it names it: `as_any`) are still read a value a call (`RERAIL_PROF`): by their columns, and why.
+        crate::code_rule_dsl::prof::count_named_args(
+            format_args!("setfix class: view read by values ({}, any {}, {} rows, block {}, host view {}): {}", if v.whole() { "whole" } else { "filtered" }, v.src.as_any().is_some(), n, v.src.in_block().map_or("none".to_owned(), |b| b.rows.to_string()), v.src.host_view().map_or("none".to_owned(), |h| h.rows.to_string()), v.src.columns().join(",")),
+            1,
+        );
         Data::View(v)
     }
     /// Column `c` of the row at place `p`.
@@ -144,6 +179,13 @@ impl<'a> Data<'a> {
             Data::Block(v, b) => b.relation().get(p, v.cols[c]),
             // SAFETY: `p` a row of the view (its source's), its directory held.
             Data::Tape(v, t) => unsafe { t.rows.get(p, v.cols[c] as u32) },
+            Data::Rel(v, r, live) => r.get(live.map_or(p, |l| l[p as usize]), v.cols[c]),
+            Data::Through(v, live, inner, data) => {
+                let r = live.map_or(p, |l| l[p as usize]);
+                data.get(inner.ids().map_or(r, |ids| ids[r as usize]), v.cols[c])
+            }
+            Data::Stored(v, t) => t.col(v.cols[c]).get(p as usize).copied().unwrap_or(0),
+            Data::Held(v, h) => <super::held::Held as crate::code_rule_dsl::facts::vtab::Source>::value(h, p as usize, v.cols[c]),
             Data::View(v) => v.src.value(p as usize, v.cols[c]),
         }
     }
@@ -288,7 +330,7 @@ impl RelRows for Scanned<'_> {
             // A whole view's source's relation in a block: its column's rows read where they lie, a chunk at a time.
             (Data::Block(v, b), None) if v.whole() && !b.relation().continues() => b.relation().rows.read_range(v.cols[c], self.lo + at, out),
             // A view's rows by their places (a filtered view's, its source's rows `View::ids`), each read where it lies.
-            (Data::Block(v, _) | Data::Tape(v, _), _) => {
+            (Data::Block(v, _) | Data::Tape(v, _) | Data::Rel(v, ..) | Data::Held(v, _) | Data::Through(v, ..) | Data::Stored(v, _), _) => {
                 let of = v.ids();
                 for (k, o) in out.iter_mut().enumerate() {
                     let id = self.id(at + k as u32);
@@ -394,6 +436,12 @@ enum Form<'a> {
     /// A probe with no key whose rows a later comparison's range narrows: each row's those the walk's probe reads
     /// under the range (`cands::candidates`, `within`), a relation's own rows (no view's: `part_at`).
     Ranged(&'a JoinRule, &'a Store, &'a Src),
+    /// A membership test of a derived input's whole key by its sorted hash (`Csr::hashed`), as the walk's test
+    /// (`cands::test`, t50 step 5): the chunk's keys hashed a column at a time in the index's columns' order (each
+    /// its place among the probe's keys), their candidates found a word of keys at once (`candidates_word`), each
+    /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
+    /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
+    Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
     /// No index and no rows.
     None,
 }
@@ -505,7 +553,7 @@ impl Probed for Ordered<'_> {
     }
     #[inline(always)]
     fn exact(&self) -> bool {
-        matches!(self.form, Form::Tested(..))
+        matches!(self.form, Form::Tested(..) | Form::Hashed(..))
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         match &self.form {
@@ -629,6 +677,28 @@ impl Probed for Ordered<'_> {
                         false
                     });
                     self.push_ids(j as u16, &ids, spans);
+                }
+            }
+            Form::Hashed(hashed, at, cols) => {
+                counted(super::CLASS_HASHED);
+                let mut hs = [0u64; 64];
+                let mut out = [(0u32, 0u32); 64];
+                for w in (0..n).step_by(64) {
+                    let m = (n - w).min(64);
+                    for (t, h) in hs[..m].iter_mut().enumerate() {
+                        *h = super::sorted_hash::hash_key(at.iter().map(|&q| kv[q * CHUNK + w + t]));
+                    }
+                    let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
+                    hashed.candidates_word(&hs, live, &mut out);
+                    for t in 0..m {
+                        let j = w + t;
+                        let held = hashed.ids(out[t]).iter().any(|&id| {
+                            !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j])
+                        });
+                        if held {
+                            spans.push((j as u16, 0, 1));
+                        }
+                    }
                 }
             }
             Form::None => {}
@@ -1795,7 +1865,10 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         }
         (Src::In(rel, ix), _) => {
             let (rel, ix) = j.src_in(rel, ix);
-            if let Some(index) = ix.runs(rel) {
+            if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
+                let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
+                Form::Hashed(ix.hashed(rel), at, &ix.cols)
+            } else if let Some(index) = ix.runs(rel) {
                 let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
                 Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
             } else if ix.keyed {
@@ -2455,7 +2528,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
     }
     if let Some(k) = clock {
-        k.0.borrow_mut().end(j);
+        k.0.borrow_mut().end(j, "class");
     }
     // Profiled, its parts' lookups into the join's, each at the step it looks up for (`JoinRule::step_lookups`), as the
     // walk counts its own; and the parts that ran.
@@ -2691,8 +2764,8 @@ fn class_work(out: &[[u64; 2]], parts: &[Part<'_, SetfixSite>], spans: &[(usize,
     entered.iter().sum::<u64>() + out.last().map_or(0, |o| o[1])
 }
 
-/// How rules whose shape has a class run (`RERAIL_SETFIX_CLASS`), the run's setting: by the walk (`off`, the
-/// default), by their class (`on`), or both (`check`: the class's rows kept aside, the walk's offered, and the two
+/// How rules whose shape has a class run (`RERAIL_SETFIX_CLASS`), the run's setting: by their class (`on`, the
+/// default: decision 0724, the classes are the CPU's joins), by the walk (`off`, the join lab's reference), or both (`check`: the class's rows kept aside, the walk's offered, and the two
 /// compared: rows, rows made and counts).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
@@ -2706,9 +2779,9 @@ pub(super) fn mode() -> Mode {
         return m;
     }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_SETFIX_CLASS").as_deref() {
-        Ok("on") => Mode::On,
+        Ok("off") => Mode::Off,
         Ok("check") => Mode::Check,
-        _ => Mode::Off,
+        _ => Mode::On,
     })
 }
 
