@@ -454,7 +454,7 @@ fn level_batches(ex: &Executor, seed: u64, lanes: &str) {
             assert!(got.iter().all(|&(l, r)| (l as usize) < left.len() && (r as usize) < right.len()), "{lanes} lanes, batch {batch} join {i}: a pair past its sides ({} x {})", left.len(), right.len());
             let side = |s: &[i64]| rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(s));
             let want: Vec<(u32, u32)> = rerail_accel::cpu::join(&vec![side(left)].into(), &vec![side(right)].into(), None).iter().map(|&[l, r]| (l, r)).collect();
-            assert_eq!(got.len(), want.len(), "{lanes} lanes, batch {batch} join {i}: pairs");
+            assert_eq!(got.len(), want.len(), "{lanes} lanes, batch {batch} join {i}: pairs ({} x {} rows)", left.len(), right.len());
             assert!(got == want, "{lanes} lanes, batch {batch} join {i}: the host's pairs, in its order");
         }
     }

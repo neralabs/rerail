@@ -3,7 +3,7 @@
 // library's (`ukl/scan.h`, `ukl/radix.h`, decision 0440 step D); the sort's keys, runs and gather are
 // `join_sort.uglykl`, made per width; the probe's are written per key widths (`join.rs`).
 //
-// Every kernel runs threadgroups of 256 threads (`JOIN_TG`), a 1-D grid; it checks its own bounds. Its parameters are
+// Every kernel runs threadgroups of `JOIN_TG` threads (the device's barrier width: 256 unless it needs fewer), a 1-D grid; it checks its own bounds. Its parameters are
 // one `JoinP` (`a`): up to eight words and eight longs. Every loop's trip count follows from its inputs.
 
 #include <ukl/join_common.h>
@@ -48,7 +48,7 @@ UKL_INLINE void join_tg_span(UKL_LOCAL int64_t* L, UKL_LOCAL int64_t* H, uint32_
 {
   L[t] = lo; H[t] = hi;
   ukl_tg_barrier();
-  for (uint32_t s = 128u; s > 0u; s >>= 1) {
+  for (uint32_t s = JOIN_TG / 2u; s > 0u; s >>= 1) {
     if (t < s) { L[t] = L[t] < L[t + s] ? L[t] : L[t + s]; H[t] = H[t] > H[t + s] ? H[t] : H[t + s]; }
     ukl_tg_barrier();
   }
@@ -60,16 +60,16 @@ UKL_DEFINE_KERNEL(join, col_span,
                   RWBUFFER, int64_t,  part, "[2 * tiles]",
                   ROBUFFER, uint8_t,  far,  "[its far base's block]",
                   ARGS,     JoinP,    a,    ,
-                  SHARED,   int64_t,  L,    256,
-                  SHARED,   int64_t,  H,    256,
+                  SHARED,   int64_t,  L,    JOIN_TG,
+                  SHARED,   int64_t,  H,    JOIN_TG,
                   TGID0,    uint32_t, g,    ,
                   LID0,     uint32_t, t,    )
 {
   uint32_t n = a.p0;
   uint64_t at = (uint64_t)a.p1 | ((uint64_t)a.p2 << 32);
   int64_t lo = JOIN_MOST, hi = JOIN_LEAST;
-  for (uint32_t i = 0u; i < 4u; i++) {
-    uint32_t r = g * 1024u + i * 256u + t;
+  for (uint32_t i = 0u; i < JOIN_PER; i++) {
+    uint32_t r = g * JOIN_TILE + i * JOIN_TG + t;
     if (r >= n) break;
     int64_t v = col_value(src, far, at, a.p3, r);
     lo = v < lo ? v : lo;
@@ -84,13 +84,13 @@ UKL_DEFINE_KERNEL(join, col_base,
                   ROBUFFER, int64_t,  part, "[2 * a.p0]",
                   RWBUFFER, int64_t,  span, "[2]",
                   ARGS,     JoinP,    a,    ,
-                  SHARED,   int64_t,  L,    256,
-                  SHARED,   int64_t,  H,    256,
+                  SHARED,   int64_t,  L,    JOIN_TG,
+                  SHARED,   int64_t,  H,    JOIN_TG,
                   LID0,     uint32_t, t,    )
 {
   uint32_t groups = a.p0;
   int64_t lo = JOIN_MOST, hi = JOIN_LEAST;
-  for (uint32_t g = t; g < groups; g += 256u) {
+  for (uint32_t g = t; g < groups; g += JOIN_TG) {
     lo = part[2u * g] < lo ? part[2u * g] : lo;
     hi = part[2u * g + 1u] > hi ? part[2u * g + 1u] : hi;
   }
@@ -159,6 +159,10 @@ UKL_INLINE uint64_t ld(UKL_GLOBAL const uint8_t* p, uint32_t w, uint32_t i)
   return ((UKL_GLOBAL const uint64_t*)p)[i];
 }
 
+// A small sort's rows a thread, of at most 2,048 (8 at 256 threads; at most 64, the heads' bits).
+#define SORT_PER (2048u / JOIN_TG)
+UKL_STATIC_ASSERT(SORT_PER <= 64u, "sort_all: a thread's heads in 64 bits");
+
 // A threadgroup a small sort (at most 2,048 rows): a bitonic sort of the keys and their rows in threadgroup memory,
 // then the runs. The keys are offsets from `long`'s least (the runs' keys `^ 1 << 63`).
 UKL_DEFINE_KERNEL(join, sort_all,
@@ -173,7 +177,7 @@ UKL_DEFINE_KERNEL(join, sort_all,
 {
   UKL_GLOBAL const SortJob* j = &jobs[g];
   uint32_t n = j->n, m = j->m;
-  for (uint32_t i = t; i < m; i += 256u) {
+  for (uint32_t i = t; i < m; i += JOIN_TG) {
     bool live = i < n;
     K[i] = live ? j->c[0][i] : JOIN_MOST;
     I[i] = live ? (uint16_t)i : (uint16_t)0xFFFFu;
@@ -181,7 +185,7 @@ UKL_DEFINE_KERNEL(join, sort_all,
   ukl_tg_barrier();
   for (uint32_t size = 2u; size <= m; size <<= 1) {
     for (uint32_t stride = size >> 1; stride > 0u; stride >>= 1) {
-      for (uint32_t q = t; q < m / 2u; q += 256u) {
+      for (uint32_t q = t; q < m / 2u; q += JOIN_TG) {
         uint32_t lo = 2u * q - (q & (stride - 1u));
         uint32_t hi = lo + stride;
         bool up = (lo & size) == 0u;
@@ -193,23 +197,24 @@ UKL_DEFINE_KERNEL(join, sort_all,
       ukl_tg_barrier();
     }
   }
-  uint32_t i0 = t * 8u;
-  uint32_t mine = 0u, heads = 0u;
-  for (uint32_t q = 0u; q < 8u; q++) {
+  uint32_t i0 = t * SORT_PER;
+  uint32_t mine = 0u;
+  uint64_t heads = 0u;
+  for (uint32_t q = 0u; q < SORT_PER; q++) {
     uint32_t i = i0 + q;
     bool h = i < n && (i == 0u || K[i] != K[i - 1u]);
-    heads |= (uint32_t)h << q;
+    heads |= (uint64_t)h << q;
     mine += (uint32_t)h;
   }
   uint32_t total = 0u;
   uint32_t run = join_tg_prefix(mine, t, lane, part, &total __UKL_ARGS);
-  for (uint32_t q = 0u; q < 8u; q++) {
+  for (uint32_t q = 0u; q < SORT_PER; q++) {
     uint32_t i = i0 + q;
     if (i >= n) break;
     uint32_t pi = I[i];
     j->perm[i] = pi;
     for (uint32_t c = 1u; c < j->k; c++) j->o[c - 1u][i] = j->c[c][pi];
-    if ((heads >> q) & 1u) { j->starts[run] = i; j->rkeys[run] = (uint64_t)K[i] ^ 0x8000000000000000UL; run++; }
+    if ((heads >> q) & 1ul) { j->starts[run] = i; j->rkeys[run] = (uint64_t)K[i] ^ 0x8000000000000000UL; run++; }
   }
   if (t == JOIN_TG - 1u) {
     j->nruns[0] = total;
@@ -259,11 +264,11 @@ UKL_DEFINE_KERNEL(join, probe_all,
   UKL_GLOBAL const ProbeJob* j = &jobs[ex];
   uint32_t nl = j->nl;
   uint32_t runs = j->nruns[0];
-  uint32_t at = ez * 1024u + t * 4u;
-  uint32_t run[4];
-  uint32_t c[4];
+  uint32_t at = ez * JOIN_TILE + t * JOIN_PER;
+  uint32_t run[JOIN_PER];
+  uint32_t c[JOIN_PER];
   uint32_t mine = 0u;
-  for (uint32_t i = 0u; i < 4u; i++) {
+  for (uint32_t i = 0u; i < JOIN_PER; i++) {
     uint32_t r = at + i;
     c[i] = 0u;
     run[i] = 0xFFFFFFFFu;
@@ -289,7 +294,7 @@ UKL_DEFINE_KERNEL(join, probe_all,
   ukl_tg_barrier();
   if (place[1] == 0u) return;
   uint32_t o = place[0] + off;
-  for (uint32_t i = 0u; i < 4u; i++) {
+  for (uint32_t i = 0u; i < JOIN_PER; i++) {
     if (run[i] == 0xFFFFFFFFu) continue;
     uint32_t r = at + i;
     for (uint32_t q = j->starts[run[i]]; q < j->starts[run[i] + 1u]; q++) {

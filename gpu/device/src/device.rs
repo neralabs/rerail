@@ -92,6 +92,12 @@ pub fn simd_width() -> u32 {
     crate::shared::get().map_or(32, |s| s.device.simd_width())
 }
 
+/// The most threads one threadgroup barrier spans in the process's device's kernels shaped by it
+/// (`UKL_MAX_BARRIER_WIDTH`): the join kernels' threadgroup, a scan's and a radix tile's threads.
+pub fn max_barrier_width() -> u32 {
+    crate::shared::get().map_or(256, |s| s.device.max_barrier_width())
+}
+
 /// The most threads a threadgroup of the process's device can have.
 pub fn max_threadgroup() -> u32 {
     crate::shared::get().map_or(1024, |s| s.device.max_threadgroup())
@@ -207,6 +213,16 @@ impl Device {
         }
     }
 
+    /// The most threads one threadgroup barrier spans in its kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
+    /// OpenCL's as its SIMD groups need (`ClDevice::max_barrier_width`); 256 on every other backend, whose kernels are
+    /// built ahead for their target (CUDA's, Metal's) or are the CPU's.
+    pub fn max_barrier_width(&self) -> u32 {
+        match self {
+            Device::OpenCl(d) => d.max_barrier_width(),
+            _ => 256,
+        }
+    }
+
     /// The lanes of the device's SIMD groups, as its kernels are compiled (`UKL_SIMD_WIDTH`).
     pub fn simd_width(&self) -> u32 {
         match self {
@@ -258,13 +274,17 @@ impl Device {
     }
 
     /// Whether every buffer has a kernels' address (`Buffer::device_address`), memory wrapped in place too: every
-    /// backend's but OpenCL's.
+    /// backend's, OpenCL's where its opening's check passed (its addresses read by a kernel, `ClDevice::has_addresses`).
     pub fn has_addresses(&self) -> bool {
-        !matches!(self, Device::OpenCl(_))
+        match self {
+            Device::OpenCl(d) => d.has_addresses(),
+            _ => true,
+        }
     }
 
     /// Whether the buffers it allocates have a kernels' address (not memory wrapped in place): every backend's, and
-    /// OpenCL's where it has Intel's unified shared memory (`ClDevice::allocations_have_addresses`).
+    /// OpenCL's where its addresses are read by a kernel, or are Intel's unified shared memory's
+    /// (`ClDevice::allocations_have_addresses`).
     pub fn allocations_have_addresses(&self) -> bool {
         match self {
             Device::OpenCl(d) => d.allocations_have_addresses(),
@@ -385,8 +405,8 @@ impl Buffer {
 
     /// The kernels' address of the buffer's first byte, for a pointer that a buffer holds (a directory of tapes, a
     /// view's rows): Metal's GPU address, CUDA's device pointer, the host's on the CPU, an OpenCL host allocation's
-    /// (Intel's unified shared memory). `None` for other OpenCL buffers: memory wrapped in place, or a device without
-    /// it, whose kernels follow no pointer a buffer holds.
+    /// (Intel's unified shared memory), else the one a kernel reads (`ClBuffer::address`). `None` on an OpenCL
+    /// device whose opening's check failed, whose kernels follow no pointer a buffer holds.
     pub fn device_address(&self) -> Option<u64> {
         match self {
             Buffer::Native(b) => native::device_address(b),
@@ -1087,6 +1107,10 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             let buffer = Buffer::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? });
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
+        // OpenCL where its kernels read a wrap's address (`Device::has_addresses`): the host's pages wrapped, as
+        // macOS 15's Metal's are, each `map` a larger wrap at another address. Before, a fixed allocation of its first
+        // bytes: a program's arena past them could only run again.
+        Device::OpenCl(d) if d.has_addresses() => wrapped(),
         _ => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
     }
 }
@@ -1107,11 +1131,13 @@ impl Reserved {
     }
 
     /// Whether `map` grows it at its address: Metal's sparse buffer, the CPU backend's pages, CUDA's host memory at
-    /// the host's address. A wrapped reservation on Metal grows at another address (each `map` a new wrap), so what
-    /// holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
+    /// the host's address, OpenCL's where its kernels follow the host's addresses. A wrapped reservation on Metal or
+    /// another OpenCL device grows at another address (each `map` a new wrap, whose address its own: OpenCL's read by a
+    /// kernel), so what holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
     pub fn grows_in_place(&self) -> bool {
         match &self.kind {
             ReservedKind::Fixed(_) => false,
+            ReservedKind::Wrapped(_, Device::OpenCl(d), _) => d.host_addresses(),
             ReservedKind::Wrapped(..) => !cfg!(target_os = "macos"),
             _ => true,
         }
