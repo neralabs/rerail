@@ -1057,6 +1057,7 @@ pub struct Join<T>(core::marker::PhantomData<T>);
 macro_rules! join {
     ($src:ident $(, $step:ident)*) => {
         #[allow(non_snake_case)]
+        #[allow(clippy::too_many_arguments, reason = "a chain's parts' setups, one argument a part: the class is its chain")]
         impl<$src, $($step),*> Join<($src, $($step,)*)> {
             /// The class's work over `S` slots: every chunk of its source through its steps, in one loop a step.
             pub fn run<const S: usize>($src: &<$src as Source<S>>::Setup<'_>, $($step: &<$step as Step<S>>::Setup<'_>),*)

@@ -562,7 +562,7 @@ impl<const S: usize> Step<S> for MadeText {
                 // SAFETY: as the read's.
                 unsafe { rerail_ukl_rust::join_program::keep_text(vc, fns, sym as u32, buf) };
             }
-            c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
+            c.cols[s.to][r] = s.book.borrow_mut().made(buf);
         }
         next(c);
     }
@@ -661,7 +661,7 @@ impl<const S: usize> Step<S> for TextTest {
                             Some(false)
                         }
                         0 => {
-                            let passes = s.test.accepts(&x);
+                            let passes = s.test.accepts(x);
                             // SAFETY: as the read's.
                             unsafe { rerail_ukl_rust::join_program::keep_verdict(vc, test, id, if passes { 2 } else { 1 }) };
                             Some(passes)
@@ -673,7 +673,7 @@ impl<const S: usize> Step<S> for TextTest {
                     s.unheld.set(s.unheld.get() + 1);
                     s.verdict.then_some(false)
                 }
-                _ => Some(s.test.accepts(&x)),
+                _ => Some(s.test.accepts(x)),
             };
             if is != Some(s.want) {
                 c.live[r / 64] &= !(1 << (r % 64));
@@ -726,7 +726,7 @@ impl<const S: usize> Step<S> for TextOp {
                 flagged |= s.host && x.contains(&0x1f);
                 x.split(|&b| b == 0x1f).any(one)
             } else {
-                one(&x)
+                one(x)
             };
             if flagged {
                 s.unheld.set(s.unheld.get() + 1);

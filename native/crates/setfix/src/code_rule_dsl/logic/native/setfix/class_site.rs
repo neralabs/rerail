@@ -25,7 +25,7 @@ use super::*;
 use rerail_join_classes::chunk::{CHUNK, Chunk};
 use rerail_join_classes::class::{Part, SLOTS};
 use rerail_join_classes::few::Few;
-use rerail_join_classes::parts::{EmitSetup, FilterSetup, KEYS, Keys, MapSetup, Pairs, ProbeSetup, SCAN_COLS, STEPS_MOST, ScanSetup, Val};
+use rerail_join_classes::parts::{AggSetup, EmitSetup, FilterSetup, KEYS, Keys, MapSetup, Pairs, ProbeSetup, SCAN_COLS, STEPS_MOST, ScanSetup, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as From};
 use rerail_join_classes::site::Site;
 use rerail_join_classes::view::{ViewSetup, WKey, WitnessSetup};
@@ -449,6 +449,8 @@ enum Kind {
     ViewJoin,
     ViewSemi,
     ViewAnti,
+    /// An aggregate (`Step::Scalar`): each binding's matches folded where they lie, its value bound or tested.
+    Agg,
     /// The rest of the body as one witness per binding (`residence::witness_at`, the device's own choice): its first
     /// atom's matches, each kept where its probes after hold, until one does.
     Witness,
@@ -468,6 +470,7 @@ impl Kind {
             Kind::ViewSemi => "ViewSemi",
             Kind::ViewAnti => "ViewAnti",
             Kind::Witness => "Witness",
+            Kind::Agg => "Agg",
         }
     }
 }
@@ -535,6 +538,22 @@ pub(super) fn plan(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String>
         Some(_) if !cut => Err("a witness, its rows collected".to_owned()),
         _ => Ok(p),
     });
+    // A bound sum past 64 bits is held exact by the walk until a step or the head reads it (then an error): its
+    // class's fold, which drops the binding and errs, is the walk's where the next reads it at once.
+    let p = p.and_then(|p| {
+        let held = p.parts.iter().find(|pp| {
+            let Step::Scalar { kind, out, bind: true, .. } = &j.steps[pp.step] else { return false };
+            let read_next = match j.steps.get(pp.step + 1) {
+                Some(next) => next.observes(*out),
+                None => j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == *out) || matches!(*t, Term::Cat(a, b) if a == *out || b == *out)),
+            };
+            *kind == crate::code_rule_dsl::logic::analysis::scalars::Kind::Sum && !read_next
+        });
+        match held {
+            Some(_) => Err("a bound sum read past the next step".to_owned()),
+            None => Ok(p),
+        }
+    });
     #[cfg(test)]
     if let Err(why) = &p && !why.starts_with(rerail_join_classes::class::UNBUILT) {
         PLANNED.lock().unwrap().insert(format!("unfit {why}"));
@@ -596,6 +615,15 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
                 } else {
                     Kind::Probe
                 }
+            }
+            // An aggregate, as the device's stage folds it: of keys (at most a record's), not first, unbounded
+            // (decision 0511), a count, sum, least or most.
+            Step::Scalar { keys, tests, kind, bound, .. } => {
+                use crate::code_rule_dsl::logic::analysis::scalars::Kind as K;
+                if i == 0 || keys.is_empty() || bound.is_some() || keys.len() + 3 > KEYS || tests.len() > 8 || !matches!(kind, K::Count | K::Sum | K::Min | K::Max) {
+                    return Err(format!("a step {}", shape_token(st)));
+                }
+                Kind::Agg
             }
             Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } | Step::Let { .. } => {
                 if i == 0 {
@@ -767,6 +795,11 @@ fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &JoinRule, b
     for (part, pp) in parts.iter_mut().zip(&plan.parts) {
         let st = &j.steps[pp.step];
         match (part, st) {
+            (Part::Agg(a), Step::Scalar { keys, .. }) => {
+                for (x, y) in a.probe.keys.iter_mut().zip(&probe_keys(keys, None, bound)) {
+                    x.0 = y.0;
+                }
+            }
             (Part::Probe(s) | Part::Semi(s) | Part::Anti(s), Step::Atom { keys, .. }) => {
                 let keys = probe_keys(keys, s.order.range, bound);
                 for (x, y) in s.keys.iter_mut().zip(&keys) {
@@ -839,6 +872,8 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         .iter()
         .enumerate()
         .map(|(i, st)| match st {
+            // An aggregate's probe: no range (the walk's fold reads every match).
+            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), pairs: None }),
             Step::Atom { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: if i == 1 && paired.is_some() { None } else { j.ranges.get(i).copied().flatten() }, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), pairs: (i == 1 && paired.is_some()).then(Default::default) }),
             _ => None,
         })
@@ -913,6 +948,27 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                         Kind::Semi => Part::Semi(s),
                         _ => Part::Anti(s),
                     }
+                }
+                (Step::Scalar { src, keys, tests, col, kind, out, bind, .. }, Kind::Agg) => {
+                    use crate::code_rule_dsl::logic::analysis::scalars::Kind as K;
+                    let o = orders[i].as_ref().expect("an aggregate's order");
+                    let keys = probe_keys(keys, None, &bound);
+                    let (mut cols, p) = prog(&[], tests, keys.len());
+                    // The folded column, read after the keys' and the tests' (`ProbeSetup::at`).
+                    let col = col.map(|c| {
+                        keys.len()
+                            + cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+                                cols.push(c);
+                                cols.len() - 1
+                            })
+                    });
+                    let kind = match kind {
+                        K::Count => 0,
+                        K::Sum => 1,
+                        K::Min => 2,
+                        _ => 3,
+                    };
+                    Part::Agg(AggSetup { probe: ProbeSetup::new(Held::of(candidates_of_src(j, src, store).0), o, &keys, &cols, p), kind, col, bind: *bind, slot: *out, over: Default::default() })
                 }
                 (Step::Eq { a, b }, _) => Part::Filter(compare(*a, *b, 0, &bound)),
                 (Step::Ne { a, b }, _) => Part::Filter(compare(*a, *b, 1, &bound)),
@@ -1028,6 +1084,11 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             }
             work += step_counts(plan, &parts, &counts, &mut seen, &mut walk_counts);
             at += w;
+            // A sum past 64 bits: the walk's error, where its binding is read (`plan`).
+            if parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) {
+                let mut o = sink.out.borrow_mut();
+                o.error.get_or_insert_with(|| super::super::aggregation::sum_value(i128::from(i64::MAX) + 1).expect_err("a sum past 64 bits"));
+            }
             if sink.out.borrow().error.is_some() {
                 stop = true;
                 break;
@@ -1266,7 +1327,6 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
         let mut counts = Vec::new();
         let mut e: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)> = Some((ys, &mut logging));
         let ran = run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), None, &mut e, None, &mut None, None, Some(&mut counts));
-        drop(e);
         let n = match ran {
             Ok(n) => n,
             Err(e) => return Some(Err(e)),

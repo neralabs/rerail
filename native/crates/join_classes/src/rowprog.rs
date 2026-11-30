@@ -185,7 +185,7 @@ impl RowProg<'_> {
         }
         // A word of matches at a time: each operation's bit of each of them (a pass an operation, its compare a lane
         // a match), then their passed counts and their last bits.
-        for k in 0..words {
+        for (k, kw) in keep[..words].iter_mut().enumerate() {
             let n = 64.min(m - k * 64);
             let mut v = [0u64; 64];
             for (x, o) in self.ops.iter().enumerate() {
@@ -225,9 +225,9 @@ impl RowProg<'_> {
                 v[..n].iter().enumerate().fold(0u64, |out, (i, vi)| out | ((vi >> (b & 63)) & 1) << i)
             };
             for (q, &bit) in self.passed.iter().enumerate() {
-                passed[1 + q] += u64::from((keep[k] & bits(bit)).count_ones());
+                passed[1 + q] += u64::from((*kw & bits(bit)).count_ones());
             }
-            keep[k] &= bits(self.last);
+            *kw &= bits(self.last);
         }
     }
 

@@ -545,6 +545,12 @@ fn spec<'a>(d: &[Desc<'a>], k: usize, out: &[usize], forms: bool, last: Last) ->
                 }
                 Spec::Scan { cols, prog }
             }
+            // A first join keyed by its run's bindings (its input table's slots; setfix's preset ones): a scan of each
+            // binding's rows as its shape is named (`form_names`), which no part reads at the program's site.
+            JOIN if k == 0 && forms => {
+                let (cols, prog) = row_prog(s, &[], true).map_err(at)?;
+                Spec::Scan { cols, prog }
+            }
             JOIN | SEMI | ANTI if s.nkeys == 0 || k == 0 => return Err(at("a probe of no keys, or first".into())),
             JOIN | SEMI | ANTI => {
                 let keys = (0..s.nkeys.min(8) as usize).map(|i| Ok((key(s, i)?, s.key_rcol[i] as usize))).collect::<Result<Few<_, KEYS>, String>>().map_err(at)?;
