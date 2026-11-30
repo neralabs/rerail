@@ -5,15 +5,17 @@
 .scope include "packs/**/*.py", "native/src/**/*.py"
 .scope exclude "packs/*/upstream/**", "**/fixtures/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.py"
 // rerail-generator-placement for Python scripts (the JavaScript policy, rerail-generator-placement.rerail, says
-// why). A write is reported at the call:
+// why). A write is reported at the call; the receiver may be any expression, parenthesised ones included:
 //   Path(out).write_text(text); shutil.copy(a, b)        GENERATOR_BESIDE_OUTPUT
+//   (Path(__file__).parent / "out.json").write_text(t)   GENERATOR_BESIDE_OUTPUT
 //   open(out, "w"); io.open(out, mode="ab")              GENERATOR_BESIDE_OUTPUT (a mode that writes: w, a or x)
 //   open(path); path.open("rb")                          not reported
 
 .violation GENERATOR_BESIDE_OUTPUT(at: node) "If what it writes is committed, move this script to scripts/generate/<area>/, re-root its paths and imports, and add its row to scripts/generate/README.md. Leave temporary output."
-GENERATOR_BESIDE_OUTPUT(c) :- kind(c, "call"), field(c, "function", f),
-    glob("{**.write_text,**.write_bytes,shutil.{copy,copy2,copyfile,copytree,move}}", f).
-GENERATOR_BESIDE_OUTPUT(c) :- kind(c, "call"), field(c, "function", f), glob("{open,io.open,codecs.open,**.open}", f),
+GENERATOR_BESIDE_OUTPUT(c) :- kind(c, "call"), field(c, "function", f), text(f, t),
+    (suffix(".write_text", t) ; suffix(".write_bytes", t) ; glob("shutil.{copy,copy2,copyfile,copytree,move}", t)).
+GENERATOR_BESIDE_OUTPUT(c) :- kind(c, "call"), field(c, "function", f), text(f, t),
+    (glob("{open,io.open,codecs.open}", t) ; suffix(".open", t)),
     field(c, "arguments", args), child(args, a, _), write_mode(a).
 
 // write_mode(a): an argument that opens for writing: a string mode with w, a or x (one prefix letter at most),
@@ -31,11 +33,15 @@ write_mode(a) :- kind(a, "keyword_argument"), match("mode\\s*=\\s*[rRbB]?['\"][r
         with open(out, "w") as f:
             f.write(text)
         log = io.open(out, mode="ab")
+        (Path(__file__).parent / "python_builtins.json").write_text(json.dumps(table, indent=1) + "\n")
+        (Path(__file__).parent / "out.bin").open("wb")
         ```
     .expect GENERATOR_BESIDE_OUTPUT at "packs/python/candidates/build.py":3
     .expect GENERATOR_BESIDE_OUTPUT at "packs/python/candidates/build.py":4
     .expect GENERATOR_BESIDE_OUTPUT at "packs/python/candidates/build.py":5
     .expect GENERATOR_BESIDE_OUTPUT at "packs/python/candidates/build.py":7
+    .expect GENERATOR_BESIDE_OUTPUT at "packs/python/candidates/build.py":8
+    .expect GENERATOR_BESIDE_OUTPUT at "packs/python/candidates/build.py":9
 .end
 
 .test reads_and_tests_pass exactly
