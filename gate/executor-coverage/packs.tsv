@@ -46,6 +46,7 @@
 2	text test iprefix: a bound pattern	not on the device: refused: the text test @iprefix of a pattern that is not a constant has no device form	javascript 1, react 1
 2	text test isuffix: a bound pattern	not on the device: refused: the text test @isuffix of a pattern that is not a constant has no device form	python 1, rerail 1
 1	aggregate product	not native: sqlite: aggregate product (the native engine declined: rule #0000: $c = product $v : { p($a, $v) } has no native step)	lib 1
+1	function @git_has/2	not on the device: no computed term	postgres-migrations 1
 1	function @glob_sub/3	not on the device: no computed term	lib 1
 1	function @is_cased_lowercase/1	not on the device: no computed term	lib 1
 1	function @is_cased_uppercase/1	not on the device: no computed term	lib 1

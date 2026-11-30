@@ -18,6 +18,7 @@ import {
   type RrDescription,
   type RuleMode,
 } from "../src/engine/index.js";
+import { isolatedGitEnv, ProcessCommandRunner, runChecked, type CommandRunner } from "./process.js";
 
 /** One example of a rule written in `.rerail`: its own file, and the other files of its repository. */
 export interface RerailExample {
@@ -147,10 +148,15 @@ function inScope(documents: readonly RerailDescription[], path: string): boolean
 /**
  * The example's repository written to a new folder: its own file and the files `with` names. pack.json's schema
  * already refuses a path that leaves it; one that would is refused here too, and nothing is written outside it.
+ *
+ * The folder is a Git repository with one empty commit, and the example's files stay untracked, as a session's new
+ * files are. A rule that reads `git_rev` (a migration rule asks which migrations have not run yet) is withheld where no
+ * repository is readable, so without it such a rule's caught example could never fire.
  */
-function writeCorpus(path: string, example: RerailExample): string {
+async function writeCorpus(path: string, example: RerailExample, runner: CommandRunner): Promise<string> {
   const root = mkdtempSync(join(tmpdir(), "rerail-pack-example-"));
   try {
+    await initEmptyRepository(root, runner);
     for (const file of [{ path, text: example.text }, ...(example.with ?? [])]) {
       const target = resolve(root, file.path);
       const inside = relative(root, target);
@@ -166,11 +172,30 @@ function writeCorpus(path: string, example: RerailExample): string {
 }
 
 /**
+ * `git init` and one empty commit in `root`, the same every time: no user or system config, no hooks, a fixed author
+ * and date, and none of the variables (a hook's `GIT_DIR`, …) that would point Git at another repository.
+ */
+async function initEmptyRepository(root: string, runner: CommandRunner): Promise<void> {
+  const date = "2000-01-01T00:00:00Z";
+  const env = isolatedGitEnv({
+    GIT_AUTHOR_NAME: "rerail",
+    GIT_AUTHOR_EMAIL: "rerail@example.invalid",
+    GIT_AUTHOR_DATE: date,
+    GIT_COMMITTER_NAME: "rerail",
+    GIT_COMMITTER_EMAIL: "rerail@example.invalid",
+    GIT_COMMITTER_DATE: date,
+  });
+  const git = (...args: string[]): Promise<string> => runChecked(runner, ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: root, env });
+  await git("init", "-q", "-b", "main");
+  await git("commit", "-q", "--allow-empty", "-m", "example base");
+}
+
+/**
  * The codes of the rule's findings on `path` in the example's repository, every document of the rule (`documents`) run
  * over it, or why the run gave none to judge.
  */
-async function findingsOn(documents: readonly [RerailDescription, ...RerailDescription[]], path: string, example: RerailExample): Promise<{ codes: string[] } | { failure: string }> {
-  const root = writeCorpus(path, example);
+async function findingsOn(documents: readonly [RerailDescription, ...RerailDescription[]], path: string, example: RerailExample, runner: CommandRunner): Promise<{ codes: string[] } | { failure: string }> {
+  const root = await writeCorpus(path, example, runner);
   try {
     const outcome = await runRerailPolicies({ root, policies: documents.map(document => document.path) });
     if (outcome.status === "failed") return { failure: `the run failed: ${outcome.message}` };
@@ -199,11 +224,11 @@ interface ExampleRule {
 }
 
 /** Check 3 on one example of a `.rerail` rule that reads files: in scope, run, and judged on its own file only. */
-async function fileExampleFailures({ id, documents, codes }: ExampleRule, side: "caught" | "passes", example: RerailExample): Promise<string[]> {
+async function fileExampleFailures({ id, documents, codes }: ExampleRule, side: "caught" | "passes", example: RerailExample, runner: CommandRunner): Promise<string[]> {
   const path = example.path;
   if (path === undefined) return [`${id}: the ${side} example has no path`];
   if (!inScope(documents, path)) return [`${id}: the ${side} example's path ${path} is outside the rule's scope`];
-  const found = await findingsOn(documents, path, example);
+  const found = await findingsOn(documents, path, example, runner);
   return "failure" in found ? [`${id}: the ${side} example (${path}): ${found.failure}`] : judged(id, codes, side, path, found.codes);
 }
 
@@ -223,12 +248,19 @@ async function toolCallExampleFailures({ id, documents, codes }: ExampleRule, si
  * Check 3 on a `.rerail` rule's example pair, each run through the `.rerail` runner with every document of the rule
  * (`documents`: its document, then its parts): one that reads files on a repository of the example's own file (and the
  * files `with` names), one that reads tool calls at the call the example is. The caught example gives a finding of
- * this rule, on its file or at its call, with one of its codes, and the passes example none.
+ * this rule, on its file or at its call, with one of its codes, and the passes example none. Git, which makes each
+ * repository, runs through `runner`.
  */
-export async function rerailExamplePairFailures(id: string, documents: readonly [RerailDescription, ...RerailDescription[]], examples: Record<"caught" | "passes", RerailExample>): Promise<string[]> {
+export async function rerailExamplePairFailures(
+  id: string,
+  documents: readonly [RerailDescription, ...RerailDescription[]],
+  examples: Record<"caught" | "passes", RerailExample>,
+  runner: CommandRunner = new ProcessCommandRunner(),
+): Promise<string[]> {
   const rule = { id, documents, codes: [...new Set(documents.flatMap(document => document.codes))] };
-  const failures = documents[0].scope.toolCalls ? toolCallExampleFailures : fileExampleFailures;
-  return [...await failures(rule, "caught", examples.caught), ...await failures(rule, "passes", examples.passes)];
+  const one = (side: "caught" | "passes"): Promise<string[]> =>
+    documents[0].scope.toolCalls ? toolCallExampleFailures(rule, side, examples[side]) : fileExampleFailures(rule, side, examples[side], runner);
+  return [...await one("caught"), ...await one("passes")];
 }
 
 /** Check 3 on a `.rerail` rule file's own `.test` blocks, each run by the engine (`rerail rules test <file>`): every one passes. */

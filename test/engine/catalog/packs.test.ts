@@ -1217,7 +1217,7 @@ describe("the core range the release writes", () => {
 
   // Every pack that ships code rules ships them in .rerail, so each is due; none ships a JSON rule, so no ast rule key holds one back.
   it("is due for the packs holding a rule off, shipping a rule in a language or with an ast rule key added since, shipping a .rerail rule, or giving rules dimensions", () => {
-    const shipping = ["blade", "complexity", "django", "javascript", "next", "node", "php", "python", "react", "rerail", "rust", "sql", "typescript", "vue"];
+    const shipping = ["blade", "complexity", "django", "javascript", "next", "node", "php", "postgres-migrations", "prisma", "python", "react", "rerail", "rust", "sql", "tanstack-query", "typescript", "vue"];
     expect(floors.map(({ id }) => id)).toEqual(shipping);
     expect(floors.filter(({ rerail }) => rerail.length > 0).map(({ id }) => id)).toEqual(shipping);
     expect(floors.filter(({ ruleKeys }) => ruleKeys.length > 0).map(({ id, ruleKeys }) => [id, ruleKeys])).toEqual([]);

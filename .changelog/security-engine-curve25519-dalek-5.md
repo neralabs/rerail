@@ -1,0 +1,1 @@
+The engine's Ed25519 check, `.rerail`'s `@ed25519_ok`, moves to `curve25519-dalek` 5.1.0, which closes RUSTSEC-2026-0620: a scalar multiplication bug in its AVX-512 backend. Rerail's builds never compiled that backend, so earlier versions checked signatures correctly too.
