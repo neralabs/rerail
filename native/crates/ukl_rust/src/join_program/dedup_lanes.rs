@@ -128,14 +128,32 @@ pub(super) unsafe fn set_put(m: *mut u32, codec: u32, mask: u32, mut a: u32, w0:
     }
 }
 
-/// A row placed in map `m`: row `id` of row hash `(lo, hi)` (`SET_IDFP`), or packed key `k` of row hash `(lo, _)`.
+/// A row's home place in a set's map of `mask + 1` places (a power of two): its row hash's high half's top bits, for
+/// every codec. A map is so in its rows' hash order: a split's part (`dedup::SplitAt::part`, the same half's top bits)
+/// probes one run of its places, its shard (decision 0747, step 4: `Sharded`), and a growth keeps each row's order.
 #[inline(always)]
-pub(super) unsafe fn set_place_row(m: *mut u32, codec: u32, mask: u32, id: u32, k: u64, lo: u32, hi: u32) {
+pub(super) fn set_home(hi: u32, mask: u32) -> u32 {
+    if mask == 0 { 0 } else { hi >> mask.leading_zeros() }
+}
+
+/// `set_home` in lanes.
+#[inline(always)]
+fn set_home_lanes<const N: usize>(hi: R<N>, mask: u32) -> R<N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    if mask == 0 { sr(0) } else { hi >> sr(mask.leading_zeros()) }
+}
+
+/// A row placed in map `m`: row `id` (`SET_IDFP`) or packed key `k`, of row hash `(_, hi)`, from its home
+/// (`set_home`).
+#[inline(always)]
+pub(super) unsafe fn set_place_row(m: *mut u32, codec: u32, mask: u32, id: u32, k: u64, _lo: u32, hi: u32) {
     if codec == SET_IDFP {
-        set_put(m, codec, mask, hi & mask, id + 1, hi);
+        set_put(m, codec, mask, set_home(hi, mask), id + 1, hi);
     } else {
         let (a, b) = packed_words(codec, k);
-        set_put(m, codec, mask, lo & mask, a, b);
+        set_put(m, codec, mask, set_home(hi, mask), a, b);
     }
 }
 
@@ -240,7 +258,7 @@ where
             let a = k.cast::<u32>() | sr(if codec == SET_P32 { SET_HIGH } else { 0 });
             let b = (k >> U::splat(32)).cast::<u32>() | sr(SET_HIGH);
             let (sw, claim) = (slot_words(codec), u32::from(codec == SET_P64));
-            let (mut at, mut go, mut held) = (self.h & sr(d.hmask), on, Mask::splat(false));
+            let (mut at, mut go, mut held) = (set_home_lanes(self.fp, d.hmask), on, Mask::splat(false));
             for _ in 0..=d.hmask {
                 if !go.any() {
                     break;
@@ -259,7 +277,7 @@ where
             return held;
         }
         let rd = rel.wrapping_add(d.r_at as usize);
-        let (mut at, mut go, mut held) = (self.fp & sr(d.hmask), on, Mask::splat(false));
+        let (mut at, mut go, mut held) = (set_home_lanes(self.fp, d.hmask), on, Mask::splat(false));
         for _ in 0..=d.hmask {
             if !go.any() {
                 break;

@@ -2314,16 +2314,23 @@ UKL_INLINE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE u
     P[d->places + x] = NONE;
 }
 
+// A row's home place in a set's map of `mask + 1` places (a power of two): its row hash's high half's top bits, for
+// every codec (`dedup_lanes::set_home`): a map in its rows' hash order, a split's part's homes one run of its places.
+UKL_INLINE uint32_t set_home(uint32_t hi, uint32_t mask)
+{
+    return mask == 0u ? 0u : hi >> (ukl_clz64((uint64_t)mask) - 32u);
+}
+
 // Whether the relation holds row `x` (`Dedup::seen`): its map's place for the row, and on, until an empty one (`SET_*`):
 // a packed key compared whole; an IdFp's row read only where its fingerprint is the row's. Its hash as its claim kept
 // it (`P`).
 UKL_INLINE bool dedup_held(Longs T, JSPACE const uint32_t* P, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x)
 {
     JSPACE const uint32_t* M = (JSPACE const uint32_t*)(HB + d->h_at);
-    uint32_t codec = dedup_codec(d), lo = P[2u * d->places + x], fp = P[3u * d->places + x];
+    uint32_t codec = dedup_codec(d), fp = P[3u * d->places + x];
     if (codec != SET_IDFP) {
         uint64_t k = set_pack(d, T, hk, x);
-        uint32_t a = (uint32_t)k | (codec == SET_P32 ? SET_HIGH : 0u), b = (uint32_t)(k >> 32) | SET_HIGH, at = lo & d->hmask;
+        uint32_t a = (uint32_t)k | (codec == SET_P32 ? SET_HIGH : 0u), b = (uint32_t)(k >> 32) | SET_HIGH, at = set_home(fp, d->hmask);
         for (uint32_t i = 0; i <= d->hmask; i++) {
             uint32_t w = codec == SET_P32 ? M[at] : M[2u * at + 1u];
             if (w == 0u) return false;
@@ -2332,7 +2339,7 @@ UKL_INLINE bool dedup_held(Longs T, JSPACE const uint32_t* P, JSPACE const uint8
         }
         return false;
     }
-    uint32_t at = fp & d->hmask;
+    uint32_t at = set_home(fp, d->hmask);
     for (uint32_t k = 0; k <= d->hmask; k++) {
         uint32_t r = M[2u * at];
         if (r == 0u) return false;
@@ -2364,8 +2371,8 @@ UKL_INLINE void set_put(JSPACE uint32_t* M, uint32_t codec, uint32_t mask, uint3
 // A row placed in map `M`: row `id` of row hash `h` (`SET_IDFP`), or packed key `k` of row hash `h`.
 UKL_INLINE void set_place_row(JSPACE uint32_t* M, uint32_t codec, uint32_t mask, uint32_t id, uint64_t k, uint64_t h)
 {
-    if (codec == SET_IDFP) set_put(M, codec, mask, fingerprint(h) & mask, id + 1u, fingerprint(h));
-    else set_put(M, codec, mask, (uint32_t)h & mask, (uint32_t)k | (codec == SET_P32 ? SET_HIGH : 0u), (uint32_t)(k >> 32) | SET_HIGH);
+    if (codec == SET_IDFP) set_put(M, codec, mask, set_home(fingerprint(h), mask), id + 1u, fingerprint(h));
+    else set_put(M, codec, mask, set_home(fingerprint(h), mask), (uint32_t)k | (codec == SET_P32 ? SET_HIGH : 0u), (uint32_t)(k >> 32) | SET_HIGH);
 }
 
 // Row `id` of the relation placed in its map (`Dedup::seen`): a new row, so a place of its own, from its hash as its
@@ -2735,9 +2742,9 @@ UKL_INLINE void lat_rehash_one(JSPACE const uint8_t* R, Longs L, JSPACE const ui
         JSPACE const uint32_t* O = (JSPACE const uint32_t*)(OB + p.h0_at);
         uint32_t codec = p.level, w = set_slot(codec), a = O[w * s], b = w == 2u ? O[w * s + 1u] : 0u;
         if ((codec == SET_P64 ? b : a) == 0u) return;
-        uint32_t at = codec == SET_IDFP ? b
-            : (uint32_t)set_key_bits_hash(codec == SET_P32 ? (uint64_t)(a & ~SET_HIGH) : ((uint64_t)a | ((uint64_t)(b & ~SET_HIGH) << 32)));
-        set_put((JSPACE uint32_t*)(HB + p.h_at), codec, p.hmask, at & p.hmask, a, b);
+        uint32_t hi = codec == SET_IDFP ? b
+            : fingerprint(set_key_bits_hash(codec == SET_P32 ? (uint64_t)(a & ~SET_HIGH) : ((uint64_t)a | ((uint64_t)(b & ~SET_HIGH) << 32))));
+        set_put((JSPACE uint32_t*)(HB + p.h_at), codec, p.hmask, set_home(hi, p.hmask), a, b);
         return;
     }
     if (p.code == 6u) {

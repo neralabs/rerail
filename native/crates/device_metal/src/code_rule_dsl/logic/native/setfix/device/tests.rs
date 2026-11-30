@@ -703,8 +703,6 @@ use rerail_blocks::vector::Vector;
     #[test]
     fn a_set_heads_packed64_map_grown_does_idfps_work() {
         let idfp = set_codec_closure(1 << 13, Some("idfp"), super::mj::SET_IDFP, 700);
-        // SAFETY: this test's process alone (nextest runs each test in its own).
-        unsafe { std::env::remove_var("RERAIL_SET_CODEC") };
         let p64 = set_codec_closure(1 << 13, None, super::mj::SET_P64, 700);
         assert_eq!(p64, idfp, "its rows made and its rounds, as an IdFp map's");
     }
@@ -722,11 +720,13 @@ use rerail_blocks::vector::Vector;
         set_codec_closure(16, Some("p64"), super::mj::SET_P64, 120);
     }
 
-    /// Its rows made and its rounds.
+    /// Its rows made and its rounds. Its codec forced (`force`) or chosen from its bounds, whatever the run's
+    /// `RERAIL_SET_CODEC`.
     fn set_codec_closure(spread: i64, force: Option<&str>, codec: u32, nodes: i64) -> (u64, u32) {
-        if let Some(f) = force {
-            // SAFETY: this test's process alone (nextest runs each test in its own).
-            unsafe { std::env::set_var("RERAIL_SET_CODEC", f) };
+        // SAFETY: this test's process alone (nextest runs each test in its own).
+        match force {
+            Some(f) => unsafe { std::env::set_var("RERAIL_SET_CODEC", f) },
+            None => unsafe { std::env::remove_var("RERAIL_SET_CODEC") },
         }
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return (0, 0);

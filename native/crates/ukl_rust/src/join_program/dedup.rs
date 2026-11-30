@@ -142,6 +142,8 @@ impl Split for ByHash {
 
 /// A part's rows at most, as its parts are chosen (`ByHash`): about a core's L2 of its table's slots.
 const PART_ROWS: u32 = 8192;
+/// A part's shard of its relation's map at most (`Sharded`): its bytes, with its own table's, within a core's L2.
+const SHARD_BYTES: u64 = 256 << 10;
 /// The most parts (`metal_join`'s `PARTS_MAX`).
 pub(super) const PARTS_MAX: u32 = 256;
 /// A split dedup's mark's threads a part: part `p` thread `p PART_THREADS`'s, so each part is an item of its own (the
@@ -166,17 +168,29 @@ struct SplitAt {
 }
 
 impl SplitAt {
+    /// Its parts: a part `PART_ROWS` rows at most, and where it reads its relation's map (`seen`), its shard of the map
+    /// (`dedup_lanes::set_home`: the places of its hashes' top bits) `SHARD_BYTES` at most. Its shards' parts at most
+    /// one an 8 rows, so its parts' words (34 a part) stay within its scratch (`SplitAt`).
     unsafe fn of(cx: &Cx) -> SplitAt {
         let n = cx.n();
-        let parts = (n / PART_ROWS).clamp(1, PARTS_MAX).next_power_of_two().min(PARTS_MAX);
+        let rows = (n / PART_ROWS).clamp(1, PARTS_MAX).next_power_of_two().min(PARTS_MAX);
+        let shards = if cx.d.seen == 0 {
+            0
+        } else {
+            let bytes = (u64::from(cx.d.hmask) + 1) * 4 * u64::from(dedup_lanes::slot_words(cx.d.sorted >> 4));
+            (bytes / SHARD_BYTES).min(u64::from(n / 8)).min(u64::from(PARTS_MAX)) as u32
+        };
+        // Its shards' parts a power of two at most theirs.
+        let parts = rows.max(if shards == 0 { 0 } else { 1 << (31 - shards.leading_zeros()) });
         let h = cx.h;
         let (p, n) = (parts as usize, n as usize);
         SplitAt { parts, bits: parts.trailing_zeros(), counts: h, cursors: h.add(p), lo: h.add(2 * p), hi: h.add(2 * p + n), list: h.add(2 * p + 2 * n), slots: h.add(2 * p + 3 * n), tables: h.add(2 * p + 4 * n) }
     }
-    /// A row's part, from its hash's low half: its top bits.
+    /// A row's part, from its hash's high half: its top bits, as its home in its relation's map (`set_home`), so a
+    /// part's rows' homes are one run of the map's places.
     #[inline(always)]
-    fn part(&self, lo: u32) -> u32 {
-        if self.bits == 0 { 0 } else { lo >> (32 - self.bits) }
+    fn part(&self, hi: u32) -> u32 {
+        if self.bits == 0 { 0 } else { hi >> (32 - self.bits) }
     }
     /// Each part's first in the list.
     unsafe fn before(&self) -> [u32; PARTS_MAX as usize] {
@@ -194,7 +208,7 @@ impl SplitAt {
 unsafe fn hist(at: &SplitAt, x0: u32, x1: u32) -> [u32; PARTS_MAX as usize] {
     let mut h = [0u32; PARTS_MAX as usize];
     for x in x0..x1 {
-        h[at.part(*at.lo.add(x as usize)) as usize] += 1;
+        h[at.part(*at.hi.add(x as usize)) as usize] += 1;
     }
     h
 }
@@ -665,7 +679,9 @@ pub(super) trait Within1<C: Codec> {
 }
 
 /// A part's own table: each row claims a slot from its hash's low half, its row and fingerprint there; a row of the
-/// same fingerprint and columns there keeps the least of the two (`Owned`'s plain stores).
+/// same fingerprint and columns there keeps the least of the two (`Owned`'s plain stores). A row at a time: an insert
+/// in lanes (each lane's slot gathered, compared, an empty one written) was 14% slower on flow0 (decision 0747, step
+/// 4), its gathers each lane's own load (`lanes::gather32_ix`), so the lanes add their packing to the same loads.
 pub(super) struct Table;
 
 impl Table {
@@ -750,7 +766,7 @@ impl<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<SLOT>>> SetDedu
                     }
                 }
                 for x in x0..end {
-                    let p = sp.part(*sp.lo.add(x as usize)) as usize;
+                    let p = sp.part(*sp.hi.add(x as usize)) as usize;
                     *sp.list.add(next[p] as usize) = x;
                     next[p] += 1;
                 }
@@ -951,7 +967,7 @@ pub(super) unsafe fn grow_range(ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s
         if (if codec == SET_P64 { b } else { a }) == 0 {
             continue;
         }
-        let at = if codec == SET_IDFP { b } else { super::bloom_hash(core::ptr::null(), 0, dedup_lanes::packed_of(codec, a, b)) as u32 };
-        dedup_lanes::set_put(h, codec, p.hmask, at & p.hmask, a, b);
+        let hi = if codec == SET_IDFP { b } else { (super::bloom_hash(core::ptr::null(), 0, dedup_lanes::packed_of(codec, a, b)) >> 32) as u32 };
+        dedup_lanes::set_put(h, codec, p.hmask, dedup_lanes::set_home(hi, p.hmask), a, b);
     }
 }
