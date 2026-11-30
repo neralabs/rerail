@@ -295,13 +295,12 @@ async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, 
   return syntaxErrors(packFamilies(loaded.pack), files.filter(file => failed.has(file.path)));
 }
 
-/** A rule written in `.rerail` as the runner runs it: its documents, and the files its first document's scope selects. */
+/** A rule written in `.rerail` as the runner runs it: its documents, and what the engine reads of each. */
 interface RerailEntry {
   /** Its documents (absolute paths): its file, then its parts (decision 0721). */
   documents: readonly string[];
-  /** The engine's reading of its first document (`describeRr`): the files its run selects, and its language. */
-  scope: { include: readonly string[]; exclude: readonly string[]; text: readonly string[] };
-  language: string | null;
+  /** The engine's reading of each document (`describeRr`), in order. */
+  readings: readonly RerailReading[];
 }
 
 interface CompiledRule {
@@ -361,7 +360,7 @@ function rerailRule(rule: PackRule, documents: readonly string[], seen: Map<stri
   claimPolicyId(seen, first.id, rule);
   const code = read.flatMap(row => row.codes).find(other => other !== rule.upstream.rule);
   if (code !== undefined) throw new Error(`it reports code ${code}, not the upstream rule ${rule.upstream.rule}`);
-  const rerail = { documents, scope: first.scope, language: first.language };
+  const rerail = { documents, readings: read.map(({ scope, language }) => ({ scope, language })) };
   return [{ rule, policyId: first.id, document: readFileSync(first.path, "utf8"), rerail, get compiled(): NativeCompiledCodeRuleDsl { throw new Error(`${rule.id} is written in .rerail: it is run, not compiled`); } }];
 }
 
@@ -1072,26 +1071,31 @@ function familyOf(language: string): string {
   return (CODE_RULE_AST_LANGUAGES as readonly string[]).includes(language) ? codeRuleLanguageFamily(language as (typeof CODE_RULE_AST_LANGUAGES)[number]) : language;
 }
 
+/** What the engine reads of one `.rerail` document (`describeRr`): the files its run selects, and its language. */
+export interface RerailReading {
+  scope: { include: readonly string[]; exclude: readonly string[]; text: readonly string[] };
+  language: string | null;
+}
+
 /**
- * The paths of `judged` a `.rerail` rule reads, as its run selects files (`describeRr`): some `include` glob matches (any
- * path when it has none), no `exclude` glob does, and the file is of the rule's language family or one a `text` glob
- * matches. A `.rerail` rule has no `file` condition apart from its scope, so this is its applicability.
+ * Whether a `.rerail` rule's run reads `path`, as some document of it selects files (`describeRr`): some `include` glob
+ * matches (any path when it has none), no `exclude` glob does, and the file is of the document's language family or one
+ * a `text` glob matches. A `.rerail` rule has no `file` condition apart from its scope, so this is its applicability.
  */
-function rerailAdmitted(entry: CompiledRule, judged: readonly string[]): ReadonlySet<string> {
-  const { scope, language } = entry.rerail!;
-  const matches = (globs: readonly string[], path: string): boolean => globs.some(glob => matchesGlob(path, glob));
-  const ofLanguage = (path: string): boolean => {
-    const pathLanguage = languageFor(path);
-    return language !== null && pathLanguage !== undefined && familyOf(pathLanguage) === familyOf(language);
-  };
-  return new Set(judged.filter(path => (scope.include.length === 0 || matches(scope.include, path)) && !matches(scope.exclude, path) && (matches(scope.text, path) || ofLanguage(path))));
+export function rerailSelects(readings: readonly RerailReading[], path: string): boolean {
+  const matches = (globs: readonly string[]): boolean => globs.some(glob => matchesGlob(path, glob));
+  const pathLanguage = languageFor(path);
+  return readings.some(({ scope, language }) => {
+    const ofLanguage = language !== null && pathLanguage !== undefined && familyOf(pathLanguage) === familyOf(language);
+    return (scope.include.length === 0 || matches(scope.include)) && !matches(scope.exclude) && (matches(scope.text) || ofLanguage);
+  });
 }
 
 /** A rule's evaluation over its samples' files (in the samples tree `tree`), and the clean samples it applies to. */
 async function evaluateSamples(loaded: LoadedPack, entry: CompiledRule, tree: string, all: readonly SourceFile[], clean: readonly string[], errors: string[]): Promise<{ evaluation: Evaluation; syntaxErrors: Map<string, SyntaxErrorLocation>; admitted?: ReadonlySet<string> }> {
   if (entry.rerail !== undefined) {
     const evaluation = await evaluateRerail([entry], tree, all.map(file => file.path));
-    return { evaluation, syntaxErrors: new Map(), ...(clean.length === 0 ? {} : { admitted: rerailAdmitted(entry, clean) }) };
+    return { evaluation, syntaxErrors: new Map(), ...(clean.length === 0 ? {} : { admitted: new Set(clean.filter(path => rerailSelects(entry.rerail!.readings, path))) }) };
   }
   const evaluation = await evaluateWorkspace([entry.compiled], all);
   const syntaxErrors = await syntaxErrorLocations(loaded, evaluation, all);
