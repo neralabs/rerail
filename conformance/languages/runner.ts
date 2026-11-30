@@ -1068,8 +1068,13 @@ function readSamples(loaded: LoadedPack, tool: string, directory: string, errors
   return samples;
 }
 
-/** The family of the AST language `language` names, or the name itself where it names none the JSON rules know. */
+/**
+ * The family of the AST language or dialect `language` names (a `.tsx` path's `tsx` is TypeScript's dialect, read with
+ * the ecma family), or the name itself where it names none the JSON rules know.
+ */
 function familyOf(language: string): string {
+  const dialect = (CODE_RULE_DIALECTS as Readonly<Record<string, { family: string } | undefined>>)[language];
+  if (dialect !== undefined) return dialect.family;
   return (CODE_RULE_AST_LANGUAGES as readonly string[]).includes(language) ? codeRuleLanguageFamily(language as (typeof CODE_RULE_AST_LANGUAGES)[number]) : language;
 }
 
