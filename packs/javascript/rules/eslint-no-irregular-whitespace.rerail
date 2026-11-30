@@ -14,22 +14,15 @@
 //   var a = 1;   ← reported: a no-break space before `=`        // a b   ← reported, unless skipComments
 // A BOM that starts the file is not part of its text, as in ESLint. ESLint's lines end at U+2028 and U+2029 too:
 //   foo<LS><LS>    → two findings, the second on line 2
+// A finding is at its run W, which the engine places on ESLint's line and column of W's first byte, those
+// separators counted.
 .violation no_irregular_whitespace(at: loc) code "no-irregular-whitespace" "Irregular whitespace not allowed."
     suppress eslint "no-irregular-whitespace"
     suppress oxlint "no-irregular-whitespace"
     suppress biome "lint/suspicious/noIrregularWhitespace"
-no_irregular_whitespace(W) :- reported(W), es_line(W, l), line(W, l).
-no_irregular_whitespace(@place(f, m)) :- reported(W), es_line(W, m), line(W, l), m > l, docof(W, d), doc(d, f, _).
+no_irregular_whitespace(W) :- reported(W).
 .decl reported(w: span)
 reported(W) :- found(W), !skipped(W).
-
-// es_line(W, m): W's line as ESLint numbers it. The tape's lines end at \n; each U+2028 or U+2029 before W, on its
-// line or an earlier one, starts one more. W is then at a place on that line (its column is not kept).
-.decl es_line(w: span, m: number)
-es_line(W, l + k) :- reported(W), docof(W, d), line(W, l), col(W, c),
-    k = count : { separator(d, a, x), (a < l ; a = l, x < c) }.
-.decl separator(d: number, l: number, c: number)  // a U+2028 or U+2029 at line l, byte column c of document d
-separator(d, l, c) :- run(W), match("[\\x{2028}\\x{2029}]", W), docof(W, d), line(W, l), col(W, c).
 
 // found(W): W is a run of irregular whitespace, or one line separator, on a physical line. match_all gives one row
 // per run, reading each line once, left to right; W is the run itself, so the finding is at its first character.

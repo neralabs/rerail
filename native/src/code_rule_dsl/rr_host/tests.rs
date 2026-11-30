@@ -889,3 +889,20 @@ fn a_node_after_a_line_separator_keeps_its_span() {
     let span = json!({"startByte": at, "endByte": at + 1, "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": 1});
     assert_eq!(result["findings"][0]["span"], span, "{result:#}");
 }
+
+/// A finding at a match span (no node) starts at the column the run gave it on its line, and where that line holds a
+/// U+2028 before it, on the file's next line, as ESLint counts lines (decision 0726): `x<LS><NBSP>y;` puts the
+/// no-break space at line 2, column 1.
+#[test]
+fn a_match_span_after_a_line_separator_starts_on_the_next_line() {
+    let text = "x\u{2028}\u{a0}y;\n";
+    let root = folder("rr-host-match-separator", &[("a.js", text)]);
+    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- src_line(_, _, sp), match_all(\"(?<W>\\\\x{A0})\", sp).\n";
+    let rules = folder("rr-host-match-separator-rules", &[("p.rerail", policy)]);
+    let result = run_over(&root, &[rules.join("p.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let at = byte_offset(text, "\u{a0}");
+    let end = byte_offset(text, "\n");
+    let span = json!({"startByte": at, "endByte": end, "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": end - "x\u{2028}".len()});
+    assert_eq!(result["findings"][0]["span"], span, "{result:#}");
+}
