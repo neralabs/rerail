@@ -503,10 +503,18 @@ fn all_catalog_ast_rules_select_identically_on_native_and_restored_tape() {
                 let document: Value =
                     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                 let clauses = document["clauses"].as_array().expect("clauses");
+                // The complexity rules' default ceiling of 50 is past every fixture's `route`, so they
+                // run at 6, the ceiling their conformance is judged at (packs/complexity/conformance.json).
                 let defines: Vec<_> = clauses
                     .iter()
                     .filter(|clause| clause.get("define").is_some())
                     .cloned()
+                    .map(|mut clause| {
+                        if clause["define"]["options"].get("ceiling").is_some() {
+                            clause["define"]["config"] = json!({ "ceiling": 6 });
+                        }
+                        clause
+                    })
                     .collect();
                 let mut found = Vec::new();
                 collect(&document["clauses"], &mut found);
