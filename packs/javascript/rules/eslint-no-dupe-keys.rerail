@@ -17,7 +17,12 @@
     suppress eslint "no-dupe-keys"
     suppress oxlint "no-dupe-keys"
     suppress biome "lint/suspicious/noDuplicateObjectKeys"
-no_dupe_keys(key, x) :- defines(o, p, k, x, key), defines(o, q, j, x, _), precedes(q, p), clash(j, k).
+no_dupe_keys(at, x) :- defines(o, p, k, x, key), defines(o, q, j, x, _), precedes(q, p), clash(j, k), key_at(key, at).
+// key_at(k, at): where ESLint reports key k, ESTree's key: a computed key `['a']` without its brackets.
+.decl key_at(k: node, at: node)
+key_at(k, k) :- defines(_, _, _, _, k), !kind(k, "computed_property_name").
+key_at(k, x) :- defines(_, _, _, _, k), kind(k, "computed_property_name"), child(k, e, _), !kind(e, "comment"),
+    deparen(e, x).
 // An init counts as both a getter and a setter: ESLint's GET_KIND /^(?:init|get)$/, SET_KIND /^(?:init|set)$/.
 .decl clash(j: symbol, k: symbol)
 clash("init", "init"). clash("init", "get"). clash("init", "set"). clash("get", "init"). clash("set", "init").
