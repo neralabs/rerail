@@ -59,14 +59,20 @@ jobs:
 
       - name: Run the agent
         id: agent
+        # The branch name and the rest reach the shell as variables, never pasted into its text: a branch here may hold
+        # `$` or `(`, and this step holds the API key.
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          REPO_URL: https://github.com/${{ github.repository }}
+          REF: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          BUILD_AFTER: ${{ steps.build.outputs.after }}
         run: >-
           node scripts/dev/cursor-cloud/run-agent.mjs
-          --repo "https://github.com/${{ github.repository }}"
-          --ref "${{ github.sha }}"
-          --branch "${{ github.ref_name }}"
-          --build-after "${{ steps.build.outputs.after }}"
+          --repo "$REPO_URL"
+          --ref "$REF"
+          --branch "$BRANCH"
+          --build-after "$BUILD_AFTER"
           --out "$RUNNER_TEMP/cursor-cloud"
 
       # One PASS or FAIL line per check, also in the job's summary and the artifact's check.txt; the PRD's "Pre-merge

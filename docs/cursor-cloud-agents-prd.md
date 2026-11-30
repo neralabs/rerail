@@ -280,6 +280,9 @@ gh run download <run-id> -n cursor-cloud -D cursor-cloud
 node --disable-warning=ExperimentalWarning scripts/dev/cursor-cloud/check-run.mjs cursor-cloud
 ```
 
+- `FAIL run: no agent ran`: the driver failed before it created the agent (Cursor's API refused or dropped the
+  request, or no Build got ready); the "Run the agent" step's log says which, and `api/` holds what Cursor answered.
+  Nothing about Rerail was tested: run it again.
 - Every check fails, `VM artifacts: none`: set-up never wrote `ready`, so no hook copied anything. The `INFO run-N
   reply` lines give the step that failed, and `run-N-reply.md` the end of `start.log`.
 - `hooks` fails alone: the VM did not boot from a Build with the hooks file (`api/active-build.json`), or the agent did
