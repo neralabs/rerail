@@ -53,10 +53,12 @@ const PROMPTS = [
   steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
 ];
 
-const { values } = parseArgs({ options: { repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" } } });
+const { values } = parseArgs({
+  options: { repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" }, "build-after": { type: "string" } },
+});
 const key = process.env.CURSOR_API_KEY;
-if (!key || !values.repo || !values.branch || !values.ref || !values.out) {
-  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --out <dir> [--model <id>]");
+if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
+  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]");
   process.exit(64);
 }
 const out = values.out;
@@ -190,8 +192,48 @@ async function deleteLeftovers() {
   }
 }
 
+/** How long a Build may take: `install` (ci-build.sh) only writes the hooks file. */
+const BUILD_DEADLINE_MS = 30 * 60_000;
+
+/**
+ * Makes sure agents boot from a Build that has the hooks file: a cloud agent reads .cursor/hooks.json only as its VM
+ * boots, and Cursor runs `install` (ci-build.sh) only from the default branch, about hourly. When the active Build did
+ * not succeed after `--build-after` (the last change on main to what `install` writes), this starts one and waits.
+ */
+async function ensureBuild() {
+  const repo = values.repo.replace(/^https:\/\//u, "");
+  const { items = [] } = await call("GET", `/v1/environments?repo=${encodeURIComponent(repo)}`);
+  if (items.length !== 1) throw new Error(`expected one Cursor environment for ${repo}, found ${items.length}`);
+  const environmentId = items[0].id;
+  const builds = `/v1/environments/${environmentId}/builds`;
+  const active = await call("GET", `${builds}/active`);
+  save("api/active-build.json", active);
+  if (active.type === "build") {
+    const build = await call("GET", `${builds}/${active.buildId}`);
+    if (build.status === "SUCCEEDED" && Date.parse(build.createdAt) >= Date.parse(values["build-after"])) {
+      console.log(`build ${build.id}: active, from ${build.createdAt}`);
+      return;
+    }
+  }
+  const { id } = await call("POST", builds, {});
+  console.log(`build ${id}: started, as the active one is ${active.type === "build" ? `older than ${values["build-after"]}` : "Cursor's default image"}`);
+  const deadline = Date.now() + BUILD_DEADLINE_MS;
+  for (;;) {
+    const build = await call("GET", `${builds}/${id}`);
+    if (build.status !== "IN_PROGRESS") {
+      save("api/build.json", build);
+      if (build.status !== "SUCCEEDED") throw new Error(`build ${id}: ${build.status} ${JSON.stringify(build.failure ?? {})}`);
+      console.log(`build ${id}: SUCCEEDED`);
+      return;
+    }
+    if (Date.now() > deadline) throw new Error(`build ${id}: still IN_PROGRESS after ${BUILD_DEADLINE_MS / 60_000} min`);
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+  }
+}
+
 const started = Date.now();
 await deleteLeftovers().catch(error => console.error(`leftovers: ${error.message}`));
+await ensureBuild();
 const created = await createAgent();
 const agentId = created.agent.id;
 console.log(`agent ${agentId}: ${created.agent.url}`);

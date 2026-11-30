@@ -41,6 +41,18 @@ jobs:
         with:
           node-version: "24"
 
+      # The last change on main to what the Build's `install` writes: an older Build lacks it, and the driver starts one.
+      - name: When the Build's hooks last changed
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          after="$(for path in .cursor/environment.json scripts/dev/cursor-cloud/ci-build.sh scripts/dev/cursor-cloud/ci-hook.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&path=$path&per_page=1" --jq '.[0].commit.committer.date // empty'
+          done | sort | tail -n 1)"
+          echo "after=${after:?main has none of the Build files}" >> "$GITHUB_OUTPUT"
+
       - name: Run the agent
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
@@ -49,6 +61,7 @@ jobs:
           --repo "https://github.com/${{ github.repository }}"
           --ref "${{ github.sha }}"
           --branch "${{ github.ref_name }}"
+          --build-after "${{ steps.build.outputs.after }}"
           --out "$RUNNER_TEMP/cursor-cloud"
 
       - name: Upload what the agent's VM recorded
