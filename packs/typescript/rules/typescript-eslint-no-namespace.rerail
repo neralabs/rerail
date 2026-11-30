@@ -17,6 +17,40 @@
     suppress eslint "@typescript-eslint/no-namespace"
     suppress oxlint "no-namespace"
     suppress biome "lint/style/noNamespace"
-no_namespace(at) :- ts_namespace(m), estree_at(m, at), docof(m, d),
+no_namespace(at) :- ts_namespace(m), !global_augmentation(m), estree_at(m, at), docof(m, d),
     !(option("allowDeclarations", "true"), in_declare(m)),
     !(!option("allowDefinitionFiles", "false"), definition_file(d)).
+
+// global_augmentation(m): `global { … }` inside `declare module "x" {}`, which the grammar reads as an
+// internal_module named global without the `namespace` keyword (the tape keeps none: it is m's first word).
+// TSESTree marks it `global: true`, and the plugin's selector skips it; `namespace global {}` stays reported.
+.decl global_augmentation(m: node)
+global_augmentation(m) :- kind(m, "internal_module"), !match("(?s)namespace\\b.*", m).
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+.test a_global_augmentation_is_no_namespace exactly
+    .fixture "a.ts" ```
+        declare module 'x' {
+          global {
+            interface String {}
+          }
+        }
+        ```
+    .fixture "b.ts" ```
+        declare global {
+          interface String {}
+        }
+        ```
+    .fixture "c.ts" ```
+        namespace global {}
+        declare module 'x' {
+          namespace inner {}
+          global {}
+        }
+        module foo {}
+        ```
+    .expect "@typescript-eslint/no-namespace" at "c.ts":1
+    .expect "@typescript-eslint/no-namespace" at "c.ts":3
+    .expect "@typescript-eslint/no-namespace" at "c.ts":6
+.end
