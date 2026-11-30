@@ -281,13 +281,7 @@ impl Text {
     pub fn lower_in(self, src: &str, library: &Library, scoped: &Scoped, store: Option<&crate::content_store::ContentStore>) -> Result<Option<Program>, Error> {
         let Read::Modular { files, own } = self.0 else { return Ok(None) };
         let key = program_key(src, &scoped.keys);
-        if let Some((bytes, id)) = images::read(store, key)
-            && let Ok(program) = super::program_image::Version::open(&bytes).and_then(|v| v.program(&Default::default()))
-        {
-            if let (Some(store), Some(id)) = (store, id) {
-                renew_image(store, id);
-            }
-            crate::code_rule_dsl::prof::count("rr.program_image_read", 1);
+        if let Some(program) = cached_program(store, key) {
             return Ok(Some(program));
         }
         let checked: Vec<syntax::Statement> = own.iter().filter(|(item, _)| !matches!(item, syntax::Item::Clause { body, .. } if body.is_empty())).cloned().collect();
@@ -297,25 +291,7 @@ impl Text {
         let own = expanded_edits(&files, own.into_iter().filter(|(item, _)| !matches!(item, syntax::Item::Include(_))).collect());
         let m = lower::lower_module_seeded(own, &scoped.seeds)?;
         let mut program = lower::link_seeded(m, &scoped.seeds, core_names(), Some((&library.program, &library.spans)))?;
-        // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
-        // relations that read what it adds, and the helpers they read, are copied from the linked library, made once
-        // (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request. A fact
-        // adds as a rule does (`lit_repr_threshold(16384).`, `npy_replacement(…).`): left out, the library's readers
-        // read the library's relation without it, and found nothing (or every guarded case) in a pack.
-        let declared: BTreeSet<String> = files.iter().flat_map(|(_, _, statements)| statements.iter()).filter_map(|(item, _)| match item {
-            syntax::Item::Decl { name, .. } | syntax::Item::Violation { name, .. } => Some(name.clone()),
-            _ => None,
-        }).collect();
-        let asked: BTreeSet<String> = program.rules.iter().map(|r| r.head.rel.to_string()).chain(program.facts.keys().cloned()).filter(|h| declared.contains(h) && !core_names().contains(h)).collect();
-        if !asked.is_empty() {
-            // The attributes on request made again over the program with its cone (decision 0174): its cone's readers
-            // ask too, through copies of their own.
-            lower::undo_on_request(&mut program);
-            with_cone(&mut program, &library.program, &asked, &declared);
-            for round in lower::ON_REQUEST {
-                lower::sources_on_request(&mut program, round);
-            }
-        }
+        ask_of_library(&mut program, &files, library);
         if let Ok(bytes) = encode_program(&program)
             && keep_image(store, "a program image", key, bytes)
         {
@@ -555,6 +531,40 @@ fn closed_program(files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statem
 fn expanded_edits(files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statement>>)], own: Vec<syntax::Statement>) -> Vec<syntax::Statement> {
     let rules = lower::edits::rules(files.iter().flat_map(|(_, _, statements)| statements.iter()).chain(&own));
     lower::edits::expand(own, &rules)
+}
+
+/// The program image `store` holds under `key`, its source renewed; `None` where it holds none that opens.
+fn cached_program(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Program> {
+    let (bytes, id) = images::read(store, key)?;
+    let program = super::program_image::Version::open(&bytes).and_then(|v| v.program(&Default::default())).ok()?;
+    if let (Some(store), Some(id)) = (store, id) {
+        renew_image(store, id);
+    }
+    crate::code_rule_dsl::prof::count("rr.program_image_read", 1);
+    Some(program)
+}
+
+/// A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
+/// relations that read what it adds, and the helpers they read, are copied from the linked library, made once
+/// (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request. A fact
+/// adds as a rule does (`lit_repr_threshold(16384).`, `npy_replacement(…).`): left out, the library's readers
+/// read the library's relation without it, and found nothing (or every guarded case) in a pack.
+fn ask_of_library(program: &mut Program, files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statement>>)], library: &Library) {
+    let declared: BTreeSet<String> = files.iter().flat_map(|(_, _, statements)| statements.iter()).filter_map(|(item, _)| match item {
+        syntax::Item::Decl { name, .. } | syntax::Item::Violation { name, .. } => Some(name.clone()),
+        _ => None,
+    }).collect();
+    let asked: BTreeSet<String> = program.rules.iter().map(|r| r.head.rel.to_string()).chain(program.facts.keys().cloned()).filter(|h| declared.contains(h) && !core_names().contains(h)).collect();
+    if asked.is_empty() {
+        return;
+    }
+    // The attributes on request made again over the program with its cone (decision 0174): its cone's readers ask
+    // too, through copies of their own.
+    lower::undo_on_request(program);
+    with_cone(program, &library.program, &asked, &declared);
+    for round in lower::ON_REQUEST {
+        lower::sources_on_request(program, round);
+    }
 }
 
 /// `library_modules`, with each module's files and its key; their images read from and kept in `store` (decision
