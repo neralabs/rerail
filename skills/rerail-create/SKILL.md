@@ -295,10 +295,12 @@ around it.
      it with its id kept stores the person's copy (`<id>-copy`) where the original is; approving the copy turns the
      original off there. Save a pack's `.rerail` rule as `<tmp>/<name>.rerail` and work on that copy: the files it includes
      from beside it in the pack (`lib/<name>.rerail`) come with it. A test of the pack's that reads its files from beside
-     it in the pack (`from "…"`) cannot run from your copy, and npm does not ship those files: remove it, write the cases
-     your change touches inline, and say in the read-back that the pack's own tests are left out. The pack's library, to
-     read what a relation such as `dj_qs` means, is in the installed pack:
-     `~/.rerail/packs/node_modules/<package>/rules/lib/`. Offer that, or setting it to Log or off in
+     it in the pack (`from "…"`) cannot run from your copy, and npm does not ship those files: remove it first, write the
+     cases your change touches inline, and say in the read-back that the pack's own tests are left out. To read what a
+     relation such as `dj_qs` means, look in the installed pack's library
+     (`~/.rerail/packs/node_modules/@neralabs/rerail-pack-django/rules/lib/`) and in core's library
+     ([More](references/code-rules.md#more)). If the person's change goes against what the rule's description or
+     comments say it reports, say so in one line before the card. Offer that, or setting it to Log or off in
      this repo from the dashboard (`rerail manage --print` gives the link). If the person wants it changed for everyone,
      `/rerail-bug-report` reports it to the Rerail team in an issue.
 3. **Fix it** with the most targeted step on the fix ladder in

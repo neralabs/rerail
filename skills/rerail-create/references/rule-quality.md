@@ -71,7 +71,8 @@ is fine, but the rule itself is harmful" is the usual finding.
    otherwise, or when the matcher cannot be made safe.
 6. **Remove the rule.**
 
-Each step needs a fixture the rule now lets through that it reported before, and a raised revision.
+Each step needs a fixture the rule now lets through that it reported before, and a raised revision (a copy of a rule
+that ships with Rerail keeps the original's).
 
 ## Cost
 
