@@ -254,9 +254,10 @@ describe("Rerail daemon control", () => {
   /**
    * A daemon of this process's pid that daemon.json records, with `state` over what it says, and that holds the home in
    * its start (`holdHomeStarting`): its health answers 503, as one in its start does not answer, until `answer(pid)`,
-   * after which daemon.json names `pid`, this process's unless given, and its health answers as `pid`.
+   * after which daemon.json names `pid`, this process's unless given, and its health answers as `pid`. `port`: the one
+   * daemon.json records.
    */
-  async function recordedStartingDaemon(state: Partial<DaemonState> = {}): Promise<{ answer: (pid?: number) => void; close: () => void }> {
+  async function recordedStartingDaemon(state: Partial<DaemonState> = {}): Promise<{ answer: (pid?: number) => void; close: () => void; port: number }> {
     let answers: number | undefined;
     const server = createHttpServer((_request, response) => {
       response.writeHead(answers === undefined ? 503 : 200, { "content-type": "application/json" });
@@ -274,6 +275,7 @@ describe("Rerail daemon control", () => {
         answers = pid;
       },
       close: () => server.close(),
+      port,
     };
   }
 
@@ -483,8 +485,14 @@ describe("Rerail daemon control", () => {
   });
 
   // The start a hook makes before it sends its settings replaces a running daemon of another package. One found in its
-  // start that answers as another package's is replaced the same way, once it answers, never used.
-  it("replaces a daemon of another package found in its start once it answers, as it replaces a running one", async () => {
+  // start that answers as another package's is replaced the same way, once it answers, never used. Each launches the
+  // replacement to try the port the replaced daemon had first, so a dashboard link shown for that daemon still answers,
+  // and to go on as its own port says where that one cannot be had: a hook's start names none, so the daemon then takes
+  // the one it remembers, and OMP's and Pi's attach takes any.
+  it.each([
+    ["a hook's start, which names no port", {}, "unset"],
+    ["OMP's and Pi's attach, which takes any port", { port: 0 }, "0"],
+  ])("%s: replaces a daemon of another package found in its start once it answers, as it replaces a running one", async (_start, port, portArgument) => {
     const daemon = await recordedStartingDaemon({ packageRoot: "/older/rerail" });
     let stopped = false;
     const signals: string[] = [];
@@ -494,19 +502,20 @@ describe("Rerail daemon control", () => {
       stopped ||= signal === "SIGTERM";
       return true;
     };
-    const launched: number[] = [];
-    const launch = (): StartedChild => {
+    const launched: string[] = [];
+    const launch = (_command: string, args: readonly string[]): StartedChild => {
       const child = Object.assign(new EventEmitter(), { pid: 4242, unref() {} });
-      launched.push(child.pid);
+      const value = (flag: string): string => (args.includes(flag) ? args[args.indexOf(flag) + 1]! : "unset");
+      launched.push(`${child.pid} --port ${value("--port")} --prefer-port ${value("--prefer-port")}`);
       setImmediate(() => child.emit("exit", 3, null));
       return child;
     };
     const machine = fakeMachine("linux", { kill, homeDaemonLockHeld: () => !stopped, spawn: launch });
     const control = { home, packageRoot: "/nowhere/rerail", onWaiting: () => daemon.answer(), ensureSqlite: async (root: string) => ({ prefix: root, rebuilt: false }) };
     try {
-      await expect(startDaemonForPackage(control, { dev: true }, machine)).rejects.toThrow("Rerail daemon exited with code 3 before it was ready");
+      await expect(startDaemonForPackage(control, { dev: true, ...port }, machine)).rejects.toThrow("Rerail daemon exited with code 3 before it was ready");
       expect(signals).toEqual([`${process.pid} SIGTERM`]);
-      expect(launched).toEqual([4242]);
+      expect(launched).toEqual([`4242 --port ${portArgument} --prefer-port ${daemon.port}`]);
     } finally {
       daemon.close();
     }
@@ -963,6 +972,32 @@ describe("openDashboard", () => {
     const { commands, machine } = opening(underOrca, child => child.emit("error", Object.assign(new Error("spawn orca EACCES"), { code: "EACCES" })));
     expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
     expect(commands).toEqual([orca, desktopOpener]);
+  });
+
+  it("says on stderr, with the link, when the browser opener cannot start, unless the caller handles that itself", async () => {
+    const failing = (): DaemonMachine => fakeMachine("linux", {
+      spawnShown: () => {
+        const child = Object.assign(new EventEmitter(), { unref() {} });
+        process.nextTick(() => child.emit("error", Object.assign(new Error("spawn xdg-open ENOENT"), { code: "ENOENT" })));
+        return child;
+      },
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      // A person at a terminal (`rerail manage`) is shown the link to visit.
+      expect(openInBrowser(url, failing())).toBe(true);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk))).toEqual([`rerail: could not open a browser; visit ${url}\n`]);
+
+      stderr.mockClear();
+      const errors: string[] = [];
+      expect(openInBrowser(url, failing(), { onError: error => void errors.push(error.message) })).toBe(true);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(errors).toEqual(["spawn xdg-open ENOENT"]);
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("falls back to the desktop browser when orca fails", async () => {
@@ -1598,8 +1633,9 @@ describe("a state file Windows left behind", () => {
         running = false;
         return "ended";
       },
-      spawnDetached: () => {
-        events.push("launch");
+      spawnDetached: ({ args }) => {
+        // The port the ended daemon had, tried first, so a link shown for it still answers.
+        events.push(`launch, port first ${args.includes("--prefer-port") ? args[args.indexOf("--prefer-port") + 1] : "unset"}`);
         writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: launched, starting: true }));
         writeFileSync(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ pid: launched, kernelSocketPath: PIPE })));
         return { pid: launched };
@@ -1609,7 +1645,7 @@ describe("a state file Windows left behind", () => {
     const control = { home, packageRoot: OWN_ROOT, onWaiting: (pid: number) => void told.push(pid), ensureSqlite: async (root: string) => ({ prefix: root, rebuilt: false }) };
     const result = await startDaemon(control, { dev: true, port: 0 }, machine);
     expect(result).toMatchObject({ started: true, daemon: { state: { pid: launched } }, replaced: { pid: DEAD_PID, version: "0.1.4" } });
-    expect(events).toEqual(["end", "launch"]);
+    expect(events).toEqual(["end", "launch, port first 1"]);
     expect(told).toEqual([]);
     expect(probes).toBe(2);
   });
@@ -3642,6 +3678,21 @@ describe("the engine endpoint of a busy daemon", () => {
     );
     expect(probes).toBe(2);
   });
+
+  // The event stream's events after its first keep whichever daemon runs: after `rerail update` that is the newer
+  // package's, which a stream of the older one would otherwise stop and replace with its own.
+  it("takes a running daemon of another package as it is, starting nothing, when the caller may not replace it", async () => {
+    const state = stateFor({ url: "http://127.0.0.1:4791/" });
+    await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state));
+    const asked = vi.fn(async (_url: string | URL, _init?: RequestInit) => Response.json({ status: "ok", pid: DEAD_PID }));
+    vi.stubGlobal("fetch", asked);
+    await holdHome(home, DEAD_PID);
+    // A replacement would ask this daemon to stop, then start one: this machine starts no process.
+    const machine = fakeMachine("linux", { env: { RERAIL_HOME: home, RERAIL_AUTOSTART: "1" }, kill: () => true, homeDaemonLockHeld: () => true });
+    expect(await runningDaemonEngineEndpoint(undefined, machine, false)).toEqual({ status: "running", endpoint: { socketPath: state.kernelSocketPath } });
+    // It was asked only for its health, never to stop.
+    expect(new Set(asked.mock.calls.map(([url]) => String(url)))).toEqual(new Set(["http://127.0.0.1:4791/healthz"]));
+  });
 });
 
 describe("launching the daemon", () => {
@@ -3670,8 +3721,9 @@ describe("launching the daemon", () => {
     const daemon = launchDetached({ args: ["daemon.js"], cwd: undefined, env: {}, logFile: join(home, DAEMON_LOG_FILE) }, machine);
     expect(daemon.exitReason()).toBeUndefined();
     expect(daemon.exitReason()).toBe("exited with code 3");
-    // Asked again once the handle is closed, it gives the same reason.
+    // Asked again once the handle is closed, it gives the same reason, and the code it read.
     expect(daemon.exitReason()).toBe("exited with code 3");
+    expect(daemon.exitCode()).toBe(3);
   });
 
   it("goes through the native spawn on Windows, whose hidden console the daemon's Git and npm share, never Node's detached spawn", () => {
@@ -3689,6 +3741,7 @@ describe("launching the daemon", () => {
     const daemon = launchDetached({ args: ["cli.js", "daemon", "start"], cwd: undefined, env: { A: "1", B: undefined }, logFile: log }, machine);
     expect(daemon.pid).toBe(process.pid);
     expect(daemon.exitReason()).toBe("exited");
+    expect(daemon.exitCode()).toBeNull();
     expect(launched).toEqual([{
       program: String.raw`C:\Program Files\nodejs\node.exe`, args: ["cli.js", "daemon", "start"], cwd: null, env: { A: "1" }, logFile: log,
     }]);
@@ -3988,12 +4041,18 @@ describe("autostartDaemon", () => {
 
   /**
    * A process of its own, as every hook is, that finds no daemon in `home`: it prints `ready`, and on each line on stdin
-   * calls autostartDaemon and prints how many processes it has launched, exiting after `calls` lines. Its machine counts
-   * launches and starts nothing; the launcher it reports is `launcher`, by default the test's own process, which runs for
-   * the whole test as a real launcher runs for its start, and null reports none. Its pid checks are real, but for
-   * `handOverFrom`: the autostart that, as this hook looks at it, hands its claim to `launcher` and exits.
+   * calls `launch` (autostartDaemon by default) and prints how many processes it has launched, exiting after `calls`
+   * lines. Its machine counts launches and starts nothing; the launcher it reports is `launcher`, by default the test's
+   * own process, which runs for the whole test as a real launcher runs for its start, and null reports none. Its pid
+   * checks are real, but for `handOverFrom`: the autostart that, as this hook looks at it, hands its claim to `launcher`
+   * and exits.
    */
-  function hookProcess(home: string, { calls = 1, launcher = process.pid, handOverFrom }: { calls?: number; launcher?: number | null; handOverFrom?: number } = {}): {
+  function hookProcess(home: string, { calls = 1, launcher = process.pid, handOverFrom, launch = "autostartDaemon" }: {
+    calls?: number;
+    launcher?: number | null;
+    handOverFrom?: number;
+    launch?: "autostartDaemon" | "launchAutostart";
+  } = {}): {
     child: ChildProcess;
     ready: Promise<void>;
     go: () => void;
@@ -4007,7 +4066,7 @@ describe("autostartDaemon", () => {
        import { writeFileSync } from "node:fs";
        import { join } from "node:path";
        import { createInterface } from "node:readline";
-       const { AUTOSTART_CLAIM_FILE, autostartDaemon } = await import(${JSON.stringify(daemonControlModule)});
+       const { AUTOSTART_CLAIM_FILE, ${launch} } = await import(${JSON.stringify(daemonControlModule)});
        let launches = 0;
        const launcher = ${launcher ?? "undefined"};
        const started = () => {
@@ -4036,7 +4095,7 @@ describe("autostartDaemon", () => {
        process.stdout.write("ready\\n");
        let calls = ${calls};
        for await (const _line of createInterface({ input: process.stdin })) {
-         autostartDaemon(machine);
+         ${launch}(machine);
          process.stdout.write("launches " + launches + "\\n");
          if (--calls === 0) process.exit(0);
        }`,
@@ -4179,6 +4238,25 @@ describe("autostartDaemon", () => {
       await Promise.all([own, other, late, hung].map(async home => await removeFolder(home!)));
     }
   }, 30_000);
+
+  it("launches again, from a process that hands many events to the daemon, once the launch it made has ended without a daemon", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-autostart-"));
+    const claim = join(home, AUTOSTART_CLAIM_FILE);
+    // The event stream: one process for a whole session, which asks at each event that finds no daemon.
+    const stream = hookProcess(home, { calls: 3, launch: "launchAutostart" });
+    try {
+      await stream.ready;
+      expect(await stream.call()).toBe(1);
+      // Its launcher runs and holds the claim: the next event leaves the start to it.
+      expect(await stream.call()).toBe(1);
+      // That launch ended without a daemon, and its start ended the claim.
+      await rm(claim);
+      expect(await stream.call()).toBe(2);
+    } finally {
+      if (stream.child.exitCode === null && stream.child.signalCode === null) stream.child.kill("SIGKILL");
+      await removeFolder(home);
+    }
+  }, 60_000);
 
   it("launches at a later session start once the launch it left the start to has ended without a daemon", async () => {
     const home = await mkdtemp(join(tmpdir(), "rerail-autostart-"));

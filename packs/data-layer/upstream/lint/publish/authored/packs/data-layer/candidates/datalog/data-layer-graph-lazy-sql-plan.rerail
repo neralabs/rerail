@@ -68,7 +68,7 @@ graph_plan_contracts_imports("import_statement"). graph_plan_contracts_imports("
 .decl violation(rule: symbol, clause: symbol, code: symbol, path: symbol, line: number)
 .input doc, syntax_error, node, field, child, text, op, line, cpython_syntax_error, token
 .output violation
-.pragma "magic-transform" "reaches, unparen"
+.pragma "magic-transform" "unparen, reaches"
 graph_plan_contracts_alias("legacy", "_legacy_delegate_stub").
 graph_plan_contracts_alias("legacy", "_txn_legacy_delegate_body").
 graph_plan_contracts_alias("legacy", "_versioned_legacy_delegate_body").
