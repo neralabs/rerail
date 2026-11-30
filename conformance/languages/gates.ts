@@ -18,8 +18,7 @@ import type { Engine } from "./checks/engine.js";
 import { loadAsBundled, loadsGate, PORT_OUT_OF_SCOPE, rerailLoadsGate, type RuleDocument } from "./checks/loads.js";
 import { defaultOn, upstreamStatusChecks } from "./checks/upstream-status.js";
 import { lintedPaths, lintedTypes, readGatesManifest } from "./manifest.js";
-import { compareDeterministicStrings } from "../../src/engine/index.js";
-import { readRulePack } from "../../src/engine/catalog/rule-packs.js";
+import { compareDeterministicStrings, readRulePack } from "../../src/engine/index.js";
 import { documentPath, type LoadedPack } from "./pack.js";
 import type { T4Report } from "./report.js";
 

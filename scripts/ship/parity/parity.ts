@@ -2,7 +2,7 @@
 // translation suite (translations.ts, which compares findings) does not compare, each rule both ways. The decisions are
 // parity-model.ts's; this runs the engines. Where a pack's originals and translations are: parity-layout.ts.
 //
-//   node --import tsx scripts/ship/parity.ts (--pack <pack> | --packs a,b | --all) [--checks a,b] [--corpora <dir>]
+//   node --import tsx scripts/ship/parity/parity.ts (--pack <pack> | --packs a,b | --all) [--checks a,b] [--corpora <dir>]
 //       [--out <dir>] [--timeout 3600] [--record]          (npm run parity:check -- …)
 //
 // The checks (--checks, all by default):
@@ -40,14 +40,12 @@ import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { loadPack } from "../../conformance/languages/pack.js";
-import type { T4Report } from "../../conformance/languages/report.js";
-import { type SourceFile, syntaxErrors } from "../../conformance/languages/runner.js";
-import { evaluateShard, WorkerPool, type PlanOptions } from "../../conformance/languages/shards.js";
-import { type GatesManifest, parseGatesManifest } from "../../conformance/languages/manifest.js";
-import { portsOf } from "../../src/engine/catalog/lint-config/linter-config.js";
-import { readRepositoryLintConfig } from "../../src/engine/catalog/lint-config/repository-lint-config.js";
-import { CODE_RULE_LANGUAGE_FAMILIES, languageFor, loadNativeBinding, readRuleCatalog, type RuleCatalog } from "../../src/engine/index.js";
+import { loadPack } from "../../../conformance/languages/pack.js";
+import type { T4Report } from "../../../conformance/languages/report.js";
+import { type SourceFile, syntaxErrors } from "../../../conformance/languages/runner.js";
+import { evaluateShard, WorkerPool, type PlanOptions } from "../../../conformance/languages/shards.js";
+import { type GatesManifest, parseGatesManifest } from "../../../conformance/languages/manifest.js";
+import { CODE_RULE_LANGUAGE_FAMILIES, languageFor, loadNativeBinding, portsOf, readRepositoryLintConfig, readRuleCatalog, type RuleCatalog } from "../../../src/engine/index.js";
 import { originalIds, originalPath, type PackLayout, packLayout, parityPacks, ROOT, translationFiles, translationTables } from "./parity-layout.js";
 import {
   applyFix,
@@ -89,7 +87,8 @@ import {
   unreadOptions,
   upstreamConfigurations,
 } from "./parity-model.js";
-import { type Corpus, packCorpora, readJson, refuse, Refusal } from "./translation-corpora.js";
+import { type Corpus, packCorpora, readJson, refuse, Refusal } from "../translation-corpora.js";
+import { FIXTURES_CORPUS } from "../translations-model.js";
 
 const PRODUCT_RUN = join(ROOT, "scripts", "ship", "product-run.ts");
 
@@ -478,7 +477,7 @@ async function runBatch(run: PackRun, rules: readonly OptionRule[], k: number, c
   writeFileSync(optionsFile, JSON.stringify(Object.fromEntries(rules.map(rule => [rule.id, rule.configurations[k]!.values]))));
   const ids = rules.map(rule => rule.id);
   const rulesDirs = { original: writeRulesDir(run, "original", ids, join(dir, "original")), translation: writeRulesDir(run, "translation", ids, join(dir, "translation")) };
-  for (const corpus of batchCorpora(corpora, rules, join(dir, "fixtures"))) {
+  for (const corpus of batchCorpora(corpora, rules, join(dir, FIXTURES_CORPUS))) {
     for (const at of corpus.dirs) {
       const sides = await batchDirectory(run, rulesDirs, optionsFile, new Set(ids), at, `configuration ${k + 1}, on ${corpus.name}`, failures);
       if (sides.original === undefined || sides.translation === undefined) continue;

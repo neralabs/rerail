@@ -1,16 +1,14 @@
-// Where the parity checks (scripts/ship/parity.ts) find a pack's rules both ways: each rule's original JSON document
+// Where the parity checks (scripts/ship/parity/parity.ts) find a pack's rules both ways: each rule's original JSON document
 // and its `.rerail` translation. The shipped rules are the translations (`packs/<pack>/rules/<id>.rerail`, a rule's
 // other documents `<id>.<part>.rerail` beside it, the pack's own include tables under `rules/lib/`) and the originals
-// are pinned at `docs/rule-syntax/packs/<pack>/originals/<id>.json`. Until a pack has an `originals/` directory its
-// rules are still the JSON documents (`packs/<pack>/rules/<id>.json`) and its translations sit, tables among them, in
-// `docs/rule-syntax/packs/<pack>/`.
+// are pinned at `docs/rule-syntax/packs/<pack>/originals/<id>.json` (decision 0722).
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** This checkout's root. */
-export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 /** A `.rerail` document's `.policy` line: the id of the rule it is a document of. A file without one is a table others include. */
 const POLICY_LINE = /^\.policy\s+"([^"]+)"/m;
@@ -24,14 +22,9 @@ export interface PackLayout {
   translations: string;
 }
 
-/** The translations of a pack before its switch, and its notes: `docs/rule-syntax/packs/<pack>/`. */
-const translationsDirectory = (root: string, pack: string): string => join(root, "docs", "rule-syntax", "packs", pack);
-
 /** Where `pack`'s originals and translations are in the checkout at `root`. */
 export function packLayout(root: string, pack: string): PackLayout {
-  const pinned = join(translationsDirectory(root, pack), "originals");
-  if (existsSync(pinned)) return { pack, originals: pinned, translations: join(root, "packs", pack, "rules") };
-  return { pack, originals: join(root, "packs", pack, "rules"), translations: translationsDirectory(root, pack) };
+  return { pack, originals: join(root, "docs", "rule-syntax", "packs", pack, "originals"), translations: join(root, "packs", pack, "rules") };
 }
 
 /** The ids of the pack's originals, sorted. */

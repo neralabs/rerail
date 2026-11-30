@@ -63,6 +63,7 @@ export { BLOCK_STEERS_NOTE, RULE_MODES, type RuleMode } from "./catalog/rule-mod
 export {
   listedDocumentPaths,
   loadRulePacks,
+  readRulePack,
   RULE_PACK_RULE_ID,
   type RulePack,
   type RulePackFile,
@@ -72,6 +73,8 @@ export {
   rulePackPackageSchema,
   RULE_RISKS,
 } from "./catalog/rule-packs.js";
+export { portsOf } from "./catalog/lint-config/linter-config.js";
+export { readRepositoryLintConfig } from "./catalog/lint-config/repository-lint-config.js";
 export { type ConversationRule, parseConversationRule } from "./catalog/rule-schema.js";
 export { engineRegexIssues, type RegexIssue } from "./catalog/rule-regexes.js";
 export { type JsonRuleDocument, type RuleDocument, SqliteRuleStore } from "./catalog/rule-store.js";

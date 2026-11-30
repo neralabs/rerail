@@ -30,8 +30,8 @@ measured or scored at all.
    reading every document and what it includes, each of the rule's id, a mode a pack can ship, and a run that reads
    each file type upstream lints (`rerailSelects`); `compact` reports its documents' size, since the expansion checks
    measure a JSON document's clauses; `bundled-load` reads the pack whole as the catalog does (`readRulePack`).
-2. **Parity checks compare what the translation suite does not** (`scripts/ship/parity.ts`, `npm run parity:check`;
-   decisions in `parity-model.ts`; the originals and translations found by `parity-layout.ts`). `conformance` scores
+2. **Parity checks compare what the translation suite does not** (`scripts/ship/parity/parity.ts`, `npm run parity:check`;
+   decisions in `parity/parity-model.ts`; the originals and translations found by `parity/parity-layout.ts`). `conformance` scores
    the pack both ways (`RunOptions.documents`), every fixture unit and judged sample a case (`RunOptions.cases`): each
    case the original passes, the translation must pass. `messages` and `fixes` pair the findings both sides report at
    one place (rule, path, line, code, column) on the translation suite's corpora: the rendered messages equal, and the

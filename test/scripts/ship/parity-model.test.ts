@@ -32,7 +32,7 @@ import {
   suppressionDifferences,
   unreadOptions,
   upstreamConfigurations,
-} from "../../../scripts/ship/parity-model.js";
+} from "../../../scripts/ship/parity/parity-model.js";
 
 const finding = (over: Partial<DetailedFinding> = {}): DetailedFinding => ({ rule: "r", path: "a.js", line: 1, code: "C", column: 1, message: "m", fix: null, ...over });
 

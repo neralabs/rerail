@@ -6,7 +6,7 @@ import { test } from "vitest";
 
 import type { Engine } from "../../conformance/languages/checks/engine.js";
 import { loadsGate, currentContract, loadAsBundled, PORT_OUT_OF_SCOPE, rerailLoadsGate, type RuleDocument } from "../../conformance/languages/checks/loads.js";
-import type { RrDescription } from "../../src/engine/rr/rr-runner.js";
+import type { RrDescription } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const RAW = {

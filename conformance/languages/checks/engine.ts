@@ -11,9 +11,9 @@ import {
   loadPackRuleDocuments,
   loadNativeBinding,
   parseJsonWithoutDuplicateKeys,
+  type RrDescription,
   stableJsonText,
 } from "../../../src/engine/index.js";
-import type { RrDescription } from "../../../src/engine/rr/rr-runner.js";
 
 interface ZodLike {
   safeParse(value: unknown): { success: true; data: unknown } | { success: false; error: { issues: readonly { path: readonly PropertyKey[]; message: string }[] } };

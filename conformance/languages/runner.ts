@@ -17,8 +17,10 @@ import {
   compareDeterministicStrings,
   isUnreadFailure,
   UNREAD_FAILURE_HEAD,
+  runRerailPolicies,
+  type RrDescription,
+  type RrFinding,
 } from "../../src/engine/index.js";
-import { runRerailPolicies, type RrDescription, type RrFinding } from "../../src/engine/rr/rr-runner.js";
 import { capabilitiesJson, INFORMATIONAL_FAILURE_CODES } from "../engine.js";
 import {
   fixturesDirectory,
@@ -66,7 +68,7 @@ const pageSchema = z.object({
       code: z.string(),
       path: z.string().optional(),
       span: pageSpanSchema.optional(),
-      /** The rendered message and the fix, which the parity checks compare (scripts/ship/parity.ts); scoring reads neither. */
+      /** The rendered message and the fix, which the parity checks compare (scripts/ship/parity/parity.ts); scoring reads neither. */
       message: z.string().nullish(),
       fix: z.object({ span: pageSpanSchema, text: z.string() }).nullish(),
     }),
@@ -1251,7 +1253,7 @@ export interface RunOptions {
   /**
    * The documents (absolute paths) a rule is scored with, by its id, in place of its conformance.json `policy`: a JSON
    * document, or a `.rerail` rule's file then its parts. The parity checks score a pack's originals and its
-   * translations this way (scripts/ship/parity.ts).
+   * translations this way (scripts/ship/parity/parity.ts).
    */
   documents?: Readonly<Record<string, readonly string[]>>;
   /** Give each row its cases (`RuleRow["cases"]`): which fixture units and judged samples the rule fails. */

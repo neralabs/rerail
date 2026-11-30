@@ -157,8 +157,8 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   `equivalence.json` declares its differences; one declaring `equivalent: true` fails the run when the run disagrees
   (docs/rule-syntax/packs/CONVENTIONS.md, "Checking against the original"); `--write-differences` rewrites the lists.
   CI's `translations` job runs it for the `rerail` pack.
-- `ship/parity.ts`: the parity checks (`npm run parity:check -- --pack <pack> | --packs a,b | --all [--checks …]`; the
-  decisions in `parity-model.ts`, where a pack's originals and translations are in `parity-layout.ts`): what the
+- `ship/parity/parity.ts`: the parity checks (`npm run parity:check -- --pack <pack> | --packs a,b | --all [--checks …]`; the
+  decisions in `parity/parity-model.ts`, where a pack's originals and translations are in `parity/parity-layout.ts`): what the
   translation suite does not compare, each pack's `.rerail` rules against their JSON originals. `conformance` scores
   the pack's upstream cases both ways (conformance/languages, every fixture unit and judged sample a case); `messages`
   and `fixes` compare the findings both sides report at one place on the suite's corpora, the fixes applied to their

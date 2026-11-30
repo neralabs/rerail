@@ -404,6 +404,7 @@ jobs:
               - 'scripts/s3/**'
               - 'scripts/samples/**'
               - 'scripts/ship/translations*'
+              - 'scripts/ship/translation-corpora.ts'
               - 'scripts/ship/product-run.ts'
               - 'scripts/ship/engine-json.ts'
               - 'scripts/ship/corpus-tree.ts'

@@ -1,4 +1,4 @@
-// The parity checks' decisions (scripts/ship/parity.ts runs the engines): for a pack whose `.rerail` translations ship
+// The parity checks' decisions (scripts/ship/parity/parity.ts runs the engines): for a pack whose `.rerail` translations ship
 // in place of its JSON originals, each rule compared on what the translation suite (translations.ts) does not compare.
 // Findings both sides report are paired, then their messages and their fixes compared; a rule's options are compared by
 // name and, configured, by findings; its metadata, its suppression comments and set-up's reading of a repository's lint
