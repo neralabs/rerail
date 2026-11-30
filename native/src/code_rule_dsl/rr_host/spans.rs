@@ -229,12 +229,14 @@ impl FileSpans {
         self.facts.lines.span(start, end)
     }
 
-    /// Node or position `value`'s span, where it starts on line `line`: the line as the run numbers a node's, by the
-    /// file's own terminators (an ECMAScript file's lines end at U+2028 and U+2029 too), as its span counts them.
+    /// Node or position `value`'s span, where it starts on line `line`. A run numbers a finding's line as the tape
+    /// does (at `\n`) or, for the ECMAScript names a rule reads through its line tables, by the file's own terminators
+    /// (U+2028 and U+2029 end a line too), as the span counts them: a node starting on either is the finding's.
     fn at(&self, value: i64, line: i64) -> Option<Span> {
         let [start, end] = self.range(value)?;
         let span = self.bytes(start as usize, end as usize);
-        (i64::try_from(span.start_line).ok()? + 1 == line).then_some(span)
+        let tape = i64::from(self.lines()?.line(start));
+        (tape == line || i64::try_from(span.start_line).ok()? + 1 == line).then_some(span)
     }
 
     /// Line `line`'s text, before its terminator; the file's start for line 0.

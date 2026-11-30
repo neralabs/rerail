@@ -946,8 +946,8 @@ fn a_run_given_its_files_keeps_to_the_policys_scope() {
     assert_eq!((paths, &result["files"]), (vec!["a.py"], &json!(1)), "{result:#}");
 }
 
-/// A finding at a node is placed at the node where its line is the one the run gave it, both counted by the file's
-/// own terminators: in a `.js` file, a node after a U+2028 is on the next line, as ESLint numbers it.
+/// A finding at a node is placed at the node whether the run numbered its line at `\n` (here: line 1) or by the
+/// file's own terminators; the span counts the latter: in a `.js` file, a node after a U+2028 is on the next line.
 #[test]
 fn a_node_after_a_line_separator_keeps_its_span() {
     let text = "var a = 1,\u{2028}c = 2;\n";
