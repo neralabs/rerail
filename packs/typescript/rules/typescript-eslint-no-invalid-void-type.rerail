@@ -79,16 +79,18 @@ this_ok(v) :- option("allowAsThisParameter", "true"), type_parent(v, a), kind(a,
     child(p, a, _), field(p, "pattern", t), kind(t, "this").
 
 // valid_place(v): a return type, an index signature's value (not a mapped type's), a type predicate, a destructured parameter; with
-// generic arguments allowed, any argument list but a call's. (tree-sitter's `<void>x` holds its type in
-// type_arguments; TSESTree has the type alone.)
+// generic arguments allowed, any argument list: a type's, a `new`'s, a call's and a tagged template's (upstream
+// reports a call's, `Promise.withResolvers<void>()`, where void is how TypeScript spells a void-resolving promise;
+// the port allows it as `new Promise<void>()`). tree-sitter's `<void>x` holds its type in type_arguments; TSESTree
+// has the type alone, so that list is no argument list.
 .decl valid_place(v: node)
 valid_place(v) :- type_parent(v, a), kind(a, "type_annotation"), child(p, a, _), !bad_holder(p).
 valid_place(v) :- void(v), type_parent(v, f), (kind(f, "function_type") ; kind(f, "constructor_type") ;
     kind(f, "type_predicate")), field(f, k, w), (k = "return_type" ; k = "type"), type_child(w, v).
 valid_place(v) :- void(v), gen_true(), type_parent(v, a), kind(a, "type_arguments"),
-    !value_arguments(a).
-.decl value_arguments(a: node)
-value_arguments(a) :- kind(a, "type_arguments"), child(c, a, _), (kind(c, "call_expression") ; kind(c, "type_assertion")).
+    !assertion_type(a).
+.decl assertion_type(a: node)
+assertion_type(a) :- kind(a, "type_arguments"), child(c, a, _), kind(c, "type_assertion").
 .decl bad_holder(p: node)
 bad_holder(p) :- kind(p, "property_signature") ; kind(p, "public_field_definition").
 bad_holder(p) :- kind(p, "index_signature"), child(p, c, _), kind(c, "mapped_type_clause").
@@ -109,3 +111,25 @@ default_message(v, m) :- void(v), !option("allowInGenericTypeArguments", "false"
 .decl in_union(v: node)
 in_union(v) :- void(v), type_parent(v, p), kind(p, "union_type").
 default_message(v, m) :- void(v), option("allowInGenericTypeArguments", "false"), plain_message(m).
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// A call's, a `new`'s and a tagged template's type argument may be void; nested in a union or array it may not.
+.test void_is_a_call_s_type_argument exactly
+    .fixture "a.ts" ```
+        const submission = Promise.withResolvers<void>();
+        expectTypeOf(fn()).toEqualTypeOf<void>();
+        functionGeneric<void>(undefined);
+        emitter?.emit<string, void>('done');
+        const p = new Promise<void>(r => r());
+        tag<void>`x`;
+        ```
+    .fixture "b.ts" ```
+        f<string | void>();
+        g<void[]>();
+        let a: void;
+        ```
+    .expect "@typescript-eslint/no-invalid-void-type" at "b.ts":1:12
+    .expect "@typescript-eslint/no-invalid-void-type" at "b.ts":2:3
+    .expect "@typescript-eslint/no-invalid-void-type" at "b.ts":3:8
+.end
