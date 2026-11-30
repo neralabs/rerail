@@ -21,6 +21,7 @@ fn files() -> Vec<Vec<u8>> {
     v.push(b"[\"\xc3\x28\"]".to_vec());
     v.push(b"[\"open".to_vec());
     v.push(b"{}".to_vec());
+    v.push(b"[1,\r\n2,\r3,\n\r\n4]\r".to_vec());
     v.push(format!("[{}]", (0..3000).map(|i| format!("\"{}\"", "\\\\".repeat(i % 5))).collect::<Vec<_>>().join(",")).into_bytes());
     v
 }
@@ -94,13 +95,34 @@ fn json_tier1_as_ukl_is_its_rust() {
                         want[T1_SLOTS * q + 1 + ty[r]] |= 1 << p;
                     }
                 }
+                // Its newlines (each line end's last byte: `\n`, or `\r` not before one) and their ranks in its chunk.
+                let (nl, nlr) = (rerail_json_aot::TYPES + 1, rerail_json_aot::TYPES + 3);
+                let (mut nl_first, mut nl_seen, mut was) = (0, 0usize, usize::MAX);
+                for o in off..n {
+                    let end = buf[o] == b'\n' || (buf[o] == b'\r' && (o + 1 >= n || buf[o + 1] != b'\n'));
+                    if !end {
+                        continue;
+                    }
+                    let (q, p) = ((o - off) / lb, (o - off) % lb);
+                    if q * lb / chunk != was {
+                        (nl_first, was) = (nl_seen, q * lb / chunk);
+                    }
+                    if want[T1_SLOTS * q + nl] == 0 {
+                        want[T1_SLOTS * q + nlr] = (nl_seen - nl_first) as u16;
+                    }
+                    want[T1_SLOTS * q + nl] |= 1 << p;
+                    nl_seen += 1;
+                }
                 let got16: Vec<u16> = lex.starts_words((T1_SLOTS * nb).div_ceil(2)).iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]).collect();
                 for q in 0..nb {
                     // (A block with no record: its rank is its chunk's records before it, not checked here.)
-                    let (g, w) = (&got16[T1_SLOTS * q..T1_SLOTS * q + rerail_json_aot::TYPES + 1], &want[T1_SLOTS * q..T1_SLOTS * q + rerail_json_aot::TYPES + 1]);
+                    let (g, w) = (&got16[T1_SLOTS * q..T1_SLOTS * q + nl + 1], &want[T1_SLOTS * q..T1_SLOTS * q + nl + 1]);
                     assert_eq!(g, w, "{}", at(&format!("lane block {q}'s masks")));
                     if want[T1_SLOTS * q] != 0 {
                         assert_eq!(got16[T1_SLOTS * q + rerail_json_aot::TYPES + 2], want[T1_SLOTS * q + rerail_json_aot::TYPES + 2], "{}", at(&format!("lane block {q}'s rank")));
+                    }
+                    if want[T1_SLOTS * q + nl] != 0 {
+                        assert_eq!(got16[T1_SLOTS * q + nlr], want[T1_SLOTS * q + nlr], "{}", at(&format!("lane block {q}'s newlines' rank")));
                     }
                 }
             } else {
