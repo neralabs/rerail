@@ -208,6 +208,20 @@ describe("rerail packs add in a checkout", () => {
     expect(text).toContain(`Not added to a repository: valid. Rerail does not know ${dirname(checkout)}.`);
   });
 
+  it("does not add a pack kept in a set-up checkout from a coding agent's session run from a folder Rerail does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(checkout, "rerail-pack-web-client", "web-client");
+    execFileSync("mv", [folder, join(checkout, ".rerail")]);
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to ${basename(checkout)}: it is set up, so a coding agent can't add a pack to the whole repository (Claude Code runs this command, CLAUDECODE is set). `
+      + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ./${basename(checkout)}/.rerail in their own terminal.`);
+  });
+
   it("only installs a pack from a folder outside every checkout Rerail knows, run from a folder it does not know", async () => {
     const home = temporaryHome();
     const { checkout, repositoryKey } = recordedCheckout(home);
