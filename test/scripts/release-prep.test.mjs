@@ -253,6 +253,10 @@ describe("conflictBody", () => {
   it("does not repeat the line on the next run", () => {
     expect(conflictBody(conflictBody(body, ["a.md"]), ["a.md"])).toBe(conflictBody(body, ["a.md"]));
   });
+  it("does not repeat the line in a body GitHub returns with CRLF line endings", () => {
+    const edited = conflictBody(body, ["a.md"]).replaceAll("\n", "\r\n");
+    expect(conflictBody(edited, ["a.md"])).toBe(edited);
+  });
 });
 
 describe("reviewerRemovalFields", () => {

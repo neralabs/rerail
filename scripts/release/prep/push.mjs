@@ -55,7 +55,7 @@ export function pushPlan({ changed, readBefore, readAfter, startedFrom, base, me
   return { action: keep.length > 0 || merging ? "push" : "nothing", keep, restore };
 }
 
-const NEEDS_YOU = /^## Needs you[ \t]*$/mu;
+const NEEDS_YOU = /^## Needs you[ \t]*\r?$/mu;
 const MARKER = /^<!-- release-prep-/mu;
 
 /** Where the lines of `body`'s "Needs you" section start and end (the next heading or marker), or null with none. */
@@ -81,7 +81,7 @@ function addNeedsYou(body, lines) {
 export function withNeedsYou(body, lines) {
   const section = needsYouSection(body);
   const held = section === null ? "" : body.slice(section.start, section.end);
-  const added = [...new Set(lines)].filter((line) => !held.split("\n").includes(line));
+  const added = [...new Set(lines)].filter((line) => !held.split(/\r?\n/u).includes(line));
   if (added.length === 0) return body;
   if (section === null) return addNeedsYou(body, added);
   const rest = body.slice(section.end);
@@ -147,15 +147,22 @@ const textIn = (treeish) => (path) => (gitSucceeds("cat-file", "-e", `${treeish}
 /** The paths the index differs in from `tree`, a rename read as a deletion and an addition, so both are checked. */
 const stagedPaths = (tree) => output("git", ["diff", "--cached", "--name-only", "--no-renames", "-z", tree]).split("\0").filter((path) => path !== "");
 
+/** The tree the plan step's merge of main gave (with a merge in progress), else HEAD's: what `plan.mergedTree` must be. */
+const startTree = (merging) => (merging ? run("git", ["merge-tree", "--write-tree", "HEAD", "MERGE_HEAD"]).split("\n")[0] : git("rev-parse", "HEAD^{tree}"));
+
+/** Whether the checkout holds main's `head`: as the merge in progress, or already in HEAD's history. */
+const holdsMain = (head, merging) => (merging ? git("rev-parse", "MERGE_HEAD") === head : gitSucceeds("merge-base", "--is-ancestor", head, "HEAD"));
+
 /**
- * Throws unless the checkout is where the plan step left it: HEAD at the branch it started from (main's head, or
- * origin/release-prep/main as the plan step fetched it), holding main's head in the merge in progress or already. A
- * commit the model step made would otherwise be pushed with it.
+ * Throws unless the checkout is where the plan step left it, and plan.json says so too (the model step could rewrite
+ * it): `head` is origin/main, HEAD is the branch the run started from (main's head, or origin/release-prep/main as the
+ * plan step fetched it) holding main's head, in the merge in progress or already, and `mergedTree` is that start's tree.
+ * A commit the model step made, or a tree it named, would otherwise pass as the run's base.
  */
 function checkStart(plan, merging) {
-  const start = plan.base === "fresh" ? plan.head : git("rev-parse", `refs/remotes/origin/${PREP_BRANCH}`);
-  const holdsMain = merging ? git("rev-parse", "MERGE_HEAD") === plan.head : gitSucceeds("merge-base", "--is-ancestor", plan.head, "HEAD");
-  if (git("rev-parse", "HEAD") !== start || !holdsMain) throw new Error(`the checkout is not where the plan step left it (HEAD ${start}, holding main ${plan.head}): the push step pushes nothing else`);
+  const start = plan.base === "fresh" ? git("rev-parse", "refs/remotes/origin/main") : git("rev-parse", `refs/remotes/origin/${PREP_BRANCH}`);
+  const asPlanned = plan.head === git("rev-parse", "refs/remotes/origin/main") && git("rev-parse", "HEAD") === start && plan.mergedTree === startTree(merging);
+  if (!asPlanned || !holdsMain(plan.head, merging)) throw new Error(`the checkout or plan.json is not as the plan step left it (HEAD ${start}, main ${plan.head}, tree ${plan.mergedTree}): the push step pushes nothing`);
 }
 
 /** Puts each path in `restore` back as `tree` has it, removing one `tree` lacks, then checks only `keep` still differs. */
