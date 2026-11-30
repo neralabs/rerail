@@ -191,12 +191,12 @@ describe("planKind", () => {
 });
 
 describe("prepPathRefusal", () => {
-  it.each(["CHANGELOG.md", ".changelog/fixed-x.md", ".changeset/fixed-y.md", "packs/php/CHANGELOG.md", "README.md",
+  it.each(["CHANGELOG.md", "packs/php/CHANGELOG.md", "README.md",
     "docs/release.md", "context7.json", "packs/php/README.md", "skills/rerail-create/SKILL.md",
     "plugins/claude/skills/install/SKILL.md", "package.json", "packs/php/package.json", "docs/a/b.md", "skills/a/b/c.md", "plugins/x/skills/y.md"])("allows %s", (path) => expect(prepPathRefusal(path)).toBeNull());
   it.each(["src/cli/cli.ts", "src/harness/rerail-commands.ts", ".github/workflows/ci.yml", "skills/x/script.mjs",
     "test/a.test.ts", "package-lock.json", "packs/php/rules/README.md", "packs/php/x/CHANGELOG.md", "plugins/claude/commands/x.md",
-    "docs/rule-syntax/lib/core.rerail", "docs/images/x.png", ".changeset/config.json", ".changelog/a/b.md", "docs/../src/cli/cli.ts", "skills/../.github/x.md", "/docs/a.md",
+    "docs/rule-syntax/lib/core.rerail", "docs/images/x.png", ".changelog/fixed-x.md", ".changeset/fixed-y.md", ".changelog/README.md", ".changeset/config.json", ".changelog/a/b.md", "docs/../src/cli/cli.ts", "skills/../.github/x.md", "/docs/a.md",
     "docs/./a.md", "docs//a.md", "docs/a\u0000b.md", "docs/a\tb.md", "docs/a.md/", "docs/.git/x.md", "docs/.GIT/x.md", "docs/.Git./x.md", "skills/x/.git /a.md",
     "docs\\a.md", "docs/a\\b.md", "docs/c:a.md", "docs/a.md:stream", "docs/GIT~1/x.md", "docs/RELEAS~1.MD"])("refuses %j", (path) => expect(prepPathRefusal(path)).toMatch(/release prep/));
   it("refuses a Markdown file under what core ships from docs/", () => expect(prepPathRefusal("docs/rule-syntax/lib/notes.md")).toMatch(/release prep/));
@@ -847,12 +847,13 @@ describe("applySet", () => {
   const tree = { "CHANGELOG.md": "# Changelog\n\n## 0.2.3 (2026-12-01)\n\n### Fixed\n\n- one\n- two\n", "docs/a.md": "alpha\n", "package.json": '{"name":"p","version":"1.0.0","keywords":[]}\n', "docs/link.md": "x" };
   const types = { docs: "tree", "docs/a.md": "blob", "docs/link.md": "link", "CHANGELOG.md": "blob", "package.json": "blob" };
   const applied = (edits) => applySet({ text: JSON.stringify({ edits }), read: (path) => tree[path] ?? null, typeAt: (path) => types[path] ?? null });
-  const nothing = { files: new Map(), applied: 0 };
+  const nothing = { files: new Map(), applied: 0, undo: [] };
 
   it("applies a lead, replacements, a new file and a deletion together", () => {
     const edits = [{ lead: "0.2.3 fixes two things." }, { path: "CHANGELOG.md", old: "- one", new: "- One, retold" }, { path: "docs/new.md", create: "made\n" }, { path: "docs/a.md", delete: true }];
-    const { files, ...result } = applied(edits);
+    const { files, undo, ...result } = applied(edits);
     expect(result).toEqual({ applied: 4, stale: [], refused: [] });
+    expect(undo).not.toEqual([]);
     expect(files.get("CHANGELOG.md")).toBe("# Changelog\n\n## 0.2.3 (2026-12-01)\n\n0.2.3 fixes two things.\n\n### Fixed\n\n- One, retold\n- two\n");
     expect([files.get("docs/new.md"), files.get("docs/a.md")]).toEqual(["made\n", null]);
   });
@@ -887,5 +888,21 @@ describe("applySet", () => {
     expect(result.refused.map(({ edit }) => edit)).toEqual([2, 3]);
   });
 
+  it("refuses a new entry file in .changelog/ or .changeset/, which the next release would publish again", () => {
+    const result = applied([{ path: "CHANGELOG.md", old: "- one", new: "- One" }, { path: ".changelog/fixed-x.md", create: "Fixed x." }, { path: ".changeset/fixed-y.md", create: "y" }]);
+    expect(result).toMatchObject({ ...nothing, stale: [] });
+    expect(result.refused.map(({ path }) => path)).toEqual([".changelog/fixed-x.md", ".changeset/fixed-y.md"]);
+  });
+
   it("applies an empty set as nothing to do", () => expect(applied([])).toEqual({ ...nothing, stale: [], refused: [] }));
+
+  it("gives the set that turns the files back, which still applies after another set changed the same file elsewhere", () => {
+    const first = applied([{ lead: "The lead." }, { path: "CHANGELOG.md", old: "- one", new: "- One, retold" }, { path: "docs/new.md", create: "made\n" }, { path: "docs/a.md", delete: true }]);
+    const later = applyEdits((path) => first.files.get(path) ?? tree[path] ?? null, [{ path: "CHANGELOG.md", old: "- two", new: "- Two, retold" }]).files;
+    const now = (path) => (later.has(path) ? later.get(path) : first.files.has(path) ? first.files.get(path) : (tree[path] ?? null));
+    const undone = applySet({ text: JSON.stringify({ edits: first.undo }), read: now, typeAt: (path) => (now(path) === null ? (types[path] ?? null) : "blob") });
+    expect([undone.stale, undone.refused]).toEqual([[], []]);
+    expect(undone.files.get("CHANGELOG.md")).toBe(tree["CHANGELOG.md"].replace("- two", "- Two, retold"));
+    expect([undone.files.get("docs/new.md"), undone.files.get("docs/a.md")]).toEqual([null, "alpha\n"]);
+  });
 });

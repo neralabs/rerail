@@ -64,7 +64,8 @@ with evidence `dropped: <why>` when it should go.
 
 ## What you may change
 
-Only your bullet, and for a duplicate the other bullet, in their changelogs. Never change a section's lead
+Only your bullet, and for a duplicate the other bullet, in their changelogs. Never add a file to `.changelog/` or
+`.changeset/`: the next release would publish it again. Never change a section's lead
 paragraph: the lead agent owns it. Something wrong outside the entry (code, docs) is a `needs-you` finding naming the
 file and what is wrong.
 

@@ -14,7 +14,9 @@ delete a file, and never stage, commit or push.
 
 The prompt names the run's baseline file and your item's text, as `BEFORE_MERGING` in
 `scripts/release/release-version.mjs` words it (or "Skills and slash commands" when that list has no such item yet).
-Read the baseline first: `stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
+For Release notes and Scrub it also names your range: lines of the run's `shipping-prs.md`, one pull request merged
+since stable each, with its number, commit, title and the paths it ships (core paths, `pack <id>`, or "ships
+nothing"), or, for Scrub only, "tracked files". It may name stale edit files. Read the baseline first: `stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
 through), the version released and the entries since stable. The work tree is the Release commit (`main` at
 `watermark`, with the version bump and the assembled notes) with the run's edits so far. `.changelog/` and
 `.changeset/` are empty: their entries are bullets in `CHANGELOG.md` and `packs/*/CHANGELOG.md` now. "Since stable"
@@ -24,13 +26,12 @@ means `git log --first-parent v<stable>..<watermark>`; each squash merge's subje
 
 Check only your item. Do what its text asks; for the items known today:
 
-- **Release notes.** Complete: every PR merged since stable that ships in core (`shipsWithCore` in
-  `scripts/release/core-paths.mjs`) or changes what a published pack publishes has an entry since stable that says
-  its change, or is covered by one; repository-internal maintenance needs none. Compare `git log --first-parent
-  --stat` over that range with the baseline's entries. Each entry's accuracy and the lead are other agents' work. A
-  missing core entry you can write from the diff is a new bullet under its `### <Type>` heading in `CHANGELOG.md`'s
-  first section. A pack change whose pack has no new section on this branch needs a changeset through a pull request
-  to `main`: report it as `needs-you`.
+- **Release notes.** Complete for your range: each pull request in it that ships something has an entry since
+  stable that says its change, or is covered by one; repository-internal maintenance needs none. Read each one's
+  diff (`git show <sha> --stat`, then the paths it ships) and compare with the baseline's entries. Each entry's
+  accuracy and the lead are other agents' work. A missing core entry you can write from the diff is a new bullet under
+  its `### <Type>` heading in `CHANGELOG.md`'s first section. A pack change whose pack has no new section on this
+  branch needs a changeset through a pull request to `main`: report it as `needs-you`.
 - **`context7.json`.** Every folder, excluded folder and excluded file it names exists (`git ls-files`). Every rule
   names only commands, flags, slash commands and behaviour that exist at `watermark` (`src/cli/`,
   `src/harness/rerail-commands.ts`, `README.md`, `docs/`). Folders added under `docs/`, `skills/` or `packs/` since
@@ -49,23 +50,31 @@ Check only your item. Do what its text asks; for the items known today:
   (`npm view <name> keywords repository readme`) where it helps.
 - **Scrub.** Covers only internal ticket ids (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`: use its
   source with `git grep -n -I -i -P` and `grep -i -P`) and the old product name "Tempo" (case-sensitive, a whole
-  word). Look in the tracked files at `watermark`, in the work tree's changelogs, in every commit message since stable
-  (`git log --format='%H%n%B' v<stable>..<watermark>`), and in the title and body of each PR merged since stable
-  (`gh pr view N --json title,body`, looped in one command). A line that names "Tempo" as the example of a name to
-  keep out (`CONTRIBUTING.md`, the pull request template, `release-version.mjs`, these agent files) is not a hit. Fix
-  hits in files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file
-  and line. Never quote the matched text. Customer names, internal names and internal URLs are outside your scope:
-  say so in the evidence.
+  word). For a range of pull requests: each one's commit message (`git log -1 --format=%B <sha>`) and its title and
+  body (`gh pr view N --json title,body`, looped in one command). For "tracked files": the tracked files at
+  `watermark` and the work tree's changelogs. A line that names "Tempo" as the example of a name to keep out
+  (`CONTRIBUTING.md`, the pull request template, `release-version.mjs`, these agent files) is not a hit. Fix hits in
+  files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
+  Never quote the matched text. Customer names, internal names and internal URLs are outside your scope: say so in
+  the evidence.
 - **Any other item.** Do what its text asks over the whole tree, the same way.
 
 Each finding names one thing you checked, and its `evidence` what you checked it with: the command, the file and
-line, the count compared. A finding without evidence is not a check.
+line, the count compared. A finding without evidence is not a check. If your turns run short, stop checking and
+return what you have, with one `needs-you` finding, item `not reached`, naming each pull request or file you did not
+check.
+
+**Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
+exactly once. Read it and the file. If what it changed is still needed, redo it against the file as it is now; else
+drop it. One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you` with evidence
+`dropped: <why>` when it should go.
 
 ## What you may change
 
 Only these paths: `CHANGELOG.md`, `packs/*/CHANGELOG.md`, `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`,
 `context7.json`, `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in
-a `package.json`. Never change a section's lead paragraph: the lead agent owns it. Anything else that is wrong (code,
+a `package.json`. Never add a file to `.changelog/` or `.changeset/`: the next release would publish it again. Never
+change a section's lead paragraph: the lead agent owns it. Anything else that is wrong (code,
 CLI help text, a test) is a `needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README
 that changes what an upgrader sees also adds a bullet under `### Fixed` in the first section of `CHANGELOG.md` (core)
 or of the pack's changelog, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed, Security when

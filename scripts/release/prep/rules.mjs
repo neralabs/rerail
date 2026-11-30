@@ -140,11 +140,14 @@ export function shown(name) {
   return plain.length > 200 ? `${plain.slice(0, 199)}…` : plain;
 }
 
-/** The paths release prep may edit: a file named so, or one of a pattern's shape. A package.json is left to `packageJsonRefusal`. */
+/**
+ * The paths release prep may edit: a file named so, or one of a pattern's shape. A package.json is left to
+ * `packageJsonRefusal`. Never an entry file in .changelog/ or .changeset/: the Release commit has already moved their
+ * entries into the changelogs, so a new one would be released a second time with the next release.
+ */
 const EDITABLE_PATHS = [
   /(?:^|\/)package\.json$/u,
   /^(?:CHANGELOG\.md|README\.md|context7\.json)$/u,
-  /^(?:\.changelog|\.changeset)\/[^/]+\.md$/u,
   /^docs\/.*\.md$/u,
   /^packs\/[^/]+\/(?:CHANGELOG|README)\.md$/u,
   /^skills\/.*\.md$/u,
@@ -165,8 +168,7 @@ const unsafeSegment = (segment) => ["", ".", ".."].includes(segment) || /^\.git[
 const escapes = (path) => path.startsWith("/") || /[\u0000-\u001F\u007F\\:]/u.test(path) || path.split("/").some(unsafeSegment);
 
 /**
- * Why release prep may not edit `path`, or null. It edits prose and release data only: changelogs and their entries,
- * the README, docs, context7.json and Markdown under the skills; never what core ships (`SHIPPED_FROM_NOT_SHIPPED`).
+ * Why release prep may not edit `path`, or null. It edits prose and release data only: the changelogs, the README, docs, context7.json and Markdown under the skills; never what core ships (`SHIPPED_FROM_NOT_SHIPPED`).
  */
 export const prepPathRefusal = (path) =>
   !escapes(path) && !SHIPPED_FROM_NOT_SHIPPED.some((shipped) => path.startsWith(shipped)) && EDITABLE_PATHS.some((editable) => editable.test(path))

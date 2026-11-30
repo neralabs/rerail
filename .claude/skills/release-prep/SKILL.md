@@ -27,7 +27,7 @@ fit in your context.
    `incremental` or `full`, write nothing and stop, naming the kind: a `reproduce`, `skip` or `foreign` run has no
    model step.
 3. `git rev-parse HEAD` prints `release`, else write nothing and stop: the checkout is not the plan step's.
-4. `mkdir -p "$RELEASE_PREP_OUT/findings" "$RELEASE_PREP_OUT/edits" "$RELEASE_PREP_OUT/stale"`.
+4. `mkdir -p "$RELEASE_PREP_OUT"/{findings,edits,undo,stale}`.
 
 ## 2. Baseline
 
@@ -67,7 +67,28 @@ file-name slug.
 - **Every run:** one `release-prep-pr` per number in `prs`. Its `earlier-entries` check covers the entries since
   stable the PR made false.
 - **Full pass** (`kind` is `full`): one `release-prep-entry` per entry since stable; one `release-prep-docs` for the
-  Documentation item; one `release-prep-checklist` per other checklist item, with its text, Release notes included.
+  Documentation item; one `release-prep-checklist` per other checklist item, with its text, except Release notes and
+  Scrub, which take one agent per range of pull requests. List the pull requests merged since stable first:
+
+  ```bash
+  git log --first-parent --name-only --format='@%h%x09%s' v<stable>..<watermark> | node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { shipsWithCore } from "./scripts/release/core-paths.mjs";
+  for (const block of readFileSync(0, "utf8").split(/^@/mu).slice(1)) {
+    const [head, ...paths] = block.split("\n").filter((line) => line !== "");
+    const [sha, subject] = head.split("\t");
+    const pr = / \(#(\d+)\)$/u.exec(subject);
+    if (pr === null || subject.startsWith("Release (#")) continue;
+    const core = paths.filter(shipsWithCore);
+    const packs = [...new Set(paths.flatMap((path) => /^packs\/([^/]+)\//u.exec(path)?.[1] ?? []))].map((id) => `pack ${id}`);
+    const shipping = [...core.slice(0, 5), ...(core.length > 5 ? [`${core.length - 5} more core paths`] : []), ...packs];
+    console.log(`- #${pr[1]} ${sha} ${subject.slice(0, pr.index)}: ${shipping.join(", ") || "ships nothing"}`);
+  }' > "$RELEASE_PREP_OUT/shipping-prs.md"
+  ```
+
+  Cut `shipping-prs.md` into ranges of about 25 lines. For each range, start one Release notes agent and one Scrub
+  agent, naming the path of `shipping-prs.md` and the range's first and last line. Start one more Scrub agent, its range "tracked
+  files", for the tracked files and the work tree's changelogs.
 - **Stale edits:** write each edit in `stale` to `$RELEASE_PREP_OUT/stale/<n>.json` (`n` from 1) and name that file
   in the prompt of one agent, which redoes the edit or says why to drop it:
   - `{ "lead": ... }`: the lead agent runs (step 5); it needs no file.
@@ -75,9 +96,12 @@ file-name slug.
     added (find it by the edit's text). On a full pass, name the file in that bullet's prompt; otherwise, or when the
     bullet is not in the tree, start one with the file as its item.
   - Any other path: the `release-prep-pr` of the PR in `prs` that changed the path
-    (`git log --first-parent --format=%s <since>..<watermark> -- <path>` names it). With none, redo it yourself: when
-    the change still fits the file as it is, write the same change against the current text to
-    `edits/stale-<n>.json` and apply it as in step 4; else drop it.
+    (`git log --first-parent --format=%s <since>..<watermark> -- <path>` names it). With none, re-anchor it yourself
+    only when the text it changes (its `old` less the lines `new` keeps) is still in the file verbatim, exactly once:
+    only its anchor moved. Write the same change against that text to `edits/stale-<n>.json` and apply it as in step
+    4. Otherwise, on a full pass, name the file in the prompt of the agent that owns the path (the docs agent for
+    `README.md` and `docs/`, else the checklist item's agent); on an incremental run, drop it. Write
+    `findings/stale-<n>.json` with one finding, item `stale <n>`, evidence `re-anchored` or `dropped: <why>`.
 
   Every stale edit dropped goes under "Needs you" with its file, what it changed and why it was dropped.
 
@@ -90,18 +114,21 @@ counts as not checked: write a finding saying so (status `needs-you`, evidence "
 file. Then apply its edits, one agent's file at a time, in the order they arrive:
 
 ```bash
-node scripts/release/prep/apply.mjs "$RELEASE_PREP_OUT/edits/<agent>-<item>.json"
+node scripts/release/prep/apply.mjs "$RELEASE_PREP_OUT/edits/<agent>-<item>.json" "$RELEASE_PREP_OUT/undo/<agent>-<item>.json"
 ```
 
 It writes all of the set or none, and prints `{ "applied", "stale", "refused" }`. `stale` holds each edit whose `old`
 no longer occurs exactly once (another agent's edit may have landed first); `refused` holds each path release prep
-does not edit, each `package.json` key it may not change, and each edit of no known shape, with the reason.
+does not edit, each `package.json` key it may not change, and each edit of no known shape, with the reason. A set
+that applied leaves in `undo/` the set that turns its text back (step 6).
 
 When `stale` or `refused` is not empty, send the answer back once to the agent that made it (`SendMessage` to its id;
 when you cannot, start the same agent again with its prompt): quote each stale edit's `old` and each refusal's
-reason, and tell it to read the file again and return new edits. Never paste the file. Apply its new edits the same
-way. A path release prep does not edit is not sent back: put it under "Needs you" with what the agent found. A
-second failure goes under "Needs you" with the file and what the edit was to fix.
+reason, and tell it to read the file again and return new edits, dropping each refused path and keeping the rest.
+Never paste the file. Apply its new edits the same way, as `<agent>-<item>-retry`. Each refused path goes under
+"Needs you" with what the agent found there. When the second set fails too, put the file and what the edit was to
+fix under "Needs you", and rewrite every `fixed` finding of that agent's findings file as `needs-you` with evidence
+"not applied: <why>".
 
 ## 5. Lead
 
@@ -142,9 +169,12 @@ for (const text of readFileSync(0, "utf8").split("\n")) {
 
 The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The
 second checks each bullet the run wrote and prints nothing when every one passes. Send a failure back once to the agent
-whose edit wrote that text, apply its new edits, and run the checks again; one that stays goes under "Needs you". A
-check that cannot run is not a pass: say under "Needs you" that it did not run, and why. Never quote a scrub hit from
-check output: say the file "names an internal ticket id".
+whose edit wrote that text, apply its new edits, and run the checks again. When the failure stays, revert that agent's
+sets, `undo/<agent>-<item>-retry.json` first, then `undo/<agent>-<item>.json`, each with
+`node scripts/release/prep/apply.mjs "$RELEASE_PREP_OUT/undo/<file>"` and no second argument. Rewrite its `fixed`
+findings as `needs-you` and put the failure under "Needs you"; when a revert is stale, say the text could not be
+reverted. A check that cannot run is not a pass: say under "Needs you" that it did not run,
+and why. Never quote a scrub hit from check output: say the file "names an internal ticket id".
 
 ## 7. Status
 
@@ -153,8 +183,9 @@ memory: the sections `## Checklist status`, `## Needs you` and `## Changes this 
 nothing else. Plain Markdown: no title, no hand-edit note, no `<!--` marker, no HTML, and no "Needs you (push step)"
 heading; the push step writes those. It is public: no quoted scrub hit; keep it under 50,000 characters.
 
-With a previous status, start from its three sections and change only the lines this run's findings, edits and checks
-affect, so the status comment stays the same where nothing changed.
+With a previous status that holds these sections, start from them and change only the lines this run's findings, edits
+and checks affect, so the status comment stays the same where nothing changed. A previous status with none of them
+counts as none: build the status afresh.
 
 - **Checklist status:** one line per checklist item, `- **<label>** done: <what was checked, and the evidence>` or
   `- **<label>** left: <what is left>`. An item with a "not checked" finding, or an `ok` whose evidence names nothing
@@ -168,8 +199,7 @@ affect, so the status comment stays the same where nothing changed.
   `- Nothing from the run's checks.`
 - **Changes this run:** one line per file the work tree differs from the Release commit in
   (`git diff --name-only <release>` and `git ls-files --others --exclude-standard`),
-  ``- `<path>`: <what changed and why> (<new this run | reproduced>)``: `reproduced` when the previous run made the
-  change and this run kept it. Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or
-  deleted. With none, write `- Nothing.`
+  ``- `<path>`: <what changed and why>``. Say when an entry or doc a PR author wrote was corrected, retyped,
+  shortened, merged or deleted. With none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.
