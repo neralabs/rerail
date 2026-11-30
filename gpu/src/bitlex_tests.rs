@@ -501,7 +501,7 @@ fn json_tier1_batch_timings() {
 
     // The device: one batch, each launch every file's (`device_rounds`).
     let mut kept = Kept::default();
-    let Rounds { wall, up, gpu, phases, all } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
+    let Rounds { wall, up, gpu, phases, all, .. } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
 
     let names = if t1_shape() == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG"] };
     eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", t1_shape(), (0..5).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
@@ -536,6 +536,8 @@ struct Rounds {
     gpu: f64,
     /// Each launch's GPU seconds: tier 1's three, the token pass and the long pass.
     phases: [f64; 5],
+    /// The token pass and the long pass launched at once (no barrier between them): their GPU seconds together.
+    both: f64,
     all: Lexes,
 }
 
@@ -545,18 +547,28 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Progr
     let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
     let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
     let mut phases = [f64::MAX; 5];
+    let mut both = f64::MAX;
     let mut round = 0;
     let all = loop {
         let specs: Vec<(&[u8], usize, usize)> = inputs.iter().zip(fs).zip(&rooms).map(|((b, f), &r)| (&b[..], f.len(), r)).collect();
         let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
         let all = Lexes::lay(kept, LEX_BATCH, &specs, t1_span());
         let laid = t.elapsed().as_secs_f64();
+        // Odd rounds time each launch apart; even ones the token pass and the long pass at once.
         let mut each = [0.0; 5];
-        for (phase, e) in each.iter_mut().enumerate() {
+        let apart = round % 2 == 1;
+        let mut together = f64::MAX;
+        for phase in 0..LEX_PHASES as usize {
             let g = crate::device::gpu_seconds_awaited();
             all.launch(q, p1, p2, phase as u32);
+            if !apart && phase == LEX_TOKENS as usize {
+                continue;
+            }
             q.flush().await_().unwrap();
-            *e = crate::device::gpu_seconds_awaited() - g;
+            each[phase] = crate::device::gpu_seconds_awaited() - g;
+            if !apart && phase == LEX_TOKENS as usize + 1 {
+                together = each[phase];
+            }
         }
         let (w, g) = (t.elapsed().as_secs_f64(), crate::device::gpu_seconds_awaited() - g0);
         let mut again = false;
@@ -570,16 +582,20 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Progr
             continue;
         }
         if round > 0 {
-            (wall, up, gpu) = (wall.min(w), up.min(laid), gpu.min(g));
-            phases = core::array::from_fn(|k| phases[k].min(each[k]));
+            if apart {
+                phases = core::array::from_fn(|k| phases[k].min(each[k]));
+            } else {
+                (wall, up, gpu) = (wall.min(w), up.min(laid), gpu.min(g));
+                both = both.min(together);
+            }
         }
         round += 1;
-        if round == 4 {
+        if round == 5 {
             break all;
         }
     };
     q.set_concurrent(false);
-    Rounds { wall, up, gpu, phases, all }
+    Rounds { wall, up, gpu, phases, both, all }
 }
 
 /// The token pass's pathological inputs, each about `RERAIL_PATH_MB` MB (2 where unset; `RERAIL_PATH_CASES` a
@@ -649,16 +665,17 @@ fn json_tier1_pathological() {
         }
         let longs = lex.pool_words(32)[24];
         let (fs, inputs) = (vec![f], vec![input]);
-        let Rounds { gpu, phases, .. } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
+        let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, p1, p2, &mut kept, &fs, &inputs);
         let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
         eprintln!(
-            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
+            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
             fs[0].len() as f64 / 1e6,
             1e3 * phases[0],
             1e3 * phases[1],
             1e3 * phases[2],
             1e3 * phases[3],
             1e3 * phases[4],
+            1e3 * both,
             1e3 * gpu,
             mbs(gpu),
             mbs(phases[3])
@@ -913,7 +930,9 @@ fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::ker
         for phase in 0..LEX_PHASES {
             all.launch(q, p1, p, phase);
             launches += 1;
-            q.barrier();
+            if phase != LEX_TOKENS {
+                q.barrier();
+            }
         }
         q.flush().await_().unwrap();
         let mut again = false;
@@ -1184,16 +1203,23 @@ impl Lex {
     /// it says it needs.
     fn go(q: &mut crate::device::ComputeQueue, kept: &mut Kept, p1: &crate::kernels::Program, p2: &crate::kernels::Program, buf: &[u8], n: usize, blocks: usize) -> Lex {
         let mut records = kept.records_room(n);
+        // The token pass and the long pass at once (no barrier between them); the queue serial again after.
+        q.set_concurrent(true);
         loop {
             let mut lex = Lexes::lay(kept, LEX_ALONE, &[(buf, n, records)], blocks);
             for phase in 0..LEX_PHASES {
                 lex.launch(q, p1, p2, phase);
-                q.barrier();
+                if phase != LEX_TOKENS {
+                    q.barrier();
+                }
             }
             q.flush().await_().unwrap();
             match lex.files[0].done(kept) {
                 Some(need) => records = need,
-                None => return lex.files.pop().unwrap(),
+                None => {
+                    q.set_concurrent(false);
+                    return lex.files.pop().unwrap();
+                }
             }
         }
     }
@@ -1508,6 +1534,8 @@ fn lane_bytes() -> usize {
 const LEX_PHASES: u32 = 5;
 /// The long pass's threads a file.
 const LONG_THREADS: usize = 1024;
+/// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
+const LEX_TOKENS: u32 = 3;
 /// Tier 1's kernels, a phase each: its WRITE a span a lane (`json_t1_write`), the SIMD group's, a block a lane
 /// (`json_t1_write_g`), or a span a lane through its ring (`json_t1_write_l`), by `T1_WRITE_G` (0, 1, 3;
 /// `RERAIL_T1_WRITE=g` or `l`).
