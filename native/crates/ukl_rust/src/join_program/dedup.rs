@@ -21,7 +21,7 @@
 //! A held map's with `DEDUP_FILTERED` (bit 8) holds `Filtered` in its `Map`'s stead: its held filter before its map,
 //! where its round's hash pass estimates few of its rows held (`filter_round`).
 
-use super::dedup_lanes::{self, Rows, SET_IDFP, SET_P32, SET_P64};
+use super::dedup_lanes::{self, Rows, SET_HIGH, SET_IDFP, SET_P32, SET_P64};
 use super::*;
 /// The dedup's words, as the program encodes them (`Dedup` there; here `Dedup` is the composition).
 use super::Dedup as Words;
@@ -52,6 +52,8 @@ pub(super) struct Cx<'a> {
     pub(super) eb: u32,
     /// Its statistics (`ST_*`, the host's `Words::stats`).
     pub(super) st: *mut u32,
+    /// A `SortedRun`'s held run (`RUN_*`): its relation's keys, sorted, as its round's start made them from its map.
+    pub(super) run: *mut u32,
 }
 
 impl Cx<'_> {
@@ -544,6 +546,15 @@ pub(super) trait Held<C: Codec> {
     const ANY: bool = true;
     /// The lanes of `on` whose row it holds.
     unsafe fn held(cx: &Cx, k: &C::Keys, on: Lanes) -> Lanes;
+    /// `held`, for a mark that walks its positions in order (`mark`), `cur` its range's cursor (`u32::MAX` before
+    /// its first): a sorted run's merge (`SortedRun`).
+    #[inline(always)]
+    unsafe fn held_in_order(cx: &Cx, k: &C::Keys, on: Lanes, _cur: &mut u32) -> Lanes {
+        Self::held(cx, k, on)
+    }
+    /// Its round's start, once (its keys' phase's first range): a sorted run made (`SortedRun`).
+    #[inline(always)]
+    unsafe fn start(_cx: &Cx) {}
     /// The kept candidates at positions `x..x + len`, rows `a..a + len` out, placed in it where it is placed as the
     /// dedup writes them (from their hashes as split `S` kept them).
     unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32);
@@ -663,28 +674,125 @@ impl Held<Bitmap> for Bits {
     }
 }
 
-/// The relation's map read by a round's sorted keys (decision 0747, step 6: `SortedRun`, the CPU's, where a large round
-/// meets a held set small beside it): its candidates' packed keys (its map's key, `Dedup::sorted` 5, ranked in its
-/// level's wide sort) sorted, a first where its key differs from the one before (`Sort`), so no table of places is
-/// claimed; each first probed in its map by its key (no row read), and its kept rows placed from their keys. Its held
-/// filter added to as a map's placing adds (`Map::place`).
+/// The relation's rows merged with a round's sorted keys (decision 0747, step 6: `SortedRun`, the CPU's, where a large
+/// round meets a held set small beside it): its candidates' keys (its map's packed key, its tag above it, `Dedup::sorted`
+/// 5, ranked in its level's wide sort) sorted, a first where its key differs from the one before (`Sort`), so no table
+/// of places is claimed. At its round's start its map's keys are made a sorted run (`RUN_*`, its tag above each, as its
+/// candidates' keys sort), and each range of its firsts is merged with it: one search for its first key, then a cursor
+/// that only moves forward. A run its buffer cannot hold (its map grown past it within a submission) is not made, and
+/// its firsts are probed in its map by their packed keys. Its kept rows are placed in its map from their keys, its held
+/// filter added to as a map's placing adds (`Map::place`): the map holds every row of its head, whichever rule's.
 pub(super) struct SortedRun;
+
+/// A sorted run's words (`Cx::run`): its keys' number (`RUN_NONE` where it was not made), then its keys (`u64`) from
+/// word `RUN_KEYS`, as many as its buffer's capacity (`HeadKeyP::pad[0]`, its host's).
+const RUN_LEN: usize = 0;
+const RUN_KEYS: usize = 2;
+const RUN_NONE: u32 = u32::MAX;
 
 impl SortedRun {
     /// A sorted key's packed key, its map's: its parts' bits, its tag and rank above them cut.
     #[inline(always)]
     fn index_mask(p: &HeadKeyP) -> u64 {
-        let bits: u32 = p.part[..p.nparts.min(16) as usize].iter().map(|q| q[1]).sum();
+        let bits: u32 = Self::index_bits(p);
         if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+    }
+    #[inline(always)]
+    fn index_bits(p: &HeadKeyP) -> u32 {
+        p.part[..p.nparts.min(16) as usize].iter().map(|q| q[1]).sum()
+    }
+    /// A sorted key without its rank: its tag and packed key, the order of its run.
+    #[inline(always)]
+    fn unranked(p: &HeadKeyP) -> u64 {
+        if p.rank_shift >= 64 { u64::MAX } else { (1u64 << p.rank_shift) - 1 }
+    }
+    /// A map's packed key `k`'s run key (`head_key` less its rank): its first part's column's tag above it, where its
+    /// key is tagged.
+    #[inline(always)]
+    fn run_key(p: &HeadKeyP, k: u64) -> u64 {
+        if p.tagged == 0 {
+            return k;
+        }
+        let bits = Self::index_bits(p);
+        let first = p.part[0];
+        let w = first[1];
+        let below = bits - w;
+        let v = if w == 0 { 0 } else if w >= 64 { k } else { (k >> below) & ((1u64 << w) - 1) };
+        let col = v.wrapping_add(u64::from(first[2]) | u64::from(first[3]) << 32);
+        let tag = col.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48;
+        tag << bits | k
+    }
+    /// Its run, where its round's start made it: its keys.
+    #[inline(always)]
+    unsafe fn run<'a>(cx: &Cx<'a>) -> Option<&'a [u64]> {
+        let len = *cx.run.add(RUN_LEN);
+        (len != RUN_NONE).then(|| core::slice::from_raw_parts(cx.run.add(RUN_KEYS) as *const u64, len as usize))
+    }
+    /// Its first lanes `on` probed in its map by their packed keys (a run not made).
+    #[inline(always)]
+    unsafe fn probe(cx: &Cx, k: &Simd<u64, N>, on: Lanes) -> Lanes {
+        let key = *k & Simd::splat(Self::index_mask(cx.head_key()));
+        let (_, fp) = ln::bloom_hash(key);
+        dedup_lanes::held_packed(cx.d, codec(cx.d), cx.vc, key, fp, on)
     }
 }
 
 impl Held<Bitmap> for SortedRun {
     #[inline(always)]
     unsafe fn held(cx: &Cx, k: &Simd<u64, N>, on: Lanes) -> Lanes {
-        let key = *k & Simd::splat(Self::index_mask(cx.head_key()));
-        let (_, fp) = ln::bloom_hash(key);
-        dedup_lanes::held_packed(cx.d, codec(cx.d), cx.vc, key, fp, on)
+        Self::probe(cx, k, on)
+    }
+    /// Its lanes' keys rise (a range of its sorted keys, one rank): each first's key sought from the cursor on.
+    #[inline(always)]
+    unsafe fn held_in_order(cx: &Cx, k: &Simd<u64, N>, on: Lanes, cur: &mut u32) -> Lanes {
+        let Some(run) = Self::run(cx) else { return Self::probe(cx, k, on) };
+        let (mask, ks) = (Self::unranked(cx.head_key()), k.to_array());
+        let mut held = Mask::splat(false);
+        for (i, &key) in ks.iter().enumerate() {
+            if !on.test(i) {
+                continue;
+            }
+            let u = key & mask;
+            let mut c = if *cur == u32::MAX { run.partition_point(|&r| r < u) } else { *cur as usize };
+            while c < run.len() && run[c] < u {
+                c += 1;
+            }
+            *cur = c as u32;
+            held.set(i, c < run.len() && run[c] == u);
+        }
+        held
+    }
+    /// Its map's keys, each with its tag (`run_key`), sorted: its round's run. Not made where its buffer cannot hold
+    /// them (`RUN_NONE`).
+    unsafe fn start(cx: &Cx) {
+        let (p, codec) = (cx.head_key(), codec(cx.d));
+        let (cap, places) = (p.pad[0] as usize, cx.d.hmask as usize + 1);
+        let m = cx.vc.add(cx.d.h_at as usize) as *const u32;
+        let keys = cx.run.add(RUN_KEYS) as *mut u64;
+        let mut len = 0usize;
+        for i in 0..places {
+            let k = if codec == SET_P32 {
+                let w = *m.add(i);
+                if w & SET_HIGH == 0 {
+                    continue;
+                }
+                u64::from(w & !SET_HIGH)
+            } else {
+                let b = *m.add(2 * i + 1);
+                if b & SET_HIGH == 0 {
+                    continue;
+                }
+                u64::from(b & !SET_HIGH) << 32 | u64::from(*m.add(2 * i))
+            };
+            if len == cap {
+                *cx.run.add(RUN_LEN) = RUN_NONE;
+                return;
+            }
+            *keys.add(len) = Self::run_key(p, k);
+            len += 1;
+        }
+        core::slice::from_raw_parts_mut(keys, len).sort_unstable();
+        *cx.run.add(RUN_LEN) = len as u32;
     }
     unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32) {
         let (ks, mask, codec) = (cx.keys(true), Self::index_mask(cx.head_key()), codec(cx.d));
@@ -721,12 +829,12 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     fill_u32(cx.c, x0.max(n), x1, 0);
     let (mut x, end) = (x0.min(n), x1.min(n));
     let prof = crate::stage_prof::on();
-    let (mut firsts, mut held) = (0u64, 0u64);
+    let (mut firsts, mut held, mut cur) = (0u64, 0u64, u32::MAX);
     while x < end {
         let m = (end - x).min(N as u32);
         let mut keep = W::firsts(cx, x, m) & first_lanes(m);
         if H::ANY && keep.any() {
-            let h = H::held(cx, &C::keys(cx, x, m), keep);
+            let h = H::held_in_order(cx, &C::keys(cx, x, m), keep, &mut cur);
             held += u64::from(h.to_bitmask().count_ones());
             keep &= !h;
         }
@@ -820,7 +928,12 @@ impl<C: Codec, W: Within<C>, H: Held<C>> SetDedup for Dedup<C, Whole, W, H> {
                 W::clear(cx, t0, t1);
                 clear_stats(cx, t0, t1);
             }
-            PK_DEDUP_CLAIM | PK_DEDUP_KEY => W::prepare::<Whole>(cx, t0, t1),
+            PK_DEDUP_CLAIM | PK_DEDUP_KEY => {
+                if t0 == 0 && t1 > 0 {
+                    H::start(cx);
+                }
+                W::prepare::<Whole>(cx, t0, t1)
+            }
             PK_DEDUP_MARK => mark::<C, W, H>(cx, t0, t1),
             PK_DEDUP_SCATTER => scatter::<C, Whole, H>(cx, t0, t1),
             _ => unreachable!("a dedup's phase"),

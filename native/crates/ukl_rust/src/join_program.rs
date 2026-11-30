@@ -4110,7 +4110,7 @@ impl Prog {
             PK_IX_MARK => ix_mark_range(b.l as *const u8, b.v as *const u32, j.a, j.counters, j.o as *const u32, &*(j.p as *const IxP), far(j.rf, b.l), b.kb, b.eb, t0, t1),
             // A set's dedup (`dedup`): its composition, by its words. A sorted one's `h` is its wide sort's region.
             PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_PART | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
-                let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb, st: j.counters };
+                let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb, st: j.counters, run: j.a };
                 dedup::phase(kind, &cx, t0, t1)
             }
             PK_MAP => stage_map_range(&*j.s, b.o, j.totals, t0, t1),

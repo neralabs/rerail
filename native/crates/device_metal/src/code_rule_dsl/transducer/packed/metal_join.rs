@@ -3036,7 +3036,18 @@ impl Batch {
         job.desc.totals = job.reach(&totals.buffer.buffer, 0, true)?;
         job.desc.h = job.reach(&p.buffer, 0, true)?;
         if let Some(k) = key {
-            job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
+            let mut w = k.words();
+            // A sorted run's (`dedup::SortedRun`): its map's keys sorted at its round's start, in a buffer of as many
+            // keys as its map's places (`HeadKeyP::pad[0]`), bound as its `a`; its map grown past it within a
+            // submission, its firsts probed in its map instead.
+            if let Some((_, map)) = held.filter(|(_, m)| m.method == SetMethod::SortedRun) {
+                let cap = map.run_cap.max(map.places);
+                w[70] = cap as u32;
+                let run = Held::new(4 * (2 + 2 * cap))?;
+                job.desc.a = job.reach(&run.buffer, 0, true)?;
+                job.own.push(run);
+            }
+            job.p = Some(w.iter().flat_map(|x| x.to_ne_bytes()).collect());
             (job.wide, job.key_bits, job.presorted) = (table.room(), k.bits, k.presorted);
         }
         // A packed map's key, its rows packed by it (`set_pack`); a sorted one's is its sort's (ranked in its level).
@@ -6993,6 +7004,9 @@ pub(in crate::code_rule_dsl) struct LatMap<'a> {
     /// Whether its dedup reads its held filter before its map (decision 0747, step 6: `Filtered`), its selector's:
     /// its words' bit 8 (`DEDUP_FILTERED`), on in a round its hash pass estimates few of its rows held.
     pub(in crate::code_rule_dsl) filtered: bool,
+    /// A sorted run's keys at most (`SetMethod::SortedRun`): the most places its map may grow to within its
+    /// submission; past them its firsts are probed in its map. 0: its places now.
+    pub(in crate::code_rule_dsl) run_cap: usize,
 }
 
 /// A set head's dedup's method, as its selector chose it (decision 0747, step 5: `setfix::device::choose`): its words'

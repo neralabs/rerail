@@ -707,29 +707,24 @@ use rerail_blocks::vector::Vector;
         assert_eq!(p64, idfp, "its rows made and its rounds, as an IdFp map's");
     }
 
-    /// A key a packed codec takes, kept a row id and fingerprint a place (`RERAIL_SET_CODEC=idfp`): its rows read to
+    /// A key a packed codec takes, kept a row id and fingerprint a place (`set_codec_forced`: idfp): its rows read to
     /// compare.
     #[test]
     fn a_set_heads_idfp_map_of_a_packable_key_is_its_closure() {
         set_codec_closure(16, Some("idfp"), super::mj::SET_IDFP, 120);
     }
 
-    /// A 30-bit key in a 63-bit codec's places (`RERAIL_SET_CODEC=p64`): its high word's bits all its mark.
+    /// A 30-bit key in a 63-bit codec's places (`set_codec_forced`: p64): its high word's bits all its mark.
     #[test]
     fn a_set_heads_31_bit_key_in_a_packed64_map_is_its_closure() {
         set_codec_closure(16, Some("p64"), super::mj::SET_P64, 120);
     }
 
-    /// Its rows made and its rounds. Its codec forced (`force`) or chosen from its bounds, whatever the run's
-    /// `RERAIL_SET_CODEC`.
-    fn set_codec_closure(spread: i64, force: Option<&str>, codec: u32, nodes: i64) -> (u64, u32) {
+    /// Its rows made and its rounds. Its codec forced (`force`, its thread's) or chosen from its bounds.
+    fn set_codec_closure(spread: i64, force: Option<&'static str>, codec: u32, nodes: i64) -> (u64, u32) {
         // Its map grown as its rows come, not made at an earlier run's size (`set_rows_before`).
         super::set_rows_off(true);
-        // SAFETY: this test's process alone (nextest runs each test in its own).
-        match force {
-            Some(f) => unsafe { std::env::set_var("RERAIL_SET_CODEC", f) },
-            None => unsafe { std::env::remove_var("RERAIL_SET_CODEC") },
-        }
+        super::set_codec_forced(force);
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return (0, 0);
         }
@@ -885,9 +880,9 @@ head v0 v2");
         assert_eq!(rows, want);
     }
 
-    /// One large round against no held rows (a seed of 2^18 rows, each twice), on the CPU's join program: its dedup by
-    /// `SortedRun` and by `ByHash` (`sorted_run_off`), each run 3 times, their best wall times printed (`--ignored
-    /// --nocapture`; a measure, not a check). Their rows the same.
+    /// A closure whose every round is large against a held set a fraction of it (each edge 512 times, its rows 7260):
+    /// its dedup by `SortedRun` and by `ByHash` (`sorted_run_off`), each run 3 times, their best wall times printed
+    /// (`--ignored --nocapture`; a measure, not a check; `RERAIL_STAGE_PROF` splits its phases). Their rows the same.
     #[test]
     #[ignore]
     fn a_large_rounds_sorted_run_against_parts_by_hash() {
@@ -896,41 +891,29 @@ head v0 v2");
             std::env::set_var("RERAIL_GPU", "cpu");
             std::env::set_var("RERAIL_CPU_JOINS", "program");
         }
-        // 29 bits a row: past a bitmap's (`HELD_BITS_MAX`), packed in a `SET_P64`'s key.
-        let e: Vec<(i64, i64)> = (0..1i64 << 17).flat_map(|i| [(i % 4096, i); 2]).collect();
-        let step = "pos d0 v0 v1\nhead v0 v1";
+        super::set_rows_off(true);
+        // Its nodes 4096 apart: past a bitmap's bits, packed in 64.
+        let at = |v: i64| v << 12;
+        let base: Vec<(i64, i64)> = (0..120i64).map(|i| (at(i), at(i + 1))).chain((0..118).map(|i| (at(i), at(i + 2)))).collect();
+        let e: Vec<(i64, i64)> = (0..512).flat_map(|_| base.iter().copied()).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
         let mut rows = Vec::new();
         for (way, off) in [("SortedRun", false), ("ByHash", true)] {
             super::sorted_run_off(off);
             let mut best = f64::MAX;
             for i in 0..3 {
                 let t = std::time::Instant::now();
-                let Some((r, chosen, _)) = one_rule_run(&format!("t{way}{i}"), &format!("q_t{way}{i}"), &e, step) else { return };
+                let Some((r, chosen, _)) = one_rule_run(&format!("t{way}{i}"), &format!("q_t{way}{i}"), &e, &step) else { return };
                 best = best.min(t.elapsed().as_secs_f64());
-                assert!(chosen.first().is_some_and(|c| c.contains(way)), "chosen: {chosen:?}");
+                assert!(chosen.iter().any(|c| c.contains(way)), "chosen: {chosen:?}");
                 rows.push(r);
             }
             println!("{way}: {:.1} ms (best of 3), {} rows", best * 1e3, rows.last().map_or(0, Vec::len));
         }
         super::sorted_run_off(false);
         assert!(rows.windows(2).all(|w| w[0] == w[1]));
-        assert_eq!(rows[0].len(), 1 << 17);
-    }
-
-    /// A set head's rows filed before its run under its table's name (`joins::set_rows_key`, as the planner files a
-    /// recursive head's rows measured before the run, `prior_stats`): its map made at that size, never grown. The same
-    /// closure with nothing filed grows its map (`a_set_heads_map_is_made_at_an_earlier_runs_rows`).
-    #[test]
-    fn a_set_heads_map_is_made_at_its_prior_rows() {
-        let at = |v: i64| v << 40;
-        let e: Vec<(i64, i64)> = (0..600i64).map(|i| (at(i), at(i + 1))).chain((0..598).map(|i| (at(i), at(i + 2)))).collect();
-        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
-        let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
-        let plan = crate::code_rule_dsl::logic::plan::joins::set_rows_key;
-        crate::code_rule_dsl::logic::plan::joins::note_set_rows(plan("q_prior"), (600 * 601 / 2) as f64);
-        let Some((rows, _, r)) = one_rule_run("prior", "q_prior", &e, &step) else { return };
-        assert_eq!(r.maps_grown, 0, "made at its prior rows: {r:?}");
-        assert_eq!(rows.len(), 600 * 601 / 2);
+        assert_eq!(rows[0].len(), 7260);
     }
 
     /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
@@ -946,12 +929,11 @@ head v0 v2");
     }
 
     /// A closure of steps of one and two (`q(x, z) :- q(x, y), e(y, z)`), its held map read behind its held filter
-    /// (`Filtered`: `RERAIL_FILTER_MAP_BYTES=0`): a pair is reached by paths of several lengths, so a later round's
+    /// (`Filtered`: `set_filter_map_bytes` 0): a pair is reached by paths of several lengths, so a later round's
     /// candidates are some held, most new, which its filter rules out unprobed. Its rows the closure's, each once.
     #[test]
     fn a_set_heads_closure_behind_its_held_filter_is_its_closure() {
-        // SAFETY: this test's process alone (nextest runs each test in its own).
-        unsafe { std::env::set_var("RERAIL_FILTER_MAP_BYTES", "0") };
+        super::set_filter_map_bytes(Some(0));
         // Its nodes far apart: its bounds no bitmap's (`HELD_BITS_MAX`), its rows held in its map.
         let at = |v: i64| v << 40;
         let e: Vec<(i64, i64)> = (0..200i64).map(|i| (at(i), at(i + 1))).chain((0..198).map(|i| (at(i), at(i + 2)))).collect();

@@ -3961,7 +3961,7 @@ fn stats_off() -> bool {
 
 /// A key map where it lies, for the device to bind.
 fn map_at(m: &super::keys::KeyMap) -> mj::LatMap<'_> {
-    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim, filtered: false }
+    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim, filtered: false, run_cap: 0 }
 }
 
 /// A set head's map where it lies, with its statistics.
@@ -3979,7 +3979,7 @@ fn bits_at((words, bits): &(Vector<u32>, u32)) -> mj::HeldBits<'_> {
 /// A set head's map's packing key and its bits (decision 0747, step 3): its bounds' `HeadKey` where every column of its
 /// is a part and its index fits 63 bits, its rows then packed in its map's places (`mj::set_codec`: 31 bits a
 /// `SET_P32`'s, 63 a `SET_P64`'s); else none, a row id and fingerprint a place (`SET_IDFP`). A test build's
-/// `RERAIL_SET_CODEC` its fact's own: `idfp` no bits, `p64` 63 where its key allows it.
+/// test thread's `set_codec_forced` its fact's own: `idfp` no bits, `p64` 63 where its key allows it.
 fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32>, Option<mj::SortKey>) {
     let key = (|| {
         if rel.folds() || rel.k == 0 || rel.k > 8 {
@@ -3991,9 +3991,9 @@ fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32
         (order.len() == rel.k && key.index_bits() <= 63 && key.parts.iter().all(|&(_, w, _)| w < 64)).then_some(key)
     })();
     #[cfg(feature = "test-hooks")]
-    match std::env::var("RERAIL_SET_CODEC").as_deref() {
-        Ok("idfp") => return (None, None),
-        Ok("p64") if key.is_some() => return (Some(63), key),
+    match SET_CODEC.get() {
+        Some("idfp") => return (None, None),
+        Some("p64") if key.is_some() => return (Some(63), key),
         _ => {}
     }
     (key.as_ref().map(mj::SortKey::index_bits), key)
@@ -4053,12 +4053,32 @@ impl LastRound {
 }
 
 /// The held map past which a set head's dedup reads its held filter first (`Filtered`): far past a core's cache, where
-/// a probe of a row it does not hold misses it. A test build's `RERAIL_FILTER_MAP_BYTES` its own.
+/// a probe of a row it does not hold misses it. A test thread's `set_filter_map_bytes` its own.
 const FILTER_MAP_BYTES: usize = 4 << 20;
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// A test thread's codec forced on its set heads' maps (`set_codec_forced`).
+    static SET_CODEC: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// A test thread's `FILTER_MAP_BYTES` (`set_filter_map_bytes`).
+    static FILTER_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// A test thread's set heads' maps' codec forced (`set_pack_key`): `idfp`, or `p64` where its key packs.
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_codec_forced(codec: Option<&'static str>) {
+    SET_CODEC.set(codec);
+}
+
+/// A test thread's map size past which a held filter is read first (`filter_map_bytes`).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_filter_map_bytes(bytes: Option<usize>) {
+    FILTER_BYTES.set(bytes);
+}
 
 fn filter_map_bytes() -> usize {
     #[cfg(feature = "test-hooks")]
-    if let Some(b) = std::env::var("RERAIL_FILTER_MAP_BYTES").ok().and_then(|v| v.parse().ok()) {
+    if let Some(b) = FILTER_BYTES.get() {
         return b;
     }
     FILTER_MAP_BYTES
@@ -5434,7 +5454,10 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             _ if chosen.method == DedupMethod::SortedRun => {
                 debug_assert_eq!(chosen.codec, set.codec, "its map's codec, its facts'");
                 let key = set.key.as_ref().ok_or("a sorted run's packed key")?;
-                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), method: chosen.set_method(), ..set_map_at(set) };
+                // Its run as many keys as its map may grow to (`set_map_growth`'s most), 16 times its places now at most.
+                let at = set_map_at(set);
+                let run_cap = (2 * live[&h].bound).next_power_of_two().max(16).min(16 * at.places);
+                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), method: chosen.set_method(), run_cap, ..at };
                 batch.dedup_sorted_less(&union, &all, 0, 2, &words, &fresh, (&lp.own.total[&h], map), key).map_err(e)?;
             }
             _ => {
