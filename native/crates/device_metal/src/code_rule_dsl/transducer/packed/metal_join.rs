@@ -6865,6 +6865,44 @@ pub mod tests {
         assert!(!want4.is_empty() && want4.len() < want3.len() && want3.len() < want2.len());
     }
 
+    /// A scan's rows carry its one binding's slots: each row out is the binding's (row 0 of its table, a rule's first
+    /// table of one row, `Table::one`) with the candidate's columns bound. The one walk (decision 0672) read the binding
+    /// at the candidate's index, past its table's one row: other words of its slab (a preset slot lost), or an unmapped
+    /// page (CUDA's illegal address).
+    #[test]
+    fn a_scans_rows_carry_its_bindings_preset_slots() {
+        if rerail_accel_gpu::gpu::join::device().is_err() {
+            return;
+        }
+        let na = 3000;
+        let (a0, a1) = (rows(na, 1, 4000), rows(na, 2, 300));
+        let ra = DevRel::written(2, na, |c, r| [&a0, &a1][c][r]).unwrap();
+        let _evaluation_batch = rerail_accel::gpu::launch::LaunchScope::enter();
+        let mut batch = Batch::new().unwrap();
+        let slots = 3;
+        let totals = Words::zeroed(2).unwrap();
+        totals.set(0, 1);
+        let counters = Words::zeroed(8).unwrap();
+        // Its slab's words past the binding's row set, as a slab's other pieces may hold.
+        let mut slab = WordsSlab::new();
+        let t0 = Table::one(&mut slab, slots, &[0, 0, 77]).unwrap();
+        let after = Table::one(&mut slab, slots, &[-5, -6, -7]).unwrap();
+        let t1 = Table::new(slots, na).unwrap();
+        let mut scan = Stage { mode: JOIN, nbinds: 2, ..Stage::default() };
+        scan.bind_slot[..2].copy_from_slice(&[0, 1]);
+        scan.bind_kind[..2].copy_from_slice(&[BIND_RIGHT, BIND_RIGHT]);
+        scan.bind_idx[..2].copy_from_slice(&[0, 1]);
+        batch.stage(scan, &t0, Some((&ra, None)), &[], None, 0, 1, &totals, &counters, None, &t1).unwrap();
+        batch.finish().unwrap();
+        drop(after);
+        assert_eq!(totals.get(1) as usize, na, "a row for each of a's rows");
+        let mut got: Vec<[i64; 3]> = (0..na).map(|r| [t1.column(0, na)[r], t1.column(1, na)[r], t1.column(2, na)[r]]).collect();
+        got.sort_unstable();
+        let mut want: Vec<[i64; 3]> = (0..na).map(|r| [a0[r], a1[r], 77]).collect();
+        want.sort_unstable();
+        assert_eq!(got, want, "each row a's, its slot 2 the binding's");
+    }
+
     /// Decision 0488: a stage screened by its relation's kept filter (a `bloom::Bloom` in a block of the run's
     /// relations, bound where it lies) makes the rows it makes unscreened: a join, an anti-join and a semi-join, each
     /// keyed by a column whose filter holds every key of it. A filter of none of the keys refuses every binding: the

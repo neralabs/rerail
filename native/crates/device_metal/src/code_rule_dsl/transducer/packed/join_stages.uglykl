@@ -2481,6 +2481,10 @@ UKL_INLINE void stage_one(bool scan, bool scatter, bool witness, Longs L, Longs 
                           JSPACE const uint8_t* F, StageP s, Looks lk, UKL_GLOBAL uint32_t* ctl, uint32_t t)
 {
     RelB R = rel_b(R_rows, R_far);
+    // The binding its candidates are walked for: a scan's one (row 0 of L: its threads are its candidates, `t` a
+    // candidate's), else its item's. The one walk (decision 0672) read a scan's binding at its candidate's index, past
+    // its one row (`Table::one`'s room): rows of other buffers, or an unmapped page (CUDA's illegal address).
+    uint32_t lt = scan ? 0u : t;
     // A witness's blocks are its probes (`agg[0]`), every one passing for its binding to count.
     uint32_t nw = witness ? ukl_min(s->agg[0], 3u) : 0u;
     JSPACE const uint32_t* P = (JSPACE const uint32_t*)V;
@@ -2606,21 +2610,21 @@ UKL_INLINE void stage_one(bool scan, bool scatter, bool witness, Longs L, Longs 
         if (exists) { found = true; break; }
         p0++;
         // A witness's binding counts once, at its first candidate every probe passes (none: its first candidate).
-        bool pass = (witness ? nw == 0u : lk.n == 0u) || probes_pass(s, L, t, R, r, &lk, witness, nw);
+        bool pass = (witness ? nw == 0u : lk.n == 0u) || probes_pass(s, L, lt, R, r, &lk, witness, nw);
         if (witness) {
             if (pass) { found = true; break; }
             continue;
         }
         if (!known) {
             // A scan's count tests no binds (`defined`): its scatter writes what it counted.
-            bool ok = scan || defined(s, L, t, R, r, &lk);
-            if (texts && texts_unheld(s, L, t, R, r, &lk)) unheld = true;
-            uint64_t v = (scatter ? s->last != NONE : s->nops > 0) ? eval(s, L, t, R, r, &lk) : 0;
+            bool ok = scan || defined(s, L, lt, R, r, &lk);
+            if (texts && texts_unheld(s, L, lt, R, r, &lk)) unheld = true;
+            uint64_t v = (scatter ? s->last != NONE : s->nops > 0) ? eval(s, L, lt, R, r, &lk) : 0;
             if (!scatter) for (uint32_t m = 0; m < s->npassed && m < 16; m++) q_counts[m] += s->passed[m] == NONE ? (uint32_t)ok : (uint32_t)(ok && out_bit(s, v, s->passed[m]));
             if (!ok || (s->last != NONE && !out_bit(s, v, s->last))) continue;
         }
         if (scatter) {
-            write_row(s, L, t, R, r, &lk, O, at, A, ctl);
+            write_row(s, L, lt, R, r, &lk, O, at, A, ctl);
             at++;
             continue;
         }
