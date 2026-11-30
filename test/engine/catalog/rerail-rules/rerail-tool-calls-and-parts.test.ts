@@ -341,7 +341,7 @@ describe("the pack validation on a tool-call rule and a rule of several document
       "a part with no .test block",
       PARTS,
       pack => edit(join(pack, "rules", `${PLACEMENT}.php.rerail`), text => text.slice(0, text.indexOf(".test "))),
-      { proof: [`${PLACEMENT} (rules/${PLACEMENT}.php.rerail): has no .test block; a rule written in .rerail proves itself with at least one`] },
+      { proof: [`${PLACEMENT} (rules/${PLACEMENT}.php.rerail): has no .test block; a rule written in .rerail that ports no tool proves itself with at least one`] },
     ],
     [
       "rules of several documents in a pack that states no core",

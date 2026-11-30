@@ -328,7 +328,8 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   Its examples are commands, as a JSON `tool:*` rule's are: `{ "text": "npm run fixtures:push" }`, with no `path`,
   each run as a Bash call whose `command` is the text.
 - **Tests.** The file's `.test` blocks are its own tests. Their fixtures may be written inline, or read from files
-  outside `rules/` (`cases/<id>/…`) that `files` does not publish.
+  outside `rules/` (`cases/<id>/…`) that `files` does not publish. A rule that ports no tool needs at least one; a port
+  is proven by its port entry, against its tool's findings, as a JSON port is (check 2).
 - **Digest.** A rule's digest covers its text and the bytes of every file it includes, core's library among them, so
   an edit to any of them, or a core update that changes the library, asks for the pack's approval again where it
   needs one and checks the pack with the engine again.
@@ -741,7 +742,7 @@ To see every false positive and false negative of one ported rule:
 | # | Check | Fails when |
 |---|---|---|
 | 1 | Rules | A rule document or candidate is unlisted, missing, misnamed or doesn't compile (a conversation rule: doesn't parse, or has a pattern the engine refuses; a `.rerail` rule: the engine refuses it or one of its parts, a part carries another id, revision or mode, or it does what a pack's `.rerail` rule cannot do yet); an id breaks the [id rule](#packjson) |
-| 2 | Proof | A rule has neither `examples` nor a port entry in `conformance.json`; an id in `own` isn't a rule `pack.json` ships, or its document sets `violation.suppress`; a `.rerail` rule names a linter's comments without a port entry, or another tool's than its port's, or a document of it has no `.test` block |
+| 2 | Proof | A rule has neither `examples` nor a port entry in `conformance.json`; an id in `own` isn't a rule `pack.json` ships, or its document sets `violation.suppress`; a `.rerail` rule names a linter's comments without a port entry, or another tool's than its port's, or ports no tool and a document of it has no `.test` block |
 | 3 | Examples | An example isn't caught, or doesn't pass, as it says (a conversation rule: doesn't fire, or fires; a `.rerail` tool-call rule: gives no finding at its command, or one); a `.rerail` rule's `.test` block fails |
 | 4 | Ports | A shipped port disagrees with its expected findings outside `divergences.json`; suppression data is missing or stale |
 | 5 | Package | `package.json` (`public` or `"private": true`), its core range, its `license` or a README's rule details are wrong |
@@ -786,7 +787,9 @@ conformance check (`npm run test:conformance`), not here.
 1. **Rules.** `pack.json` must parse (`rulePackFileSchema`) and its `id` must be the directory name.
    - Every file in `rules/` is listed in `pack.json` (a rule's `document` or one of its `parts`), or included by a
      listed `.rerail` rule (the pack's own library files, as the engine reports them), and every listed document
-     exists. Each rule's `id` is lowercase letters, digits and dashes; its `document` is `rules/<id>.json` or
+     exists. While the engine refuses a listed `.rerail` rule, which library files it includes is not known, so a
+     `.rerail` file with no `.policy` line is not reported unlisted then; the refused rule is. Each rule's `id` is
+     lowercase letters, digits and dashes; its `document` is `rules/<id>.json` or
      `rules/<id>.rerail` and carries the same `id`; each of its `parts` is `rules/<id>.<part>.rerail`, listed once,
      beside a `.rerail` document only.
    - Each document is a valid code rule (`rerail.policy/v1`, the host's schema) and compiles in the engine with core's
@@ -806,7 +809,9 @@ conformance check (`npm run test:conformance`), not here.
    `conformance.json`'s `own` must be a rule `pack.json` ships, whose document sets `violation.suppress` in no clause:
    every port carries `suppress`, for its upstream tool's comments, and an own rule has no upstream tool, so one that
    sets it is a port moved into `own`, out of the gates that compare it with its upstream. A rule written in `.rerail`
-   needs `examples`, and each of its documents carries at least one `.test` block. Its `suppress` lines name the
+   that ports no tool needs `examples`, and each of its documents carries at least one `.test` block; a `.rerail` port
+   is proven by its port entry, against its tool's findings (check 4 and the conformance gate) and, for a pack Rerail
+   ships, against the JSON original it replaced (the translation suite), as a JSON port is. Its `suppress` lines name the
    comments of the tool it ports: one with no port entry sets none, and a port sets only its tool's (ESLint's family:
    `eslint`, `oxlint`, `biome`; Ruff: `ruff`, `noqa`, `flake8`; Bandit: `nosec`; Clippy, PHPStan, Psalm,
    PHP_CodeSniffer and SQLFluff: their own). Check 4 holds a `.rerail` port to the suppression conditions below as it

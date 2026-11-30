@@ -87,3 +87,35 @@ state_hook("useId").
     "{hook} runs once on mount, so dependency checks miss what its callback reads. If these values can change while mounted, use useEffect and list them as its dependencies; if reading them once is intended, keep {hook} (on React 19.2+, useEffectEvent makes that explicit)."
 LIFECYCLE_HOOK_HIDES_DEPS(c, h) :- mount_call(c, f), callback(c, fn), has(fn, r, read_kind), read(r), text(f, h),
     docof(c, d), react_doc(d).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/components/InvoiceHeader.tsx" ```
+        import { useState } from 'react';
+        import { useMount } from 'react-use';
+
+        export const InvoiceHeader = ({ invoiceId }: { invoiceId: string }) => {
+          const [title, setTitle] = useState('');
+          useMount(() => {
+            setTitle(`Invoice ${invoiceId}`);
+          });
+          return <h1>{title}</h1>;
+        };
+        ```
+    .expect LIFECYCLE_HOOK_HIDES_DEPS at "src/components/InvoiceHeader.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/components/InvoiceHeader.tsx" ```
+        import { useEffect, useState } from 'react';
+
+        export const InvoiceHeader = ({ invoiceId }: { invoiceId: string }) => {
+          const [title, setTitle] = useState('');
+          useEffect(() => {
+            setTitle(`Invoice ${invoiceId}`);
+          }, [invoiceId]);
+          return <h1>{title}</h1>;
+        };
+        ```
+    .expect no LIFECYCLE_HOOK_HIDES_DEPS
+.end

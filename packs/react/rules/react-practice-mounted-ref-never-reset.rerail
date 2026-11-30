@@ -66,3 +66,49 @@ mrn_set_other(g, x) :- mrn_candidate(a, x), within(a, g), function_node(g), has(
 .decl mrn_passed(g: node, x: symbol)
 mrn_passed(g, x) :- mrn_candidate(a, x), within(a, g), function_node(g), has(g, i, "identifier"), text(i, x),
     child(l, i, _), (kind(l, "arguments") ; kind(l, "jsx_expression")).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/components/OrderPanel.tsx" ```
+        import { useEffect, useRef, useState } from 'react';
+
+        export const OrderPanel = ({ id }: { id: string }) => {
+          const [order, setOrder] = useState(null);
+          const isMounted = useRef(true);
+          useEffect(() => {
+            return () => {
+              isMounted.current = false;
+            };
+          }, []);
+          const reload = async () => {
+            const next = await fetchOrder(id);
+            if (isMounted.current) setOrder(next);
+          };
+          return <button onClick={reload}>{order?.name}</button>;
+        };
+        ```
+    .expect MOUNTED_REF_NEVER_RESET at "src/components/OrderPanel.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/components/OrderPanel.tsx" ```
+        import { useEffect, useRef, useState } from 'react';
+
+        export const OrderPanel = ({ id }: { id: string }) => {
+          const [order, setOrder] = useState(null);
+          const isMounted = useRef(true);
+          useEffect(() => {
+            isMounted.current = true;
+            return () => {
+              isMounted.current = false;
+            };
+          }, []);
+          const reload = async () => {
+            const next = await fetchOrder(id);
+            if (isMounted.current) setOrder(next);
+          };
+          return <button onClick={reload}>{order?.name}</button>;
+        };
+        ```
+    .expect no MOUNTED_REF_NEVER_RESET
+.end

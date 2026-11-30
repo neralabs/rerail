@@ -87,3 +87,32 @@ CALLBACK_FOR_DOM_ONLY(x, t) :- memoized(x, d), nearest(x, f, function_kind), com
     site_used(site), !identity_read(site), text(x, t), docof(x, doc), react_doc(doc).
 .decl identity_read(site: node)
 identity_read(site) :- memoized(x, _), bind_name(x, site), site_occurrence(site, o), !harmless(o).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/components/SaveButton.tsx" ```
+        import { useCallback } from 'react';
+
+        export const SaveButton = ({ onSave }: { onSave: () => void }) => {
+          const handleClick = useCallback(() => {
+            onSave();
+          }, [onSave]);
+
+          return <button type="button" onClick={handleClick}>Save</button>;
+        };
+        ```
+    .expect CALLBACK_FOR_DOM_ONLY at "src/components/SaveButton.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/components/SaveButton.tsx" ```
+        export const SaveButton = ({ onSave }: { onSave: () => void }) => {
+          const handleClick = () => {
+            onSave();
+          };
+
+          return <button type="button" onClick={handleClick}>Save</button>;
+        };
+        ```
+    .expect no CALLBACK_FOR_DOM_ONLY
+.end

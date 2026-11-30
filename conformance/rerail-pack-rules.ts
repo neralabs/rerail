@@ -123,13 +123,15 @@ function suppressFailures(id: string, described: RerailDescription, port: Rerail
 
 /**
  * Check 2 on a listed `.rerail` rule: it sets `suppress` lines only as a port of the tool whose comments they are
- * (`port`, its conformance.json entry), and it carries at least one `.test` block. Its examples are asked for with
- * every rule's.
+ * (`port`, its conformance.json entry), and a rule that ports no tool carries at least one `.test` block. A port is
+ * proven by its port entry, against the tool's findings (check 4 and the conformance gate), as a JSON port is. Its
+ * examples are asked for with every rule's.
  */
 export function rerailProofFailures(id: string, described: RerailDescription, port: RerailPort | undefined): string[] {
+  const untested = port === undefined && described.tests === 0;
   return [
     ...suppressFailures(id, described, port),
-    ...(described.tests === 0 ? [`${id}: has no .test block; a rule written in .rerail proves itself with at least one`] : []),
+    ...(untested ? [`${id}: has no .test block; a rule written in .rerail that ports no tool proves itself with at least one`] : []),
   ];
 }
 

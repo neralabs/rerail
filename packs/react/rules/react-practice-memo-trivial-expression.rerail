@@ -116,3 +116,26 @@ MEMO_PROPERTY_READ(c, t) :- memo(c, _, e), !identity(c, e), property_read(e), te
 .violation MEMO_TRIVIAL_EXPRESSION(at: node, e: symbol)
     "Compute `{e}` inline during render instead of in useMemo: it reads only the memo's dependencies and costs less than the dependency check."
 MEMO_TRIVIAL_EXPRESSION(c, t) :- memo(c, _, e), !identity(c, e), !property_read(e), text(e, t).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/presentation/ParamsProvider.tsx" ```
+        import { useMemo } from 'react';
+
+        export function ParamsProvider({ params, children }) {
+          const value = useMemo(() => params, [params]);
+          return <ParamsContext.Provider value={value}>{children}</ParamsContext.Provider>;
+        }
+        ```
+    .expect _ at "src/presentation/ParamsProvider.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/components/TabButton.jsx" ```
+        export const TabButton = ({ id, activeId, label }) => {
+          const isActive = id === activeId;
+          return <button aria-pressed={isActive}>{label}</button>;
+        };
+        ```
+    .expect no _
+.end

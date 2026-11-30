@@ -107,3 +107,63 @@ utils_call(c) :- kind(c, "call_expression"), field(c, "function", f), text(f, t)
     "Move this {m} call into the mutation's own options: callbacks passed to mutate() are dropped if the component unmounts first. Keep toasts here."
 CACHE_UPDATE_IN_MUTATE_CALL(c, x) :- cache_call(c, p), nearest(c, f, function_kind), callback(f), text(p, x),
     docof(c, d), react_doc(d).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/settings/ProfileForm.tsx" ```
+        import { useMutation, useQueryClient } from "@tanstack/react-query";
+        import { saveProfile } from "../api/profile";
+        import { toast } from "../ui/toast";
+
+        export const ProfileForm = ({ profile }: { profile: { id: string; name: string } }) => {
+          const queryClient = useQueryClient();
+          const save = useMutation({ mutationFn: saveProfile });
+
+          const onSubmit = (name: string) => {
+            save.mutate(
+              { id: profile.id, name },
+              {
+                onSuccess: () => {
+                  toast("Saved");
+                  queryClient.invalidateQueries({ queryKey: ["profile", profile.id] });
+                },
+              },
+            );
+          };
+
+          return <button onClick={() => onSubmit("Ada")}>Save</button>;
+        };
+        ```
+    .expect CACHE_UPDATE_IN_MUTATE_CALL at "src/settings/ProfileForm.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/settings/ProfileForm.tsx" ```
+        import { useMutation, useQueryClient } from "@tanstack/react-query";
+        import { saveProfile } from "../api/profile";
+        import { toast } from "../ui/toast";
+
+        export const ProfileForm = ({ profile, onClose }: { profile: { id: string }; onClose: () => void }) => {
+          const queryClient = useQueryClient();
+          const save = useMutation({
+            mutationFn: saveProfile,
+            onSuccess: () => queryClient.invalidateQueries({ queryKey: ["profile", profile.id] }),
+          });
+
+          const onSubmit = (name: string) => {
+            save.mutate(
+              { id: profile.id, name },
+              {
+                onSuccess: () => {
+                  toast("Saved");
+                  onClose();
+                },
+              },
+            );
+          };
+
+          return <button onClick={() => onSubmit("Ada")}>Save</button>;
+        };
+        ```
+    .expect no CACHE_UPDATE_IN_MUTATE_CALL
+.end

@@ -783,6 +783,11 @@ describe("validatePack", () => {
         { rules: [expect.stringMatching(/^rr-sample-assert: rules\/rr-sample-assert\.rerail is refused by the engine: \S/u)] },
       ],
       [
+        "a library file whose one including rule the engine refuses: the rule is reported, the file is not",
+        editRule("rr-sample-print-call", text => `${text}\n.decl rr_sample_refused(x: number)\nrr_sample_refused(x) :- no_such_relation(x).\n`),
+        { rules: [expect.stringMatching(/^rr-sample-print-call: rules\/rr-sample-print-call\.rerail is refused by the engine: \S/u)] },
+      ],
+      [
         "a rule whose .policy id is not its entry's",
         editRule(ASSERT, text => text.replace('.policy "rr-sample-assert"', '.policy "rr-sample-other"')),
         { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail has id rr-sample-other"] },
@@ -821,7 +826,7 @@ describe("validatePack", () => {
       [
         "a rule with no .test block",
         editRule(ASSERT, text => text.slice(0, text.indexOf(".test "))),
-        { proof: ["rr-sample-assert: has no .test block; a rule written in .rerail proves itself with at least one"] },
+        { proof: ["rr-sample-assert: has no .test block; a rule written in .rerail that ports no tool proves itself with at least one"] },
       ],
       [
         "a rule with no examples",

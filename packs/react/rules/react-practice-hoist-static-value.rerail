@@ -170,3 +170,33 @@ HOIST_STATIC_VALUE(d, x) :- static_const(d, v, f), !reads_component(v, f), field
     "Function {name} reads nothing from this component or hook, yet it is recreated every render and passed on by identity; move it to module scope."
 HOIST_STATIC_FUNCTION(g, x) :- static_function(g, f), !reads_component(g, f), field(g, "name", n), text(n, x),
     escape(f, x), !mutated(f, x), docof(g, doc), react_doc(doc).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/settings/ShortcutTable.tsx" ```
+        import { Table } from './Table';
+
+        export const ShortcutTable = () => {
+          const columns = [
+            { title: 'Action', key: 'action' },
+            { title: 'Keys', key: 'keys' },
+          ];
+          return <Table columns={columns} />;
+        };
+        ```
+    .expect _ at "src/settings/ShortcutTable.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/settings/ShortcutTable.tsx" ```
+        import { Table } from './Table';
+
+        const columns = [
+          { title: 'Action', key: 'action' },
+          { title: 'Keys', key: 'keys' },
+        ];
+
+        export const ShortcutTable = () => <Table columns={columns} />;
+        ```
+    .expect no _
+.end

@@ -46,6 +46,15 @@ written in `.rerail` from the start and keeps its layout, which the others now t
    `rules/<id>.rerail`, keeps its JSON as `originals/<id>.json`, and points its port at the `.rerail` file; moving a
    shipped rule back moves its original back to `candidates/rules/` and its translation out of `rules/`
    (docs/adding-rules-to-a-pack.md).
+7. **A `.rerail` port is proven by its port; a rule that ports no tool, by its `.test` blocks.** Check 2 asked every
+   `.rerail` rule for a `.test` block, which the translations of ports mostly do not carry (blade, complexity,
+   javascript, next, node, php, rust and sql none; 869 ports in all). A JSON port was never asked for one: its port
+   entry was its proof, scored against its tool's findings by check 4 and the conformance gate. A `.rerail` port is
+   proven the same way, and, in a pack Rerail ships, by the translation suite against the original it replaced; check
+   2 asks only a rule with no port entry for a `.test` block. The alternative, writing a `.test` block for each of the
+   869 ports from the fixtures their tool's findings already score, would restate the conformance gate's evidence in
+   each file. Every shipped rule that ports no tool carries one: the React pack's ten practice rules that had none take
+   their `pack.json` example pair as their tests.
 
 The proof that the translations report what the originals did (findings on the examples, tool calls, the recorded
 upstream fixtures and real-code corpora; upstream conformance; fixes; options; messages and modes; suppression

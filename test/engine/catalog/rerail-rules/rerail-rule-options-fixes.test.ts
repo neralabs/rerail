@@ -139,6 +139,16 @@ describe("a pack's .rerail rule with options, fixes and suppression comments", {
         `${RULE}: ${violation} sets suppress ${tool}, whose comments are not ruff's; a port honours only the comments of the tool it ports`)),
     );
   });
+
+  it("asks a rule that ports no tool for a .test block, and proves a port by its port entry", () => {
+    const [row] = describeRerailRules([RULE_FILE]);
+    const untested = { ...(row as RerailDescription), tests: 0 };
+    expect(rerailProofFailures(RULE, untested, { tool: "eslint", rule: "curly" })).toEqual([]);
+    expect(rerailProofFailures(RULE, untested, undefined)).toEqual([
+      `${RULE}: a violation sets suppress, and the rule ports no tool: give it a port entry in conformance.json, or drop the suppress lines`,
+      `${RULE}: has no .test block; a rule written in .rerail that ports no tool proves itself with at least one`,
+    ]);
+  });
 });
 
 describe("check 4 on a .rerail port's suppress lines", { timeout: CHILD_TIMEOUT }, () => {

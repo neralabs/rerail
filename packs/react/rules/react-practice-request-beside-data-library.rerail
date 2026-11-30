@@ -142,3 +142,37 @@ rbl_pattern_value(op) :- kind(op, "object_pattern"), child(op, x, _), kind(x, "p
 .decl rbl_value_part(v: node, c: node)
 rbl_value_part(v, c) :- kind(v, "variable_declarator"), child(p, v, _), child(q, p, _), kind(q, "program"), child(v, c, _).
 rbl_value_part(v, c) :- rbl_value_part(v, m), kind(m, "member_expression"), child(m, c, _).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/teams/TeamPicker.tsx" ```
+        import { useEffect, useState } from 'react';
+        import { useQuery } from '@tanstack/react-query';
+        import { listTeams, getOwner } from '../api/teams';
+
+        export const TeamPicker = ({ ownerId }: { ownerId: string }) => {
+          const teams = useQuery({ queryKey: ['teams'], queryFn: listTeams });
+          const [owner, setOwner] = useState<string | null>(null);
+          useEffect(() => {
+            getOwner(ownerId).then((res) => {
+              setOwner(res.name);
+            });
+          }, [ownerId]);
+          return <p>{owner} {teams.data?.length}</p>;
+        };
+        ```
+    .expect REQUEST_BESIDE_DATA_LIBRARY at "src/teams/TeamPicker.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/teams/TeamPicker.tsx" ```
+        import { useQuery } from '@tanstack/react-query';
+        import { getOwner } from '../api/teams';
+
+        export const TeamPicker = ({ ownerId }: { ownerId: string }) => {
+          const owner = useQuery({ queryKey: ['owner', ownerId], queryFn: () => getOwner(ownerId) });
+          return <p>{owner.data?.name}</p>;
+        };
+        ```
+    .expect no REQUEST_BESIDE_DATA_LIBRARY
+.end

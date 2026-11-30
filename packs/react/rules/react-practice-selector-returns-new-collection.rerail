@@ -88,3 +88,32 @@ snc_new_array(c) :- snc_method(c, "from", o), kind(o, "identifier"), rp_undeclar
 .decl snc_method(c: node, x: symbol, o: node)
 snc_method(c, x, o) :- kind(c, "call_expression"), field(c, "function", m), kind(m, "member_expression"),
     field(m, "property", p), kind(p, "property_identifier"), text(p, x), field(m, "object", o).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/calendar/NowLine.tsx" ```
+        import { useCalendarStore } from "../state/calendar";
+
+        export function NowLine() {
+          const { firstHour, lastHour } = useCalendarStore((state) => ({
+            firstHour: state.firstHour,
+            lastHour: state.lastHour,
+          }));
+          return <div data-range={`${firstHour}-${lastHour}`} />;
+        }
+        ```
+    .expect SELECTOR_RETURNS_NEW_COLLECTION at "src/calendar/NowLine.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/calendar/NowLine.tsx" ```
+        import { useCalendarStore } from "../state/calendar";
+
+        export function NowLine() {
+          const firstHour = useCalendarStore((state) => state.firstHour);
+          const lastHour = useCalendarStore((state) => state.lastHour);
+          return <div data-range={`${firstHour}-${lastHour}`} />;
+        }
+        ```
+    .expect no SELECTOR_RETURNS_NEW_COLLECTION
+.end

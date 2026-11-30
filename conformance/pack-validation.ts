@@ -936,13 +936,24 @@ function listedDocuments({ fail }: Validation, pack: RulePackFile): ReadonlyMap<
 }
 
 /**
- * Check 1 on pack.json's listing: no rule listed twice, no document listed for two rules, every rules/ file listed or
- * included by a listed `.rerail` rule (`included`, the pack's own library files).
+ * Whether pack-relative `file` is a library file of the pack's `.rerail` rules: a `.rerail` file with no `.policy` line,
+ * which a rule includes (`rules/lib/<name>.rerail`) and pack.json does not list.
  */
-function checkListing(validation: Validation, pack: RulePackFile, included: ReadonlySet<string>): void {
+function isLibraryFile(directory: string, file: string): boolean {
+  return file.endsWith(".rerail") && !/^\.policy\b/mu.test(readFileSync(join(directory, file), "utf8"));
+}
+
+/**
+ * Check 1 on pack.json's listing: no rule listed twice, no document listed for two rules, every rules/ file listed or
+ * included by a listed `.rerail` rule (`included`, the pack's own library files, as the engine reports them). Where
+ * the engine did not read every listed `.rerail` rule (`unread`), which library files the unread ones include is not
+ * known: a library file (`isLibraryFile`) is then not reported, and the unread rule is, as its own failure.
+ */
+function checkListing(validation: Validation, pack: RulePackFile, included: ReadonlySet<string>, unread: boolean): void {
   const byDocument = listedDocuments(validation, pack);
   for (const file of filesUnder(validation.directory, join(validation.directory, "rules"))) {
-    if (!byDocument.has(file) && !included.has(file)) validation.fail("rules", `${file} is not listed in pack.json`);
+    const known = byDocument.has(file) || included.has(file) || (unread && isLibraryFile(validation.directory, file));
+    if (!known) validation.fail("rules", `${file} is not listed in pack.json`);
   }
 }
 
@@ -1011,7 +1022,7 @@ function checkRules(validation: Validation): ReadPack {
   if (pack !== undefined) {
     if (pack.id !== id) fail("rules", `pack.json: id is ${pack.id}; the directory is ${id}`);
     const described = describeRerailDocuments(directory, pack);
-    checkListing(validation, pack, includedPackFiles(directory, described.values()));
+    checkListing(validation, pack, includedPackFiles(directory, described.values()), [...described.values()].some(row => !row.ok));
     for (const rule of pack.rules) {
       const result = compileListed(validation, rule, described);
       if (result !== undefined) compiled.set(rule.id, result);

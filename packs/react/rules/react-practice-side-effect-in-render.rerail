@@ -161,3 +161,41 @@ ser_track_callee(f) :- kind(f, "member_expression"), field(f, "property", p), te
 .decl ser_tracked(r: node)
 ser_tracked(r) :- kind(r, "identifier"), ref_site(r, s), inside(s, i, "import_statement"), field(i, "source", src),
     str(src, m), (m = "react-tracked" ; m = "proxy-compare").
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "app/settings/billing/page-view.tsx" ```
+        'use client';
+        import { useRouter } from 'next/navigation';
+        import { useSession } from '@/lib/session';
+
+        export default function BillingView() {
+          const router = useRouter();
+          const { status } = useSession();
+          if (status === 'signed-out') {
+            router.replace(`/login?next=${encodeURIComponent('/settings/billing')}`);
+          }
+          return <BillingForm />;
+        }
+        ```
+    .expect _ at "app/settings/billing/page-view.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "app/settings/billing/page-view.tsx" ```
+        'use client';
+        import { useEffect } from 'react';
+        import { useRouter } from 'next/navigation';
+        import { useSession } from '@/lib/session';
+
+        export default function BillingView() {
+          const router = useRouter();
+          const { status } = useSession();
+          useEffect(() => {
+            if (status === 'signed-out') router.replace('/login');
+          }, [status, router]);
+          return <BillingForm />;
+        }
+        ```
+    .expect no _
+.end

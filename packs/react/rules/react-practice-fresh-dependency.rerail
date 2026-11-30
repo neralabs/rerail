@@ -149,3 +149,39 @@ FRESH_PROPS_DEPENDENCY(x, t, ht, v) :- props(x, _), dep(x, c, f, h), !passed_on(
     "{p} is a new object each time the parent renders, so this {hook} rarely reuses its result; destructure the {p} fields it needs above the hook, then pass and list those."
 FRESH_PROPS_MEMO(x, t, ht) :- props(x, _), dep(x, c, f, h), passed_on(x, c), (h = "useMemo" ; h = "useCallback"),
     text(x, t), text(f, ht), docof(x, d), react_doc(d).
+
+// The pack's example pair: the caught example is reported, the passing one is not.
+.test the_caught_example_is_reported
+    .fixture "src/components/TodoList.tsx" ```
+        import { useEffect, useState } from 'react';
+
+        type Todo = { id: string; done: boolean };
+
+        export function TodoList({ todos, onCount }: { todos: Todo[]; onCount: (n: number) => void }) {
+          const [shown, setShown] = useState(0);
+          const open = todos.filter((todo) => !todo.done);
+          useEffect(() => {
+            onCount(open.length);
+          }, [open, onCount]);
+          return <p onClick={() => setShown(shown + 1)}>{open.length}</p>;
+        }
+        ```
+    .expect _ at "src/components/TodoList.tsx"
+.end
+
+.test the_passing_example_is_not
+    .fixture "src/components/TodoList.tsx" ```
+        import { useEffect, useMemo } from 'react';
+
+        type Todo = { id: string; done: boolean };
+
+        export function TodoList({ todos, onCount }: { todos: Todo[]; onCount: (n: number) => void }) {
+          const open = useMemo(() => todos.filter((todo) => !todo.done), [todos]);
+          useEffect(() => {
+            onCount(open.length);
+          }, [open, onCount]);
+          return <p>{open.length}</p>;
+        }
+        ```
+    .expect no _
+.end
