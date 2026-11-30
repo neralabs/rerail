@@ -14,10 +14,11 @@
 // the method around it. Reported over the method:
 //   int grade(int s) { if (a) {…} else if (b && c) {…} for (…) {…} while (…) {…} return d ? 1 : 2; }
 //   -> `grade` has cyclomatic complexity 7, over the ceiling of 6.
-// A method without a body (abstract, an interface's) scores 1 and is never reported. Code in an initializer block or
-// a field's initializer belongs to no method and counts nowhere.
+// A method without a body (abstract, an interface's) is no function lizard scores, nor the JSON original (its boundary
+// was a method with a block body): it is never reported, whatever the ceiling. Code in an initializer block or a
+// field's initializer belongs to no method and counts nowhere.
 .violation complexity(at: node, msg: symbol) code "CYCLOMATIC_COMPLEXITY" "{msg}"
-complexity(f, msg) :- cc_report(f, msg).
+complexity(f, msg) :- cc_report(f, msg), field(f, "body", _).
 
 cc_boundary("method_declaration"). cc_boundary("constructor_declaration").
 cc_boundary("compact_constructor_declaration").
