@@ -498,7 +498,8 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
   that runs or describes what changed or that you changed, end to end in a coding agent on your branch
   ([Developing from a checkout](docs/how-setup-works.md#developing-from-a-checkout)). Reading the text does not count.
   `test/cli/rule-writing-skill.test.ts` fails when the `/rerail-create` skill holds no tested draft of a rule format
-  `rules add` stores, or names other languages than the engine's registry.
+  `rules add` stores, names other languages than the engine's registry or other JSON clause kinds than the engine's,
+  or holds no `.rerail` draft that reads one file against another.
 - A feature that enters, graduates from or leaves internal testing updates
   [docs/internal-testing.md](docs/internal-testing.md), which lists exactly what is in
   ([governance](docs/GOVERNANCE.md#internal-testing-features) says who approves a graduation or removal).
