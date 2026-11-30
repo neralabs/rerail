@@ -292,7 +292,8 @@ describe("the installed-pack catalog", () => {
       const checkoutCatalog = catalogs.catalog(root);
       const others = [...catalog.packOf.keys()].filter(id => id !== PYTHON_RULE).sort();
       expect(checkoutCatalog.quarantined()).toEqual([{ ruleId: PYTHON_RULE, kind: "code", owner: "rerail", reason, code: "reads-left-out-token" }]);
-      expect(checkoutCatalog.snapshot().codeRules.map(({ id }) => id)).toEqual(others);
+      // The pack's other rules are its shipped .rerail rules, which the checkout catalog runs as .rerail rules.
+      expect(checkoutCatalog.snapshot().rerailRules.map(({ id }) => id).sort()).toEqual(others);
     } finally {
       catalogs.close();
     }
@@ -329,7 +330,7 @@ describe("the installed-pack catalog", () => {
     try {
       const checkoutCatalog = catalogs.catalog(root);
       const others = [...catalog.packOf.keys()].filter(id => id !== PYTHON_RULE).sort();
-      expect(checkoutCatalog.snapshot().codeRules.map(({ id }) => id)).toEqual(others);
+      expect(checkoutCatalog.snapshot().rerailRules.map(({ id }) => id).sort()).toEqual(others);
       expect(checkoutCatalog.quarantined()).toEqual([
         { ruleId: PYTHON_RULE, kind: "code", owner: "rerail", reason: experimentOffMessage("RELATIONAL_RULES") },
       ]);

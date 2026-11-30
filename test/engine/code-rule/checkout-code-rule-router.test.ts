@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -22,6 +22,7 @@ import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.j
 import { readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
+import { fixturesPath } from "../../support/oracles.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import { checkouts, repositoryAudits } from "../../../src/engine/storage/schema.js";
 import { testEmbedder } from "../../support/hook-events.js";
@@ -1378,10 +1379,27 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
 
 });
 
+/**
+ * The typescript pack with only `ruleId`, as the JSON code rule it was before the pack shipped `.rerail`
+ * (fixtures/host/code-rule-dsl/): the settings below reach a JSON rule's evaluation of an edit, which a `.rerail` rule
+ * reads from the files on disk in a run of its own.
+ */
+function jsonPortPack(ruleId: string): string {
+  const directory = join(mkdtempSync(join(tmpdir(), "rerail-json-port-")), "typescript");
+  mkdirSync(join(directory, "rules"), { recursive: true });
+  const source = join(PACKAGE_ROOT, "packs", "typescript");
+  const pack = JSON.parse(readFileSync(join(source, "pack.json"), "utf8")) as { rules: { id: string; document: string }[] };
+  const rules = pack.rules.filter(rule => rule.id === ruleId).map(rule => ({ ...rule, document: `rules/${ruleId}.json` }));
+  writeFileSync(join(directory, "pack.json"), JSON.stringify({ ...pack, rules }));
+  copyFileSync(join(source, "package.json"), join(directory, "package.json"));
+  copyFileSync(fixturesPath("host", "code-rule-dsl", `${ruleId}.json`), join(directory, "rules", `${ruleId}.json`));
+  return directory;
+}
+
 describe("repository settings that reach evaluation", () => {
   const RULE = "typescript-eslint-consistent-type-definitions";
   const CODE = "@typescript-eslint/consistent-type-definitions";
-  const typescriptPack = readRuleCatalog([join(PACKAGE_ROOT, "packs", "typescript")]);
+  const typescriptPack = readRuleCatalog([jsonPortPack(RULE)]);
 
   async function editTypeScript(auditor: CheckoutCodeRuleRouter, sessionId: string, revision: number, files: Record<string, string>): Promise<void> {
     await auditor.auditGeneratedEdits(sessionId, {
@@ -1448,7 +1466,7 @@ describe("repository settings that reach evaluation", () => {
       const catalog = catalogs.catalog(session);
       expect(catalog.snapshot().codeRules).toEqual([]);
       expect(catalog.quarantined()).toEqual([
-        expect.objectContaining({ ruleId: RULE, reason: expect.stringMatching(/`nope` is not an option this rule reads/u) }),
+        expect.objectContaining({ ruleId: RULE, reason: expect.stringMatching(/`nope` is not an option this document declares/u) }),
       ]);
     } finally {
       catalogs.close();

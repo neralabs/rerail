@@ -35,7 +35,7 @@ import { setUpTestRepository, testCodeRuleCatalog } from "../../support/reposito
 import { startTestRepository } from "../../support/started-repository.js";
 import { validateCodeRule } from "../../../src/engine/rules.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
-import { installPack } from "../../support/installed-packs.js";
+import { installPack, installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { resolveCloneId } from "../../../src/engine/catalog/repository-identity.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
@@ -311,7 +311,8 @@ describe("checkout code-rule catalog", () => {
   });
 
   it("runs a rule at each checkout's own mode, the same document wherever the mode is the same", () => {
-    installPack("typescript");
+    // Two JSON code rules: a code rule's document takes the mode of the checkout that runs it.
+    installPackDirectory(fixturesPath("packs", "valid"), "valid");
     const base = temporaryRoot();
     const main = join(base, "main");
     execFileSync("git", ["init", "--quiet", "-b", "main", main]);
@@ -319,12 +320,12 @@ describe("checkout code-rule catalog", () => {
     const [first, second] = ["first", "second"].map(name => join(base, name)) as [string, string];
     for (const worktree of [first, second]) execFileSync("git", ["worktree", "add", "--quiet", "--detach", worktree], { cwd: main });
     const databasePath = join(base, "rerail.sqlite");
-    setUpTestRepository(main, { packs: ["typescript"] }, databasePath);
+    setUpTestRepository(main, { packs: ["valid"] }, databasePath);
     const ruleCatalog = loadRuleCatalog();
     const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog });
     try {
       // A pack linked from a folder runs in Log until a person approves it, as `rerail rules approve` does here.
-      const subject = packSubject(ruleCatalog, ruleCatalog.packs.get("typescript")!);
+      const subject = packSubject(ruleCatalog, ruleCatalog.packs.get("valid")!);
       if (subject !== undefined) approve(catalogs.database, subject);
       for (const root of [first, second]) catalogs.refresh(root);
       const rules = (root: string) => loadCheckoutRuleSet(
