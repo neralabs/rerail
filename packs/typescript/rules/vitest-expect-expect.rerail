@@ -2,7 +2,7 @@
 .description "Add at least one expect or assert call to every Vitest test; a test without assertions passes no matter what the code does."
 .language typescript
 .mode steer
-.scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"
+.scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx", "**/*.js", "**/*.mjs", "**/*.cjs"
 .scope exclude "**/node_modules/**", "**/dist/**", "**/build/**", "**/out/**", "**/.next/**", "**/coverage/**", "**/vendor/**", "**/.venv/**", "**/.yarn/**", "**/generated/**", "**/__generated__/**", "**/*.generated.*", "**/*.gen.*", "**/*.min.js"
 
 #include "tsx/ts-b-vitest.rerail"
@@ -49,3 +49,18 @@ names(n) :- !option("assertFunctionNames", _), (n = "expect" ; n = "assert").
 .decl asserted(c: node)
 asserted(c) :- test_block(c), assert_call(a), within(a, c).
 asserted(c) :- test_block(c), test_fn(c, f), kind(f, "function_declaration"), assert_call(a), within(a, f).
+
+// Tests (decision 0130). @vitest/eslint-plugin's recommended config sets no files, so ESLint lints JavaScript too.
+.test javascript_files_are_read exactly
+    .fixture "e1.js" ```
+        import { it, expect } from "vitest";
+        it("asserts nothing", () => {});
+        it("asserts", () => { expect(1).toBe(1); });
+        ```
+    .fixture "e2.cjs" ```
+        const { test } = require("vitest");
+        test("asserts nothing", function () {});
+        ```
+    .expect "vitest/expect-expect" at "e1.js":2
+    .expect "vitest/expect-expect" at "e2.cjs":2
+.end

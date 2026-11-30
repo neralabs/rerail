@@ -2,7 +2,7 @@
 .description "Remove .only from Vitest tests and suites; a focused test makes Vitest skip every other test in the file."
 .language typescript
 .mode steer
-.scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"
+.scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx", "**/*.js", "**/*.mjs", "**/*.cjs"
 .scope exclude "**/node_modules/**", "**/dist/**", "**/build/**", "**/out/**", "**/.next/**", "**/coverage/**", "**/vendor/**", "**/.venv/**", "**/.yarn/**", "**/generated/**", "**/__generated__/**", "**/*.generated.*", "**/*.gen.*", "**/*.min.js"
 
 #include "tsx/typescript-04.rerail"
@@ -82,4 +82,17 @@ focus_name("it"). focus_name("test"). focus_name("describe").
         ```
     .expect "vitest/no-focused-tests" at "f6.test.ts":2
     .expect "vitest/no-focused-tests" at "f6.test.ts":3
+.end
+
+// @vitest/eslint-plugin's recommended config sets no files, so ESLint lints JavaScript too.
+.test javascript_files_are_read exactly
+    .fixture "f7.mjs" ```
+        import { it, test } from "vitest";
+        it.only("t", () => {});
+        test("t", ({ it }) => {
+          it.only("inner", () => {});
+        });
+        ```
+    .expect "vitest/no-focused-tests" at "f7.mjs":2
+    .expect "vitest/no-focused-tests" at "f7.mjs":4
 .end

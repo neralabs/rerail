@@ -120,11 +120,14 @@ test_case_name("bench").
 def_fn(id, f) :- variable(f, _, id, "param"), (kind(f, "function_expression") ; kind(f, "generator_function") ;
     kind(f, "arrow_function") ; kind(f, "method_definition")).
 def_fn(n, f) :- variable(n, _, n, "function-name"), fexpr_name(f, n).
-// object_context(f, x): f's first object-pattern parameter (no default) has a first property keyed x.
+// object_context(f, x): f's first object-pattern parameter (no default) has a first property keyed x. TypeScript's
+// grammar wraps a parameter (`required_parameter`); JavaScript's lists the pattern itself, a default as an
+// `assignment_pattern`.
 .decl object_param(f: node, p: node, o: node)
 object_param(f, p, o) :- def_fn(_, f), field(f, "parameters", ps), child(ps, p, _),
     (kind(p, "required_parameter") ; kind(p, "optional_parameter")), !field(p, "value", _), field(p, "pattern", o),
     kind(o, "object_pattern").
+object_param(f, o, o) :- def_fn(_, f), field(f, "parameters", ps), child(ps, o, _), kind(o, "object_pattern").
 .decl object_context(f: node, x: symbol)
 object_context(f, x) :- object_param(f, p, o), !earlier_object_param(f, p), child(o, e, _), pattern_prop(e),
     !earlier_pattern_prop(o, e), prop_key_name(e, x).
@@ -150,6 +153,7 @@ named_context(f) :- def_fn(_, f), named_param(f), estree_parent(f, a), kind(a, "
 .decl named_param(f: node)
 named_param(f) :- def_fn(_, f), field(f, "parameters", ps), child(ps, p, _), (kind(p, "required_parameter") ;
     kind(p, "optional_parameter")), !field(p, "value", _), field(p, "pattern", n), (kind(n, "identifier") ; kind(n, "this")).
+named_param(f) :- def_fn(_, f), field(f, "parameters", ps), child(ps, p, _), kind(p, "identifier").
 named_param(f) :- def_fn(_, f), kind(f, "arrow_function"), field(f, "parameter", p), kind(p, "identifier").
 
 // ---- valid chains ----

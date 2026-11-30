@@ -2,7 +2,7 @@
 .description "Fix or delete disabled Vitest tests, such as skipped tests, x-prefixed tests, pending() or tests with no function; they silently never run."
 .language typescript
 .mode steer
-.scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"
+.scope include "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.test.mts", "**/*.spec.mts", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx", "**/*.js", "**/*.mjs", "**/*.cjs"
 .scope exclude "**/node_modules/**", "**/dist/**", "**/build/**", "**/out/**", "**/.next/**", "**/coverage/**", "**/vendor/**", "**/.venv/**", "**/.yarn/**", "**/generated/**", "**/__generated__/**", "**/*.generated.*", "**/*.gen.*", "**/*.min.js"
 
 #include "tsx/typescript-04.rerail"
@@ -117,4 +117,19 @@ other_member(c) :- vitest_fn(c, _, _), vmember(c, _, x, _), x != "skip".
         ```
     .expect "vitest/no-disabled-tests" at "d7.test.ts":2
     .expect "vitest/no-disabled-tests" at "d7.test.ts":3
+.end
+
+// @vitest/eslint-plugin's recommended config sets no files, so ESLint lints JavaScript too.
+.test javascript_files_are_read exactly
+    .fixture "d8.js" ```
+        import { test, it } from "vitest";
+        it.skip("t", () => {});
+        test("needs a link", (context) => {
+          context.skip();
+        });
+        xit("x", () => {});
+        ```
+    .expect "vitest/no-disabled-tests" at "d8.js":2
+    .expect "vitest/no-disabled-tests" at "d8.js":4
+    .expect "vitest/no-disabled-tests" at "d8.js":6
 .end
