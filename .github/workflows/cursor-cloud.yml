@@ -21,7 +21,8 @@ on:
       - src/harness/**
       - src/setup/**
 
-# One run at a time across the repository: each run deletes the agents an earlier one left, by their name.
+# One run at a time across every ref, queued: each run deletes the agents earlier runs left by their name prefix
+# (run-agent.mjs), which would include another ref's live agent.
 concurrency:
   group: cursor-cloud
   cancel-in-progress: false
@@ -57,21 +58,17 @@ jobs:
           done | sort | tail -n 1)"
           echo "after=${after:?main has none of the Build files}" >> "$GITHUB_OUTPUT"
 
+      # Every value reaches the command through the environment, none spliced into its text.
       - name: Run the agent
         id: agent
-        # The branch name and the rest reach the shell as variables, never pasted into its text: a branch here may hold
-        # `$` or `(`, and this step holds the API key.
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
-          REPO_URL: https://github.com/${{ github.repository }}
-          REF: ${{ github.sha }}
-          BRANCH: ${{ github.ref_name }}
           BUILD_AFTER: ${{ steps.build.outputs.after }}
         run: >-
           node scripts/dev/cursor-cloud/run-agent.mjs
-          --repo "$REPO_URL"
-          --ref "$REF"
-          --branch "$BRANCH"
+          --repo "https://github.com/$GITHUB_REPOSITORY"
+          --ref "$GITHUB_SHA"
+          --branch "$GITHUB_REF_NAME"
           --build-after "$BUILD_AFTER"
           --out "$RUNNER_TEMP/cursor-cloud"
 

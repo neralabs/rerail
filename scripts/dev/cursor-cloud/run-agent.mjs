@@ -159,13 +159,21 @@ async function downloadArtifacts(agentId) {
   console.log(`artifacts: ${items.length}`);
 }
 
-/** What the key reaches, saved for a create Cursor refuses: its identity, its repositories and its models. */
+/**
+ * What the key reaches, for a create Cursor refuses: whether it answers for its owner, how many repositories it reaches
+ * and whether this one is among them, and its models. The job log and the artifact are readable by anyone who can read
+ * this repository, so neither gets the owner's details or the names of the repositories.
+ */
 async function diagnose() {
-  for (const [name, path] of [["me", "/v1/me"], ["repositories", "/v1/repositories"], ["models", "/v1/models"]]) {
-    const value = await call("GET", path).catch(error => ({ error: error.message }));
-    save(`api/${name}.json`, value);
-    console.log(`${path}: ${JSON.stringify(value).slice(0, 600)}`);
-  }
+  const me = await call("GET", "/v1/me").catch(error => ({ error: error.message }));
+  console.log(`/v1/me: ${me.error ?? `answered (fields: ${Object.keys(me).sort().join(", ")})`}`);
+  const repositories = await call("GET", "/v1/repositories").catch(error => ({ error: error.message }));
+  const listed = repositories.items ?? repositories.repositories;
+  const reaches = Array.isArray(listed) && JSON.stringify(listed).includes(values.repo.replace(/^https:\/\//u, ""));
+  console.log(`/v1/repositories: ${repositories.error ?? `${Array.isArray(listed) ? listed.length : "no list of"} repositories; this one ${reaches ? "among them" : "not found among them"}`}`);
+  const models = await call("GET", "/v1/models").catch(error => ({ error: error.message }));
+  save("api/models.json", models);
+  console.log(`/v1/models: ${JSON.stringify(models).slice(0, 600)}`);
 }
 
 /**

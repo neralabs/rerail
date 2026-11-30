@@ -77,8 +77,11 @@ async function excludeLines(vm: CloudVm): Promise<string[]> {
   return (await readFile(join(vm.repo, ".git", "info", "exclude"), "utf8")).split("\n").filter(line => line === ".cursor/hooks.json");
 }
 
+// Cloud VMs run Linux, so the command refuses on Windows first thing (the last test); every other test runs it on POSIX.
+const posixOnly = it.skipIf(process.platform === "win32");
+
 describe("rerail start --cursor-cloud", { timeout: SETUP_TIMEOUT_MS }, () => {
-  it("writes Rerail's hooks for every Cursor event into the checkout beside its own, excludes the file once, and changes nothing when run again", async () => {
+  posixOnly("writes Rerail's hooks for every Cursor event into the checkout beside its own, excludes the file once, and changes nothing when run again", async () => {
     const vm = await cloudVm();
     setUp(vm);
     await mkdir(join(vm.repo, ".cursor"));
@@ -108,7 +111,7 @@ describe("rerail start --cursor-cloud", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(again.text()).toContain("is listed in");
   });
 
-  it("marks a hooks file the repository commits skip-worktree, so its own hooks stay and git status stays clean", async () => {
+  posixOnly("marks a hooks file the repository commits skip-worktree, so its own hooks stay and git status stays clean", async () => {
     const vm = await cloudVm();
     setUp(vm);
     await mkdir(join(vm.repo, ".cursor"));
@@ -129,7 +132,7 @@ describe("rerail start --cursor-cloud", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(git(vm.repo, "status", "--porcelain")).toBe("");
   });
 
-  it("fails in a repository that is not set up, writing no hooks, no marker, and starting no daemon", async () => {
+  posixOnly("fails in a repository that is not set up, writing no hooks, no marker, and starting no daemon", async () => {
     const vm = await cloudVm();
     await expect(startInCloud(vm)).rejects.toThrow(/not set up.*--allow-sessions/u);
     expect(existsSync(join(vm.repo, ".cursor"))).toBe(false);

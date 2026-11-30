@@ -65,12 +65,14 @@ import {
 import { ACTIVE_PROFILE_FILE, DEVICE_SECRETS_DIR, PROFILES_DIR } from "../../src/activation/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
 import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { CURSOR_CLOUD_MARKER } from "../../src/hosts/cursor/index.js";
 import {
   AUTOSTART_CLAIM_FILE,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   START_LOCK_DIR,
+  WAITED_START_FAILED_FILE,
   type DaemonHealth,
   type DaemonLaunchOptions,
   type DaemonLookup,
@@ -628,6 +630,20 @@ describe("rerail install --root", () => {
     expect(output.mock.calls.join("")).toContain(`Removed ${status} (the Claude Code status lines).`);
   });
 
+  // Every Cursor hook of the home reads the mark: left behind, it would put the next install's Cursor hooks in cloud mode.
+  it("removes the mark rerail start --cursor-cloud left, so Cursor's hooks no longer run in cloud mode", async () => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "cursor"], context);
+    const marker = join(context.home, CURSOR_CLOUD_MARKER);
+    await writeFile(marker, "{}\n");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
+
+    expect(existsSync(marker)).toBe(false);
+    expect(output.mock.calls.join("")).toContain(`Removed ${marker} (the mark rerail start --cursor-cloud left for Cursor's hooks).`);
+  });
+
   it("removes only the status lines from a status lines folder that holds files that are not Rerail's", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
@@ -651,6 +667,7 @@ describe("rerail install --root", () => {
       CONSENT_FILE, SEEN_AGENTS_FILE, LAUNCHER_PATH_FILE, DAEMON_STATE_FILE, DAEMON_PORT_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, AUTOSTART_CLAIM_FILE,
       RULES_DUMP_FILE, ACTIVE_PROFILE_FILE, UPDATE_STATE_FILE, RERAIL_DATABASE_FILE, `${RERAIL_DATABASE_FILE}-wal`, `${RERAIL_DATABASE_FILE}.pre-update`,
       CLAUDE_STATUS_DATABASE_FILE, `${CLAUDE_STATUS_DATABASE_FILE}-shm`, `${DAEMON_ACCESS_TOKEN_FILE}.4242.tmp`, `${CURRENT_LINK}.4242.0b8f6a3e-6d1c.old`,
+      WAITED_START_FAILED_FILE,
     ];
     for (const name of folders) await mkdir(join(context.home, name), { recursive: true });
     for (const name of files) if (!existsSync(join(context.home, name))) await writeFile(join(context.home, name), "");

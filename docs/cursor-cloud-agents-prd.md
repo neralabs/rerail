@@ -147,7 +147,8 @@ right.
 When the marker is there:
 
 - Every hook waits for the daemon the way `sessionStart` does now (`startsSession` behavior in `hookDaemon`), so no
-  event is dropped while the daemon boots or restarts.
+  event is dropped while the daemon boots or restarts. That start is not cut at the hook's deadline, so once one fails,
+  the hooks of the next minute answer at once, as on a person's machine, and start the daemon in the background.
 - Events keep the agent's own session id (`session_id`, else `conversation_id`), as today.
 - The prompt that starts a new agent, or that boots a new VM, fires no `beforeSubmitPrompt` (CC-6). When a session's
   start is recorded by any other hook, a placeholder prompt follows it, saying Rerail could not record that prompt.
@@ -168,7 +169,8 @@ reopens it, as today.
 ### R5. Local machines are unchanged
 
 Without the marker, every hook behaves as it does today. Developers' local Cursor never sees the VM's hooks file,
-since it is never committed (R1.3).
+since it is never committed (R1.3). The marker is for every Cursor hook of the Rerail home, so `--cursor-cloud` on a
+person's machine puts its Cursor hooks in cloud mode too; the uninstall removes the marker.
 
 ### R6. Set-up in one command
 
@@ -360,8 +362,9 @@ who follows it (docs/release.md).
 - **Hooks-file load timing.** If Cursor reads `.cursor/hooks.json` before the file is written, the hooks only apply
   after Cursor reads it again. Writing the file in `install` rather than `start` would avoid this, since the Build
   captures it before any agent boots (open question 1). Run A checks it.
-- **Every hook waiting on the daemon.** A daemon that is down then delays every tool call by up to the hook deadline,
-  where today only `sessionStart` waits. This is bounded by the existing deadline (`withDaemonDeadline`).
+- **Every hook waiting on the daemon.** A daemon that is down then delays a tool call by a start, which waits up to
+  `START_TIMEOUT_MS` per stage and is not cut at the hook deadline, where today only `sessionStart` waits. A start that
+  fails stops these waits for a minute (`WAITED_START_RETRY_MS`), so a daemon that keeps failing doesn't stall every call.
 
 ## Open questions
 
@@ -403,4 +406,4 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-6 | A new cloud agent's opening prompt never reaches the VM: `beforeSubmitPrompt` doesn't fire for it. Prompts in a continuing chat do | Open question 2; R2: a placeholder prompt stands in for it on the dashboard | Confirmed; the prompt's text can't be recovered (`transcript_path` is `null`), so Rerail records a placeholder in its place |
 | CC-7 | Set-up in a script needs several `npx` runs: session agreement uses up the one `--answer`, and every run stops at the next question | R6 | Open |
 | CC-8 | No steer reached the agent for a planted violation (runs A and E on 2026-11-27, and the CI runs of 2026-11-30) | Two causes. (1) The test's rule: a rule in `.rerail/rules` runs in Log until a person approves it (`rerail rules approve`), so every planted rule was recorded and never steered; the test now approves its rule, with Cursor's `CURSOR_AGENT` and `AI_AGENT` cleared for that command: `rules approve` refuses a coding agent's shell and the agent runs the set-up, so its first try failed and that run's set-up never got ready (CI run of 2026-11-30 at 2703224196). (2) A cold start in a large repository: a new VM's code-rule checker is still opening at the agent's first edits, Rerail doesn't wait for it, so those edits are checked later and their steers held for a later `postToolUse`, which a turn may not have, and `stop` can't carry them (open question 7). In a small repository the same cloud hooks steer in the edit's own `postToolUse` (container run, 2026-11-30). With the rule approved, CI run 46518983374 (2026-11-30) steered in this repository too: each turn's `Write` got the steer in its own `postToolUse` answer, and the agent quoted it. There the checker was still opening at the first hook (`code-rules-pending`) and open by the first `Write` 7 s later, after the set-up the agent runs as its first step; an agent that edits sooner would still meet (2). Fixes to decide: open the checker in `install`, so a VM boots with it open; or let `stop` carry held steers in cloud mode | Open: (1) fixed in the test, (2) needs a decision; the CI's steer check is reported, not enforced, until then |
-| CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each `preToolUse`'s id by its tool and input, and such a failure takes the latest match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |
+| CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each open call's id by its tool and input, and forgets it once the call's result or failure arrives; such a failure takes the latest open match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |
