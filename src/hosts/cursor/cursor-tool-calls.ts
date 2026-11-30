@@ -7,14 +7,15 @@ import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-pat
 import type { HookInput } from "../../harness/hook-adapter.js";
 
 /**
- * The session's latest tool calls as their `preToolUse` named them, beside its held steers' file (`<pending>.calls`,
- * read and written under the session's lock), newest last: each call's id under its tool and input.
+ * The session's open tool calls as their `preToolUse` named them, beside its held steers' file (`<pending>.calls`,
+ * written under the session's lock, and replaced whole, so a read without it sees one whole version), newest last:
+ * each call's id under its tool and input. A call leaves it when its result or failure arrives.
  */
 const CALLS_SUFFIX = ".calls";
 const callsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
 type KeptCall = z.infer<typeof callsSchema>[number];
 
-/** How many calls the file keeps. A failure comes right after its call, so only the latest ever pair. */
+/** How many open calls the file keeps: calls whose end never came (interrupted ones) fall out of it. */
 const KEPT_CALLS = 64;
 
 /** Removes the session's kept calls, at its end, with its held steers' file. */
@@ -42,25 +43,53 @@ async function readCalls(pending: string): Promise<KeptCall[]> {
 
 /**
  * The hook's input with a tool call id wherever Cursor left it out. Cursor sends a `postToolUseFailure` with an empty
- * `tool_use_id` (seen in its cloud agents, for a Read of a missing file), though its `preToolUse` named the call. Each
- * `preToolUse` is kept by its tool and input, and such a failure takes the id of the latest call it matches, so its
+ * `tool_use_id` (seen in its cloud agents, for a Read of a missing file), though its `preToolUse` named the call. Such a
+ * failure takes the id of the latest open call it matches by tool and input (`recordToolCall` keeps them), so its
  * result ends that call. A failure that matches none gets an id of its own: its result is recorded, and the call it
- * failed ends with the turn, as an interrupted call does. The caller holds the session's lock.
+ * failed ends with the turn, as an interrupted call does. It only reads the calls' file.
  */
 export async function withToolUseId(input: HookInput, pending: string): Promise<HookInput> {
-  const hook = input.hook_event_name;
-  const toolUseId = typeof input.tool_use_id === "string" && input.tool_use_id.trim() !== "" ? input.tool_use_id : undefined;
-  if (hook === "preToolUse" && toolUseId !== undefined) {
-    const key = callKey(input);
-    if (key === undefined) return input;
-    const calls = [...await readCalls(pending), { key, toolUseId }].slice(-KEPT_CALLS);
-    await writeLedgerFile(`${pending}${CALLS_SUFFIX}`, dirname(pending), JSON.stringify(calls));
-    return input;
-  }
-  if (hook !== "postToolUseFailure" || toolUseId !== undefined) return input;
+  if (input.hook_event_name !== "postToolUseFailure" || toolUseIdOf(input) !== undefined) return input;
   const key = callKey(input);
   const call = key === undefined ? undefined : (await readCalls(pending)).findLast(kept => kept.key === key);
   return { ...input, tool_use_id: call?.toolUseId ?? unpairedFailureId(input) };
+}
+
+/** Whether {@link recordToolCall} may change the calls' file for this hook, given its input with its id. */
+export function recordsToolCall(input: HookInput): boolean {
+  return callStep(input) !== undefined;
+}
+
+/**
+ * Keeps the call a `preToolUse` names as open, and forgets the call a result or failure ends (its input as
+ * {@link withToolUseId} gave it), so a later failure without an id never takes the id of a call that already ended. The
+ * caller holds the session's lock.
+ */
+export async function recordToolCall(input: HookInput, pending: string): Promise<void> {
+  const step = callStep(input);
+  if (step === undefined) return;
+  const file = `${pending}${CALLS_SUFFIX}`;
+  const calls = await readCalls(pending);
+  if (step.opens) {
+    const key = callKey(input);
+    if (key !== undefined) await writeLedgerFile(file, dirname(pending), JSON.stringify([...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS)));
+    return;
+  }
+  const open = calls.filter(call => call.toolUseId !== step.toolUseId);
+  if (open.length !== calls.length) await writeLedgerFile(file, dirname(pending), JSON.stringify(open));
+}
+
+/** The call a hook opens (`preToolUse`) or ends (`postToolUse`, `postToolUseFailure`), by its id; none for any other. */
+function callStep(input: HookInput): { opens: boolean; toolUseId: string } | undefined {
+  const hook = input.hook_event_name;
+  const toolUseId = toolUseIdOf(input);
+  if (toolUseId === undefined) return undefined;
+  if (hook === "preToolUse") return { opens: true, toolUseId };
+  return hook === "postToolUse" || hook === "postToolUseFailure" ? { opens: false, toolUseId } : undefined;
+}
+
+function toolUseIdOf(input: HookInput): string | undefined {
+  return typeof input.tool_use_id === "string" && input.tool_use_id.trim() !== "" ? input.tool_use_id : undefined;
 }
 
 /** An id for a failure no kept call matches: the same for the same hook delivered twice, apart from any other. */

@@ -1,3 +1,5 @@
+import { rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
@@ -19,9 +21,10 @@ import {
   engineEndpointAt,
   runningDaemonEngineEndpoint,
   type DaemonState,
+  type EngineEndpoint,
   type HookDaemon,
 } from "../runtime/daemon-control.js";
-import { HOOK_DAEMON_WAIT_MS } from "../runtime/daemon/daemon-waits.js";
+import { HOOK_DAEMON_WAIT_MS, WAITED_START_FAILED_FILE, WAITED_START_RETRY_MS } from "../runtime/daemon/daemon-waits.js";
 import { recordHookFailure } from "./hook-failures.js";
 import {
   bindSteerReceipt,
@@ -400,9 +403,12 @@ function untakenForm(event: AdapterEvent): AdapterEvent {
 /**
  * The engine a hook sends its event to: the socket named outright, else the daemon's, or why no daemon takes it. A
  * session's start brings a daemon up and waits for it. So does a hook told to wait (`HookOptions.waitsForDaemon`) where
- * none runs; one that runs but is busy past the wait is answered as any later hook's is, so its event is left untaken
- * for it rather than failing the hook as the start's refusal to replace a live daemon would. Under `RERAIL_AUTOSTART=0`
- * such a hook finds no daemon as any later hook does, which logs nothing and starts none.
+ * none runs, unless such a start failed within {@link WAITED_START_RETRY_MS}: a start is not cut at the hook's deadline
+ * (`daemonEngineEndpoint`), so on a machine whose daemon fails to start every tool call would wait through one. Such a
+ * hook then answers as a later hook does, losing its event and starting a daemon in the background. One that runs but
+ * is busy past the wait is answered as any later hook's is, so its event is left untaken for it rather than failing the
+ * hook as the start's refusal to replace a live daemon would. Under `RERAIL_AUTOSTART=0` such a hook finds no daemon
+ * as any later hook does, which logs nothing and starts none.
  */
 async function hookDaemon(options: HookOptions, startsSession: boolean): Promise<HookDaemon> {
   try {
@@ -411,10 +417,33 @@ async function hookDaemon(options: HookOptions, startsSession: boolean): Promise
     if (named !== undefined) return { status: "running", endpoint: await engineEndpointAt(named, daemonDeadline) };
     if (startsSession) return { status: "running", endpoint: await daemonEngineEndpoint(true, daemonDeadline) };
     const found = await runningDaemonEngineEndpoint(daemonDeadline);
-    if (options.waitsForDaemon !== true || found.status !== "absent" || autostartOff()) return found;
-    return { status: "running", endpoint: await daemonEngineEndpoint(true, daemonDeadline) };
+    if (options.waitsForDaemon !== true || found.status !== "absent" || autostartOff() || waitedStartFailedLately()) return found;
+    return { status: "running", endpoint: await waitedStart(daemonDeadline) };
   } catch (error) {
     throw new DaemonUnreachableError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
+
+function waitedStartFailedLately(): boolean {
+  const failedAt = statSync(join(defaultRerailHome(), WAITED_START_FAILED_FILE), { throwIfNoEntry: false })?.mtimeMs;
+  return failedAt !== undefined && Date.now() - failedAt < WAITED_START_RETRY_MS;
+}
+
+/** A waiting hook's start of the daemon, which records its failure for {@link waitedStartFailedLately}, and clears it. */
+async function waitedStart(deadline: number | undefined): Promise<EngineEndpoint> {
+  const failed = join(defaultRerailHome(), WAITED_START_FAILED_FILE);
+  try {
+    const endpoint = await daemonEngineEndpoint(true, deadline);
+    rmSync(failed, { force: true });
+    return endpoint;
+  } catch (error) {
+    // The start's own failure is what the hook reports; a home that cannot take this file only waits again next time.
+    try {
+      writeFileSync(failed, `${new Date().toISOString()}\n`);
+    } catch {
+      // Nothing to add to the start's failure.
+    }
+    throw error;
   }
 }
 

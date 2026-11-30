@@ -7,7 +7,7 @@ import {
 import { missedSteerDigestEnabled } from "../../engine/experimental-features.js";
 import { ingestCursorTranscript, transcriptCarriesText } from "./cursor-transcript.js";
 import { cloudSessionStart, owedCloudNote, recordCloudNoteGiven, recordLeftCloudStart } from "./cursor-cloud-session.js";
-import { forgetToolCalls, withToolUseId } from "./cursor-tool-calls.js";
+import { forgetToolCalls, recordsToolCall, recordToolCall, withToolUseId } from "./cursor-tool-calls.js";
 import {
   deliveryRuleIds,
   deliveryRules,
@@ -224,7 +224,10 @@ export async function handleCursorEvent(
 ): Promise<CursorHookOutput> {
   const hook = requiredText(received, "hook_event_name");
   const path = pendingPath(storageRoot, "cursor", cursorSession(received).sessionId);
-  const input = await keptBy(lock, async () => await withToolUseId(received, path));
+  // A hook the daemon answers records its call here, under its lock. One that leaves its event holds no lock until the
+  // event is left, and records its call then (`leftAnswer`).
+  const input = await withToolUseId(received, path);
+  if (eventLoop.untaken !== true) await keptBy(lock, async () => await recordToolCall(input, path));
   const event = cursorHookEvent(input);
   const descriptor = event.session ?? cursorSession(input);
   const startLeft = cloud && hook !== "sessionStart" && await keptBy(lock, async () => await cloudSessionStart(hook, descriptor, eventLoop, storageRoot));
@@ -240,20 +243,22 @@ export async function handleCursorEvent(
 
 /**
  * The answer of a hook that left its event for a daemon that is not reading: one with nothing to deliver, the session's
- * held steers waiting in their file for the next hook the daemon answers. A `beforeSubmitPrompt` then records that the
- * session sends its own text (`transcriptCarriesText`), with its event left already: such a hook holds no session lock,
- * so it takes the lock for that write alone, and a lock it is not given fails the hook with its event kept. So does a
- * Cursor cloud session's first hook, which left the session's start before its own event (`startLeft`), to record
- * that start with the note it still owes, and that the session sends its own text (`recordLeftCloudStart`). A
- * `sessionEnd` removes the held steers' file, as one the daemon answered does: no later hook of the session reads it.
+ * held steers waiting in their file for the next hook the daemon answers. A hook that writes one of the session's files
+ * takes the session's lock for those writes alone, once its event is left, as such a hook holds no session lock; a
+ * lock it is not given fails the hook with its event kept. A `beforeSubmitPrompt` records that the session sends its
+ * own text (`transcriptCarriesText`); a tool call's hook keeps or forgets its call (`recordToolCall`); and a Cursor
+ * cloud session's first hook, which left the session's start before its own event (`startLeft`), records that start
+ * with the note it still owes, and that the session sends its own text (`recordLeftCloudStart`). A `sessionEnd` removes
+ * the held steers' file, as one the daemon answered does: no later hook of the session reads it.
  */
 async function leftAnswer(input: CursorHookInput, descriptor: AdapterSession, storageRoot: string, startLeft: boolean): Promise<CursorHookOutput> {
   const hook = requiredText(input, "hook_event_name");
   const path = pendingPath(storageRoot, "cursor", descriptor.sessionId);
-  if (hook === "beforeSubmitPrompt" || startLeft) {
+  if (hook === "beforeSubmitPrompt" || startLeft || recordsToolCall(input)) {
     await withSessionLock(storageRoot, "cursor", descriptor.sessionId, async () => {
       if (startLeft) await recordLeftCloudStart(storageRoot, descriptor.sessionId);
       if (hook === "beforeSubmitPrompt") await transcriptCarriesText(input, descriptor, storageRoot);
+      await recordToolCall(input, path);
     });
   }
   if (hook === "sessionEnd") await Promise.all([rm(path, { force: true }), forgetToolCalls(path)]);
