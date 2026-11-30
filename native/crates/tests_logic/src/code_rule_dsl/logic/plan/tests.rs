@@ -1998,9 +1998,9 @@ u(x) :- e0(_, x, _), x = 60.
 .decl roots(r: number, k: number)
 .layout roots key(r)
 roots(r, k) :- e0(r, _, _), (r = 40, k = 1 ; r = 10, k = 2 ; r = 50, k = 3).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
-.decl hu(r: number, h: number, f: number)
+.decl hu(r: number, h: number, f: number) cross_file
 hu(r, h, f) :- dfs_first_memo(r, h, f, e, u, roots).
 .output hm, hu
 "#;

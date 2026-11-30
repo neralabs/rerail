@@ -3364,7 +3364,7 @@ impl Model {
         }
         // A line planned with the program (decision 0361 step 5): no key, no cache, no price. Delta-led: not a
         // lead-free line's.
-        if !self.stats.lead_free && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes) {
+        if !self.stats.lead_free && self.prepared_sizes_hold(line_key(b, first)) && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes) {
             self.log_assumed(line_key(b, first));
             super::super::profile::decision("prepared plans (decision 0361 step 5)", || format!("{}: a live plan taken as prepared, not searched or priced", b.rel(b.head())));
             return Ok((plan, None));
@@ -3628,6 +3628,27 @@ impl Model {
     pub fn prepared_horribly_slow(&self, b: &Body<'_>, firsts: &[Option<usize>], running: &[Step], work: f64) -> bool {
         firsts.iter().filter_map(|f| self.stats.prepared.0.get(&line_key(b, *f))).find(|p| same_order(&p.order, running)).is_some_and(|p| {
             work > joins::slow_factor() * (p.work_per_node * self.stats.nodes.max(1.0)).max(SEARCH_WORK)
+        })
+    }
+
+    /// Whether line `line`'s prepared plan (decision 0361 step 5) still prices what the run holds: each relation it
+    /// assumed a size of, past those still being solved, within `REPLAN` times of its size now, or off by under
+    /// `REPLAN_ROWS` rows. A plan made before a derived relation had rows took its default size: the data layer's
+    /// `modname_rr_dk` assumed `modnode` 1,048,576 rows (a fan of 3,495 a document) where it holds one a document,
+    /// looked up every node of each document by `docof` first (158,739 rows), and ran under the slowness that would
+    /// search it again (`prepared_horribly_slow`).
+    fn prepared_sizes_hold(&self, line: u128) -> bool {
+        // `RERAIL_PREPARED_SIZES=off`: every prepared plan taken as it is (the comparison).
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PREPARED_SIZES").is_ok_and(|v| v == "off")) {
+            return true;
+        }
+        let n = self.stats.nodes.max(1.0);
+        self.stats.prepared.assumed(line).iter().all(|(r, per)| {
+            if self.stats.solving.contains(r.as_str()) {
+                return true;
+            }
+            let (then, now) = (per * n, self.card(r));
+            (then.max(1.0) <= REPLAN * now.max(1.0) && now.max(1.0) <= REPLAN * then.max(1.0)) || (then - now).abs() <= REPLAN_ROWS
         })
     }
 
@@ -3943,6 +3964,7 @@ impl Model {
         // A line planned with the program from its layouts (decision 0361 step 5): taken as kept, not searched.
         if fixed.is_none()
             && !self.stats.lead_free
+            && self.prepared_sizes_hold(line_key(b, first))
             && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes)
         {
             self.log_assumed(line_key(b, first));
