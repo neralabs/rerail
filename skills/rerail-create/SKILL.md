@@ -165,8 +165,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    It runs the file's tests, then the rule over the repository (a JSON draft: its cases, then the same repo pass). Then
    apply the gates in [references/rule-quality.md](references/rule-quality.md#gates):
-   - Every test in `tests` passes (a JSON draft: every one of `cases` comes out right; one marked not checked,
-     `notChecked`, is not right).
+   - Every test in `tests` passes, and the tests you wrote are among them: a test in `testsNotRun` did not run and proves
+     nothing (a JSON draft: every one of `cases` comes out right; one marked not checked, `notChecked`, is not right).
    - Read every match in `repository.matches`, and decide whether each is a real violation. A match with no `line` is the
      file's path. A rule across files reports one side: check the other side is there for each match.
    - `repository.folders` are the folders the repo pass covered: where `rules add` would have the rule run (`""` is the
@@ -294,9 +294,11 @@ around it.
      `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
      it with its id kept stores the person's copy (`<id>-copy`) where the original is; approving the copy turns the
      original off there. Save a pack's `.rerail` rule as `<tmp>/<name>.rerail` and work on that copy: the files it includes
-     from beside it in the pack (`lib/<name>.rerail`) come with it. Its tests may read their files from beside it in the
-     pack (`from "…"`), which a copy does not have: `rules test` and `rules add` then skip those tests and say so. Write
-     the misfire's test inline, so it runs. Offer that, or setting it to Log or off in
+     from beside it in the pack (`lib/<name>.rerail`) come with it. A test of the pack's that reads its files from beside
+     it in the pack (`from "…"`) cannot run from your copy, and npm does not ship those files: remove it, write the cases
+     your change touches inline, and say in the read-back that the pack's own tests are left out. The pack's library, to
+     read what a relation such as `dj_qs` means, is in the installed pack:
+     `~/.rerail/packs/node_modules/<package>/rules/lib/`. Offer that, or setting it to Log or off in
      this repo from the dashboard (`rerail manage --print` gives the link). If the person wants it changed for everyone,
      `/rerail-bug-report` reports it to the Rerail team in an issue.
 3. **Fix it** with the most targeted step on the fix ladder in
@@ -306,7 +308,9 @@ around it.
    against the current rule. Keep every earlier test; a JSON rule's cases come from its draft file or, without it, are rebuilt from the
    rule's description and the repo. A change to what the rule checks may need its scope too (a rule across files reads
    both sides): change both here, not in Scope. Where what it catches changes, rewrite its description and message to
-   match, and name a new description in the Changed line. Raise the revision by one. A JSON rule from before titles has none: add one, as Write
+   match, and name a new description in the Changed line. Raise the revision by one for the person's own rule; keep it
+   for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
+   <id>-copy; approving it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
 4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit waits for
    the person's approval on its page. An edit of an approved rule of theirs is saved as a copy (`<id>-copy`, which
