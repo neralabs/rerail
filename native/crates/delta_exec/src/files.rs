@@ -701,6 +701,7 @@ impl World {
     fn put_object(&mut self, ops: &Runner, dir: &mut Directory, blobs: &BlobRows, ids: DocIds) -> Result<(), String> {
         let (s, t) = (blobs.get(dir, &ids.source)?.ok_or("a source just housed")?, blobs.get(dir, &ids.tape)?.ok_or("a tape just housed")?);
         {
+            // host point: leaves the engine (the store's disk)
             let l = dir.read("a document put in the store", &[s.block, t.block])?;
             let (src, tape) = (&l.block(0)[s.at..s.at + s.len], &l.block(1)[t.at..t.at + t.len]);
             let [g, v, f] = self.grammar;

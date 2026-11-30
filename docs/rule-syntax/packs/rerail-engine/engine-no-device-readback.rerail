@@ -1,0 +1,30 @@
+.policy "engine-no-device-readback" revision 1
+.description "Leave what a device wrote in the device's memory: no flush or launch brings a block back to the host."
+.language rust
+.mode log
+.scope include "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// The user (2026-11-30): "the memory is already on the GPU so the next step should stay there; getting GPU memory onto
+// the host can be terribly expensive". A block a device wrote stays in its memory; the next operation reads it there.
+// Its bytes move only when the runner places a reader elsewhere (the block's residency and the move's cost), or when
+// they leave the engine, never because a launch or a flush ended. Test code is left out.
+//   rerail_blocks::region::whole(&b).region().sync_host()     DEVICE_READBACK
+
+.violation DEVICE_READBACK(at: node) code "DEVICE_READBACK" "This brings a device's block back to the host when a launch ends: leave it where it lies; the runner moves bytes only when it places a reader elsewhere."
+.decl readback(at: node)
+readback(at) :- call_name(_, x, at), (x = "sync_host" ; x = "download" ; x = "read_to_host").
+DEVICE_READBACK(at) :- readback(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at).
+
+.test readbacks exactly
+    .fixture "native/crates/delta_exec/src/op.rs" ```
+        fn flush(b: &Arc<Block>, device: &dyn Kernels) {
+            if device.domain() != 0 {
+                rerail_blocks::region::whole(&b).region().sync_host();
+            }
+            region.sync_device(0);
+        }
+        #[cfg(test)]
+        fn t(b: &Arc<Block>) { whole(&b).region().sync_host(); }
+        ```
+    .expect DEVICE_READBACK at "native/crates/delta_exec/src/op.rs":3
+.end

@@ -910,10 +910,12 @@ impl Directory {
         let table = Arc::new(Block::anon(kind::DESC, BODY_AT + gens::table_bytes(&rows) + rerail_blocks::block::PAGE));
         let at = table.alloc(gens::table_bytes(&rows), 64);
         {
+            // host point: launch (the table the launch binds its blocks by)
             let mut w = pin_block(&table, "descriptor table", true).expect("a new block is unused");
+            // host point: launch
             gens::write_table(&mut w.bytes_mut().expect("a write pin")[at..], &rows);
         }
-        let table_pin = pin_block(&table, op, false).expect("the table is the launch's");
+        let table_pin = pin_block(&table, op, false).expect("the table is the launch's"); // host point: launch
         Ok(Launch { slots: pins, reach, written, table: table_pin, at, read: read.to_vec(), ids })
     }
 }

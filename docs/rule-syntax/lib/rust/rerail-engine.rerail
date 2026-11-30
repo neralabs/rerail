@@ -13,6 +13,12 @@
 //   call_name(c, x, at)       call c calls a function or method named x, its name node at: `f(…)`, `a::f(…)`,
 //                             `v.f(…)`, `v.f::<T>(…)`
 //   call_arg(c, i, a)         a is call c's i-th argument, from 0
+//   method_call(c, x, at)     call c calls method x on a value: `v.x(…)`, `v.x::<T>(…)`, its name node at
+//   path_call(c, t, x, at)    call c calls x by a path whose last segment is t: `T::x(…)`, `a::b::T::x::<U>(…)`
+//   twin_call(c, at)          call c calls an operation's twin code by its path (`rerail_delta_twins::…`, `*twin::…`)
+//   in_operation(n)           n is operation code: inside a function that takes an operation's `Ctx` (a twin's or a
+//                             host version's item or count) or reads a signature's facts (`*_facts`), or one such
+//                             functions call by name in their document
 //   mark_line(d, l, re)       a line comment at line l of document d matches re (a whole comment, `//` included)
 //   marked_by(at, re)         a comment matching re is on at's line or the line above it
 //
@@ -64,3 +70,34 @@ marked_by(at, re) :- engine_mark(re), docof(at, d), line(at, l), mark_line(d, l,
 marked_by(at, re) :- engine_mark(re), docof(at, d), line(at, l), mark_line(d, m, re), l = m + 1.
 // The marks a rule asks for: each rule that reads marked_by states its pattern here.
 .decl engine_mark(re: symbol)
+
+.decl method_call(c: node, x: symbol, at: node)
+method_call(c, x, i) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "field", i),
+    text(i, x).
+method_call(c, x, i) :- kind(c, "call_expression"), field(c, "function", g), kind(g, "generic_function"),
+    field(g, "function", f), kind(f, "field_expression"), field(f, "field", i), text(i, x).
+
+.decl path_call(c: node, t: symbol, x: symbol, at: node)
+path_call(c, t, x, i) :- kind(c, "call_expression"), field(c, "function", f), path_callee(f, p, i), path_last(p, t), text(i, x).
+path_call(c, t, x, i) :- kind(c, "call_expression"), field(c, "function", g), kind(g, "generic_function"),
+    field(g, "function", f), path_callee(f, p, i), path_last(p, t), text(i, x).
+.decl path_callee(f: node, p: node, i: node)  // a scoped callee: its path p and its name i
+path_callee(f, p, i) :- kind(f, "scoped_identifier"), field(f, "path", p), field(f, "name", i).
+.decl path_last(p: node, t: symbol)  // a path's last segment
+path_last(p, t) :- kind(p, "identifier"), text(p, t).
+path_last(p, t) :- kind(p, "scoped_identifier"), field(p, "name", q), text(q, t).
+
+.decl twin_call(c: node, at: node)
+twin_call(c, i) :- kind(c, "call_expression"), field(c, "function", f), path_callee(f, p, i), twin_path(p).
+twin_call(c, i) :- kind(c, "call_expression"), field(c, "function", g), kind(g, "generic_function"),
+    field(g, "function", f), path_callee(f, p, i), twin_path(p).
+.decl twin_path(p: node)
+twin_path(p) :- match("(?:crate::)?(?:rerail_delta_twins|[a-z0-9_]*twin)(?:::[a-z0-9_]+)*", p).
+
+.decl op_fn(f: node)
+op_fn(f) :- kind(f, "function_item"), field(f, "parameters", ps), within(t, ps), kind(t, "type_identifier"), text(t, "Ctx").
+op_fn(f) :- kind(f, "function_item"), field(f, "name", n), text(n, x), suffix("_facts", x).
+op_fn(g) :- op_fn(f), call_name(c, x, _), within(c, f), kind(g, "function_item"), field(g, "name", n), text(n, x),
+    docof(g, d), docof(f, d).
+.decl in_operation(n: node)
+in_operation(n) :- op_fn(f), within(n, f).
