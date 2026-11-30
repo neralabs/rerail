@@ -187,10 +187,18 @@ function installedLines(home: string): string[] {
  */
 function notRunningLine(home: string, checkoutRoot: string, inIt = true): string | undefined {
   const state = workspaceStartState(checkoutRoot, join(home, RERAIL_DATABASE_FILE));
-  if (state === "stopped" && !inIt) return `  Not running: Rerail is not on in ${clean(checkoutRoot)}. \`rerail start\` there turns it on.`;
-  if (state === "stopped") return "  Not running: Rerail is not on in this checkout. `rerail start` turns it on.";
-  if (state === "not-set-up") return "  Not running: this repo is not set up yet, so no rule runs here. `rerail start` sets it up.";
-  return undefined;
+  const there = clean(checkoutRoot);
+  const lines: Partial<Record<typeof state, string>> = inIt
+    ? {
+      "stopped": "Rerail is not on in this checkout. `rerail start` turns it on.",
+      "not-set-up": "this repo is not set up yet, so no rule runs here. `rerail start` sets it up.",
+    }
+    : {
+      "stopped": `Rerail is not on in ${there}. \`rerail start\` there turns it on.`,
+      "not-set-up": `${there} is not set up yet, so no rule runs there. \`rerail start\` there sets it up.`,
+    };
+  const line = lines[state];
+  return line === undefined ? undefined : `  Not running: ${line}`;
 }
 
 /**
@@ -347,49 +355,68 @@ function addPacksTo(database: RerailDatabase, checkout: CheckoutContext, ids: re
 }
 
 /**
- * What `rerail packs add` prints of what it added to repository `name`, and why the checkout at `checkoutRoot` runs no
- * rules yet, said of the checkout it runs in unless `inIt` is false.
+ * What `rerail packs add` prints of what it added to repository `name`, and why each checkout at `checkoutRoots` runs
+ * no rules yet, said of the checkout it runs in unless `inIt` is false.
  */
-function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded, home: string, checkoutRoot: string, inIt: boolean): string[] {
-  const notRunning = notRunningLine(home, checkoutRoot, inIt);
+function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded, home: string, checkoutRoots: readonly string[], inIt: boolean): string[] {
   return [
     ...(adding.length === 0 ? [] : [`Added to ${clean(name)}, for the whole repository: ${adding.map(clean).join(", ")}${setUp ? "" : `. ${clean(name)} is set up with it now.`}`]),
     ...(already.length === 0 ? [] : [`Added to ${clean(name)} already: ${already.map(clean).join(", ")}`]),
-    ...(notRunning === undefined ? [] : [notRunning]),
+    ...checkoutRoots.flatMap(root => notRunningLine(home, root, inIt) ?? []),
   ];
 }
 
+/** Checkouts of one repository, the first named for it: at least one. */
+type RepositoryCheckouts = readonly [CheckoutContext, ...CheckoutContext[]];
+
 /**
- * What `rerail packs add` prints of adding packs `ids` to `checkout`'s repository (`addPacksTo`), run in that checkout
- * unless `inIt` is false; `args` are the command's, for the person to run.
+ * What `rerail packs add` prints of adding packs `ids` to the repository of `checkouts` (`addPacksTo`), run in the
+ * checkout unless `inIt` is false; `args` are the command's, for the person to run.
  */
-function addToRepository(database: RerailDatabase, checkout: CheckoutContext, ids: readonly string[], args: readonly string[], home: string, session: AgentSession | undefined, inIt: boolean): string[] {
-  const name = repositoryName(checkout.checkoutPath);
-  const added = addPacksTo(database, checkout, ids, session);
-  if (added !== undefined) return addedLines(name, added, home, checkout.checkoutPath, inIt);
+function addToRepository(database: RerailDatabase, checkouts: RepositoryCheckouts, ids: readonly string[], args: readonly string[], home: string, session: AgentSession | undefined, inIt: boolean): string[] {
+  const name = repositoryName(checkouts[0].checkoutPath);
+  const added = addPacksTo(database, checkouts[0], ids, session);
+  if (added !== undefined) return addedLines(name, added, home, checkouts.map(checkout => checkout.checkoutPath), inIt);
   return [`Not added to ${clean(name)}: it is set up, so a coding agent can't add a pack to the whole repository (${session!.agent} runs this command, ${session!.variable} is set). `
     + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ${args.map(clean).join(" ")} in their own terminal.`];
 }
 
 /**
- * The checkouts Rerail knows that hold the folder or tarball each of `packs` was installed from, with the packs each
- * holds, and the packs no such checkout holds: a pack installed by name, or from a folder outside every checkout.
+ * The checkout Rerail knows that holds `path`. Inside Git that is the checkout Git places it in. Outside Git
+ * `lookupCheckout` takes a folder for its own checkout, so the nearest parent folder Rerail recorded as one holds it.
  */
-function checkoutsHolding(database: RerailDatabase, packs: readonly RulePack[]): { held: Array<{ checkout: CheckoutContext; ids: string[] }>; unheld: string[] } {
-  const held = new Map<string, { checkout: CheckoutContext; ids: string[] }>();
+function checkoutHolding(database: RerailDatabase, path: string): CheckoutContext | undefined {
+  for (let folder = path; ; folder = dirname(folder)) {
+    const checkout = lookupCheckout(database, folder);
+    if (checkout !== undefined || dirname(folder) === folder) return checkout;
+  }
+}
+
+/**
+ * The repositories whose checkouts Rerail knows hold the folder or tarball each of `packs` was installed from, each
+ * with those checkouts and the packs they hold, and the packs no such checkout holds: a pack installed by name, or from
+ * a folder outside every checkout. Packs in two worktrees of one repository are added to it together.
+ */
+function checkoutsHolding(database: RerailDatabase, packs: readonly RulePack[]): { held: Array<{ checkouts: RepositoryCheckouts; ids: string[] }>; unheld: string[] } {
+  const held = new Map<string, { checkouts: RepositoryCheckouts; ids: string[] }>();
   const unheld: string[] = [];
   for (const pack of packs) {
     const source = pack.localSource;
-    const checkout = source === undefined ? undefined : lookupCheckout(database, source.kind === "folder" ? source.path : dirname(source.path));
+    const checkout = source === undefined ? undefined : checkoutHolding(database, source.kind === "folder" ? source.path : dirname(source.path));
     if (checkout === undefined) {
       unheld.push(pack.id);
       continue;
     }
-    const entry = held.get(checkout.checkoutPath) ?? { checkout, ids: [] };
-    entry.ids.push(pack.id);
-    held.set(checkout.checkoutPath, entry);
+    held.set(checkout.repositoryKey, withPack(held.get(checkout.repositoryKey), checkout, pack.id));
   }
   return { held: [...held.values()], unheld };
+}
+
+/** A repository's `entry` in `checkoutsHolding` with pack `id`, held by `checkout`, added. */
+function withPack(entry: { checkouts: RepositoryCheckouts; ids: string[] } | undefined, checkout: CheckoutContext, id: string): { checkouts: RepositoryCheckouts; ids: string[] } {
+  if (entry === undefined) return { checkouts: [checkout], ids: [id] };
+  const known = entry.checkouts.some(other => other.checkoutPath === checkout.checkoutPath);
+  return { checkouts: known ? entry.checkouts : [...entry.checkouts, checkout], ids: [...entry.ids, id] };
 }
 
 /**
@@ -409,10 +436,10 @@ function addToCheckout(packs: readonly RulePack[], args: readonly string[], home
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = lookupCheckout(database, cwd);
-    if (checkout !== undefined) return addToRepository(database, checkout, packs.map(pack => pack.id), args, home, session, true);
+    if (checkout !== undefined) return addToRepository(database, [checkout], packs.map(pack => pack.id), args, home, session, true);
     const { held, unheld } = checkoutsHolding(database, packs);
     return [
-      ...held.flatMap(({ checkout: holder, ids }) => addToRepository(database, holder, ids, args, home, session, false)),
+      ...held.flatMap(({ checkouts, ids }) => addToRepository(database, checkouts, ids, args, home, session, false)),
       ...(unheld.length === 0 ? [] : unknown(unheld)),
     ];
   } finally {
