@@ -206,8 +206,11 @@ UKL_INLINE void cp_map(CPP p, UKL_PRIVATE int64_t* s) {
     for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) s[p->bind_slot[k]] = cp_read(p, (CPB)0, 0u, s, p->bind_src[k]);
 }
 
-// The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words).
+// The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words); with
+// no keys, every row (places are row ids).
 UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
+    // No keys: every row of the relation, by id (no index).
+    if (p->nkeys == 0u) return (uint64_t)clif_rel_len(b, p->rel);
     uint64_t h = CP_SEED;
     for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) h = clif_rel_key_mix(b, p->rel, h, (uint64_t)cp_key(p, s, i));
     return clif_rel_group(b, p->rel, p->index, h);
@@ -215,7 +218,7 @@ UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
 
 // Whether the index's place `at` holds the binding's keys: its row, else `CP_NONE`.
 UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_t* s) {
-    uint32_t row = clif_rel_group_row(b, p->rel, p->index, at);
+    uint32_t row = p->nkeys == 0u ? at : clif_rel_group_row(b, p->rel, p->index, at);
     for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
         if (cp_col(p, b, row, i) != cp_key(p, s, i)) return CP_NONE;
     }

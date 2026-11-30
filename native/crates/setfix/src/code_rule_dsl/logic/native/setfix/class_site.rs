@@ -2955,7 +2955,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                 } else {
                     let nk = keys.len();
                     let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
-                    let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
+                    // No keys: every row, by id (`cp_bucket`), no index.
+                    let index = if key.is_empty() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
                     let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
                     ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?
                 };
@@ -2979,7 +2980,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                 let owned: Vec<usize> = cols.iter().map(|&x| super::owner_col(rel, x)).collect();
                 let nk = keys.len();
                 let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
-                let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
+                // No keys: every row, by id (`cp_bucket`), no index.
+                let index = if key.is_empty() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
                 let kind = match kind {
                     ScalarKind::Count => 0,

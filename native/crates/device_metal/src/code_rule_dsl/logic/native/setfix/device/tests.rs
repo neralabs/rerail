@@ -159,7 +159,20 @@ use rerail_blocks::vector::Vector;
             format!("pos {b} v0 v1\nmin {a} _ v0 0 v2\nhead v1 v2"),
             // h0(x, y) :- a(x, y), y = max y2 : { a(x, y2) }: the value tested, not bound.
             format!("pos {a} v0 v1\nmax {a} v0 _ 1 v1\nhead v0 v1"),
+            // h0(x, 7) :- a(x, 3), c(x): a first atom keyed by a constant, a constant in the head.
+            format!("pos {a} v0 i:3\npos {c} v0\nhead v0 i:7"),
+            // h0(x, z) :- a(x, y), b(y, z), z < x, @doc(z) = @doc(x), !c(z).
+            format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\ndeq v2 v0\nneg {c} v2\nhead v0 v2"),
+            // h0(y, w) :- a(x, y), c(x), w = y, y != 5, d = @doc(x).
+            format!("pos {a} v0 v1\npos {c} v0\nne v1 i:5\neq v2 v1\ndocof v3 v0\nhead v1 v2"),
+            // h0(x, w) :- a(x, y), s = x + y, w = s / (y - 3), w < x: integer arithmetic, a zero divisor dropped.
+            format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:3\nfunc rr_div v4 v2 v3\nlt v4 v0\nhead v0 v4"),
+            // h0(x, w) :- a(x, y), w = x * x % 7, max and min.
+            format!("pos {a} v0 v1\nfunc rr_mul v2 v0 v0\nfunc mod v3 v2 i:7\nfunc rr_max v4 v3 v1\nfunc rr_min v5 v4 i:100\nhead v0 v5"),
+            // h0(x, n) :- c(x), n = count : { b(_, _) }: no keys, the whole relation.
+            format!("pos {c} v0\ncount {b} _ _ v1\nhead v0 v1"),
         ];
+        let mut failed = Vec::new();
         let strata: Vec<Vec<&String>> = rules.iter().map(|r| vec![r]).chain([rules.iter().collect()]).collect();
         for (r, stratum) in strata.iter().enumerate() {
             for held in [false, true] {
@@ -184,17 +197,24 @@ use rerail_blocks::vector::Vector;
                     if device {
                         let rep = report.expect("a device report");
                         eprintln!("stratum {r} held {held}: {rep:?}");
-                        assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "stratum {r} (held: {held}) ran as its classes: {:?}", rep.classes_refused);
+                        if rep.refused.is_some() || rep.classes as usize != stratum.len() {
+                            failed.push(format!("stratum {r} (held: {held}) not run as its classes: {:?} {:?}", rep.classes_refused, rep.refused));
+                        }
                     }
                     super::super::close(&db, "classes_test").unwrap();
                     let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
                     rows.sort_unstable();
                     got.push(rows);
                 }
-                assert!(got[0].len() > 100, "stratum {r}: {} rows", got[0].len());
-                assert_eq!(got[0], got[1], "rule {r}: the classes' rows are the CPU's (held: {held})");
+                if got[0].len() <= 100 {
+                    failed.push(format!("stratum {r} (held: {held}): {} rows", got[0].len()));
+                }
+                if got[0] != got[1] {
+                    failed.push(format!("stratum {r} (held: {held}): the classes' rows ({}) are not the CPU's ({})", got[1].len(), got[0].len()));
+                }
             }
         }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
