@@ -709,7 +709,7 @@ SPDX-License-Identifier = "MIT"
 # package.json); whether adapted rule documents need the upstream licence is an open legal question
 # (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/typescript/rules/**", "packs/typescript/candidates/rules/typescript-eslint-*.json", "docs/rule-syntax/packs/typescript/originals/**"]
+path = ["packs/typescript/rules/**", "packs/typescript/candidates/rules/typescript-eslint-*.json", "docs/rule-syntax/packs/typescript/originals/**", "fixtures/host/code-rule-dsl/typescript-eslint-consistent-type-definitions.json"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2019 typescript-eslint and other contributors", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -842,7 +842,7 @@ SPDX-License-Identifier = "Apache-2.0"
 # (its package.json); whether adapted rule documents need the upstream licence is an open legal question
 # (docs/pack-format.md#licensing). The candidates' probes are Rerail's own and stay under the catch-all.
 [[annotations]]
-path = ["packs/node/rules/**", "packs/node/candidates/rules/**", "docs/rule-syntax/packs/node/originals/**"]
+path = ["packs/node/rules/**", "packs/node/candidates/rules/**", "docs/rule-syntax/packs/node/originals/**", "fixtures/host/code-rule-dsl/n-no-missing-import.json"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2015 Toru Nagashima", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
