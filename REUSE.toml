@@ -568,7 +568,7 @@ SPDX-License-Identifier = "Apache-2.0 AND MIT"
 # Override, as ruff-era001-commented-out-code.rerail (and its original) quotes `SPDX-License-Identifier:` in Ruff's
 # pragma regex, which REUSE would read as the file's tag.
 [[annotations]]
-path = ["packs/python/rules/**", "packs/python/candidates/rules/**", "docs/rule-syntax/packs/python/originals/**"]
+path = ["packs/python/rules/**", "packs/python/candidates/rules/**", "docs/rule-syntax/packs/python/originals/**", "fixtures/python/findings/json-rules/**", "fixtures/python/matcher/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2014 Hewlett-Packard Development Company, L.P.", "2022 Charles Marsh", "2005-2011 Divmod, Inc.", "2013-2014 Florent Xicluna", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -619,7 +619,7 @@ SPDX-License-Identifier = "Apache-2.0"
 # package.json); whether adapted rule documents need the upstream licence is an open legal question
 # (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/php/rules/**", "packs/php/candidates/rules/**", "docs/rule-syntax/packs/php/originals/**"]
+path = ["packs/php/rules/**", "packs/php/candidates/rules/**", "docs/rule-syntax/packs/php/originals/**", "fixtures/php/php_view/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2012 Squiz Pty Ltd (ABN 77 084 670 600)", "2023 PHPCSStandards and contributors", "2016 Ondřej Mirtes", "2025 PHPStan s.r.o.", "2016 Vimeo", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause AND MIT"
@@ -651,7 +651,7 @@ SPDX-License-Identifier = "MIT"
 # the JSON originals), annotated with the licence the pack publishes them under (its package.json); whether adapted
 # rule documents need the upstream licence is an open legal question (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/sql/rules/**", "packs/sql/candidates/rules/**", "docs/rule-syntax/packs/sql/originals/**"]
+path = ["packs/sql/rules/**", "packs/sql/candidates/rules/**", "docs/rule-syntax/packs/sql/originals/**", "fixtures/sql/value/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2018-2026 Alan Cruickshank", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -676,7 +676,7 @@ SPDX-License-Identifier = "Apache-2.0"
 # package.json); whether adapted rule documents need the upstream licence is an open legal question
 # (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/blade/rules/**", "packs/blade/candidates/rules/**", "docs/rule-syntax/packs/blade/originals/**"]
+path = ["packs/blade/rules/**", "packs/blade/candidates/rules/**", "docs/rule-syntax/packs/blade/originals/**", "fixtures/blade/blade/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["Johnathon Koster", "2023-present Tomas Votruba", "Tighten Co. <hello@tighten.co>", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
