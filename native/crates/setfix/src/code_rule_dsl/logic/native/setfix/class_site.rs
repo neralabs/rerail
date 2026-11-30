@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
 use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
-use rerail_join_classes::view::{ViewSetup, WKey, WitnessSetup};
+use rerail_join_classes::view::{NodeBytes, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::{CHUNK, Chunk};
@@ -576,6 +576,9 @@ enum Kind {
     TextIs,
     /// Two texts compared, a held cat's or a symbol's (`TextPart::Op`), as the device's `TEXTOP`.
     TextOp,
+    /// A node's text whole (`rr_node_text_any`: `TextPart::Node`), read where its document's source lies through the
+    /// walk's node source, as the device's node-text `ROWTEXT`.
+    NodeText,
 }
 
 impl Kind {
@@ -597,6 +600,7 @@ impl Kind {
             Kind::MadeText => "MadeText",
             Kind::TextIs => "TextIs",
             Kind::TextOp => "TextOp",
+            Kind::NodeText => "NodeText",
         }
     }
 }
@@ -619,6 +623,9 @@ pub(super) struct Plan {
     texts: Vec<Option<TextPart>>,
     /// The head's slots that hold a made text (its place in the run's book), interned at the head (`Out::Made`).
     made_head: Vec<usize>,
+    /// Its first step's keys constants: a view's scan first reads its rows a window at a time (`ViewSetup::scan_rows`),
+    /// under a budget or for each value.
+    first_consts: bool,
 }
 
 /// A text a text part reads, as the device's operand (`Opnd`): a symbol (a slot's or a constant), a held cat of two
@@ -651,6 +658,8 @@ enum TextPart {
     Made { x: TOp, make: TMake, to: usize, found: bool },
     Is { range: usize, y: Key, keep: bool },
     Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
+    /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is.
+    Node { from: usize, to: usize, found: bool },
 }
 
 /// The slots `step` binds.
@@ -742,7 +751,8 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     if cut.is_none() && all.is_none() && pcut.is_none() && pall.is_none() {
         return Err("no class of its parts built");
     }
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head })
+    let first_consts = matches!(&steps[0], Step::Atom { keys, .. } if keys.iter().all(|&(_, k)| matches!(k, Key::Const(_))));
+    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, first_consts })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -1055,6 +1065,22 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         return Some(r);
     }
     match step {
+        // A node's text whole, read through the walk's node source (`Step::Func`'s `texts`).
+        Step::Func { name, args, out, bind: true, texts, .. } if name.as_str() == "rr_node_text_any" && texts.is_some() => {
+            let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
+            if !bound.contains(&from) || ts.texty(from) {
+                return Some(Err("a node's text of an unbound slot or a text"));
+            }
+            let found = finds(true);
+            if !found {
+                if let Err(e) = made_readers(j, i, *out) {
+                    return Some(Err(e));
+                }
+                ts.made.push(*out);
+            }
+            ts.last = Some(*out);
+            Some(Ok(vec![(Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found }))]))
+        }
         Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
             use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
             let (nt, nn) = made_fn(name).expect("a made text's function");
@@ -1353,7 +1379,7 @@ pub(super) enum Drive<'d> {
 /// whole: it runs once (no binding's slots, no chunk a budget cuts at).
 pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool {
     let kinds = if paired { plan.paired_kinds(collect) } else { plan.kinds(collect) };
-    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan)
+    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts)
 }
 
 /// The rows source `src` reads, a delta's or all, with their dead rows.
@@ -1619,6 +1645,19 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
+    // Each node-text part's node source, as the walk reads it (`Step::Func`'s `texts`), held while the run is.
+    let node_srcs: Vec<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>> = j
+        .steps
+        .iter()
+        .map(|st| match st {
+            Step::Func { name, texts, .. } if name.as_str() == "rr_node_text_any" => match texts.as_ref().map(|h| &**j.bound(h)) {
+                Some(NodeTexts::Held(n)) => Some(Arc::clone(n)),
+                Some(NodeTexts::At(at)) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
+                None => None,
+            },
+            _ => None,
+        })
+        .collect();
     let mut parts: Vec<Part<'_, SetfixSite>> = Vec::with_capacity(kinds.len());
     let side = |k: Key| match val(k) {
         Val::Slot(s) => Ok(s),
@@ -1700,6 +1739,27 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 parts.push(Part::Pass);
                 continue;
             }
+            Kind::NodeText => {
+                let Some(TextPart::Node { from, to, found }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
+                let book = book.clone().expect("a text part's book");
+                let src = node_srcs[i].as_deref();
+                // The walk's read (`node_read_ref`): a text lent from its tape, or one the source makes; none, no row.
+                let read = Box::new(move |n: i64| -> Option<NodeBytes<'_>> {
+                    use crate::code_rule_dsl::facts::vtab::NodeRead;
+                    match src?.node_read_ref("rr_node_text_any", n, &[])? {
+                        NodeRead::Text(t) => Some(NodeBytes::Lent(t.as_bytes())),
+                        NodeRead::Value(rusqlite::types::Value::Text(t)) => Some(NodeBytes::Made(t.into_bytes())),
+                        _ => None,
+                    }
+                });
+                let mut p = NodeTextSetup::reading(read, from, to, book);
+                if let Some(v) = preset_of(from) {
+                    p = p.of_node(v);
+                }
+                parts.push(Part::NodeText(if found { p.found(atoms, atom_hash) } else { p }));
+                super::run_counts().class_node_texts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
             Kind::MadeText | Kind::TextIs | Kind::TextOp => {
                 let text = plan.texts[q + shift].expect("a text part's text (`text_step`)");
                 let book = book.clone().expect("a text part's book");
@@ -1722,6 +1782,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     }
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
+                    TextPart::Node { .. } => unreachable!("a node text's part is `Kind::NodeText`'s"),
                 });
                 continue;
             }
@@ -1895,6 +1956,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
     }
     let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
+    // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
+    // a cut left where the run goes on from one (decision 0206).
+    let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
+    let windowed = budget != u64::MAX || !ys.is_empty();
+    let mut view_rows: Vec<u32> = Vec::new();
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
     {
@@ -1932,15 +1998,34 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     }
                     total = scan.rel.total();
                 }
+                Part::ViewScan(v) if windowed => {
+                    view_rows = v.scan_rows().expect("a view's scan first of constant keys (`fits`)");
+                    if let Some(o) = view_only {
+                        view_rows = match &o.order {
+                            Some(order) => {
+                                // The cut's order, of the rows this scan gives.
+                                let mut given = view_rows;
+                                given.sort_unstable();
+                                order.iter().copied().filter(|id| given.binary_search(id).is_ok()).collect()
+                            }
+                            None => view_rows.into_iter().filter(|&id| o.has(id)).collect(),
+                        };
+                    }
+                    total = view_rows.len() as u32;
+                }
                 _ => total = 1,
             }
-            let window = if budget == u64::MAX || !matches!(parts[0], Part::Scan(_)) { total.max(1) } else { CHUNK as u32 };
+            let window = if budget == u64::MAX || !matches!(parts[0], Part::Scan(_) | Part::ViewScan(_)) || (matches!(parts[0], Part::ViewScan(_)) && !windowed) { total.max(1) } else { CHUNK as u32 };
             at = 0;
             loop {
                 let end = (at + window).min(total);
-                if let Part::Scan(scan) = &parts[0] {
-                    scan.rel.from.set(at);
-                    scan.rel.to.set(end);
+                match &parts[0] {
+                    Part::Scan(scan) => {
+                        scan.rel.from.set(at);
+                        scan.rel.to.set(end);
+                    }
+                    Part::ViewScan(v) if windowed => *v.rows.borrow_mut() = Some(view_rows[at as usize..end as usize].to_vec()),
+                    _ => {}
                 }
                 let ran = match &clock {
                     Some(k) => rerail_join_classes::class::run_site(&parts, &counts, k, &emit),
@@ -1987,9 +2072,13 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         *j.class_parts.lock().unwrap() = kinds.iter().zip(&spans).map(|(k, &(i, n))| (k.name(), i, n)).collect();
     }
     let spent = (budget != u64::MAX).then(|| {
-        let Part::Scan(scan) = &parts[0] else { unreachable!("a class's first part is its scan") };
         let Step::Atom { src, .. } = &j.steps[0] else { unreachable!() };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &(at..total).map(|p| scan.rel.id(p)).collect::<Vec<u32>>())));
+        let left_ids: Vec<u32> = match &parts[0] {
+            Part::Scan(scan) => (at..total).map(|p| scan.rel.id(p)).collect(),
+            Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
+            _ => unreachable!("a class's first part under a budget is its scan or a view's"),
+        };
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids)));
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);

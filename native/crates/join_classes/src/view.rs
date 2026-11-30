@@ -91,6 +91,9 @@ pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
     pub passed: core::cell::RefCell<Vec<u64>>,
     /// Its lookups (a profile's): a row's keys looked up, the rows found (the reader's candidates are its own).
     pub lookups: Lookups,
+    /// A scan's rows to read, in place of its reader's scan of them (`scan_rows`, a window of them): a run under a
+    /// budget, a chunk of them at a time.
+    pub rows: core::cell::RefCell<Option<Vec<u32>>>,
 }
 
 impl<'a, const S: usize> ViewSetup<'a, S, Program> {
@@ -133,7 +136,26 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
             distinct: Default::default(),
             passed: core::cell::RefCell::new(passed),
             lookups: Lookups::default(),
+            rows: Default::default(),
         }
+    }
+
+    /// A scan's rows, each its reader gives for its keys, in its order; none where a key is a slot's (a binding's).
+    pub fn scan_rows(&self) -> Option<Vec<u32>> {
+        let mut kv = [0i64; 8];
+        for (x, k) in kv.iter_mut().zip(&self.keys) {
+            let Val::Const(v) = *k else { return None };
+            *x = v;
+        }
+        let mut rows = Vec::new();
+        // SAFETY: the reader's view is live (`new`).
+        unsafe {
+            self.reader.scan(&kv, |r| {
+                rows.push(r);
+                true
+            });
+        }
+        Some(rows)
     }
 
     /// Its reader (a profile reads its own counts).
@@ -314,21 +336,29 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
             table.clear();
         };
         s.lookups.add(1, 0, 0);
-        // SAFETY: the reader's view is live (`new`); its rows are those it gave.
-        unsafe {
-            s.reader.scan(&kv, |row| {
-                s.lookups.found.set(s.lookups.found.get() + 1);
-                for &col in &s.cols {
-                    table.push(s.reader.get(row, col));
+        let mut take = |row: u32| {
+            s.lookups.found.set(s.lookups.found.get() + 1);
+            // SAFETY: the reader's view is live (`new`); `row` is one it gave.
+            for &col in &s.cols {
+                table.push(unsafe { s.reader.get(row, col) });
+            }
+            if s.cols.is_empty() {
+                table.push(0);
+            }
+            if table.len() == BATCH * w {
+                flush(&mut table, &mut pairs, c);
+            }
+            true
+        };
+        match s.rows.borrow().as_deref() {
+            // A window of the rows its scan gives (`scan_rows`).
+            Some(rows) => {
+                for &r in rows {
+                    take(r);
                 }
-                if s.cols.is_empty() {
-                    table.push(0);
-                }
-                if table.len() == BATCH * w {
-                    flush(&mut table, &mut pairs, c);
-                }
-                true
-            });
+            }
+            // SAFETY: the reader's view is live (`new`); its rows are those it gave.
+            None => unsafe { s.reader.scan(&kv, &mut take) },
         }
         flush(&mut table, &mut pairs, c);
         let mut held = s.out.borrow_mut();
@@ -343,25 +373,64 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
 }
 
 /// A node's text whole (`row_text`'s op 4, function 10, of operand kind 4: `rr_node_text_any`'s), read where its
-/// document's source lies through the stage's node view (`join_program::node_text`), nothing copied: each live row's
-/// node (slot `from`) its text's value in slot `to`, its place in the run's book (`Texts`), one value a content (as
-/// the program's canonical arena keeps them, decision 0659). A node the view does not hold is no row, counted
-/// `unheld` (its stratum is then the host's, as the program's flag makes it).
+/// document's source lies, nothing copied where the site lends it: through the stage's node view
+/// (`join_program::node_text`) or the site's own reader (`NodeSrc::Read`: setfix's node source, as its walk reads it).
+/// Each live row's node (slot `from`) its text's value in slot `to`: its place in the run's book (`Texts`), one value a
+/// content (decision 0659); or, `found`, the atom the text is, no row where none is (the walk's `PROBE_OUT`). A node
+/// the source does not hold is no row: counted `unheld` through a stage (its stratum is then the host's, as the
+/// program's flag makes it), dropped through a site's reader (the walk's function of no value).
 pub struct NodeText;
+
+/// A node's text as its site reads it: lent from where it lies, or made (a source that has it only as a value).
+pub enum NodeBytes<'a> {
+    Lent(&'a [u8]),
+    Made(Vec<u8>),
+}
+
+/// Where a `NodeText` reads its nodes' texts.
+pub enum NodeSrc<'a> {
+    /// The stage's node view, as the join program binds it.
+    Stage(&'a Stage),
+    /// The site's reader of a node's text.
+    Read(Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>),
+}
+
 pub struct NodeTextSetup<'a> {
-    stage: &'a Stage,
+    src: NodeSrc<'a>,
     from: usize,
+    /// Its node a constant (a slot the walk presets), in place of slot `from`'s.
+    node: Option<i64>,
     to: usize,
     book: Texts,
-    /// Each node's value once found.
-    by_node: core::cell::RefCell<std::collections::HashMap<i64, i64>>,
+    /// Its value the atom its text is (the atoms' directory, the store's hash), none where none is.
+    found: Option<(*const u8, fn(&[u8]) -> u64)>,
+    /// Each node's value once found (none: no row).
+    by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>>>,
     pub unheld: core::cell::Cell<u64>,
 }
 
 impl<'a> NodeTextSetup<'a> {
     /// A node's text of slot `from` into `to`, through view `v`'s record, its values in `book`.
     pub fn new(v: BoundStage<'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { stage: v.stage, from, to, book, by_node: Default::default(), unheld: Default::default() }
+        NodeTextSetup { src: NodeSrc::Stage(v.stage), from, node: None, to, book, found: None, by_node: Default::default(), unheld: Default::default() }
+    }
+
+    /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
+    pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
+        NodeTextSetup { src: NodeSrc::Read(read), from, node: None, to, book, found: None, by_node: Default::default(), unheld: Default::default() }
+    }
+
+    /// Its node constant `node`, not a slot's.
+    pub fn of_node(mut self, node: i64) -> Self {
+        self.node = Some(node);
+        self
+    }
+
+    /// Its value the atom its text is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where
+    /// none is.
+    pub fn found(mut self, atoms: *const u8, hash: fn(&[u8]) -> u64) -> Self {
+        self.found = Some((atoms, hash));
+        self
     }
 
     /// The book its values are places in.
@@ -369,17 +438,38 @@ impl<'a> NodeTextSetup<'a> {
         self.book.clone()
     }
 
-    fn value(&self, node: i64) -> Option<i64> {
-        if let Some(&v) = self.by_node.borrow().get(&node) {
-            return Some(v);
+    fn of_bytes(&self, b: &[u8], lent: bool) -> Option<i64> {
+        if let Some((atoms, hash)) = self.found {
+            // SAFETY: the run's atoms' directory, its blocks mapped while the class runs (`found`'s caller's).
+            return unsafe { rerail_blocks::atoms::find_in(atoms, b, hash(b)) }.map(i64::from);
         }
-        // SAFETY: the stage's node view is live while its run is (`BoundStage`), and the book is read no longer.
-        let v = unsafe {
-            let b: &'a [u8] = rerail_ukl_rust::join_program::node_text(self.stage, node)?;
-            self.book.borrow_mut().lying(b)
+        Some(if lent {
+            // SAFETY: a lent text lies where its source holds it while the run is, and the book is read no longer.
+            unsafe { self.book.borrow_mut().lying(b) }
+        } else {
+            self.book.borrow_mut().made(b)
+        })
+    }
+
+    /// Its node's value; `Err` where the source does not hold the node.
+    fn value(&self, node: i64) -> Result<Option<i64>, ()> {
+        if let Some(&v) = self.by_node.borrow().get(&node) {
+            return Ok(v);
+        }
+        let v = match &self.src {
+            // SAFETY: the stage's node view is live while its run is (`BoundStage`), and the book is read no longer.
+            NodeSrc::Stage(stage) => match unsafe { rerail_ukl_rust::join_program::node_text(stage, node) } {
+                Some(b) => self.of_bytes(b, true),
+                None => return Err(()),
+            },
+            NodeSrc::Read(read) => match read(node) {
+                Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
+                Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
+                None => None,
+            },
         };
         self.by_node.borrow_mut().insert(node, v);
-        Some(v)
+        Ok(v)
     }
 }
 
@@ -391,9 +481,10 @@ impl<const S: usize> Step<S> for NodeText {
         let n = c.live_rows(&mut at);
         for &r in &at[..n] {
             let r = r as usize;
-            match s.value(c.cols[s.from][r]) {
-                Some(v) => c.cols[s.to][r] = v,
-                None => {
+            match s.value(s.node.unwrap_or(c.cols[s.from][r])) {
+                Ok(Some(v)) => c.cols[s.to][r] = v,
+                Ok(None) => c.live[r / 64] &= !(1 << (r % 64)),
+                Err(()) => {
                     s.unheld.set(s.unheld.get() + 1);
                     c.live[r / 64] &= !(1 << (r % 64));
                 }

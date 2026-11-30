@@ -12973,6 +12973,8 @@ pub struct SetfixCounts {
     /// A fused chunk's tests asked of it at once (`cands::ask_chunk`): by a node-keyed bit, by value, by a view's read.
     /// And a derived input's whole key by its hash (`cands::ask_derived_chunk`).
     pub chunk_asks: [std::sync::atomic::AtomicU64; 4],
+    /// Join-class runs that read a node's text whole by their `NodeText` part (`class_site`, decision 0724).
+    pub class_node_texts: std::sync::atomic::AtomicU64,
 }
 
 /// The run's `SetfixCounts`.

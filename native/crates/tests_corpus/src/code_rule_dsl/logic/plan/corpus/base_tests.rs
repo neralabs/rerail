@@ -1995,6 +1995,53 @@ same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "ident
     assert_eq!(same, BTreeSet::from([(1, 6), (6, 1), (2, 4), (4, 2)]));
 }
 
+/// Decision 0724: on the CPU, setfix's join classes read a node's text whole (`text(n, t)`, read as
+/// `@rr_node_text_any`) by their `NodeText` part, through the walk's node source, where it lies; their rows are the
+/// walk's. Each rule runs by the walk, by its class, and checked (both, their rows and counts asserted equal): the
+/// identifiers' and the calls' texts with their lines, a text compared with a constant, and a text two nodes share.
+#[test]
+fn a_nodes_text_is_read_by_setfixs_class_as_by_its_walk() {
+    let source: String = (0..60).map(|i| format!("v{} = f{}(hit, v{})\n", i % 7, i % 3, i % 5)).collect();
+    let program = r#"#include "core.rerail"
+.language python
+.decl ids(t: symbol, l: number)
+ids(t, l) :- kind(n, "identifier"), text(n, t), line(n, l).
+.decl calls(t: symbol)
+calls(t) :- kind(c, "call"), text(c, t).
+.decl hits(l: number)
+hits(l) :- kind(n, "identifier"), text(n, "hit"), line(n, l).
+.decl same(a: number, b: number)
+same(a, b) :- kind(n, "identifier"), text(n, t), docof(n, d), kind(m, "call"), docof(m, d), child(m, f, 0), text(f, t), line(n, a), line(m, b).
+.output ids, calls, hits, same
+"#;
+    let outs = ["ids", "calls", "hits", "same"];
+    let _host = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    let mut runs = Vec::new();
+    for how in ["walk", "class", "check"] {
+        // The run's own scope, held here: its counts are read before it ends.
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let classes = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_node_texts.load(std::sync::atomic::Ordering::Relaxed);
+        // Each run its own corpus, its files' contents their own (a comment): none reads another's kept rows.
+        let (a, b) = (format!("# {how}\n{source}"), format!("# {how}\nhit = g(1)\nother = hit\n"));
+        let dir = corpus(&format!("node-text-class-{how}"), &[("a.py", a.as_str()), ("b.py", b.as_str())]);
+        let go = || run(&dir, program, &outs);
+        let got = match how {
+            "walk" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(false, go),
+            "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
+            _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
+        };
+        assert_eq!(classes() > 0, how != "walk", "{how}: node texts read by a class's part ({} runs)", classes());
+        runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
+    }
+    let (_, walk) = &runs[0];
+    for (k, rel) in outs.iter().enumerate() {
+        assert!(!walk[k].is_empty(), "{rel}: the walk makes rows");
+    }
+    for (how, got) in &runs[1..] {
+        assert_eq!(got, walk, "{how}: the walk's rows");
+    }
+}
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
 /// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.
