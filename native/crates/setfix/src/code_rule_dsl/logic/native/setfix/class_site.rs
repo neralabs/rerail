@@ -102,6 +102,13 @@ pub(super) struct Order<'a> {
     /// slots are the probe's keys after the step's own (`range_keys`).
     range: Option<Ranged>,
     state: RefCell<(Box<LastProbe>, [u32; runs::HINTS])>,
+    /// The step's tests of its own columns, and whether the step only tests its keys are held (negated, or binding
+    /// nothing; neither fused nor ranged): then asked as the walk asks it, of its node-keyed index's bit or its
+    /// membership filter first (`cands::node_bits_test`, `cands::filter_rejects`).
+    tests: &'a [(usize, usize)],
+    test_only: bool,
+    /// The key columns its probe matches exactly (`cands::exact_cols`), not checked again.
+    exact: u64,
     /// A level's pairs (`run_pairs`), at the second step: each left row's group of right rows (`rids[at[g]..at[g +
     /// 1]]`, `g` the key after the step's own), in place of a probe.
     pairs: Option<RefCell<Groups>>,
@@ -127,9 +134,22 @@ impl Order<'_> {
             }
             r.within(&ends, self.j.cells.as_deref())
         });
+        if self.test_only {
+            // A row whose key is held (none of its columns read past it): its place any.
+            if let Some(found) = cands::node_bits_test(self.j, self.src, self.keys, self.tests, key.first().copied().unwrap_or(0), &mut hints[0]) {
+                if found {
+                    f(0);
+                }
+                return;
+            }
+            if cands::filter_rejects(self.j, self.src, self.keys, self.tests, key) {
+                return;
+            }
+        }
         let (rows, found) = cands::candidates(self.j, self.src, self.store, key, self.keys, hints, last, u64::MAX, within, false);
+        let exact = self.exact;
         found.any(|id| {
-            if rows.dead(id) || !(0..nk).all(|i| value(rows, id, cols[i]) == key[i]) {
+            if rows.dead(id) || !(0..nk).all(|i| exact >> cols[i] & 1 != 0 || value(rows, id, cols[i]) == key[i]) {
                 return false;
             }
             !f(tagged(rows, id))
@@ -973,7 +993,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
     let mut screening = join_filter::Screening::default();
     let t0 = crate::code_rule_dsl::prof::on().then(Instant::now);
     let nsteps = j.steps.len();
-    let Step::Atom { src: src0, keys: keys0, .. } = &j.steps[0] else { unreachable!("a class's first step is an atom") };
+    let Step::Atom { src: src0, keys: keys0, binds: binds0, .. } = &j.steps[0] else { unreachable!("a class's first step is an atom") };
     let (budget, only) = match limit {
         Some(l) => (l.budget, l.only.map(|o| o.1)),
         None => (u64::MAX, None),
@@ -1019,8 +1039,19 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         .enumerate()
         .map(|(i, st)| match st {
             // An aggregate's probe: no range (the walk's fold reads every match).
-            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), pairs: None }),
-            Step::Atom { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: if i == 1 && paired.is_some() { None } else { j.ranges.get(i).copied().flatten() }, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), pairs: (i == 1 && paired.is_some()).then(Default::default) }),
+            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests: &[], test_only: false, exact: 0, pairs: None }),
+            Step::Atom { src, keys, binds, tests, neg } if i > 0 => {
+                let pairs = i == 1 && paired.is_some();
+                let range = if pairs { None } else { j.ranges.get(i).copied().flatten() };
+                // As the walk asks it (`run_join_in_each_unframed`'s atom): a test of its keys alone, and the columns
+                // its probe matches exactly. Not a membership's (every key column, where the walk streams the test,
+                // `need` 0): the probe here reads its candidates (`candidates`, not streamed), a view's found by its
+                // lead alone.
+                let plain = j.fused_at(i).is_none() && range.is_none() && !pairs;
+                let test_only = plain && (*neg || binds.is_empty());
+                let exact = if keys.is_empty() || pairs { 0 } else { cands::exact_cols(j, src, false) };
+                Some(Order { j, src, store, keys, range, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests, test_only, exact, pairs: pairs.then(Default::default) })
+            }
             _ => None,
         })
         .collect();
@@ -1152,7 +1183,11 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         // binding's); a cut's rows left, those alone, in the order the cut left them.
         // Its rows as the walk's first step reads them (`cands::candidates`): its range read where an order (or the
         // input's own order) reads it, its key's candidates.
-        let key: Vec<i64> = keys0.iter().map(|&(_, k)| match val(k, &bound) { Val::Const(c) => c, Val::Slot(s) => unreachable!("slot {s} of a first step's key unbound") }).collect();
+        let mut key = [0i64; KEYS];
+        for (k, &(_, v)) in key.iter_mut().zip(keys0.iter()) {
+            *k = match val(v, &bound) { Val::Const(c) => c, Val::Slot(s) => unreachable!("slot {s} of a first step's key unbound") };
+        }
+        let key = &key[..keys0.len()];
         let within: Within = j.ranges.first().copied().flatten().and_then(|r| {
             let mut slots = [0i64; SLOTS];
             for &(s, v) in &bound {
@@ -1162,29 +1197,33 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             }
             r.within(&slots, j.cells.as_deref())
         });
-        let (rows, found) = if keys0.is_empty() && within.is_none() { (rows0, cands0.clone()) } else { cands::candidates(j, src0, store, &key, keys0, &mut hints, &mut last, u64::MAX, within, false) };
-        let listed = !keys0.is_empty() || only.is_some() || screen.is_some() || !matches!(found, Cands::Range(..));
-        let (lo, n) = match &found {
-            _ if listed => (0, 0),
-            &Cands::Range(lo, hi) => (lo, hi - lo),
-            _ => unreachable!("a range"),
+        let (rows, found) = if keys0.is_empty() && within.is_none() { (rows0, cands0.clone()) } else { cands::candidates(j, src0, store, key, keys0, &mut hints, &mut last, u64::MAX, within, false) };
+        // A range read as the walk's first step reads it: in the next step's key order (`scan_order`), so that the
+        // next step's probes come sorted, each from where the last ended; a cut's rows left (`only`'s order) put in
+        // that order too, where they are not in it already. A delta's rows are then those `only` holds.
+        let range = match found { Cands::Range(lo, hi) if keys0.is_empty() => Some((lo, hi)), _ => None };
+        let left_order = only.as_ref().and_then(|o| o.order.as_deref());
+        let ordered: Option<Vector<u32>> = match (range, left_order) {
+            (Some((lo, hi)), Some(order)) => {
+                let inside: Vector<u32> = order.iter().copied().filter(|id| (lo..hi).contains(id)).collect();
+                Some(super::scan_order(j, store, 0, rows, &found, binds0, Some(&inside), None).unwrap_or(inside))
+            }
+            (Some(_), None) => super::scan_order(j, store, 0, rows, &found, binds0, None, None),
+            _ => None,
+        };
+        let listed = ordered.is_some() || !keys0.is_empty() || only.is_some() || screen.is_some() || range.is_none();
+        let (lo, n) = match (range, listed) {
+            (Some((lo, hi)), false) => (lo, hi - lo),
+            _ => (0, 0),
         };
         if listed {
             ids.clear();
-            let keep = |id: u32| !rows.dead(id) && keys0.iter().zip(&key).all(|(&(c, _), &v)| value(rows, id, c) == v);
-            match only.as_ref().and_then(|o| o.order.as_deref()) {
-                Some(order) => {
-                    let mut inside: Vec<u32> = Vec::new();
-                    found.any(|id| {
-                        inside.push(id);
-                        false
-                    });
-                    inside.sort_unstable();
-                    ids.extend(order.iter().copied().filter(|id| inside.binary_search(id).is_ok() && keep(*id)));
-                }
+            let keep = |id: u32| !rows.dead(id) && only.as_ref().is_none_or(|o| o.has(id)) && keys0.iter().zip(key).all(|(&(c, _), &v)| value(rows, id, c) == v);
+            match &ordered {
+                Some(order) => ids.extend(order.iter().copied().filter(|&id| keep(id))),
                 None => {
                     found.any(|id| {
-                        if only.as_ref().is_none_or(|o| o.has(id)) && keep(id) {
+                        if keep(id) {
                             ids.push(id);
                         }
                         false
@@ -1474,7 +1513,11 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
             c[1].add(w[1]);
         }
         assert_eq!(n, wn, "{}", what("head rows made"));
-        assert_eq!(counts, wc, "{}", what("counts"));
+        // An input the class's run found empty is known so to the walk after it, which then enters nothing
+        // (`reads_empty_input`): no counts to hold the class's to.
+        if !super::reads_empty_input(j) {
+            assert_eq!(counts, wc, "{}", what("counts"));
+        }
         crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class checked: {} (for each value)", plan.names().join(",")), 1);
         return Some(Ok(n));
     }
@@ -1508,7 +1551,11 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
         return Some(Ok(wn));
     }
     assert_eq!(n, wn, "{}", what("head rows made"));
-    assert_eq!(counts, wc, "{}", what("counts"));
+    // An input the class's run found empty is known so to the walk after it, which then enters nothing
+    // (`reads_empty_input`): no counts to hold the class's to.
+    if !super::reads_empty_input(j) {
+        assert_eq!(counts, wc, "{}", what("counts"));
+    }
     match collect {
         Some(c) => assert_eq!(rows_of_flat(&rows), rows_of_flat(&c[from..]), "{}", what("rows collected")),
         None => {
