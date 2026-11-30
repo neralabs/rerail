@@ -16,7 +16,7 @@
     "Remove the colon or trailing whitespace after the section name `{k}` so the line holds only the name."
     suppress ruff "D406"
 D406(at, v) :- numpy_doc(s), ruff_doc(s), doc_sec(s, "numpy", i), head_line(s, i, v, _, _, suf), suf != "",
-    doc_at(s, i, at).
+    doc_text_at(s, i, at).
 // numpy_doc(s): s is read in the NumPy convention: by the option, or, unset, by its sections. This is the
 // library's doc_style but for its tie: `tie` binds g twice (`g = count …, g = count …`), which the engine does not
 // read as a test, so every docstring with a Google section counts as a tie and is NumPy too (NOTES). A Google one

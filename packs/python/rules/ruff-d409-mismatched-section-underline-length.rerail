@@ -14,4 +14,4 @@
     "Make this underline exactly as many dashes as the section name above it has characters."
     suppress ruff "D409"
 D409(at, v) :- doc_section(s, i, v, _, _, _), doc_after(s, i, f, _), doc_dashes(s, f, n), n != strlen(v),
-    doc_at(s, f, at).
+    doc_text_at(s, f, at).

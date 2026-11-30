@@ -18,4 +18,4 @@
     "Dedent this section underline to the indentation of the docstring's opening quotes, directly under the section name."
     suppress ruff "D215"
 D215(at, v) :- doc_section(s, i, v, _, _, _), doc_after(s, i, f, _), doc_dashes(s, f, _), doc_lead(s, f, k),
-    doc_indent(s, c), k > c, doc_at(s, f, at).
+    doc_indent(s, c), k > c, doc_text_at(s, f, at).
