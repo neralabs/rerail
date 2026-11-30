@@ -23,10 +23,10 @@ import type { RerailDescription } from "../../../../src/engine/catalog/rerail-ru
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
 import { exportRulesDump, importRulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
-import { getLibraryRule, libraryRuleDigest, listLibraryRules, quarantinedLibraryRules, storeLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
+import { getLibraryRule, libraryRuleDigest, listLibraryRules, quarantinedLibraryRules, storeLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
 import { stableJsonText } from "../../../../src/engine/stable-json.js";
 import { libraryRules } from "../../../../src/engine/storage/schema.js";
-import { temporaryDatabase, temporaryDirectory, testBundle } from "../../../support/rule-configuration-builders.js";
+import { codeRule, temporaryDatabase, temporaryDirectory, testBundle } from "../../../support/rule-configuration-builders.js";
 
 /** Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds. */
 const CHILD_TIMEOUT = 120_000;
@@ -159,6 +159,20 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     db.update(libraryRules).set({ document: { kind: "rerail", rule: { ...STORED, files: { "../outside.rerail": "" } } } }).where(eq(libraryRules.ruleId, "mine-no-print")).run();
     expect(getLibraryRule(db, "mine-no-print")).toBeUndefined();
     expect(quarantinedLibraryRules(db)).toEqual([expect.objectContaining({ ruleId: "mine-no-print", kind: "code", reason: expect.stringContaining("stays below the rule's folder") })]);
+  });
+
+  it("is never replaced by a JSON rule under its id, while a row a damaged file left is still mended by one", async () => {
+    const db = await temporaryDatabase();
+    const read = readCreatedRerailRule(createdRulesDirectory(db.$client.name), STORED);
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(db, testBundle(), { kind: "rerail", rule: read.rule });
+
+    expect(() => upsertLibraryRule(db, testBundle(), codeRule("mine-no-print"), "code"))
+      .toThrow("mine-no-print is written in .rerail: save your edit of its file with rerail rules add <file>.rerail, or remove it before storing a JSON rule under its id");
+    expect(getLibraryRule(db, "mine-no-print")?.document.kind).toBe("rerail");
+
+    db.$client.prepare("UPDATE library_rules SET document_json = 'not json' WHERE rule_id = ?").run("mine-no-print");
+    expect(upsertLibraryRule(db, testBundle(), codeRule("mine-no-print"), "code").document.kind).toBe("code");
   });
 
   it("is approved at a digest of its text and its own files, which an edit of its lib/ moves and core's library is not part of", async () => {

@@ -85,16 +85,20 @@ export function validateLibraryDocument(document: unknown, kind: RuleKind): Json
   return { kind, rule };
 }
 
-/** What a write keeps of the library row it replaces. */
-type ExistingRow = Pick<LibraryRow, "revision" | "copiedFromRuleId" | "createdAt">;
+/** What a write keeps of the library row it replaces, and whether that row's rule is written in `.rerail`. */
+type ExistingRow = Pick<LibraryRow, "revision" | "copiedFromRuleId" | "createdAt"> & { readonly rerail: boolean };
 
 /**
- * The library row a write of `id` replaces, without its document: the write replaces that, and one a damaged file left
- * must not stop the write that mends it.
+ * The library row a write of `id` replaces. Its document is read only for whether it is written in `.rerail`: the write
+ * replaces it, and one a damaged file left (`storedObject`'s string) must not stop the write that mends it.
  */
 function existingRow(db: Queries, id: string): ExistingRow | undefined {
-  return db.select({ revision: libraryRules.revision, copiedFromRuleId: libraryRules.copiedFromRuleId, createdAt: libraryRules.createdAt })
-    .from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  const row = db.select({
+    revision: libraryRules.revision, copiedFromRuleId: libraryRules.copiedFromRuleId, createdAt: libraryRules.createdAt, document: STORED_COLUMNS.document,
+  }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  if (row === undefined) return undefined;
+  const { document, ...kept } = row;
+  return { ...kept, rerail: typeof document !== "string" && document.kind === "rerail" };
 }
 
 /**
@@ -165,9 +169,16 @@ function storedRow(document: RuleDocument, options: LibraryRuleWriteOptions, exi
   };
 }
 
-/** Write an already validated document (a `.rerail` rule as the engine read it); the caller owns the transaction. */
+/**
+ * Write an already validated document (a `.rerail` rule as the engine read it); the caller owns the transaction. A JSON
+ * rule never replaces a rule written in `.rerail`, whose file is the rule, as an edited copy's JSON body never does
+ * (`copyDocument`); a `.rerail` file may replace a JSON rule, which `rules add <file>.rerail` asks for by name.
+ */
 export function writeLibraryRule(db: Queries, ruleCatalog: RuleCatalog, document: RuleDocument, options: LibraryRuleWriteOptions = {}): void {
   const existing = existingRow(db, document.rule.id);
+  if (existing?.rerail === true && document.kind !== "rerail") {
+    throw new Error(`${document.rule.id} is written in .rerail: save your edit of its file with rerail rules add <file>.rerail, or remove it before storing a JSON rule under its id`);
+  }
   claimIdentity(db, ruleCatalog, document, { existing: existing !== undefined, shadowBundled: options.shadowBundled === true });
   const row = storedRow(document, options, existing);
   // A row written again keeps its id and creation time.
