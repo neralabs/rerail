@@ -23,4 +23,15 @@ export interface JourneyDeclaration {
 }
 
 /** One entry per `*.journey.ts`; each journey's task adds its own. */
-export const JOURNEYS: JourneyDeclaration[] = [];
+export const JOURNEYS: JourneyDeclaration[] = [
+  {
+    id: "fresh-install",
+    file: "flows/fresh-install.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["setup", "status", "version"],
+      routes: ["GET /api/repository", "GET /api/repositories", "GET /api/rule-packs"],
+      hosts: ["claude-code", "codex", "cursor"],
+    },
+  },
+];

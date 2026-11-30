@@ -27,8 +27,12 @@ Add it to the matching record in `exemptions.ts` with the reason. An exemption w
 
 ## Running
 
-`npm run journeys -- <vitest arguments>` runs the journeys. `npm run test:journeys:unit` runs the unit tests in this
-folder, such as `inventories.test.ts`; CI's lint job runs them on every pull request.
+`npm run journeys -- <vitest arguments>` runs the journeys. `RERAIL_JOURNEY_CORE` names the core version they test, a
+published version or `next` (the default); the packs are the candidate set that version resolves to. A failed
+journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts` folder.
+
+`npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
+on every pull request.
 
 ## Layout
 

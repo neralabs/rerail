@@ -7,8 +7,10 @@ import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startCandidateRegistry } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
+import { accessLink } from "./support/daemon-client.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { createSandbox } from "./support/sandbox.js";
+import { hookSpawn } from "./support/scripted-agent.js";
 
 const CORE = "@neralabs/rerail";
 
@@ -333,6 +335,32 @@ describe("the sandbox", () => {
     }
   });
 
+  it("lays a step's environment over the actor's, removing a variable set to undefined", async () => {
+    const sandbox = await createSandbox({ name: "step-env", repo: "empty" });
+    try {
+      // A stand-in for the installed CLI that prints the two variables.
+      mkdirSync(join(sandbox.rerailHome, "current", "dist", "cli"), { recursive: true });
+      writeFileSync(join(sandbox.rerailHome, "current", "dist", "cli", "cli.js"), "console.log(`${process.env.RERAIL_AUTOSTART}|${process.env.RERAIL_JOURNEY_STEP}`);\n");
+      expect((await sandbox.rerail([])).stdout.trim()).toBe("0|undefined");
+      expect((await sandbox.rerail([], { env: { RERAIL_AUTOSTART: undefined, RERAIL_JOURNEY_STEP: "set-up" } })).stdout.trim()).toBe("undefined|set-up");
+    } finally {
+      await sandbox.close();
+    }
+  });
+
+  it("keeps its files when asked to, as after a failed journey, and frees its port block either way", async () => {
+    const kept = await createSandbox({ name: "kept", repo: "empty" });
+    await kept.close({ keepFiles: true });
+    try {
+      expect(existsSync(kept.repo)).toBe(true);
+      const next = await createSandbox({ name: "after-kept", repo: "empty" });
+      expect(next.ports.first).toBeLessThanOrEqual(kept.ports.first);
+      await next.close();
+    } finally {
+      rmSync(kept.root, { recursive: true, force: true });
+    }
+  });
+
   it("fails to run Rerail before it is installed", async () => {
     const sandbox = await createSandbox({ name: "none", repo: "empty" });
     try {
@@ -386,5 +414,26 @@ describe("the port block state", () => {
     } finally {
       rmSync(folder, { force: true });
     }
+  });
+});
+
+describe("running a coding agent's hook command", () => {
+  it("goes through sh -c on Linux and macOS, as Claude Code, Codex and Cursor run it there", () => {
+    for (const platform of ["linux", "darwin"] as const) expect(hookSpawn("'/h/rerail' hook claude", platform)).toEqual(["sh", ["-c", "'/h/rerail' hook claude"]]);
+  });
+
+  it("goes through cmd.exe /d /s /c on Windows", () => {
+    expect(hookSpawn('"C:\\h\\rerail.cmd" hook claude', "win32")).toEqual(["cmd.exe", ["/d", "/s", "/c", '"C:\\h\\rerail.cmd" hook claude']]);
+  });
+});
+
+describe("the dashboard's access link", () => {
+  it("carries the daemon's access token in rerail-access, on the origin a browser reaches", () => {
+    expect(accessLink({ url: "http://0.0.0.0:4791/", accessToken: "secret" })).toBe("http://127.0.0.1:4791/?rerail-access=secret");
+    expect(accessLink({ url: "http://127.0.0.1:20000/", accessToken: "a b" })).toBe("http://127.0.0.1:20000/?rerail-access=a+b");
+  });
+
+  it("is the bare address for a daemon that records no token", () => {
+    expect(accessLink({ url: "http://127.0.0.1:20000/" })).toBe("http://127.0.0.1:20000/");
   });
 });

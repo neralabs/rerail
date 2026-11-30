@@ -23,9 +23,13 @@ export interface Sandbox {
   ports: { first: number; count: number };
   registry: CandidateRegistry;
   env(actor: Actor): NodeJS.ProcessEnv;
-  /** Runs the installed launcher's CLI (`<rerailHome>/current/dist/cli/cli.js`); before Rerail is installed it fails. */
-  rerail(args: string[], options?: { actor?: Actor; cwd?: string; input?: string }): Promise<{ stdout: string; stderr: string; status: number }>;
-  close(): Promise<void>;
+  /**
+   * Runs the installed launcher's CLI (`<rerailHome>/current/dist/cli/cli.js`); before Rerail is installed it fails.
+   * `env` is laid over the actor's environment for this run alone; a variable set to undefined is removed.
+   */
+  rerail(args: string[], options?: { actor?: Actor; cwd?: string; input?: string; env?: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string; status: number }>;
+  /** Stops the registry and frees the port block; removes the sandbox's files unless `keepFiles`, as after a failed journey. */
+  close(options?: { keepFiles?: boolean }): Promise<void>;
 }
 
 /** The variable each coding agent sets in its shell, with its value (Codex's names the session). */
@@ -145,7 +149,8 @@ export async function createSandbox(options: { name: string; repo?: "react-ts" |
     env,
     rerail: (args, runOptions = {}) =>
       new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: env(runOptions.actor ?? "person"), stdio: ["pipe", "pipe", "pipe"] });
+        const runEnv = Object.fromEntries(Object.entries({ ...env(runOptions.actor ?? "person"), ...runOptions.env }).filter(([, value]) => value !== undefined));
+        const child = spawn(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: runEnv, stdio: ["pipe", "pipe", "pipe"] });
         const stdout: Buffer[] = [];
         const stderr: Buffer[] = [];
         child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
@@ -155,10 +160,10 @@ export async function createSandbox(options: { name: string; repo?: "react-ts" |
         child.stdin.on("error", () => undefined);
         child.stdin.end(runOptions.input ?? "");
       }),
-    close: async () => {
+    close: async ({ keepFiles = false } = {}) => {
       await candidateRegistry.close();
       await block.release();
-      rmSync(root, { recursive: true, force: true });
+      if (!keepFiles) rmSync(root, { recursive: true, force: true });
     },
   };
 }
