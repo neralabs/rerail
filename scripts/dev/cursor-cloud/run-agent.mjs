@@ -68,15 +68,61 @@ function save(name, value) {
   writeFileSync(path, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`);
 }
 
+/** How long one request may take; a follow-up's POST once got no answer at all for 5 minutes. */
+const REQUEST_TIMEOUT_MS = 90_000;
+
+/** One API request. A read or a delete that fails without an answer, or with a 5xx, is tried up to three times. */
 async function call(method, path, body) {
-  const response = await fetch(`${API}${path}`, {
-    method,
-    headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 500)}`);
-  return text === "" ? {} : JSON.parse(text);
+  const retries = method === "GET" || method === "DELETE" ? 3 : 1;
+  for (let attempt = 1; ; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(`${API}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      if (attempt >= retries) throw new Error(`${method} ${path}: ${error.cause?.message ?? error.message}`);
+      await new Promise(resolve => setTimeout(resolve, attempt * 5_000));
+      continue;
+    }
+    const text = await response.text();
+    if (response.status >= 500 && attempt < retries) continue;
+    if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 500)}`);
+    return text === "" ? {} : JSON.parse(text);
+  }
+}
+
+/**
+ * Starts the follow-up run. Its POST can fail with no answer although Cursor started the run, or answer `409
+ * agent_busy` for a run it already started; then the agent's latest run, once it is not `previousRunId`, is the one.
+ */
+async function followUp(agentId, previousRunId, text) {
+  try {
+    const created = await call("POST", `/v1/agents/${agentId}/runs`, { prompt: { text } });
+    return created.run ?? created;
+  } catch (error) {
+    console.error(`follow-up: ${error.message}`);
+    for (let waited = 0; waited < 180_000; waited += POLL_MS) {
+      const { latestRunId } = await call("GET", `/v1/agents/${agentId}`);
+      if (latestRunId !== undefined && latestRunId !== previousRunId) return { id: latestRunId };
+      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    }
+    throw error;
+  }
+}
+
+/** The repository's Cursor environments and their latest Builds, as Cursor reports them: whether `install` ran. */
+async function saveEnvironments() {
+  const repo = values.repo.replace(/^https:\/\//u, "");
+  const listing = await call("GET", `/v1/environments?repo=${encodeURIComponent(repo)}`);
+  save("api/environments.json", listing);
+  for (const { id } of listing.items ?? []) {
+    save(`api/environment-${id}.json`, await call("GET", `/v1/environments/${id}`));
+    save(`api/environment-${id}-builds.json`, await call("GET", `/v1/environments/${id}/builds?limit=5`));
+  }
 }
 
 async function finished(agentId, runId, label) {
@@ -136,24 +182,11 @@ async function createAgent() {
   }
 }
 
-/** Deletes `agentId`, trying three times: a delete once failed with no answer at all (`fetch failed`). */
-async function deleteAgent(agentId) {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await call("DELETE", `/v1/agents/${agentId}`);
-      return;
-    } catch (error) {
-      if (attempt === 3) throw error;
-      await new Promise(resolve => setTimeout(resolve, attempt * 5_000));
-    }
-  }
-}
-
 /** Deletes the agents earlier runs started and could not delete, by their name. */
 async function deleteLeftovers() {
   const { items = [] } = await call("GET", "/v1/agents?limit=100");
   for (const agent of items.filter(agent => agent.name?.startsWith(NAME_PREFIX))) {
-    await deleteAgent(agent.id).then(() => console.log(`deleted leftover ${agent.id}`), error => console.error(`leftover ${agent.id}: ${error.message}`));
+    await call("DELETE", `/v1/agents/${agent.id}`).then(() => console.log(`deleted leftover ${agent.id}`), error => console.error(`leftover ${agent.id}: ${error.message}`));
   }
 }
 
@@ -167,11 +200,11 @@ const runs = [];
 try {
   runs.push(await finished(agentId, created.run.id, "run-1"));
   if (runs[0].status === "FINISHED") {
-    const followUp = await call("POST", `/v1/agents/${agentId}/runs`, { prompt: { text: PROMPTS[1] } });
-    const run = followUp.run ?? followUp;
+    const run = await followUp(agentId, runs[0].id, PROMPTS[1]);
     runs.push(await finished(agentId, run.id, "run-2"));
   }
   await downloadArtifacts(agentId);
+  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
 } finally {
   save("summary.json", {
     agentId,
@@ -180,6 +213,6 @@ try {
     runs: runs.map(({ id, status, durationMs, result }) => ({ id, status, durationMs, result })),
   });
   for (const [index, run] of runs.entries()) save(`run-${index + 1}-reply.md`, `${run.result ?? ""}\n`);
-  if (process.env.KEEP_AGENT !== "1") await deleteAgent(agentId).catch(error => console.error(`delete: ${error.message}`));
+  if (process.env.KEEP_AGENT !== "1") await call("DELETE", `/v1/agents/${agentId}`).catch(error => console.error(`delete: ${error.message}`));
 }
 process.exit(runs.length === PROMPTS.length && runs.every(run => run.status === "FINISHED") ? 0 : 1);
