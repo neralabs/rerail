@@ -6944,12 +6944,16 @@ dependencies = [
 name = "rerail-python-lean"
 version = "0.1.0"
 dependencies = [
+ "libsais-sys",
+ "lz4-sys",
+ "rerail-json-aot",
  "rerail-python-aot",
  "rerail-python-lean",
  "rerail-python-parser",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
+ "zstd",
 ]
 
 [[package]]
