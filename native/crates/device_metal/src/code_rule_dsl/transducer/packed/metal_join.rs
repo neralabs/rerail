@@ -2915,6 +2915,16 @@ impl Batch {
         self.dedup_with(table, cols, in_slot, out_slot, totals, out, None, Some((key, held)))
     }
 
+    /// `dedup_sorted` by its map's packed key (`key`, `held.1`'s), less the rows relation `held.0` holds, read through
+    /// its map by its sorted keys (decision 0747, step 6: `SetMethod::SortedRun`, the CPU's join program's): its rows
+    /// decoded from their keys, placed in its map from them.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::code_rule_dsl) fn dedup_sorted_less(&mut self, table: &Table, cols: &[usize], in_slot: usize, out_slot: usize, totals: &Words, out: &Table,
+                                                      held: (&DevRel, LatMap<'_>), key: &SortKey) -> Result<(), Error> {
+        assert!(held.1.method == SetMethod::SortedRun && join_on_cpu(), "a sorted dedup less a map's rows: the CPU's SortedRun");
+        self.dedup_with(table, cols, in_slot, out_slot, totals, out, Some(held), Some((key, None)))
+    }
+
     /// `table`'s distinct rows over slots `cols` (at most 16) into `out` (a column per slot of `cols`, in that order,
     /// the same capacity), their count into `totals[out_slot]`; the first of equal rows is kept, and the order kept.
     /// Queued in the batch's level, as a stage is: a stratum's heads' dedups launch together.
@@ -2982,11 +2992,17 @@ impl Batch {
         }
         // Sorted (t58 increment A): its keys in the level's wide sort, no places.
         if let Some(k) = key {
-            d[25] = 1;
-            // Its rows decoded from their keys (`head_row`): every column a part, and none held (no row to probe).
+            // Its rows decoded from their keys (`head_row`): every column a part; held as bits, or (`SortedRun`) in its
+            // map, probed by its keys (method 5, its codec its map's).
+            d[25] = match held {
+                Some((_, map)) => {
+                    assert!(map.method == SetMethod::SortedRun && map.key.is_some_and(|mk| mk.index_bits() == k.index_bits()), "a sorted dedup less a map's rows: its key the map's");
+                    map.codec << 4 | SetMethod::SortedRun.bits()
+                }
+                None => 1,
+            };
             assert!(k.parts.len() <= 16 && k.bits <= 64 && k.parts.iter().all(|&(c, _, _)| (c as usize) < cols.len()));
             assert!((0..cols.len() as u32).all(|c| k.parts.iter().any(|p| p.0 == c)), "a sorted dedup's every column in its key");
-            assert!(held.is_none(), "a sorted dedup less a map's rows");
         }
         // Its method as its words hold it, the one its scratch and its mark's threads are sized for: a split's words
         // with a claim's scratch overran it (decision 0747, step 5).
@@ -3023,8 +3039,8 @@ impl Batch {
             job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
             (job.wide, job.key_bits, job.presorted) = (table.room(), k.bits, k.presorted);
         }
-        // A packed map's key, its rows packed by it (`set_pack`).
-        if let Some(k) = held.and_then(|(_, m)| m.key) {
+        // A packed map's key, its rows packed by it (`set_pack`); a sorted one's is its sort's (ranked in its level).
+        if let Some(k) = held.and_then(|(_, m)| m.key).filter(|_| key.is_none()) {
             job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
         }
         job.desc.o = out.reach_by(&mut job, true)?;
@@ -6991,6 +7007,8 @@ pub(in crate::code_rule_dsl) enum SetMethod {
     Split,
     Proven,
     One,
+    /// Its round's packed keys sorted, its map probed by them (`dedup_sorted_less`, the CPU's).
+    SortedRun,
 }
 
 impl SetMethod {
@@ -7001,6 +7019,7 @@ impl SetMethod {
             SetMethod::Split => 2,
             SetMethod::Proven => 3,
             SetMethod::One => 4,
+            SetMethod::SortedRun => 5,
         }
     }
 }

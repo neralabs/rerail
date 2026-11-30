@@ -16,6 +16,7 @@
 //! | 2 | 0      | `Dedup<IdFp, ByHash, Table, NoHeld>` (the CPU's)                   |
 //! | 2 | 1 or 2 | `Dedup<C, ByHash, Table, Map>` (the CPU's)                        |
 //! | 3, 4 | 1 or 2 | `Dedup<C, Whole, Proven, Map>`, `Dedup<C, Whole, One, Map>`         |
+//! | 5 | 1 or 2 | `Dedup<Bitmap, Whole, Sort, SortedRun>`: its packed keys sorted, its map probed by them (the CPU's) |
 //!
 //! A held map's with `DEDUP_FILTERED` (bit 8) holds `Filtered` in its `Map`'s stead: its held filter before its map,
 //! where its round's hash pass estimates few of its rows held (`filter_round`).
@@ -662,6 +663,56 @@ impl Held<Bitmap> for Bits {
     }
 }
 
+/// The relation's map read by a round's sorted keys (decision 0747, step 6: `SortedRun`, the CPU's, where a large round
+/// meets a held set small beside it): its candidates' packed keys (its map's key, `Dedup::sorted` 5, ranked in its
+/// level's wide sort) sorted, a first where its key differs from the one before (`Sort`), so no table of places is
+/// claimed; each first probed in its map by its key (no row read), and its kept rows placed from their keys. Its held
+/// filter added to as a map's placing adds (`Map::place`).
+pub(super) struct SortedRun;
+
+impl SortedRun {
+    /// A sorted key's packed key, its map's: its parts' bits, its tag and rank above them cut.
+    #[inline(always)]
+    fn index_mask(p: &HeadKeyP) -> u64 {
+        let bits: u32 = p.part[..p.nparts.min(16) as usize].iter().map(|q| q[1]).sum();
+        if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+    }
+}
+
+impl Held<Bitmap> for SortedRun {
+    #[inline(always)]
+    unsafe fn held(cx: &Cx, k: &Simd<u64, N>, on: Lanes) -> Lanes {
+        let key = *k & Simd::splat(Self::index_mask(cx.head_key()));
+        let (_, fp) = ln::bloom_hash(key);
+        dedup_lanes::held_packed(cx.d, codec(cx.d), cx.vc, key, fp, on)
+    }
+    unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32) {
+        let (ks, mask, codec) = (cx.keys(true), Self::index_mask(cx.head_key()), codec(cx.d));
+        match cx.d.seen {
+            1 => {
+                let (m, hf) = (cx.vc.add(cx.d.h_at as usize) as *mut u32, held_filter(cx.st));
+                for i in 0..len {
+                    let k = *ks.add((x + i) as usize) & mask;
+                    let h = super::bloom_hash(core::ptr::null(), 0, k);
+                    let (lo, hi) = (h as u32, (h >> 32) as u32);
+                    dedup_lanes::set_place_row(m, codec, cx.d.hmask, a + i, k, lo, hi);
+                    if let Some((f, hw)) = hf.filter(|_| sampled(cx.st, lo)) {
+                        filter_add(f, hw, lo, hi);
+                    }
+                }
+            }
+            // Its packed keys past its columns, which its head's gate places (code 7, `place_range`).
+            2 => {
+                let col = colp_mut(cx.o, cx.d.ncols, cx.d.ocap, a);
+                for i in 0..len as usize {
+                    *col.add(i) = (*ks.add(x as usize + i) & mask) as i64;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Positions `x0..x1` (all below its cap's end): each kept (1) where it is its key's first and its relation holds no
 /// equal row.
 unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
@@ -707,12 +758,14 @@ pub(super) const DEDUP_PROVEN: u32 = 3;
 pub(super) const DEDUP_ONE: u32 = 4;
 /// A held map's read behind its held filter (`Filtered`): the host's choice, where its map is far past a core's cache.
 pub(super) const DEDUP_FILTERED: u32 = 1 << 8;
+/// A round's packed keys sorted, its map probed by them (`SortedRun`, the CPU's).
+pub(super) const DEDUP_SORTED_RUN: u32 = 5;
 
 /// A dedup's read word in `stage_prof`: held through a map (`seen`) at bits 0..2, sorted at 2, split at 3, its columns
 /// at 4..8, its codec at 8..10, filtered at 10, its method at 12..16.
 pub(super) fn prof_read(d: &Words) -> u32 {
     let m = d.sorted & 15;
-    d.seen.min(3) | u32::from(m == 1) << 2 | u32::from(m == 2) << 3 | d.ncols.min(15) << 4 | codec(d).min(3) << 8 | u32::from(d.sorted & DEDUP_FILTERED != 0) << 10 | m << 12
+    d.seen.min(3) | u32::from(m == 1 || m == DEDUP_SORTED_RUN) << 2 | u32::from(m == 2) << 3 | d.ncols.min(15) << 4 | codec(d).min(3) << 8 | u32::from(d.sorted & DEDUP_FILTERED != 0) << 10 | m << 12
 }
 
 /// `stage_prof`'s kinds for a mark's firsts and held hits (past the program's item kinds).
@@ -952,6 +1005,7 @@ pub(super) unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
         (0, false) => Dedup::<IdFp, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
         (1, false) => Dedup::<Bitmap, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
         (1, true) => Dedup::<Bitmap, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
+        (DEDUP_SORTED_RUN, true) => Dedup::<Bitmap, Whole, Sort, SortedRun>::phase(kind, cx, t0, t1),
         (_, false) => Dedup::<IdFp, ByHash, Table, NoHeld>::phase(kind, cx, t0, t1),
         (_, true) if cx.d.sorted & DEDUP_FILTERED != 0 => held_phase::<Filtered>(kind, cx, t0, t1),
         (_, true) => held_phase::<Map>(kind, cx, t0, t1),

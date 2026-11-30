@@ -4012,6 +4012,11 @@ struct DedupFacts {
     bitmap: bool,
     /// Its rows' packed key's bits (`set_pack_key`), none where they do not pack in 63: its map's codec.
     key_bits: Option<u32>,
+    /// Its packed key sorts (its tag and index within 64 bits, `mj::SortKey::bits`): a round's keys may be sorted and
+    /// its map probed by them (`SortedRun`).
+    sortable: bool,
+    /// Its relation's rows: now, or as an earlier chunk's component of it ended (`set_rows_before`), the more.
+    held_rows: usize,
     /// Its last round's counts (its statistics' words, `dedup_stats`'s), where one had rows: its rounds are alike, so
     /// its round's candidates are expected as many as its last's.
     last: Option<LastRound>,
@@ -4081,6 +4086,8 @@ enum DedupMethod {
     Whole,
     /// `Dedup<C, ByHash, Table, Map>`: parts by hash, each one thread's table and its shard of the map.
     ByHash,
+    /// `Dedup<Packed, Whole, Sort, SortedRun>`: its packed keys sorted, its map probed by them (the CPU's).
+    SortedRun,
 }
 
 impl DedupChoice {
@@ -4098,6 +4105,7 @@ impl DedupChoice {
             DedupMethod::Proven => format!("Dedup<{c}, Whole, Proven, {h}>"),
             DedupMethod::Whole => format!("Dedup<{c}, Whole, Claim, {h}>"),
             DedupMethod::ByHash => format!("Dedup<{c}, ByHash, Table, {h}>"),
+            DedupMethod::SortedRun => format!("Dedup<{c}, Whole, Sort, SortedRun>"),
         }
     }
     /// Its map's method (`mj::LatMap::method`).
@@ -4106,6 +4114,7 @@ impl DedupChoice {
             DedupMethod::One => mj::SetMethod::One,
             DedupMethod::Proven => mj::SetMethod::Proven,
             DedupMethod::ByHash => mj::SetMethod::Split,
+            DedupMethod::SortedRun => mj::SetMethod::SortedRun,
             DedupMethod::Whole | DedupMethod::BitmapSort => mj::SetMethod::Claim,
         }
     }
@@ -4113,11 +4122,12 @@ impl DedupChoice {
 
 /// A set head's dedup chosen from its facts (decision 0747, steps 5 and 6; page "Set Dedup Traits", "Choosing the
 /// combination"): a head held as bits sorts its keys; one row a round, its first probed; rows made once, each probed;
-/// a large round on the CPU, parts by hash; else one table. Its round's candidates expected as its last round's, else
-/// as its plans expect, else its room. Its codec its key's (`mj::set_codec`); its held filter read before its map
+/// a large round on the CPU against a held set small beside it (an eighth), its keys sorted (`SortedRun`) where they
+/// sort; a large round on the CPU, parts by hash; else one table. Its round's candidates expected as its last round's,
+/// else as its plans expect, else its room. Its codec its key's (`mj::set_codec`); its held filter read before its map
 /// where its map is far past a core's cache (`filter_map_bytes`), as its rounds' hash passes estimate (`Filtered`).
 fn choose(f: &DedupFacts) -> DedupChoice {
-    let DedupFacts { at_most_one, proven, bitmap, key_bits, last, planned_rows, room, map_bytes, held_filter, on_cpu } = *f;
+    let DedupFacts { at_most_one, proven, bitmap, key_bits, sortable, held_rows, last, planned_rows, room, map_bytes, held_filter, on_cpu } = *f;
     let batch_rows = last.map(|l| l.rows_in as usize).or(planned_rows).unwrap_or(room);
     let method = if bitmap {
         DedupMethod::BitmapSort
@@ -4125,20 +4135,56 @@ fn choose(f: &DedupFacts) -> DedupChoice {
         DedupMethod::One
     } else if proven {
         DedupMethod::Proven
+    } else if on_cpu && batch_rows >= mj::split_rows() && sortable && key_bits.is_some() && held_rows.saturating_mul(8) <= batch_rows {
+        DedupMethod::SortedRun
     } else if on_cpu && batch_rows >= mj::split_rows() {
         DedupMethod::ByHash
     } else {
         DedupMethod::Whole
     };
-    let filtered = method != DedupMethod::BitmapSort && held_filter && map_bytes >= filter_map_bytes();
+    let filtered = !matches!(method, DedupMethod::BitmapSort | DedupMethod::SortedRun) && held_filter && map_bytes >= filter_map_bytes();
     DedupChoice { method, codec: mj::set_codec(key_bits), filtered }
 }
 
-/// The rows an earlier chunk's component of a set head ended with (`joins::set_rows`), none where none did; a test
-/// build's `RERAIL_SET_ROWS_OFF` none (a map grown as its rows come).
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// A test's thread whose set heads' maps grow as their rows come (`set_rows_off`).
+    static SET_ROWS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// A test's thread whose set heads' dedups never sort their keys (`sorted_run_off`): `SortedRun` against `ByHash`.
+    static SORTED_RUN_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A test's thread's set heads' dedups never sorted by their keys (`DedupFacts::sortable` false).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn sorted_run_off(off: bool) {
+    SORTED_RUN_OFF.set(off);
+}
+
+/// Whether a set head's packed key sorts (`DedupFacts::sortable`): its tag and index within 64 bits; on a test thread
+/// that turned it off (`sorted_run_off`), never.
+fn sortable(key: Option<&mj::SortKey>) -> bool {
+    #[cfg(feature = "test-hooks")]
+    if SORTED_RUN_OFF.get() {
+        return false;
+    }
+    key.is_some_and(|k| k.bits <= 64)
+}
+
+/// A test's thread's set heads' maps made as their rows come, not at an earlier run's rows (`set_rows_before`).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_rows_off(off: bool) {
+    SET_ROWS_OFF.set(off);
+}
+
+/// The rows an earlier chunk's component of a set head ended with (`joins::set_rows`), none where none did; on a test
+/// thread that turned it off (`set_rows_off`), none (a map grown as its rows come).
 fn set_rows_before(rel: &super::Rel) -> usize {
     #[cfg(feature = "test-hooks")]
-    if std::env::var_os("RERAIL_SET_ROWS_OFF").is_some() {
+    if SET_ROWS_OFF.get() {
         return 0;
     }
     crate::code_rule_dsl::logic::plan::joins::set_rows(set_rows_key(rel)).map_or(0, |r| r.max(0.0) as usize)
@@ -5361,6 +5407,8 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             proven: rules.iter().filter(|r| r.2 == h).count() == 1 && rules.iter().any(|r| r.2 == h && makes_distinct_rows(r.1, store)),
             bitmap: set.bits.is_some() && sorted_key.is_some(),
             key_bits: set.key_bits,
+            sortable: sortable(set.key.as_ref()),
+            held_rows: live[&h].len.max(set_rows_before(&store.rels[h])),
             last: set.stats.as_ref().and_then(LastRound::of),
             planned_rows: planned.map(|p| p.max(0.0).min(usize::MAX as f64) as usize),
             room: union.room(),
@@ -5382,6 +5430,12 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
                     _ => false,
                 };
                 batch.dedup_sorted(&union, &all, 0, 2, &words, &fresh, Some(mj::HeldBits { stats: set.stats.as_ref(), ..bits_at(bits) }), &key).map_err(e)?;
+            }
+            _ if chosen.method == DedupMethod::SortedRun => {
+                debug_assert_eq!(chosen.codec, set.codec, "its map's codec, its facts'");
+                let key = set.key.as_ref().ok_or("a sorted run's packed key")?;
+                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), method: chosen.set_method(), ..set_map_at(set) };
+                batch.dedup_sorted_less(&union, &all, 0, 2, &words, &fresh, (&lp.own.total[&h], map), key).map_err(e)?;
             }
             _ => {
                 set.map.as_ref().ok_or("a set head's map")?;

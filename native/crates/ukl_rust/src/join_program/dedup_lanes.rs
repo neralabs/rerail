@@ -157,6 +157,37 @@ pub(super) unsafe fn set_place_row(m: *mut u32, codec: u32, mask: u32, id: u32, 
     }
 }
 
+/// The lanes whose packed key `k` (of hash high half `fp`) the relation's map of packed codec `codec` holds (`Rows::held`'s,
+/// and a sorted key's: `dedup::SortedRun`): each lane's walk of the map from its home, until an empty place; a key
+/// compared whole, no row read.
+#[inline(always)]
+pub(super) unsafe fn held_packed<const N: usize>(d: &Dedup, codec: u32, hb: *const u8, k: U<N>, fp: R<N>, on: W<N>) -> W<N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let m = hb.add(d.h_at as usize) as *const u32;
+    let a = k.cast::<u32>() | sr(if codec == SET_P32 { SET_HIGH } else { 0 });
+    let b = (k >> U::splat(32)).cast::<u32>() | sr(SET_HIGH);
+    let (sw, claim) = (slot_words(codec), u32::from(codec == SET_P64));
+    let (mut at, mut go, mut held) = (set_home_lanes(fp, d.hmask), on, Mask::splat(false));
+    for _ in 0..=d.hmask {
+        if !go.any() {
+            break;
+        }
+        // Each lane's place, walking or not, is one of the map's.
+        let w = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(sw) + sr(claim), 2), sr(0));
+        go &= w.simd_ne(sr(0));
+        let mut same = go & w.simd_eq(if codec == SET_P32 { a } else { b });
+        if codec == SET_P64 && same.any() {
+            same &= ln::gather32_ix(m.cast::<u8>(), same.select(at * sr(2), sr(0)), 2).simd_eq(a);
+        }
+        held |= same;
+        go &= !same;
+        at = (at + sr(1)) & sr(d.hmask);
+    }
+    held
+}
+
 /// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, or a packed codec's
 /// `pack`'s): the low half, a place's, and the high, the fingerprint an IdFp map's place keeps beside its row.
 pub(super) struct Rows<const N: usize>
@@ -254,27 +285,7 @@ where
     pub(super) unsafe fn held(&self, d: &Dedup, codec: u32, key: *const u32, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
         let m = hb.add(d.h_at as usize) as *const u32;
         if codec != SET_IDFP {
-            let k = self.packed(key);
-            let a = k.cast::<u32>() | sr(if codec == SET_P32 { SET_HIGH } else { 0 });
-            let b = (k >> U::splat(32)).cast::<u32>() | sr(SET_HIGH);
-            let (sw, claim) = (slot_words(codec), u32::from(codec == SET_P64));
-            let (mut at, mut go, mut held) = (set_home_lanes(self.fp, d.hmask), on, Mask::splat(false));
-            for _ in 0..=d.hmask {
-                if !go.any() {
-                    break;
-                }
-                // Each lane's place, walking or not, is one of the map's.
-                let w = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(sw) + sr(claim), 2), sr(0));
-                go &= w.simd_ne(sr(0));
-                let mut same = go & w.simd_eq(if codec == SET_P32 { a } else { b });
-                if codec == SET_P64 && same.any() {
-                    same &= ln::gather32_ix(m.cast::<u8>(), same.select(at * sr(2), sr(0)), 2).simd_eq(a);
-                }
-                held |= same;
-                go &= !same;
-                at = (at + sr(1)) & sr(d.hmask);
-            }
-            return held;
+            return held_packed(d, codec, hb, self.packed(key), self.fp, on);
         }
         let rd = rel.wrapping_add(d.r_at as usize);
         let (mut at, mut go, mut held) = (set_home_lanes(self.fp, d.hmask), on, Mask::splat(false));
