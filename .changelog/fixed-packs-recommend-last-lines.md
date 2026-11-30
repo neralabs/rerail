@@ -1,0 +1,1 @@
+`rerail packs recommend` now ends with the one `rerail packs add` command that installs and adds the packs left to turn on in the repository, naming a pack installed from a folder by its path, and with nothing once all are on. It no longer repeats packs already installed and added.

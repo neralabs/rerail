@@ -8,6 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
+import { shellWord } from "../engine/command-line.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { checkoutStatus, lookupCheckout } from "../engine/catalog/repository-registry.js";
@@ -20,7 +21,7 @@ import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from ".
 import { approvalKey, packSubject, readApprovals, ruleSubject, type RuleApprovalSubject } from "../engine/catalog/rule-approval.js";
 import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { streamProgress } from "../runtime/progress.js";
-import { workspaceStartState } from "../runtime/repository-start.js";
+import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
 import {
   packIdOfPackage,
   RERAIL_PUBLISHER,
@@ -222,12 +223,13 @@ function worktreeLines(home: string, checkoutRoot: string): string[] {
  * One discovered pack, with why it fits, or what it looks for when `looksFor` is given; its name, reason and version
  * come from the pack, so they are printed without control characters.
  */
-function discoveredLine(found: DiscoveredPack, looksFor?: NoFitExplanation["packs"][number]): string {
-  const installed = found.installed === null ? "" : found.installed === found.version ? "  (installed)" : `  (${clean(found.installed)} installed)`;
+function discoveredLine(found: DiscoveredPack, looksFor?: NoFitExplanation["packs"][number], added = false): string {
+  const installed = found.installed === null ? "" : found.installed === found.version ? "  (installed" : `  (${clean(found.installed)} installed`;
+  const state = installed === "" ? "" : `${installed}${added ? ", added here)" : ")"}`;
   // The reason names where each signal matched; the folder is where set-up would add the pack.
   const why = found.match !== undefined ? `: ${clean(found.match.reason)}${found.match.folder === "" ? "" : `; added in ${clean(found.match.folder)}/`}`
     : looksFor === undefined ? "" : `: looks for ${looksForText(looksFor)}`;
-  return `  ${clean(found.packageName)}@${clean(found.version)} (${found.ruleCount} rules)${why}${installed}`;
+  return `  ${clean(found.packageName)}@${clean(found.version)} (${found.ruleCount} ${found.ruleCount === 1 ? "rule" : "rules"})${why}${state}`;
 }
 
 /** What `recommend` says first: the packs suggested, or that none matches and why. */
@@ -244,18 +246,49 @@ function otherPackLines(discovery: PackDiscovery): string[] {
   return ["Other rule packs:", ...others.map(found => discoveredLine(found, looksFor.get(found.pack.id)))];
 }
 
+/**
+ * The `rerail packs add` argument for `found`, as one word of the person's shell: the folder or tarball a pack was
+ * installed from, the version installed, so adding it to a repository changes no version (`rerail packs update`
+ * does), or else the version suggested.
+ */
+function packAddArgument(found: DiscoveredPack): string {
+  const argument = found.pack.localSource?.path ?? `${rulePackShortName(found.packageName)}@${found.installed ?? found.version}`;
+  return shellWord(process.platform === "win32" ? "powershell" : "posix", clean(argument));
+}
+
+/**
+ * What `recommend` says last: how to turn on the suggested packs the repository `here` does not run, nothing once
+ * every one is installed and added. In a checkout Rerail knows, `rerail packs add` installs a pack and adds it to the
+ * repository, so one command does both. Anywhere else it only installs, and `rerail start`'s set-up adds them.
+ */
+function recommendNextSteps(recommended: readonly DiscoveredPack[], here: WorkspacePacks): string[] {
+  const names = (packs: readonly DiscoveredPack[]): string => packs.map(found => clean(found.pack.id)).join(", ");
+  const command = (packs: readonly DiscoveredPack[]): string => `rerail packs add ${packs.map(packAddArgument).join(" ")}`;
+  if (here.recorded) {
+    const left = recommended.filter(found => found.installed === null || !here.packs.has(found.pack.id));
+    return left.length === 0 ? [] : [`To turn on ${names(left)}, run in this repository: ${command(left)}`];
+  }
+  if (recommended.length === 0) return [];
+  const toInstall = recommended.filter(found => found.installed === null);
+  return [
+    ...(toInstall.length === 0 ? [] : [`Install with: ${command(toInstall)}`]),
+    `${toInstall.length === 0 ? "To" : "Then, to"} turn on ${names(recommended)}, run rerail start in this repository: its set-up offers them`,
+  ];
+}
+
 async function recommend(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown packs recommend option: ${argument}\n\n${usage()}`);
   const { workspaceRoot } = repositoryIdentityLocation(resolve(options.get("--repo") ?? process.cwd()));
   const discovery = await discoverPacks(workspaceRoot, store);
+  const here = workspacePacks(workspaceRoot, join(store.home, RERAIL_DATABASE_FILE));
   write([
     ...recommendHeading(discovery, workspaceRoot),
-    ...discovery.recommended.map(found => discoveredLine(found)),
+    ...discovery.recommended.map(found => discoveredLine(found, undefined, here.packs.has(found.pack.id))),
     ...otherPackLines(discovery),
     // Never offered, since adding one would run nothing; listed so a pack that fits is not simply missing.
     ...(discovery.withoutRules.length === 0 ? [] : ["No rules yet, so not offered:", ...discovery.withoutRules.map(found => discoveredLine(found))]),
     ...(discovery.problems.length === 0 ? [] : ["Not available:", ...discovery.problems.map(problem => `  ${clean(problem)}`)]),
-    ...(discovery.recommended.length === 0 ? [] : [`Install them with: rerail packs add ${discovery.recommended.map(found => `${clean(rulePackShortName(found.packageName))}@${clean(found.version)}`).join(" ")}`]),
+    ...recommendNextSteps(discovery.recommended, here),
   ]);
   return 0;
 }
