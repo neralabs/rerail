@@ -18,12 +18,13 @@
 .violation N803(at: node, x: symbol) code "N803"
     "Rename argument `{x}` to lowercase snake_case and update its uses in the body; keep the name if callers pass it by keyword."
     suppress ruff "N803"
-N803(nm, x) :- n803_param(f, nm), pep8_name(nm, x), !pep8_lower(nm, x), !pep8_ignored(nm, x),
+N803(p, x) :- n803_param(f, p, nm), pep8_name(nm, x), !pep8_lower(nm, x), !pep8_ignored(nm, x),
     !(in_class(f, _), typing_dec(f, "override")).
-// n803_param(f, nm): nm names a parameter of def or lambda f. sig_param reads a splat's first child as its name,
-// which is a comment in `*  # c` + newline + `args`; the name is the splat's identifier then.
-.decl n803_param(f: node, nm: node)
-n803_param(f, nm) :- (kind(f, "function_definition") ; kind(f, "lambda")), sig_param(f, _, nm, _, _, _, _),
+// n803_param(f, p, nm): nm names parameter p of def or lambda f. Ruff reports at the parameter, which for a splat
+// starts at its `*` or `**`. sig_param reads a splat's first child as its name, which is a comment in `*  # c` +
+// newline + `args`; the name is the splat's identifier then.
+.decl n803_param(f: node, p: node, nm: node)
+n803_param(f, p, nm) :- (kind(f, "function_definition") ; kind(f, "lambda")), sig_param(f, p, nm, _, _, _, _),
     kind(nm, "identifier").
-n803_param(f, nm) :- (kind(f, "function_definition") ; kind(f, "lambda")), sig_param(f, _, c, _, _, _, _),
+n803_param(f, p, nm) :- (kind(f, "function_definition") ; kind(f, "lambda")), sig_param(f, p, c, _, _, _, _),
     kind(c, "comment"), child(s, c, _), child(s, nm, _), kind(nm, "identifier").
