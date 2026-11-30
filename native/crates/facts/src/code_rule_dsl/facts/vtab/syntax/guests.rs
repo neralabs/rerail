@@ -120,7 +120,9 @@ impl GuestRows {
                 return;
             }
             Made::Splice { tape: t, node, with } => {
-                self.splice_of.push([string(t) as i64, *node, string(with) as i64, tape]);
+                // The spliced node as the batch's rows name it (`Hosts::cell_of`), as `sub_tape`'s host node: the
+                // request names it located (decision 0724 §9), and a rule joins `splice_of` at its cell.
+                self.splice_of.push([string(t) as i64, docs.cell_of(*node), string(with) as i64, tape]);
                 return;
             }
         }

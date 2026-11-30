@@ -1831,7 +1831,9 @@ P(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "builtins.len").
     assert_eq!(files, ["a_plain.py", "e_strann.py"], "each file's `len` call, the one with a string annotation too: {result:#}");
 }
 
-/// Empty scopes still run global absence checks; they must not become a planning error or an early return.
+/// Empty scopes still run global absence checks; they must not become a planning error or an early return. The
+/// finding is the run's (`cross_file`, decision 0729 rule 3), and reads a document's facts through a file's own
+/// relation (`present`): the cross part reads no base relation (0727).
 #[test]
 fn empty_corpora_run_global_absence_findings() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("emptyrr");
@@ -1840,8 +1842,10 @@ fn empty_corpora_run_global_absence_findings() {
     let policy = dir.join("rule.rerail");
     std::fs::write(&policy, r#"
 .policy "empty-contract" revision 1
-.violation Missing(at: place) code "MISSING" "required file is absent"
-Missing(@place("required.py", 1)) :- !doc(_, "required.py", _).
+.decl present(p: symbol)
+present(p) :- doc(_, p, _).
+.violation Missing(at: place) cross_file code "MISSING" "required file is absent"
+Missing(@place("required.py", 1)) :- !present("required.py").
 "#).unwrap();
     let result = crate::code_rule_dsl::tools::run_rr(&policy, &corpus, &dir.join("out"), &serde_json::Value::Null).unwrap();
     assert_eq!(result["files"], 0);
@@ -2417,6 +2421,33 @@ in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all("
     assert_eq!(read("comma"), [["1", "3"], ["1", "6"]]);
     assert_eq!(read("in_node"), [["(a, b, c)", "2"], ["(d)", "0"]]);
     assert_eq!(read("in_text"), [["(a, b, c)", "2"], ["(d)", "0"]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A typed regex prints by its subject's type (decision 0724 §4): `line_regex_match` and the rest lower to the engine's
+/// `match_all` and `match_group`, which a `.rerail` program may not write over a place, so a printed program that
+/// wrote them was refused when parsed again (a test's program flattened by `print_version`).
+#[test]
+fn a_typed_regex_prints_by_its_subjects_type() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("typedregex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("m.rerail");
+    std::fs::write(&rule, r#"#include "core.rerail"
+.decl todo(l: number)
+todo(l) :- document_source(_, sp), line_regex_match("TODO", sp, m), place_line_number(m, l).
+.decl comma(l: number)
+comma(l) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l).
+.decl named(s: symbol)
+named(s) :- document_source(_, sp), line_regex_match("(?<x>a)b", sp, m), match_regex_group("(?<y>a)", m, mm, "y", g), place_text(g, s).
+.output todo, comma, named
+"#).unwrap();
+    let printed = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    for typed in ["line_regex_match(", "match_regex_group("] {
+        assert!(printed.contains(typed), "{typed} printed: {printed}");
+    }
+    let again = dir.join("again.rerail");
+    std::fs::write(&again, &printed).unwrap();
+    crate::code_rule_dsl::logic::rr::parse_file_version(&again).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5319,22 +5350,23 @@ ends(l) :- kind(n, "expression_statement"), node_to_last_token(n, t), token_line
 /// C's directives as facts (decision 0327, mode (a)): a rule reading `c_include`, `c_guard` or `c_define` of a path
 /// asks for the file's directives (`c_pp_file_req`), answered inside the fixpoint as a file's lines are. Only the
 /// relations the program declares are made. `h.h` is no document (a `.h` file is C++'s): it is asked for in the next
-/// wave, once `a.c`'s include names it.
+/// wave, once `a.c`'s include names it. The directives are the run's rows of no document, keyed by path, and `seen`
+/// follows includes from one file into another: their readers are the cross part's, declared (decision 0729 rule 3).
 #[test]
 fn c_directives_are_answered_by_file() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl inc(p: symbol, form: symbol, s: symbol)
-inc(p, f, s) :- c_file(p), c_include(p, _, "include", f, s).
-.decl seen(p: symbol)
-seen(p) :- c_file(p).
+.decl c_file(d: doc, p: symbol)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl inc(p: symbol, form: symbol, s: symbol) cross_file
+inc(p, f, s) :- c_file(_, p), c_include(p, _, "include", f, s).
+.decl seen(p: symbol) cross_file
+seen(p) :- c_file(_, p).
 seen(h) :- seen(p), c_include(p, _, "include", "quote", s), h = substr(s, 1, strlen(s) - 2).
-.decl guard(p: symbol, n: symbol)
+.decl guard(p: symbol, n: symbol) cross_file
 guard(p, n) :- seen(p), c_guard(p, _, n).
-.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol)
+.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol) cross_file
 macro(p, n, ps, v) :- seen(p), c_define(p, _, n, 1, ps, v, _, _).
 .output inc, guard, macro
 "#;

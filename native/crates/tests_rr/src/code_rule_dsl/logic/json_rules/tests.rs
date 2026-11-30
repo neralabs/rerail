@@ -152,7 +152,8 @@ fn json_tool_call_rule_finds_its_examples() {
 /// A value's `type` is the node's own (`value_type_of(n, t)`), not its text's (decision 0677): `value_type(v, t)` is
 /// keyed by the text, which `"12"` and `12` share, so `value(n, x), value_type(x, "int")` held at the string too,
 /// from the int's row, and joined every file's types in the cross-file part. A value followed through a binding
-/// (`follow`) is no node's own, and keeps its text's type.
+/// (`follow`) is typed by the followed value's type, the node's own too (`static_value_type_of(n, t)`); the by-text
+/// form is refused.
 #[test]
 fn json_rules_value_type_is_the_nodes_own() {
     let rule = |value: &str| {
@@ -164,24 +165,32 @@ fn json_rules_value_type_is_the_nodes_own() {
     let own = super::Translator::new().translate_text(&rule(r#"{"type":"int"}"#), "int-literal").expect("translates");
     assert!(own.contains("value_type_of(") && !own.contains("value_type("), "{own}");
     let followed = super::Translator::new().translate_text(&rule(r#"{"follow":true,"type":"int"}"#), "int-literal").expect("translates");
-    assert!(followed.contains("static_value(") && followed.contains("value_type("), "{followed}");
+    assert!(followed.contains("static_value(") && followed.contains("static_value_type_of(") && !followed.contains("value_type("), "{followed}");
     let dir = tempfile::tempdir().unwrap();
     let policy = dir.path().join("int-literal.rerail");
     std::fs::write(&policy, &own).unwrap();
     let root = dir.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("a.py"), "a = \"12\"\nb = 12\n").unwrap();
-    let lines = |text: &str| {
+    std::fs::write(root.join("a.py"), "a = \"12\"\nb = 12\nc = b\nprint(c)\n").unwrap();
+    let report = |text: &str| {
         std::fs::write(&policy, text).unwrap();
-        let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &dir.path().join("out"), &serde_json::Value::Null).unwrap();
-        report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_i64().unwrap()).collect::<Vec<_>>()
+        crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &dir.path().join("out"), &serde_json::Value::Null).unwrap()
+    };
+    let lines = |text: &str| {
+        report(text)["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_i64().unwrap()).collect::<Vec<_>>()
     };
     assert_eq!(lines(&own), [2], "the int alone, not the string of the same text:\n{own}");
-    // The text's type, as it was translated: the string's text is the int's, so it is found too.
+    // Followed, the type is the followed value's, the node's own: the int literal (`c` is a name, no literal).
+    assert_eq!(lines(&followed), [2], "{followed}");
+    // The text's type, as it was translated before: `value_type`'s key is the text, the batch's every node of it, so
+    // joined from a node's value it holds the rule's rows in the cross-file part. That is refused (decision 0677): a
+    // per-file rule reading the run's relation of no document is a break of decision 0729's rule 3 (RR323).
     let at = own.find("value_type_of(").unwrap() + "value_type_of(".len();
     let node = own[at..].split(',').next().unwrap();
     let read = own.find(&format!("value({node}, ")).unwrap() + format!("value({node}, ").len();
     let var = own[read..].split(')').next().unwrap();
     let by_text = own.replace(&format!("value_type_of({node}, "), &format!("value_type({var}, "));
-    assert_eq!(lines(&by_text), [1, 2], "{by_text}");
+    let refused = report(&by_text);
+    let error = refused["runs"][0]["error"].as_str().unwrap_or_default();
+    assert!(refused["diagnostics"].as_array().is_some_and(Vec::is_empty) && error.contains("RR323") && error.contains("reads `value_type`, the run's relation of no document"), "{refused}");
 }

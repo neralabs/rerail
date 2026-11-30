@@ -5100,7 +5100,6 @@ impl Model {
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
         let priced_orders = super::super::native::setfix::access::order_prices();
-        let available = if priced_orders { super::super::native::setfix::access::orders_available() } else { Default::default() };
         let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
             .iter()
             .map(|&j| {
@@ -5110,12 +5109,7 @@ impl Model {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let of: Vec<(u64, f64)> = available
-                    .0
-                    .iter()
-                    .filter(|(k, _)| k.rel == rel)
-                    .filter_map(|(k, _)| match &k.kind { Kind::Order(cols) => Some((cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), available.cost(k, 0))), _ => None })
-                    .collect();
+                let of = super::super::native::setfix::access::orders_of(rel);
                 Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), of))
             })
             .collect();

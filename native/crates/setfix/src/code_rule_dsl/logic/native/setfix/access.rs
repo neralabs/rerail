@@ -84,7 +84,7 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
         }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
         // probe makes, an index in the input's block, a kept chain): its probes, the rows its input held, and this
-        // plan as a reader. The search prices the probe by it (`orders_available`); a membership test's is E2's.
+        // plan as a reader. The search prices the probe by it (`orders_of`); a membership test's is E2's.
         if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
             && !keys.is_empty()
             && needs(j, i).is_none()
@@ -137,16 +137,23 @@ pub fn order_prices() -> bool {
 #[derive(Default)]
 struct Readers(Mutex<BTreeMap<Access, (BTreeSet<u64>, u64)>>);
 
-/// Decision 0706 §3: the orders the search prices with. Each order the run's readers have probed is scheduled: built
-/// ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by the plans that read it.
-/// One not listed is absent, its whole build the price of the plan that would read it first.
-pub fn orders_available() -> access::Available {
-    let mut a = access::Available::default();
-    let Some(r) = crate::code_rule_dsl::logic::run::local_if_any::<Readers>() else { return a };
-    for (k, (plans, rows)) in r.0.lock().unwrap().iter() {
-        a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, *rows), readers: (plans.len() as u32).max(1) });
-    }
-    a
+/// Decision 0706 §3: the orders the search prices with, of one relation, `rel`. Each order the run's readers have
+/// probed is scheduled: built ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by
+/// the plans that read it. One not listed is absent, its whole build the price of the plan that would read it first.
+/// Each is given by its columns as a mask, with the share of its build a reader pays. The search asks them a join at a time; every order the run had probed, copied for each search, grew
+/// with the run (2,337 of the plan search's 4,762 busy samples over the data layer's 50 files). An order sorts first
+/// among an access's kinds, and the empty one first among orders, so a relation's orders are one range.
+pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
+    let Some(r) = crate::code_rule_dsl::logic::run::local_if_any::<Readers>() else { return Vec::new() };
+    let held = r.0.lock().unwrap();
+    let from = Access { rel: rel.to_owned(), kind: Kind::Order(Vec::new()) };
+    held.range(from..)
+        .take_while(|(k, _)| k.rel == rel)
+        .map_while(|(k, (plans, rows))| match &k.kind {
+            Kind::Order(cols) => Some((cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, *rows) / f64::from((plans.len() as u32).max(1)))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).

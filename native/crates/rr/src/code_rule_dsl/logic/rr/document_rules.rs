@@ -207,13 +207,15 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     let derived: BTreeSet<&str> = clauses.iter().flat_map(|c| c.heads.iter().map(String::as_str)).collect();
     // A helper the lowering lifts out of a cross-file rule (an aggregate's body, `rr_h_agg_…`, and the demand that
     // bounds it, `rr_demand_agg_…`) is part of that rule: made in the cross part, its reads checked as its reader's,
-    // and itself no per-file relation it reads.
+    // and itself no per-file relation it reads. A request's rules are asked in the cross part's fixpoint (`is_request`,
+    // as the split places them): the context a request's rule reads (`rr_h_ctx_…`, of a `cross_file` reader's
+    // `c_include`) is lifted with it.
     let mut lifted: BTreeSet<&str> = BTreeSet::new();
     loop {
         let before = lifted.len();
         let more: Vec<&str> = clauses
             .iter()
-            .filter(|c| c.heads.iter().any(|h| cross(h) || lifted.contains(h.as_str())))
+            .filter(|c| c.heads.iter().any(|h| cross(h) || super::lower::is_request(h) || lifted.contains(h.as_str())))
             .flat_map(|c| c.read.iter().chain(c.named.iter()).map(String::as_str))
             .filter(|r| (r.starts_with("rr_h_") || r.starts_with("rr_demand_")) && derived.contains(r))
             .collect();
@@ -264,7 +266,12 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     let run = |r: &str| the_runs(r) && !derived.contains(r);
     // A read of a document's rows in a file: a base relation's, or a per-file relation's that holds them.
     let doc_rows = |r: &str| (base().contains(r) && !derived.contains(r)) || (rows.contains(r) && !routed(r));
-    let typed = |r: &str, i: usize| cols.get(r).and_then(|c| c.get(i)).map(String::as_str);
+    // A read the program does not declare is core.rerail's as written: a print writes an engine read by its typed name
+    // (`place_document` for `docof`, `place_type::printed_name`), and declares the engine's.
+    let typed = |r: &str, i: usize| match cols.get(r) {
+        Some(c) => c.get(i).map(String::as_str),
+        None => super::place_type::core_column_type(r, i),
+    };
     for c in &clauses {
         for h in c.heads.iter().filter(|h| !routed(h) && !lifted.contains(h.as_str())) {
             // Read with a document's rows: one read with the run's values alone is a run constant, folded before the
