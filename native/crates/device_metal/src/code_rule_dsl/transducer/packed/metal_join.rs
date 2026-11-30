@@ -4593,8 +4593,10 @@ impl Batch {
                 // words (`readdress`'s), each scan level's data and sums, each sort pass's buffers, each size script
                 // op's words, each segment's count.
                 let mut typed: Vec<(&'static str, u64)> = Vec::new();
+                // Its records as the program wrote them (`Held::written`): past them a lease's bytes are a previous
+                // holder's, whose words a replay would read as addresses.
                 let each = |b: &Held, size: usize, fields: &[usize], role: &'static str, typed: &mut Vec<(&'static str, u64)>| {
-                    for i in 0..b.buffer.length() as usize / size {
+                    for i in 0..b.written() / size {
                         typed.extend(fields.iter().map(|f| (role, (i * size + f) as u64)));
                     }
                 };

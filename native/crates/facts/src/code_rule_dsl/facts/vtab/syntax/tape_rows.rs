@@ -419,6 +419,10 @@ impl<R: TapeRows> Source for RowsView<R> {
     fn columns(&self) -> Vec<String> {
         self.rows.columns().iter().map(|c| (*c).to_owned()).collect()
     }
+    /// By what the column holds (`TapeRows::col_kind`), over the batch's documents: none of its rows read.
+    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
+        self.rows.col_kind(column).map(|k| self.batch.bounds_of(k))
+    }
     /// The rows as the run's kept statistics count them, or its own statistics do, until a read makes them (decision
     /// 0494: a batch given its counts makes no document for a `len`); then checked by the kept ones.
     fn len(&self) -> usize {
@@ -436,10 +440,6 @@ impl<R: TapeRows> Source for RowsView<R> {
     }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.rows.statistics(&self.batch)
-    }
-    /// By what the column holds (`TapeRows::col_kind`), from the batch's documents: no row made.
-    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
-        self.rows.col_kind(column).map(|k| self.batch.bounds_of(k))
     }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()
@@ -943,6 +943,15 @@ impl TapeRows for DocRow {
     fn own(&self) -> usize {
         0
     }
+    /// A file's key, and its path's and module's atoms.
+    fn col_kind(&self, column: usize) -> Option<super::made::ColKind> {
+        use super::made::ColKind;
+        match column {
+            0 => Some(ColKind::Key),
+            1 | 2 => Some(ColKind::Atom),
+            _ => None,
+        }
+    }
     fn rows(&self, at: &At) -> Rows {
         if Self::is_file(at.batch, at.doc) { Rows::Doc } else { Rows::None }
     }
@@ -960,10 +969,6 @@ impl TapeRows for DocRow {
         out[0] = i64::from(at.batch.docs.key(at.doc));
         out[1] = d[0];
         out[2] = d[1];
-    }
-    /// Its document's key; its path's and module's atoms.
-    fn col_kind(&self, column: usize) -> Option<ColKind> {
-        Some(if column == 0 { ColKind::Key } else { ColKind::Atom })
     }
     fn keyed(&self, column: usize) -> bool {
         column < 3

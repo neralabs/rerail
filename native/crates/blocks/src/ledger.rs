@@ -101,6 +101,10 @@ pub struct Ledger {
     /// Its pages may go to the OS: an anonymous block's (a slab's are the device buffer's, a file's are written back).
     pages: bool,
     ext: Arc<Extent>,
+    /// Kept found by its address with no holder (`Tracked::keep_ledger`: a pool's buffer between leases, decision
+    /// 0745), until a holder takes it again (`Tracked::on`). Not a live block's: `placed_at` passes over it, so a
+    /// stale word that points into an idle buffer is not read as the memory of one (a launch's capture).
+    idle: std::sync::atomic::AtomicBool,
 }
 
 /// What is wrong, found under the lock and reported after it is let go (a poisoned ledger would fail every later use).
@@ -181,7 +185,7 @@ impl Ledger {
         // After any at the same address (a later `seq`): memory an outer ledger holds (a pooled lease) made a block's
         // (`Block::over`) or `Tracked`, the inner ledger is the one its address finds (`of_address`).
         let seq = SEQ.fetch_add(1, Relaxed);
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, pages, ext });
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, pages, ext, idle: std::sync::atomic::AtomicBool::new(false) });
         blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
         l
     }
@@ -590,14 +594,21 @@ impl Ledger {
     /// The block is dropped: `release` lets its memory go, now when no GPU use is queued, else when the last one
     /// completes (R5).
     pub(crate) fn let_go(&self, release: Box<dyn FnOnce() + Send>) {
+        self.let_go_as(release, true);
+    }
+
+    /// `let_go`; with `forget` false the ledger stays found by its address (`Tracked::keep_ledger`: memory that
+    /// outlives this holder, a pool's buffer between leases).
+    fn let_go_as(&self, release: Box<dyn FnOnce() + Send>, forget: bool) {
         let key = (self.base, self.seq);
         let release: Box<dyn FnOnce() + Send> = Box::new(move || {
             // No longer found by its address before another mapping can take it; an outer ledger of the same memory
-            // (a lease's) stays. Found among the entries at its base (the list is in base order), not by a scan of
-            // every live block: on `all` the scan was 16% of the device joins' host side. By its key, in a tree: a
-            // sorted vector's insert and remove moved every later entry, a pooled lease's ledger each (`Ledger::new`'s
-            // memmove, 0.2 s of the head's on-CPU 66.8 s on m3's `all`).
-            blocks_mut().remove(&key);
+            // (a lease's) stays. Found by its key, in a tree: a sorted vector's insert and remove moved every later
+            // entry, a pooled lease's ledger each (`Ledger::new`'s memmove, 0.2 s of the head's on-CPU 66.8 s on
+            // m3's `all`).
+            if forget {
+                blocks_mut().remove(&key);
+            }
             release()
         });
         let now = {
@@ -622,13 +633,30 @@ impl Ledger {
 pub struct Tracked<T: Send + 'static> {
     value: Option<T>,
     ledger: Arc<Ledger>,
+    /// Its ledger stays found by its address when it is dropped (`keep_ledger`).
+    keep: bool,
 }
 
 impl<T: Send + 'static> Tracked<T> {
     /// `value`, whose memory is the `len` bytes at `base`: found by any address in them while it lives.
     pub fn new(value: T, base: *mut u8, len: usize) -> Tracked<T> {
         let ext = Arc::new(crate::block::Extent::default());
-        Tracked { value: Some(value), ledger: Ledger::new(base, len.max(1), false, ext) }
+        Tracked { value: Some(value), ledger: Ledger::new(base, len.max(1), false, ext), keep: false }
+    }
+
+    /// `value`, held by `ledger`: one a `Tracked` of the same memory kept (`keep_ledger`), quiet now (its holder's
+    /// drop ran once its uses completed). A pool's buffer keeps one ledger from when it is made to when it is
+    /// released: a lease is no new one, and the list every bind reads (`BLOCKS`) is written as buffers are made and
+    /// released, not at every lease and return.
+    pub fn on(value: T, ledger: Arc<Ledger>) -> Tracked<T> {
+        ledger.idle.store(false, std::sync::atomic::Ordering::Release);
+        Tracked { value: Some(value), ledger, keep: false }
+    }
+
+    /// Whether its ledger stays found by its address when it is dropped: the memory outlives this holder, and
+    /// whoever keeps the ledger (`ledger`) forgets it (`forget`) before the memory goes.
+    pub fn keep_ledger(&mut self, keep: bool) {
+        self.keep = keep;
     }
 
     /// Its ledger: what a fence's use of its bytes holds.
@@ -653,7 +681,19 @@ impl<T: Send + 'static> std::ops::DerefMut for Tracked<T> {
 impl<T: Send + 'static> Drop for Tracked<T> {
     fn drop(&mut self) {
         let value = self.value.take();
-        self.ledger.let_go(Box::new(move || drop(value)));
+        if !self.keep {
+            return self.ledger.let_go_as(Box::new(move || drop(value)), true);
+        }
+        // Kept with no holder once its memory is let go: marked before the value goes back (to its pool), so a
+        // holder that takes it then (`on`) marks it held after this.
+        let ledger = self.ledger.clone();
+        self.ledger.let_go_as(
+            Box::new(move || {
+                ledger.idle.store(true, std::sync::atomic::Ordering::Release);
+                drop(value)
+            }),
+            false,
+        );
     }
 }
 
@@ -664,7 +704,8 @@ impl<T: Send + 'static> Drop for Tracked<T> {
 /// and wakes, 2026-11-25). Keyed by base and then the order made (`Ledger::seq`), each with its end and ledger: a
 /// block made or let go is a tree's insert or remove. As a vector in base order, each moved every entry past it: a
 /// chunk run a unit at a time (decision 0724 §9) holds every unit's tables at once, and the moves and the writes
-/// they held the lock for were a seventh of its run's device joins (200 files, 2026-11-28).
+/// they held the lock for were a seventh of its run's device joins (200 files, 2026-11-28). A pool's buffer is
+/// listed once while it lives, not at each lease (`Tracked::on`).
 // state: bookkeeping (the blocks in the process, by address: what is mapped, not what a relation has)
 static BLOCKS: RwLock<Live> = RwLock::new(std::collections::BTreeMap::new());
 
@@ -732,6 +773,11 @@ pub fn resident_split() -> ([usize; 9], usize) {
     (anon, rest)
 }
 
+/// A ledger a `Tracked` kept (`Tracked::keep_ledger`), no longer found by its address: before its memory goes.
+pub fn forget(ledger: &Arc<Ledger>) {
+    blocks_mut().remove(&(ledger.base, ledger.seq));
+}
+
 /// Every live block's free chunks' pages to the OS (`Ledger::trim`): a run's end. The bytes given.
 pub fn trim_all() -> usize {
     let ledgers: Vec<Arc<Ledger>> = entries(&blocks()).filter_map(|(_, _, l)| l.upgrade()).collect();
@@ -762,7 +808,7 @@ pub struct Placed {
 pub fn placed_at(addr: usize) -> Option<Placed> {
     let live = blocks();
     below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(start, end, l)| {
-        let l = l.upgrade()?;
+        let l = l.upgrade().filter(|l| !l.idle.load(std::sync::atomic::Ordering::Acquire))?;
         Some(Placed { start, end, kind: l.ext.kind.load(Relaxed), top: l.ext.top.load(Relaxed), anon: l.pages, path: l.ext.path.get().cloned() })
     })
 }

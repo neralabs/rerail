@@ -509,6 +509,9 @@ fn trace() -> Option<std::sync::Arc<Mutex<std::fs::File>>> {
         .get_or_init(|| {
             let path = std::env::var("RERAIL_SCOREBOARD").ok().filter(|p| !p.is_empty())?;
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+            // The epoch the times count from, on the system clock: the trace read beside the process's others.
+            let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) - since(Instant::now());
+            let _ = writeln!(f, "# epoch\t{unix:.6}");
             let _ = writeln!(f, "job\tlane\tthread\tlaunches\tforms\tunits\testimate\tqueued\tstart\tend\tok\tcpu\tphases");
             Some(std::sync::Arc::new(Mutex::new(f)))
         })

@@ -803,6 +803,12 @@ impl Retained {
     /// The part taken under program `key`, another program of the same cross part (`keys`): its rows are the cross
     /// program's, its inputs compared by digest (`cut`), and its documents answered only under the file-local
     /// program they were read under (`docs`).
+    /// Whether it keeps no derived relation's rows, in memory or in the store's frames: its part's first run, every
+    /// stratum derived again (`again::FIRST_RUN`), so a level driver would maintain nothing (decision 0736).
+    pub(in crate::code_rule_dsl) fn keeps_nothing(&self) -> bool {
+        self.rels.is_empty() && self.late.borrow().is_empty() && self.frames.as_ref().is_none_or(|f| f.derived.is_empty())
+    }
+
     pub(in crate::code_rule_dsl) fn rekeyed(mut self, key: [u8; 32]) -> Self {
         self.key = key;
         self
@@ -3238,6 +3244,8 @@ impl Retained {
         let whole: Vec<(&str, &Kept)> = derived.iter().copied()
             .filter(|rel| was.names.contains_key(*rel) && !cut.clean.contains(*rel) && !(unchanged.contains(*rel) && was.derived.contains_key(*rel)))
             .filter(|rel| !self.by_delta(was, rel, deltas))
+            // One handed off, or put as its last reader ended (its rows held to the run's end), has its digest.
+            .filter(|rel| !handed.contains_key(*rel))
             .filter_map(|rel| self.framed(rel).map(|k| (rel, k)))
             .collect();
         let mut made: HashMap<&str, u64> = {

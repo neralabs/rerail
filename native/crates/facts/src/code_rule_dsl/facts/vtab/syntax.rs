@@ -5301,6 +5301,8 @@ impl Batch {
             let dir = self.docs.dir().cast_mut();
             let (wants_field, wants_sibling) = (self.projection.wants("field"), self.projection.wants("next_sibling"));
             let (wants_spread, wants_end) = (self.projection.wants("spread"), self.projection.wants("end_point"));
+            // `op`'s names are made only where its program reads it (`names`): else it has no rows to read them for.
+            let wants_op = self.projection.wants("op");
             let mut at = [0u32; ROWS];
             let n = self.docs.len();
             let row32 = |v: usize| u32::try_from(v).expect("a view's rows past u32");
@@ -5332,7 +5334,7 @@ impl Batch {
                 // 0724 §3).
                 let (node_locs, tokens) = (own[4], if own[4] == 0 { 0 } else { nodes + c[4] });
                 let views: [usize; TAPE] = [
-                    own[0], own[1], own[2], own[0], own[0], node_locs, node_locs, node_locs, node_locs, own[0], own[0], own[0], c[9],
+                    own[0], own[1], own[2], own[0], own[0], node_locs, node_locs, node_locs, node_locs, own[0], own[0], own[0], if wants_op { c[9] } else { 0 },
                     tokens, tokens, tokens, tokens, 0, 0, c[11], own[0],
                     own[3], 0, 0, 0, 0, if wants_spread { c[5] } else { 0 }, if wants_end { nodes } else { 0 },
                 ];
@@ -7144,9 +7146,11 @@ impl Viewed {
             }
             _ => (None, 0),
         };
-        let mut i = 0;
+        let (mut i, rows) = (0, n);
+        // At most the document's `n` rows, as its first rows count them: `end_point` has a row a node only where its
+        // program reads it (each node's end made among its positions), and none otherwise.
         let mut each = |l: u32, x: u32, n: i64, up: i64, known: Known| {
-            if l < skip || only.is_some_and(|item| !p.ranks().is(item, x)) {
+            if i >= rows || l < skip || only.is_some_and(|item| !p.ranks().is(item, x)) {
                 return;
             }
             fill(i, l, x, n, up, known);

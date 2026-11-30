@@ -4474,8 +4474,12 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
     // A set head's relation as it lies (decision 0325 step 4): every row new (its relation had none before the run),
     // grown in its block round after round, each row with its round where the head keeps levels. Nothing copied.
     drop(own);
+    // What the rounds kept beside the heads' rows (a set head's dedup map and bitmap), done with: released beside the
+    // component, not on its thread (`device_rounds`' deltas).
+    let mut beside: Vec<(Option<super::keys::KeyMap>, Option<(Vector<u32>, u32)>)> = Vec::new();
     for &h in heads {
-        let Some(SetHead { part: Some(part), .. }) = sets.remove(&h) else { continue };
+        let Some(SetHead { part: Some(part), map, bits }) = sets.remove(&h) else { continue };
+        beside.push((map, bits));
         let n = part.len() as usize;
         if n == 0 {
             continue;
@@ -4520,6 +4524,8 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
         rep.distinct += had as u64;
         rep.placed += had as u64;
     }
+    beside.extend(sets.drain().map(|(_, s)| (s.map, s.bits)));
+    release_beside(beside);
     rep.decode_cpu += thread_cpu() - d0;
     rep.rounds = rounds as u32;
     rep.encode_cpu = (thread_cpu() - c0 - rep.wait_cpu - rep.decode_cpu).max(0.0);
@@ -5127,7 +5133,25 @@ fn device_rounds<'p>(seeds: &[(&'p Plan, &JoinRule, usize)], deltas: &[(&'p Plan
     lp.own.total.clear();
     lp.own.delta.clear();
     lp.own.sorts.clear();
+    // Its heads' deltas, done with: released beside the component, not on its thread, which a later stratum waits for
+    // (the cross part's chain runs through `flow0`'s: 114 of its fixpoint's 470 samples on a Mac were their pages and
+    // indexes given back here). No work reaches them now: every program's batch has finished.
+    release_beside(live.into_values().flat_map(|l| l.deltas).collect::<Vec<Part>>());
     Ok(())
+}
+
+/// Memory a recursive component is done with (its deltas, its set heads' maps), released on a thread of its own, not
+/// the component's, which the strata after it wait for: giving pages back is the OS's work, and it was a quarter of
+/// `flow0`'s fixpoint on a Mac (the cross part's chain ends with it). Not a pool's job: one spawned from a pool's
+/// thread goes on that thread's own queue, and it ran it at its next wait (30 of the fixpoint's 369 samples). A
+/// thread a component: a few hundred a run. Where no thread can be made, it is released here.
+fn release_beside<T: Send + 'static>(what: T) {
+    let what = std::sync::Mutex::new(Some(what));
+    let what = std::sync::Arc::new(what);
+    let theirs = what.clone();
+    if std::thread::Builder::new().name("rerail-release".into()).spawn(move || drop(theirs.lock().map(|mut w| w.take()))).is_err() {
+        drop(what.lock().map(|mut w| w.take()));
+    }
 }
 
 /// A program of rounds (`device_rounds`) encoded into `batch`: a lattice head's key map grown to its bound; the seed
@@ -5205,6 +5229,11 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
         Some((seeds, ssizes, ssums)) => Some(encode_round(seeds, None, side, None, heads, store, names, named, shared, lp, live, ssizes, ssums, logs, round, batch, kept)?),
         None => None,
     };
+    // The indexes the delta rules probe their inputs by, built here, before the rounds' first phase: a round's end
+    // jumps back to that phase, and an index a template's stage built in its own phases was built again each round
+    // (`flow0`'s inputs, 0.95 M rows: 13.4 M rows indexed over its 29 rounds, a third of its time, 2026-11-29). The
+    // templates' stages find them built in this batch (`Batch::index`).
+    inputs_first(deltas, batch, lp.rep);
     let first = batch.next_phase().map_err(e)?;
     let mut templates = Vec::new();
     for t in 0..2 {
@@ -5235,6 +5264,37 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
     }
     kept.rels.extend(lp.own.total.values().cloned());
     Ok((seeded, templates))
+}
+
+/// Builds into `batch` the index of each input `rules`' stages probe where it lies (`index_stages`' kinds: read in
+/// place, by its key columns), in the phases before the rounds'. One its stage cannot read is left to it, and refused
+/// there with why.
+fn inputs_first(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report) {
+    for (plan, _, _) in rules {
+        let mut probe = |rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32| {
+            if cols.is_empty() || walked_by(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) || !(read_in_place(rel) || filtered_in_place(rel, cols)) {
+                return;
+            }
+            drop(resident(rel, need, cols, mode, batch, rep));
+        };
+        for s in &plan.stages {
+            match &s.kind {
+                Kind::Atom { rel, cols, looks } => {
+                    probe(rel, &right_cols(&s.desc), cols, s.desc.mode);
+                    // Its one-row lookups' relations, each probed by its own keys (`Kind::Atom::looks`).
+                    for (r, bcols, b) in looks {
+                        probe(r, &right_cols(b), bcols, b.mode);
+                    }
+                }
+                Kind::Witness { rest, .. } => {
+                    for (r, bcols, b) in rest {
+                        probe(r, &right_cols(b), bcols, b.mode);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// A recursive relation in its block as the device claims its rows, at most `rows`.

@@ -102,7 +102,12 @@ pub fn set_tag(t: u32) -> u32 {
     TAG.with(|c| c.replace(t))
 }
 
-/// This thread's instructions and cycles retired so far.
+/// This thread's instructions and cycles retired so far; where a thread's counters cannot be read (Linux: perf's
+/// counters are a file descriptor a thread opens, and a read a system call), no instructions, and in place of cycles
+/// the nanoseconds of CPU time the thread has run (`CLOCK_THREAD_CPUTIME_ID`). A clock of the machine (arm64's
+/// `CNTVCT_EL0`) counted an item's time while another thread had its core: on a DGX Spark with the cross run's strata
+/// beside `flow0`, its rounds' items read 386 ms where perf sampled about 0.13 s of the join program in all
+/// (2026-11-30).
 #[inline]
 pub fn counts() -> [u64; 2] {
     #[cfg(target_os = "macos")]
@@ -115,7 +120,23 @@ pub fn counts() -> [u64; 2] {
         unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
         b
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            sec: i64,
+            nsec: i64,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(clock: i32, t: *mut Timespec) -> i32;
+        }
+        const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+        let mut t = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: fills the one timespec.
+        unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        [0, (t.sec as u64).wrapping_mul(1_000_000_000).wrapping_add(t.nsec as u64)]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         [0, 0]
     }

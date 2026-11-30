@@ -190,6 +190,9 @@ pub struct Report {
     /// The run's own record (decision 0441: what it met of its limits, the trees it decoded), where it was the
     /// outermost run.
     pub run: Option<crate::code_rule_dsl::logic::run::Record>,
+    /// The outputs as the run wrote them, one image whole, where the outermost run names a frame (`reuse::Naming`):
+    /// moved to it (`reuse::record`), not read back from the file (0.27 s of a cold run's end); none otherwise.
+    pub outputs_image: Option<Vec<u8>>,
 }
 
 /// The parts of a run's combined program that `changes` reads, and nothing else: whether it reads `declared_ret`,

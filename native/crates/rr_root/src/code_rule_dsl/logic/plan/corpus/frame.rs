@@ -50,16 +50,18 @@ pub fn named(key: &[u8; 32]) -> (String, [u8; 32]) {
 
 /// A run's frame: the leaves it read, its plans, its program's summary and its output image; or a command's: the
 /// leaves it read before its run (its rule files), and the run's frame (`then`).
+/// Its image is borrowed where the caller holds it (the run's outputs as written, the constants' rows), owned as
+/// read back (`get`): a put writes its words from where it lies.
 #[derive(Clone, Default)]
-pub struct Frame {
+pub struct Frame<'a> {
     pub reads: Vec<(String, String, String)>,
     pub plans: rerail_blocks::vector::Vector<[u8; 32]>,
     pub summary: Vec<u8>,
-    pub image: Vec<u8>,
+    pub image: std::borrow::Cow<'a, [u8]>,
     pub then: Option<[u8; 32]>,
 }
 
-impl Frame {
+impl Frame<'_> {
     /// The frame's facts, as kept.
     fn facts(&self) -> Facts {
         let s = |x: &str| Value::Str(x.to_owned().into());
@@ -86,14 +88,14 @@ impl Frame {
 }
 
 /// Keeps `frame` as the frame `key`, behind the run.
-pub fn put(store: &ContentStore, key: &[u8; 32], frame: &Frame) {
+pub fn put(store: &ContentStore, key: &[u8; 32], frame: &Frame<'_>) {
     let holder = HashKey::sha256(source_text(key).as_bytes()).sha256_bytes().expect("a sha256 key");
     let words = frame.image_words();
     ENTRIES.put_with(store, Entries::part(key), holder, Some(plan()), &frame.facts(), &[(IMAGE, &words)]);
 }
 
 /// The frame `key`, read where the store keeps it; `None` where it keeps none, or one that does not read.
-pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame> {
+pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame<'static>> {
     let (mut reads, mut plans, mut words) = (Vec::new(), Vec::new(), Vec::new());
     let (mut summary, mut size, mut then) = (None, None, None);
     let mut whole = true;
@@ -127,7 +129,7 @@ pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame> {
         return None;
     }
     image.truncate(size);
-    Some(Frame { reads: ordered(reads), plans: ordered(plans).into_iter().collect(), summary: summary?, image, then })
+    Some(Frame { reads: ordered(reads), plans: ordered(plans).into_iter().collect(), summary: summary?, image: image.into(), then })
 }
 
 /// Rows read with their places, in their relation's order.
@@ -148,7 +150,7 @@ mod tests {
             reads: vec![("k".into(), "p".into(), "d".into()), ("k2".into(), "p2".into(), "d2".into())],
             plans: rerail_blocks::vector![[3u8; 32], [4u8; 32]],
             summary: b"the summary".to_vec(),
-            image: (0..1003u32).map(|i| (i * 7 + 1) as u8).collect(),
+            image: (0..1003u32).map(|i| (i * 7 + 1) as u8).collect::<Vec<u8>>().into(),
             then: Some([5; 32]),
         };
         let key = [9u8; 32];

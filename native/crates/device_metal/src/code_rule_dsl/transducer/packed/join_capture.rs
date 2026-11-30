@@ -54,7 +54,7 @@ pub(in crate::code_rule_dsl) struct Config {
 
 impl Config {
     pub(in crate::code_rule_dsl) fn from_env() -> Option<Config> {
-        let set = crate::code_rule_dsl::logic::profile::machine::<Chosen>().0.lock().unwrap_or_else(|e| e.into_inner()).dir.clone();
+        let set = crate::code_rule_dsl::logic::profile::bound::<CaptureDir>().0;
         let dir = match set {
             Some(d) => d,
             None => PathBuf::from(std::env::var_os("RERAIL_JOIN_CAPTURE").filter(|d| !d.is_empty())?),
@@ -71,8 +71,6 @@ struct Chosen(std::sync::Mutex<ChosenState>);
 
 #[derive(Default)]
 struct ChosenState {
-    /// Where the machine's captures go, set by its caller (`capture_to`): `RERAIL_JOIN_CAPTURE` where none is.
-    dir: Option<PathBuf>,
     best: HashMap<String, (u64, u64)>,
     holds: HashMap<u64, usize>,
     blocks: std::collections::HashSet<u64>,
@@ -80,10 +78,19 @@ struct ChosenState {
     next: u64,
 }
 
-/// The machine's join launches captured under `dir` from its next batch on (`RERAIL_JOIN_CAPTURE`'s, set by a caller).
-pub fn capture_to(dir: PathBuf) {
+/// Where a run's captures go (`capture_to`), bound in its context: `RERAIL_JOIN_CAPTURE` where none is.
+#[derive(Clone, Default)]
+struct CaptureDir(Option<PathBuf>);
+
+/// The caller's join launches captured under `dir` from its next batch on (`RERAIL_JOIN_CAPTURE`'s, set by a caller),
+/// while the guard lives: bound in its run's context (its thread and the jobs taken there), not the machine's, which
+/// every run of the process shares. Set on the machine, a test's capture took every launch of the tests beside it,
+/// and kept taking them after it ended: their launches half written as it read them ("No such file or directory"),
+/// later ones refused (`BackendFailure`), a crash on Linux's CPU device.
+#[must_use = "the capture lasts while its guard lives"]
+pub fn capture_to(dir: PathBuf) -> crate::code_rule_dsl::logic::profile::Bound {
     crate::code_rule_dsl::logic::native::setfix::replay::capture_to(dir.clone());
-    crate::code_rule_dsl::logic::profile::machine::<Chosen>().0.lock().unwrap_or_else(|e| e.into_inner()).dir = Some(dir);
+    crate::code_rule_dsl::logic::profile::bind(CaptureDir(Some(dir)))
 }
 
 /// One region a launch reaches: its role, its memory, and where its bytes are kept.

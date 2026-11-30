@@ -961,7 +961,7 @@ use rerail_blocks::vector::Vector;
             db.execute("INSERT INTO a VALUES (?1, ?2)", [e, 300 + e]).unwrap();
         }
         let dir = std::env::temp_dir().join(format!("rerail-join-capture-{}", std::process::id()));
-        crate::code_rule_dsl::transducer::packed::join_capture::capture_to(dir.clone());
+        let capture = crate::code_rule_dsl::transducer::packed::join_capture::capture_to(dir.clone());
         let g = format!("t:x:{}:{}:i", hex("temp.g"), hex("c0"));
         let a = format!("t:x:{}:{}:ii", hex("temp.a"), hex("c0, c1"));
         // q(x, y) :- g(x), a(x, y).  q(y, z) :- q(x, z), a(x, y).
@@ -973,6 +973,8 @@ use rerail_blocks::vector::Vector;
         let r = super::take_report().expect("a device report");
         assert!(r.refused.is_none(), "on the device: {r:?}");
         super::super::close(&db, "captured").unwrap();
+        // The capture ends with its run: no launch after it is taken.
+        drop(capture);
         let waves: Vec<_> = std::fs::read_dir(dir.join("w")).expect("a capture's launches").map(|e| e.unwrap().path()).collect();
         assert!(!waves.is_empty(), "a launch captured");
         for w in &waves {
@@ -995,8 +997,11 @@ use rerail_blocks::vector::Vector;
         // The join lab's replay of each: its chain run through the join program's Rust apart from the engine, what it
         // leaves what the engine's launch left.
         for w in rerail_join_lab::Wave::all(&dir).unwrap() {
-            assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}", w.dir.display());
-            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}", w.dir.display());
+            let wave = std::fs::read_to_string(w.dir.join("wave.txt")).unwrap_or_default();
+            let regions: Vec<&str> = wave.lines().filter(|l| l.starts_with("unresolved_in ") || l.starts_with("region ")).collect();
+            assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}\n{}", w.dir.display(), regions.join("\n"));
+            let unbound: Vec<&str> = wave.lines().filter(|l| l.starts_with("unbound_in ")).collect();
+            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}\n{}", w.dir.display(), unbound.join("\n"));
             let mut l = w.load().unwrap();
             assert!(l.relocations > 0, "its addresses bound again");
             let ran = l.run();

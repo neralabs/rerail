@@ -2418,9 +2418,11 @@ impl<'a> Run<'a, '_> {
             return Err("no atoms (a SQL run)");
         }
         let f = self.fields();
+        // A lattice runs as any native stratum does (decision 0124: `native_stratum`, its relation folded by key in
+        // its own model), so it runs in a job when its producers end, not when the loop's walk reaches it (decision
+        // 0741). One that `native_stratum` declines goes back to the loop's thread, as any member does.
         for r in scc {
-            let why = if f.lattice(r) { "a lattice" }
-                else if f.native(r).is_some() { "a native operator" }
+            let why = if f.native(r).is_some() { "a native operator" }
                 else if f.request(r) { "a request answered" }
                 else if f.produced(r) { "an answer produced" }
                 else if f.has_facts(r) { "facts" }
@@ -3910,7 +3912,9 @@ impl<'a> Run<'a, '_> {
                 Ok(lattice) => lattice,
                 Err(e) => return Some(format!("a lattice relation ({r}): {e}")),
             };
-            if !lattice.finite() && l.widen.is_none() {
+            // Unbounded height matters only where the relation reaches itself: one no rule of its stratum reads back
+            // (a group's least, `first`) is one fold of its seeds, which ends (decision 0741).
+            if !lattice.finite() && l.widen.is_none() && cyclic.contains(r) {
                 return Some(format!("a lattice relation ({r}) of unbounded height without `widen`"));
             }
             if scc.iter().any(|g| f.gate(g) || f.request(g)) {
@@ -4039,10 +4043,14 @@ impl<'a> Run<'a, '_> {
         // component copies it. `RERAIL_COPY_VIEWS` derives it as before (to measure what the view saves). Only a stratum whose
         // program makes it a view (`written`): one whose other rules join relations empty this run (`cparam`: a
         // file-local export's copy and a cross-file rule) is derived, kept, and maintained.
+        // A lattice's rows are the input's folded by its keys: the input's own only where a key column is the input's
+        // column of at most one row a value (`Source::keys_rows`: `kind` by a node's id), else derived (decision
+        // 0741: `first(c, f, r) :- x(c, f, r)` held so kept every row of a group).
         if let ([rel], [r]) = (rels.as_slice(), rules.as_slice())
             && written == 1
             && gates.is_empty() && !asks && !facts
             && let Some((base, src, cols)) = self.input_view(*r)
+            && f.lattice_decl(rel).is_none_or(|l| cols.iter().take(l.keys as usize).any(|&k| src.keys_rows(k)))
         {
             // Held in place (decisions 0329, 0353): no row read, none copied. Its statistics are counted when a plan
             // first reads them (`InPlaceView`, `SourceView`), unless its base's are held.
@@ -7892,6 +7900,18 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Not in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
     let mut board = (issue::on() && native.contains("program") && !native.contains("here") && strata_kept.is_none() && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    // A timeline (dev, `RERAIL_TIMELINE`): whether the run's strata go to the scoreboard, and what kept them off it.
+    if super::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+        super::profile::timeline_mark(&format!(
+            "planner run: {} strata, board {} (issue {}, program {}, kept strata {}, maintaining {})",
+            sccs.len(),
+            if board.is_some() { "on" } else { "off" },
+            issue::on(),
+            native.contains("program"),
+            strata_kept.is_some(),
+            maintaining.is_some()
+        ));
+    }
     // Decision 0592: with strata issued ahead, a relation goes when its last reader to finish does.
     let mut reads_left = board.as_ref().filter(|_| release_finished()).map(|_| ReadsLeft::new(f0, &run_vs, &sccs, &by_stratum, &run.views));
     let mut early = Early::default();
