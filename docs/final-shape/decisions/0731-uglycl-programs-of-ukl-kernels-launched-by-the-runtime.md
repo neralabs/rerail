@@ -492,7 +492,7 @@ in 3.12, 2.92, 3.00 and 2.95 s with its trampolines and in 2.94, 2.96, 2.96 and 
 the define dropped by a switch for the measure): no difference. Its load and link take 0.24–0.31 s with `cudadevrt`
 or the stub. A CUDA compile time taken without the cache off may be a hit.
 
-Still open: OpenCL 2.x device enqueue (above).
+Still open: OpenCL 2.x device enqueue (above; built 2026-11-29, "OpenCL's device-side enqueue, built").
 
 ### The six red `setfix::device` tests (2026-11-29)
 
@@ -701,3 +701,34 @@ The probe (`opencl_devices_device_enqueue`) had read the wrong 2.0 constants (0x
 0x1050, 0x1051). The AMD PC's GPU, a Radeon 680M (`gfx1035`, OpenCL 2.0 AMD-APP 3652.0, OpenCL C 2.0): an on-device
 queue (properties 0x3: out of order, profiling), up to 8 MiB, one. The 3.0 capabilities query reads 0 there, as a
 2.0 driver answers none. The Intel PC lists no OpenCL GPU; the GB10's OpenCL is C 1.2 with none.
+
+### OpenCL's device-side enqueue, built (2026-11-29)
+
+0731's open item, OpenCL 2.x device enqueue, is built, framework-provided as CUDA's is (no caller changed):
+
+- **Device side** (`ukl_opencl_shim.h`, `__UKL_ENQUEUE`, under `UKL_HAS_DEVICE_ENQUEUE`). Beside each kernel,
+  `Name__ukl_enqueue`: one work-item, with the kernel's own arguments, the counts' buffer and word, and the group's
+  size. It reads the counts where the device wrote them and enqueues the kernel at exactly that grid on the device's
+  default queue (`enqueue_kernel(get_default_queue(), CLK_ENQUEUE_FLAGS_NO_WAIT, ndrange_3D(...), ^{ Name(...); })`),
+  with no counts, so the child's groups are the grid's. A parent completes once its children have, so the host
+  queue's next work waits for it: the shape of CUDA's tail launch.
+- **Host side** (`compute_kernel_opencl.rs`). At the device's opening, `on_device_queue` makes its default queue on
+  the device (`clCreateCommandQueueWithProperties`, `ON_DEVICE | ON_DEVICE_DEFAULT`, out of order) where it offers one:
+  OpenCL 2.x's on-device queue properties and at least one queue, or 3.0's `CL_DEVICE_QUEUE_SUPPORTED`; never with
+  emulated SIMD groups, whose kernels build as OpenCL C 1.2. The device then defines `UKL_HAS_DEVICE_ENQUEUE`, and
+  each function takes its trampoline beside it. `launch_indirect` launches the trampoline as one work-item where the
+  function has one and `RERAIL_INDIRECT` is not `redispatch`; else the re-dispatcher, as before. A kernel with
+  `__local` arguments has no trampoline (a child does not share its parent's group memory), and
+  `RERAIL_OPENCL_ENQUEUE=off` makes no queue.
+
+Checked:
+
+- `an_indirect_launch_is_enqueued_on_the_device_at_the_counts_grid` (rerail-device): counts of 3,000 groups of 32 under
+  a bound of 4,096; every work-item runs once, and the kernel's `get_num_groups(0)` is 3,000 where the device enqueues.
+  The AMD PC's Radeon 680M (OpenCL 2.0): enqueued, 3,000 groups. The GB10's OpenCL (C 1.2, no device queue):
+  re-dispatched, 1,536 groups.
+- `device_tests` with `RERAIL_GPU=opencl` on the Radeon: 10 of 10 pass by the enqueue, 10 of 10 by the
+  re-dispatcher.
+- The join program's measure on the Radeon did not run: the engine's test build there stops at `rerail-ukl`'s build
+  script, which the PC's Application Control policy blocks (os error 4551; the device crates' builds pass it). On
+  the way, `rerail-atoms` named `windows-sys` without depending on it; it does now.
