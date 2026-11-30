@@ -48,6 +48,7 @@ jobs:
           node scripts/dev/cursor-cloud/run-agent.mjs
           --repo "https://github.com/${{ github.repository }}"
           --ref "${{ github.sha }}"
+          --branch "${{ github.ref_name }}"
           --out "$RUNNER_TEMP/cursor-cloud"
 
       - name: Upload what the agent's VM recorded

@@ -38,7 +38,7 @@ const PROMPTS = [
   steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
 ];
 
-const { values } = parseArgs({ options: { repo: { type: "string" }, ref: { type: "string" }, out: { type: "string" }, model: { type: "string" } } });
+const { values } = parseArgs({ options: { repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" } } });
 const key = process.env.CURSOR_API_KEY;
 if (!key || !values.repo || !values.ref || !values.out) {
   console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --ref <sha> --out <dir> [--model <id>]");
@@ -91,16 +91,48 @@ async function downloadArtifacts(agentId) {
   console.log(`artifacts: ${items.length}`);
 }
 
+/** What the key reaches, saved for a create Cursor refuses: its identity, its repositories and its models. */
+async function diagnose() {
+  for (const [name, path] of [["me", "/v1/me"], ["repositories", "/v1/repositories"], ["models", "/v1/models"]]) {
+    const value = await call("GET", path).catch(error => ({ error: error.message }));
+    save(`api/${name}.json`, value);
+    console.log(`${path}: ${JSON.stringify(value).slice(0, 600)}`);
+  }
+}
+
+/**
+ * Creates the agent on the commit. Cursor answers a refused create with no reason (`[invalid_argument] Error`), so on
+ * a 400 this records what the key reaches and tries the branch the commit is the head of, then a named model: the
+ * first create Cursor takes is the run, and `created.json` says which.
+ */
+async function createAgent() {
+  const base = { prompt: { text: PROMPTS[0] }, autoCreatePR: false, name: `Rerail cloud CI ${values.ref.slice(0, 10)}` };
+  const model = values.model ? { model: { id: values.model } } : {};
+  const attempts = [
+    { label: "commit", body: { ...base, ...model, repos: [{ url: values.repo, startingRef: values.ref }] } },
+    ...(values.branch ? [{ label: "branch", body: { ...base, ...model, repos: [{ url: values.repo, startingRef: values.branch }] } }] : []),
+    { label: "branch and model", body: { ...base, model: { id: values.model || "composer-2" }, repos: [{ url: values.repo, startingRef: values.branch || values.ref }] } },
+  ];
+  const refused = [];
+  for (const { label, body } of attempts) {
+    try {
+      const created = await call("POST", "/v1/agents", body);
+      save("api/created.json", { attempt: label, refused, ...created });
+      return created;
+    } catch (error) {
+      refused.push({ attempt: label, error: error.message });
+      console.error(`create (${label}): ${error.message}`);
+      if (!/HTTP 400/u.test(error.message)) break;
+      if (refused.length === 1) await diagnose();
+    }
+  }
+  save("api/refused.json", refused);
+  throw new Error("Cursor refused every create; see api/refused.json and api/me.json, repositories.json, models.json");
+}
+
 const started = Date.now();
-const created = await call("POST", "/v1/agents", {
-  prompt: { text: PROMPTS[0] },
-  repos: [{ url: values.repo, startingRef: values.ref }],
-  autoCreatePR: false,
-  name: `Rerail cloud CI ${values.ref.slice(0, 10)}`,
-  ...(values.model === undefined || values.model === "" ? {} : { model: { id: values.model } }),
-});
+const created = await createAgent();
 const agentId = created.agent.id;
-save("api/created.json", created);
 console.log(`agent ${agentId}: ${created.agent.url}`);
 
 const runs = [];
