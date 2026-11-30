@@ -7,7 +7,7 @@
  * (`unsupportedRerailRule`).
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -55,9 +55,16 @@ export const storedRerailRuleSchema = z.strictObject({
 });
 export type StoredRerailRule = z.infer<typeof storedRerailRuleSchema>;
 
-/** Where the rules created by you in the database at `databaseFile` are written out; a database in memory has no folder. */
+/** The folder of this process's own, made once, for the rules of a database in memory, which has no folder. */
+let inMemoryParent: string | undefined;
+
+/**
+ * Where the rules created by you in the database at `databaseFile` are written out: beside it, or, for a database in
+ * memory, under a folder this process made for itself, never a shared one another user of the machine could own.
+ */
 export function createdRulesDirectory(databaseFile: string): string {
-  const parent = databaseFile === "" || databaseFile === ":memory:" ? join(tmpdir(), "rerail") : dirname(databaseFile);
+  const inMemory = databaseFile === "" || databaseFile === ":memory:";
+  const parent = inMemory ? (inMemoryParent ??= mkdtempSync(join(tmpdir(), "rerail-"))) : dirname(databaseFile);
   return join(parent, CREATED_RULES_FOLDER);
 }
 
