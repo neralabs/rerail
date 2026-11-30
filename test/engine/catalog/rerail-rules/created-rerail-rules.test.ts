@@ -19,6 +19,7 @@ import {
   type StoredRerailRule,
 } from "../../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
 import type { RerailDescription } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
+import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
 import { exportRulesDump, importRulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { getLibraryRule, libraryRuleDigest, listLibraryRules, quarantinedLibraryRules, storeLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
@@ -155,14 +156,14 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     if (!read.ok) throw new Error(read.reason);
     // The engine read a file of core's library for it, and the digest is over the stored text and lib/ alone: a
     // Rerail update that changes core's library leaves the rule approved.
-    expect(read.rule.includes.map(file => file.path)).toContain(join(coreRerailLibrary(), "python", "calls.rerail"));
+    expect(read.rule.includes.map(file => physicalPath(file.path))).toContain(join(coreRerailLibrary(), "python", "calls.rerail"));
     expect(libraryRuleDigest({ kind: "rerail", rule: read.rule })).toBe(storedDigest(withCore));
 
     const edited: StoredRerailRule = { ...withCore, files: { "lib/calls.rerail": `${withCore.files["lib/calls.rerail"]}// edited\n` } };
     const readEdited = readCreatedRerailRule(directory, edited);
     if (!readEdited.ok) throw new Error(readEdited.reason);
     expect(libraryRuleDigest({ kind: "rerail", rule: readEdited.rule })).toBe(storedDigest(edited));
-    expect(storedDigest(edited)).not.toBe(storedDigest(withCore));
+    expect(libraryRuleDigest({ kind: "rerail", rule: readEdited.rule })).not.toBe(libraryRuleDigest({ kind: "rerail", rule: read.rule }));
   });
 
   it("is refused from a rules dump whose files name a path outside its folder, and nothing is written", async () => {

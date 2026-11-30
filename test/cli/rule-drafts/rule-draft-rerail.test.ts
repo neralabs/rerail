@@ -359,7 +359,7 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     expect(await findingsOf(repo, "rr-sample-print-call-copy")).toEqual([{ policy: "rr-sample-print-call-copy", code: "P001", path: "main.py", line: 1 }]);
   });
 
-  it("is shown as the pack's file where the pack is added, with what saving an edit of it does", async () => {
+  it("starts from the pack's file, which rules show prints where the pack is added, with what saving an edit of it does", async () => {
     installSample();
     const repo = repository();
     setUpTestRepository(repo, { packs: ["rr-sample"] });
@@ -413,8 +413,7 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     try {
       const stored = getLibraryRule(database, "rr-sample-print-call-copy")!.document;
       if (stored.kind !== "rerail") throw new Error(`stored as ${stored.kind}`);
-      const included = stored.rule.includes.find(include => include.path.endsWith(join("lib", "sample-calls.rerail")));
-      expect(included === undefined ? undefined : readFileSync(included.path, "utf8")).toBe(lib);
+      expect(readFileSync(join(dirname(stored.rule.path), "lib", "sample-calls.rerail"), "utf8")).toBe(lib);
     } finally {
       database.$client.close();
     }

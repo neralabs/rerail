@@ -5,7 +5,7 @@
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, type Dirent, type Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
@@ -45,14 +45,12 @@ export function worktreeRulesDirectory(checkoutRoot: string): string {
 interface RuleFile {
   readonly name: string;
   readonly path: string;
-  /** Changes when the file is edited, replaced or becomes something other than a regular file. */
-  readonly stamp: string;
   readonly regular: boolean;
   readonly size: number;
 }
 
-/** A rule file's stamp: it changes when the file is edited, replaced or becomes something other than a regular file. */
-const ruleFileStamp = (info: Stats): string => `${info.mtimeMs}:${info.size}:${info.mode}`;
+/** A file's stamp: it changes when the file is edited, replaced or becomes something other than a regular file. */
+const fileStamp = (info: Stats): string => `${info.mtimeMs}:${info.size}:${info.mode}`;
 
 /** The names in the rules folder that the catalog reads, the `.json` and `.rerail` entries, in the order it reads them. */
 const ruleNames = (names: readonly string[]): string[] =>
@@ -70,7 +68,7 @@ function ruleFiles(checkoutRoot: string): readonly RuleFile[] | undefined {
     return ruleNames(readdirSync(directory)).map(name => {
       const path = join(directory, name);
       const info = lstatSync(path);
-      return { name, path, stamp: ruleFileStamp(info), regular: info.isFile(), size: info.size };
+      return { name, path, regular: info.isFile(), size: info.size };
     });
   } catch {
     return undefined;
@@ -78,16 +76,59 @@ function ruleFiles(checkoutRoot: string): readonly RuleFile[] | undefined {
 }
 
 /**
- * The checkout's rule files by name and stamp, as {@link worktreeRuleCatalog} reads them, read without blocking: it
- * changes exactly when that catalog would read the rules again. Empty when there is no rules folder.
+ * Each entry in the rules folder `directory` and below it, by its path relative to `directory` in `/` form, with its
+ * stamp; `folder` is the subfolder walked. A `.rerail` rule includes files from beside it (`lib/`), and one it includes
+ * that is missing leaves it out without naming the file, so every entry is stamped, not only the rule files: adding,
+ * changing or removing any of them reads the rules again. A symbolic link is stamped, never followed.
+ */
+function folderStamps(directory: string, folder = ""): string[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(join(directory, folder), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.sort((a, b) => compareDeterministicStrings(a.name, b.name)).flatMap(entry => {
+    const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
+    if (entry.isDirectory()) return folderStamps(directory, path);
+    try {
+      return [`${path}\0${fileStamp(lstatSync(join(directory, path)))}`];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** {@link folderStamps}, read without blocking. */
+async function folderStampsAsync(directory: string, folder = ""): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(join(directory, folder), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const stamps = await Promise.all(entries.sort((a, b) => compareDeterministicStrings(a.name, b.name)).map(async entry => {
+    const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
+    if (entry.isDirectory()) return folderStampsAsync(directory, path);
+    try {
+      return [`${path}\0${fileStamp(await lstat(join(directory, path)))}`];
+    } catch {
+      return [];
+    }
+  }));
+  return stamps.flat();
+}
+
+/**
+ * Each entry in the checkout's rules folder and below it by path and stamp ({@link folderStamps}), as
+ * {@link worktreeRuleCatalog} reads them, read without blocking: it changes when that catalog would read the rules
+ * again, but for an edit of core's library, which only a Rerail update makes. Empty when there is no rules folder.
  */
 export async function worktreeRulesStamp(checkoutRoot: string): Promise<string> {
   const directory = worktreeRulesDirectory(checkoutRoot);
   try {
     if (!(await lstat(join(checkoutRoot, ".rerail"))).isDirectory() || !(await lstat(directory)).isDirectory()) return "";
-    const names = ruleNames(await readdir(directory));
-    const stamps = await Promise.all(names.map(async name => `${name}\0${ruleFileStamp(await lstat(join(directory, name)))}`));
-    return stamps.join("\n");
+    return (await folderStampsAsync(directory)).join("\n");
   } catch {
     return "";
   }
@@ -267,8 +308,9 @@ function withWorktreePack(installed: RuleCatalog, loaded: LoadedRulePack | undef
 const worktreeCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
 
 /**
- * A stamp of the files the checkout's `.rerail` rules include (its own `lib/` beside them, and core's library), which
- * the folder's stamp does not see: the `.rerail` runner reads them from disk, so an edit to one reads the rules again.
+ * A stamp of the files the checkout's loaded `.rerail` rules include (its own `lib/` beside them, and core's library):
+ * the `.rerail` runner reads them from disk, so an edit to one reads the rules again. The folder's stamp sees every file
+ * in the folder and below it ({@link folderStamps}), not core's library.
  */
 function includesStamp(catalog: RuleCatalog): string {
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
@@ -278,7 +320,7 @@ function includesStamp(catalog: RuleCatalog): string {
     return document?.kind === "rerail" ? document.rule.includes.map(file => file.path) : [];
   }).map(path => {
     try {
-      return `${path}\0${ruleFileStamp(lstatSync(path))}`;
+      return `${path}\0${fileStamp(lstatSync(path))}`;
     } catch {
       return `${path}\0`;
     }
@@ -288,7 +330,7 @@ function includesStamp(catalog: RuleCatalog): string {
 /**
  * The catalog of the checkout whose top level is `checkoutRoot`: `installed` plus the checkout's own rules
  * (`.rerail/rules`), or `installed` itself when the checkout has no such folder. The same object is returned until
- * `installed` or a file in the folder changes, so what is derived from a catalog (configured rules) is reused.
+ * `installed` or a file in the folder or below it changes, so what is derived from a catalog (configured rules) is reused.
  */
 export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept): RuleCatalog {
   const files = ruleFiles(checkoutRoot);
@@ -296,10 +338,11 @@ export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string
     worktreeCatalogs.delete(checkoutRoot);
     return installed;
   }
-  const folderStamp = files.map(file => `${file.name}\0${file.stamp}`).join("\n");
+  const directory = worktreeRulesDirectory(checkoutRoot);
+  const folderStamp = folderStamps(directory).join("\n");
   const cached = worktreeCatalogs.get(checkoutRoot);
   if (cached !== undefined && cached.installed === installed && cached.stamp === `${folderStamp}\n${includesStamp(cached.catalog)}`) return cached.catalog;
-  const { loaded, skipped } = readWorktreePack(installed, worktreeRulesDirectory(checkoutRoot), files, describe);
+  const { loaded, skipped } = readWorktreePack(installed, directory, files, describe);
   const catalog = withWorktreePack(installed, loaded, skipped);
   worktreeCatalogs.set(checkoutRoot, { installed, stamp: `${folderStamp}\n${includesStamp(catalog)}`, catalog });
   return catalog;

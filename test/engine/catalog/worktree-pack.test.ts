@@ -1,6 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CheckoutOwners } from "../../../src/engine/catalog/checkout-owner.js";
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
@@ -182,6 +182,46 @@ describe("a worktree's own rules", () => {
 
     writeFileSync(join(directory, "lib", "extra.rerail"), ".decl extra_unused(n: node)\n// edited\n");
     expect(worktreeRuleCatalog(installed, root)).not.toBe(first);
+  });
+
+  // In lib/, or directly beside the rule under a name the folder does not read as a rule.
+  it.each(["lib/extra.rerail", "extra.dl"])("load a rule written in .rerail again once %s, which it includes and was missing, is back", { timeout: CHILD_TIMEOUT }, async included => {
+    const root = await realpath(await temporaryDirectory());
+    const installed = testBundle();
+    const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print").replace(".violation", `#include "${included}"\n.violation`) });
+    const extra = join(directory, ...included.split("/"));
+    mkdirSync(dirname(extra), { recursive: true });
+    writeFileSync(extra, ".decl extra_unused(n: node)\n");
+    const ruleIds = (catalog: RuleCatalog) => catalog.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id) ?? [];
+    expect(ruleIds(worktreeRuleCatalog(installed, root))).toEqual(["worktree-no-print"]);
+
+    rmSync(extra);
+    const missing = worktreeRuleCatalog(installed, root);
+    expect(ruleIds(missing)).toEqual([]);
+    expect(missing.skipped.map(entry => entry.path)).toEqual([join(directory, "local.rerail")]);
+
+    // No rule file changed, and the rule left out names no file it includes: the restored file is what moves.
+    writeFileSync(extra, ".decl extra_unused(n: node)\n");
+    expect(ruleIds(worktreeRuleCatalog(installed, root))).toEqual(["worktree-no-print"]);
+  });
+
+  it("move the stamp the change stream reads when a file in a subfolder of the rules folder is added, changed or removed", async () => {
+    const root = await realpath(await temporaryDirectory());
+    const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print") });
+    const before = await worktreeRulesStamp(root);
+
+    mkdirSync(join(directory, "lib"));
+    writeFileSync(join(directory, "lib", "extra.rerail"), ".decl extra_unused(n: node)\n");
+    const added = await worktreeRulesStamp(root);
+    expect(added).not.toBe(before);
+
+    // A size of its own, so the stamp moves however coarse the file system's times are.
+    writeFileSync(join(directory, "lib", "extra.rerail"), ".decl extra_unused(n: node)\n// edited\n");
+    const edited = await worktreeRulesStamp(root);
+    expect(edited).not.toBe(added);
+
+    rmSync(join(directory, "lib", "extra.rerail"));
+    expect(await worktreeRulesStamp(root)).not.toBe(edited);
   });
 
   it("are present in their checkout for the whole checkout without an attachment, follow its settings, and nowhere else", async () => {
