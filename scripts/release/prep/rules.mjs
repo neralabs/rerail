@@ -20,6 +20,17 @@ export function withWatermark(body, sha) {
   return WATERMARK.test(body) ? body.replace(WATERMARK, () => marker) : `${body}\n\n${marker}`;
 }
 
+const STABLE_MARK = /<!-- release-prep-stable: ([^ ]+) -->/u;
+
+/** The stable core version a prep pull request description says the last run saw, or null with no marker. */
+export const readStableMark = (body) => body.match(STABLE_MARK)?.[1] ?? null;
+
+/** `body` with its stable marker set to `version`: replaced where it is, appended where it is not. */
+export function withStableMark(body, version) {
+  const marker = `<!-- release-prep-stable: ${version} -->`;
+  return STABLE_MARK.test(body) ? body.replace(STABLE_MARK, () => marker) : `${body}\n\n${marker}`;
+}
+
 /**
  * The pull requests merged in `git log --first-parent --format=%H%x09%s` output. A subject ending in ` (#N)` is the
  * squash merge of pull request N; any other commit is skipped.

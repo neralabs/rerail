@@ -3,7 +3,8 @@
 // and the paths and package.json keys the agent may edit.
 
 import { describe, expect, it } from "vitest";
-import { mergedPullRequests, packageJsonRefusal, PREP_BRANCH, prepPathRefusal, prepTitle, readWatermark, RELEASE_BRANCH, runKind, withWatermark } from "../../scripts/release/prep/rules.mjs";
+import { planRun } from "../../scripts/release/prep/plan.mjs";
+import { mergedPullRequests, packageJsonRefusal, PREP_BRANCH, prepPathRefusal, prepTitle, readStableMark, readWatermark, RELEASE_BRANCH, runKind, withStableMark, withWatermark } from "../../scripts/release/prep/rules.mjs";
 
 describe("watermark", () => {
   it("reads and rewrites the marker", () => {
@@ -71,3 +72,62 @@ describe("packageJsonRefusal", () => {
 });
 
 it("titles the PR by version", () => expect(prepTitle("0.2.3")).toBe("Release prep: 0.2.3"));
+
+describe("stable mark", () => {
+  it("reads and rewrites the marker, keeping one", () => {
+    expect(readStableMark("text\n<!-- release-prep-stable: 0.2.1 -->")).toBe("0.2.1");
+    expect(readStableMark("no marker")).toBeNull();
+    expect(readStableMark(withStableMark(withStableMark("x", "0.2.1"), "0.3.0-rc.1"))).toBe("0.3.0-rc.1");
+    expect(withStableMark(withStableMark("x", "0.2.1"), "0.2.2").match(/release-prep-stable/g)).toHaveLength(1);
+  });
+
+  it("writes the version as it is, whatever it holds", () => {
+    expect(withStableMark(withStableMark("x", "0.2.1"), "$&$1")).toContain("stable: $&$1 -->");
+  });
+
+  it("is independent of the watermark", () => {
+    const body = withStableMark(withWatermark("x", "a".repeat(40)), "0.2.1");
+    expect(readWatermark(body)).toBe("a".repeat(40));
+    expect(readStableMark(body)).toBe("0.2.1");
+  });
+});
+
+describe("planRun", () => {
+  const log = `${"1".repeat(40)}\tRules: a fix (#1201)`;
+  const heads = new Map([[1201, "ggiangi/a"]]);
+  const base = { watermark: "0".repeat(40), head: "1".repeat(40), log, heads, full: false, stable: "0.2.1", lastStable: "0.2.1", conflicts: [] };
+
+  it("lists the PRs since the watermark", () => {
+    expect(planRun(base)).toMatchObject({ kind: "incremental", prs: [1201], since: "0".repeat(40), stable: "0.2.1", conflicts: [] });
+  });
+
+  it("is full when stable moved since the last run", () => {
+    expect(planRun({ ...base, head: "0".repeat(40), log: "", heads: new Map(), stable: "0.2.3" }).kind).toBe("full");
+  });
+
+  it("is full with no watermark yet", () => {
+    expect(planRun({ ...base, watermark: null, lastStable: null }).kind).toBe("full");
+  });
+
+  it("is full when asked", () => {
+    expect(planRun({ ...base, log: "", heads: new Map(), full: true }).kind).toBe("full");
+  });
+
+  it("is full when the last stable is unknown", () => {
+    expect(planRun({ ...base, lastStable: null }).kind).toBe("full");
+  });
+
+  it("skips when only the prep and Release pull requests merged", () => {
+    const both = `${log}\n${"2".repeat(40)}\tRelease (#1202)\n${"3".repeat(40)}\tPrep (#1203)`;
+    const result = planRun({ ...base, log: both, heads: new Map([[1201, PREP_BRANCH], [1202, RELEASE_BRANCH], [1203, PREP_BRANCH]]) });
+    expect(result).toMatchObject({ kind: "skip", prs: [] });
+  });
+
+  it("stops on a merge conflict, naming the files", () => {
+    expect(planRun({ ...base, conflicts: ["docs/release.md"] })).toMatchObject({ kind: "conflict", conflicts: ["docs/release.md"] });
+  });
+
+  it("does not report a conflict for a run that skips", () => {
+    expect(planRun({ ...base, log: "", heads: new Map(), conflicts: ["docs/release.md"] }).kind).toBe("skip");
+  });
+});
