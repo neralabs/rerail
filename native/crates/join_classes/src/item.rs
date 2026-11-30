@@ -12,7 +12,7 @@
 //! - grow (`grow`): the class runs straight into its last table's room, the rows past it counted, and the round's gate
 //!   holds its count to that room, as it holds a stage's.
 
-use crate::class::{Desc, Form, SLOTS, WITNESS_MOST};
+use crate::class::{Desc, Form, SLOTS};
 use crate::few::Few;
 use crate::parts::{Out, STEPS_MOST};
 use crate::view::BoundStage;
@@ -42,8 +42,7 @@ unsafe fn run(p: *const u8, out: impl FnOnce(&[usize]) -> Out, x: Option<TextAre
     // SAFETY: the caller's.
     let c = unsafe { records(p) }.expect("a class job's records");
     let out = out(&c.slots);
-    let descs = c.descs();
-    let descs = &descs[..];
+    let descs = &c.descs[..];
     // A fit was checked when the job was encoded (`class::fits`): parts that do not fit now are a fault.
     let mut parts = Few::new();
     crate::class::parts_in(descs, c.atoms, c.cache, &c.slots, x, &mut parts).unwrap_or_else(|e| panic!("a class job's parts: {e}"));
@@ -134,28 +133,15 @@ pub const AUTO: u64 = 16;
 pub const NO_COUNTER: u64 = u64::MAX;
 pub const NO_CACHE: u64 = u64::MAX;
 
-/// One stage of a class job, as its records hold it.
-pub struct Rec<'a> {
-    pub flags: u64,
-    pub index: usize,
-    /// Its stage's record, where the job's parameters hold it.
-    pub stage: &'a Stage,
-    pub r: *const u8,
-    pub rf: *const u8,
-    pub cache_id: Option<u32>,
-    pub auto: Option<(*const u8, [u32; 4])>,
-    pub witness: Few<(&'a Stage, *const u8, *const u8), WITNESS_MOST>,
-}
-
-/// A class job's records: what its text parts read, its rows' slots, its stages' tables and counters, its stages,
-/// each record where the job's parameters hold it (nothing on the heap).
+/// A class job's records: what its text parts read, its rows' slots, its stages' tables and counters, and its stages'
+/// descriptions (`Desc`), each its record where the job's parameters hold it (nothing on the heap, nothing copied).
 pub struct Captured<'a> {
     pub atoms: *const u8,
     pub cache: *const u8,
     pub slots: Few<usize, SLOTS>,
     pub io: Few<(usize, usize), STEPS_MOST>,
     pub counter: Few<Option<usize>, STEPS_MOST>,
-    pub stages: Few<Rec<'a>, STEPS_MOST>,
+    pub descs: Few<Desc<'a>, STEPS_MOST>,
 }
 
 /// The records after a class job's `ClassP` at `p` (its parameters): none where they are not a class job's.
@@ -179,7 +165,7 @@ pub unsafe fn records<'a>(p: *const u8) -> Option<Captured<'a>> {
     let ns = next(&mut at) as usize;
     let io: Few<(usize, usize), STEPS_MOST> = (0..ns).map(|_| (next(&mut at) as usize, next(&mut at) as usize)).collect();
     let counter: Few<Option<usize>, STEPS_MOST> = (0..ns).map(|_| Some(next(&mut at)).filter(|&c| c != NO_COUNTER).map(|c| c as usize)).collect();
-    let mut stages = Few::new();
+    let mut descs = Few::new();
     // SAFETY: as above: a record after its words.
     let stage = |at: &mut *const u64| unsafe {
         let s = &*at.cast::<Stage>();
@@ -195,12 +181,25 @@ pub unsafe fn records<'a>(p: *const u8) -> Option<Captured<'a>> {
         let mut witness = Few::new();
         for _ in 0..nw {
             let (wr, wf) = (next(&mut at) as *const u8, next(&mut at) as *const u8);
-            witness.push((stage(&mut at), wr, wf));
+            witness.push(BoundStage { stage: stage(&mut at), r: wr, rf: wf });
         }
-        let auto = (!auto.is_null()).then_some((auto, [a01[0], a01[1], a23[0], a23[1]]));
-        stages.push(Rec { flags, index, stage: s, r, rf, cache_id: (cache != NO_CACHE).then_some(cache as u32), auto, witness });
+        let form = if flags & PASS != 0 {
+            Form::Pass
+        } else if flags & MAP != 0 {
+            Form::Map
+        } else {
+            Form::Stage
+        };
+        // SAFETY: its descriptor, at `r_at` in its block, which the job reaches.
+        let rel: Option<&Relation> = (flags & WHOLE != 0 && !r.is_null()).then(|| unsafe { &*(r.add(s.r_at as usize) as *const Relation) });
+        let view = (flags & VIEW != 0).then_some(BoundStage { stage: s, r, rf });
+        let mut d = crate::desc!(s, rel, index, form, view);
+        d.cache_id = (cache != NO_CACHE).then_some(cache as u32);
+        d.auto = (!auto.is_null()).then_some((auto, [a01[0], a01[1], a23[0], a23[1]]));
+        d.witness = witness;
+        descs.push(d);
     }
-    Some(Captured { atoms, cache, slots, io, counter, stages })
+    Some(Captured { atoms, cache, slots, io, counter, descs })
 }
 
 /// A class job's records' words: its head (`atoms`, `cache` the addresses its text parts read, 0 for none; its slots,
@@ -224,33 +223,6 @@ pub fn stage_words(flags: u64, index: u64, r: u64, rf: u64, cache: Option<u32>, 
     [flags, index, r, rf, cache.map_or(NO_CACHE, u64::from), a, pair(n[0], n[1]), pair(n[2], n[3]), witnesses as u64]
 }
 
-impl<'a> Captured<'a> {
-    /// Its stages' descriptions, as the engine's run makes them (`setfix::device::Run::descs`): each its record where
-    /// it lies.
-    pub fn descs(&self) -> Few<Desc<'a>, STEPS_MOST> {
-        self.stages
-            .iter()
-            .map(|r| {
-                let form = if r.flags & PASS != 0 {
-                    Form::Pass
-                } else if r.flags & MAP != 0 {
-                    Form::Map
-                } else {
-                    Form::Stage
-                };
-                // SAFETY: its descriptor, at `r_at` in its block, which the job reaches.
-                let rel: Option<&Relation> = (r.flags & WHOLE != 0 && !r.r.is_null()).then(|| unsafe { &*(r.r.add(r.stage.r_at as usize) as *const Relation) });
-                let view = (r.flags & VIEW != 0).then_some(BoundStage { stage: r.stage, r: r.r, rf: r.rf });
-                let mut d = crate::desc!(r.stage, rel, r.index, form, view);
-                d.cache_id = r.cache_id;
-                d.auto = r.auto;
-                d.witness = r.witness.iter().map(|&(stage, r, rf)| BoundStage { stage, r, rf }).collect();
-                d
-            })
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,7 +242,7 @@ mod tests {
         words(&mut p, &head_words(0x7000, 0x8000, &[3, 5], &[(0, 1), (1, 2)], &[None, Some(7)]));
         words(&mut p, &stage_words(VIEW | PASS, 0, 0x1000, 0, None, None, 0));
         p.extend(stage(1));
-        words(&mut p, &stage_words(WHOLE | AUTO, 2, 0x2000, 0x3000, Some(9), Some((0x5000, [1, 2, 3, 4])), 1));
+        words(&mut p, &stage_words(VIEW | AUTO, 2, 0x2000, 0x3000, Some(9), Some((0x5000, [1, 2, 3, 4])), 1));
         p.extend(stage(2));
         words(&mut p, &[0x4000, 0]);
         p.extend(stage(3));
@@ -284,14 +256,15 @@ mod tests {
         assert_eq!(c.slots[..], [3, 5]);
         assert_eq!(c.io[..], [(0, 1), (1, 2)]);
         assert_eq!(c.counter[..], [None, Some(7)]);
-        assert_eq!(c.stages.len(), 2);
-        let (a, b) = (&c.stages[0], &c.stages[1]);
-        assert_eq!((a.flags, a.index, a.r as usize, a.rf as usize, a.cache_id, a.auto.is_none(), a.witness.len()), (VIEW | PASS, 0, 0x1000, 0, None, true, 0));
-        assert_eq!((b.flags, b.index, b.r as usize, b.rf as usize, b.cache_id, b.witness.len()), (WHOLE | AUTO, 2, 0x2000, 0x3000, Some(9), 1));
+        assert_eq!(c.descs.len(), 2);
+        let (a, b) = (&c.descs[0], &c.descs[1]);
+        let (va, vb) = (a.view.expect("a view's"), b.view.expect("a view's"));
+        assert_eq!((a.form, a.index, va.r as usize, va.rf as usize, a.cache_id, a.auto.is_none(), a.witness.len(), a.rel.is_none()), (Form::Pass, 0, 0x1000, 0, None, true, 0, true));
+        assert_eq!((b.form, b.index, vb.r as usize, vb.rf as usize, b.cache_id, b.witness.len()), (Form::Stage, 2, 0x2000, 0x3000, Some(9), 1));
         assert_eq!(b.auto.map(|(a, n)| (a as usize, n)), Some((0x5000, [1, 2, 3, 4])));
         let first = |s: &Stage| unsafe { *std::ptr::from_ref(s).cast::<u8>() };
-        assert_eq!((first(a.stage), first(b.stage), first(b.witness[0].0)), (1, 2, 3));
-        assert_eq!((b.witness[0].1 as usize, b.witness[0].2 as usize), (0x4000, 0));
+        assert_eq!((first(a.s), first(b.s), first(b.witness[0].stage)), (1, 2, 3));
+        assert_eq!((b.witness[0].r as usize, b.witness[0].rf as usize), (0x4000, 0));
     }
 
     /// Parameters with no records (not a class job's) have none.

@@ -48,12 +48,12 @@ pub const PASSED: usize = 17;
 
 /// A part's counters, all 0: its matches, then each of `prog`'s passed counts.
 fn counters(prog: &RowProg) -> core::cell::RefCell<Few<u64, PASSED>> {
-    core::cell::RefCell::new((0..=prog.passed.len()).map(|_| 0).collect())
+    core::cell::RefCell::new((0..=prog.npassed()).map(|_| 0).collect())
 }
 
 impl<'a, D: Site> ScanSetup<'a, D> {
     pub fn new(rel: D::Rel<'a>, cols: &[usize], prog: RowProg<'a>) -> Self {
-        let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
+        let plain = prog.is_plain().then(|| prog.binds().iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (cols[c], slot),
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
@@ -61,10 +61,10 @@ impl<'a, D: Site> ScanSetup<'a, D> {
         ScanSetup { rel, cols: Few::of(cols), prog, plain, passed }
     }
 
-    /// A scan of `rel`'s columns `binds`, each `(column, slot)`, and nothing else.
-    pub fn binding(rel: D::Rel<'a>, binds: &[(usize, usize)]) -> Self {
-        let prog = RowProg { binds: binds.iter().enumerate().map(|(i, &(_, slot))| (Bind::Read(Read { src: Src::Col(i), doc: false }), slot)).collect(), ..RowProg::default() };
-        ScanSetup::new(rel, &binds.iter().map(|b| b.0).collect::<Few<usize, SCAN_COLS>>(), prog)
+    /// A scan of `rel` by a record of binds alone (`rowprog::plain_record`'s), and nothing else.
+    pub fn binding(rel: D::Rel<'a>, rec: &'a rerail_ukl_rust::join_program::Stage) -> Self {
+        let (cols, prog) = crate::class::record_prog(rec, &[]).expect("a record of binds");
+        ScanSetup::new(rel, &cols, prog)
     }
 }
 
@@ -154,11 +154,12 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
                 }
                 s.prog.filter(&r, len, &mut keep, &mut s.passed.borrow_mut());
                 c.live = keep;
+                let binds = s.prog.binds();
                 for (k, &w) in keep.iter().enumerate().take(len.div_ceil(64)) {
                     let mut w = w;
                     while w != 0 {
                         let j = k * 64 + w.trailing_zeros() as usize;
-                        s.prog.bind(&r, j, |slot, v| c.cols[slot][j] = v);
+                        s.prog.bind(&binds, &r, j, |slot, v| c.cols[slot][j] = v);
                         w &= w - 1;
                     }
                 }
@@ -265,22 +266,23 @@ impl<const S: usize> Step<S> for Filter {
         let n = at.len();
         let mut keep = [0u64; BATCH / 64];
         crate::rowprog::set_first(&mut keep, n);
-        let mut binds = [(0usize, 0i64); 16];
+        let mut binds = [(0usize, 0i64); 17];
         {
             let r = Live { c, at: &at[..n] };
             s.prog.filter(&r, n, &mut keep, &mut s.passed.borrow_mut());
         }
         // Its live rows less those it drops; its binds of those it keeps, in place.
         let mut live = [0u64; WORDS];
+        let pb = s.prog.binds();
         for j in 0..n {
             if keep[j / 64] >> (j % 64) & 1 == 0 {
                 continue;
             }
             let row = at[j] as usize;
             live[row / 64] |= 1 << (row % 64);
-            if !s.prog.binds.is_empty() {
+            if !pb.is_empty() {
                 let mut m = 0;
-                s.prog.bind(&Live { c, at: &at[..n] }, j, |slot, v| {
+                s.prog.bind(&pb, &Live { c, at: &at[..n] }, j, |slot, v| {
                     binds[m] = (slot, v);
                     m += 1;
                 });
@@ -692,7 +694,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     pub fn new(rel: D::Rel<'a>, order: D::Order<'a>, keys: &[(Val, usize)], cols: &[usize], prog: RowProg<'a>) -> Self {
         assert!(keys.len() <= KEYS, "a probe of {} keys, past its room's {KEYS}", keys.len());
         let all = keys.iter().map(|k| k.1).chain(cols.iter().copied()).collect();
-        let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
+        let plain = prog.is_plain().then(|| prog.binds().iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (c, slot),
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
@@ -700,11 +702,12 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         ProbeSetup { rel, order, keys: Few::of(keys), prog, carry: (0..S).collect(), all, plain, passed }
     }
 
-    /// A probe of `rel` by its order `order`, its matches' columns `binds` each `(column, slot)`, and nothing else.
-    pub fn binding(rel: D::Rel<'a>, order: D::Order<'a>, keys: &[(Val, usize)], binds: &[(usize, usize)]) -> Self {
-        let nk = keys.len();
-        let prog = RowProg { binds: binds.iter().enumerate().map(|(i, &(_, slot))| (Bind::Read(Read { src: Src::Col(nk + i), doc: false }), slot)).collect(), ..RowProg::default() };
-        ProbeSetup::new(rel, order, keys, &binds.iter().map(|b| b.0).collect::<Few<usize, SCAN_COLS>>(), prog)
+    /// A probe of `rel` by its order `order`, its matches bound by a record of binds alone (`rowprog::plain_record`'s),
+    /// and nothing else.
+    pub fn binding(rel: D::Rel<'a>, order: D::Order<'a>, keys: &[(Val, usize)], rec: &'a rerail_ukl_rust::join_program::Stage) -> Self {
+        let keyed: Few<usize, KEYS> = keys.iter().map(|k| k.1).collect();
+        let (cols, prog) = crate::class::record_prog(rec, &keyed).expect("a record of binds");
+        ProbeSetup::new(rel, order, keys, &cols, prog)
     }
 
     /// It, its matches carrying only `slots` of their rows (those bound before it: the rest are bound after, or
@@ -772,7 +775,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         let mut found = [0u64; WORDS];
         let ProbeRoom { pairs, kv, .. } = room;
         pairs.clear();
-        let tested = !self.prog.tests.is_empty() || self.prog.range.is_some();
+        let tested = self.prog.ntests() > 0 || self.prog.range().is_some();
         {
             let c: &Chunk<S> = c;
             let mut mark = |pairs: &mut Pairs| {
@@ -856,10 +859,11 @@ pub(crate) fn give<M: Cols, const S: usize, N: FnMut(&mut Chunk<S>)>(carry: &[us
             }
             None => {
                 let ms = Matches { c, pairs: p, m };
-                let mut vals = [(0usize, 0i64); 16];
+                let mut vals = [(0usize, 0i64); 17];
+                let pb = prog.binds();
                 for j in 0..take {
                     let mut n = 0;
-                    prog.bind(&ms, j, |slot: usize, v: i64| {
+                    prog.bind(&pb, &ms, j, |slot: usize, v: i64| {
                         vals[n] = (slot, v);
                         n += 1;
                     });
@@ -974,7 +978,7 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
         for &r in &at[..n] {
             acc[r as usize].write([0; 4]);
         }
-        let tested = !p.prog.tests.is_empty() || p.prog.range.is_some();
+        let tested = p.prog.ntests() > 0 || p.prog.range().is_some();
         {
             let c: &Chunk<S> = c;
             let mut fold = |pairs: &mut Pairs| {
@@ -1201,7 +1205,8 @@ mod tests {
         let n = 5_000;
         let r = rel(&block, n);
         let (_t, out) = table(2, 1 << 14);
-        let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
+        let rec = crate::rowprog::plain_record(&[(0, 0), (1, 1), (2, 2)], &[]);
+        let scan = ScanSetup::binding(r, &rec);
         let eq = CmpSetup { op: Op::Eq, a: 1, b: Err(3) };
         let lt = CmpSetup { op: Op::Lt, a: 2, b: Ok(1) };
         let emit = EmitSetup { slots: Few::of(&[0, 2]), out: &out };
@@ -1220,7 +1225,8 @@ mod tests {
         let block = Block::anon(kind::FACTS, 16 << 20);
         let n = 5_000;
         let r = rel(&block, n);
-        let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
+        let rec = crate::rowprog::plain_record(&[(0, 0), (1, 1), (2, 2)], &[]);
+        let scan = ScanSetup::binding(r, &rec);
         let (cap, mut t) = (20, vec![-1i64; 2 * 20 + 1]);
         // SAFETY: `t` holds 2 columns of `cap` rows and outlives `out`; nothing else writes it.
         let out = unsafe { Out::into_cols(&[0, 1], t.as_mut_ptr(), cap) };
@@ -1271,9 +1277,10 @@ mod tests {
         let cb = Block::anon(kind::FACTS, 16 << 20);
         let c = indexed(&cb, &[[7, 0], [100, 0], [205, 1]]);
         let (_t, out) = table(2, 1 << 16);
-        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
-        let probe = ProbeSetup::<4>::binding(b, 0, &[(Val::Slot(1), 0)], &[(1, 3)]);
-        let anti = ProbeSetup::<4>::binding(c, 0, &[(Val::Slot(3), 0)], &[]);
+        let (ra, rb, rc) = (crate::rowprog::plain_record(&[(0, 0), (1, 1), (2, 2)], &[]), crate::rowprog::plain_record(&[(1, 3)], &[]), crate::rowprog::plain_record(&[], &[]));
+        let scan = ScanSetup::binding(a, &ra);
+        let probe = ProbeSetup::<4>::binding(b, 0, &[(Val::Slot(1), 0)], &rb);
+        let anti = ProbeSetup::<4>::binding(c, 0, &[(Val::Slot(3), 0)], &rc);
         let emit = EmitSetup { slots: Few::of(&[0, 3]), out: &out };
         Join::<(Scan, Probe, Anti, Emit)>::run::<4>(&scan, &probe, &anti, &emit);
         drop(emit);
@@ -1294,8 +1301,7 @@ mod tests {
     /// those with a match.
     #[test]
     fn a_row_program_filters_binds_and_counts_as_the_stages_do() {
-        use crate::rowprog::{Bind, Read, RowProg, Src};
-        let rd = |src| Read { src, doc: false };
+        use rerail_ukl_rust::join_program::rec::{BIND_ARITH, LEFT, NONE, RIGHT};
         let block = Block::anon(kind::FACTS, 16 << 20);
         let n = 5_000;
         let a = rel(&block, n);
@@ -1305,33 +1311,24 @@ mod tests {
         let hits: Vec<i64> = (0..400).map(|x| x * 13).collect();
         let c = indexed(&cb, &hits.iter().map(|&h| [h, 0]).collect::<Vec<_>>());
         let (_t, out) = table(2, 1 << 16);
-        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
-        // Slot 2 (`i % 5`) not 0.
-        let filter = FilterSetup::new(RowProg {
-            cols: Few::of(&[rd(Src::Slot(2))]),
-            pars: Few::of(&[rd(Src::Const(0))]),
-            ops: &[[0, 0, 0x8000_0000, (64 << 8) | 1]],
-            last: Some(0),
-            ..RowProg::default()
-        });
+        let (ra, rc) = (crate::rowprog::plain_record(&[(0, 0), (1, 1), (2, 2)], &[]), crate::rowprog::plain_record(&[], &[]));
+        let scan = ScanSetup::binding(a, &ra);
+        // Slot 2 (`i % 5`) not 0: its column 0 slot 2, its parameter 0 the constant 0, its operation's bit its last.
+        let mut rf = crate::rowprog::plain_record(&[], &[]);
+        (rf.col_kind[0], rf.col_idx[0], rf.ncols) = (LEFT, 2, 1);
+        (rf.par_const[0], rf.nparams) = (0, 1);
+        (rf.ops[0], rf.nops, rf.last) = ([0, 0, 0x8000_0000, (64 << 8) | 1], 1, 0);
+        let filter = FilterSetup::new(crate::class::record_prog(&rf, &[]).expect("a filter's record").1);
         // Its row's column 1 below 150; slot 3 its column 1 plus slot 0.
-        let probe = ProbeSetup::<4>::new(
-            b,
-            0,
-            &[(Val::Slot(1), 0)],
-            &[1],
-            RowProg {
-                cols: Few::of(&[rd(Src::Col(1)), rd(Src::Slot(0))]),
-                pars: Few::of(&[rd(Src::Const(150))]),
-                ops: &[[0, 0, 0x8000_0000, (64 << 8) | 2]],
-                arith: &[[0, 0, 1, 0]],
-                binds: Few::of(&[(Bind::Arith(0), 3)]),
-                last: Some(0),
-                passed: Few::of(&[None, Some(0)]),
-                ..RowProg::default()
-            },
-        );
-        let semi = ProbeSetup::<4>::binding(c, 0, &[(Val::Slot(3), 0)], &[]);
+        let mut rb = crate::rowprog::plain_record(&[], &[]);
+        (rb.col_kind[0], rb.col_idx[0], rb.col_kind[1], rb.col_idx[1], rb.ncols) = (RIGHT, 1, LEFT, 0, 2);
+        (rb.par_const[0], rb.nparams) = (150, 1);
+        (rb.ops[0], rb.nops, rb.arith[0]) = ([0, 0, 0x8000_0000, (64 << 8) | 2], 1, [0, 0, 1, 0]);
+        (rb.bind_kind[0], rb.bind_idx[0], rb.bind_slot[0], rb.nbinds) = (BIND_ARITH, 0, 3, 1);
+        (rb.last, rb.passed[0], rb.passed[1], rb.npassed) = (0, NONE, 0, 2);
+        let (cols, prog) = crate::class::record_prog(&rb, &[0]).expect("a probe's record");
+        let probe = ProbeSetup::<4>::new(b, 0, &[(Val::Slot(1), 0)], &cols, prog);
+        let semi = ProbeSetup::<4>::binding(c, 0, &[(Val::Slot(3), 0)], &rc);
         let emit = EmitSetup { slots: Few::of(&[0, 3]), out: &out };
         Join::<(Scan, Filter, Probe, Semi, Emit)>::run::<4>(&scan, &filter, &probe, &semi, &emit);
         drop(emit);

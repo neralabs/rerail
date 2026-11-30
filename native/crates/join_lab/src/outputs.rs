@@ -93,7 +93,7 @@ impl Loaded {
                 // SAFETY: as above; its record is its table's.
                 let s = unsafe { &*j.stage };
                 let n = unsafe { *j.totals.add(s.out_slot as usize) } as usize;
-                let width = c.stages.iter().zip(&c.counter).filter_map(|(r, w)| w.map(|w| w + counter_width(r.stage))).max().unwrap_or(0);
+                let width = c.descs.iter().zip(&c.counter).filter_map(|(d, w)| w.map(|w| w + counter_width(d.s))).max().unwrap_or(0);
                 out.push(RunOut {
                     shape,
                     rule,

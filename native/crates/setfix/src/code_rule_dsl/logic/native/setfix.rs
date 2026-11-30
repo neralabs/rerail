@@ -13889,7 +13889,7 @@ pub mod scope_tests {
         drop(crate::content_store::ContentStore::open(&path).unwrap());
         let conn = Connection::open(&path).unwrap();
         let shared = symbols(&conn).unwrap();
-        let mut writing = shared.write().unwrap();
+        let writing = shared.write().unwrap();
         let mut cursor = Interner::for_loading(&shared);
         assert!(Arc::ptr_eq(cursor.atoms(), writing.atoms()));
         let id = cursor.id("a loader's text");

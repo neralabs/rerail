@@ -153,13 +153,13 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
 
     /// Its program, set again (a binding's values preset into it): its tests dropped (the reader's), its plain binds
     /// and its counts made again.
-    pub fn set_prog(&mut self, mut prog: RowProg<'a>) {
-        prog.tests.clear();
-        self.plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
+    pub fn set_prog(&mut self, prog: RowProg<'a>) {
+        let prog = prog.untested();
+        self.plain = prog.is_plain().then(|| prog.binds().iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (c, slot),
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
-        self.passed = core::cell::RefCell::new((0..=prog.passed.len()).map(|_| 0).collect());
+        self.passed = core::cell::RefCell::new((0..=prog.npassed()).map(|_| 0).collect());
         self.prog = prog;
     }
 

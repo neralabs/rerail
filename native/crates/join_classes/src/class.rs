@@ -5,7 +5,7 @@
 use crate::few::Few;
 use crate::parts::{EmitSetup, KEYS, Out, PASSED, ProbeSetup, SCAN_COLS, STEPS_MOST, ScanSetup, TextLenSetup, Val};
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
-use crate::rowprog::{Bind, Range, Read, RowProg, Src};
+use crate::rowprog::{RCOLS, Range, Read, RowProg, Src};
 use crate::site::{ProgramSite, Site};
 use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
 use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
@@ -231,28 +231,40 @@ fn key(d: &Desc, k: usize) -> Result<Val, String> {
 /// its reader's).
 fn row_prog<'a>(d: &Desc<'a>, keyed: &[usize], tested: bool) -> Result<(Few<usize, SCAN_COLS>, RowProg<'a>), String> {
     let mut cols: Few<usize, SCAN_COLS> = Few::new();
-    let mut past = false;
-    let mut at = |c: u32| -> usize {
+    let mut map = [0u8; RCOLS];
+    let mut past = None;
+    // Relation column `c`'s place: a key's, else its place after the keys' in the columns read (`cols`).
+    let mut at = |c: u32| {
         let c = c as usize;
-        if let Some(i) = keyed.iter().position(|&k| k == c) {
-            return i;
+        if c >= RCOLS {
+            past = Some(format!("a stage's program of column {c}, past a part's {RCOLS}"));
+            return;
         }
-        let i = cols.iter().position(|&x| x == c).unwrap_or_else(|| {
-            if cols.room_for(1) {
-                cols.push(c);
-            } else {
-                past = true;
+        let place = match keyed.iter().position(|&k| k == c) {
+            Some(i) => i,
+            None => {
+                keyed.len()
+                    + cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+                        if cols.room_for(1) {
+                            cols.push(c);
+                        } else {
+                            past = Some(format!("a stage's program of columns past a part's {SCAN_COLS}"));
+                        }
+                        cols.len().saturating_sub(1)
+                    })
             }
-            cols.len() - 1
-        });
-        keyed.len() + i
+        };
+        map[c] = place as u8;
     };
-    let mut p = RowProg::default();
-    for i in 0..if tested { d.ntests.min(8) as usize } else { 0 } {
-        p.tests.push((at(d.test_a[i]), at(d.test_b[i])));
+    if tested {
+        for i in 0..d.ntests.min(8) as usize {
+            at(d.test_a[i]);
+            at(d.test_b[i]);
+        }
     }
     // Its range (the program's `in_range`, a match's test with its keys' and its columns'): each end a key value past
     // its keys, as the program reads it (`range_ends`). A document's nodes are a cell's document, which no part reads.
+    let mut range = None;
     if d.rng != 0 {
         if d.rng & RNG_DOC != 0 {
             return Err("a range of a document's nodes (a cell's document)".into());
@@ -272,34 +284,44 @@ fn row_prog<'a>(d: &Desc<'a>, keyed: &[usize], tested: bool) -> Result<(Few<usiz
         };
         let lo = end(RNG_LO, RNG_LO_IN)?;
         let hi = end(RNG_HI, RNG_HI_IN)?;
-        p.range = Some(Range { col: at(d.rng_col), lo, hi });
+        at(d.rng_col);
+        range = Some((lo, hi));
     }
     for k in 0..d.ncols.min(16) as usize {
-        let src = if d.col_kind[k] == 0 { Src::Col(at(d.col_idx[k])) } else { Src::Slot(slot(d.col_idx[k])?) };
-        p.cols.push(Read { src, doc: d.col_doc[k] != 0 });
+        if d.col_kind[k] == 0 {
+            at(d.col_idx[k]);
+        } else {
+            slot(d.col_idx[k])?;
+        }
     }
     for k in 0..d.nparams.min(16) as usize {
-        let src = if d.par_kind[k] == 0 { Src::Const(d.par_const[k]) } else { Src::Slot(slot(d.par_slot[k])?) };
-        p.pars.push(Read { src, doc: d.par_doc[k] != 0 });
+        if d.par_kind[k] != 0 {
+            slot(d.par_slot[k])?;
+        }
     }
     let s: &'a Stage = d.s;
-    p.ops = &s.ops[..d.nops.min(64) as usize];
-    for o in p.ops {
+    for o in &s.ops[..d.nops.min(64) as usize] {
         let side_ok = |x: u32, par: bool| if par { (x & 0xffff) < d.nparams } else { x < d.ncols };
         if o[0] == 0 && !(side_ok(o[1], false) && side_ok(o[2], o[2] & 0x8000_0000 != 0)) {
             return Err(format!("an operation {o:?} past the record's columns or parameters"));
         }
     }
     let out = |b: u32| -> Result<u32, String> { d.outputs.get(b as usize).copied().ok_or_else(|| format!("an output {b} past 16")) };
-    p.last = if d.last == NONE { None } else { Some(out(d.last)?) };
+    if d.last != NONE {
+        out(d.last)?;
+    }
     for q in 0..d.npassed.min(16) as usize {
-        p.passed.push(if d.passed[q] == NONE { None } else { Some(out(d.passed[q])?) });
+        if d.passed[q] != NONE {
+            out(d.passed[q])?;
+        }
     }
     for b in 0..d.nbinds.min(16) as usize {
-        let (i, s) = (d.bind_idx[b], slot(d.bind_slot[b])?);
-        let bind = match d.bind_kind[b] {
-            0 => Bind::Read(*p.cols.get(i as usize).ok_or("a bind of a column past the record's")?),
-            1 => Bind::Read(*p.pars.get(i as usize).ok_or("a bind of a parameter past the record's")?),
+        let i = d.bind_idx[b];
+        slot(d.bind_slot[b])?;
+        match d.bind_kind[b] {
+            0 if i >= d.ncols.min(16) => return Err("a bind of a column past the record's".into()),
+            1 if i >= d.nparams.min(16) => return Err("a bind of a parameter past the record's".into()),
+            0 | 1 => {}
             3 => {
                 let a = d.arith.get(i as usize).ok_or("a bind of arithmetic past the record's")?;
                 if a[0] > 6 {
@@ -309,17 +331,15 @@ fn row_prog<'a>(d: &Desc<'a>, keyed: &[usize], tested: bool) -> Result<(Few<usiz
                 if !(side(a[1], a[3] & 1 != 0) && side(a[2], a[3] & 2 != 0)) {
                     return Err(format!("arithmetic {a:?} past the record's columns or parameters"));
                 }
-                Bind::Arith(i as usize)
             }
-            _ => Bind::Read(Read { src: Src::Col(at(i)), doc: false }),
-        };
-        p.binds.push((bind, s));
+            _ => at(i),
+        }
     }
-    p.arith = &s.arith[..];
-    if past {
-        return Err(format!("a stage's program of columns past a part's {SCAN_COLS}"));
+    if let Some(e) = past {
+        return Err(e);
     }
-    Ok((cols, p))
+    let range = range.map(|(lo, hi)| Range { col: map[d.rng_col as usize & (RCOLS - 1)] as usize, lo, hi });
+    Ok((cols, RowProg::of(s, map, tested, range)))
 }
 
 /// A row program of stage record `s` (`row_prog`'s, its tests its own), its relation's columns read after its keys'
@@ -331,14 +351,20 @@ pub fn record_prog<'a>(s: &'a Stage, keyed: &[usize]) -> Result<(Few<usize, SCAN
 
 /// The slots stages `..upto` bind, in order.
 fn bound(d: &[Desc], upto: usize) -> Few<usize, SLOTS> {
-    let mut b = std::collections::BTreeSet::new();
+    // A bit a slot (a class's slots are below 64), in order.
+    let mut b = 0u64;
+    let mut put = |x: u32| {
+        if (x as usize) < SLOTS {
+            b |= 1 << x;
+        }
+    };
     for s in &d[..upto] {
-        b.extend(s.bind_slot[..s.nbinds.min(16) as usize].iter().map(|&x| x as usize));
+        s.bind_slot[..s.nbinds.min(16) as usize].iter().for_each(|&x| put(x));
         if matches!(s.mode, STRCMP | ROWTEXT) || (s.mode == AGG && (s.agg[0] >> 8) & 1 != 0) {
-            b.insert(s.bind_slot[0] as usize);
+            put(s.bind_slot[0]);
         }
     }
-    b.into_iter().filter(|&x| x < SLOTS).collect()
+    (0..SLOTS).filter(|&x| b >> x & 1 != 0).collect()
 }
 
 /// A part as its stage's record sets it up, before its relation's columns are read (`parts` builds it): what the
@@ -480,7 +506,7 @@ fn spec<'a>(d: &[Desc<'a>], k: usize, out: &[usize], forms: bool, last: Last) ->
                         )
                     }))
                 };
-                if !prog.ops.is_empty() || prog.last.is_some() {
+                if !prog.ops().is_empty() || prog.last().is_some() {
                     return Err(at("an aggregate's operations".into()));
                 }
                 Spec::Agg { keys, cols, prog, kind, col, bind: (s.agg[0] >> 8) & 1 != 0, slot: slot(s.bind_slot[0]).map_err(at)? }
@@ -540,7 +566,7 @@ fn spec<'a>(d: &[Desc<'a>], k: usize, out: &[usize], forms: bool, last: Last) ->
             JOIN if k == 0 && s.nkeys == 0 => {
                 let (cols, prog) = row_prog(s, &[], true).map_err(at)?;
                 // A scan's program reads no slot: none is bound before it.
-                if prog.range.as_ref().is_some_and(Range::reads_slots) {
+                if prog.range().is_some_and(Range::reads_slots) {
                     return Err(at("a scan's range bound by a slot".into()));
                 }
                 Spec::Scan { cols, prog }
