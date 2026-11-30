@@ -278,12 +278,14 @@ pub(super) struct Guests {
     files: HashMap<i64, BTreeSet<i64>>,
     /// Made, and given no guest (no text to parse, or no grammar), this chunk.
     pub(super) refused: usize,
+    /// Whether the guests it makes are recorded (`record`): not those made again for a reader (`remake`).
+    records: bool,
 }
 
 impl Guests {
     /// For a run over `run`'s files (a dialect label) in `shape`.
     pub(super) fn new(run: &'static str, shape: syntax::Shape) -> Self {
-        Self { run, shape, ..Self::default() }
+        Self { run, shape, records: true, ..Self::default() }
     }
 
     /// Each value document's files.
@@ -352,8 +354,18 @@ impl Guests {
         Ok(out)
     }
 
-    /// The guest at host node `at`.
+    /// The guest at host node `at`, and what made it recorded where a `Recording` asks (decision 0725).
     fn guest(&mut self, by_key: &HashMap<u32, &Document>, at: i64, grammar_name: &str, role: &str, text: Option<String>, cache: Option<&ContentStore>) -> Result<Option<Document>, String> {
+        let asked = GuestDoc { at, grammar: grammar_name.to_owned(), role: role.to_owned(), text: text.clone() };
+        let made = self.host_guest(by_key, at, grammar_name, role, text, cache)?;
+        if let Some(doc) = made.as_ref().filter(|_| self.records) {
+            record(i64::from(doc.key), &doc.path, asked);
+        }
+        Ok(made)
+    }
+
+    /// The guest at host node `at`.
+    fn host_guest(&mut self, by_key: &HashMap<u32, &Document>, at: i64, grammar_name: &str, role: &str, text: Option<String>, cache: Option<&ContentStore>) -> Result<Option<Document>, String> {
         let host_key = (at >> 32) as u32;
         let Some(host) = by_key.get(&host_key).copied() else { return Ok(None) };
         if let Some(via) = embedding(host, grammar_name) {
@@ -492,6 +504,96 @@ impl Guests {
             self.numbering.insert(host.key, ids);
         }
         Ok(&self.numbering[&host.key])
+    }
+}
+
+/// The last guest of `chain` (decision 0725) made again as the run made it: each guest of the chain in turn, over its
+/// file's document `host` (its tree as the run read it, under the key the run gave it) or the guest before, under the
+/// key the run gave it. A reader of the run's outputs places the guest's nodes in its file by it: its tree, numbered
+/// as the run numbered it in `shape`, and where its bytes stand (`Guest::in_file`). `None` where one is not made.
+pub fn remake(host: Document, chain: &[(i64, GuestDoc)], shape: syntax::Shape) -> Result<Option<Document>, String> {
+    let mut made = Guests { records: false, ..Guests::new("", shape) };
+    let mut docs = vec![host];
+    for (key, guest) in chain {
+        let request = Request::Guest { at: guest.at, grammar: guest.grammar.clone(), role: guest.role.clone(), text: guest.text.clone() };
+        let Some(mut doc) = made.make(vec![request], &docs, None)?.pop() else { return Ok(None) };
+        doc.key = u32::try_from(*key).map_err(|e| e.to_string())?;
+        docs.push(doc);
+    }
+    Ok(docs.pop().filter(|_| !chain.is_empty()))
+}
+
+/// What a guest document was made from (decision 0055), as a rule asked for it: the host node `at` (`host << 32 |
+/// local`; the host a file of the run or another guest), the grammar asked for (a dialect's label, a fragment's or an
+/// embedding's name), the role, and the text given where it is a value's (`embed_value`). Made again from these over
+/// its host's tree (`remake`), it is the document the run made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestDoc {
+    pub at: i64,
+    pub grammar: String,
+    pub role: String,
+    pub text: Option<String>,
+}
+
+/// The guests made, each by its key, with its file's path and what it was made from; `None` for a key two guests
+/// took (`key` gives a chunk's guests distinct keys, not two chunks').
+type Recorded = std::sync::Arc<std::sync::Mutex<HashMap<i64, Option<(String, GuestDoc)>>>>;
+
+thread_local! {
+    /// The guests the runs on this thread and their jobs make, where a `Recording` lives (carried to the jobs).
+    static RECORDED: std::cell::RefCell<Option<Recorded>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The run context's recording, for a job on another thread (`run_state`).
+pub(in crate::code_rule_dsl) fn carried(c: &mut crate::code_rule_dsl::logic::run_state::Capture) {
+    c.cloned(&["RECORDED"], &RECORDED);
+}
+
+/// Guest `key`, of the file at `path`, made from `asked`: recorded where a `Recording` lives.
+fn record(key: i64, path: &str, asked: GuestDoc) {
+    RECORDED.with(|recorded| {
+        let Some(made) = recorded.borrow().clone() else { return };
+        let mut made = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = Some((path.to_owned(), asked));
+        made.entry(key).and_modify(|kept| if *kept != entry { *kept = None }).or_insert(entry);
+    });
+}
+
+/// While it lives, the guests the runs on this thread make (and their jobs, which carry it) are recorded (decision
+/// 0725): a reader of their outputs, where a node names a guest document, finds its file and what made it
+/// (`chain`), and places the node in the file (`remake`). Entered within another, the inner one records alone until
+/// it ends.
+#[must_use = "the guests are recorded only while it lives"]
+pub struct Recording {
+    made: Recorded,
+    outer: Option<Recorded>,
+}
+
+impl Recording {
+    pub fn start() -> Recording {
+        let made = Recorded::default();
+        let outer = RECORDED.with(|recorded| recorded.borrow_mut().replace(std::sync::Arc::clone(&made)));
+        Recording { made, outer }
+    }
+
+    /// Guest document `key`'s file and the guests from it to `key`, outermost first, each with its key and what made
+    /// it; `None` where a guest of the chain was not recorded, or two guests took its key.
+    pub fn chain(&self, key: i64) -> Option<(String, Vec<(i64, GuestDoc)>)> {
+        let made = self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, guest) = made.get(&key)?.clone()?;
+        let mut chain = vec![(key, guest)];
+        // A guest inside a guest (a string in a parsed annotation): its host is a guest made before it.
+        while let Some(host) = made.get(&(chain[0].1.at >> 32)) {
+            let (_, guest) = host.clone()?;
+            chain.insert(0, (chain[0].1.at >> 32, guest));
+        }
+        Some((path, chain))
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        RECORDED.with(|recorded| *recorded.borrow_mut() = self.outer.take());
     }
 }
 

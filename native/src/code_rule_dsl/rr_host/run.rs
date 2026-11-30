@@ -8,6 +8,7 @@
 //! given to every group's run: a `.scope tool_calls` policy reads them, and its findings are at a call.
 
 use super::findings;
+use crate::code_rule_dsl::logic::plan::corpus::guests::Recording;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -44,7 +45,9 @@ pub fn run(request: &str) -> Result<String, String> {
     crate::code_rule_dsl::logic::plan::joins::drain_at_end(true);
     // The spans the run's suppressions stage reads are the findings' too: a file is parsed once for both.
     let _shared = super::spans::Shared::enter();
-    let ran = run_groups(&request);
+    // The guests the runs make are recorded, so a finding at a guest's node is placed in its file (decision 0725).
+    let made = Recording::start();
+    let ran = run_groups(&request, &made);
     // The cost samples the run made are written, as the CLI's commands write theirs (decision 0100 §14).
     crate::code_rule_dsl::logic::costs::flush();
     let ran = ran?;
@@ -61,11 +64,11 @@ struct Outcome {
 
 /// The request's policies grouped by their option values, in the order of `policies`: one run a group, each into its
 /// own `out/<k>`. A policy given a value under a run setting's name does not run (`refused`).
-fn run_groups(request: &Request) -> Result<Outcome, String> {
+fn run_groups(request: &Request, made: &Recording) -> Result<Outcome, String> {
     let mut outcome = Outcome { failures: request.policies.iter().filter_map(|policy| refused(request, policy)).collect(), ..Outcome::default() };
     for (k, (options, policies)) in groups(request).into_iter().enumerate() {
         let ran = run_each(&policies, &request.root, &request.out.join(k.to_string()), &run_options(request, options))?;
-        outcome.findings.extend(findings::of(&request.root, &ran.out, &ran.report)?);
+        outcome.findings.extend(findings::of(&request.root, &ran.out, &ran.report, made)?);
         outcome.failures.extend(ran.failures);
         let files = ran.report["runs"].as_array().into_iter().flatten().filter_map(|run| run["files"].as_u64()).max();
         outcome.files = outcome.files.max(files.unwrap_or(0));

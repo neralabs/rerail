@@ -3,10 +3,13 @@
 //!
 //! A run numbers a file's nodes and positions in its projection (`syntax::Projected`, `core.rerail`'s shape, every
 //! node: a policy's run is never narrowed by anchors, which only a phase whose exports hold no node is). The file is
-//! parsed again here and projected the same way, so a node id's low bits name the same node. Nothing is added to the
-//! run itself. Where that cannot name the place exactly (a `@place`, a comment or match span, a guest's node, a file
-//! whose tree has errors and whose positions a run may have withheld), the span is the finding's line's text; a
-//! node whose start is not on the finding's line is not taken either.
+//! parsed again here and projected the same way, so a node id's low bits name the same node. A guest's node (code a
+//! file holds in another grammar: a Vue `<script>`, a Blade view's PHP) is read in its guest made again over the file
+//! as the run made it, from what the run recorded of it (`guests::Recording`, decision 0725), and placed in the file
+//! as the run placed it. Nothing is added to the run itself. Where that cannot name the place exactly (a `@place`, a
+//! comment or match span, a guest the run did not record, a file whose tree has errors and whose positions a run may
+//! have withheld), the span is the finding's line's text; a node whose start is not on the finding's line is not
+//! taken either.
 //!
 //! The suppressions stage reads a file this way too, during the run (`suppressions`). While a `Shared` lives, it keeps
 //! the spans of the findings in each file it reads (`FileSpans::share`), and the findings take theirs from there
@@ -14,7 +17,8 @@
 
 use crate::code_rule_dsl::facts::core::{self, Built, Facts, Source};
 use crate::code_rule_dsl::facts::vtab::syntax::core_rr::Lines;
-use crate::code_rule_dsl::facts::vtab::syntax::{Dialect, Projected, Shape};
+use crate::code_rule_dsl::facts::vtab::syntax::{Dialect, Document, Placement, Projected, Shape};
+use crate::code_rule_dsl::logic::plan::corpus::guests::{self, GuestDoc};
 use crate::code_rule_dsl::lines::Span;
 use crate::code_rule_dsl::tape::TapeDoc;
 use std::cell::RefCell;
@@ -76,6 +80,11 @@ pub struct FileSpans {
     tree: Option<TapeDoc>,
     /// The dialect the file was parsed in, which names its nodes' kinds; `None` for a file read as text.
     dialect: Option<Dialect>,
+    /// The file's path as the run names it: its guests are made again over it (`add_guest`).
+    path: String,
+    /// The guest documents of the file whose nodes a finding or a fix names, by key, each made again as the run made
+    /// it (decision 0725); `None` for one that is not made again.
+    guests: HashMap<u32, Option<GuestSpans>>,
 }
 
 impl FileSpans {
@@ -103,7 +112,31 @@ impl FileSpans {
             extra.ends = projected.core.len() as u32;
         }
         let errors = !facts.errors().is_empty();
-        Some(FileSpans { facts, projected, errors, tree, dialect })
+        Some(FileSpans { facts, projected, errors, tree, dialect, path: path.to_owned(), guests: HashMap::new() })
+    }
+
+    /// Guest document `key` of the file, made again from `chain` (the guests from the file to it, outermost first,
+    /// `guests::Recording::chain`), so its nodes' spans are read in the file (`range`, `siblings`).
+    pub fn add_guest(&mut self, key: i64, chain: &[(i64, GuestDoc)]) {
+        let Ok(key) = u32::try_from(key) else { return };
+        if !self.guests.contains_key(&key) {
+            let made = self.host(chain).and_then(|host| guests::remake(host, chain, Shape::Core).ok().flatten());
+            self.guests.insert(key, made.and_then(GuestSpans::of));
+        }
+    }
+
+    /// The file as the run's document whose guests `chain` names, under the key the run gave it; none for a file read
+    /// as text, which has none.
+    fn host(&self, chain: &[(i64, GuestDoc)]) -> Option<Document> {
+        let key = u32::try_from(chain.first()?.1.at >> 32).ok().filter(|_| self.dialect.is_some())?;
+        let (facts, path) = (Arc::clone(&self.facts), self.path.clone());
+        Some(Document { key, core: format!("/c#core:{path}"), path, digest: core::digest(&facts), facts, guest: None, module: None, tape: None })
+    }
+
+    /// The guest document of the file node or position `value` is in (decision 0725): `Some(None)` for one not made
+    /// again; `None` for a node of the file's own tree.
+    fn guest(&self, value: i64) -> Option<Option<&GuestSpans>> {
+        self.guests.get(&((value >> 32) as u32)).map(Option::as_ref)
     }
 
     /// The file's tree as the matchers read it, where `read_with_tree` read one (a file of no grammar has none).
@@ -118,24 +151,20 @@ impl FileSpans {
         Some(lines.span(line)[0] as usize)
     }
 
-    /// The named children (comments among them) of the parent of the file's node `node` (`doc << 32 | low`), each as
-    /// its bytes, the node's index among them, and the parent's kind; `None` for a position that is no node, and the
-    /// root.
+    /// The named children (comments among them) of the parent of the file's node `node` (`doc << 32 | low`, a node of
+    /// one of its guests too), each as its bytes in the file, the node's index among them, and the parent's kind;
+    /// `None` for a position that is no node, and the root.
     pub fn siblings(&self, node: i64) -> Option<(Vec<[usize; 2]>, usize, &'static str)> {
-        let p = &self.projected;
-        let local = p.local_of((node & 0xffff_ffff) as u32).filter(|&local| local < p.len())?;
-        let (f, id) = (&self.facts, p.core[local as usize]);
-        let parent = f.parent(id)?;
-        let named: Vec<u32> = f.children(parent).into_iter().filter(|&c| f.named(c)).collect();
-        let at = named.iter().position(|&c| c == id)?;
-        let bytes = named.iter().map(|&c| [f.start(c) as usize, f.end(c) as usize]).collect();
-        Some((bytes, at, self.dialect.as_ref().map_or("", |d| d.name(f, parent))))
+        match self.guest(node) {
+            Some(guest) => guest?.siblings(node),
+            None => siblings(&self.facts, &self.projected, self.dialect.as_ref(), node, |span| span),
+        }
     }
 
     /// The span of the finding at line `line` (1-based; 0 for the file as a whole) whose `at` is the file's node or
-    /// position `node` (`doc << 32 | low`), or no node of the file.
+    /// position `node` (`doc << 32 | low`, a node of one of its guests too), or no node of the file.
     pub fn span(&self, node: Option<i64>, line: i64) -> Option<Span> {
-        node.and_then(|value| self.at((value & 0xffff_ffff) as u32, line)).or_else(|| self.line(line))
+        node.and_then(|value| self.at(value, line)).or_else(|| self.line(line))
     }
 
     /// Keeps the span of each finding at `places` (its `at` and line, as `span` takes them) of this file, the one at
@@ -163,14 +192,13 @@ impl FileSpans {
         self.projected.extra.as_ref().map(|extra| extra.lines())
     }
 
-    /// Node or position `value`'s bytes (`doc << 32 | low`); none where the run may have withheld the position.
+    /// Node or position `value`'s bytes (`doc << 32 | low`; a guest's, where the guest is made again, in the file);
+    /// none where the run may have withheld the position.
     pub fn range(&self, value: i64) -> Option<[u32; 2]> {
-        let p = &self.projected;
-        let local = p.local_of((value & 0xffff_ffff) as u32).filter(|&local| local < p.locs())?;
-        if local >= p.len() && self.errors {
-            return None;
+        if let Some(guest) = self.guest(value) {
+            return guest?.range(value);
         }
-        Some(p.span(local))
+        projected_range(&self.projected, self.errors, value)
     }
 
     /// The file's text.
@@ -183,9 +211,9 @@ impl FileSpans {
         self.facts.lines.span(start, end)
     }
 
-    /// Node or position `low`'s span, where it starts on line `line`.
-    fn at(&self, low: u32, line: i64) -> Option<Span> {
-        let [start, end] = self.range(i64::from(low))?;
+    /// Node or position `value`'s span, where it starts on line `line`.
+    fn at(&self, value: i64, line: i64) -> Option<Span> {
+        let [start, end] = self.range(value)?;
         (i64::from(self.lines()?.line(start)) == line).then(|| self.bytes(start as usize, end as usize))
     }
 
@@ -198,6 +226,60 @@ impl FileSpans {
             _ => return None,
         };
         Some(self.facts.lines.span(start as usize, end as usize))
+    }
+}
+
+/// Node or position `value`'s bytes in `p`'s document (its low 32 bits name it); none where the run may have withheld
+/// the position (the tree has `errors`, and it is no node).
+fn projected_range(p: &Projected, errors: bool, value: i64) -> Option<[u32; 2]> {
+    let local = p.local_of((value & 0xffff_ffff) as u32).filter(|&local| local < p.locs())?;
+    if local >= p.len() && errors {
+        return None;
+    }
+    Some(p.span(local))
+}
+
+/// The named children (comments among them) of the parent of node `node` of `p`'s document (`facts`), each as its
+/// bytes `place` puts in the file, the node's index among them, and the parent's kind in `dialect`.
+fn siblings(facts: &Facts, p: &Projected, dialect: Option<&Dialect>, node: i64, place: impl Fn([u32; 2]) -> [u32; 2]) -> Option<(Vec<[usize; 2]>, usize, &'static str)> {
+    let local = p.local_of((node & 0xffff_ffff) as u32).filter(|&local| local < p.len())?;
+    let id = p.core[local as usize];
+    let parent = facts.parent(id)?;
+    let named: Vec<u32> = facts.children(parent).into_iter().filter(|&c| facts.named(c)).collect();
+    let at = named.iter().position(|&c| c == id)?;
+    let bytes = named.iter().map(|&c| place([facts.start(c), facts.end(c)]).map(|b| b as usize)).collect();
+    Some((bytes, at, dialect.map_or("", |d| d.name(facts, parent))))
+}
+
+/// A guest document of a file made again as the run made it (decision 0725): its tree, projected as the run projected
+/// it, and where its bytes stand in the file (`Guest::in_file`).
+struct GuestSpans {
+    facts: Arc<Facts>,
+    projected: Projected,
+    errors: bool,
+    dialect: Dialect,
+    place: Placement,
+}
+
+impl GuestSpans {
+    fn of(doc: Document) -> Option<GuestSpans> {
+        let guest = doc.guest.as_deref()?;
+        let dialect = Dialect::new(doc.facts.tag).ok()?;
+        let lines = Arc::new(Lines::new("", false));
+        let mut projected = Projected::new(doc.key, Arc::clone(&doc.facts), Some(&dialect), Shape::Core, false, Some((guest, lines)));
+        if let Some(extra) = projected.extra.as_mut() {
+            extra.ends = projected.core.len() as u32;
+        }
+        Some(GuestSpans { errors: !doc.facts.errors().is_empty(), place: guest.in_file.clone(), projected, facts: Arc::clone(&doc.facts), dialect })
+    }
+
+    /// Node or position `value`'s bytes in the file.
+    fn range(&self, value: i64) -> Option<[u32; 2]> {
+        projected_range(&self.projected, self.errors, value).map(|span| self.place.host(span))
+    }
+
+    fn siblings(&self, node: i64) -> Option<(Vec<[usize; 2]>, usize, &'static str)> {
+        siblings(&self.facts, &self.projected, Some(&self.dialect), node, |span| self.place.host(span))
     }
 }
 

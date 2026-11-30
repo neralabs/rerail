@@ -23,6 +23,7 @@
 //! file is not offered.
 
 use super::spans::FileSpans;
+use crate::code_rule_dsl::logic::plan::corpus::guests::Recording;
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs, Row};
 use crate::code_rule_dsl::logic::rr::lower::fixes::{HEAD, Kind, Part, TARGET_AT, is_fix_edit, template_parts};
 use serde_json::{Value, json};
@@ -65,6 +66,16 @@ pub struct Edit {
     holes: Vec<(String, Cell)>,
 }
 
+impl Edit {
+    /// The node values its target and its placeholders name.
+    pub fn nodes(&self) -> impl Iterator<Item = i64> + '_ {
+        std::iter::once(&self.target).chain(self.holes.iter().map(|(_, cell)| cell)).filter_map(|cell| match cell {
+            Cell::Node(_, value) => Some(*value),
+            _ => None,
+        })
+    }
+}
+
 /// A finding's policy, violation, path and `at`, as its JSON holds them: a node's value names it within its file.
 type FindingKey = (String, String, String, String);
 
@@ -87,20 +98,23 @@ fn json_of(row: &Row<'_>, c: usize) -> Value {
     }
 }
 
-/// The path of the file a row's node or place `at` column `c` names; "" for no file's (a tool call's id, a guest's).
-fn path_of(row: &Row<'_>, c: usize) -> String {
+/// The path of the file a row's node or place `at` column `c` names (a guest's node, its file's as `made` recorded
+/// it); "" for no file's (a tool call's id).
+fn path_of(row: &Row<'_>, c: usize, made: &Recording) -> String {
     match row.get(c) {
         output::Value::Node(Node::Of { path: Some(path), .. } | Node::Place { path, .. }) => path.to_owned(),
+        output::Value::Node(Node::Guest { doc, .. }) => made.chain(doc).map(|(path, _)| path).unwrap_or_default(),
         _ => String::new(),
     }
 }
 
-/// A row's value as an edit reads it.
-fn cell_of(row: &Row<'_>, c: usize) -> Cell {
+/// A row's value as an edit reads it: a guest's node is its file's (decision 0725), where `made` recorded the guest.
+fn cell_of(row: &Row<'_>, c: usize, made: &Recording) -> Cell {
     match row.get(c) {
         output::Value::Text(t) => Cell::Text(t.to_owned()),
         output::Value::Int(n) => Cell::Int(n),
         output::Value::Node(Node::Of { path: Some(path), value, .. }) => Cell::Node(path.to_owned(), value),
+        output::Value::Node(Node::Guest { doc, .. }) => made.chain(doc).map_or(Cell::Other, |(path, _)| Cell::Node(path, row.raw(c))),
         _ => Cell::Other,
     }
 }
@@ -117,13 +131,13 @@ fn names(row: &Row<'_>, c: usize) -> Vec<String> {
 }
 
 impl Edits {
-    /// The fix edits in the run's output directories `dirs`.
-    pub fn read(dirs: &[PathBuf]) -> Result<Edits, String> {
+    /// The fix edits in the run's output directories `dirs`; the guests the run made recorded in `made`.
+    pub fn read(dirs: &[PathBuf], made: &Recording) -> Result<Edits, String> {
         let mut edits = Edits::default();
         for dir in dirs {
             let outputs = Outputs::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             for rel in outputs.names().into_iter().filter(|rel| is_fix_edit(rel)) {
-                outputs.rows(rel).iter().for_each(|row| edits.add(row));
+                outputs.rows(rel).iter().for_each(|row| edits.add(row, made));
             }
         }
         Ok(edits)
@@ -131,7 +145,7 @@ impl Edits {
 
     /// One row of a fix edit's relation (`HEAD`, the violation's columns, the target and where it is, the
     /// placeholders); a row of another shape is no edit.
-    fn add(&mut self, row: &Row<'_>) {
+    fn add(&mut self, row: &Row<'_>, made: &Recording) {
         let (columns, holes) = (names(row, 7), names(row, 8));
         let at = HEAD.len();
         let target = at + columns.len();
@@ -140,12 +154,12 @@ impl Edits {
         let int = |c: usize| row.get(c).int().unwrap_or(-1);
         let edit = Edit {
             fix: int(2), rule: int(3), edit: int(4), edits: int(5), kind, parts,
-            target: cell_of(row, target),
+            target: cell_of(row, target, made),
             span: span_at(row, target + 1),
-            holes: holes.iter().enumerate().map(|(k, hole)| (hole.clone(), cell_of(row, target + 1 + TARGET_AT + k))).collect(),
+            holes: holes.iter().enumerate().map(|(k, hole)| (hole.clone(), cell_of(row, target + 1 + TARGET_AT + k, made))).collect(),
         };
         let others = columns.iter().enumerate().skip(1).map(|(k, name)| (name.clone(), json_of(row, at + k))).collect();
-        let key = (policy.to_owned(), violation.to_owned(), path_of(row, at), json_of(row, at).to_string());
+        let key = (policy.to_owned(), violation.to_owned(), path_of(row, at, made), json_of(row, at).to_string());
         self.by_at.entry(key).or_default().push((others, edit));
     }
 

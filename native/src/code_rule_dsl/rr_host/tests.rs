@@ -160,6 +160,90 @@ fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
     assert_eq!(finding("src/call.py")["span"], json!({"startByte": at, "endByte": MULTI_LINE.rfind(')').unwrap() + 1, "startLine": 1, "startColumn": "    return ".len(), "endLine": 3, "endColumn": 5}));
 }
 
+/// The span of `needle`'s first place in `text`, as a finding's span gives it (byte and line, 0-based, the column in
+/// bytes).
+fn span_of(text: &str, needle: &str) -> Value {
+    let at = byte_offset(text, needle);
+    let end = at + needle.len();
+    let place = |byte: usize| (text[..byte].matches('\n').count(), byte - text[..byte].rfind('\n').map_or(0, |n| n + 1));
+    let ((line, column), (end_line, end_column)) = (place(at), place(end));
+    json!({"startByte": at, "endByte": end, "startLine": line, "startColumn": column, "endLine": end_line, "endColumn": end_column})
+}
+
+/// Each finding of `result` by its line: its span, and its fix applied to `text` (none: `text` as it is).
+fn spans_and_fixes(result: &Value, text: &str) -> Vec<(i64, Value, String)> {
+    let mut found: Vec<(i64, Value, String)> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["line"].as_i64().unwrap(), f["span"].clone(), if f["fix"].is_null() { text.to_owned() } else { applied(text, &f["fix"]) }))
+        .collect();
+    found.sort_by_key(|(line, _, _)| *line);
+    found
+}
+
+/// A Vue component whose code is guest trees of its file: its `<script>`'s, and its `{{ }}`'s.
+const VUE_CODE: &str = "<template>\n  <p>{{ shout(2) }}</p>\n</template>\n<script>\nshout(1)\n</script>\n";
+
+/// Each call of shout() in a Vue component's code, and its fix: the call's function renamed.
+const VUE_CALLS: &str = ".policy \"rr-host-vue-calls\" revision 1
+.language vue
+.mode log
+.scope include \"**/*.vue\"
+.violation Call(at: node) \"shout() is called here\"
+    fix quieted \"Quieten the call\"
+Call(c) :- kind(s, \"script_element\"), child(s, raw, _), kind(raw, \"raw_text\"), parsed(raw, \"javascript\", p),
+    within(c, p), kind(c, \"call_expression\"), field(c, \"function\", f), text(f, \"shout\").
+Call(c) :- kind(i, \"interpolation\"), child(i, raw, _), kind(raw, \"raw_text\"), parsed(raw, \"javascript\", p),
+    within(c, p), kind(c, \"call_expression\"), field(c, \"function\", f), text(f, \"shout\").
+quieted(c) :- field(c, \"function\", f) => replace(f, `quiet`).
+";
+
+/// Decision 0725: a finding at a node of a guest document (a Vue `<script>`'s, a `{{ }}`'s) spans the node's bytes in
+/// its file, as a finding at a node of the file's own tree does, not its line; and a fix on a guest's node composes
+/// from the node's bytes there.
+#[test]
+fn a_finding_in_a_vue_components_code_spans_its_node_and_its_fix_composes() {
+    let root = folder("rr-host-vue-guest", &[("c.vue", VUE_CODE)]);
+    let rules = folder("rr-host-vue-guest-rules", &[("calls.rerail", VUE_CALLS)]);
+    let result = run_over(&root, &[rules.join("calls.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![
+        (2, span_of(VUE_CODE, "shout(2)"), VUE_CODE.replacen("shout(2)", "quiet(2)", 1)),
+        (5, span_of(VUE_CODE, "shout(1)"), VUE_CODE.replacen("shout(1)", "quiet(1)", 1)),
+    ];
+    assert_eq!(spans_and_fixes(&result, VUE_CODE), expected, "{result:#}");
+}
+
+/// A Blade view's PHP: its `@php` block and its echoes, compiled to a PHP program whose nodes stand for the bytes of
+/// the template they came from.
+const BLADE: &str = "<div>\n@php\n    $x = shout(1);\n@endphp\n<p>{{ shout(2) }}</p>\n</div>\n";
+
+/// Decision 0725: a finding at a node of a Blade view's compiled PHP spans the template bytes the node stands for.
+#[test]
+fn a_finding_in_a_blade_views_php_spans_its_node_in_the_template() {
+    let calls = ".policy \"rr-host-blade-calls\" revision 1\n.language blade\n.mode log\n.scope include \"**/*.blade.php\"\n#include \"blade/syntax.rerail\"\n.violation Call(at: node) \"shout() is called here\"\nCall(c) :- blade_code(c), kind(c, \"function_call_expression\"), field(c, \"function\", f), text(f, \"shout\").\n";
+    let root = folder("rr-host-blade-guest", &[("v.blade.php", BLADE)]);
+    let rules = folder("rr-host-blade-guest-rules", &[("calls.rerail", calls)]);
+    let result = run_over(&root, &[rules.join("calls.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![(3, span_of(BLADE, "shout(1)"), BLADE.to_owned()), (5, span_of(BLADE, "shout(2)"), BLADE.to_owned())];
+    assert_eq!(spans_and_fixes(&result, BLADE), expected, "{result:#}");
+}
+
+/// Decision 0725: a Python string annotation is a guest parsed in a wrapper `( … )` one byte before the string's text;
+/// a finding at a node inside it spans the node's bytes inside the quotes.
+#[test]
+fn a_finding_in_a_string_annotation_spans_its_node_inside_the_string() {
+    let text = "def f(x: \"shout(1)\"):\n    pass\n";
+    let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(p) :- kind(s, \"string\"), parsed(s, \"annotation\", p), kind(p, \"call\"), field(p, \"function\", f), text(f, \"shout\").\n";
+    let root = folder("rr-host-annotation-guest", &[("a.py", text)]);
+    let rules = folder("rr-host-annotation-guest-rules", &[("calls.rerail", calls)]);
+    let result = run_over(&root, &[rules.join("calls.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert_eq!(spans_and_fixes(&result, text), vec![(1, span_of(text, "shout(1)"), text.to_owned())], "{result:#}");
+}
+
 #[test]
 fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     let root = folder("rr-host-lines", &[("m.py", "x = 1\ny = \"é\"\n")]);
@@ -200,9 +284,9 @@ fn a_shared_span_is_the_one_a_second_read_of_the_file_gives() {
 }
 
 /// Two policies over one file, one with a `suppress` line (whose stage reads the file and keeps its findings' spans,
-/// `FileSpans::share`) and one without: each finding's span is the one `FileSpans::read` gives for its call (the
-/// call's bytes) or for its line (a guest's node, whose span is its line's), and the two policies' findings on a line
-/// have the same span. In a Python file (one call over three lines) and in a Vue file's `<script>`.
+/// `FileSpans::share`) and one without: each finding's span is its call's bytes, a guest's node's too (decision
+/// 0725), and the two policies' findings on a line have the same span. In a Python file (one call over three lines)
+/// and in a Vue file's `<script>`.
 #[test]
 fn a_findings_span_is_a_read_of_its_file_with_or_without_a_suppress_line() {
     let python_source = "x = 1\nshout(1)\nshout(\n    2,\n)\n";
@@ -232,7 +316,7 @@ fn a_findings_span_is_a_read_of_its_file_with_or_without_a_suppress_line() {
         let start = source.match_indices("shout(").map(|(at, _)| at).find(|&at| source[..at].matches('\n').count() as i64 + 1 == line).unwrap();
         let call = json!(again.bytes(start, start + source[start..].find(')').unwrap() + 1));
         let span = &finding["span"];
-        assert!(*span == call || Some(span) == again.span(None, line).map(|line| json!(line)).as_ref(), "{path}:{line}: {finding:#}");
+        assert_eq!(*span, call, "{path}:{line}: {finding:#}");
         by_line.entry((path.to_owned(), line)).or_default().push(span.clone());
     }
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
