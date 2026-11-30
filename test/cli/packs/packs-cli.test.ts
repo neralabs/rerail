@@ -191,6 +191,36 @@ describe("rerail packs add in a checkout", () => {
     expect(await addIn(project, ["./.rerail"], store)).toContain(`Added to ${basename(checkout)} already: web-client`);
   });
 
+  it("adds a pack kept in a checkout Rerail knows to that checkout's repository when run from a folder it does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(checkout, "rerail-pack-web-client", "web-client");
+    execFileSync("mv", [folder, join(checkout, ".rerail")]);
+    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+
+    // Run from the folder holding the checkout, as `rerail packs add ./web-client/.rerail` is.
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`, "valid@0.1.0"], store);
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client`);
+    expect(text).toContain(`  Not running: Rerail is not on in ${checkout}. \`rerail start\` there turns it on.`);
+    // A pack installed by name is in no checkout, so there is no repository to add it to.
+    expect(text).toContain(`Not added to a repository: valid. Rerail does not know ${dirname(checkout)}.`);
+  });
+
+  it("only installs a pack from a folder outside every checkout Rerail knows, run from a folder it does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-elsewhere-")));
+    homes.push(elsewhere);
+    const folder = thirdPartyPack(elsewhere, "rerail-pack-conventions", "conventions");
+
+    const text = await addIn(elsewhere, [folder], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${elsewhere}.`);
+  });
+
   it("only installs outside a checkout Rerail knows, and says where the pack is added", async () => {
     const home = temporaryHome();
     const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-elsewhere-")));

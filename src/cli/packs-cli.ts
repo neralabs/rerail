@@ -5,7 +5,7 @@
  * `rerail packs add` also adds the packs it names to the repository of the checkout it is run in.
  */
 import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
@@ -180,9 +180,13 @@ function installedLines(home: string): string[] {
   return lines;
 }
 
-/** Why the checkout at `checkoutRoot` runs no rules, in `home`'s database; undefined when it runs them. */
-function notRunningLine(home: string, checkoutRoot: string): string | undefined {
+/**
+ * Why the checkout at `checkoutRoot` runs no rules, in `home`'s database; undefined when it runs them. Said of "this
+ * checkout" when the command runs in it, else of the checkout at its path.
+ */
+function notRunningLine(home: string, checkoutRoot: string, inIt = true): string | undefined {
   const state = workspaceStartState(checkoutRoot, join(home, RERAIL_DATABASE_FILE));
+  if (state === "stopped" && !inIt) return `  Not running: Rerail is not on in ${clean(checkoutRoot)}. \`rerail start\` there turns it on.`;
   if (state === "stopped") return "  Not running: Rerail is not on in this checkout. `rerail start` turns it on.";
   if (state === "not-set-up") return "  Not running: this repo is not set up yet, so no rule runs here. `rerail start` sets it up.";
   return undefined;
@@ -272,15 +276,15 @@ function specPackage(spec: string): string {
 }
 
 /**
- * The ids of the loaded packs that `specs` (`packAddSpec`'s) name, whether or not the install changed them: a folder or
+ * The loaded packs that `specs` (`packAddSpec`'s) name, each once, whether or not the install changed them: a folder or
  * tarball is the pack installed from it, a package name at any version is the pack that package holds.
  */
-function namedPackIds(specs: readonly string[], catalog: RuleCatalog): string[] {
+function namedPacks(specs: readonly string[], catalog: RuleCatalog): RulePack[] {
   const packs = [...catalog.packs.values()];
   const named = (spec: string): RulePack | undefined => (isAbsolute(spec)
     ? packs.find(pack => pack.localSource !== undefined && realPath(pack.localSource.path) === realPath(spec))
     : packs.find(pack => pack.packageName === specPackage(spec)));
-  return [...new Set(specs.flatMap(spec => named(spec)?.id ?? []))];
+  return [...new Map(specs.flatMap(spec => named(spec) ?? []).map(pack => [pack.id, pack])).values()];
 }
 
 /** What `addToCheckout` did in a checkout's repository: the packs it added, those added there already, and whether it was set up before. */
@@ -309,9 +313,12 @@ function addPacksTo(database: RerailDatabase, checkout: CheckoutContext, ids: re
   }, { behavior: "immediate" });
 }
 
-/** What `rerail packs add` prints of what it added to repository `name`, and why the checkout at `checkoutRoot` runs no rules yet. */
-function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded, home: string, checkoutRoot: string): string[] {
-  const notRunning = notRunningLine(home, checkoutRoot);
+/**
+ * What `rerail packs add` prints of what it added to repository `name`, and why the checkout at `checkoutRoot` runs no
+ * rules yet, said of the checkout it runs in unless `inIt` is false.
+ */
+function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded, home: string, checkoutRoot: string, inIt: boolean): string[] {
+  const notRunning = notRunningLine(home, checkoutRoot, inIt);
   return [
     ...(adding.length === 0 ? [] : [`Added to ${clean(name)}, for the whole repository: ${adding.map(clean).join(", ")}${setUp ? "" : `. ${clean(name)} is set up with it now.`}`]),
     ...(already.length === 0 ? [] : [`Added to ${clean(name)} already: ${already.map(clean).join(", ")}`]),
@@ -320,26 +327,61 @@ function addedLines(name: string, { adding, already, setUp }: CheckoutPacksAdded
 }
 
 /**
- * Adds packs `ids` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
- * does (`addPacksTo`). Only in a checkout Rerail has recorded in `home`: anywhere else (a folder Rerail never ran in, a
- * CI machine installing packs for `rerail scan --pack`) the packs are only installed, and no database is made. From a
- * coding agent's session a set-up repository is not changed, as the API refuses it. Returns what `rerail packs add`
- * prints of it; `args` are the command's, for the person to run.
+ * What `rerail packs add` prints of adding packs `ids` to `checkout`'s repository (`addPacksTo`), run in that checkout
+ * unless `inIt` is false; `args` are the command's, for the person to run.
  */
-function addToCheckout(ids: readonly string[], args: readonly string[], home: string, cwd: string, session = agentSession()): string[] {
-  if (ids.length === 0) return [];
+function addToRepository(database: RerailDatabase, checkout: CheckoutContext, ids: readonly string[], args: readonly string[], home: string, session: AgentSession | undefined, inIt: boolean): string[] {
+  const name = repositoryName(checkout.checkoutPath);
+  const added = addPacksTo(database, checkout, ids, session);
+  if (added !== undefined) return addedLines(name, added, home, checkout.checkoutPath, inIt);
+  return [`Not added to ${clean(name)}: it is set up, so a coding agent can't add a pack to the whole repository (${session!.agent} runs this command, ${session!.variable} is set). `
+    + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ${args.map(clean).join(" ")} in their own terminal.`];
+}
+
+/**
+ * The checkouts Rerail knows that hold the folder or tarball each of `packs` was installed from, with the packs each
+ * holds, and the packs no such checkout holds: a pack installed by name, or from a folder outside every checkout.
+ */
+function checkoutsHolding(database: RerailDatabase, packs: readonly RulePack[]): { held: Array<{ checkout: CheckoutContext; ids: string[] }>; unheld: string[] } {
+  const held = new Map<string, { checkout: CheckoutContext; ids: string[] }>();
+  const unheld: string[] = [];
+  for (const pack of packs) {
+    const source = pack.localSource;
+    const checkout = source === undefined ? undefined : lookupCheckout(database, source.kind === "folder" ? source.path : dirname(source.path));
+    if (checkout === undefined) {
+      unheld.push(pack.id);
+      continue;
+    }
+    const entry = held.get(checkout.checkoutPath) ?? { checkout, ids: [] };
+    entry.ids.push(pack.id);
+    held.set(checkout.checkoutPath, entry);
+  }
+  return { held: [...held.values()], unheld };
+}
+
+/**
+ * Adds `packs` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
+ * does (`addPacksTo`). Run in a folder Rerail has not recorded in `home`, a pack installed from a folder or tarball kept
+ * in a checkout Rerail knows is added to that checkout's repository, as `rerail packs add ./web-client/.rerail` from
+ * the folder holding `web-client`; any other pack is only installed, and where no database is, none is made (a CI
+ * machine installing packs for `rerail scan --pack`). From a coding agent's session a set-up repository is not changed,
+ * as the API refuses it. Returns what `rerail packs add` prints of it; `args` are the command's, for the person to run.
+ */
+function addToCheckout(packs: readonly RulePack[], args: readonly string[], home: string, cwd: string, session = agentSession()): string[] {
+  if (packs.length === 0) return [];
   const databasePath = join(home, RERAIL_DATABASE_FILE);
-  const unknown = [`Not added to a repository: Rerail does not know ${clean(cwd)}. Run \`rerail packs add\` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).`];
-  if (!existsSync(databasePath)) return unknown;
+  const unknown = (unheld: readonly string[]): string[] => [`Not added to a repository: ${unheld.length === packs.length ? "" : `${unheld.map(clean).join(", ")}. `}`
+    + `Rerail does not know ${clean(cwd)}. Run \`rerail packs add\` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).`];
+  if (!existsSync(databasePath)) return unknown(packs.map(pack => pack.id));
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = lookupCheckout(database, cwd);
-    if (checkout === undefined) return unknown;
-    const name = repositoryName(checkout.checkoutPath);
-    const added = addPacksTo(database, checkout, ids, session);
-    if (added !== undefined) return addedLines(name, added, home, checkout.checkoutPath);
-    return [`Not added to ${clean(name)}: it is set up, so a coding agent can't add a pack to the whole repository (${session!.agent} runs this command, ${session!.variable} is set). `
-      + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ${args.map(clean).join(" ")} in their own terminal.`];
+    if (checkout !== undefined) return addToRepository(database, checkout, packs.map(pack => pack.id), args, home, session, true);
+    const { held, unheld } = checkoutsHolding(database, packs);
+    return [
+      ...held.flatMap(({ checkout: holder, ids }) => addToRepository(database, holder, ids, args, home, session, false)),
+      ...(unheld.length === 0 ? [] : unknown(unheld)),
+    ];
   } finally {
     database.$client.close();
   }
@@ -360,7 +402,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
     const localSource = catalog.packs.get(pack.id)?.localSource;
     return rulePackPublisher(pack.packageName) === RERAIL_PUBLISHER && localSource === undefined ? [] : [unreviewedWarning(pack, localSource)];
   });
-  const here = addToCheckout(namedPackIds(specs, catalog), args, store.home, process.cwd());
+  const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...warnings, ...here]);
   return 0;
 }
