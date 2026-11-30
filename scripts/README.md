@@ -87,9 +87,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   consumers give in Python (`pack_fixtures.py`).
 - `ship/`: the shippability bar (`shipbar.ts`, `npm run bench:ship -- prepare|run|verdict …`): whether a candidate
   engine is no worse than main's on every rule pack main ships, as two verdicts, the candidate's packs as they ship
-  through the product's path (`product-run.ts`) and the hand-written `.rerail` rewrites through `rerail-engine
-  run-policies`. The benchmark is three slices per pack, always all three, candidate against main on the same pinned
-  cores under the same memory and time caps, the side order alternating: A, all rules × all files (per corpus: its
+  (`packs/<pack>/rules`, the rules its `pack.json` lists) through the product's path (`product-run.ts`) and its shipped
+  `.rerail` rules through `rerail-engine run-policies`. The benchmark is three slices per pack, always all three,
+  candidate against main on the same pinned cores under the same memory and time caps, the side order alternating: A,
+  all rules × all files (per corpus: its
   fixtures and the real-code corpus `corpora.json` pins, `--runs` times cold then warm); B, one rule × all files (per
   corpus, the empty rule set and every rule main ships that the candidate has, each alone, `--rule-runs` cold runs per
   side on a fresh store); C, all rules × one file (the largest, the median and a 5th-percentile file by bytes among the
@@ -101,9 +102,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   C: each file's the same set); every run main completes completed; every rule main ships runnable. Anything over the
   bar runs `--confirm` (3) more repetitions per side (a figure passing them is noisy: reported, not counted), and every
   failing item names the phase that moved (load, compile, evaluate, store or startup). A pack whose runs lack a slice is
-  INCOMPLETE and never passes; a run narrowed by `--packs` or `--corpus` is PARTIAL, never PASS. The `.rerail` rewrites
-  (`--candidates ships,rr`) are measured and judged in all three slices too: a rule's translation is every `.rerail` of
-  `docs/rule-syntax/packs/<pack>/` whose `.policy` names the rule id, run together; in B each rule alone through
+  INCOMPLETE and never passes; a run narrowed by `--packs` or `--corpus` is PARTIAL, never PASS. The `.rerail` rules
+  (`--candidates ships,rr`) are measured and judged in all three slices too: a rule's files are every `.rerail` of
+  `packs/<pack>/rules/` whose `.policy` names the rule id (its document and its parts, which read their
+  `rules/lib/` tables beside them), run together; in B each rule alone through
   `run-policies`, its time its net wall (its cold wall less the median of an empty policy's, run-policies reporting no
   phases) against main's compile + evaluate, its fixed cost the empty policy's cold wall. Their verdict on a pack counts
   toward the exit status only where the candidate's `docs/rule-syntax/packs/<pack>/equivalence.json`
@@ -141,8 +143,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   the p50 and p95 ratio, single waits by the median, absolute limits from `waits.json`) into the report's `waits`
   section, ids `wait/<W>/<scenario>`.
 - `ship/translations.ts`: the translation suite (`npm run translations:check -- --pack <pack> | --packs a,b | --all`;
-  the decisions in `translations-model.ts`): for each pack with `.rerail` translations, whether each rule's translation
-  (every `docs/rule-syntax/packs/<pack>/*.rerail` whose `.policy` names the rule) reports the same findings as its
+  the decisions in `translations-model.ts`): for each pack with JSON originals
+  (`docs/rule-syntax/packs/<pack>/originals/<id>.json`; a pack whose rules were written in `.rerail` has none and is
+  not checked), whether each rule's shipped translation (every `packs/<pack>/rules/*.rerail` whose `.policy` names the
+  rule, run where it ships so its `#include "lib/…"` tables resolve) reports the same findings as its
   JSON original (through `product-run.ts`), compared per rule as sets of (rule, path, line, code), with the column where
   both sides give one, on the pack's examples, its recorded fixtures and its real-code corpora (`corpora.json`
   `translations[<pack>]`, else the benchmark's `packs[<pack>]`; a git corpus is exported and checked against its pin,
