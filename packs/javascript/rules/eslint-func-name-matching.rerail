@@ -31,7 +31,9 @@ stored(v, x, g, 0) :- kind(v, "variable_declarator"), field(v, "name", n), kind(
     field(v, "value", e), named_fn(e, g).
 // foo = …, obj.foo = …, obj["foo"] += …; not obj[k] = …, and not module.exports unless asked.
 stored(a, x, g, 0) :- assignment(a, l, e), kind(l, "identifier"), text(l, x), named_fn(e, g).
-stored(a, x, g, 1) :- assignment(a, l, e), static_prop(l, _, x), match("[\\p{ID_Start}$_][\\p{ID_Continue}$\\x{200C}\\x{200D}]*", x),
+stored(a, x, g, 1) :- assignment(a, l, e), static_prop(l, _, x),
+    (!es5_names(), match("[\\p{ID_Start}$_][\\p{ID_Continue}$\\x{200C}\\x{200D}]*", x) ;
+     es5_names(), match("[\\p{L}\\p{Nl}$_][\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}$\\x{200C}\\x{200D}]*", x)),
     !reserved(x), named_fn(e, g),
     !computed_nonliteral(l), (option("includeCommonJSModuleExports", "true") ; !module_exports(l)).
 // ESLint names a computed key only when it is a literal: obj["foo"], not obj[`foo`].
@@ -54,15 +56,22 @@ assignment(a, l, e) :- (kind(a, "assignment_expression") ; kind(a, "augmented_as
 module_exports(l) :- static_prop(l, o, "exports"), kind(o, "identifier"), text(o, "module").
 // property(p, x): an object property or class field named by an identifier, or by a string that could be one,
 // computed or not: ({ "foo": … }), ({ ["foo"]: … }).
-// "Could be one" is esutils' ES6 identifier test, reserved words out: an ID_Start character, `$` or `_`, then
-// ID_Continue characters, `$`, ZWNJ or ZWJ. 'ᢅ' is one (ID_Start), '❤' is not. The test is written where the name
-// is bound (here and in stored): a relation of names only has no file (see func_name_matching).
+// "Could be one" is esutils' identifier test for the ecmaVersion, reserved words out. From 2015 (6), isIdentifierES6:
+// an ID_Start character, `$` or `_`, then ID_Continue characters, `$`, ZWNJ or ZWJ: 'ᢅ' is one (ID_Start), '❤' is
+// not. Before, isIdentifierES5: a letter (L, Nl), `$` or `_`, then letters, marks (Mn, Mc), digits, connectors,
+// `$`, ZWNJ or ZWJ: 'ᢅ' (U+1885, Mn) is not. The test is written where the name is bound (here and in stored): a
+// relation of names only has no file (see func_name_matching).
 .decl property(p: node, x: symbol)
 property(p, x) :- (kind(p, "pair") ; kind(p, "field_definition") ; kind(p, "public_field_definition")),
     holder_key(p, k), kind(k, "property_identifier"), text(k, x).
 property(p, x) :- (kind(p, "pair") ; kind(p, "field_definition") ; kind(p, "public_field_definition")),
-    estree_key(p, k), kind(k, "string"), value(k, x), match("[\\p{ID_Start}$_][\\p{ID_Continue}$\\x{200C}\\x{200D}]*", x),
+    estree_key(p, k), kind(k, "string"), value(k, x),
+    (!es5_names(), match("[\\p{ID_Start}$_][\\p{ID_Continue}$\\x{200C}\\x{200D}]*", x) ;
+     es5_names(), match("[\\p{L}\\p{Nl}$_][\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}$\\x{200C}\\x{200D}]*", x)),
     !reserved(x).
+// es5_names(): the ecmaVersion is before 2015 (3 or 5), so names are tested as ES5's.
+.decl es5_names()
+es5_names() :- (option("ecmaVersion", "3") ; option("ecmaVersion", "5")).
 .decl reserved(x: symbol)
 reserved("break"). reserved("case"). reserved("catch"). reserved("class"). reserved("const"). reserved("continue").
 reserved("debugger"). reserved("default"). reserved("delete"). reserved("do"). reserved("else"). reserved("export").

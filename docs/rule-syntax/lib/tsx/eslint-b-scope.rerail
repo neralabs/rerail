@@ -149,6 +149,7 @@ escope_of(b, b) :- kind(b, k), block_scope(k), !body_block(b).
 .decl body_block(b: node)
 body_block(b) :- kind(b, "statement_block"), field(s, "body", b), kind(s, k), var_scope(k).
 // global_scope(s): s is the global scope's own block: a script's program. A module's or CommonJS file's top
-// level is a scope below the global one, which holds only the built-ins and `/* global */` names.
+// level is a scope below the global one, which holds only the built-ins and `/* global */` names; so is a
+// script's with globalReturn (eslint-scope's nodejsScope: the top level is a function's).
 .decl global_scope(s: node)
-global_scope(p) :- program(d, p), source_type(d, "script").
+global_scope(p) :- program(d, p), source_type(d, "script"), !option("globalReturn", "true").

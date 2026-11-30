@@ -19,13 +19,21 @@
 //   enforceForClassFields         (default true) also check fields holding a function: `foo = () => {}`
 //   ignoreOverrideMethods         skip `override` methods (TypeScript)
 //   ignoreClassesWithImplements   "all": skip classes with `implements`; "public-fields": only their public members
-.violation class_methods_use_this(at: node, name: symbol) code "class-methods-use-this"
+// fn is the function the finding is about (a member's own, or its computed key's), so two at one head stay two.
+.violation class_methods_use_this(at: node, name: symbol, fn: node) code "class-methods-use-this"
     "Expected 'this' to be used by class {name}. Make it static or move it out of the class."
     suppress eslint "class-methods-use-this"
     suppress oxlint "class-methods-use-this"
     suppress biome "lint/nursery/useThisInClassMethods"
-class_methods_use_this(at, s) :- checked(h, f), !skipped(h), count : { uses_this(h, t) } = 0,
+class_methods_use_this(at, s, f) :- checked(h, f), !skipped(h), count : { uses_this(h, t) } = 0,
     fn_words(f, s), fn_head(f, at).
+// ESLint takes a function expression whose parent is the member for the member's own function, a computed key's
+// too: `set [function () { return 1; }](v) {}` is reported twice at the member's head, once for each function
+// that uses no `this`. (A computed key is never skipped by the options.)
+class_methods_use_this(at, s, f) :- key_fn(h, f), count : { this_owner(_, f) } = 0, fn_words(h, s), fn_head(h, at).
+.decl key_fn(h: node, f: node)
+key_fn(h, f) :- checked(h, _), holder_key(h, k), kind(k, "computed_property_name"), child(k, e, _), deparen(e, f),
+    (kind(f, "function_expression") ; kind(f, "generator_function")).
 
 // checked(h, f): instance member h of a class holds function f: a method (not a constructor), or, with
 // enforceForClassFields, a field whose value is a function expression or an arrow.
