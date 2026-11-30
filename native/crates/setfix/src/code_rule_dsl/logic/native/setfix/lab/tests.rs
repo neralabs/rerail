@@ -166,7 +166,7 @@ use rerail_blocks::vector::Vector;
             // class is built of run by the walk, then by its class (the call at the walk's top), best of
             // `RERAIL_RELATIONAL_LAB_REPEAT` runs each; both runs' relations the run's, their counts equal.
             let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
-            let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool)> = Vec::new();
+            let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool, u64)> = Vec::new();
             // `RERAIL_RELATIONAL_LAB_MODES`: the sides run, `1` walked and `2` by class (both by default; one side
             // alone to sample it).
             let modes: Vec<u8> = std::env::var("RERAIL_RELATIONAL_LAB_MODES").map_or_else(|_| vec![1, 2], |m| m.split(',').filter_map(|x| x.trim().parse().ok()).collect());
@@ -191,7 +191,8 @@ use rerail_blocks::vector::Vector;
                     }
                 }
                 super::super::set_write_back(0);
-                sides.push((best, counts, right));
+                let repeats = super::super::take_class_repeats();
+                sides.push((best, counts, right, repeats));
             }
             super::super::set_class_mode(0);
             if sides.len() < 2 {
@@ -202,9 +203,10 @@ use rerail_blocks::vector::Vector;
                 continue;
             }
             let (walk, class) = (&sides[0], &sides[1]);
-            let agree = walk.2 == class.2 && walk.1 == class.1;
+            // Rows right on both sides; the counts the same unless the class passed over repeats (`take_repeats`).
+            let agree = walk.2 && class.2 && (walk.1 == class.1 || class.3 > 0);
             classes_same += usize::from(agree);
-            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree { "same rows and counts".to_string() } else { format!("DIFF: the walk's rows {}, the class's rows {}, counts {}", if walk.2 { "right" } else { "wrong" }, if class.2 { "right" } else { "wrong" }, if walk.1 == class.1 { "same" } else { "differ" }) });
+            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree && class.3 > 0 { format!("same rows; {} candidates passed over as repeats, so the counts past them are fewer", class.3) } else if agree { "same rows and counts".to_string() } else { format!("DIFF: the walk's rows {}, the class's rows {}, counts {}", if walk.2 { "right" } else { "wrong" }, if class.2 { "right" } else { "wrong" }, if walk.1 == class.1 { "same" } else { "differ" }) });
             for (p, (w, c)) in walk.1.iter().zip(&class.1).enumerate().filter(|(_, (w, c))| w != c) {
                 println!("      probe {p}: walked {w:?}, by class {c:?}");
             }

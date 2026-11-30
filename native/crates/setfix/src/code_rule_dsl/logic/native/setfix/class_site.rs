@@ -115,6 +115,21 @@ pub(super) struct Order<'a> {
     /// A level's pairs (`run_pairs`), at the second step: each left row's group of right rows (`rids[at[g]..at[g +
     /// 1]]`, `g` the key after the step's own), in place of a probe.
     pairs: Option<RefCell<Groups>>,
+    /// The step's columns the rule reads past its keys (its binds' and tests'), where two candidates equal on them
+    /// make the same bindings and the head is a set no step counts into: a candidate equal on them to the one before
+    /// it of its key is passed over (`Fast::Group`). Empty: every candidate is taken. `reads`: every column the step
+    /// reads (its keys' too), so a relation of no other column has no repeats to pass over.
+    repeat: Few<usize, KEYS>,
+    reads: u64,
+}
+
+/// Candidates passed over as repeats on the columns their rules read (`Order::repeat`), every run's.
+static REPEATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The candidates passed over as repeats since the last take: a run whose class passed some makes fewer rows at its
+/// later steps than the walk, whose counts are then not the class's.
+pub fn take_repeats() -> u64 {
+    REPEATS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A probe step's read, resolved once for its run (`Order::fast_of`), where its keys are its index's whole key and
@@ -426,7 +441,24 @@ impl Site for SetfixSite {
             return;
         }
         let nk = o.keys.len();
+        // A candidate equal on the columns the rule reads to the one taken before it for its binding makes the same
+        // bindings (`Order::repeat`): passed over. The hashed index's probe (`Fast::Group`) tests a batch at a time.
+        let (orows, _) = candidates_of_src(o.j, o.src, o.store);
+        let width = match orows { Rows::In(r) => r.k, Rows::Comp(r) => r.k, Rows::Source(_) => 0 };
+        let repeat: &[usize] = if !first && !o.repeat.is_empty() && !matches!(o.fast, Fast::Group(..)) && (o.reads.count_ones() as usize) < width { &o.repeat[..] } else { &[] };
+        let mut prev: Option<(u16, [i64; KEYS])> = None;
         let mut push = |pairs: &mut Pairs, p: u16, id: u32| {
+            if !repeat.is_empty() {
+                let mut vals = [0i64; KEYS];
+                for (v, &c) in vals.iter_mut().zip(repeat) {
+                    *v = value(orows, id, c);
+                }
+                if prev.is_some_and(|(q, w)| q == p && w == vals) {
+                    REPEATS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+                prev = Some((p, vals));
+            }
             pairs.push((p, id));
             if pairs.is_full() {
                 full(pairs);
@@ -542,9 +574,13 @@ impl Site for SetfixSite {
                     /// The verdict of the last place compared or inherited (a `MARK_SAME` place's).
                     carry: bool,
                     last: Option<u16>,
+                    /// The last candidate taken: its key's place, and its values of the repeat columns.
+                    prev: Option<(u16, [i64; KEYS])>,
                 }
                 let tested = !test.is_empty();
-                let mut bt = Batch { cj: [0; CANDS], ci: [0; CANDS], need: [false; CANDS], m: 0, carry: false, last: None };
+                // Repeats passed over: on the columns the rule reads past the keys, where the relation has others.
+                let repeat = if !first && !o.repeat.is_empty() && (o.reads.count_ones() as usize) < rel.k { &o.repeat[..] } else { &[][..] };
+                let mut bt = Batch { cj: [0; CANDS], ci: [0; CANDS], need: [false; CANDS], m: 0, carry: false, last: None, prev: None };
                 let mut flush = |bt: &mut Batch, pairs: &mut _| {
                     let m = bt.m;
                     // The places compared: their ids, and each one's verdict.
@@ -576,6 +612,8 @@ impl Site for SetfixSite {
                         }
                     }
                     let mut v = 0;
+                    let mut keep = [0u16; CANDS];
+                    let mut nk = 0;
                     for t in 0..m {
                         // No key column to compare (the index is exact on them all): every place holds the key.
                         let key = if !tested {
@@ -592,7 +630,43 @@ impl Site for SetfixSite {
                             continue;
                         }
                         bt.last = Some(j);
-                        push(pairs, at[j as usize], id);
+                        keep[nk] = t as u16;
+                        nk += 1;
+                    }
+                    // A kept candidate equal on the repeat columns to the one taken before it of its key makes the
+                    // same bindings: passed over. Each column read for them all at once.
+                    let mut dup = [false; CANDS];
+                    if !repeat.is_empty() && nk > 0 {
+                        let mut kid = [0u32; CANDS];
+                        for s in 0..nk {
+                            kid[s] = bt.ci[keep[s] as usize];
+                        }
+                        let mut vals = [0i64; CANDS];
+                        let prev = bt.prev;
+                        let mut last_vals = [0i64; KEYS];
+                        for s in 0..nk {
+                            let j = bt.cj[keep[s] as usize];
+                            dup[s] = if s == 0 { prev.is_some_and(|p| p.0 == j) } else { bt.cj[keep[s - 1] as usize] == j };
+                        }
+                        for (ci, &c) in repeat.iter().enumerate() {
+                            rows.gather(c, &kid[..nk], &mut vals[..nk]);
+                            dup[0] &= prev.is_some_and(|p| p.1[ci] == vals[0]);
+                            for s in 1..nk {
+                                dup[s] &= vals[s] == vals[s - 1];
+                            }
+                            last_vals[ci] = vals[nk - 1];
+                        }
+                        bt.prev = Some((bt.cj[keep[nk - 1] as usize], last_vals));
+                        let skipped = dup[..nk].iter().filter(|&&d| d).count();
+                        if skipped > 0 {
+                            REPEATS.fetch_add(skipped as u64, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    for s in 0..nk {
+                        if !dup[s] {
+                            let t = keep[s] as usize;
+                            push(pairs, at[bt.cj[t] as usize], bt.ci[t]);
+                        }
                     }
                     bt.m = 0;
                 };
@@ -1337,6 +1411,7 @@ fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &'r JoinRule
 fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
              paired: Option<&level::Paired>, each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: Option<Limit>, limited: &mut Option<&mut Limited>,
              screen: Option<&join_filter::JoinFilter>, counts_into: Option<&mut Vec<[u64; 2]>>) -> Result<u64> {
+    let uncollected = collect.is_none();
     let mut screening = join_filter::Screening::default();
     let t0 = crate::code_rule_dsl::prof::on().then(Instant::now);
     let nsteps = j.steps.len();
@@ -1380,13 +1455,17 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
     }
     // The parts, set up once: a binding's values put into their keys and comparisons as each binding comes
     // (`patch`), the first step's rows each window's.
+    // Whether a repeat of a binding makes nothing new: the head a set, and no step that folds or counts the rows it
+    // reads (an aggregate's, a string join's), no rows collected for a caller.
+    let sets_only = store.rels[head].lat.is_none() && uncollected && paired.is_none()
+        && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
     let orders: Vec<Option<Order<'_>>> = j
         .steps
         .iter()
         .enumerate()
         .map(|(i, st)| match st {
             // An aggregate's probe: no range (the walk's fold reads every match).
-            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests: &[], test_only: false, exact: 0, fast: Fast::No, fast_hint: Cell::new(0), pairs: None }),
+            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests: &[], test_only: false, exact: 0, fast: Fast::No, fast_hint: Cell::new(0), pairs: None, repeat: Few::new(), reads: 0 }),
             Step::Atom { src, keys, binds, tests, neg } if i > 0 => {
                 let pairs = i == 1 && paired.is_some();
                 let range = if pairs { None } else { j.ranges.get(i).copied().flatten() };
@@ -1399,7 +1478,23 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                 let exact = if keys.is_empty() || pairs { 0 } else { cands::exact_cols(j, src, false) };
                 // The step's read, whatever the walk fuses after it (the class runs those filters as its own parts).
                 let fast = if range.is_none() && !pairs { Order::fast_of(j, src, keys) } else { Fast::No };
-                Some(Order { j, src, store, keys, range, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests, test_only, exact, fast, fast_hint: Cell::new(0), pairs: pairs.then(Default::default) })
+                let mut repeat = Few::new();
+                // A bound column is read where a later step or the head reads its slot (`_`'s slot none reads).
+                let used = |x: usize| j.steps[i + 1..].iter().any(|t| t.mentions(x)) || j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x) || matches!(*t, Term::Cat(a, b) if a == x || b == x));
+                let read_binds = || binds.iter().filter(|b| used(b.1)).map(|b| b.0);
+                let reads = keys.iter().map(|k| k.0).chain(read_binds()).chain(tests.iter().flat_map(|t| [t.0, t.1])).fold(0u64, |m, c| m | 1 << c);
+                // A filter the walk fuses after the step is a part of the class's own, reading slots (`used` counts it).
+                if range.is_none() && !pairs && !binds.is_empty() && !*neg && sets_only {
+                    for c in read_binds().chain(tests.iter().flat_map(|t| [t.0, t.1])) {
+                        if !repeat.contains(&c) && !keys.iter().any(|k| k.0 == c) && repeat.len() < KEYS {
+                            repeat.push(c);
+                        }
+                    }
+                }
+                if fit_trace() {
+                    eprintln!("class fit: {} step {i}: repeat columns {:?}, read {reads:#b} (plain {plain}, test only {test_only}, sets only {sets_only}), binds {binds:?}, keys {:?}", super::shape_key(j), &repeat[..], keys.iter().map(|k| k.0).collect::<Vec<_>>());
+                }
+                Some(Order { j, src, store, keys, range, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests, test_only, exact, fast, fast_hint: Cell::new(0), pairs: pairs.then(Default::default), repeat, reads })
             }
             _ => None,
         })
@@ -1880,7 +1975,11 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
     // Unlimited, over the rows the walk may read.
     let only = limit.as_ref().and_then(|l| l.only.clone());
     let unlimited = only.map(|o| Limit { budget: u64::MAX, only: Some(o) });
+    take_repeats();
     let ran = run_class(j, plan, head, store, syms, &mut mine, preset, collect.is_some().then_some(&mut rows), paired, &mut None, unlimited, &mut None, screen, Some(&mut counts));
+    // Candidates passed over as repeats (`Order::repeat`): the class made fewer bindings than the walk past them, so
+    // its rows made and its counts are not the walk's; the rows it wrote are.
+    let repeats = take_repeats() > 0;
     let Ok(n) = ran else { return None };
     let had = fresh.get(head).map(rows_of).unwrap_or_default();
     let from = collect.as_ref().map_or(0, |c| c.len());
@@ -1899,10 +1998,12 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
         crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class check skipped: the walk cut"), 1);
         return Some(Ok(wn));
     }
-    assert_eq!(n, wn, "{}", what("head rows made"));
+    if !repeats {
+        assert_eq!(n, wn, "{}", what("head rows made"));
+    }
     // An input the class's run found empty is known so to the walk after it, which then enters nothing
     // (`reads_empty_input`): no counts to hold the class's to.
-    if !super::reads_empty_input(j) {
+    if !super::reads_empty_input(j) && !repeats {
         assert_eq!(counts, wc, "{}", what("counts"));
     }
     match collect {
@@ -1914,7 +2015,9 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
             class.extend(set(&had));
             let walk = set(&rows_of(&fresh[head]));
             assert_eq!(class, walk, "{}", what("head rows"));
-            assert_eq!(mine[head].emitted, fresh[head].emitted - emitted0, "{}", what("rows emitted"));
+            if !repeats {
+                assert_eq!(mine[head].emitted, fresh[head].emitted - emitted0, "{}", what("rows emitted"));
+            }
         }
     }
     crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class checked: {}{}", plan.names().join(","), if paired.is_some() { " (pairs)" } else { "" }), 1);

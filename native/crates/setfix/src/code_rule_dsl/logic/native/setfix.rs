@@ -123,6 +123,7 @@ pub mod residence;
 /// The relational lab's switch between the walk and the classes (`class_site::set_mode`).
 #[cfg(any(test, feature = "test-hooks"))]
 pub use class_site::set_mode as set_class_mode;
+pub use class_site::take_repeats as take_class_repeats;
 
 /// The relational lab's write-back over the run's setting (`set_write_back`): 0 the run's, 1 on, 2 off.
 #[cfg(any(test, feature = "test-hooks"))]
