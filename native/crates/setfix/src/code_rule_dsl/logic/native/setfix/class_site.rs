@@ -2861,7 +2861,7 @@ pub struct DeviceClass {
     pub chain: Vec<&'static str>,
     pub parts: Vec<rerail_join_classes::device::ClassPart>,
     pub blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock>,
-    /// The head's slots, a column each.
+    /// The head's slots (its columns not constants).
     pub slots: Vec<usize>,
 }
 
@@ -2882,7 +2882,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
         let (i, span) = plan.steps[q];
         let fused = plan.fused[q].as_ref();
         let step = &j.steps[i];
-        c.chain.push(kind.name());
+        // A first atom keyed by constants alone over a relation in its block is the device's scan of their bucket.
+        c.chain.push(if kind == Kind::ViewScan { "Scan" } else { kind.name() });
         let part = match kind {
             Kind::Filter if fused.is_none() => {
                 let (Some(op), Step::Func { args, out, .. }) = (arith_of(step), step) else { return Err("a filter of no program the device has") };
@@ -2930,7 +2931,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                 ClassPart::map(&binds)?
             }
             Kind::Pass => ClassPart::pass(),
-            Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti => {
+            Kind::ViewScan if q > 0 || !plan.first_consts => return Err("a view part (the device reads views in their blocks only)"),
+            Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti | Kind::ViewScan => {
                 let Step::Atom { src: Src::In(rel, _), keys, binds, tests, .. } = step else { return Err("an atom over a component's rows (the device reads inputs in blocks)") };
                 // A range a later comparison makes of its rows (`Ranged`) only narrows what the CPU reads: the comparison
                 // is a step of its own, which the class's filter applies to every row the part reads.
@@ -2942,7 +2944,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                 let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
                 if let Some(f) = fused {
                     let none = |_: usize| None;
-                    fuse_into(&mut cols, &mut prog, f, &|c| c, &val, (kind == Kind::Scan).then_some(&none as &dyn Fn(usize) -> Option<usize>));
+                    fuse_into(&mut cols, &mut prog, f, &|c| c, &val, matches!(kind, Kind::Scan | Kind::ViewScan).then_some(&none as &dyn Fn(usize) -> Option<usize>));
                 }
                 // Each column where its relation's owner holds it (a whole view's source's).
                 let owned: Vec<usize> = cols.iter().map(|&x| super::owner_col(rel, x)).collect();
@@ -2952,6 +2954,15 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
                         return Err("a first atom keyed");
                     }
                     ClassPart::scan(at, &owned, &prog)?
+                } else if kind == Kind::ViewScan {
+                    let nk = keys.len();
+                    let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
+                    let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
+                    let kv = keys.iter().enumerate().map(|(q, &(_, k))| match val(k) {
+                        Val::Const(v) => Ok((v, owned[q])),
+                        Val::Slot(_) => Err("a first atom keyed by a slot"),
+                    }).collect::<std::result::Result<Vec<(i64, usize)>, _>>()?;
+                    ClassPart::scan_by(at, index, &kv, &owned[nk..], &prog)?
                 } else {
                     let nk = keys.len();
                     let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
@@ -2997,12 +3008,19 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)]) -
         };
         c.parts.push(part);
     }
+    let mut head = Vec::with_capacity(j.out.len());
     for t in &j.out {
-        match *t {
-            Term::Slot(s) if preset_of(s).is_none() && !plan.made_head.contains(&s) => c.slots.push(s),
-            _ => return Err("a head term not a slot"),
-        }
+        head.push(match *t {
+            Term::Slot(s) if plan.made_head.contains(&s) => return Err("a head term the walk makes (a text)"),
+            Term::Slot(s) => val(Key::Slot(s)),
+            Term::Const(v) => Val::Const(v),
+            Term::Cat(..) => return Err("a head term a cat"),
+        });
     }
-    c.parts.push(ClassPart::emit(0, &c.slots)?);
+    c.slots = head.iter().filter_map(|v| match *v {
+        Val::Slot(s) => Some(s),
+        Val::Const(_) => None,
+    }).collect();
+    c.parts.push(ClassPart::emit_of(0, &head)?);
     Ok(c)
 }

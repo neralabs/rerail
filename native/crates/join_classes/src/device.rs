@@ -165,6 +165,13 @@ impl ClassPart {
         Ok(p)
     }
 
+    /// A first scan keyed by constants alone (`keys`, each its value and the relation's column it matches): its
+    /// rows those of their bucket in the relation's index `index` (`cp_scan`), as a probe's record holds them.
+    pub fn scan_by(rel: u64, index: usize, keys: &[(i64, usize)], cols: &[usize], prog: &RowProg) -> Result<ClassPart, &'static str> {
+        let keys: Vec<(Val, usize)> = keys.iter().map(|&(v, c)| (Val::Const(v), c)).collect();
+        ClassPart::probe(rel, index, &keys, cols, prog)
+    }
+
     /// A probe's (`Probe`, `Semi`, `Anti`): relation `rel`'s index `index`, its `keys` (each its value and the
     /// relation's column it matches), its columns after them `cols`, its row program `prog` over them
     /// (`ProbeSetup::new`'s).
@@ -239,15 +246,25 @@ impl ClassPart {
 
     /// `Emit`'s: the head's relation `rel` (its offset in the head's block), a column each of `slots`.
     pub fn emit(rel: u64, slots: &[usize]) -> Result<ClassPart, &'static str> {
+        let cols: Vec<Val> = slots.iter().map(|&s| Val::Slot(s)).collect();
+        ClassPart::emit_of(rel, &cols)
+    }
+
+    /// `emit`, each column a slot's value or a constant (read as a key is, `cp_rows_out`).
+    pub fn emit_of(rel: u64, cols: &[Val]) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
-        if slots.len() > crate::class::SLOTS {
+        let mut n = 0;
+        if cols.len() > crate::class::SLOTS {
             return Err("more columns than an emit's queue item holds");
         }
         p.rel = rel;
-        for (i, &s) in slots.iter().enumerate() {
-            p.slots[i] = s as u32;
+        for (i, &v) in cols.iter().enumerate() {
+            p.slots[i] = match v {
+                Val::Slot(k) => SLOT << 30 | k as u32,
+                Val::Const(c) => CONST << 30 | p.konst(&mut n, c)?,
+            };
         }
-        p.nslots = slots.len() as u32;
+        p.nslots = cols.len() as u32;
         Ok(p)
     }
 }
@@ -303,7 +320,7 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
         return Err("an emit's rows held and the block they are in, given together or not at all".into());
     }
     let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
-    let source_rows = rel_at(blocks[0], parts[first].rel).rows.len() as usize;
+    let source_rows = scanned(blocks[0], &parts[first]);
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
     let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
     let device = rerail_accel_gpu::gpu::join::device()?;
@@ -375,6 +392,18 @@ pub fn distinct(block: &Block, at: u64, k: usize, head_block: &Block, head: &Rel
     let prog = RowProg { binds: all.iter().map(|&c| (Bind::Read(Read { src: Src::Col(c), doc: false }), c)).collect(), ..RowProg::default() };
     let parts = [ClassPart::scan(at, &all, &prog)?, ClassPart::emit(offset(head_block, head), &all)?];
     run(&["Scan"], &parts, &[block], head_block, head, None)
+}
+
+/// The rows a first scan's grid covers: its relation's, or where it is keyed by constants (`scan_by`), their
+/// bucket's in its index.
+#[cfg(feature = "device")]
+fn scanned(block: &Block, p: &ClassPart) -> usize {
+    let rel = rel_at(block, p.rel);
+    if p.nkeys == 0 {
+        return rel.rows.len() as usize;
+    }
+    let h = p.key[..p.nkeys as usize].iter().fold(rerail_blocks::SEED, |h, &k| rerail_blocks::mix(h, p.consts[(k & !(3 << 30)) as usize]));
+    rel.group(p.index as usize, h).len()
 }
 
 /// The relation at offset `at` of `block`.

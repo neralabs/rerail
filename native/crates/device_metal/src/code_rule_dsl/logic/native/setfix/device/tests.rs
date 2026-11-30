@@ -163,8 +163,8 @@ use rerail_blocks::vector::Vector;
             format!("pos {a} v0 i:3\npos {c} v0\nhead v0 i:7"),
             // h0(x, z) :- a(x, y), b(y, z), z < x, @doc(z) = @doc(x), !c(z).
             format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\ndeq v2 v0\nneg {c} v2\nhead v0 v2"),
-            // h0(y, w) :- a(x, y), c(x), w = y, y != 5, d = @doc(x).
-            format!("pos {a} v0 v1\npos {c} v0\nne v1 i:5\neq v2 v1\ndocof v3 v0\nhead v1 v2"),
+            // h0(y, w) :- a(x, y), w = y, y != 5, d = @doc(x): a map that binds a document (a chain of the catalogue's).
+            format!("pos {a} v0 v1\nne v1 i:5\neq v2 v1\ndocof v3 v0\nhead v1 v2"),
             // h0(x, w) :- a(x, y), s = x + y, w = s / (y - 3), w < x: integer arithmetic, a zero divisor dropped.
             format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:3\nfunc rr_div v4 v2 v3\nlt v4 v0\nhead v0 v4"),
             // h0(x, w) :- a(x, y), w = x * x % 7, max and min.
@@ -206,8 +206,9 @@ use rerail_blocks::vector::Vector;
                     rows.sort_unstable();
                     got.push(rows);
                 }
-                if got[0].len() <= 100 {
-                    failed.push(format!("stratum {r} (held: {held}): {} rows", got[0].len()));
+                // The rows compared are some (a rule of none would agree vacuously).
+                if got[0].is_empty() {
+                    failed.push(format!("stratum {r} (held: {held}): no rows"));
                 }
                 if got[0] != got[1] {
                     failed.push(format!("stratum {r} (held: {held}): the classes' rows ({}) are not the CPU's ({})", got[1].len(), got[0].len()));

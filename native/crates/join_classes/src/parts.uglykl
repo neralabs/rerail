@@ -184,28 +184,6 @@ UKL_INLINE void cp_count(UKL_GLOBAL uint32_t* ctl, uint32_t at, bool live, uint3
 
 // ---- The parts ----
 
-// `Scan`'s row `row` of its relation (a phase's first part, a lane a row): not dead, its tests and program passed,
-// its binds made.
-UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s) {
-    if (row >= clif_rel_len(b, p->rel)) return false;
-    if (clif_rel_dead(b, p->rel, row) != 0u) return false;
-    if (!cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
-    cp_bind(p, b, row, s);
-    return true;
-}
-
-// `Filter`: its program over the binding's slots, its binds made.
-UKL_INLINE bool cp_filter(CPP p, UKL_PRIVATE int64_t* s) {
-    if (!cp_kept(p, (CPB)0, 0u, s)) return false;
-    cp_bind(p, (CPB)0, 0u, s);
-    return true;
-}
-
-// `Map`: each bind's slot made in turn, a later one reading an earlier's.
-UKL_INLINE void cp_map(CPP p, UKL_PRIVATE int64_t* s) {
-    for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) s[p->bind_slot[k]] = cp_read(p, (CPB)0, 0u, s, p->bind_src[k]);
-}
-
 // The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words); with
 // no keys, every row (places are row ids).
 UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s) {
@@ -223,6 +201,35 @@ UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_
         if (cp_col(p, b, row, i) != cp_key(p, s, i)) return CP_NONE;
     }
     return row;
+}
+
+// `Scan`'s row `row` of its relation (a phase's first part, a lane a row; keyed by constants, a lane a place of their
+// bucket): not dead, its tests and program passed, its binds made.
+UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s) {
+    // Keyed by constants: thread `row` reads place `row` of their bucket (the grid its length, `device::run`).
+    if (p->nkeys != 0u) {
+        uint64_t g = cp_bucket(p, b, s);
+        if (row >= (uint32_t)g) return false;
+        row = cp_holds(p, b, (uint32_t)(g >> 32) + row, s);
+        if (row == CP_NONE) return false;
+    }
+    if (row >= clif_rel_len(b, p->rel)) return false;
+    if (clif_rel_dead(b, p->rel, row) != 0u) return false;
+    if (!cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
+    cp_bind(p, b, row, s);
+    return true;
+}
+
+// `Filter`: its program over the binding's slots, its binds made.
+UKL_INLINE bool cp_filter(CPP p, UKL_PRIVATE int64_t* s) {
+    if (!cp_kept(p, (CPB)0, 0u, s)) return false;
+    cp_bind(p, (CPB)0, 0u, s);
+    return true;
+}
+
+// `Map`: each bind's slot made in turn, a later one reading an earlier's.
+UKL_INLINE void cp_map(CPP p, UKL_PRIVATE int64_t* s) {
+    for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) s[p->bind_slot[k]] = cp_read(p, (CPB)0, 0u, s, p->bind_src[k]);
 }
 
 // `Semi` and `Anti`: whether the binding's keys have a match whose row passes the tests (`ProbeSetup::exists`).
@@ -320,7 +327,7 @@ UKL_INLINE void cp_rows_out(CPP p, bool live, UKL_PRIVATE const int64_t* s, UKL_
     uint32_t cap = ctl[CTL_QCAP];
     if (live && at < cap) {
         UKL_GLOBAL int64_t* it = q + (uint64_t)(k - 1u) * cap * CP_ITEM + (uint64_t)at * CP_ITEM;
-        for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = s[p->slots[c]];
+        for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = cp_read(p, (CPB)0, 0u, s, p->slots[c]);
     }
     ukl_tg_barrier();
 }
