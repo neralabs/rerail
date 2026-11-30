@@ -961,7 +961,7 @@ pub(super) mod device {
         pad: u32,
     }
     // SAFETY: two u32s, no padding.
-    unsafe impl rerail_gpu::Pod for ReplayArgs {}
+    rerail_gpu::pod_struct!(ReplayArgs { n, pad });
 
     pub(in crate::f16) struct DeviceOps {
         /// The host's run of the calls, for the room each part needs; and the writer as made, for the region.

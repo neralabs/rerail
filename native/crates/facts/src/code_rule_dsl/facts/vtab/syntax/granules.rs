@@ -797,7 +797,7 @@ struct Kid {
 }
 
 // SAFETY: `#[repr(C)]`, three `u32`s: every byte a named field, no address.
-unsafe impl rerail_blocks::Pod for Kid {}
+rerail_blocks::pod_struct!(Kid { granule, before });
 
 /// `v`'s `u32`s.
 fn words<T: rerail_blocks::Pod>(v: &[T]) -> &[u32] {

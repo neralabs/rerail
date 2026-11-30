@@ -31,6 +31,72 @@ pod!(u8, u16, u32, u64, u128, i16, i32, i64, i128, f32, f64, usize, ());
 // written through a shared reference, which Rust allows only by interior mutability.
 pod!(std::sync::atomic::AtomicU32, std::sync::atomic::AtomicU64, std::sync::atomic::AtomicI64);
 unsafe impl<T: Pod, const N: usize> Pod for [T; N] {}
+// A marker of a type a field refers to by offset (`Ptr<T>`, `Span<T>`): no bytes.
+unsafe impl<T: ?Sized + 'static> Pod for std::marker::PhantomData<T> {}
+
+/// `Pod` for a struct, checked (decision 0749): every field named, the struct destructured by them, so a field left out
+/// does not compile, and each field `Pod`, so a pointer, a reference or a device address in it does not compile. A
+/// struct is `Pod` only through this macro (`rerail-no-address-as-integer` refuses a hand-written `unsafe impl Pod`).
+///
+/// `pod_struct!(Name { a, b })`, `pod_struct!(Name(0, 1))` for a tuple struct, and
+/// `pod_struct!(Name<T> where [T: Bound] { a, b })` for a generic one, and `pod_struct!(enum Name { A(x), B(y, z) })`
+/// for an enum (`pod_struct!(enum Name { A, B })` for a fieldless one), every variant matched.
+#[macro_export]
+macro_rules! pod_struct {
+    ($t:ident { $($f:ident),* $(,)? }) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$t) {
+                let $t { $($f: _),* } = v;
+                $($crate::pod_field(&v.$f);)*
+            }
+        };
+        unsafe impl $crate::Pod for $t {}
+    };
+    ($t:ident ( $($i:tt),* $(,)? )) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$t) {
+                let $t($($crate::pod_underscore!($i)),*) = v;
+                $($crate::pod_field(&v.$i);)*
+            }
+        };
+        unsafe impl $crate::Pod for $t {}
+    };
+    ($t:ident < $($g:ident),* > where [$($w:tt)*] { $($f:ident),* $(,)? }) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields<$($g),*>(v: &$t<$($g),*>) where $($w)* {
+                let $t { $($f: _),* } = v;
+                $($crate::pod_field(&v.$f);)*
+            }
+        };
+        unsafe impl<$($g),*> $crate::Pod for $t<$($g),*> where $($w)* {}
+    };
+    (enum $t:ident { $($v:ident $(( $($x:ident),* ))?),* $(,)? }) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$t) {
+                match v {
+                    $($t::$v $(($($x),*))? => { $($($crate::pod_field($x);)*)? })*
+                }
+            }
+        };
+        unsafe impl $crate::Pod for $t {}
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! pod_underscore {
+    ($i:tt) => {
+        _
+    };
+}
+
+/// `pod_struct!`'s check of one field.
+#[doc(hidden)]
+pub fn pod_field<T: Pod>(_: &T) {}
 
 /// What keeps a region's block, beside the region.
 pub type Keep = Option<Arc<dyn Any + Send + Sync>>;

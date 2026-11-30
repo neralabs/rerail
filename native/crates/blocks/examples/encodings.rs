@@ -418,7 +418,7 @@ struct P {
 }
 // SAFETY: `#[repr(C)]` u32s.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-unsafe impl rerail_gpu::Pod for P {}
+rerail_gpu::pod_struct!(P { n, bits, t, lo, v0, sh, sl, rmin, rbits, m, pad0, pad1 });
 
 /// The device the kernels run on, and their programs by their compiled-in widths.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

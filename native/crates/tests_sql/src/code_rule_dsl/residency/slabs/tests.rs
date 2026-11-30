@@ -249,7 +249,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
         pad: u32,
     }
     // SAFETY: two u32s, no padding.
-    unsafe impl lane::Pod for Conformance {}
+    lane::pod_struct!(Conformance { count, pad });
     let Ok(device) = lane::device() else { return };
     // A command is submitted within an evaluation's launch budget.
     let _evaluation = crate::code_rule_dsl::transducer::packed::metal_backend::evaluation_scope();

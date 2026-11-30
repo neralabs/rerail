@@ -330,6 +330,9 @@ impl Program {
     }
 }
 
+/// The slabs a launch binds (`UKL_SLAB_SLOTS`, `<ukl/slabs.h>`).
+pub const SLAB_SLOTS: usize = 4;
+
 /// One launch of a kernel on a queue, its arguments bound by name. The first binding that fails is the launch's error.
 pub struct Launch<'a, B: GridBindContext> {
     function: &'a ComputeFunction,
@@ -392,6 +395,19 @@ impl<B: GridBindContext> Launch<'_, B> {
     pub fn local(mut self, name: &str, bytes: u64) -> Self {
         if let Some(i) = self.index(name) {
             self.ctx.set_thread_group_memory(i, bytes);
+        }
+        self
+    }
+
+    /// The slabs the kernel reaches by `SlabRef` (`<ukl/slabs.h>`, decision 0749), by slot: `slab0` is `slabs[0]`
+    /// (the launch's own block), and a slot past them is bound to slot 0's.
+    pub fn slabs(mut self, slabs: &[&BufferRef]) -> Self {
+        if slabs.is_empty() || slabs.len() > SLAB_SLOTS {
+            self.error.get_or_insert(format!("{} slabs: a launch binds 1 to {SLAB_SLOTS}", slabs.len()));
+            return self;
+        }
+        for k in 0..SLAB_SLOTS {
+            self = self.buffer(&format!("slab{k}"), slabs.get(k).unwrap_or(&slabs[0]));
         }
         self
     }

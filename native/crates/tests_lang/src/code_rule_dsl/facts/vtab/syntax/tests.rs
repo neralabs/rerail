@@ -3132,7 +3132,7 @@ fn the_kernels_id_reads_are_the_hosts() {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for IdsP {}
+    rerail_gpu::pod_struct!(IdsP { d, n, pad });
     const KERNEL: &str = r#"
 typedef struct IdsP { uint64_t d; uint32_t n; uint32_t pad; } IdsP;
 UKL_REFLECT_STRUCT(IdsP, d, n, pad)
@@ -3241,7 +3241,7 @@ fn the_view_reads_are_the_hosts_rows() {
         n: u32,
         nf: u32,
     }
-    unsafe impl rerail_gpu::Pod for ViewP {}
+    rerail_gpu::pod_struct!(ViewP { d, tt, ll, cd, n, nf });
     const KERNEL: &str = r#"
 // The tape and the lines are reached by their device addresses (a word each in the parameters, the buffers made
 // resident): no binding.
@@ -4890,7 +4890,7 @@ fn the_kernels_directory_searches_are_the_hosts() {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for DirP {}
+    rerail_gpu::pod_struct!(DirP { d, n, pad });
     const KERNEL: &str = r#"
 typedef struct DirP { uint64_t d; uint32_t n; uint32_t pad; } DirP;
 UKL_REFLECT_STRUCT(DirP, d, n, pad)

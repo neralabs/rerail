@@ -13,7 +13,7 @@
 use crate::Error;
 use rerail_device::compute_kernel_grid::GridBindContext;
 use rerail_device::device::{ComputeFunction, ComputeQueue};
-pub use rerail_device::Pod;
+pub use rerail_device::{Pod, pod_struct};
 pub use rerail_device::device::{Buffer, Device, backend};
 pub use crate::runtime::HostMapped;
 

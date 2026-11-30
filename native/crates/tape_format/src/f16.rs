@@ -3096,7 +3096,7 @@ mod tests {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for ReadArgs {}
+    rerail_gpu::pod_struct!(ReadArgs { n, pad });
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -3106,7 +3106,7 @@ mod tests {
         rounds: u32,
         cache: u32,
     }
-    unsafe impl rerail_gpu::Pod for RandomArgs {}
+    rerail_gpu::pod_struct!(RandomArgs { n, threads, rounds, cache });
 
     /// `t`'s every read of every node, as the kernel lays them out; `parent_end` each node's parent's subtree's end.
     fn reads_of<T: Tape>(t: &T) -> (Vec<u32>, Vec<u32>) {

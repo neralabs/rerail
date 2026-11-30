@@ -1,7 +1,7 @@
 //! References inside a block: each one relative to its own address (Boost's `offset_ptr`, MLDB's `MappedPtr`).
 //! A range that holds both a reference and its target can be moved by `memcpy` with nothing to fix up.
 
-use crate::{KernelField, Pod};
+use crate::KernelField;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 
@@ -12,7 +12,7 @@ pub struct Ptr<T> {
     _t: PhantomData<fn() -> T>,
 }
 
-unsafe impl<T: 'static> Pod for Ptr<T> {}
+crate::pod_struct!(Ptr<T> where [T: 'static] { off, _t });
 
 impl<T> Ptr<T> {
     #[inline]
@@ -57,7 +57,7 @@ pub struct Span<T> {
     _t: PhantomData<fn() -> T>,
 }
 
-unsafe impl<T: 'static> Pod for Span<T> {}
+crate::pod_struct!(Span<T> where [T: 'static] { off, len, _t });
 
 impl<T> Span<T> {
     #[inline]
@@ -115,6 +115,59 @@ impl<T: KernelField> KernelField for Span<T> {
     fn deps(out: &mut Vec<String>) {
         T::deps(out);
         let s = "typedef struct Span {\n    int64_t off;\n    uint64_t len;\n} Span;\nUKL_STATIC_ASSERT(sizeof(Span) == 16, \"Span: size\");\n".to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+}
+
+/// A reference into another slab than the one it lies in (decision 0749): that slab's slot among those the reading
+/// launch binds, and a byte offset in it. One 64-bit word, the slot in its top 8 bits; 0 is none (slot 0 is the
+/// launch's own block, whose offset 0 is its header, never a target). A kernel resolves it against its bound slots
+/// into a pointer it holds in a register (`ukl_slab_at`), once, before its inner loops; nothing stores the pointer.
+/// No device address is a `SlabRef`, or can be made one: the only way to another slab is its slot.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SlabRef(u64);
+
+crate::pod_struct!(SlabRef(0));
+rerail_device::pod_struct!(SlabRef(0));
+
+impl SlabRef {
+    /// The most slots a launch binds, and so a slot's bound.
+    pub const SLOTS: u32 = 256;
+    /// The most bytes into a slab a `SlabRef` reaches.
+    pub const MAX_OFFSET: u64 = (1 << 56) - 1;
+
+    pub const NONE: SlabRef = SlabRef(0);
+
+    /// `offset` bytes into the slab bound at `slot`.
+    pub fn new(slot: u32, offset: u64) -> SlabRef {
+        assert!(slot < Self::SLOTS, "slab slot {slot}: past {}", Self::SLOTS);
+        assert!(offset <= Self::MAX_OFFSET, "offset {offset} past a slab's reach");
+        assert!(slot != 0 || offset != 0, "slot 0's offset 0 is none");
+        SlabRef(u64::from(slot) << 56 | offset)
+    }
+
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn slot(self) -> u32 {
+        (self.0 >> 56) as u32
+    }
+
+    pub fn offset(self) -> u64 {
+        self.0 & Self::MAX_OFFSET
+    }
+}
+
+impl KernelField for SlabRef {
+    fn ty() -> String {
+        "SlabRef".into()
+    }
+    fn deps(out: &mut Vec<String>) {
+        let s = "typedef uint64_t SlabRef;\n".to_string();
         if !out.contains(&s) {
             out.push(s);
         }

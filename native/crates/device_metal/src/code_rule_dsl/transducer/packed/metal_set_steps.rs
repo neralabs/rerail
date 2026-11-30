@@ -36,7 +36,7 @@ struct ProgramArgs {
     files: u32,
     pad: u32,
 }
-unsafe impl lane::Pod for ProgramArgs {}
+lane::pod_struct!(ProgramArgs { steps, words, files, pad });
 
 /// The `count` bits of `words` from bit `from`, as words from bit 0.
 fn extract(words: &[u64], from: usize, count: usize, out: &mut [u64]) {

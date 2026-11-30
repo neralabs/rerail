@@ -1,0 +1,54 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
+      "content": "typedef struct Job {\n    Longs L;\n    JSPACE uint32_t* totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n"
+    },
+    {
+      "path": "accel/gpu/src/gpu/join.uglykl",
+      "content": "typedef struct ProbeJob {\n    UKL_GLOBAL const uint8_t* rkeys;\n    uint32_t n, pad;\n} ProbeJob;\n// The host's `ProbeDesc`.\nUKL_STATIC_ASSERT(sizeof(ProbeJob) == 16, \"ProbeJob: size\");\n"
+    },
+    {
+      "path": "native/crates/ukl/lib/ukl/stages.h",
+      "content": "typedef struct Seg { JSPACE const uint32_t* count; uint32_t items; } Seg;\nUKL_STATIC_ASSERT(sizeof(Seg) == 16, \"Seg: size\");\n"
+    },
+    {
+      "path": "native/crates/ukl/mldb/builtin/opencl/ukl/ukl_opencl_shim.h",
+      "content": "#define __UKL_OUT_DECL __global ulong * __ukl_out = (__global ulong *)__ukl_out__at;\n"
+    },
+    {
+      "path": "native/crates/metal/src/pp_eval.uglykl",
+      "content": "UKL_INLINE UKL_GLOBAL const uint8_t* file_of(PpFile f) {\n    return (UKL_GLOBAL const uint8_t*)((uint64_t)f.at_high << 32 | f.at);\n}\n"
+    },
+    {
+      "path": "native/crates/metal/src/pp_eval.uglykl",
+      "content": "UKL_INLINE uint64_t where(UKL_GLOBAL const uint8_t* p) {\n    return (uint64_t)(uintptr_t)p;\n}\n"
+    },
+    {
+      "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
+      "content": "UKL_INLINE void put(UKL_GLOBAL uint64_t* dir, UKL_GLOBAL const uint8_t* t) {\n    dir[0] = (uint64_t)&t[0];\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
+      "content": "typedef struct Job {\n    Longs L;\n    SlabRef totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
+    },
+    {
+      "path": "native/crates/ukl/lib/ukl/memory.h",
+      "content": "#define __UKL_OFF(t, a) ((uint32_t)(((uint64_t)(t) + (uint64_t)(a)) & 7u))\nUKL_INLINE UKL_GLOBAL uint32_t* ukl_word_at(UKL_GLOBAL const uint8_t* t, uint32_t a) { return (UKL_GLOBAL uint32_t*)(t + a); }\n"
+    },
+    {
+      "path": "native/crates/ukl/lib/ukl/slabs.h",
+      "content": "UKL_INLINE UKL_GLOBAL uint8_t* ukl_slab_at(UklSlabs s, SlabRef r) {\n    return r == 0ul ? (UKL_GLOBAL uint8_t*)0 : ukl_slab(s, ukl_slab_slot(r)) + ukl_slab_offset(r);\n}\n"
+    },
+    {
+      "path": "native/crates/metal/src/pp_eval.uglykl",
+      "content": "typedef struct Tape { UKL_GLOBAL const uint8_t* d; UKL_GLOBAL const uint8_t* v; } Tape;\nUKL_INLINE Tape tape_of(UklSlabs s, PpFile f) { Tape t; t.d = ukl_slab_at(s, f.tape); t.v = t.d + f.view; return t; }\n"
+    },
+    {
+      "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
+      "content": "typedef struct JobWords { uint32_t base, n; } JobWords;\nUKL_STATIC_ASSERT(sizeof(JobWords) == 8, \"JobWords: size\");\n"
+    }
+  ]
+}

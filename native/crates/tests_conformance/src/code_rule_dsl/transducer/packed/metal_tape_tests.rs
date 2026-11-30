@@ -54,7 +54,7 @@ struct Conformance {
     count: u32,
     pad: u32,
 }
-unsafe impl rerail_gpu::Pod for Conformance {}
+rerail_gpu::pod_struct!(Conformance { count, pad });
 
 /// The views' words (`DocView` is 30 u32s, `#[repr(C)]`).
 fn bytemuck_words(views: &[DocView]) -> &[u32] {

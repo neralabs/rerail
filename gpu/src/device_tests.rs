@@ -73,7 +73,7 @@ fn wrapped_host_memory_is_read_and_written_in_place() {
             n: u32,
             add: u32,
         }
-        unsafe impl crate::Pod for Args {}
+        crate::pod_struct!(Args { n, add });
         launch(&q, f).value("args", &Args { n: N as u32, add }).buffer("w", &b).run(&[N.div_ceil(64) as u64], &[64]).unwrap();
         q.flush().await_().unwrap();
     };
@@ -189,7 +189,7 @@ fn indirect_launch_runs_the_counts_groups_by(way: rerail_device::device::Indirec
         n: u32,
         pad: u32,
     }
-    unsafe impl crate::Pod for Counts {}
+    crate::pod_struct!(Counts { n, pad });
     const N: u32 = 100_000;
     let groups = crate::kernels::buffer_of(&[0u32; 6]).unwrap();
     let out = crate::kernels::buffer_of(&vec![0u32; 2 * N as usize]).unwrap();
@@ -214,48 +214,60 @@ fn indirect_launch_runs_the_counts_groups_by(way: rerail_device::device::Indirec
     assert_eq!(s[3], 2 * N, "{way:?}: the launch after it read every mark");
 }
 
-const POINTERS: &str = r#"
+const SLABS: &str = r#"
 #include <ukl/backend.h>
+#include <ukl/slabs.h>
 
-// A directory of tables, as a view's directory holds its tapes: each a pointer the host wrote
-// (`Buffer::device_address`) and a length.
+// A directory of tables in other slabs, as a view's directory refers to its tapes: each a slab's slot and an offset
+// (`SlabRef`), and a length. No address is stored: the launch binds the slabs, and the kernel resolves a reference
+// against them into a pointer in a register.
 typedef struct Table {
-    UKL_GLOBAL const uint32_t* words;
+    SlabRef words;
     uint32_t n;
     uint32_t pad;
 } Table;
+UKL_STATIC_ASSERT(sizeof(Table) == 16, "Table: size");
 
-// Thread `i` sums table `i`'s words, following the pointer the directory holds.
+// Thread `i` sums table `i`'s words, where its reference says they lie.
 UKL_DEFINE_KERNEL(device_tests, d_follow,
                   ROBUFFER, Table,    dir, "[2]",
                   RWBUFFER, uint32_t, out, "[2]",
+                  UKL_SLABS,
                   GID0,     uint32_t, i,   )
 {
     if (i < 2u) {
-        uint32_t s = 0u;
+        UklSlabs s = ukl_slabs(slab0, slab1, slab2, slab3);
+        UKL_GLOBAL const uint32_t* w = (UKL_GLOBAL const uint32_t*)ukl_slab_at(s, dir[i].words);
+        uint32_t sum = 0u;
         for (uint32_t k = 0u; k < dir[i].n; k++)
-            s += dir[i].words[k];
-        out[i] = s;
+            sum += w[k];
+        out[i] = sum;
     }
 }
 "#;
 
-/// A kernel follows a pointer a buffer holds (`Buffer::device_address`) to a buffer it uses (`uses`), as the view
-/// directories point at their tapes. OpenCL 1.2 has no such pointer (`device_address` is `None`): not run there.
+/// A kernel reaches tables in two other slabs by their slots and offsets (`SlabRef`, decision 0749), bound by the
+/// launch: no device address is stored anywhere, so it runs on every backend, OpenCL 1.2's included.
 #[test]
-fn a_kernel_follows_the_device_address_a_buffer_holds() {
+fn a_kernel_reaches_other_slabs_by_their_slots() {
+    use rerail_blocks::SlabRef;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Table {
+        words: SlabRef,
+        n: u32,
+        pad: u32,
+    }
+    crate::pod_struct!(Table { words, n, pad });
     let Some(shared) = crate::shared::get() else { return };
     let a = crate::kernels::buffer_of(&(1..=100u32).collect::<Vec<_>>()).unwrap();
-    let b = crate::kernels::buffer_of(&[7u32; 30]).unwrap();
-    let (Some(pa), Some(pb)) = (a.device_address(), b.device_address()) else {
-        assert_eq!(crate::device::backend(), "OpenCL", "only OpenCL has no device addresses");
-        return;
-    };
-    let p = program("device_tests_pointers.uglykl", POINTERS).unwrap_or_else(|e| panic!("{e}"));
-    let dir = crate::kernels::buffer_of(&[pa, 100, pb, 30]).unwrap();
+    // The second table 8 words into its slab: an offset, not the slab's start.
+    let b = crate::kernels::buffer_of(&[[0u32; 8].as_slice(), &[7u32; 30]].concat()).unwrap();
+    let p = program("device_tests_slabs.uglykl", SLABS).unwrap_or_else(|e| panic!("{e}"));
+    let dir = crate::kernels::buffer_of(&[Table { words: SlabRef::new(1, 0), n: 100, pad: 0 }, Table { words: SlabRef::new(2, 32), n: 30, pad: 0 }]).unwrap();
     let out = crate::kernels::alloc::<u32>(2).unwrap();
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    launch(&q, p.function("d_follow").unwrap()).buffer("dir", &dir).buffer("out", &out).uses(&a).uses(&b).run(&[1], &[32]).unwrap();
+    launch(&q, p.function("d_follow").unwrap()).buffer("dir", &dir).buffer("out", &out).slabs(&[&dir, &a, &b]).run(&[1], &[32]).unwrap();
     q.flush().await_().unwrap();
     assert_eq!(read::<u32>(&out, 2), [5050, 210]);
 }
@@ -307,7 +319,7 @@ fn a_blocks_device_buffer_is_its_pages() {
         n: u32,
         add: u32,
     }
-    unsafe impl crate::Pod for Args {}
+    crate::pod_struct!(Args { n, add });
     let block = rerail_blocks::alloc::host(rerail_blocks::block::kind::SCRATCH, 4 << 20);
     const N: usize = 4096;
     let at = block.alloc(N * 4, 4096);
@@ -353,7 +365,7 @@ fn a_kernel_compiled_once_is_loaded_from_the_store() {
             n: u32,
             add: u32,
         }
-        unsafe impl crate::Pod for Args {}
+        crate::pod_struct!(Args { n, add });
         let b = crate::kernels::buffer_of(&[5u32; 64]).unwrap();
         let mut q = crate::device::ComputeQueue::new(&shared.queue);
         launch(&q, f).value("args", &Args { n: 64, add: 1 }).buffer("w", &b).run(&[1], &[64]).unwrap();
@@ -411,7 +423,7 @@ fn a_kernel_shipped_for_a_target_the_device_runs_is_loaded() {
             n: u32,
             add: u32,
         }
-        unsafe impl crate::Pod for Args {}
+        crate::pod_struct!(Args { n, add });
         let b = crate::kernels::buffer_of(&[5u32; 64]).unwrap();
         let mut q = crate::device::ComputeQueue::new(&shared.queue);
         launch(&q, f).value("args", &Args { n: 64, add: 1 }).buffer("w", &b).run(&[1], &[64]).unwrap();
@@ -515,7 +527,7 @@ fn the_device_clock_counts_nanoseconds() {
         i: u32,
         pad: u32,
     }
-    unsafe impl crate::Pod for Slot {}
+    crate::pod_struct!(Slot { i, pad });
     let run = |i: u32| {
         let mut q = crate::device::ComputeQueue::new(&crate::shared::get().unwrap().queue);
         launch(&q, f).value("args", &Slot { i, pad: 0 }).buffer("t", &t).run(&[1], &[1]).unwrap();

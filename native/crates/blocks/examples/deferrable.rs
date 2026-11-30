@@ -44,7 +44,7 @@ UKL_DEFINE_KERNEL(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, Fill
         pad: u32,
     }
     // SAFETY: `#[repr(C)]` u32s.
-    unsafe impl rerail_gpu::Pod for FillP {}
+    rerail_gpu::pod_struct!(FillP { at, n, seed, pad });
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("a directory for the slabs' files"));
     rerail_blocks::mapped::make_folder(&dir).unwrap();
     // MSYNC=0: no msync, the OS writes back alone; RELEASE=0: the wrap is kept until the block is unmapped.

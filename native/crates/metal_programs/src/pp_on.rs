@@ -64,7 +64,7 @@ struct PpBatch {
     cs: u64,
 }
 // SAFETY: plain integers, no padding.
-unsafe impl rerail_device::Pod for PpBatch {}
+rerail_device::pod_struct!(PpBatch { hb, count, pad, cs });
 
 /// `jobs` run by `source`'s kernel `pp_batch`, on `workers` threads (at most the jobs), each from
 /// the smallest rung up.

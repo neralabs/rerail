@@ -269,7 +269,7 @@ impl PreparedAnchorScan {
             documents: u32,
         }
         // SAFETY: two u32s, no padding.
-        unsafe impl rerail_metal::lane::Pod for AnchorArgs {}
+        rerail_metal::lane::pod_struct!(AnchorArgs { count, documents });
         let _evaluation = evaluation_scope();
         let dispatch_started = std::time::Instant::now();
         let count = self.table.nodes as u32;

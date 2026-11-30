@@ -80,10 +80,10 @@ mod windows;
 pub mod gpu;
 
 pub use block::{Block, Cells, Frozen, Header};
-pub use refs::{Ptr, Span};
+pub use refs::{Ptr, SlabRef, Span};
 
 /// A type whose bytes are its value (`rerail_vector::Pod`, below the tape format: decision 0628 §3).
-pub use rerail_vector::Pod;
+pub use rerail_vector::{Pod, pod_struct};
 
 /// How a type is declared in UKL, and the declarations it needs first: C's fixed-width types, a structure a
 /// `typedef`, its assertions `UKL_STATIC_ASSERT`s, for a kernel on every backend (decision 0440).

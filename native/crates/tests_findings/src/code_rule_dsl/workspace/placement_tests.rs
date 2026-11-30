@@ -366,7 +366,7 @@ fn workspaces_placing_one_code_rule_share_its_text_and_clauses() {
 /// those go into the workspace's copy, never into the compiled code rule another workspace shares.
 #[test]
 fn a_global_clause_compiles_into_the_workspace_copy_alone() {
-    let compiled = CodeRuleDslRuntime::compile(
+    let compiled = super::super::rule_api::compile(
         json!({
             "format": "rerail.policy/v1", "id": "placed-budget", "revision": 1,
             "mode": "steer",
@@ -386,9 +386,10 @@ fn a_global_clause_compiles_into_the_workspace_copy_alone() {
                 }
             }]
         })
-        .to_string(),
-        "json".into(),
-        CAPABILITIES.to_owned(),
+        .to_string()
+        .as_str(),
+        "json",
+        CAPABILITIES,
     )
     .unwrap();
     let clauses = compiled.inner.clauses.len();

@@ -25,7 +25,7 @@ struct Args {
     capacity: u32,
     budget: u32,
 }
-unsafe impl lane::Pod for Args {}
+lane::pod_struct!(Args { cells, capacity, budget });
 
 /// `(start, items)` CSR of `edges` by their first element over `n` cells.
 fn csr(n: usize, mut edges: Vec<(u32, u32)>) -> (Vector<u32>, Vector<u32>) {

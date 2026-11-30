@@ -425,7 +425,7 @@ struct At {
 }
 
 // SAFETY: `repr(C)`, two `u32`s.
-unsafe impl rerail_blocks::Pod for At {}
+rerail_blocks::pod_struct!(At { piece, local });
 
 impl At {
     const CHAIN: At = At { piece: u32::MAX, local: 0 };

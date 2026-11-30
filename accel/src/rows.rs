@@ -154,7 +154,7 @@ pub struct Run {
 }
 
 // SAFETY: `repr(C)`, an `i64` and two `u32`s: no padding.
-unsafe impl rerail_blocks::Pod for Run {}
+rerail_blocks::pod_struct!(Run { key, start, count });
 
 /// A relation's rows sorted by its key 0, and the key's runs: what a join probes, kept while the relation holds.
 pub struct Keyed {

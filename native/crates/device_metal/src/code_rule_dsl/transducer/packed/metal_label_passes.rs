@@ -711,7 +711,7 @@ struct Shape {
 }
 
 // SAFETY: `#[repr(C)]` u32s, no padding: every byte is initialized.
-unsafe impl lane::Pod for Shape {}
+lane::pod_struct!(Shape { node_count, words, result_arena, task_count, item_count, target_count, round, finish, recursive, last_level, file_count, steps, profile, queue, budget, lanes, frames });
 
 /// A walk's steps before it spills a frame, and between spills: well past a short walk's (most take
 /// under 20), well under a long one's (a module's descendants, 10^5).

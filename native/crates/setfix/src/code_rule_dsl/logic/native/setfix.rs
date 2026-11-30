@@ -8793,7 +8793,7 @@ pub fn morsels_walked() -> u64 {
 #[repr(transparent)]
 pub struct Count(std::sync::atomic::AtomicU64);
 // SAFETY: an atomic word, valid at any bits, with no drop.
-unsafe impl rerail_blocks::Pod for Count {}
+rerail_blocks::pod_struct!(Count(0));
 impl Count {
     pub fn get(&self) -> u64 { self.0.load(std::sync::atomic::Ordering::Relaxed) }
     pub fn set(&self, v: u64) { self.0.store(v, std::sync::atomic::Ordering::Relaxed) }

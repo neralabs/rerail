@@ -1311,14 +1311,14 @@ mod tests {
         set_slab_idle_limit(1 << 30);
         // 27 MiB: a class (28 MiB) no other test leases.
         let l = lease(27 << 20).unwrap();
-        let addr = l.gpu_address();
+        let addr = l.device_buffer().device_address();
         let cmd = sh.queue.new_command_buffer();
         l.after(cmd);
         cmd.commit();
         cmd.wait_until_completed();
         let t = std::time::Instant::now();
         loop {
-            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.device_address() == Some(addr)));
+            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.device_address() == addr));
             if back {
                 break;
             }
