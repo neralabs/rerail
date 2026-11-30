@@ -2,7 +2,8 @@
  * Rules written in `.rerail` fire in a Claude Code session and in `rerail scan`: the built hook replays a session's
  * events against a daemon of this build in this file's own Rerail home, as `claude-hook-rules.test.ts` does. The
  * repository runs the fixture pack `rr-sample` from this checkout, approved, with `rr-sample-print-call` set to Log and
- * `rr-sample-assert` turned off in `app/off/`, beside the complexity pack's JSON rules.
+ * `rr-sample-assert` turned off in `app/off/`, beside the complexity pack's Python rule as a JSON rule
+ * (`jsonComplexityPack`).
  *
  * A `.rerail` run goes on after the edit, on the files on disk, once the checkout is quiet or the turn ends: the test
  * ends the turn and reads the steer at the boundaries that follow, and the run's audit from the Rerail database.
@@ -28,6 +29,7 @@ import { fixturesPath } from "../test/support/oracles.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../test/support/repository-rules.js";
 import { awaitCodeRulesOpenThrough } from "./support/code-rules-open.js";
+import { jsonComplexityPack } from "./support/json-complexity-pack.js";
 
 const PACKAGE_ROOT = resolve(".");
 const CLI = join(PACKAGE_ROOT, "dist", "cli", "cli.js");
@@ -213,7 +215,7 @@ beforeAll(async () => {
   await git(["commit", "-q", "-m", "base"]);
   await rerail(["packs", "add", fixturesPath("packs", "rr-sample")]);
   await rerail(["rules", "approve", "@neralabs/rerail-pack-rr-sample"]);
-  await rerail(["packs", "add", join(PACKAGE_ROOT, "packs", "complexity")]);
+  await rerail(["packs", "add", jsonComplexityPack(join(root, "complexity-pack"))]);
   await rerail(["rules", "approve", "@neralabs/rerail-pack-complexity"]);
   const repositoryKey = setUpTestRepository(repo, { packs: ["rr-sample", "complexity"] });
   const database = openRerailDatabase(defaultRerailDatabasePath());

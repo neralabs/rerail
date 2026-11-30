@@ -20,6 +20,7 @@ import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { removeFolder } from "../../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../test/support/repository-rules.js";
+import { jsonComplexityPack } from "../support/json-complexity-pack.js";
 
 const PACKAGE_ROOT = resolve(".");
 const CLI = join(PACKAGE_ROOT, "dist", "cli", "cli.js");
@@ -177,7 +178,8 @@ beforeAll(async () => {
   await git(["init", "-q", "-b", "main"], repo);
   await git(["add", "."], repo);
   await git(["commit", "-q", "-m", "base"], repo);
-  await rerail(["packs", "add", join(PACKAGE_ROOT, "packs", "complexity")], root);
+  // The complexity pack's Python rule as a JSON rule: its steer is in the hook's answer to the edit.
+  await rerail(["packs", "add", jsonComplexityPack(join(root, "complexity-pack"))], root);
   await rerail(["rules", "approve", PACK], root);
   setUpTestRepository(repo, { packs: ["complexity"] });
   await startDaemon();
