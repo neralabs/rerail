@@ -20,11 +20,13 @@
     suppress eslint "no-sequences"
     suppress oxlint "no-sequences"
     suppress biome "lint/complexity/noCommaOperator"
-// At s's own `,` (the tape keeps none): the line where the code after its first operand x starts. A finding is
-// keyed by its line.
-no_sequences(t) :- kind(s, "sequence_expression"), !in_for_head(s), !intended(s), child(s, x, 0), after_line(x, l),
-    node(d, s, _, _, _), src_line(d, l, t).
-layout_at(x) :- kind(s, "sequence_expression"), child(s, x, 0).
+// At s's own first `,`, which the tape keeps no token of (the kind implies it): the first `,` in s's source after
+// its first operand x.
+no_sequences(t) :- kind(s, "sequence_expression"), !in_for_head(s), !intended(s), comma(s, _, _, _),
+    l = min y : { comma(s, _, y, _) }, c = min z : { comma(s, _, l, z) }, comma(s, t, l, c).
+.decl comma(s: node, m: span, l: number, c: number)  // a `,` m in s's source after its first operand, at line l, col c
+comma(s, m, l, c) :- kind(s, "sequence_expression"), child(s, x, 0), match_all(",", s, m), line(m, l), col(m, c),
+    end_point(x, e), line(e, le), col(e, ce), (l > le ; l = le, c >= ce).
 
 .decl in_for_head(s: node)  // for (a, b; ; c, d): the initialiser or the update
 in_for_head(s) :- kind(f, "for_statement"), (field(f, "initializer", e) ; field(f, "increment", e)), deparen(e, s).

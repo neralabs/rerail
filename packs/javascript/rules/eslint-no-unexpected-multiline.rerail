@@ -23,8 +23,13 @@ no_unexpected_multiline(t, "Move the ( onto the line of the function it calls, o
 layout_at(a) :- kind(c, "call_expression"), field(c, "arguments", a), kind(a, "arguments").
 no_unexpected_multiline(t, "Move the [ onto the line of the object it indexes, or add a semicolon if the previous line ends a statement.") :-
     kind(m, "subscript_expression"), !field(m, "optional_chain", _), field(m, "index", i), structural_before(i, g),
-    match("(?s)[^\\[]*\\n[^\\[]*\\[\\s*", g), w = @replace_all(g, "(?s)^.*\\[", ""), line(i, li),
-    l = li - (strlen(w) - strlen(@replace_all(w, "\\n", ""))), node(d, m, _, _, _), src_line(d, l, t).   // at the `[`'s line (the tape keeps no `[`)
+    match("(?s)[^\\[]*\\n[^\\[]*\\[\\s*", g), l = min y : { bracket(m, _, y, _) }, c = min z : { bracket(m, _, l, z) },
+    bracket(m, t, l, c).
+// bracket(m, t, l, c): a `[` t in subscript m's source after its object, at line l, col c. The tape keeps no `[`
+// (the kind implies it); the first one is m's.
+.decl bracket(m: node, t: span, l: number, c: number)
+bracket(m, t, l, c) :- kind(m, "subscript_expression"), field(m, "object", o), match_all("\\[", m, t), line(t, l),
+    col(t, c), end_point(o, e), line(e, le), col(e, ce), (l > le ; l = le, c >= ce).
 no_unexpected_multiline(q, "Move the template literal onto the line of its tag, or add a semicolon if the previous line ends a statement.") :-
     kind(c, "call_expression"), field(c, "arguments", q), kind(q, "template_string"), before_line(q, l),
     !line(q, l).
