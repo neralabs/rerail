@@ -1549,18 +1549,16 @@ async function setupText(args: readonly string[], context: SetupContext, io: Set
   }
   const parsed = setupArguments(args);
   const banner = renderBanner({ version: context.updater.packageVersionLabel, depth: colourDepth() }, io.lane);
-  sayLine(io, banner === "" ? undefined : banner.replace(/\n$/u, ""));
+  if (banner !== "") io.say(banner.replace(/\n$/u, ""));
   const place = machinePlace(context);
-  sayLine(io, setupWslNote(place, parsed, io.lane));
-  sayLine(io, await install(context, parsed, place.cwd, io.lane, "setup"));
-  sayLine(io, await launcherOnPath(context, io.lane));
+  const wsl = setupWslNote(place, parsed, io.lane);
+  if (wsl !== undefined) io.say(wsl);
+  const installedLine = await install(context, parsed, place.cwd, io.lane, "setup");
+  if (installedLine !== undefined) io.say(installedLine);
+  const pathLine = await launcherOnPath(context, io.lane);
+  if (pathLine !== undefined) io.say(pathLine);
   const outcome = await runSetup(io, setupRequest(context, parsed, place, io.lane));
   return outcome.status === "cancelled" ? 1 : 0;
-}
-
-/** Says a step's line, where the step wrote one. */
-function sayLine(io: SetupIo, line: string | undefined): void {
-  if (line !== undefined) io.say(line);
 }
 
 /** `rerail setup --json` as one step: what the CLI prints, and what an extension running Node calls in-process. */
