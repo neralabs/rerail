@@ -439,6 +439,9 @@ pub(crate) struct Fx<'a> {
     pub(crate) uni_on: bool,
     /// The functions (their C names) that take the batch's block (`blk`, first): their parts as offsets in it.
     pub(crate) blk_fns: &'a std::collections::HashSet<String>,
+    /// The byte classes (`byte_classes`' names): in the SIMD group's pass each is called as its group form
+    /// (`{p}{name}_g(v, v_rounds, lane)`).
+    pub(crate) classes: &'a std::collections::HashSet<String>,
     pub(crate) uni: std::cell::RefCell<HashMap<String, (usize, Ty, Option<String>)>>,
     /// A name read as itself while its own value's text is printed (a parameter's first assignment, recomputed).
     pub(crate) raw: std::cell::RefCell<Option<String>>,
@@ -532,6 +535,14 @@ impl Fx<'_> {
     pub(crate) fn var(&self, n: &str) -> Option<&Ty> {
         self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(k, _)| k == n).map(|(_, t)| t)
     }
+    /// In the SIMD group's pass, a loaded block's rounds (`ukl_g_rounds`, declared beside it): the name of `x`'s, where
+    /// `x` is such a block.
+    pub(crate) fn rounds_of(&self, x: Option<&E>) -> Option<String> {
+        let Some(E::Id(v)) = x else { return None };
+        let r = format!("{v}_rounds");
+        (self.uni_on && self.scopes.iter().any(|s| s.iter().any(|(n, _)| *n == r))).then_some(r)
+    }
+
     pub(crate) fn in_this_scope(&self, n: &str) -> bool {
         self.scopes.last().is_some_and(|s| s.iter().any(|(k, _)| k == n))
     }
@@ -722,6 +733,7 @@ impl Fx<'_> {
                 }
             }
             E::Call(f, args) => {
+                let fx_f = f;
                 // `s::load` of a table: the table's.
                 let f = match &**f {
                     E::Path(m, n) if m == "s" && n == "load" && matches!(args.first(), Some(E::Un("&", _))) => "ukl_b64_load_t".to_string(),
@@ -741,6 +753,15 @@ impl Fx<'_> {
                 }
                 if self.blk_fns.contains(&f) {
                     v.insert(0, "blk".into());
+                }
+                // The SIMD group's pass: a block's byte compare and its classes as the group's (`<ukl/warp.h>`'s
+                // `UKL_L_BALLOT`), with the block's rounds (declared at its load).
+                if let Some(rounds) = self.rounds_of(args.first()) {
+                    match &**fx_f {
+                        E::Path(m, n) if m == "s" && n == "eq_mask" && v.len() == 2 => return Ok(format!("ukl_g_eq_mask({}, {rounds}, lane, {})", v[0], v[1])),
+                        E::Id(n) if self.classes.contains(n) && v.len() == 1 => return Ok(format!("{f}_g({}, {rounds}, lane)", v[0])),
+                        _ => {}
+                    }
                 }
                 format!("{f}({})", v.join(", "))
             }
@@ -931,14 +952,7 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             out.insert_str(mark, &pre);
         }
         mark = out.len();
-        // A walk's stop as its constructors' calls.
-        let stopped = raw
-            .trim()
-            .replace("Stop::At(Entry { i, e, depth, st })", "stop_at(i, e, depth, st)")
-            .replace("Stop::Read(Entry { i, e, depth, st })", "stop_read(i, e, depth, st)")
-            .replace("Stop::Done(Ok(()))", "stop_ok()")
-            .replace("Stop::Done(Err(", "stop_err((");
-        let l = stopped.as_str();
+        let l = raw.trim();
         let why = |e: String| format!("as UKL: `{l}`: {e}");
         if skip > 0 {
             skip += l.matches('{').count() as i32 - l.matches('}').count() as i32;
@@ -1327,6 +1341,19 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
                 let _ = writeln!(out, "{} {name} = {c};", t.c(fx.p));
                 fx.declare(name, t);
             }
+            // The SIMD group's pass: a lane's block loaded, its rounds beside it (`<ukl/warp.h>`'s `ukl_g_rounds`: the
+            // step's bytes a byte a lane, where `UKL_L_BALLOT`), for its compares and classes.
+            if fx.uni_on && fx.ty(&E::Id(name.into())) == Ty::L {
+                if let E::Call(f, args) = &e {
+                    if let (E::Path(m, n), [E::Id(b)]) = (&**f, args.as_slice()) {
+                        if m == "s" && n == "load" {
+                            let r = format!("{name}_rounds");
+                            let _ = writeln!(out, "UklL {r} = ukl_g_rounds(blk, {b}, lane, {name});");
+                            fx.declare(&r, Ty::L);
+                        }
+                    }
+                }
+            }
             continue;
         }
         // A statement: `unsafe { … };` is its call.
@@ -1487,6 +1514,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     // and a thread's span's with its records into its ring in threadgroup memory (`stage1_from_l`, `ukl_ring_put_exact`:
     // `<ukl/lex_run.h>` writes the group's rings out together).
     let mut blk_fns = std::collections::HashSet::new();
+    let class_names: std::collections::HashSet<String> = classes.iter().map(|(n, _)| n.clone()).collect();
     let variants = [("stage1_from_w", "stage1_from_g", "ukl_g_"), ("stage1_from_w", "stage1_from_l", "ukl_w_")];
     for (f, fname, warp) in wanted.iter().map(|&f| (f, f, "ukl_w_")).chain(variants) {
         let local = fname.ends_with("_l");
@@ -1572,7 +1600,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
         let lane = f == "stage1_carry_w" || f == "stage1_from_w";
-        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, uni: Default::default(), raw: Default::default() };
+        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, classes: &class_names, uni: Default::default(), raw: Default::default() };
         // The group pass's uniform parameters: their slots, from their values.
         let mut text = String::new();
         if fx.uni_on {
@@ -1586,13 +1614,6 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
             }
         }
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
-        if fname == "stage1_from_g" {
-            // The classes as the SIMD group's (`<ukl/warp.h>`'s `UKL_L_BALLOT`): each block's rounds beside it.
-            text = text.replace("UklL v = ukl_l_load(b);", "UklL v = ukl_l_load(b);\nUklL t = ukl_g_rounds(blk, b, lane, v);").replace("ukl_l_eq_mask(v, ", "ukl_g_eq_mask(v, t, lane, ");
-            for (name, _) in &classes {
-                text = text.replace(&format!("{p}{name}(v)"), &format!("{p}{name}_g(v, t, lane)"));
-            }
-        }
         out.push_str(&text);
         out.push_str("}\n\n");
         if fx.uni_on {
@@ -1904,6 +1925,8 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
         let ty = match t {
             "&crate::tier1::Lexed" => Ty::Named(format!("{p}Lx")),
             "Entry" => Ty::Named(format!("{p}Entry")),
+            // The records' starts the walks read: `UKL_T2_RECS`, tier 1's list or the thread's own word by its shape.
+            "&[u32]" if n == "starts" => Ty::Ptr("UKL_T2_RECS uint32_t*".into()),
             _ => param_ty_of(t, out_c)?,
         };
         params.push((n.into(), ty));
@@ -1919,7 +1942,7 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
     let no_blk = std::collections::HashSet::new();
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, blk_fns: &no_blk, uni: Default::default(), raw: Default::default() };
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, blk_fns: &no_blk, classes: &no_blk, uni: Default::default(), raw: Default::default() };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {
@@ -2059,7 +2082,7 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
     for f in walk {
         print_fn(&lines, f, &format!("{p}{f}_Tok"), &format!("{p}Tok"), p, &names, &returns, &mut fns)?;
     }
-    out.push_str(&fns.replace("UKL_GLOBAL const uint32_t* starts", "UKL_T2_RECS uint32_t* starts"));
+    out.push_str(&fns);
     let nums = (0..arity).map(|k| format!("{k}u")).collect::<Vec<_>>().join(", ");
     let _ = write!(
         out,

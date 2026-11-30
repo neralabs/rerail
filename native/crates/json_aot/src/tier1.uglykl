@@ -711,17 +711,17 @@ if ((UKL_UNIR_GET(uint32_t, 1, ((from * (64u / UKL_LANE_BYTES)))) > 0u)) {
 uint32_t q = (UKL_UNIR_GET(uint32_t, 1, ((from * (64u / UKL_LANE_BYTES)))) - 1u);
 UKL_GLOBAL const uint8_t* b = ((UKL_GLOBAL const uint8_t*)blk) + (src + (UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * q)));
 UklL v = ukl_l_load(b);
-UklL t = ukl_g_rounds(blk, b, lane, v);
+UklL v_rounds = ukl_g_rounds(blk, b, lane, v);
 // class quote
-ukl_lm v_m_quote = ukl_g_eq_mask(v, t, lane, 0x22u);
+ukl_lm v_m_quote = ukl_g_eq_mask(v, v_rounds, lane, 0x22u);
 // class backslash
-ukl_lm v_m_backslash = ukl_g_eq_mask(v, t, lane, 0x5cu);
+ukl_lm v_m_backslash = ukl_g_eq_mask(v, v_rounds, lane, 0x5cu);
 // class ws
-ukl_lm v_m_ws = json_t1_class_0_03_g(v, t, lane);
+ukl_lm v_m_ws = json_t1_class_0_03_g(v, v_rounds, lane);
 // class control
-ukl_lm v_m_control = json_t1_class_0_04_g(v, t, lane);
+ukl_lm v_m_control = json_t1_class_0_04_g(v, v_rounds, lane);
 // class op
-ukl_lm v_m_op = json_t1_class_0_38_g(v, t, lane);
+ukl_lm v_m_op = json_t1_class_0_38_g(v, v_rounds, lane);
 // mask scalar = ~(op | ws)
 ukl_lm v_m_scalar = ((ukl_lm)(~(v_m_op | v_m_ws)));
 ukl_lm p_m_nonquote_scalar = UKL_UNI_GET(ukl_lm, 5);
@@ -743,7 +743,7 @@ uint32_t qb = (live ? q : (UKL_UNIR_GET(uint32_t, 2, (((to * (64u / UKL_LANE_BYT
 uint32_t last = (((UKL_UNIR_GET(uint32_t, 2, (((to * (64u / UKL_LANE_BYTES)) < UKL_UNIR_GET(uint32_t, 4, ((((UKL_UNID_GET(uint32_t, 0) - UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u)))) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES))) ? (to * (64u / UKL_LANE_BYTES)) : UKL_UNIR_GET(uint32_t, 4, ((((UKL_UNID_GET(uint32_t, 0) - UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u)))) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES)))))) - 1u) - UKL_UNI_GET(uint32_t, 14)) < (width - 1u) ? ((UKL_UNIR_GET(uint32_t, 2, (((to * (64u / UKL_LANE_BYTES)) < UKL_UNIR_GET(uint32_t, 4, ((((UKL_UNID_GET(uint32_t, 0) - UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u)))) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES))) ? (to * (64u / UKL_LANE_BYTES)) : UKL_UNIR_GET(uint32_t, 4, ((((UKL_UNID_GET(uint32_t, 0) - UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u)))) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES)))))) - 1u) - UKL_UNI_GET(uint32_t, 14)) : (width - 1u));
 UKL_GLOBAL const uint8_t* b = ((UKL_GLOBAL const uint8_t*)blk) + (src + (UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)));
 UklL v = ukl_l_load(b);
-UklL t = ukl_g_rounds(blk, b, lane, v);
+UklL v_rounds = ukl_g_rounds(blk, b, lane, v);
 // The byte-pair check of the lane's block, the block before it read where it lies (none before the file's
 // first): no block held from step to step.
 UklL prev_input = ukl_l_splat(0u);
@@ -771,7 +771,7 @@ error = ukl_l_or(error, ukl_l_xor(sc, must23));
 }
 }
 // The line ends (decision 0612): each terminator's last byte, the lane's.
-ukl_lm nlm = ((ukl_g_eq_mask(v, t, lane, 0x0au) | ukl_g_eq_mask(v, t, lane, 0x0du)) & lm);
+ukl_lm nlm = ((ukl_g_eq_mask(v, v_rounds, lane, 0x0au) | ukl_g_eq_mask(v, v_rounds, lane, 0x0du)) & lm);
 ukl_lm kept = ((ukl_lm)(0u));
 while ((nlm != 0u)) {
 uint32_t i = ukl_lm_ctz(nlm);
@@ -795,15 +795,15 @@ r += 1u;
 }
 UKL_UNI_SET(uint32_t, 13, (UKL_UNI_GET(uint32_t, 13) + (ukl_g_sum(k))));
 // class quote
-ukl_lm v_m_quote = ukl_g_eq_mask(v, t, lane, 0x22u);
+ukl_lm v_m_quote = ukl_g_eq_mask(v, v_rounds, lane, 0x22u);
 // class backslash
-ukl_lm v_m_backslash = ukl_g_eq_mask(v, t, lane, 0x5cu);
+ukl_lm v_m_backslash = ukl_g_eq_mask(v, v_rounds, lane, 0x5cu);
 // class ws
-ukl_lm v_m_ws = json_t1_class_0_03_g(v, t, lane);
+ukl_lm v_m_ws = json_t1_class_0_03_g(v, v_rounds, lane);
 // class control
-ukl_lm v_m_control = json_t1_class_0_04_g(v, t, lane);
+ukl_lm v_m_control = json_t1_class_0_04_g(v, v_rounds, lane);
 // class op
-ukl_lm v_m_op = json_t1_class_0_38_g(v, t, lane);
+ukl_lm v_m_op = json_t1_class_0_38_g(v, v_rounds, lane);
 // mask escaped = escaped(backslash)
 // m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_escaped = ((ukl_lm)(0u));
