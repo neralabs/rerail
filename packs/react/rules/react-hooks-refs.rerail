@@ -23,20 +23,24 @@
 // Render code is the compiled function's own code, and useMemo callbacks and functions called in place there.
 #include "tsx/react-compiler.rerail"
 
-.violation refs(at: node, msg: symbol)
+// A finding carries the offset (w) of the use it reports, so a value loaded once and used twice is reported twice
+// at its load, and `useEffect(f, [ref.current])` twice at `ref.current` (the element, and the array passed), as the
+// compiler reports each.
+.violation refs(at: node, msg: symbol, w: number)
     code "react-hooks/refs"
     "{msg}"
     suppress eslint "react-hooks/refs"
     suppress oxlint "refs"
-refs(l, m) :- read_use(_, l), says("read", m).
-refs(l, m) :- ref_write(_, l), says("write", m).
-refs(l, m) :- ref_update(_, l), says("write", m).
-refs(l, m) :- null_check(_, l), says("read", m).
-refs(u, m) :- negation_use(u), says("read", m).
-refs(x, m) :- literal_mixed(x), says("read", m).
-refs(x, m) :- fn_handed(x), says("read", m).
-refs(x, m) :- ref_handed(x), says("read", m).
-refs(c, m) :- reader_call(c), says("read", m).
+refs(l, m, w) :- read_use(x, l), says("read", m), node(_, x, _, w, _).
+refs(l, m, w) :- ref_write(a, l), says("write", m), node(_, a, _, w, _).
+refs(l, m, w) :- ref_update(u, l), says("write", m), node(_, u, _, w, _).
+refs(l, m, w) :- null_check(b, l), says("read", m), node(_, b, _, w, _).
+refs(u, m, w) :- negation_use(u), says("read", m), node(_, u, _, w, _).
+refs(x, m, w) :- literal_mixed(x), says("read", m), node(_, x, _, w, _).
+refs(l, m, w) :- literal_passed(x, l), says("read", m), node(_, x, _, w, _).
+refs(x, m, w) :- fn_handed(x), says("read", m), node(_, x, _, w, _).
+refs(x, m, w) :- ref_handed(x), says("read", m), node(_, x, _, w, _).
+refs(c, m, w) :- reader_call(c), says("read", m), node(_, c, _, w, _).
 
 .decl says(w: symbol, m: symbol)
 says("read", "Move this read of a ref's current value into an effect or event handler, or keep the value in state; rendering must not depend on a ref.").
@@ -304,8 +308,11 @@ memo_deps(a) :- child(l, a, _), kind(l, "arguments"), field(c, "arguments", l),
 
 // ---- literals holding ref values ----------------------------------------------------------------------------------
 // An array or object literal inside another holds what its elements hold. Its elements' values are known to the
-// compiler when each one is (lit_known), else they are lost and the literal is reported where it stands; a lost
-// literal passed to a call, rendered or returned is reported too (literal_mixed).
+// compiler when each one is (lit_known) and they come from one ref, else they are lost and the literal is reported
+// where it stands; a lost literal passed to a call, rendered or returned is reported too (literal_mixed), a known
+// one at its first ref value (literal_passed).
+//   useEffect(f, [ref.current])               reported at ref.current, as an element and as the value passed
+//   useEffect(f, [aRef.current, bRef.current])  reported at each element, and at the array: two refs are lost
 //   values={[[Ctx, { onExitRef: props.onExitRef }]]}         (props holds a ref) the inner literals are reported
 //   useState({ action: history.action })   (history = historyRef.current, read again)   reported at the object
 .decl struct_value(y: node, l: node)  // y, an element (not itself a literal), holds a ref value loaded at l
@@ -315,6 +322,11 @@ struct_value(y, l) :- in_literal(_, y), !literal_kind(y), (child(a, y, _), kind(
 literal_kind(y) :- kind(y, "array") ; kind(y, "object") ; kind(y, "pair").
 .decl lit_lost(x: node)  // literal x holds a value the compiler no longer follows
 lit_lost(x) :- in_literal(x, y), struct_value(y, _), !rv_known(y, _).
+lit_lost(x) :- in_literal(x, y), struct_value(y, l), in_literal(x, z), struct_value(z, k), rv_ref(l, a), rv_ref(k, b),
+    a != b.
+lit_lost(x) :- kind(x, "array"), child(x, y, i), rv(y, _), child(x, z, j), i < j, kind(z, "identifier"), ref_obj(z).
+.decl rv_ref(l: node, t: symbol)  // the ref a value loaded at l comes from: `aRef` of `aRef.current`
+rv_ref(l, t) :- struct_value(_, l), field(l, "object", o), text(o, t).
 .decl member_pos(x: node)  // an element of an array, or the value of an object's pair
 member_pos(x) :- child(a, x, _), kind(a, "array").
 member_pos(x) :- kind(p, "pair"), field(p, "value", x), child(o, p, _), kind(o, "object").
@@ -324,10 +336,21 @@ lit_known(x, l) :- (kind(x, "array") ; kind(x, "object")), member_pos(x), in_lit
 .decl lit_lost_member(x: node)
 lit_lost_member(x) :- (kind(x, "array") ; kind(x, "object")), member_pos(x), in_literal(x, y), struct_value(y, _),
     lit_lost(x).
-.decl literal_mixed(x: node)
-literal_mixed(x) :- (kind(x, "array") ; kind(x, "object")), !memo_deps(x), lit_lost(x), at_render(x),
+.decl lit_sink(x: node)  // a literal of render code passed to a call or `new`, rendered or returned
+lit_sink(x) :- (kind(x, "array") ; kind(x, "object")), !memo_deps(x), at_render(x),
     (child(l, x, _), kind(l, "arguments") ; child(j, x, _), kind(j, "jsx_expression") ;
      child(r, x, _), kind(r, "return_statement"), at_top(x)).
+.decl literal_mixed(x: node)
+literal_mixed(x) :- lit_sink(x), lit_lost(x).
+.decl literal_passed(x: node, l: node)  // known literal x is passed: at the load l of its first member's ref value
+literal_passed(x, l) :- lit_sink(x), !lit_lost(x), lit_member(x, _, _),
+    i = min j : { lit_member(x, z, j), member_val(z) }, lit_member(x, y, i), (rv_known(y, l) ; lit_known(y, l)).
+.decl lit_member(x: node, y: node, i: number)  // y is the i-th member of literal x: an element, a pair's value
+lit_member(x, y, i) :- kind(x, "array"), child(x, y, i).
+lit_member(x, y, i) :- kind(x, "object"), child(x, p, i), kind(p, "pair"), field(p, "value", y).
+lit_member(x, y, i) :- kind(x, "object"), child(x, y, i), kind(y, "shorthand_property_identifier").
+.decl member_val(y: node)  // a member that holds a ref value
+member_val(y) :- lit_member(_, y, _), (rv(y, _) ; lit_known(y, _)).
 
 // ---- tests and writes -------------------------------------------------------------------------------------------
 .decl nullish(n: node)  // null, undefined
