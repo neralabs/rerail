@@ -811,7 +811,12 @@ impl TextSite for &WalkTexts<'_> {
     fn apply(&self, f: u16, texts: &[&[u8]], nums: &[i64], out: &mut Vec<u8>) -> bool {
         use crate::code_rule_dsl::logic::strings::functions::eval;
         use rusqlite::types::Value;
-        let Some(Step::Func { name, .. }) = self.j.steps.get(usize::from(f)) else { return false };
+        use crate::code_rule_dsl::logic::strings::functions::Kind;
+        let Some(Step::Func { name, kinds, .. }) = self.j.steps.get(usize::from(f)) else { return false };
+        // Its texts as the walk passes them, its arguments of texts in order: a function of none (`to_string`,
+        // `zero_pad`) is passed no X.
+        let nt = kinds.iter().filter(|k| matches!(k, Kind::Text)).count().min(texts.len());
+        let texts = &texts[texts.len() - nt..];
         let mut strs = [""; 3];
         for (s, t) in strs.iter_mut().zip(texts) {
             *s = std::str::from_utf8(t).unwrap_or("");

@@ -2457,7 +2457,10 @@ use rerail_blocks::vector::Vector;
             sym("_")
         );
         let mut got = Vec::new();
-        for (device, classes) in [(false, None), (true, Some(true)), (true, Some(false))] {
+        // The walk; the device's class; the program; setfix's class held to the walk at each call (`None, None`).
+        for (device, classes) in [(false, None), (true, Some(true)), (true, Some(false)), (false, Some(false))] {
+            super::super::set_class_mode(if !device && classes.is_some() { 3 } else { 0 });
+            super::super::take_class_checks();
             // The classes off in this test's runs alone (its context's switch, `RERAIL_JOIN_CLASSES`).
             let _off = (classes == Some(false)).then(|| {
                 use crate::code_rule_dsl::logic::profile;
@@ -2480,6 +2483,11 @@ use rerail_blocks::vector::Vector;
                 assert!(r.refused.is_none(), "classes {classes:?}: {r:?}");
                 assert_eq!(r.classed > 0, classes == Some(true), "classes {classes:?}: the run by its class: {r:?}");
             }
+            if !device && classes.is_some() {
+                let checked = super::super::take_class_checks();
+                assert!(checked.iter().any(|c| c.split(',').any(|p| p == "SubText")), "setfix's class of a substring, held to the walk: {checked:?}");
+                super::super::set_class_mode(0);
+            }
             let counts = super::super::step_counts(&db, "dev_class").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_class").unwrap();
             super::super::close(&db, "dev_class").unwrap();
@@ -2497,9 +2505,118 @@ use rerail_blocks::vector::Vector;
         assert!(got[0].0.iter().all(|r| !r.1.starts_with('_')), "a name's first character tested");
         assert_eq!(got[1].0, got[0].0, "the class's rows are the CPU's");
         assert_eq!(got[2].0, got[0].0, "the program's rows are the CPU's");
+        assert_eq!(got[3].0, got[0].0, "setfix's class's rows are the walk's");
+        assert_eq!(got[3].1, got[0].1, "setfix's class's counts are the walk's");
         for (who, g) in [("the class's", &got[1]), ("the program's", &got[2])] {
             if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
                 panic!("{who} counts per step are the CPU's: {e}");
+            }
+        }
+    }
+
+    /// The text parts at both sites (the "Drop-in Join Classes" design, step 4): a cat held where it is only compared
+    /// (`Pass`, `TextOp`), made (`MadeText`: a cat, `str_concat`, a function's text), tested after it is made
+    /// (`TextIs`; a `SubText`'s: `a_run_by_its_shapes_class_is_the_cpus_and_the_programs`), a symbol's length (`TextLen`), two names' order (`TextCmp`), a symbol's test
+    /// (`TextTest`). Each rule's rows are SQL's (where SQL has the function) and the walk's: by the device's class
+    /// (its shape setfix's too), by setfix's class, and by setfix's class held to the walk at each call.
+    #[test]
+    fn a_text_rules_classes_are_the_cpus_sqls_and_the_programs() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let _host = rerail_accel::gpu::shared::on_host();
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x7e47_u64;
+        let mut next = |m: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % m
+        };
+        let names = ["_init", "get", "set", "_x", "Foo", "bar", "αβ", "__eq", "run", "é", "a_b", "Bar", "gets", "ab"];
+        db.execute_batch("CREATE TEMP TABLE w (c0, c1, c2);").unwrap();
+        for k in 0..500u64 {
+            let (a, b) = (names[next(names.len() as u64) as usize], names[next(names.len() as u64) as usize]);
+            db.execute("INSERT INTO w VALUES (?1, ?2, ?3)", rusqlite::params![k as i64, a, b]).unwrap();
+        }
+        let w = format!("t:x:{}:{}:iss", hex("temp.w"), hex("c0, c1, c2"));
+        let sym = |t: &str| format!("x:{}", hex(t));
+        // Each rule, its head's types, the parts its class has (named as the device's), and its rows as SQL makes them
+        // (`c0, c1`, the second a text where the head's is), none where SQL has no such function.
+        let rules: Vec<(String, &str, &str, Option<&str>)> = vec![
+            (format!("pos {w} v0 v1 v2\nfunc str_concat v3 v1 v2\nne v3 {}\nhead v0 v1", sym("getset")), "is", "Pass", Some("SELECT c0, c1 FROM w WHERE c1 || c2 != 'getset'")),
+            (format!("pos {w} v0 v1 v2\nfunc str_concat v3 v1 {}\nhead v0 v3", sym("_x")), "is", "MadeText", Some("SELECT c0, c1 || '_x' FROM w")),
+            (format!("pos {w} v0 v1 v2\ncat v3 v1 v2\nhead v0 v3"), "is", "MadeText", Some("SELECT c0, c1 || '.' || c2 FROM w")),
+            (format!("pos {w} v0 v1 v2\nfunc rr_strlen v3 v1\nhead v0 v3"), "ii", "TextLen", Some("SELECT c0, length(c1) FROM w")),
+            (format!("pos {w} v0 v1 v2\nfunc str_cmp v3 v1 v2\nhead v0 v3"), "ii", "TextCmp", None),
+            (format!("pos {w} v0 v1 v2\nfunc sql_replace v3 v1 {} {}\nhead v0 v3", sym("a"), sym("b")), "is", "MadeText", Some("SELECT c0, replace(c1, 'a', 'b') FROM w")),
+            (
+                format!("pos {w} v0 v1 v2\nfunc sql_replace v3 v1 {} {}\nfunc sql_replace v2 v3 {} {}\nhead v0 v1", sym("_"), sym(""), sym("a"), sym("b")),
+                "is",
+                "TextIs",
+                Some("SELECT c0, c1 FROM w WHERE replace(replace(c1, '_', ''), 'a', 'b') = c2"),
+            ),
+            (format!("pos {w} v0 v1 v2\nfunc replace_all v3 v1 {} {}\nhead v0 v3", sym("[ae]"), sym("-")), "is", "MadeText", None),
+            (format!("pos {w} v0 v1 v2\ntest prefix v1 {} 1\nhead v0 v1", sym("_")), "is", "TextTest", Some("SELECT c0, c1 FROM w WHERE substr(c1, 1, 1) = '_'")),
+            (format!("pos {w} v0 v1 v2\nfunc str_concat v3 v1 v2\ntest prefix v3 {} 1\nhead v0 v1", sym("ge")), "is", "TextOp", Some("SELECT c0, c1 FROM w WHERE substr(c1 || c2, 1, 2) = 'ge'")),
+            (format!("pos {w} v0 v1 v2\nfunc zero_pad v3 v0 i:4\nhead v0 v3"), "is", "MadeText", Some("SELECT c0, printf('%04d', c0) FROM w")),
+        ];
+        for (k, (rule, types, part, sql)) in rules.iter().enumerate() {
+            let mut got = Vec::new();
+            // The walk; the device by its class (its shape setfix's); setfix's class; setfix's class held to the walk.
+            for (device, mode) in [(false, 1u8), (true, 1), (false, 2), (false, 3)] {
+                super::super::set_class_mode(mode);
+                super::super::take_class_checks();
+                let _ = super::take_shapes();
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name text_class".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push(format!("rel h0 {types} empty"));
+                spec.push(format!("seed 0 {}", hex(rule)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "text_class", 0).unwrap();
+                let report = super::take_report();
+                if device {
+                    let r = report.as_ref().expect("a device report");
+                    assert!(r.refused.is_none(), "rule {k}: {r:?}");
+                    assert!(r.classed > 0, "rule {k}: the run by its class: {r:?}");
+                    let shapes = super::take_shapes();
+                    assert!(!shapes.is_empty(), "rule {k}: its shape named");
+                    for (dev, sf) in shapes {
+                        assert_eq!(dev, sf, "rule {k}: the device's shape and setfix's");
+                        assert!(dev.as_deref().is_some_and(|d| d.split(',').any(|p| p == *part)), "rule {k}: a {part} part: {dev:?}");
+                    }
+                }
+                if mode == 3 {
+                    let checked = super::super::take_class_checks();
+                    assert!(checked.iter().any(|c| c.split(',').any(|p| p == *part)), "rule {k}: setfix's class of a {part} part, held to the walk: {checked:?}");
+                }
+                super::super::close(&db, "text_class").unwrap();
+                let text = if types.ends_with('s') { "sym_text(c1)" } else { "CAST(c1 AS TEXT)" };
+                let mut rows: Vec<(i64, String)> = db.prepare(&format!("SELECT c0, {text} FROM temp.h0")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                rows.dedup();
+                got.push(rows);
+            }
+            super::super::set_class_mode(0);
+            assert!(got[0].len() > 5, "rule {k}: {} rows", got[0].len());
+            if let Some(sql) = sql {
+                let text = |v: rusqlite::types::Value| match v {
+                    rusqlite::types::Value::Integer(n) => n.to_string(),
+                    rusqlite::types::Value::Text(t) => t,
+                    v => format!("{v:?}"),
+                };
+                let mut want: Vec<(i64, String)> = db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, text(r.get(1)?)))).unwrap().map(Result::unwrap).collect();
+                want.sort_unstable();
+                want.dedup();
+                assert_eq!(got[0], want, "rule {k}: the walk's rows are SQL's");
+            }
+            for (who, g) in [("the device's class", &got[1]), ("setfix's class", &got[2]), ("setfix's class, checked", &got[3])] {
+                assert_eq!(*g, got[0], "rule {k}: {who}'s rows are the walk's");
             }
         }
     }
