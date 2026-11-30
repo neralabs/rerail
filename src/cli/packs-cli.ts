@@ -13,7 +13,7 @@ import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/data
 import { approvalKey, packSubject, readApprovals, ruleSubject, type RuleApprovalSubject } from "../engine/catalog/rule-approval.js";
 import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { streamProgress } from "../runtime/progress.js";
-import { workspaceStartState } from "../runtime/repository-start.js";
+import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
 import {
   packIdOfPackage,
   RERAIL_PUBLISHER,
@@ -210,12 +210,13 @@ function worktreeLines(home: string, checkoutRoot: string): string[] {
  * One discovered pack, with why it fits, or what it looks for when `looksFor` is given; its name, reason and version
  * come from the pack, so they are printed without control characters.
  */
-function discoveredLine(found: DiscoveredPack, looksFor?: NoFitExplanation["packs"][number]): string {
-  const installed = found.installed === null ? "" : found.installed === found.version ? "  (installed)" : `  (${clean(found.installed)} installed)`;
+function discoveredLine(found: DiscoveredPack, looksFor?: NoFitExplanation["packs"][number], added = false): string {
+  const installed = found.installed === null ? "" : found.installed === found.version ? "  (installed" : `  (${clean(found.installed)} installed`;
+  const state = installed === "" ? "" : `${installed}${added ? ", added here)" : ")"}`;
   // The reason names where each signal matched; the folder is where set-up would add the pack.
   const why = found.match !== undefined ? `: ${clean(found.match.reason)}${found.match.folder === "" ? "" : `; added in ${clean(found.match.folder)}/`}`
     : looksFor === undefined ? "" : `: looks for ${looksForText(looksFor)}`;
-  return `  ${clean(found.packageName)}@${clean(found.version)} (${found.ruleCount} rules)${why}${installed}`;
+  return `  ${clean(found.packageName)}@${clean(found.version)} (${found.ruleCount} ${found.ruleCount === 1 ? "rule" : "rules"})${why}${state}`;
 }
 
 /** What `recommend` says first: the packs suggested, or that none matches and why. */
@@ -232,18 +233,37 @@ function otherPackLines(discovery: PackDiscovery): string[] {
   return ["Other rule packs:", ...others.map(found => discoveredLine(found, looksFor.get(found.pack.id)))];
 }
 
+/**
+ * What `recommend` says last: how to turn on the suggested packs, where the repository `here` does not run them yet.
+ * The install command names only the packs not installed, each in the form that installs it: one installed from a
+ * folder or tarball is installed already, and one installed at an older version runs as it is (`rerail packs update`
+ * updates it). `packs add` adds nothing to a repository, so adding is the dashboard's step once the repository is set
+ * up, and `rerail start`'s set-up before. Nothing when every suggested pack is installed and added.
+ */
+function recommendNextSteps(recommended: readonly DiscoveredPack[], here: WorkspacePacks): string[] {
+  const toInstall = recommended.filter(found => found.installed === null);
+  const toAdd = recommended.filter(found => !here.packs.has(found.pack.id));
+  const names = toAdd.map(found => clean(found.pack.id)).join(", ");
+  const add = here.setUp ? "add them to this repository on the dashboard's Rule packs page: rerail manage" : "run rerail start in this repository: its set-up offers them";
+  return [
+    ...(toInstall.length === 0 ? [] : [`Install with: rerail packs add ${toInstall.map(found => `${clean(rulePackShortName(found.packageName))}@${clean(found.version)}`).join(" ")}`]),
+    ...(toAdd.length === 0 ? [] : [`${toInstall.length === 0 ? "To" : "Then, to"} turn on ${names}, ${add}`]),
+  ];
+}
+
 async function recommend(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown packs recommend option: ${argument}\n\n${usage()}`);
   const { workspaceRoot } = repositoryIdentityLocation(resolve(options.get("--repo") ?? process.cwd()));
   const discovery = await discoverPacks(workspaceRoot, store);
+  const here = workspacePacks(workspaceRoot, join(store.home, RERAIL_DATABASE_FILE));
   write([
     ...recommendHeading(discovery, workspaceRoot),
-    ...discovery.recommended.map(found => discoveredLine(found)),
+    ...discovery.recommended.map(found => discoveredLine(found, undefined, here.packs.has(found.pack.id))),
     ...otherPackLines(discovery),
     // Never offered, since adding one would run nothing; listed so a pack that fits is not simply missing.
     ...(discovery.withoutRules.length === 0 ? [] : ["No rules yet, so not offered:", ...discovery.withoutRules.map(found => discoveredLine(found))]),
     ...(discovery.problems.length === 0 ? [] : ["Not available:", ...discovery.problems.map(problem => `  ${clean(problem)}`)]),
-    ...(discovery.recommended.length === 0 ? [] : [`Install them with: rerail packs add ${discovery.recommended.map(found => `${clean(rulePackShortName(found.packageName))}@${clean(found.version)}`).join(" ")}`]),
+    ...recommendNextSteps(discovery.recommended, here),
   ]);
   return 0;
 }

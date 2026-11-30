@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { packAddSpec, runPacksCommand } from "../../../src/cli/packs-cli.js";
-import { openRerailDatabase, recordCheckout, setUpRepository } from "../../../src/engine/index.js";
+import { addAttachment, openRerailDatabase, recordCheckout, setUpRepository } from "../../../src/engine/index.js";
 import { setRepositoryStarted } from "../../../src/runtime/index.js";
 import { installedPackagesOf, type PackStore } from "../../../src/setup/index.js";
-import { directoryPackStore } from "../../support/directory-pack-store.js";
-import { installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
+import { directoryPackStore, repositoryPackVersions } from "../../support/directory-pack-store.js";
+import { installPack, installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
@@ -198,6 +198,64 @@ describe("rerail packs recommend", () => {
       "  @neralabs/rerail-pack-python@\\S+ \\(\\d+ rules\\): looks for \\*\\.py, \\*\\.pyi\n",
     ].join("\n"), "u"));
     expect(text).not.toContain("Packs look for");
+  });
+});
+
+/** A Git repository of Python files, which the python pack fits: removed after the test. */
+function pythonRepository(): string {
+  const root = realpathSync(temporaryHome());
+  mkdirSync(join(root, "app"), { recursive: true });
+  writeFileSync(join(root, "app", "main.py"), "x = 1\n");
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  return root;
+}
+
+describe("rerail packs recommend's last lines", () => {
+  const pythonVersion = repositoryPackVersions("python")[0]!.version;
+
+  it("installs only what is not installed, and says how to turn each pack on until it is added here", { timeout: 30_000 }, async () => {
+    const root = pythonRepository();
+    const home = temporaryHome();
+    const store = directoryPackStore(repositoryPath("packs"), ["python"], home);
+    const recommend = async (): Promise<string> => await packsOutput(["recommend", "--repo", root], store);
+
+    // Not installed, and the repository not set up.
+    expect(await recommend()).toContain(`\nInstall with: rerail packs add python@${pythonVersion}\nThen, to turn on python, run rerail start in this repository: its set-up offers them\n`);
+
+    // Installed: `packs add` again would turn nothing on.
+    installPack("python", home);
+    const installed = await recommend();
+    expect(installed).not.toContain("rerail packs add");
+    expect(installed).toMatch(/\(installed\)\nTo turn on python, run rerail start in this repository: its set-up offers them\n$/u);
+
+    // Set up with none of them, as set-up's "Skip, I'll pick packs" leaves it.
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    const { repositoryKey } = recordCheckout(database, root);
+    setUpRepository(database, repositoryKey, { packs: [] });
+    expect(await recommend()).toMatch(/\nTo turn on python, add them to this repository on the dashboard's Rule packs page: rerail manage\n$/u);
+
+    // Added, in a folder: nothing is left to do.
+    addAttachment(database, { repositoryKey, sourceKind: "pack", sourceId: "python", folder: "app" });
+    database.$client.close();
+    const added = await recommend();
+    expect(added).toMatch(/^ {2}@neralabs\/rerail-pack-python@\S+ \(\d+ rules\): .*\(installed, added here\)$/mu);
+    expect(added).not.toContain("rerail packs add");
+    expect(added).not.toContain("turn on");
+  });
+
+  it("never offers to install a pack installed from a folder, and counts one rule as one", { timeout: 30_000 }, async () => {
+    const root = pythonRepository();
+    const home = temporaryHome();
+    const folder = thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acmego", "acmego");
+    const pack = JSON.parse(readFileSync(join(folder, "pack.json"), "utf8")) as { rules: { id: string }[] };
+    writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules: pack.rules.slice(0, 1) }));
+    installPackDirectory(folder, "@acme/rerail-pack-acmego", home);
+
+    const text = await packsOutput(["recommend", "--repo", root], directoryPackStore(repositoryPath("packs"), ["python"], home));
+
+    expect(text).toMatch(/^ {2}@acme\/rerail-pack-acmego@1\.0\.0 \(1 rule\): .*\(installed\)$/mu);
+    expect(text).toContain(`\nInstall with: rerail packs add python@${pythonVersion}\nThen, to turn on acmego, python, run rerail start`);
+    expect(text).not.toContain("rerail packs add @acme");
   });
 });
 

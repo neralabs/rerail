@@ -1,0 +1,1 @@
+`rerail packs recommend` no longer ends by telling you to install packs already installed, or a pack installed from a folder in a form `rerail packs add` can't install. It names only the packs left to install, says how to turn on those not added to the repository, and says nothing once all are on.
