@@ -1,0 +1,345 @@
+// ukl/part1.h: what tier 2's Part 1 walks keep (decision 0726's four functions, version 4), for the grammar's walk a
+// record at a time (`run_step`), which the printer prints over these after this is included; `<ukl/part1_run.h>` runs
+// it, after the printed walk.
+//
+//   UklP1Recs  the records' starts, read from tier 1's masks (the masks' shape keeps no list): a cursor at the walk's
+//              record, the one before and after it; the file's last record found from the end; past the last, the
+//              file's length (the list's end).
+//   UklP1Ret   the levels' places (`ret[depth]`), a stack of the levels' kinds from `base` (a place is a function of its
+//              level's kind, `UKL_P1_CONT`): registers, then private memory past them.
+//   UklP1      the walk's `Out`: its nodes, the last one's start, and its frame summary (d, m, n, last): the change in
+//              the writer's frame depth, its low point, the children started at the low point and the last of them.
+//              It keeps the token pass's answers (`known`): a token's nodes counted, not walked.
+//
+// The grammar's (the printer's, defined before this is included): `UKL_P1_PLACES`, the walk's places; `UKL_P1_ROOT`, the
+// root's kind; `UKL_P1_KIND_BITS`, a kind's bits (a power of two); `UKL_P1_CONT(k)`, kind `k`'s return place;
+// `UKL_P1_KIND_OF(v)`, the kind whose return place is `v`.
+
+#pragma once
+#include <ukl/brackets.h>
+#include <ukl/step.h>
+#include <ukl/token.h>
+
+#define UKL_P1_NONE 4294967295u
+// A lane block's bytes: the host's (`UKL_LANE_BITS`), else the file's.
+#ifdef UKL_LANE_BITS
+#define UKL_P1_LB(b) ((uint32_t)UKL_LANE_BITS)
+#else
+#define UKL_P1_LB(b) ((b)->lb)
+#endif
+
+// The records' starts: B's view of the file (its source, masks, lane blocks), the records' count, the cursor.
+typedef struct UklP1Recs {
+    UKL_PRIVATE const UklB* b;
+    uint32_t count;
+    // The cursor's record and its start, the starts of the records before and after it (`NONE`: not read yet), the
+    // file's last record's (B's), and where the record after the cursor's starts at the earliest (past its token).
+    uint32_t cur, pos, prev, next, last, skip;
+    // The cursor's lane block: its index, its records' mask; its token-bearing records' mask and its first token's
+    // rank among the file's (`NONE`: not read yet). The types, the token-bearing ones; the chunk whose first token
+    // `tbase` is (`NONE`: none yet).
+    uint32_t q, mq, bq, rq, nt, bears, tchunk, tbase;
+} UklP1Recs;
+
+// The cursor's rare reads are functions of their own (`UKL_ONCE`): each one's loop inlined at every read of a record
+// gave the walk's step its loops' exits at each (the Apple G13 back end numbers a function's in 8 bits: decision 0672).
+
+// The first record at or after lane block `q`'s byte `p`, or the file's length.
+UKL_ONCE uint32_t ukl_p1_from(UKL_PRIVATE const UklB* b, uint32_t q, uint32_t p)
+{
+    if (q >= b->nw)
+        return b->n;
+    uint32_t m = (uint32_t)b->mk[b->slots * q] & ~((1u << p) - 1u);
+    while (m == 0u) {
+        q++;
+        if (q >= b->nw)
+            return b->n;
+        m = b->mk[b->slots * q];
+    }
+    return b->off + UKL_P1_LB(b) * q + ukl_ctz32(m);
+}
+// The one before byte `pos` (`NONE`: none).
+UKL_ONCE uint32_t ukl_p1_before(UKL_PRIVATE const UklB* b, uint32_t pos)
+{
+    uint32_t rel = pos - b->off, q = rel / UKL_P1_LB(b), p = rel % UKL_P1_LB(b);
+    uint32_t m = q < b->nw ? (uint32_t)b->mk[b->slots * q] & ((1u << p) - 1u) : 0u;
+    if (q > b->nw)
+        q = b->nw;
+    while (m == 0u) {
+        if (q == 0u)
+            return UKL_P1_NONE;
+        q--;
+        m = b->mk[b->slots * q];
+    }
+    return b->off + UKL_P1_LB(b) * q + 31u - ukl_clz32(m);
+}
+// The first record at or after byte `from`: from the cursor's block's mask where it is there, else from the masks.
+UKL_INLINE uint32_t ukl_p1_seek(UKL_PRIVATE const UklP1Recs* r, uint32_t from)
+{
+    UKL_PRIVATE const UklB* b = r->b;
+    uint32_t rel = from - b->off, q = rel / UKL_P1_LB(b), p = rel % UKL_P1_LB(b);
+    if (q == r->q) {
+        uint32_t m = r->mq & ~((1u << p) - 1u);
+        if (m != 0u)
+            return b->off + UKL_P1_LB(b) * q + ukl_ctz32(m);
+        q++;
+        p = 0u;
+    }
+    return ukl_p1_from(b, q, p);
+}
+// The cursor's block to the one holding byte `pos`: its records' mask.
+UKL_INLINE void ukl_p1_load(UKL_PRIVATE UklP1Recs* r, uint32_t pos)
+{
+    UKL_PRIVATE const UklB* b = r->b;
+    uint32_t q = (pos - b->off) / UKL_P1_LB(b);
+    if (q == r->q || pos >= b->n)
+        return;
+    r->q = q;
+    r->mq = b->mk[b->slots * q];
+    r->bq = UKL_P1_NONE;
+}
+
+// The cursor at record `i`, its start `pos`.
+UKL_INLINE void ukl_p1_recs(UKL_PRIVATE UklP1Recs* r, UKL_PRIVATE const UklB* b, uint32_t count, uint32_t i, uint32_t pos)
+{
+    UklBWords m = UKL_B_M(b);
+    r->b = b;
+    r->count = count;
+    r->cur = i;
+    r->pos = pos;
+    r->prev = UKL_P1_NONE;
+    r->next = UKL_P1_NONE;
+    r->last = m[UKL_LEX_LAST] - 1u;
+    r->skip = 0u;
+    r->q = UKL_P1_NONE;
+    r->nt = (m[7] >> 16) & 255u;
+    r->bears = m[7] >> 24;
+    r->tchunk = UKL_P1_NONE;
+    ukl_p1_load(r, pos);
+}
+
+// The cursor to the next record; to record `i`.
+UKL_INLINE void ukl_p1_step(UKL_PRIVATE UklP1Recs* r)
+{
+    r->prev = r->pos;
+    r->pos = r->next != UKL_P1_NONE ? r->next : ukl_p1_seek(r, r->pos + 1u > r->skip ? r->pos + 1u : r->skip);
+    r->next = UKL_P1_NONE;
+    r->skip = 0u;
+    r->cur++;
+    ukl_p1_load(r, r->pos);
+}
+UKL_ONCE void ukl_p1_steps(UKL_PRIVATE UklP1Recs* r, uint32_t i)
+{
+    while (r->cur < i)
+        ukl_p1_step(r);
+}
+
+// Record `i`'s start (the walk reads the cursor's, the one before and after it, and the file's last).
+UKL_INLINE uint32_t UklP1Recs_get(UKL_PRIVATE UklP1Recs* r, uint32_t i)
+{
+    UKL_PRIVATE const UklB* b = r->b;
+    if (i >= r->count)
+        return b->n;
+    if (i + 1u == r->count)
+        return r->last;
+    // The walk reads forward a record at a time: one step, else the steps in a loop of its own.
+    if (r->cur + 1u == i)
+        ukl_p1_step(r);
+    else if (r->cur < i)
+        ukl_p1_steps(r, i);
+    if (i == r->cur)
+        return r->pos;
+    if (i + 1u == r->cur) {
+        if (r->prev == UKL_P1_NONE)
+            r->prev = ukl_p1_before(b, r->pos);
+        return r->prev;
+    }
+    if (i == r->cur + 1u) {
+        if (r->next == UKL_P1_NONE)
+            r->next = ukl_p1_seek(r, r->pos + 1u > r->skip ? r->pos + 1u : r->skip);
+        return r->next;
+    }
+    return b->n;
+}
+
+// Tier 1's records, as the walk's `lx`: the cursor, the count, the file's length.
+typedef struct UklP1Lx {
+    UKL_PRIVATE UklP1Recs* starts;
+    uint32_t count;
+    uint32_t len;
+} UklP1Lx;
+
+// The levels' places from `base`: a level's kind each (`UKL_P1_KIND_BITS`), the first `UKL_P1_REG` in registers.
+#define UKL_P1_REG (128u / UKL_P1_KIND_BITS)
+#define UKL_P1_RET_MEM (UKL_B_SPAN_MAX * UKL_P1_KIND_BITS > 128u ? (UKL_B_SPAN_MAX * UKL_P1_KIND_BITS - 128u + 31u) / 32u : 1u)
+typedef struct UklP1Ret {
+    uint64_t lo, hi;
+    uint32_t base;
+    uint32_t mem[UKL_P1_RET_MEM];
+} UklP1Ret;
+
+UKL_INLINE void UklP1Ret_set(UKL_PRIVATE UklP1Ret* r, uint32_t depth, uint32_t v)
+{
+    const uint32_t kb = UKL_P1_KIND_BITS, mask = (1u << kb) - 1u;
+    uint32_t k = depth - r->base, kind = UKL_P1_KIND_OF(v);
+    if (k < UKL_P1_REG) {
+        uint32_t bit = k * kb;
+        if (bit < 64u)
+            r->lo = (r->lo & ~((uint64_t)mask << bit)) | ((uint64_t)kind << bit);
+        else
+            r->hi = (r->hi & ~((uint64_t)mask << (bit - 64u))) | ((uint64_t)kind << (bit - 64u));
+        return;
+    }
+    uint32_t bit = (k - UKL_P1_REG) * kb;
+    if ((bit >> 5) < UKL_P1_RET_MEM)
+        r->mem[bit >> 5] = (r->mem[bit >> 5] & ~(mask << (bit & 31u))) | (kind << (bit & 31u));
+}
+UKL_INLINE uint32_t UklP1Ret_get(UKL_PRIVATE UklP1Ret* r, uint32_t depth)
+{
+    const uint32_t kb = UKL_P1_KIND_BITS, mask = (1u << kb) - 1u;
+    uint32_t k = depth - r->base, kind;
+    if (k < UKL_P1_REG) {
+        uint32_t bit = k * kb;
+        kind = (uint32_t)((bit < 64u ? r->lo >> bit : r->hi >> (bit - 64u)) & mask);
+    } else {
+        uint32_t bit = (k - UKL_P1_REG) * kb;
+        kind = (bit >> 5) < UKL_P1_RET_MEM ? (r->mem[bit >> 5] >> (bit & 31u)) & mask : UKL_P1_ROOT;
+    }
+    return UKL_P1_CONT(kind);
+}
+
+// The walk's `Out`: the nodes started, the last one's start; the writer's frame depth `fd` from the start, its low point
+// `fm`, the children started at it `fn_` and the last of them `flast` (a node's number from the start, `NONE`: none).
+// The token pass's answers: the dense tokens (`tokens`, their room), the file's pool.
+typedef struct UklP1 {
+    uint32_t nodes, last_start;
+    int32_t fd, fm;
+    uint32_t fn_, flast;
+    UKL_PRIVATE const UklB* b;
+    UKL_GLOBAL const uint32_t* tokens;
+    uint32_t room;
+} UklP1;
+
+UKL_INLINE void ukl_p1_out(UKL_PRIVATE UklP1* d, UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens)
+{
+    d->nodes = 0u;
+    d->last_start = UKL_P1_NONE;
+    d->fd = 0;
+    d->fm = 0;
+    d->fn_ = 0u;
+    d->flast = UKL_P1_NONE;
+    d->b = b;
+    d->tokens = tokens;
+    d->room = UKL_B_M(b)[UKL_LEX_ROOM];
+}
+
+// A node started at `start`: a child of the frame open (at the low point, counted there).
+UKL_INLINE void ukl_p1_child(UKL_PRIVATE UklP1* d, uint32_t start)
+{
+    if (d->fd == d->fm) {
+        d->fn_++;
+        d->flast = d->nodes;
+    }
+    d->nodes++;
+    d->last_start = start;
+}
+UKL_INLINE void UklP1_open(UKL_PRIVATE UklP1* d, uint32_t number, uint64_t start)
+{
+    ukl_p1_child(d, (uint32_t)start);
+    d->fd++;
+}
+UKL_INLINE void UklP1_leaf(UKL_PRIVATE UklP1* d, uint32_t number, uint64_t start, uint64_t end)
+{
+    ukl_p1_child(d, (uint32_t)start);
+}
+UKL_INLINE void UklP1_leaf_in(UKL_PRIVATE UklP1* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end)
+{
+    ukl_p1_child(d, (uint32_t)start);
+    d->nodes++;
+    d->last_start = (uint32_t)cs;
+}
+UKL_INLINE void UklP1_close(UKL_PRIVATE UklP1* d, uint64_t end)
+{
+    d->fd--;
+    if (d->fd < d->fm) {
+        d->fm = d->fd;
+        d->fn_ = 0u;
+        d->flast = UKL_P1_NONE;
+    }
+}
+
+// The cursor's block's tokens: its token-bearing records, its first token's rank (its chunk's first: its first span's
+// words, BASES's, the token-bearing types' counts; its rank in the chunk).
+UKL_ONCE void ukl_p1_tokens(UKL_PRIVATE UklP1Recs* r)
+{
+    UKL_PRIVATE const UklB* b = r->b;
+    uint32_t q = r->q, nt = r->nt, bm = 0u, ch = q / (UKL_SIMD_WIDTH * b->per);
+    for (uint32_t t = 0u; t < nt; t++)
+        if (((r->bears >> t) & 1u) != 0u)
+            bm |= b->mk[b->slots * q + 1u + t];
+    if (ch != r->tchunk) {
+        UklBWords m = UKL_B_M(b);
+        UklBWords sw = m + m[UKL_LEX_OS] + ch * UKL_SIMD_WIDTH * m[6];
+        uint32_t cw = 0u;
+        for (uint32_t t = 0u; t < nt; t++)
+            if (((r->bears >> t) & 1u) != 0u)
+                cw += sw[3u + t];
+        r->tchunk = ch;
+        r->tbase = cw;
+    }
+    r->bq = bm;
+    r->rq = r->tbase + b->mk[b->slots * q + nt + 4u];
+}
+
+// The token pass's answer at record `*ip` (`known`, then `skip`): 0 where the record bears no token (the walk reads
+// it); else the record past, its nodes counted (a child, its first), and 1 with its end in `*v`, or 2 with the byte it
+// is refused at. A token's place among the dense tokens: its chunk's first (its chunk's first span's words, BASES's,
+// the token-bearing types' counts), its lane block's rank, the bearing records before it in the block.
+UKL_INLINE uint32_t UklP1_known(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE uint32_t* v)
+{
+    UKL_PRIVATE const UklB* b = d->b;
+    uint32_t i = *ip, pos = UklP1Recs_get(starts, i);
+    if (pos >= b->n)
+        return 0u;
+    // The record's block (the file's last record is read apart from the cursor's walk: its block loaded here; any
+    // block's mask is the cursor's to seek in).
+    ukl_p1_load(starts, pos);
+    uint32_t q = starts->q, p = pos - b->off - UKL_P1_LB(b) * q;
+    if (starts->bq == UKL_P1_NONE)
+        ukl_p1_tokens(starts);
+    uint32_t bm = starts->bq;
+    if (((bm >> p) & 1u) == 0u)
+        return 0u;
+    uint32_t w = d->tokens[starts->rq + ukl_popcount32(bm & ((1u << p) - 1u))];
+    uint32_t tag = w & 15u, nodes, last, end;
+    if (tag == UKL_TOKEN_NONE)
+        return 0u;
+    *ip = i + 1u;
+    if (tag == UKL_TOKEN_REFUSED) {
+        *v = pos + (w >> 4);
+        return 2u;
+    }
+    if (tag == UKL_TOKEN_LONG) {
+        UKL_GLOBAL const uint32_t* t = d->tokens + d->room + UKL_TOKEN_LONG_WORDS * (w >> 4);
+        if (t[6] != UKL_P1_NONE) {
+            *v = t[6];
+            return 2u;
+        }
+        end = t[2];
+        nodes = t[4];
+        last = t[5];
+    } else {
+        nodes = (w >> 4) & 15u;
+        last = pos + ((w >> 8) & 255u);
+        end = pos + (w >> 16);
+    }
+    if (nodes > 0u) {
+        ukl_p1_child(d, pos);
+        d->nodes += nodes - 1u;
+        d->last_start = last;
+    }
+    // The next record starts past the token (its bytes hold none: the cursor reads from its end).
+    starts->skip = end;
+    *v = end;
+    return 1u;
+}

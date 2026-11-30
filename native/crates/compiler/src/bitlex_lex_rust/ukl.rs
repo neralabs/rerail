@@ -46,6 +46,9 @@ pub(crate) enum Ty {
     Off8,
     Off32,
     OffLists,
+    /// An array a walk keeps its own way (a library's struct `S`, by pointer): `a[k]` read as `S_get(a, k)`, written as
+    /// `S_set(a, k, v)` (tier 2's lanes' records, read from tier 1's masks; their levels' places, a stack of kinds).
+    Via(String),
 }
 
 impl Ty {
@@ -66,6 +69,7 @@ impl Ty {
             Ty::Pair => "uint32_t".into(),
             Ty::Named(c) => c.clone(),
             Ty::Off8 | Ty::Off32 | Ty::OffLists => "uint32_t".into(),
+            Ty::Via(s) => format!("UKL_PRIVATE {s}*"),
         }
     }
 }
@@ -427,6 +431,8 @@ pub(crate) struct Fx<'a> {
     /// Whether the walk's `Out` keeps the token pass's answers (`known`), and its C struct.
     pub(crate) known: bool,
     pub(crate) out: String,
+    /// The records' starts kept their own way (`Ty::Via`, its struct): the walk's `lx.starts` and `starts`.
+    pub(crate) recs: Option<String>,
     /// The warp's calls' prefix: `ukl_w_` (a thread's own span, `<ukl/warp.h>`'s warp of one lane) or `ukl_g_` (the
     /// SIMD group's, a block a lane).
     pub(crate) warp: &'static str,
@@ -622,16 +628,21 @@ impl Fx<'_> {
             E::Tuple(_) => Ty::Pair,
             E::Slice(a, ..) => match self.ty(a) {
                 Ty::Ptr(c) => Ty::Ptr(c),
+                Ty::Via(v) => Ty::Via(v),
                 Ty::Off8 => Ty::Off8,
                 _ => Ty::Ptr("UKL_GLOBAL const uint8_t*".into()),
             },
             E::Field(a, f) => match self.ty(a) {
-                Ty::Named(c) if c.ends_with("Lx") && f == "starts" => Ty::Ptr("UKL_GLOBAL const uint32_t*".into()),
+                Ty::Named(c) if c.ends_with("Lx") && f == "starts" => match &self.recs {
+                    Some(r) => Ty::Via(r.clone()),
+                    None => Ty::Ptr("UKL_GLOBAL const uint32_t*".into()),
+                },
                 Ty::Named(_) => Ty::U32,
                 _ => Ty::U64,
             },
             E::Index(a, _) => match self.ty(a) {
                 Ty::Arr(t) => *t,
+                Ty::Via(_) => Ty::U32,
                 Ty::Ptr(c) if c.contains("uint64_t") => Ty::U64,
                 _ => Ty::U32,
             },
@@ -696,6 +707,12 @@ impl Fx<'_> {
                 _ => format!("(&{})", self.c(a)?),
             },
             E::Un("*", a) if self.ty(a) == Ty::Off32 => format!("blk[{}]", self.c(a)?),
+            // A record's start kept its own way (`Ty::Via`): `*starts.get_unchecked(i)` read through its struct.
+            E::Un("*", a) if matches!(&**a, E::Method(x, m, args) if m == "get_unchecked" && args.len() == 1 && matches!(self.ty(x), Ty::Via(_))) => {
+                let E::Method(x, _, args) = &**a else { unreachable!() };
+                let Ty::Via(v) = self.ty(x) else { unreachable!() };
+                format!("{v}_get({}, {})", self.c(x)?, self.c(&args[0])?)
+            }
             E::Un(op, a) => format!("({op}{})", self.c(a)?),
             // `x[a..b] == *b"…"`: each byte.
             E::Bin("==", a, b) if matches!((&**a, &**b), (E::Slice(_, _, Some(_)), E::Un("*", y)) if matches!(&**y, E::Bytes(_))) => {
@@ -857,6 +874,9 @@ impl Fx<'_> {
             E::Field(a, f) => format!("{}.{f}", self.c(a)?),
             E::Index(a, k) => {
                 let t = self.ty(a);
+                if let Ty::Via(v) = &t {
+                    return Ok(format!("{v}_get({}, {})", self.c(a)?, self.c(k)?));
+                }
                 if t == Ty::Lists || t == Ty::OffLists {
                     self.c(a)?
                 } else if t == Ty::Off8 || t == Ty::Off32 {
@@ -952,7 +972,14 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             out.insert_str(mark, &pre);
         }
         mark = out.len();
-        let l = raw.trim();
+        // A walk's stop as its constructors' calls.
+        let stopped = raw
+            .trim()
+            .replace("Stop::At(Entry { i, e, depth, st })", "ukl_step_at(i, e, depth, st)")
+            .replace("Stop::Read(Entry { i, e, depth, st })", "ukl_step_read(i, e, depth, st)")
+            .replace("Stop::Done(Ok(()))", "ukl_step_ok()")
+            .replace("Stop::Done(Err(", "ukl_step_err((");
+        let l = stopped.as_str();
         let why = |e: String| format!("as UKL: `{l}`: {e}");
         if skip > 0 {
             skip += l.matches('{').count() as i32 - l.matches('}').count() as i32;
@@ -999,7 +1026,8 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
         if l.starts_with("if let Some(t) = d.known(") {
             if fx.known {
                 let o = fx.out.clone();
-                let _ = writeln!(out, "{{\n{p}R k_;\nif ({o}_known(d, starts, ip, &k_))\nreturn k_;\n}}", p = fx.p);
+                // The library's: 0 none, 1 the token's end, 2 the byte it is refused at.
+                let _ = writeln!(out, "{{\nuint32_t kv_ = 0u, kk_ = {o}_known(d, starts, ip, &kv_);\nif (kk_ == 1u)\nreturn {p}ok(kv_);\nif (kk_ == 2u)\nreturn {p}err(kv_);\n}}", p = fx.p);
             }
             skip = 1;
             continue;
@@ -1417,6 +1445,14 @@ fn statement(fx: &Fx<'_>, s: &str) -> Result<String, String> {
                     return Ok(st);
                 }
             }
+            if let E::Index(a, k) = &lhs
+                && let Ty::Via(v) = fx.ty(a)
+            {
+                if op != "=" {
+                    return Err(format!("`{op}` to a kept array the printer does not take"));
+                }
+                return Ok(format!("{v}_set({}, {}, {});", fx.c(a)?, fx.c(k)?, fx.c(&rhs)?));
+            }
             format!("{} {op} {};", fx.c(&lhs)?, fx.c(&rhs)?)
         }
         None => format!("{};", fx.c(&parse(s)?)?),
@@ -1600,7 +1636,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
         let lane = f == "stage1_carry_w" || f == "stage1_from_w";
-        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, classes: &class_names, uni: Default::default(), raw: Default::default() };
+        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), recs: None, lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, classes: &class_names, uni: Default::default(), raw: Default::default() };
         // The group pass's uniform parameters: their slots, from their values.
         let mut text = String::new();
         if fx.uni_on {
@@ -1880,6 +1916,14 @@ fn find_fn(lines: &[&str], f: &str) -> Result<usize, String> {
 
 /// Function `f` of `lines` printed as `{name}` (its walk's `Out` the C struct `out`, where it takes one).
 fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &HashMap<String, String>, returns: &HashMap<String, Ty>, out: &mut String) -> Result<(), String> {
+    print_fn_via(lines, f, name, out_c, None, p, names, returns, out)
+}
+
+/// `print_fn`, the walk's records and its levels' places kept their own way where `via` names their structs (the
+/// records' `{x}Recs`, the levels'; `Ty::Via`), tier 1's records then `{x}Lx`, and the walk's `Out` keeping the token
+/// pass's answers (`known`).
+#[allow(clippy::too_many_arguments)]
+fn print_fn_via(lines: &[&str], f: &str, name: &str, out_c: &str, via: Option<(&str, &str)>, p: &str, names: &HashMap<String, String>, returns: &HashMap<String, Ty>, out: &mut String) -> Result<(), String> {
     let at = find_fn(lines, f)?;
     let sig = lines[at];
     let open = sig.find('(').ok_or("as UKL: a signature")?;
@@ -1922,17 +1966,22 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
         let part = part.strip_prefix("mut ").unwrap_or(part);
         let (n, t) = part.split_once(": ").ok_or_else(|| format!("as UKL: a parameter `{part}`"))?;
         // The walk's: tier 1's records and its place, by value.
-        let ty = match t {
+        let ty = match (t, via) {
+            ("&crate::tier1::Lexed", Some((r, _))) => Ty::Named(format!("{}Lx", r.trim_end_matches("Recs"))),
+            ("&[u32]", Some((r, _))) if n == "starts" => Ty::Via(r.into()),
+            (_, Some((_, l))) if n == "ret" && t.starts_with("&mut [u8; ") => Ty::Via(l.into()),
+            _ => match t {
             "&crate::tier1::Lexed" => Ty::Named(format!("{p}Lx")),
-            "Entry" => Ty::Named(format!("{p}Entry")),
+            "Entry" => Ty::Named("UklStepEntry".into()),
             // The records' starts the walks read: `UKL_T2_RECS`, tier 1's list or the thread's own word by its shape.
             "&[u32]" if n == "starts" => Ty::Ptr("UKL_T2_RECS uint32_t*".into()),
             _ => param_ty_of(t, out_c)?,
+            },
         };
         params.push((n.into(), ty));
     }
     let (cret, kind) = match rett {
-        Some("Stop") => (format!("{p}Stop"), "stop"),
+        Some("Stop") => ("UklStepStop".to_string(), "stop"),
         None => ("void".to_string(), "void"),
         Some("Result<usize, u32>") => (format!("{p}R"), "value"),
         Some("Option<usize>" | "usize" | "u32" | "u8") => ("uint32_t".to_string(), "value"),
@@ -1940,15 +1989,28 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
         Some(r) => return Err(format!("as UKL: `{f}`'s return type `{r}`")),
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
-    let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
+    let args = params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
     let no_blk = std::collections::HashSet::new();
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, blk_fns: &no_blk, classes: &no_blk, uni: Default::default(), raw: Default::default() };
-    body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
+    let mut fx = Fx { p, names, returns, scopes: vec![params.clone()], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: via.is_some(), out: out_c.to_string(), recs: via.map(|(r, _)| r.to_string()), lane: false, warp: "ukl_w_", uni_on: false, blk_fns: &no_blk, classes: &no_blk, uni: Default::default(), raw: Default::default() };
+    let mut text = String::new();
+    body(&mut fx, item(lines, at)?, kind, &mut text).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {
-        let _ = writeln!(out, "return {p}stop_err(UKL_NONE);");
+        let _ = writeln!(text, "return ukl_step_err(UKL_NONE);");
     }
-    out.push_str("}\n\n");
+    // A walk that keeps the token pass's answers (`known`) reads a token itself only where it has none: the answer's
+    // read inlined where the walk calls it, the token's own walk compiled once and called (a walk's places inline its
+    // token walkers at each: in tier 2's Part 1 they were most of its code, its instruction fetches a third of its
+    // stalls on the GB10).
+    let head = "{\nuint32_t kv_ = 0u, kk_ = ";
+    if let (true, Some(end)) = (fx.known && text.starts_with(head), text.find("\n}\n")) {
+        let (ask, rest) = text.split_at(end + 3);
+        let _ = writeln!(out, "UKL_KNOWN_WALK {cret} {name}_walk({plist})\n{{\n{rest}}}\n\nUKL_INLINE {cret} {name}({plist})\n{{\n{ask}return {name}_walk({args});\n}}\n");
+        return Ok(());
+    }
+    // A walk's step for a kernel's loop (`<ukl/step.h>`'s `UKL_STEP_FN`): a function of its own.
+    let attr = if via.is_some() && kind == "stop" { "UKL_STEP_FN" } else { "UKL_INLINE" };
+    let _ = writeln!(out, "{attr} {cret} {name}({plist})\n{{\n{text}}}\n");
     Ok(())
 }
 
@@ -2414,8 +2476,9 @@ DEFINE_KERNEL2(tier2, {p}long,
     } else {
         format!("#define UKL_B_BRACKET(b) ((uint32_t){p}BRACKET[b])")
     };
+    let b_out = &mut out;
     let _ = write!(
-        out,
+        b_out,
         r#"
 // B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte, a level kind's bits, the levels open at
 // most.
@@ -2448,5 +2511,63 @@ DEFINE_KERNEL2(tier2, {p}b,
 }}
 "#
     );
+    // Part 1 (`<ukl/part1.h>`, `<ukl/part1_run.h>`): the walk a record at a time (`run_step`) printed for the lanes'
+    // `Out` (`UklP1`: the token pass's answers kept), its records and levels kept their own way (`Ty::Via`); each
+    // level kind's return place (`STEP_CONT`, the root's last), and the kind of a place.
+    if find_fn(&lines, "run_step").is_ok() {
+        let konst = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("pub const {n}: ")).and_then(|r| r.split_once(" = ")).map(|(_, v)| v.trim_end_matches(';').to_string())).ok_or(format!("as UKL: no `{n}`"));
+        let places = konst("STEP_PLACES")?;
+        let cont: Vec<u32> = konst("STEP_CONT")?.trim_start_matches("&[").trim_end_matches(']').split(", ").map(|v| v.parse().map_err(|_| format!("as UKL: STEP_CONT `{v}`"))).collect::<Result<_, _>>()?;
+        let root = cont.len() - 1;
+        let bits = (cont.len() as u32).next_power_of_two().trailing_zeros().max(1).next_power_of_two();
+        let of_kind = (0..root).map(|k| format!("k == {k}u ? {}u : ", cont[k])).collect::<String>();
+        let of_place = (0..root).map(|k| format!("v == {}u ? {k}u : ", cont[k])).collect::<String>();
+        let _ = write!(
+            out,
+            "\n// Part 1, the lanes (`<ukl/part1.h>`): the walk's places, a level kind's bits and its return place (the root's\n// last), the kind of a return place.\n#define UKL_P1_PLACES {places}u\n#define UKL_P1_ROOT {root}u\n#define UKL_P1_KIND_BITS {bits}u\nUKL_INLINE uint32_t {p}p1_cont(uint32_t k) {{ return {of_kind}{}u; }}\nUKL_INLINE uint32_t {p}p1_kind_of(uint32_t v) {{ return {of_place}{root}u; }}\n#define UKL_P1_CONT(k) {p}p1_cont(k)\n#define UKL_P1_KIND_OF(v) {p}p1_kind_of(v)\n#include <ukl/part1.h>\n\n",
+            cont[root]
+        );
+        let mut names = names.clone();
+        let reads = ["at", "peek"];
+        let walk = ["open", "leaf", "leaf_in", "close", "token", "string", prim, "run_step"];
+        for f in reads.iter().chain(&walk) {
+            names.insert(f.to_string(), format!("{p}{f}_P1"));
+        }
+        returns.entry("run_step".into()).or_insert(Ty::U32);
+        let via = Some(("UklP1Recs", "UklP1Ret"));
+        let mut fns = String::new();
+        for f in reads {
+            print_fn_via(&lines, f, &format!("{p}{f}_P1"), "", via, p, &names, &returns, &mut fns)?;
+        }
+        for f in walk {
+            print_fn_via(&lines, f, &format!("{p}{f}_P1"), "UklP1", via, p, &names, &returns, &mut fns)?;
+        }
+        out.push_str(&fns);
+        let _ = write!(
+            out,
+            r#"
+// Part 1's run (`<ukl/part1_run.h>`): a threadgroup a chunk, a lane a place; its phases (`UKL_P1_PH_*`) a launch
+// each, the grid the widest file's chunks by the files.
+#define UKL_P1_STEP(src, lx, d, en, ret, low, stop) {p}run_step_P1(src, lx, d, en, ret, low, stop)
+#include <ukl/part1_run.h>
+
+DEFINE_KERNEL2(tier2, {p}p1,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, sh,     UKL_P1_SHARED,
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LID0,     uint32_t, lid,    ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_p1_thread(blk, meet, files + 6u * file, args.phase, c, lid, lane, sh __UKL_ARGS);
+#endif
+}}
+"#
+        );
+    }
     Ok(out)
 }

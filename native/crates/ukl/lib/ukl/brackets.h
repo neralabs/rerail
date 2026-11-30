@@ -380,7 +380,7 @@ UKL_INLINE void ukl_b_walk(UKL_PRIVATE const UklB* r, uint32_t s, uint32_t ph, u
     out.set = 0u;
     // The lane blocks' masks read two ahead, their bytes one ahead (16 of them, a block with records: read once, as the
     // 5 aligned words that hold them), so a block's reads are in flight while the one before it is walked.
-    uint32_t q0 = s * r->per, q1 = q0 + r->per < r->nw ? q0 + r->per : r->nw;
+    uint32_t q0 = s * r->per, q1 = q0 + r->per < r->nw ? q0 + r->per : r->nw, last = UKL_B_NONE;
     uint32_t mq = q0 < q1 ? r->mk[r->slots * q0] : 0u, mn = q0 + 1u < q1 ? r->mk[r->slots * (q0 + 1u)] : 0u;
     uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, n4 = 0u;
 #define UKL_B_WORDS(q, x0, x1, x2, x3, x4)                                                                          \
@@ -403,6 +403,7 @@ UKL_INLINE void ukl_b_walk(UKL_PRIVATE const UklB* r, uint32_t s, uint32_t ph, u
             UKL_B_WORDS(q + 1u, n0, n1, n2, n3, n4)
         if (m == 0u)
             continue;
+        last = q;
         uint32_t at = r->off + r->lb * q;
         UKL_GLOBAL const uint8_t* lb = r->src + at;
         uint32_t o = (uint32_t)((uint64_t)lb & 3u);
@@ -432,6 +433,9 @@ UKL_INLINE void ukl_b_walk(UKL_PRIVATE const UklB* r, uint32_t s, uint32_t ph, u
     }
 #undef UKL_B_WORDS
     if (ph == UKL_B_PH_COUNT) {
+        // The span's last record's start, for the file's (`UKL_LEX_LAST`, a max: Part 1's).
+        if (last != UKL_B_NONE)
+            ukl_atomic_max(&r->blk[r->pool + UKL_LEX_LAST], r->off + r->lb * last + 32u - ukl_clz32((uint32_t)r->mk[r->slots * last]));
         for (uint32_t k = 0u; k < st.sp; k++)
             if (first + a + k < room)
                 ukl_b_put(&out, first + a + k, ukl_b_at(&st, k));

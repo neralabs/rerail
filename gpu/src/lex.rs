@@ -1,9 +1,10 @@
 //! A grammar's tier 1, its token pass and its long pass on the device (decision 0726): the programs Bitlex generates
 //! (`bitlex_lex_rust`'s UKL), run from a file's bytes alone, in buffers kept from file to file.
 //!
-//! A run is seven launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
+//! A run is nine launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
 //! BASES), then the token pass and the long pass at once, with no barrier between them (`TOKENS_PHASE`), then tier 2's
-//! B, the brackets (`<ukl/brackets.h>`: COUNT, CHECK; a thread a span). The host
+//! B, the brackets (`<ukl/brackets.h>`: COUNT, CHECK; a thread a span), and Part 1, the walk from every place
+//! (`<ukl/part1_run.h>`: WALK, SUM; a threadgroup a chunk, a SIMD group a place, a lane a span). The host
 //! waits for the run and reads its pool's header: a file past its records' room, or its long tokens', runs again with
 //! the room it says it needs (`Lex::done`). Every buffer a file uses is a part of one block (`Lexer::lay`); a batch's
 //! files share it, each its row in the batch's table of places.
@@ -36,6 +37,8 @@ pub struct Grammar {
     /// Tier 1's lane carries' bits for "in a region" and "escaped" (the long pass's state at a chunk's start).
     pub lane_escaped: u32,
     pub lane_inside: u32,
+    /// Tier 2's walk's places (`STEP_PLACES`): Part 1's lanes (`<ukl/part1_run.h>`).
+    pub places: usize,
 }
 
 impl Grammar {
@@ -130,7 +133,7 @@ impl Lexer {
         let by = if opts.by_type { "1" } else { "0" };
         // B's stacks hold a span's bytes.
         let span = format!("{}u", 64 * opts.span);
-        let tier2 = crate::kernels::program_with(&format!("{}_tier2.uglykl", grammar.name), grammar.tier2, &[("UKL_T1_SHAPE", shape.as_str()), ("UKL_T2_BY_TYPE", by), ("UKL_B_SPAN_MAX", span.as_str())])?;
+        let tier2 = crate::kernels::program_with(&format!("{}_tier2.uglykl", grammar.name), grammar.tier2, &[("UKL_T1_SHAPE", shape.as_str()), ("UKL_T2_BY_TYPE", by), ("UKL_B_SPAN_MAX", span.as_str()), ("UKL_LANE_BITS", bits.as_str())])?;
         let n = grammar.name;
         let kernels = if opts.shape == 2 { [format!("{n}_t1_carry"), format!("{n}_t1_write_g"), format!("{n}_t1_bases")] } else { [format!("{n}_t1_carry"), format!("{n}_t1_count"), format!("{n}_t1_{}", opts.write)] };
         Ok(Lexer { grammar, opts, tier1, tier2, kernels })
@@ -213,15 +216,15 @@ impl Lexer {
                 let chunks = n.div_ceil(64).div_ceil(blocks).div_ceil(sw).max(1);
                 let tn = 2 * chunks + 64;
                 // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area.
-                let pool = b_at(chunks, sw, k) + b_words(chunks, sw, records);
+                let pool = b_at(chunks, sw, k) + b_words(chunks, sw, records) + p1_words(chunks, sw, g.places);
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
                 // pieces' map and summaries (`<ukl/lex_pool.h>`).
                 let lr = long_room(kept, records);
                 let tokens = 4 * records + 4 * rerail_simd8::token::LONG_WORDS * lr + 4 * self.long_state_words(chunks, lr);
-                // The arrivals: tier 1's two trees', B's (its chunks', as tier 1's).
-                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 12 * tn])
+                // The arrivals: tier 1's two trees', B's and Part 1's (their chunks', as tier 1's).
+                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 16 * tn])
             })
             .collect();
         let mut ends = [0usize; 6];
@@ -270,6 +273,8 @@ impl Lexer {
                 pool[25] = lr as u32;
                 // B's area, its refusal (none yet), its kinds' room (a record's each).
                 (pool[26], pool[27], pool[28]) = (b_at(chunks, sw, k) as u32, u32::MAX, records as u32);
+                // Part 1's area, after B's.
+                pool[29] = (b_at(chunks, sw, k) + b_words(chunks, sw, records)) as u32;
             }
             {
                 // The long records' state's header (`<ukl/lex_pool.h>`'s `UKL_LONG_*`), after the long tokens' area.
@@ -570,6 +575,25 @@ impl Lex {
         unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), records).to_vec() }
     }
 
+    /// Part 1's area (bytes in the block), its chunks' tree's nodes.
+    fn p1_at(&self) -> u64 {
+        self.at[1] + 4 * self.pool_words(32)[29] as u64
+    }
+
+    /// Part 1's sum before chunk `c` (`<ukl/part1_run.h>`; the file's at `chunks`): its place (or past the walk's end: `places` refused,
+    /// `places + 1` ended), the nodes before it, the frame summary (depth, low point, children at it, the last of
+    /// them), the last node's start, the byte refused at.
+    pub fn p1_sum(&self, c: usize, places: usize) -> [u32; P1_W] {
+        let at = self.p1_at() + 4 * (P1_W * places * (2 * self.chunks + 64) + P1_W * c) as u64;
+        Lex::part(&self.pool, at, P1_W).try_into().unwrap()
+    }
+
+    /// Part 1's place of each span (`spans` of them), and span `s`'s end place from each place.
+    pub fn p1_places(&self, spans: usize, places: usize) -> Vec<u32> {
+        let at = self.p1_at() + 4 * (P1_W * places * (2 * self.chunks + 64) + P1_W * (self.chunks + 1)) as u64;
+        Lex::part(&self.pool, at, spans)
+    }
+
     /// The token pass's tokens' nodes, summed.
     pub fn token_nodes(&self) -> usize {
         self.pool_words(32)[20] as usize
@@ -598,6 +622,19 @@ impl Lexes {
                 .buffer("meet", &l.meet)
                 .buffer("files", &self.table)
                 .run(&[(widest * crate::device::simd_width() as usize).div_ceil(64) as u64, self.files.len() as u64], &[64, 1])
+                .unwrap();
+            return;
+        }
+        if phase >= P1_PHASE {
+            // Part 1: a threadgroup a chunk (WALK `P1_WARPS` SIMD groups, a lane a place; SUM one), the widest file's chunks
+            // by the files.
+            let (sw, widest) = (crate::device::simd_width() as usize, self.files.iter().map(|f| f.chunks).max().unwrap_or(1));
+            launch(q, lx.tier2.function(&format!("{name}_t2_p1")).unwrap())
+                .value("args", &BArgs { n: widest as u32, phase: phase - P1_PHASE })
+                .buffer("blk", &l.src)
+                .buffer("meet", &l.meet)
+                .buffer("files", &self.table)
+                .run(&[widest as u64, self.files.len() as u64], &[if phase == P1_PHASE { (P1_WARPS * sw) as u64 } else { sw as u64 }, 1])
                 .unwrap();
             return;
         }
@@ -663,6 +700,16 @@ fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
     B_W * (2 * chunks + 64) + B_SW * chunks * sw + records.div_ceil(4)
 }
 
+/// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node), each chunk's sum (a
+/// record) and the file's, each span's place, each span's end places (a byte a place).
+fn p1_words(chunks: usize, sw: usize, places: usize) -> usize {
+    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4))
+}
+
+/// A lane's record's words in Part 1 (`<ukl/part1_run.h>`'s `UKL_P1_W`), and WALK's SIMD groups a chunk (`UKL_P1_WARPS`).
+pub const P1_W: usize = 8;
+const P1_WARPS: usize = 4;
+
 /// A node's words and a span's in B's area (`<ukl/brackets.h>`'s `UKL_B_W`, `UKL_B_SW`).
 const B_W: usize = 2;
 const B_SW: usize = 5;
@@ -680,8 +727,10 @@ fn long_room(kept: &Kept, records: usize) -> usize {
     (records / 64).max(64).max(kept.longs)
 }
 
-/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's two.
-pub const PHASES: u32 = 7;
+/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's two, Part 1's two.
+pub const PHASES: u32 = 9;
+/// Part 1's first phase (`<ukl/part1_run.h>`'s `UKL_P1_PH_WALK`).
+pub const P1_PHASE: u32 = 7;
 /// B's first phase (`<ukl/brackets.h>`'s `UKL_B_PH_COUNT`).
 pub const B_PHASE: u32 = 5;
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
