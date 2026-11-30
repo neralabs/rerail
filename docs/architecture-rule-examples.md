@@ -1963,8 +1963,10 @@ Each rule on this page reads one file at a time: its syntax tree, path and text.
 
 </details>
 
-A rule cannot see into other files. With no type checker, call graph or render tree, it cannot tell which component
-renders inside which, whether a called helper does IO, or a value's type. Hence each example's `misses` line.
+Each example here reads one file at a time. A rule can read one file against another (a `.rerail` rule, or a JSON
+`require_each` or `budget` clause: [code rules](../skills/rerail-create/references/code-rules.md#rules-across-files)), but
+with no type checker, call graph or render tree, it cannot tell which component renders inside which, whether a called
+helper does IO, or a value's type. Hence each example's `misses` line.
 
 A design rule becomes checkable when the code records the decision where one file shows it:
 
