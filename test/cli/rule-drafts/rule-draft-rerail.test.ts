@@ -439,6 +439,21 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     expect(added.stdout).toContain(`Not run: ${notRun}.`);
   });
 
+  it("reads the fixtures beside the edited file, though it runs from the copy rules add stores, in rules test and in rules add", async () => {
+    const { repo, file } = await savedCopy(text => text.replace(/\.fixture "app\/main\.py" ```[\s\S]*?```/u, '.fixture "app/main.py" from "main_fixture.py"'));
+    writeFileSync(join(dirname(file), "main_fixture.py"), 'import logging\nprint("starting")\nlogging.info("started")\n');
+
+    const tested = await run("test", [file, "--repo", repo, "--json"]);
+    const added = await run("add", [file, "--repo", repo]);
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+
+    expect(tested.exit).toBe(0);
+    expect(report).toMatchObject({ ok: true, valid: true, tests: [{ test: "print_is_reported", status: "pass" }] });
+    expect(report.testsNotRun).toBeUndefined();
+    expect(added.exit).toBe(0);
+    expect(added.stdout).not.toContain("Not run");
+  });
+
   it("fails on the inline test that runs beside one skipped for its fixture, in rules test and in rules add", async () => {
     // The inline test expects the print on a line it is not on.
     const { repo, file } = await savedCopy(text => `${text.replace('.expect P001 at "app/main.py":2', '.expect P001 at "app/main.py":3')}\n${fromCases}`);

@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, type Dirent } from "node:fs";
 import { tmpdir } from "node:os";
-import { skippedTests, type SkippedTests } from "../engine/catalog/rerail-rules/test-blocks.js";
+import { skippedTests, withFixturesAt, type SkippedTests } from "../engine/catalog/rerail-rules/test-blocks.js";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
@@ -1251,16 +1251,21 @@ interface AddedRuleTests {
 
 /**
  * The `.test` blocks of `file`'s rule as `rules add` and `rules test` run them: where `file` is when the engine reads
- * it there, so fixtures beside it are found, else where `stored`, its file as the library stores it (with the files the
- * rule it edits includes, {@link addedRerailRule}), is. A test that reads a fixture file that is not there (a pack's
- * `cases/`, which it does not publish) is not run, and the others are ({@link testsWithout}). Throws where the engine
- * cannot run them.
+ * it there, else from where `stored`, its file as the library stores it (with the files the rule it edits includes,
+ * {@link addedRerailRule}), is, its fixtures still read beside `file`. A test that reads a fixture file that is not
+ * there (a pack's `cases/`, which it does not publish) is not run, and the others are ({@link testsWithout}). Throws
+ * where the engine cannot run them.
  */
 function addedRuleTests(file: RerailFile, stored: RerailRule): AddedRuleTests {
+  const inPlace = file.described.ok;
   const read = file.described.ok ? file.described : { path: stored.path, files: [{ path: stored.path, sha256: stored.sha256 }, ...stored.includes] };
-  const skipped = skippedTests(readFileSync(read.path, "utf8"), dirname(read.path));
-  if (skipped === undefined) return { results: rrTestResults(read.path) };
-  return { results: skipped.rest === undefined ? [] : testsWithout(file.id, read, skipped.rest), notRun: notRunText(skipped) };
+  // Fixtures are files beside the person's file, wherever its tests run from.
+  const folder = dirname(file.path);
+  const source = readFileSync(read.path, "utf8");
+  const skipped = skippedTests(source, folder);
+  if (skipped === undefined) return { results: inPlace ? rrTestResults(read.path) : testsWithout(file.id, read, withFixturesAt(source, folder)) };
+  const results = skipped.rest === undefined ? [] : testsWithout(file.id, read, skipped.rest);
+  return { results, ...(skipped.tests.length === 0 ? {} : { notRun: notRunText(skipped) }) };
 }
 
 /**
