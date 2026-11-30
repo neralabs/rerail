@@ -24,16 +24,6 @@
         }
       }
     },
-    "bandit-b406-import-xml-sax": {
-      "reason": "`from xml.sax.saxutils import XMLGenerator` is B406 in Bandit (\"xml.sax.saxutils\" starts with \"xml.sax\"); the JSON exempts saxutils. The translation matches Bandit on all 3 samples-python findings.",
-      "right": "translation",
-      "counts": {
-        "samples-python": {
-          "originalOnly": 0,
-          "translationOnly": 1
-        }
-      }
-    },
     "ruff-ann201-missing-return-type-undocumented-public-function": {
       "reason": "The JSON original omits nine public functions in ruff/flake8_bugbear/B012.py. Ruff reports ANN201 for all nine (including lines 1, 16, 26, 36, and 50), as does the translation.",
       "right": "translation",

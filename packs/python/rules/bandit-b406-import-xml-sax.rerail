@@ -1,15 +1,21 @@
 .policy "bandit-b406-import-xml-sax" revision 3
-.description "Avoid importing xml.sax or anything under it, saxutils included; its XML parsing is open to XML attacks, so use defusedxml."
+.description "Avoid parsing XML with xml.sax (importing only its saxutils helpers is fine); it is open to XML attacks, so use defusedxml."
 .language python
 .mode steer
 .scope include "**/*.py"
-// Bandit's B406 (its B001 blacklist): an import of xml.sax or anything under it, saxutils included.
+// Bandit's B406 (its B001 blacklist): an import of xml.sax or anything under it.
 // How Bandit matches imports (by prefix, one finding per statement), and the list: python/security.rerail (blacklisted).
 //   import xml.sax                              B406
-//   from xml.sax import saxutils                B406
+//   import xml.sax.saxutils                     B406: it also binds xml.sax and its parse functions
+//   from xml.sax import saxutils, handler       B406
 //   import defusedxml.sax                       not reported
 //   import xml . sax                            B406: `ast` reads the name without the spaces
 //   importlib.import_module("xml.sax")          B406: a call that imports a listed module (exactly)
+// Divergence from Bandit: a `from` statement importing nothing but saxutils is not reported. saxutils holds XML
+// writing and escaping helpers (escape, quoteattr, unescape, XMLGenerator) and no parser, and defusedxml has
+// nothing to replace it with.
+//   from xml.sax.saxutils import escape         not reported
+//   from xml.sax import saxutils as su          not reported (aliased or parenthesised alike)
 
 #include "python/security.rerail"   // blacklisted: Bandit's B001 over calls and imports
 
@@ -17,10 +23,54 @@
     "xml.sax parsing may be vulnerable to XML attacks; use defusedxml or defuse the standard library."
     suppress nosec "B406"
 B406(c) :- blacklisted(c, "B406"), kind(c, "call").
-B406(i) :- b406_hit(i, "B406", r), r = min k : { b406_hit(i, _, k) }.
+B406(i) :- b406_hit(i, "B406", r), r = min k : { b406_hit(i, _, k) }, !saxutils_only(i).
 // b406_hit(i, code, rank): security's import_hit, over each imported name as `ast` spells it, without the spaces
 // and line continuations a dotted name may hold (`import xml.\` / `sax`). The library's import_name should drop
 // them (B406's notes, "Library changes proposed"); then this rule is `blacklisted(n, "B406")` again.
 .decl b406_hit(i: node, code: symbol, rank: number)
-b406_hit(i, code, r) :- import_entry(i, s0), s = @replace_all(s0, "[\\s\\\\]+", ""), blacklist_import(code, r, m),
-    prefix(m, s).
+b406_hit(i, code, r) :- b406_name(i, s), blacklist_import(code, r, m), prefix(m, s).
+.decl b406_name(i: node, s: symbol)
+b406_name(i, s) :- import_entry(i, s0), s = @replace_all(s0, "[\\s\\\\]+", "").
+// saxutils_only(i): a non-relative `from` statement each of whose names is xml.sax.saxutils or under it.
+.decl saxutils_only(i: node)
+saxutils_only(i) :- field(i, "module_name", n), kind(n, "dotted_name"), b406_name(i, _), !beside_saxutils(i).
+.decl beside_saxutils(i: node)
+beside_saxutils(i) :- kind(i, "import_from_statement"), b406_name(i, s), s != "xml.sax.saxutils",
+    !prefix("xml.sax.saxutils.", s).
+
+.test saxutils_alone_is_not_reported exactly
+    .fixture "app/module.py" ```
+        from xml.sax.saxutils import escape
+        from xml.sax.saxutils import (
+            XMLGenerator,
+            quoteattr,
+        )
+        from xml.sax import saxutils
+        from xml.sax import saxutils as su
+        from xml.sax import (saxutils)
+        from xml.sax import (saxutils as su)
+        ```
+.end
+
+.test saxutils_beside_a_parser_or_bound_with_xml_sax_is_reported exactly
+    .fixture "app/module.py" ```
+        import xml.sax
+        import xml.sax.saxutils
+        from xml.sax import make_parser, saxutils
+        from xml.sax import (saxutils, handler)
+        from xml.sax.expatreader import ExpatParser
+        from xml import sax
+        from xml.sax import *
+        from .xml.sax.saxutils import escape
+        import os, xml.sax
+        ```
+    .expect B406 at "app/module.py":1
+    .expect B406 at "app/module.py":2
+    .expect B406 at "app/module.py":3
+    .expect B406 at "app/module.py":4
+    .expect B406 at "app/module.py":5
+    .expect B406 at "app/module.py":6
+    .expect B406 at "app/module.py":7
+    .expect B406 at "app/module.py":8
+    .expect B406 at "app/module.py":9
+.end
