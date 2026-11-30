@@ -268,6 +268,11 @@ fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     if let Some(w) = &wg {
         defines.push(("UKL_T1_WG_WRITE", w));
     }
+    // The stored data's shape (`RERAIL_T1_SHAPE`, `<ukl/warp.h>`'s `UKL_T1_SHAPE`: 0 the 32-bit lists).
+    let sh = std::env::var("RERAIL_T1_SHAPE").ok();
+    if let Some(v) = &sh {
+        defines.push(("UKL_T1_SHAPE", v));
+    }
     // WRITE_G's stores staged and written out together (`RERAIL_T1_STAGE=0`: each lane's in place).
     let st = std::env::var("RERAIL_T1_STAGE").ok();
     if let Some(t) = &st {

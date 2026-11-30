@@ -64,14 +64,15 @@ pub fn any(b: bool) -> bool {
     b
 }
 
-/// The lane's records' starts (`base` plus each bit of `bits`), numbered from `first`, at `dst[first..]`: the warp's
+/// The lane's records' starts (`base` plus each bit of `bits`, its block `_block`), numbered from `first`, at `dst[first..]`: the warp's
 /// records a run of `total` from `at`, each lane's at its place in it. A warp of one lane writes its own in place (the
 /// device's SIMD group stages the run and writes it out together, `<ukl/warp.h>`'s `ukl_g_put_exact`).
 ///
 /// # Safety
 /// `dst` has room for the run.
 #[inline(always)]
-pub unsafe fn put_exact(dst: *mut u32, _at: usize, _total: usize, first: usize, base: u32, mut bits: u64, _lane: usize) {
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn put_exact(dst: *mut u32, _at: usize, _total: usize, first: usize, base: u32, mut bits: u64, _lane: usize, _block: u32) {
     let mut c = first;
     while bits != 0 {
         // SAFETY: the caller's.
@@ -81,14 +82,14 @@ pub unsafe fn put_exact(dst: *mut u32, _at: usize, _total: usize, first: usize, 
     }
 }
 
-/// Of the lane's records `all` (numbered from `first`), those of `mine` as their numbers at `dst[place..]`: the
+/// Of the lane's records `all` (numbered from `first`), those of `mine` (type `_ty`) as their numbers at `dst[place..]`: the
 /// warp's a run of `total` from `at`, as `put_exact`'s.
 ///
 /// # Safety
 /// `dst` has room for the run.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn put_numbers(dst: *mut u32, _at: usize, _total: usize, place: usize, first: usize, all: u64, mut mine: u64, _lane: usize) {
+pub unsafe fn put_numbers(dst: *mut u32, _at: usize, _total: usize, place: usize, first: usize, all: u64, mut mine: u64, _lane: usize, _block: u32, _ty: u32) {
     let mut c = place;
     while mine != 0 {
         let below = all & ((1u64 << mine.trailing_zeros()) - 1);

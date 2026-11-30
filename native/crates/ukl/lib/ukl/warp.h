@@ -122,27 +122,54 @@ UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0w, uint64_t b1w, ukl_lm cin, uint3
 }
 
 // The records' stores (`rerail_simd8::warp`'s `put_exact`, `put_numbers`): the lane's records' starts (`base` plus each
-// bit of `bits`, numbered from `first`), or of records `all` those of `mine` as their numbers (from `place` in the list),
-// the warp's a run of `total` from `at` in the block's part `dst`. A warp of one lane writes its own in place.
-UKL_INLINE void ukl_w_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane)
+// bit of `bits`, numbered from `first`), or of records `all` those of `mine` (type `ty`) as their numbers (from `place`
+// in the list), the warp's a run of `total` from `at` in the block's part `dst`; `q` the lane's block. A warp of one
+// lane writes its own in place.
+//
+// The stored data's shape, a measurement's switch (`UKL_T1_SHAPE`): 0 each start and number in 32 bits; 1 in 16 bits,
+// relative to a block of 65,536 (a start's offset in its 64 KB, a number's in its 65,536 records); 2 no lists, each
+// lane block's masks (its records', then each type's) as 16-bit words at the block's place, 4 a block.
+#ifndef UKL_T1_SHAPE
+#define UKL_T1_SHAPE 0
+#endif
+#define __UKL_U16(blk) ((UKL_GLOBAL uint16_t*)(blk))
+UKL_INLINE void ukl_w_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane,
+                                uint32_t q)
 {
+    if (UKL_T1_SHAPE == 2) {
+        __UKL_U16(blk)[2u * dst + 4u * q] = (uint16_t)bits;
+        return;
+    }
     for (uint32_t c = first; bits != 0u; c++) {
-        blk[dst + c] = base + ukl_ctz64(bits);
+        uint32_t v = base + ukl_ctz64(bits);
+        if (UKL_T1_SHAPE == 1)
+            __UKL_U16(blk)[2u * dst + c] = (uint16_t)v;
+        else
+            blk[dst + c] = v;
         bits &= bits - 1u;
     }
 }
 UKL_INLINE void ukl_w_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t place, uint32_t first, uint64_t all, uint64_t mine,
-                                  uint32_t lane)
+                                  uint32_t lane, uint32_t q, uint32_t ty)
 {
+    if (UKL_T1_SHAPE == 2) {
+        __UKL_U16(blk)[2u * dst + 4u * q + 1u + ty] = (uint16_t)mine;
+        return;
+    }
     for (uint32_t c = place; mine != 0u; c++) {
-        blk[dst + c] = first + ukl_popcount64(all & ((1ull << ukl_ctz64(mine)) - 1ull));
+        uint32_t v = first + ukl_popcount64(all & ((1ull << ukl_ctz64(mine)) - 1ull));
+        if (UKL_T1_SHAPE == 1)
+            __UKL_U16(blk)[2u * dst + c] = (uint16_t)v;
+        else
+            blk[dst + c] = v;
         mine &= mine - 1u;
     }
 }
 // The SIMD group's stage, or (0) each lane's own written in place, as a warp of one lane. Measured on 128 x 2 MB of
 // JSON, WRITE_G: on CUDA (GB10) the stage 6.2 ms against 7.45 in place; on Metal (M1 Max) 7.18 against 6.28, its
 // barriers and copies the ALU's (its limiter 55 -> 67) for the stores they save. So the stage on all but Metal. The
-// barrier around it fences the stage's threadgroup memory alone (the run's device stores need no order).
+// barrier around it fences the stage's threadgroup memory alone (the run's device stores need no order). A shape
+// but 0 writes in place.
 #ifndef UKL_T1_STAGE
 #if defined(__METAL_VERSION__)
 #define UKL_T1_STAGE 0
@@ -165,10 +192,10 @@ UKL_INLINE void ukl_g_put_out(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t t
     UKL_G_STAGE_BARRIER();
 }
 UKL_INLINE void ukl_g_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane,
-                                UKL_LOCAL uint32_t* gst)
+                                uint32_t q, UKL_LOCAL uint32_t* gst)
 {
-    if (!UKL_T1_STAGE) {
-        ukl_w_put_exact(blk, dst, at, total, first, base, bits, lane);
+    if (!UKL_T1_STAGE || UKL_T1_SHAPE != 0) {
+        ukl_w_put_exact(blk, dst, at, total, first, base, bits, lane, q);
         return;
     }
     for (uint32_t c = first - at; bits != 0u; c++) {
@@ -178,10 +205,10 @@ UKL_INLINE void ukl_g_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t
     ukl_g_put_out(blk, dst + at, total, lane, gst);
 }
 UKL_INLINE void ukl_g_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t place, uint32_t first, uint64_t all, uint64_t mine,
-                                  uint32_t lane, UKL_LOCAL uint32_t* gst)
+                                  uint32_t lane, uint32_t q, uint32_t ty, UKL_LOCAL uint32_t* gst)
 {
-    if (!UKL_T1_STAGE) {
-        ukl_w_put_numbers(blk, dst, at, total, place, first, all, mine, lane);
+    if (!UKL_T1_STAGE || UKL_T1_SHAPE != 0) {
+        ukl_w_put_numbers(blk, dst, at, total, place, first, all, mine, lane, q, ty);
         return;
     }
     for (uint32_t c = place - at; mine != 0u; c++) {
@@ -191,7 +218,7 @@ UKL_INLINE void ukl_g_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32
     ukl_g_put_out(blk, dst + at, total, lane, gst);
 }
 // A thread's ring's (`stage1_from_l`'s records, `UKL_LEX_RING` words: word `c` at `c` modulo it).
-UKL_INLINE void ukl_ring_put_exact(UKL_LOCAL uint32_t* ring, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane)
+UKL_INLINE void ukl_ring_put_exact(UKL_LOCAL uint32_t* ring, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane, uint32_t q)
 {
     for (uint32_t c = first; bits != 0u; c++) {
         ring[c & (UKL_LEX_RING - 1u)] = base + ukl_ctz64(bits);

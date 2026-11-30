@@ -3011,9 +3011,9 @@ impl Gen<'_> {
         }
         // The step's records and each type's numbers: the warp's runs (each lane's at its place in them), written by
         // the warp's stores (`w::put_exact`, `w::put_numbers`: the device's SIMD group writes each run out together).
-        let _ = writeln!(out, "        if write {{\n            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane) }};");
+        let _ = writeln!(out, "        if write {{\n            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane, qb as u32) }};");
         for t in 0..nt {
-            let _ = writeln!(out, "            unsafe {{ w::put_numbers(types[{t}], tc_{t}, w::sum(k_{t}), tw_{t}, first, rec as u64, ty_{t} as u64, lane) }};");
+            let _ = writeln!(out, "            unsafe {{ w::put_numbers(types[{t}], tc_{t}, w::sum(k_{t}), tw_{t}, first, rec as u64, ty_{t} as u64, lane, qb as u32, {t}) }};");
         }
         // The records no type takes: their tokens none (the token pass writes every typed record's).
         let typed = (0..nt).map(|t| format!("ty_{t}")).collect::<Vec<_>>().join(" | ");
