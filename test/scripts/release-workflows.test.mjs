@@ -341,7 +341,13 @@ describe("release-prep.yml", () => {
     expect(previous.run).toContain('select(.name == "release-prep-edits"');
     const plan = step(agent, "plan");
     expect(plan.run).toBe('node scripts/release/prep/plan.mjs "$RUNNER_TEMP/release-prep"');
-    expect(plan.env).toMatchObject({ RELEASE_PREP_PREVIOUS: "${{ steps.previous.outputs.edits }}", RELEASE_PREP_FULL: "${{ inputs.full }}" });
+    expect(plan.env).toMatchObject({
+      RELEASE_PREP_PREVIOUS: "${{ steps.previous.outputs.edits }}",
+      RELEASE_PREP_PREVIOUS_STATUS: "${{ steps.previous.outputs.status }}",
+      RELEASE_PREP_FULL: "${{ inputs.full }}",
+    });
+    // Only plan.mjs reads the downloaded files: it checks their digest and leaves the status for the later steps.
+    for (const later of agent.steps.slice(agent.steps.indexOf(plan) + 1)) expect(JSON.stringify(later.env ?? {})).not.toContain("steps.previous");
     for (const output of ["kind", "head", "release", "stable"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
   });
 
@@ -350,7 +356,7 @@ describe("release-prep.yml", () => {
     expect(agent.steps.indexOf(model)).toBeGreaterThan(agent.steps.indexOf(step(agent, "plan")));
   });
 
-  it("runs /release-prep on Bedrock with a turn cap, in dontAsk mode, with the run's folder and the previous status", () => {
+  it("runs /release-prep on Bedrock with a turn cap, in dontAsk mode, with the run's folder", () => {
     expect(model.uses).toMatch(/^anthropics\/claude-code-action\/base-action@[0-9a-f]{40}$/u);
     expect(readFileSync(join(WORKFLOWS, "release-prep.yml"), "utf8")).toContain(`uses: ${model.uses} # v`);
     expect(model.with).toMatchObject({ use_bedrock: "true", prompt: "/release-prep" });
@@ -363,7 +369,6 @@ describe("release-prep.yml", () => {
       AWS_REGION: "us-east-1",
       GH_TOKEN: "${{ github.token }}",
       RELEASE_PREP_OUT: "${{ runner.temp }}/release-prep",
-      RELEASE_PREP_PREVIOUS_STATUS: "${{ steps.previous.outputs.status }}",
       PROMOTE: "${{ inputs.promote }}",
     });
   });

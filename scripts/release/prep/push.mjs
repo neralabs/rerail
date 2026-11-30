@@ -17,7 +17,8 @@
 // the branch moved during the run (a rebuild, or a person's push): the next run redoes the work.
 //
 // When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it
-// is not pushed again, and the status comment is edited only when its text changed.
+// is not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers
+// the applied edit set and the agent's status.md (runDigest), the two files the workflow keeps for the next run.
 //
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
 // name or URL to push to (default origin). RELEASE_PREP_AGENT_STABLE is the stable version the agent job's plan read,
@@ -31,7 +32,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyEdits, editPath, editSetDigest } from "./edits.mjs";
+import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { agentCommitSubject, packageJsonRefusal, prepPathRefusal, readDigest, readPushLinesMark, readStableMark, readWatermark, RELEASE_BRANCH, shown, withDigest, withPushLinesMark, withStableMark, withWatermark } from "./rules.mjs";
 
@@ -303,8 +304,8 @@ export function readPushLines(body) {
 
 /**
  * The lines of this push's section: the push step's `lines`, after the lines the `previous` status comment kept
- * (null: none) while this push's edit set is the one that comment's digest names (a reproduce run, or the same edits
- * made again): a refusal or stale edit stays in view until the edit set changes.
+ * (null: none) while this push's edit set and status are the ones that comment's digest names (a reproduce run, or the
+ * same edits and status made again): a refusal or stale edit stays in view until either changes.
  */
 export const carriedLines = ({ lines, previous, digest }) => (previous === null || readDigest(previous) !== digest ? lines : [...new Set([...readPushLines(previous), ...lines.map(inertLine)])]);
 
@@ -528,7 +529,7 @@ function pushEditSet(outDir, agentDir, { pull, commits, comments, agentStable })
   try {
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
     commit(join(scratch, "index"), commits.release, subject);
-    const digest = editSetDigest(result.applied);
+    const digest = runDigest({ edits: result.applied, status });
     const lines = carriedLines({ lines: needsYouLines({ ...result, malformed }), previous: comments.open?.body ?? null, digest });
     const body = statusBody({ status, lines, watermark: commits.watermark, stable, digest });
     if (!pushUnlessUnchanged(commits, subject)) return notice(`release prep: ${RELEASE_BRANCH} moved since this run read it, so nothing was pushed; the next run redoes the work`);

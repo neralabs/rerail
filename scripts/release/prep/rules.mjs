@@ -43,7 +43,7 @@ export const withWatermark = WATERMARK.write;
 export const readStableMark = STABLE.read;
 /** `body` with its stable marker set to `version`. */
 export const withStableMark = STABLE.write;
-/** The digest (`editSetDigest`) of the edit set the last run pushed, or null with no marker. */
+/** The digest (`runDigest`) of the edit set the last run pushed and its status, or null with no marker. */
 export const readDigest = DIGEST.read;
 /** `body` with its digest marker set to `digest`. */
 export const withDigest = DIGEST.write;

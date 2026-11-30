@@ -55,8 +55,8 @@ Also note, for yourself:
   import or run that file); each label is its opening bold text. With no item about skills and slash commands, add
   "Skills and slash commands: `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in
   `src/harness/rerail-commands.ts` name only commands, flags and output the CLI has, and describe the engine as it is."
-- The **previous status**: when `$RELEASE_PREP_PREVIOUS_STATUS` names a file you can read, read it. Step 7 starts
-  from it. Never read the status comment or the pull request's description instead.
+- The **previous status**: when `$RELEASE_PREP_OUT/previous-status.md` exists, read it (the plan step left it only
+  when it checked it against the status comment's digest). Step 7 starts from it. Never read the status comment or the pull request's description instead.
 
 ## 3. Fan out
 

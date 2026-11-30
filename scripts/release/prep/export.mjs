@@ -6,8 +6,8 @@
 // what .gitignore leaves out), each read as it is: a path that is not a regular file stops the export.
 //
 // The model writes <out-dir>/status.md. A "reproduce" run has no model step: the export writes status.md from the
-// previous run's status (RELEASE_PREP_PREVIOUS_STATUS, a file the workflow downloaded) when it can read it, else a
-// short status saying the edits were reproduced.
+// previous run's status (<out-dir>/previous-status.md, which plan.mjs leaves only when its digest checked out with the
+// previous edit set) when there is one, else a short status saying the edits were reproduced.
 //
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -68,7 +68,7 @@ function leaveStatus(outDir, kind) {
   const status = join(outDir, "status.md");
   if (existsSync(status)) return;
   if (kind !== "reproduce") throw new Error(`the model step wrote no ${status}`);
-  const previous = process.env.RELEASE_PREP_PREVIOUS_STATUS ? readable(process.env.RELEASE_PREP_PREVIOUS_STATUS) : null;
+  const previous = readable(join(outDir, "previous-status.md"));
   writeFileSync(status, previous ?? REPRODUCED_STATUS);
 }
 

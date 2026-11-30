@@ -91,7 +91,8 @@ jobs:
           fi
 
       # The newest successful run on main that kept an edit set (a run on another branch never counts). plan.mjs uses
-      # it only when its digest is the status comment's; with none, both outputs stay empty and the run is a full pass.
+      # its two files only when their digest is the status comment's; with none, both outputs stay empty and the run is
+      # a full pass.
       - id: previous
         name: Download the previous run's edit set
         env:
@@ -120,6 +121,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_PREP_PREVIOUS: ${{ steps.previous.outputs.edits }}
+          RELEASE_PREP_PREVIOUS_STATUS: ${{ steps.previous.outputs.status }}
           RELEASE_PREP_FULL: ${{ inputs.full }}
         run: node scripts/release/prep/plan.mjs "$RUNNER_TEMP/release-prep"
 
@@ -138,7 +140,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_PREP_OUT: ${{ runner.temp }}/release-prep
-          RELEASE_PREP_PREVIOUS_STATUS: ${{ steps.previous.outputs.status }}
           PROMOTE: ${{ inputs.promote }}
         with:
           use_bedrock: "true"
@@ -171,11 +172,10 @@ jobs:
               }
             }
 
-      # A "reproduce" run has no model step: export.mjs writes its status.md from the previous run's.
+      # A "reproduce" run has no model step: export.mjs writes its status.md from the previous run's, as plan.mjs
+      # verified it.
       - name: Export the edit set
         if: steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'
-        env:
-          RELEASE_PREP_PREVIOUS_STATUS: ${{ steps.previous.outputs.status }}
         run: node scripts/release/prep/export.mjs "$RUNNER_TEMP/release-prep"
 
       - name: Keep the edit set for the push job

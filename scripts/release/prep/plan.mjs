@@ -12,28 +12,36 @@
 // the push step says so in the status comment), "reproduce" (nothing relevant merged since the last run: the previous
 // edit set is the output, without a model call), "incremental" and "full".
 //
-// RELEASE_PREP_PREVIOUS names the previous run's edit set as the workflow downloaded it (absent or unreadable: none);
-// it is used only when its digest is the status comment's. RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`). It needs the
-// history of main back to the last watermark (no shallow clone), origin/main fetched, and gh and npm.
+// RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous run's edit set and status.md as the workflow
+// downloaded them (absent or unreadable: none). Neither is used unless the digest of both is the status comment's: then
+// the edit set is applied and the status is copied to <out-dir>/previous-status.md, which the model and export.mjs read.
+// RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`). It needs the history of main back to the
+// last watermark (no shallow clone), origin/main fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyEdits, editSetDigest } from "./edits.mjs";
+import { applyEdits, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { mergedPullRequests, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests } from "./rules.mjs";
 
 /**
- * The previous run's edit set from the `text` of the file the workflow downloaded (null: none), when it is a JSON array
- * whose digest is `digest`, the status comment's; else null, and the run is a full pass.
+ * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
+ * edit set is a JSON array and the digest of both is `digest`, the status comment's; else null, and the run is a full
+ * pass that reuses neither.
  */
-export function previousEditSet(text, digest) {
-  if (text === null || digest === null) return null;
+export function previousRun({ edits: text, status, digest }) {
+  const edits = jsonArray(text);
+  return edits !== null && status !== null && runDigest({ edits, status }) === digest ? { edits, status } : null;
+}
+
+/** The JSON array `text` holds, or null when it holds none (null text included). */
+function jsonArray(text) {
   try {
-    const edits = JSON.parse(text);
-    return Array.isArray(edits) && editSetDigest(edits) === digest ? edits : null;
+    const value = JSON.parse(text ?? "");
+    return Array.isArray(value) ? value : null;
   } catch {
     return null;
   }
@@ -120,13 +128,22 @@ function writeFiles(files) {
   }
 }
 
-/** The plan of a run with an open Release pull request `pull` whose commits are `commits`; checks the Release commit out with the previous edit set applied. */
-function releasePlan(pull, commits) {
+/** The text of the downloaded file the environment variable `name` names, or null with none. */
+const downloaded = (name) => (process.env[name] ? readable(process.env[name]) : null);
+
+/**
+ * The plan of a run with an open Release pull request `pull` whose commits are `commits`; checks the Release commit out
+ * with the previous edit set applied, and leaves the previous run's status in <out-dir>/previous-status.md when it was
+ * verified with that edit set.
+ */
+function releasePlan(outDir, pull, commits) {
   const { markers } = statusComments(gh, pull);
   const body = markers?.body ?? "";
   const since = usableSince(readWatermark(body), commits.watermark);
   const previousDigest = readDigest(body);
-  const previous = previousEditSet(process.env.RELEASE_PREP_PREVIOUS ? readable(process.env.RELEASE_PREP_PREVIOUS) : null, previousDigest);
+  const verified = previousRun({ edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), digest: previousDigest });
+  const previous = verified?.edits ?? null;
+  if (verified !== null) writeFileSync(join(outDir, "previous-status.md"), verified.status);
   git(["checkout", "--quiet", "--detach", commits.release]);
   const { files, stale } = previous === null ? { files: new Map(), stale: [] } : applyEdits(textIn(commits.release), previous);
   writeFiles(files);
@@ -138,8 +155,8 @@ function main(outDir) {
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   const commits = pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid);
-  const plan = commits?.kind === "release" ? releasePlan(pull, commits) : planRun({ commits });
   mkdirSync(outDir, { recursive: true });
+  const plan = commits?.kind === "release" ? releasePlan(outDir, pull, commits) : planRun({ commits });
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
   const outputs = `kind=${plan.kind}\nhead=${plan.head ?? ""}\nrelease=${plan.release ?? ""}\nstable=${plan.stable ?? ""}\n`;
   if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, outputs);

@@ -3,8 +3,8 @@
 // rebuilds the branch from main, without a model call when nothing relevant merged. An edit is `{ path, old, new }`
 // (`old` occurs exactly once), `{ path, create }`, `{ path, delete: true }`, or `{ lead }`, which sets the lead of
 // CHANGELOG.md's first section whatever its dated heading says. deriveEdits turns the agent's final tree into edits,
-// applyEdits applies them to a fresh Release commit, skipping and reporting each stale one, and editSetDigest names a
-// set in the status comment. Pure: callers pass file readers.
+// applyEdits applies them to a fresh Release commit, skipping and reporting each stale one, and runDigest names a set
+// with the status that came with it in the status comment. Pure: callers pass file readers.
 import { createHash } from "node:crypto";
 import { changelogLead, firstChangelogSection } from "../core.mjs";
 
@@ -210,5 +210,8 @@ function canonicalJson(value) {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
 }
 
-/** The sha256, in hex, of the edit set's canonical JSON: the digest the status comment records. */
-export const editSetDigest = (edits) => createHash("sha256").update(canonicalJson(edits)).digest("hex");
+/**
+ * The sha256, in hex, of the canonical JSON of a run's `edits` and its `status` text: the digest the status comment
+ * records. The next run reuses neither file unless both are what this digest names.
+ */
+export const runDigest = ({ edits, status }) => createHash("sha256").update(canonicalJson({ edits, status })).digest("hex");

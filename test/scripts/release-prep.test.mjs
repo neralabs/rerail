@@ -13,8 +13,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
-import { applyEdits, deriveEdits, editSetDigest } from "../../scripts/release/prep/edits.mjs";
-import { planRun, previousEditSet } from "../../scripts/release/prep/plan.mjs";
+import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { planRun, previousRun } from "../../scripts/release/prep/plan.mjs";
 import { agentInputs, carriedLines, changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, movedSinceAgent, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -290,17 +290,23 @@ describe("packageJsonRefusal", () => {
   });
 });
 
-describe("previousEditSet", () => {
+describe("previousRun", () => {
   const edits = [{ lead: "L" }, { path: "docs/a.md", old: "x", new: "y" }];
-  it("is the stored edit set when its digest is the status comment's", () => {
-    expect(previousEditSet(JSON.stringify(edits), editSetDigest(edits))).toEqual(edits);
+  const status = "## Checklist status\n\n- done\n";
+  const digest = runDigest({ edits, status });
+  it("is the stored edit set and status when their digest is the status comment's", () => {
+    expect(previousRun({ edits: JSON.stringify(edits), status, digest })).toEqual({ edits, status });
   });
-  it("is none when the digest differs, the status comment has none, or the file is not a JSON array", () => {
-    expect(previousEditSet(JSON.stringify(edits), editSetDigest([]))).toBeNull();
-    expect(previousEditSet(JSON.stringify(edits), null)).toBeNull();
-    expect(previousEditSet(null, editSetDigest(edits))).toBeNull();
-    expect(previousEditSet("{", editSetDigest(edits))).toBeNull();
-    expect(previousEditSet(JSON.stringify({ edits }), editSetDigest({ edits }))).toBeNull();
+  it("is none when the status changed, though the edit set did not: the status is checked too", () => {
+    expect(previousRun({ edits: JSON.stringify(edits), status: `${status}- forged\n`, digest })).toBeNull();
+  });
+  it("is none when the digest differs, the status comment has none, a file is missing, or the edit set is not a JSON array", () => {
+    expect(previousRun({ edits: JSON.stringify(edits), status, digest: runDigest({ edits: [], status }) })).toBeNull();
+    expect(previousRun({ edits: JSON.stringify(edits), status, digest: null })).toBeNull();
+    expect(previousRun({ edits: null, status, digest })).toBeNull();
+    expect(previousRun({ edits: JSON.stringify(edits), status: null, digest })).toBeNull();
+    expect(previousRun({ edits: "{", status, digest })).toBeNull();
+    expect(previousRun({ edits: JSON.stringify({ edits }), status, digest: runDigest({ edits: { edits }, status }) })).toBeNull();
   });
 });
 
@@ -905,14 +911,16 @@ describe("deriveEdits", () => {
   });
 });
 
-describe("editSetDigest", () => {
+describe("runDigest", () => {
+  const one = { path: "a.md", old: "x", new: "y" };
+  const two = { lead: "L" };
   it("is the same whatever order an edit's keys are in, and changes with the edits' order", () => {
-    const one = { path: "a.md", old: "x", new: "y" };
-    const two = { lead: "L" };
-    expect(editSetDigest([one, two])).toMatch(/^[0-9a-f]{64}$/u);
-    expect(editSetDigest([{ new: "y", old: "x", path: "a.md" }, two])).toBe(editSetDigest([one, two]));
-    expect(editSetDigest([two, one])).not.toBe(editSetDigest([one, two]));
-    expect(editSetDigest({ b: [1, { d: 2, c: 3 }], a: null })).toBe(editSetDigest({ a: null, b: [1, { c: 3, d: 2 }] }));
+    expect(runDigest({ edits: [one, two], status: "s" })).toMatch(/^[0-9a-f]{64}$/u);
+    expect(runDigest({ edits: [{ new: "y", old: "x", path: "a.md" }, two], status: "s" })).toBe(runDigest({ edits: [one, two], status: "s" }));
+    expect(runDigest({ edits: [two, one], status: "s" })).not.toBe(runDigest({ edits: [one, two], status: "s" }));
+  });
+  it("changes with the status, byte for byte, so a status edited between runs is never reused", () => {
+    expect(runDigest({ edits: [one], status: "s\n" })).not.toBe(runDigest({ edits: [one], status: "s" }));
   });
 });
 
