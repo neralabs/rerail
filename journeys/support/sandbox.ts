@@ -5,7 +5,7 @@
  * variable cleared) or as a coding agent (its variables set).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
@@ -68,23 +68,12 @@ function writeFakeGh(bin: string, log: string): void {
 }
 
 /** Variables that carry a GitHub login, or point at where a tool keeps its configuration. */
-const LEAKING = /^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$|^GH_CONFIG_DIR$|^XDG_|^GIT_CONFIG/u;
+const LEAKING = /^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$|^XDG_|^GIT_CONFIG/u;
 
 /** This process's environment without another run's Rerail settings, its coding-agent markers, its npm configuration and any GitHub login or tool configuration location. */
 function inheritedEnvironment(): NodeJS.ProcessEnv {
   const dropped = (name: string): boolean => name.startsWith("RERAIL_") || AGENT_SESSION_VARIABLES.includes(name) || /^npm_config_/iu.test(name) || LEAKING.test(name);
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !dropped(name)));
-}
-
-/** The names a real `gh` goes by on the platforms we run on. */
-const GH_FILES = ["gh", "gh.exe", "gh.cmd", "gh.bat", "gh.com"];
-
-/** `path` without any folder that holds a `gh`, so none of the user's own (possibly signed-in) is reachable. */
-export function pathWithoutGh(path: string): string {
-  return path
-    .split(delimiter)
-    .filter((folder) => folder !== "" && !GH_FILES.some((file) => existsSync(join(folder, file))))
-    .join(delimiter);
 }
 
 /** Windows keeps per-user data under these, not under the home folder alone. */
@@ -137,7 +126,12 @@ export async function createSandbox(options: { name: string; repo?: "react-ts" |
     GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
     GIT_CONFIG_NOSYSTEM: "1",
     BROWSER: "none",
-    PATH: `${bin}${delimiter}${pathWithoutGh(process.env.PATH ?? "")}`,
+    // The inherited PATH stays whole (git and node sit beside a real gh); the stub folder goes first. A real gh that
+    // still runs finds no login: no token, and its configuration folder is empty.
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    GH_CONFIG_DIR: join(home, ".config", "gh"),
+    GH_PROMPT_DISABLED: "1",
+    GH_NO_UPDATE_NOTIFIER: "1",
     ...(actor === "person" ? {} : agentVariables(actor)),
   });
 

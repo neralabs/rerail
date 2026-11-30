@@ -292,9 +292,9 @@ describe("the sandbox", () => {
     const sandbox = await createSandbox({ name: "gh", repo: "empty" });
     try {
       const { spawnSync } = await import("node:child_process");
-      const result = spawnSync("gh", ["pr", "list"], { env: sandbox.env("person"), encoding: "utf8" });
+      const result = spawnSync("gh", ["issue", "create"], { env: sandbox.env("person"), encoding: "utf8" });
       expect(result.status).toBe(1);
-      expect((await import("node:fs")).readFileSync(join(sandbox.root, "gh-calls.log"), "utf8")).toBe("pr list\n");
+      expect((await import("node:fs")).readFileSync(join(sandbox.root, "gh-calls.log"), "utf8")).toBe("issue create\n");
     } finally {
       await sandbox.close();
     }
@@ -306,7 +306,8 @@ describe("the sandbox", () => {
     const sandbox = await createSandbox({ name: "leaks", repo: "empty" });
     try {
       const env = sandbox.env("person");
-      for (const variable of ["GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"]) expect(env[variable]).toBeUndefined();
+      for (const variable of ["GH_TOKEN", "GITHUB_TOKEN"]) expect(env[variable]).toBeUndefined();
+      expect(env.GH_CONFIG_DIR).not.toBe("/real");
       for (const variable of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "GIT_CONFIG_GLOBAL"]) expect(env[variable]?.startsWith(sandbox.home)).toBe(true);
       expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
       expect(env).toMatchObject({ RERAIL_AUTOSTART: "0", RERAIL_MODIFY_PATH: "0", RERAIL_DEVICE_SECRET_STORE: "file", npm_config_prefer_online: "true" });
@@ -316,20 +317,19 @@ describe("the sandbox", () => {
     }
   });
 
-  it("removes every folder holding a real gh from the PATH, whatever platform", async () => {
-    const real = mkdtempSync(join(tmpdir(), "rerail-real-gh-"));
-    for (const file of ["gh", "gh.exe"]) writeFileSync(join(real, file), "");
-    const original = process.env.PATH;
-    process.env.PATH = `${real}${delimiter}${original ?? ""}`;
+  it("keeps the whole inherited PATH after the stub folder, and a real gh signed out", async () => {
     const sandbox = await createSandbox({ name: "gh-path", repo: "empty" });
     try {
-      const folders = (sandbox.env("person").PATH ?? "").split(delimiter);
-      expect(folders).not.toContain(real);
+      const env = sandbox.env("person");
+      const folders = (env.PATH ?? "").split(delimiter);
       expect(folders[0]).toBe(join(sandbox.root, "bin"));
+      expect(folders.slice(1)).toEqual((process.env.PATH ?? "").split(delimiter));
+      for (const variable of ["GH_CONFIG_DIR", "APPDATA", "LOCALAPPDATA"]) {
+        if (variable === "GH_CONFIG_DIR" || process.platform === "win32") expect(env[variable]?.startsWith(sandbox.root)).toBe(true);
+      }
+      expect(env).toMatchObject({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" });
     } finally {
-      process.env.PATH = original;
       await sandbox.close();
-      rmSync(real, { recursive: true, force: true });
     }
   });
 
