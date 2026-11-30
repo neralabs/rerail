@@ -22,8 +22,19 @@
     suppress eslint "no-redeclare"
     suppress oxlint "no-redeclare"
     suppress biome "lint/suspicious/noRedeclare"
-no_redeclare(id, cat("'", x, "' is already defined.")) :- var_site(s, x, id), !builtin_in(s, x),
-    var_site(s, x, o), node(_, o, _, a, _), node(_, id, _, b, _), a < b.
+no_redeclare(id, cat("'", x, "' is already defined.")) :- site(s, x, id), !builtin_in(s, x),
+    site(s, x, o), node(_, o, _, a, _), node(_, id, _, b, _), a < b.
+// site(s, x, id): id declares x in scope s: var_site's, and a let, const or class declaration's (in its block's
+// eslint-scope scope). Those last never repeat in a file that parses; one that does not (`function a() {}` then
+// `const a = 1`, two `class C`) still has each later declaration reported, as the rule's JSON original does.
+.decl site(s: node, x: symbol, id: node)
+site(s, x, id) :- var_site(s, x, id).
+site(s, x, n) :- kind(l, "lexical_declaration"), child(l, v, _), kind(v, "variable_declarator"), field(v, "name", n),
+    kind(n, "identifier"), text(n, x), nearest(l, b, block_scope), escope_of(b, s).
+site(s, x, p) :- kind(l, "lexical_declaration"), child(l, v, _), pattern_name(p, x, v), nearest(l, b, block_scope),
+    escope_of(b, s).
+site(s, x, n) :- kind(c, "class_declaration"), field(c, "name", n), text(n, x), nearest(c, b, block_scope),
+    escope_of(b, s).
 no_redeclare(id, cat("'", x, "' is already defined as a built-in global variable.")) :-
     (var_site(s, x, id) ; lexical_site(s, x, id)), builtin_in(s, x).
 // A comment's item is reported at its name in the comment, where ESLint's getNameLocationInGlobalDirectiveComment
