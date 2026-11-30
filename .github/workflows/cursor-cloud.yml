@@ -3,12 +3,13 @@ name: Cursor cloud agent
 # Runs Rerail in a real Cursor cloud agent (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"): through Cursor's
 # Cloud Agents API, an agent starts on this commit of this repository, its VM builds and sets up Rerail from the
 # checkout (.cursor/environment.json, scripts/dev/cursor-cloud/ci-vm.sh), and two turns break a rule on purpose. The
-# VM's hook log, build times and Rerail's state come back as the run's artifact. Every run spends agent tokens, so it
-# runs on demand and on pushes that change the cloud path, not on every pull request.
+# VM's hook log, build times and Rerail's state come back as the run's artifact, and check-run.mjs fails the job on
+# what they show. Every run spends agent tokens, so it runs on demand and on pushes that change the cloud path to a
+# branch named for it (`<owner>/cursor-cloud-…`), not on every pull request; it is no required check.
 on:
   workflow_dispatch:
   push:
-    branches: [jeffreysnell/cursor-cloud-agents]
+    branches: ["*/cursor-cloud-*"]
     paths:
       - .cursor/environment.json
       - .github/workflows/cursor-cloud.yml
@@ -54,6 +55,7 @@ jobs:
           echo "after=${after:?main has none of the Build files}" >> "$GITHUB_OUTPUT"
 
       - name: Run the agent
+        id: agent
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
         run: >-
@@ -63,6 +65,15 @@ jobs:
           --branch "${{ github.ref_name }}"
           --build-after "${{ steps.build.outputs.after }}"
           --out "$RUNNER_TEMP/cursor-cloud"
+
+      # One PASS or FAIL line per check, also in the job's summary and the artifact's check.txt; the PRD's "Pre-merge
+      # test plan" says how to read a failure. The steer check is reported only until CC-8 is fixed: then set
+      # RERAIL_CLOUD_ENFORCE_STEER to "1" here, and it fails the job too.
+      - name: Check what the agent's VM recorded
+        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        env:
+          RERAIL_CLOUD_ENFORCE_STEER: "0"
+        run: node --disable-warning=ExperimentalWarning scripts/dev/cursor-cloud/check-run.mjs "$RUNNER_TEMP/cursor-cloud"
 
       - name: Upload what the agent's VM recorded
         if: always()

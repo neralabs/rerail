@@ -244,6 +244,49 @@ nice -n 19 npx vitest run test/hosts/cursor test/cli/repository-setup.test.ts te
 
 ### Stage 2. The PR's build on a real Cursor cloud VM
 
+**Automated: the Cursor cloud workflow.** `.github/workflows/cursor-cloud.yml` makes runs A and B below on this
+repository, against the branch's own commit: an agent starts through Cursor's Cloud Agents API (`run-agent.mjs`), sets
+Rerail up from the checkout (`ci-vm.sh`) and approves a planted rule, `cloud-ci-marker`; its opening prompt writes
+`cloud-ci/greet.ts` with the rule's marker, and a follow-up turn adds the marker again. The VM's hook payloads, build
+times, `git status`, Rerail's database and session ledgers come back as the `cursor-cloud` artifact (`log-hook.sh`), and
+`check-run.mjs` fails the job on what they show. It runs on demand (`gh workflow run cursor-cloud.yml --ref <branch>`)
+and on pushes that change the cloud path to a branch named `<owner>/cursor-cloud-…`. Each run spends agent tokens, so
+it runs on no other pull request, and it is no required check.
+
+| Check | Passes when | From |
+|---|---|---|
+| hooks | Cursor ran the Build's hooks: `preToolUse` and `postToolUse` for a `Write` of `cloud-ci/greet.ts` | `cursor-hook-payloads.jsonl` |
+| session | The agent's id is a `cursor` session with exactly one `session-start`, then a `user-prompt` placeholder (`captured: false`, CC-6) before any `call` | `rerail.sqlite`, `events` |
+| writes | Each logged `Write` has its `call` and `result`, by `tool_use_id` | both |
+| turn 2 | A `user-prompt` holds the text `beforeSubmitPrompt` sent; still one `session-start` and one placeholder | both |
+| set-up | The last boot in `times.txt` ran every `step` of `ci-vm.sh` and reached `ready` | `times.txt` |
+| git status | Nothing after set-up; at the last turn's end, nothing but `cloud-ci/` | `git-status.txt`, `git-status-turn-end.txt` |
+| steer | A `steering-delivered` receipt names `cloud-ci-marker`: the steer was in a hook's answer | `rerail.sqlite`, the ledgers |
+
+The steer check is reported, not enforced, until CC-8 is fixed: set `RERAIL_CLOUD_ENFORCE_STEER` to `"1"` in the
+workflow's "Check what the agent's VM recorded" step, and it fails the job too. Whether the agent quotes the steer in
+its reply, and the reply's set-up line, are the model's words, so they are only reported (`INFO`). The session note
+(R3) is not checked: the hook log holds what Cursor sent, not Rerail's answers.
+
+**Reading a failure.** The job's summary and the artifact's `check.txt` hold one `PASS` or `FAIL` line per check, with
+its evidence. To look closer, download the artifact and run the checker on it:
+
+```sh
+gh run download <run-id> -n cursor-cloud -D cursor-cloud
+node --disable-warning=ExperimentalWarning scripts/dev/cursor-cloud/check-run.mjs cursor-cloud
+```
+
+- Every check fails, `VM artifacts: none`: set-up never wrote `ready`, so no hook copied anything. The `INFO run-N
+  reply` lines give the step that failed, and `run-N-reply.md` the end of `start.log`.
+- `hooks` fails alone: the VM did not boot from a Build with the hooks file (`api/active-build.json`), or the agent did
+  not write the file (`run-1-reply.md`).
+- `session`, `writes` or `turn 2` fail: Rerail's hook dropped or misread events. `hook-failures.jsonl` and `daemon.log`
+  are in the artifact; the payload log has what Cursor sent.
+- `git status` fails: set-up or Rerail left a change in the checkout; the evidence names the file.
+- `steer` fails: compare the violations' mode (`log` means the rule was not approved) with CC-8.
+
+Runs C–F below and stage 3 are still run by hand.
+
 **Build the package from the PR branch.** `env-matrix.yml` builds the same package a release ships (`package.yml`) and
 uploads it as the `rerail-package` artifact: core and the six engine tarballs.
 
