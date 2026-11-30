@@ -1192,6 +1192,14 @@ fn register_mapped(a: &Api, at: u64, len: u64, read_only: bool) -> Result<(DevPt
     }
 }
 
+/// A line of the registrations' trace (`RERAIL_CUDA_REG_TRACE`): each wrap's runs, each release and unregistration.
+fn reg_trace(line: impl FnOnce() -> String) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("RERAIL_CUDA_REG_TRACE").is_some()) {
+        eprintln!("reg-trace {:?} {}", std::thread::current().id(), line());
+    }
+}
+
 /// Registers the pages `[lo, hi)`, mapped for the device. Pages the host maps read-only (a frozen block's) the driver
 /// refuses as an invalid value; where it registers them read-only (`read_only`), they are registered so, and the
 /// device reads them only, as a frozen block is read. (A run keeps its flags while it is held: a frozen block is not
@@ -1276,6 +1284,7 @@ fn register_runs(a: &Api, at: u64, len: u64, read_only: bool) -> Result<Vec<u64>
     for s in &starts {
         runs.get_mut(s).expect("a run").holders += 1;
     }
+    reg_trace(|| format!("wrap {at:#x}+{len:#x} (pages {lo:#x}-{hi:#x}): runs {:?}", starts.iter().map(|s| format!("{s:#x}-{:#x}x{}", runs[s].end, runs[s].holders)).collect::<Vec<_>>()));
     Ok(starts)
 }
 
@@ -1315,8 +1324,12 @@ fn register_gap(a: &Api, s: u64, e: u64, page: u64, read_only: bool, made: &mut 
 fn release_runs(starts: &[u64]) {
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
     for s in starts {
-        let Some(r) = runs.get_mut(s) else { continue };
+        let Some(r) = runs.get_mut(s) else {
+            reg_trace(|| format!("release {s:#x}: no such run"));
+            continue;
+        };
         r.holders -= 1;
+        reg_trace(|| format!("release {s:#x}-{:#x}: {} holders left", r.end, r.holders));
         if r.holders == 0 {
             runs.remove(s);
             if let Ok(a) = api() {

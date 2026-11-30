@@ -1182,7 +1182,13 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
         return done(Err(b.1));
     }
     let mut bound = bound;
-    let r = done(program(sig, v, dir, &mut *bound, source, entry, &mut rooms));
+    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms);
+    // The device's buffers over the launch's blocks (the table's, the blocks it reaches) go before the fence lets
+    // the blocks go: a wrap held past its block's memory keeps that memory's registration (CUDA's runs, shared by
+    // address), and a block made at the same address then took it over, the device reading the old pages (the
+    // V100's illegal accesses with tests concurrent).
+    drop(bound);
+    let r = done(r);
     // What its kernels claimed is the blocks' from now on.
     for (&(slots, _), room) in wide.iter().zip(&rooms) {
         for ((spec, &id), &front) in sig.slots.iter().zip(slots).zip(&room.fronts) {
