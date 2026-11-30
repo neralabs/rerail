@@ -494,14 +494,17 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 ///
 /// On Metal it is call-free: its rare and once-only bodies (`UKL_COLD`, `UKL_ONCE`) inlined, not called. On the M3,
 /// an indirect dispatch of a pipeline that makes calls (a call stack) hung the GPU at its second group, even when
-/// every thread returned first (decision 0641). Inlined, its chain runs indirectly, as on every backend.
+/// every thread returned first (decision 0641). Inlined, its chain runs indirectly, as on every backend. But on the G13
+/// (the M1s, `UKL_METAL_G13`), where an indirect dispatch with calls did not hang (0641, the mini at 106 groups): there
+/// its large bodies are calls (`UKL_LARGE`, decision 0672), as the interpreter's are. Inlined, `main` numbered its loop
+/// exits past 255 (24, the highest 382), which the G13's back end tests by their low byte, and the kernel was refused.
 ///
 /// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
 /// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
 /// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
     let host = rerail_accel::gpu::shared::is_on_host();
-    let inline = if !host && rerail_device::device::is_metal() { "#define UKL_COLD static inline\n#define UKL_ONCE static inline\n" } else { "" };
+    let inline = if !host && rerail_device::device::is_metal() { "#ifndef UKL_METAL_G13\n#define UKL_COLD static inline\n#define UKL_ONCE static inline\n#endif\n" } else { "" };
     pipeline(&format!("joinprog{format}"), "join_run", || {
         let text = format!("{inline}#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format));
         if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {

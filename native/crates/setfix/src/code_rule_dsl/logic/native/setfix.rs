@@ -357,11 +357,6 @@ pub struct OnConn {
     adopted: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Input relations loaded for joins, by spec, for the run that loaded them (`INPUTS` before: see `forget_inputs`).
     inputs: parking_lot::Mutex<HashMap<spec::InputKey, Arc<InRel>>>,
-    /// The relations held while a chunk's units are bound (`held_while_units`), not made by unit: a unit's reading one
-    /// runs its component whole (decision 0724 §9).
-    held_mixed: parking_lot::Mutex<std::collections::HashSet<String>>,
-    /// `inputs` of a unit (decision 0724 §9), by unit and spec, each with whether it was read whole (`UNIT_MIXED`).
-    unit_inputs: parking_lot::Mutex<HashMap<(u64, usize, spec::InputKey), (Arc<InRel>, bool, bool, Vec<UnitDep>)>>,
     /// Relations whose rows change between its native runs (`keep_inputs`).
     changing: parking_lot::Mutex<Option<std::collections::BTreeSet<String>>>,
     /// The given versions of a run's changed reads (`give_versions`), by table: `Old`, `Minus`, `Plus`, `New`.
@@ -2254,9 +2249,6 @@ struct Component { store: Arc<RwLock<Store>>, edges: Vec<EdgeRule>, probes: Vec<
                    device_host: bool,
                    /// Device joins waiting in this thread's wave (`submit`): their ticket.
                    device_wait: Option<u64>,
-                   /// A recursive component's fixpoint run with its units' (`fixpoint_together`): per rule, seeds then
-                   /// deltas, the rows made and whether the device reached the fixpoint, and its relations' rows.
-                   device_done: Option<(std::result::Result<(Vector<u64>, bool), String>, Vec<Fresh>)>,
                    seed_specs: Vec<(usize, Join)>,
                    /// A wave stopped at a probe that spent its budget (decision 0206): resumed by the next `run`.
                    cut: Option<Cut>,
@@ -2266,92 +2258,7 @@ struct Component { store: Arc<RwLock<Store>>, edges: Vec<EdgeRule>, probes: Vec<
                    /// made (flat, its head's width). Every finished trial over that sample made the same rows.
                    trial_rows: Option<(usize, Rows0, Vector<i64>)>,
                    /// The maintain mode's joins (decision 0364 stage 3), run once before the seeds.
-                   maint: MaintMode,
-                   /// Run a unit at a time (decision 0724 §9): the instance is the current unit's.
-                   units: Option<UnitLoop>,
-                   /// How its relations' rows lie in the chunk's units, run whole (`UnitRows`): `Mixed` where it read
-                   /// the chunk's documents' rows whole.
-                   out_units: UnitRows }
-
-/// A component run a unit at a time (decision 0724 §9): its spec, each next unit's instance made from it; the units,
-/// the one its instance is of, and each unit's relations at its fixpoint, in order.
-struct UnitLoop {
-    spec: Spec,
-    units: usize,
-    /// The unit whose instance is the component's now.
-    at: usize,
-    /// Each unit's relations at its fixpoint, by unit; `None` for a unit not opened (its relations empty) or not done.
-    done: Vec<Option<Vec<InRel>>>,
-    /// What it reads by unit (`UNIT_DEPS`): a unit with none of their rows is not opened, its relations empty.
-    deps: Vec<UnitDep>,
-    /// The units opened together (`together`), each with its instance, in order, not yet run: the component's own
-    /// instance is `at`'s.
-    held: std::collections::VecDeque<(usize, Component)>,
-    /// Its units run together (a component placed on the device): every unit opened at once, their seed joins
-    /// encoded into one wave level-major (`SolverDevice::submit_units`), so the units cost one stratum's launches.
-    together: bool,
-    /// Whether its units' seed joins went to the wave (`together`).
-    submitted: bool,
-    /// Its rules analysed once, each unit's rebound from them (`Templates`).
-    templates: Templates,
-    /// The planner's new bodies of its probes (`reprobe_spec`), in order: each unit's instance takes them, those
-    /// opened later as they open.
-    reprobes: Vec<(usize, Reprobe)>,
-    /// What its rows come from by unit (`SeedNeeds`): a unit none of them has rows in is not opened.
-    needs: Option<SeedNeeds>,
-}
-
-impl UnitLoop {
-    fn new(spec: Spec, units: usize, deps: Vec<UnitDep>, together: bool, templates: Templates) -> UnitLoop {
-        UnitLoop { spec, units, at: 0, done: (0..units).map(|_| None).collect(), deps, held: Default::default(), together, submitted: false, templates, reprobes: Vec::new(), needs: None }
-    }
-
-    /// Whether unit `u` has none of the rows its component reads by unit: it derives nothing, and is not opened.
-    fn empty(&self, us: Option<&dyn crate::code_rule_dsl::facts::vtab::UnitSources>, u: usize) -> bool {
-        // Its seeds' inputs and starting relations, where they are all its rows come from (63% of the units opened
-        // derived nothing, 200 Rust files, 2026-11-28); else everything it reads by unit.
-        us.is_some_and(|us| self.deps.iter().all(|d| d.empty(us, u)) || self.needs.as_ref().is_some_and(|n| n.empty(us, u)))
-    }
-}
-
-/// Unit `u`'s instance of the component `name` (decision 0724 §9), opened from `spec`.
-fn open_unit(conn: impl Scoped, name: &str, spec: &Spec, u: usize, templates: &Templates, reprobes: &[(usize, Reprobe)]) -> Result<Component> {
-    let conn = conn.db();
-    let opened = InUnit::enter(Some(u));
-    UNIT_SOURCES.set(crate::code_rule_dsl::facts::vtab::units_of(conn));
-    TEMPLATES.set(Some(Arc::clone(templates)));
-    let (_, mut next) = build_component(conn, spec)?;
-    for (i, new) in reprobes {
-        reprobe_into(conn, &mut next, *i, new)?;
-    }
-    if opened.mixed() {
-        return Err(err(format!("{name}: unit {u} reads an input not by unit, where its first unit did not (decision 0724 §9)")));
-    }
-    Ok(next)
-}
-
-impl Component {
-    /// Why it cannot run a unit at a time (decision 0724 §9), where it cannot: a form of the chunk's whole run.
-    fn whole_only(&self) -> Option<&'static str> {
-        if let Some(plans) = &self.device
-            && solver().is_some_and(|dev| plans.iter().any(|(_, p)| dev.reads_own(p) && dev.rebased(p, 0).is_none()))
-        {
-            Some("on the device, recursive")
-        } else if !self.maint.removes.is_empty() || !self.maint.adds.is_empty() || !self.maint.drivers.is_empty() {
-            Some("the maintain mode")
-        } else if !self.requests.is_empty() || !self.produced.is_empty() {
-            Some("requests")
-        } else if !self.gates.is_empty() {
-            Some("gates")
-        } else if !self.edges.is_empty() {
-            Some("edges")
-        } else if self.probes.iter().any(|p| matches!(p.body, Body::Sql(_))) {
-            Some("a SQL probe")
-        } else {
-            None
-        }
-    }
-}
+                   maint: MaintMode }
 
 /// The maintain mode of a non-recursive component (decision 0364 stage 3). Its relations start as their kept ones,
 /// in place (`Start::Base`). Each removal join reads the versions of what changed below (a changed atom's rows gone
@@ -2942,90 +2849,17 @@ pub fn open_spec(conn: impl Scoped, section: &Spec) -> Result<String> {
     // The component lives through its run: its relations, their indexes and the views of its inputs are made in the
     // thread's long-lived room (decision 0342 amended 2026-11-24), each growing where it was made. On the thread's
     // stack they held every region taken after them while the component ran.
-    let opened = rerail_blocks::maps::long(|| open_spec_within(conn, section));
-    if let Err(e) = &opened {
-        units_trace(|| format!("open failed: {e}"));
-    }
-    opened
+    rerail_blocks::maps::long(|| open_spec_within(conn, section))
 }
 
 fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
     let conn = conn.db();
-    // A chunk's per-file program runs a unit at a time (decision 0724 §9): the component opened for its first unit,
-    // each next unit's opened from the same spec when the one before reaches its fixpoint (`run`).
-    let units = crate::code_rule_dsl::facts::vtab::units_of(conn).map(|u| u.count()).filter(|&n| n > 0 && units_on());
-    let mut out_units = UnitRows::Whole;
-    if let Some(n) = units {
-        let opened = InUnit::enter(Some(0));
-        UNIT_SOURCES.set(crate::code_rule_dsl::facts::vtab::units_of(conn));
-        let templates: Templates = Default::default();
-        TEMPLATES.set(Some(Arc::clone(&templates)));
-        let (name, mut comp) = build_component(conn, section)?;
-        let (mixed, read, shared) = (opened.mixed(), opened.read(), opened.shared());
-        let deps = UNIT_DEPS.with_borrow_mut(std::mem::take);
-        drop(opened);
-        // A component none of whose rules reads a unit's rows (`p0_lib(l) :- env("rerail.lib", l)`) has every unit's
-        // rows alike: it runs once, its relations read whole by each unit. One whose rules read some by unit and some
-        // not would make the shared rules' rows in every unit: it runs whole.
-        let why = if mixed { Some("an input not by unit") } else if !read { None } else if shared { Some("a rule that reads no unit's rows") } else { comp.whole_only() };
-        if !read && !mixed {
-            units_trace(|| format!("{name}: shared (no rule reads a unit's rows)"));
-        }
-        match why {
-            None if read => {
-                // Its units' seed joins share one wave: on a device, its launches; on the device's host form, one
-                // encode and one run of every unit's stages, not one a unit.
-                let together = comp.device.is_some();
-                let mut units = UnitLoop::new(section.clone(), n, deps, together, templates);
-                units.needs = SEED_NEEDS.take();
-                if together {
-                    let sources = crate::code_rule_dsl::facts::vtab::units_of(conn);
-                    for u in 1..n {
-                        if !units.empty(sources.as_deref(), u) {
-                            let inst = open_unit(conn, &name, section, u, &units.templates, &[])?;
-                            units.held.push_back((u, inst));
-                        }
-                    }
-                }
-                units_trace(|| format!("{name}: by unit, {n} units{}", if together { format!(", {} together on the device", units.held.len() + 1) } else { String::new() }));
-                comp.units = Some(units);
-                on(conn).components.lock().insert(name.clone(), Arc::new(Mutex::new(comp)));
-                return Ok(name);
-            }
-            None => {}
-            Some(why) => {
-                units_trace(|| format!("{name}: whole ({why}{})", if mixed { UNIT_MIXED_BY.with_borrow(|s| format!(": {s}")) } else { String::new() }));
-                out_units = UnitRows::Mixed;
-            }
-        }
-    }
-    let (name, mut comp) = build_component(conn, section)?;
-    comp.out_units = out_units;
+    let (name, comp) = build_component(conn, section)?;
     on(conn).components.lock().insert(name.clone(), Arc::new(Mutex::new(comp)));
     Ok(name)
 }
 
-/// Whether a chunk's per-file program runs a unit at a time (decision 0724 §9): `RERAIL_UNITS=off` runs it over the
-/// chunk whole, to compare.
-fn units_on() -> bool {
-    crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_UNITS").map_or(true, |v| v != "off"))
-}
-
-/// Whether a unit's rules are its component's templates rebound (`Templates`): `RERAIL_UNIT_TEMPLATES=off` makes each
-/// unit's of its own, to compare.
-fn templates_on() -> bool {
-    crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_UNIT_TEMPLATES").map_or(true, |v| v != "off"))
-}
-
-/// `RERAIL_UNITS_TRACE`: each component opened, by unit or whole, and why.
-fn units_trace(line: impl FnOnce() -> String) {
-    if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_UNITS_TRACE").is_some()) {
-        eprintln!("units: {}", line());
-    }
-}
-
-/// A component's instance for the unit `InUnit` names, or for the chunk whole: its relations, joins and forms made
-/// from its spec, not registered.
+/// A component's instance: its relations, joins and forms made from its spec, not registered.
 fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Component)> {
     let conn = conn.db();
     let spec = section.get();
@@ -3037,8 +2871,6 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     let name = spec.name.to_string();
     let mut write = true;
     let (mut requests, mut produced) = (Vec::new(), Vector::new());
-    // What its rows come from by unit (`SeedNeeds`), while nothing else is found to make them.
-    let mut needs = Some(SeedNeeds::default());
     let mut maint = MaintMode::default();
     let joins = |j: &ArchivedJoinSpec, syms: &mut Interner| -> Result<JoinRule> {
         let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into());
@@ -3084,17 +2916,6 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 match start {
                     Start::Base { old, gone, seeded } => {
                         let (o, g) = { let on = on(conn); let d = on.derived.lock(); (d.get(old.as_str()).cloned(), if gone == "-" { None } else { d.get(gone.as_str()).cloned() }) };
-                        // A unit's (decision 0724 §9): the survivors of its own rows of both, never another unit's.
-                        let deps_at = UNIT_DEPS.with_borrow(Vec::len);
-                        let o = o.map(unit_rel);
-                        if let Some(n) = &mut needs {
-                            n.starts.extend(UNIT_DEPS.with_borrow(|d| d[deps_at..].to_vec()));
-                            // A kept relation read whole: it starts with rows in every unit.
-                            if UNIT_DEPS.with_borrow(Vec::len) == deps_at && o.as_ref().is_some_and(|o| o.len() > 0) {
-                                needs = None;
-                            }
-                        }
-                        let g = g.map(unit_rel);
                         // `-`: no rows gone (a copy of the kept relation, its levels with it).
                         let o = o.ok_or_else(|| err(format!("rel: no native relation {old}")))?;
                         // The rows gone, from the stratum that made them: a native relation, or a table where a SQL
@@ -3103,9 +2924,6 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                             Some(g) => Some(g),
                             None if gone == "-" => None,
                             None => {
-                                if UNIT.get().is_some() {
-                                    mixed_by(|| format!("{gone} (a stored table, gone from {table})"));
-                                }
                                 Some(InRel::flat(&read_rows(conn, gone, types.as_bytes(), &mut syms)?, types.as_bytes().to_vec()))
                             }
                         };
@@ -3117,26 +2935,16 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                         kept_n.push(rel.n);
                         if *seeded {
                             let rows = read_rows(conn, &rel.table, &rel.types.clone(), &mut syms)?;
-                            if UNIT.get().is_some() && !rows.is_empty() {
-                                mixed_by(|| format!("{table} (rows of its table)"));
-                            }
                             for row in rows { rel.push(&row); }
                         }
                     }
                     Start::From(sql) => {
                         let rows = match bound_rows(conn, sql, rel.types.as_slice(), &mut syms)? { Some(rows) => rows, None => read_sql(conn, sql, &rel.types.clone(), &mut syms)? };
-                        // Rows a query read from the chunk's tables: every unit's (decision 0724 §9).
-                        if UNIT.get().is_some() && !rows.is_empty() {
-                            mixed_by(|| format!("{table} (rows from SQL)"));
-                        }
                         rel.reserve(rows.len());
                         for row in rows { rel.push(&row); }
                     }
                     Start::Rows => {
                         let rows = read_rows(conn, &rel.table, &rel.types.clone(), &mut syms)?;
-                        if UNIT.get().is_some() && !rows.is_empty() {
-                            mixed_by(|| format!("{table} (rows of its table)"));
-                        }
                         rel.reserve(rows.len());
                         for row in rows { rel.push(&row); }
                     }
@@ -3164,14 +2972,8 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
             Line::Atoms { rel, cols } => atom_cols.extend(cols.iter().map(|&c| (*rel as usize, c as usize))),
             Line::Seed { head, join, est } => {
                 let join = bound(join);
-                RULE_NEEDS.set(None);
-                UNIT_SHARE.set(None);
                 let mut j = { let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into()); join_rule_with(conn, &join, &mut syms, !device_wanted)? };
-                match (&mut needs, RULE_NEEDS.take()) {
-                    (Some(n), Some(seed)) => n.seeds.push(seed),
-                    _ => needs = None,
-                }
-                j.est = scaled_est(&est.0);
+                j.est = est.0.iter().copied().collect();
                 if device_wanted { seed_specs.push((probes.len(), join)); }
                 probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() });
             }
@@ -3201,9 +3003,8 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 let (join, whole) = (bound(join), whole.as_ref().map(bound));
                 let w = match &whole { Some(w) => Some(joins(w, &mut syms)?), None => None };
                 if device_wanted { delta_specs.push((probes.len(), join.to_text())); }
-                UNIT_SHARE.set(None);
                 let mut j = joins(&join, &mut syms)?;
-                j.est = scaled_est(&est.0);
+                j.est = est.0.iter().copied().collect();
                 probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Join(Box::new(j)), whole: w, wkey: whole, budget: Default::default(), full: Default::default(), whole_due: Default::default() });
             }
             Line::Edge(e) => {
@@ -3445,9 +3246,8 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     let stratum = replay::opened(&name, rels.iter().map(|r| r.table.as_str()), || batch_paths(conn));
     let store = Arc::new(RwLock::new(Store { rels, syms: symbols, stratum }));
     forgotten_on_close();
-    let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None, device_done: None,
-                               device: device_plans, device_host, seed_specs, deferred: Vec::new(), presenting: false, cut: None, last_cut: None, trial_rows: None, maint,
-                               units: None, out_units: UnitRows::Whole };
+    let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None,
+                               device: device_plans, device_host, seed_specs, deferred: Vec::new(), presenting: false, cut: None, last_cut: None, trial_rows: None, maint };
     // A stratum placed on the device runs there whole: a recursive one as the device's rounds (`fixpoint`), not as
     // a closure (decision 0098 §1's form, for a stratum on the CPU).
     let on_device_rounds = match (solver(), comp.device.as_ref()) {
@@ -3478,14 +3278,6 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
             }
         }
     }
-    // Rows made otherwise: a SQL or unplanned seed, a maintained stratum's, a request's, a gate's, an edge's, or a
-    // relation's starting rows read whole.
-    let seeds_sql = comp.probes.iter().any(|p| p.delta == SEED && !matches!(p.body, Body::Join(_)));
-    let m = &comp.maint;
-    if seeds_sql || !comp.requests.is_empty() || !comp.gates.is_empty() || !comp.edges.is_empty() || !m.removes.is_empty() || !m.adds.is_empty() || !m.rechecks.is_empty() || !m.drivers.is_empty() {
-        needs = None;
-    }
-    SEED_NEEDS.set(needs);
     Ok((name, comp))
 }
 
@@ -3498,55 +3290,15 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
     let mut reg = on.components.lock();
     let Some(comp) = reg.remove(name) else { return Ok(()) };
     drop(reg);
-    let mut comp = comp.lock().unwrap();
-    // Run a unit at a time (decision 0724 §9): each relation its units' relations as one, each unit's rows a run.
-    if comp.done && let Some(mut units) = comp.units.take() {
-        let last = std::mem::take(&mut comp.store.write().unwrap().rels);
-        units.done[units.at] = Some(last.into_iter().map(InRel::moved).collect());
-        forgotten_on_close();
-        let mut derived = on.derived.lock();
-        let nrels = units.done.first().and_then(Option::as_ref).map_or(0, Vec::len);
-        let mut by_rel: Vec<Vec<Option<InRel>>> = (0..nrels).map(|_| Vec::with_capacity(units.units)).collect();
-        for unit in units.done {
-            match unit {
-                Some(rels) => {
-                    for (r, rel) in rels.into_iter().enumerate() {
-                        by_rel[r].push(Some(rel));
-                    }
-                }
-                None => by_rel.iter_mut().for_each(|r| r.push(None)),
-            }
-        }
-        for rels in by_rel {
-            let name = rels[0].as_ref().and_then(|r| r.name.get().cloned());
-            let joined = InRel::of_units(rels, name.clone());
-            let table = name.unwrap_or_default();
-            units_trace(|| format!("closed {table}: {} rows by unit", joined.n));
-            if std::env::var("RERAIL_UNITS_DUMP").is_ok_and(|d| d == table) && let UnitRows::Starts(s) = &joined.units {
-                for u in 0..s.units() {
-                    for i in s.starts[u]..s.starts[u + 1] { eprintln!("dump {table} unit {u}: {:?}", &joined.row(i as usize)[..]); }
-                }
-            }
-            crate::code_rule_dsl::logic::profile::author_joins::observe(&table, || joined.rows());
-            on.held_mixed.lock().remove(&table);
-            derived.insert(table, Arc::new(joined));
-        }
-        return Ok(());
-    }
+    let comp = comp.lock().unwrap();
     if comp.done {
         let rels = std::mem::take(&mut comp.store.write().unwrap().rels);
         forgotten_on_close();
         let mut derived = on.derived.lock();
         for rel in rels {
-            let mut moved = InRel::moved(rel);
-            moved.units = comp.out_units.clone();
-            units_trace(|| format!("closed {}: {} rows whole", moved.name.get().map_or("?", String::as_str), moved.n));
-            if let Some(t) = moved.name.get() && std::env::var("RERAIL_UNITS_DUMP").is_ok_and(|d| &d == t) {
-                for i in 0..moved.n { eprintln!("dump {t}: {:?}", &moved.row(i)[..]); }
-            }
+            let moved = InRel::moved(rel);
             let table = moved.name.get().cloned().unwrap_or_default();
             crate::code_rule_dsl::logic::profile::author_joins::observe(&table, || moved.rows());
-            on.held_mixed.lock().remove(&table);
             derived.insert(table, Arc::new(moved));
         }
     }
@@ -3558,271 +3310,7 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
 /// `stats`. A bounded run also returns when a multi-relation delta join outgrows the statistics available at
 /// entry. This prevents a later wave's first substantial demand from running several times before replanning.
 pub fn run(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
-    let ran = run_units(conn, name, max_waves);
-    if let Err(e) = &ran {
-        units_trace(|| format!("{name}: run failed: {e}"));
-    }
-    ran
-}
-
-fn run_units(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
-    let conn = conn.db();
-    // Its form read, the lock let go before the run takes it.
-    let together = component(conn, name)?.lock().unwrap().units.as_ref().map(|u| u.together);
-    match together {
-        None => return run_one(conn, name, max_waves),
-        Some(true) => return run_together(conn, name, max_waves),
-        Some(false) => {}
-    }
-    // A unit at a time (decision 0724 §9): each unit's instance to its fixpoint, then the next unit's opened from the
-    // spec. A unit that stops short (a cut, a plan to make, waves spent) returns; the next `run` goes on with it.
-    let mut total = RunTotals::default();
-    loop {
-        let ran = run_one(conn, name, max_waves)?;
-        let code = total.add(&ran);
-        if code != "1" {
-            return Ok(total.shown(code));
-        }
-        let comp = component(conn, name)?;
-        let mut c = comp.lock().unwrap();
-        // The last unit's relations stay the instance's, as a component's at its fixpoint (`close` takes them).
-        if c.units.as_ref().is_some_and(|u| u.at + 1 == u.units) {
-            return Ok(total.shown("1"));
-        }
-        let rels = std::mem::take(&mut c.store.write().unwrap().rels);
-        let mut units = c.units.take().expect("a unit loop");
-        units.done[units.at] = Some(rels.into_iter().map(InRel::moved).collect());
-        units.at += 1;
-        // The units with none of the rows it reads by unit derive nothing: their relations empty, none opened.
-        let sources = crate::code_rule_dsl::facts::vtab::units_of(conn);
-        while units.at + 1 < units.units && units.empty(sources.as_deref(), units.at) {
-            units.at += 1;
-        }
-        let mut next = open_unit(conn, name, &units.spec, units.at, &units.templates, &units.reprobes)?;
-        next.units = Some(units);
-        *c = next;
-    }
-}
-
-/// A component's units run together (`UnitLoop::together`, decision 0724 §9): their seed joins in one wave, then
-/// each unit's instance to its fixpoint in turn, as its own. A unit that stops short returns; the next `run` goes on.
-fn run_together(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
-    let conn = conn.db();
-    let comp = component(conn, name)?;
-    {
-        let mut c = comp.lock().unwrap();
-        if !c.units.as_ref().expect("a unit loop").submitted {
-            c.units.as_mut().expect("a unit loop").submitted = true;
-            // A recursive one's units' fixpoints, one program of rounds; each unit's run takes its share.
-            fixpoint_together(&mut c);
-            // Waiting for the level's wave on a device; the host form's ran, and its units are finished below.
-            if c.device_done.is_none() && submit_together(&mut c) && !c.device_host {
-                return Ok("0 1 0 0 0 0.0 0.0  3".to_owned());
-            }
-        }
-    }
-    let mut total = RunTotals::default();
-    loop {
-        let ran = run_one(conn, name, max_waves)?;
-        let code = total.add(&ran);
-        if code != "1" {
-            return Ok(total.shown(code));
-        }
-        let mut c = comp.lock().unwrap();
-        let mut units = c.units.take().expect("a unit loop");
-        if units.held.is_empty() {
-            c.units = Some(units);
-            return Ok(total.shown("1"));
-        }
-        // The next unit's from the front: a vector's `remove(0)` moved every instance held after it.
-        let (u, mut next) = units.held.pop_front().expect("a held unit");
-        let rels = std::mem::take(&mut c.store.write().unwrap().rels);
-        units.done[units.at] = Some(rels.into_iter().map(InRel::moved).collect());
-        units.at = u;
-        next.units = Some(units);
-        *c = next;
-    }
-}
-
-/// The seed joins of a component's units, every unit's instance's, into this thread's wave together (decision 0724
-/// §9, `SolverDevice::submit_units`): whether they went, each instance then waiting for it (`device_wait`). Not where
-/// the wave cannot be waited for, or an instance has no device plans of seeds alone: each unit then runs as its own
-/// stratum.
-fn submit_together(c: &mut Component) -> bool {
-    let Some(dev) = solver() else { return false };
-    // The host form runs its units' batch at once; a device's waits in the level's wave.
-    let now = c.device_host;
-    if !now && (!crate::code_rule_dsl::logic::lanes::wave::can_wait() || crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_DEVICE_WAVES").is_ok_and(|v| v == "off"))) {
-        return false;
-    }
-    let _host = c.device_host.then(rerail_accel::gpu::shared::on_host);
-    let mut units = c.units.take().expect("a unit loop");
-    let tickets = {
-        let insts: Vec<&Component> = std::iter::once(&*c).chain(units.held.iter().map(|(_, h)| h)).collect();
-        let rules: Option<Vec<Vec<(&JoinPlan, &JoinRule, usize)>>> = insts.iter().map(|i| seed_rules(i, dev)).collect();
-        match rules {
-            None => None,
-            Some(rules) => {
-                let stores: Vec<_> = insts.iter().map(|i| i.store.read().unwrap()).collect();
-                let symbols = Arc::clone(&stores[0].syms);
-                let syms = symbols.read().unwrap();
-                let args: Vec<(&[(&JoinPlan, &JoinRule, usize)], &Store)> = rules.iter().zip(&stores).map(|(r, s)| (&r[..], &**s)).collect();
-                dev.submit_units(&args, &syms, now).ok().flatten()
-            }
-        }
-    };
-    let went = tickets.is_some();
-    if let Some(t) = tickets {
-        c.device_wait = Some(t[0]);
-        for ((_, h), t) in units.held.iter_mut().zip(&t[1..]) {
-            h.device_wait = Some(*t);
-        }
-    } else {
-        crate::code_rule_dsl::logic::lanes::prof::count("units (decision 0724)", "a device component's units run apart", 1);
-    }
-    c.units = Some(units);
-    went
-}
-
-/// A recursive component's units' fixpoints on the device as one (decision 0724 §9): every unit's instance's relations
-/// moved into one store, each unit's at its own offset, its plans rebased there (`SolverDevice::rebased`), and one
-/// fixpoint of them all (`SolverDevice::fixpoint`): its program of rounds goes on while any unit's heads grow, a unit's
-/// rounds after its own last over no rows. Each instance then holds its share (`device_done`): its rules' rows made,
-/// and its relations' rows, which its run takes as from its own fixpoint (`run_one`). A unit's rules read only its own
-/// relations and inputs, so its rows are those of its own fixpoint. Run apart, each unit's fixpoint was a program of
-/// its own: the units' launches, not one component's.
-fn fixpoint_together(c: &mut Component) {
-    let Some(dev) = solver() else { return };
-    let Some(mut units) = c.units.take() else { return };
-    {
-        let mut insts: Vec<&mut Component> = std::iter::once(&mut *c).chain(units.held.iter_mut().map(|(_, h)| h)).collect();
-        // Every instance's plans, partitioned as `run_one` does: seeds, then deltas.
-        let ready = insts.iter().all(|i| !i.seeded && i.cut.is_none() && i.device_wait.is_none() && i.device_done.is_none() && i.device.is_some()
-            && i.device.as_ref().is_some_and(|ps| ps.iter().any(|(_, p)| dev.reads_own(p)))
-            && i.device.as_ref().is_some_and(|ps| ps.iter().all(|(pi, _)| matches!(i.probes[*pi].body, Body::Join(_)))));
-        if insts.len() < 2 || !ready {
-            c.units = Some(units);
-            return;
-        }
-        let _host = insts[0].device_host.then(rerail_accel::gpu::shared::on_host);
-        let held: Vec<Arc<RwLock<Store>>> = insts.iter().map(|i| Arc::clone(&i.store)).collect();
-        let mut stores: Vec<_> = held.iter().map(|s| s.write().unwrap()).collect();
-        let syms = Arc::clone(&stores[0].syms);
-        let offsets: Vec<usize> = stores.iter().scan(0, |at, s| { let o = *at; *at += s.rels.len(); Some(o) }).collect();
-        let lens: Vec<usize> = stores.iter().map(|s| s.rels.len()).collect();
-        // Rebased plans, per instance in its rules' order, with their rules and heads.
-        let mut rebased: Vec<Vec<(JoinPlan, usize, usize, bool)>> = Vec::new();
-        for (i, inst) in insts.iter().enumerate() {
-            let mut rs = Vec::new();
-            for (pi, plan) in inst.device.as_ref().expect("device plans") {
-                let Some(p) = dev.rebased(plan, offsets[i]) else {
-                    drop(stores);
-                    c.units = Some(units);
-                    return;
-                };
-                rs.push((p, *pi, inst.probes[*pi].head + offsets[i], dev.reads_own(plan)));
-            }
-            rebased.push(rs);
-        }
-        // One stratum of every unit's relations: the first unit's identity names it (`replay::opened`).
-        let stratum = stores.first().map_or(0, |s| s.stratum);
-        let mut all = Store { rels: stores.iter_mut().flat_map(|s| std::mem::take(&mut s.rels)).collect(), syms: Arc::clone(&syms), stratum };
-        let rule = |i: usize, pi: usize| -> &JoinRule { match &insts[i].probes[pi].body { Body::Join(j) => j, _ => unreachable!("a device plan is a join's") } };
-        let mut seeds: Vec<(&JoinPlan, &JoinRule, usize)> = Vec::new();
-        let mut deltas: Vec<(&JoinPlan, &JoinRule, usize)> = Vec::new();
-        // Per instance, its seeds' and deltas' places in the fixpoint's order.
-        let mut at: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
-        for (i, rs) in rebased.iter().enumerate() {
-            let (mut s, mut d) = (Vec::new(), Vec::new());
-            for (p, pi, h, own) in rs {
-                if *own {
-                    d.push(deltas.len());
-                    deltas.push((p, rule(i, *pi), *h));
-                } else {
-                    s.push(seeds.len());
-                    seeds.push((p, rule(i, *pi), *h));
-                }
-            }
-            at.push((s, d));
-        }
-        let mut heads: Vector<usize> = seeds.iter().chain(&deltas).map(|r| r.2).collect();
-        heads.sort_unstable();
-        heads.dedup();
-        let mut fresh: Vec<Fresh> = vec![Fresh::default(); all.rels.len()];
-        let ran = {
-            let names = syms.read().unwrap();
-            let _span = crate::code_rule_dsl::logic::profile::span(|| "units: one fixpoint".into());
-            dev.fixpoint(&seeds, &deltas, &heads, &all, &names, &mut fresh)
-        };
-        drop((seeds, deltas));
-        // Each instance's relations back, and its share.
-        let mut rels = std::mem::take(&mut all.rels).into_iter();
-        let mut fresh = fresh.into_iter();
-        let nseeds = at.iter().map(|(s, _)| s.len()).sum::<usize>();
-        let mut shares = Vec::new();
-        for (i, s) in stores.iter_mut().enumerate() {
-            s.rels = rels.by_ref().take(lens[i]).collect();
-            let mine: Vec<Fresh> = fresh.by_ref().take(lens[i]).collect();
-            let share = match &ran {
-                Ok((made, fixed)) => Ok((at[i].0.iter().map(|&x| made[x]).chain(at[i].1.iter().map(|&x| made[nseeds + x])).collect(), *fixed)),
-                Err(e) => Err(e.clone()),
-            };
-            shares.push((share, mine));
-        }
-        drop(stores);
-        for (inst, share) in insts.iter_mut().zip(shares) {
-            inst.device_done = Some(share);
-        }
-        units_trace(|| format!("{} units' fixpoints as one: {}", insts.len(), match &ran { Ok((_, true)) => "ran".to_owned(), Ok((_, false)) => "handed back".to_owned(), Err(e) => format!("refused: {e}") }));
-    }
-    c.units = Some(units);
-}
-
-/// A component's device plans as the device runs them (plan, rule, head), where all are seed joins (none reads the
-/// component's own relations): `None` otherwise.
-fn seed_rules<'a>(c: &'a Component, dev: &dyn crate::code_rule_dsl::logic::device::SolverDevice) -> Option<Vec<(&'a JoinPlan, &'a JoinRule, usize)>> {
-    let plans = c.device.as_ref()?;
-    if plans.iter().any(|(_, p)| dev.reads_own(p)) {
-        return None;
-    }
-    plans.iter().map(|(pi, plan)| match &c.probes[*pi].body {
-        Body::Join(j) => Some((plan, &**j, c.probes[*pi].head)),
-        Body::Sql(_) | Body::Unplanned => None,
-    }).collect()
-}
-
-/// A unit loop's runs added up (`run`'s figures, decision 0724 §9): new rows, waves, visits, runs, skips, the two
-/// times, and each probe's time, rows and CPU.
-#[derive(Default)]
-struct RunTotals {
-    n: [f64; 7],
-    per: Vec<[f64; 3]>,
-}
-
-impl RunTotals {
-    /// `ran`'s figures added: its last, the code.
-    fn add<'a>(&mut self, ran: &'a str) -> &'a str {
-        let f: Vec<&str> = ran.split_whitespace().collect();
-        for (i, x) in f.iter().take(7).enumerate() {
-            self.n[i] += x.parse::<f64>().unwrap_or(0.0);
-        }
-        if f.len() == 9 {
-            for (k, item) in f[7].split(',').enumerate() {
-                if self.per.len() <= k {
-                    self.per.resize(k + 1, [0.0; 3]);
-                }
-                for (j, x) in item.split(':').take(3).enumerate() {
-                    self.per[k][j] += x.parse::<f64>().unwrap_or(0.0);
-                }
-            }
-        }
-        f.last().copied().unwrap_or("1")
-    }
-    fn shown(&self, code: &str) -> String {
-        let per: Vec<String> = self.per.iter().map(|[t, n, c]| format!("{t:.1}:{n}:{c:.3}")).collect();
-        let n = &self.n;
-        format!("{} {} {} {} {} {:.1} {:.1} {} {code}", n[0] as u64, n[1] as u64, n[2] as u64, n[3] as u64, n[4] as u64, n[5], n[6], per.join(","))
-    }
+    run_one(conn, name, max_waves)
 }
 
 fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
@@ -4094,8 +3582,6 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
             per[pi].2 += cpu_now() - c0;
             raw.push((p.head, got));
         }
-        // Its units' fixpoint's share, where it ran with theirs (`fixpoint_together`).
-        let mut done_ahead = comp.device_done.take();
         let mut guard = comp.store.write().unwrap();
         let mut store = &mut *guard;
         let mut syms = &mut cursor;
@@ -4139,16 +3625,8 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                 let mut heads: Vector<usize> = rules.iter().map(|r| r.2).collect();
                 heads.sort_unstable();
                 heads.dedup();
-                // Each rule's rows in `plans`' order, from the fixpoint's seeds-then-deltas order. Its units' fixpoint
-                // run together, its share of it (`fixpoint_together`).
-                let ran = match done_ahead.take() {
-                    Some((ran, f)) => {
-                        dev_fresh = f;
-                        ran
-                    }
-                    None => dev.fixpoint(&seeds, &deltas, &heads, store, syms, &mut dev_fresh),
-                };
-                ran.map(|(made, fixed)| {
+                // Each rule's rows in `plans`' order, from the fixpoint's seeds-then-deltas order.
+                dev.fixpoint(&seeds, &deltas, &heads, store, syms, &mut dev_fresh).map(|(made, fixed)| {
                     handed_back = !fixed;
                     let (mut s, mut d) = (made[..seeds.len()].iter(), made[seeds.len()..].iter());
                     rules.iter().map(|r| *if dev.reads_own(r.0) { d.next() } else { s.next() }.expect("a count per rule")).collect::<Vector<u64>>()
@@ -5562,27 +5040,7 @@ pub fn reprobe_spec(conn: impl Scoped, name: &str, i: usize, new: &Reprobe) -> R
     let conn = conn.db();
     let comp = component(conn, name)?;
     let mut comp = comp.lock().unwrap();
-    // A unit at a time (decision 0724 §9): the body made over the unit's inputs, in its instance and in every other
-    // unit's, those held now and those opened later.
-    let Some(mut units) = comp.units.take() else { return reprobe_into(conn, &mut comp, i, new) };
-    let done = (|| {
-        for (u, inst) in std::iter::once((units.at, &mut *comp)).chain(units.held.iter_mut().map(|(u, h)| (*u, h))) {
-            let opened = InUnit::enter(Some(u));
-            UNIT_SOURCES.set(crate::code_rule_dsl::facts::vtab::units_of(conn));
-            TEMPLATES.set(Some(Arc::clone(&units.templates)));
-            if matches!(new, Reprobe::Sql(_)) {
-                mixed_by(|| format!("probe {i}'s SQL body"));
-            }
-            reprobe_into(conn, inst, i, new)?;
-            if opened.mixed() {
-                return Err(err(format!("{name}: probe {i}'s new body reads an input not by unit (decision 0724 §9)")));
-            }
-        }
-        Ok(())
-    })();
-    units.reprobes.push((i, new.clone()));
-    comp.units = Some(units);
-    done
+    reprobe_into(conn, &mut comp, i, new)
 }
 
 /// `reprobe_spec` of one instance.
@@ -5919,390 +5377,8 @@ pub struct InRel { pub k: usize, n: usize, rows: Rows, pub view: Option<View>, b
                    keyed: Option<Keyed>,
                    /// Its versions as read (`version_view`, decision 0364 stage 2): `Old`, `Minus`, `Plus`, each made
                    /// once, so every join of the run that reads one reads the same relation and its indexes.
-                   vers: [std::sync::OnceLock<Option<Arc<InRel>>>; 3],
-                   /// How its rows lie in the chunk's units (decision 0724 §9).
-                   pub units: UnitRows }
+                   vers: [std::sync::OnceLock<Option<Arc<InRel>>>; 3] }
 
-/// How a relation's rows lie in a chunk's units (decision 0724 §9): a chunk's per-file program is evaluated a unit at
-/// a time (a file and its guests, the documents one evaluation has active), each unit's rows read alone.
-#[derive(Clone, Default)]
-pub enum UnitRows {
-    /// Every unit reads all of it: rows of no document (a program's facts, an input no document has), or no units.
-    #[default]
-    Whole,
-    /// Unit `u`'s rows are `starts[u]..starts[u + 1]`, each unit's read as a relation of its own (`InRel::unit`).
-    Starts(Arc<UnitStarts>),
-    /// The chunk's documents' rows, not by unit: a component that reads it runs over the chunk whole.
-    Mixed,
-    /// A view of the bound source named here (`hold_view_in_place_of`): a unit reads the same view of its own source of
-    /// that name.
-    View(Arc<UnitView>),
-}
-
-/// A view held of a bound source (`UnitRows::View`): the source's name, and each unit's view of its own, made when
-/// first read.
-pub struct UnitView {
-    base: Arc<str>,
-    units: parking_lot::Mutex<HashMap<(u64, usize), Arc<InRel>>>,
-}
-
-/// Each unit's first row (`UnitRows::Starts`), and each unit's rows as a relation, made when first read.
-pub struct UnitStarts {
-    pub starts: Vector<u32>,
-    slices: Vec<OnceLock<Arc<InRel>>>,
-}
-
-impl UnitStarts {
-    pub fn new(starts: Vector<u32>) -> Arc<UnitStarts> {
-        let n = starts.len().saturating_sub(1);
-        Arc::new(UnitStarts { starts, slices: (0..n).map(|_| OnceLock::new()).collect() })
-    }
-    pub fn units(&self) -> usize {
-        self.slices.len()
-    }
-}
-
-thread_local! {
-    /// The unit this thread opens a component's instance for (`InUnit`): its inputs are bound to that unit's rows.
-    static UNIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Whether an input bound for the unit had no rows by unit (`UnitRows::Mixed`): the component runs whole then.
-    static UNIT_MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether an input bound for the unit was read by unit (its rows or its source the unit's).
-    static UNIT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether a rule made for the unit reads no unit's rows (`shared_rule`): its rows are every unit's alike.
-    static UNIT_SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// What a unit's instance reads by unit (decision 0724 §9), recorded as its first unit's is opened: a unit with
-    /// none of their rows derives nothing (every rule reads its unit's rows) and is not opened.
-    static UNIT_DEPS: std::cell::RefCell<Vec<UnitDep>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The analysed rules of the component whose unit is being opened (`Templates`), each unit's made from its by
-    /// rebinding its inputs (`join_rule_bound`).
-    static TEMPLATES: std::cell::RefCell<Option<Templates>> = const { std::cell::RefCell::new(None) };
-    /// The inputs bound by unit while a template is made (`TRACK`): each relation's spec, to bind it for a unit.
-    static TRACKED: std::cell::RefCell<Vec<(usize, spec::InputKey)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// What the positive atoms of the rule made last read by unit (`join_rule_whole`, a template's `bound_for`): a unit
-    /// with none of the rows of one of them has no row of the rule. Taken where a component's seeds are made, for
-    /// `SeedNeeds`.
-    static RULE_NEEDS: std::cell::RefCell<Option<Vec<UnitDep>>> = const { std::cell::RefCell::new(None) };
-    /// The unit's share of the rule bound last (`Template::bound_for`): its first input's rows over the chunk's. Its
-    /// planner's estimates are the chunk's; a unit's are this share of them (`scaled_est`).
-    static UNIT_SHARE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
-    /// The seeds' needs and starting relations' unit inputs of the component built last (`build_component`), or none
-    /// where something else makes its rows (`SeedNeeds`).
-    static SEED_NEEDS: std::cell::RefCell<Option<SeedNeeds>> = const { std::cell::RefCell::new(None) };
-    /// The indexes a template wants of inputs read by unit (`tracked_index`), as it is made.
-    static WANTED: std::cell::RefCell<Vec<Arc<Csr>>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The units of the connection a unit's instance is opened over (`InUnit::enter`), for `unit_rel`.
-    static UNIT_SOURCES: std::cell::RefCell<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>>> = const { std::cell::RefCell::new(None) };
-    /// The first input that set `UNIT_MIXED`, for `RERAIL_UNITS_TRACE`.
-    static UNIT_MIXED_BY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
-
-/// A rule's planner's estimates (`JoinRule::est`), the chunk's: a unit's rule's are its share of them (`UNIT_SHARE`),
-/// as the unit reads its share of the rule's first input. Each unit had the chunk's: 57 units' device tables expected
-/// 1.25 GB for one component (200 files, 57-file chunks), its admission's reservation the device's budget.
-fn scaled_est(est: &[f64]) -> Vector<f64> {
-    let share = UNIT_SHARE.take().unwrap_or(1.0);
-    est.iter().map(|&e| e * share).collect()
-}
-
-/// An input bound for the unit has no rows by unit (`UNIT_MIXED`): `what` names it.
-fn mixed_by(what: impl FnOnce() -> String) {
-    if !UNIT_MIXED.replace(true) {
-        UNIT_MIXED_BY.with_borrow_mut(|s| *s = what());
-    }
-}
-
-/// What a component reads by unit (`UNIT_DEPS`): a derived relation's unit rows, or a table's unit source.
-#[derive(Clone)]
-enum UnitDep {
-    Derived(Arc<UnitStarts>),
-    Table(String),
-    /// A table's unit source, read for rows whose column is a value (a seed's `kind(n, k)`, `RULE_NEEDS`): a unit
-    /// whose source has none (`Source::has_value`) has none of the rule's rows.
-    Value(String, usize, i64),
-}
-
-/// What a component's rows come from by unit (decision 0724 §9): each seed rule's positive atoms' unit inputs
-/// (`RULE_NEEDS`), and what its relations start from. A unit where every seed reads an input with none of its rows,
-/// and every starting relation has none, derives nothing: it is not opened. Made only for a component whose rows
-/// come from those alone (no SQL or unplanned seed, request, gate or maintained rows); else `None`, and a unit is
-/// skipped only when it has none of the rows of anything the component reads by unit.
-#[derive(Clone, Default)]
-struct SeedNeeds {
-    seeds: Vec<Vec<UnitDep>>,
-    starts: Vec<UnitDep>,
-}
-
-impl SeedNeeds {
-    /// Whether unit `u` derives nothing.
-    fn empty(&self, units: &dyn crate::code_rule_dsl::facts::vtab::UnitSources, u: usize) -> bool {
-        self.starts.iter().all(|d| d.empty(units, u)) && self.seeds.iter().all(|needs| needs.iter().any(|d| d.empty(units, u)))
-    }
-}
-
-impl UnitDep {
-    /// Whether unit `u` has none of its rows.
-    fn empty(&self, units: &dyn crate::code_rule_dsl::facts::vtab::UnitSources, u: usize) -> bool {
-        match self {
-            UnitDep::Derived(s) => s.starts[u] == s.starts[u + 1],
-            UnitDep::Table(name) => units.source(u, name).is_none_or(|s| s.len() == 0),
-            UnitDep::Value(name, c, v) => units.source(u, name).is_none_or(|s| s.len() == 0 || s.has_value(*c, *v) == Some(false)),
-        }
-    }
-}
-
-/// The index on `cols` of `rel`, an input of a join rule: where a template is made (`TRACK`) and `rel` is read by
-/// unit (`UNIT_READ` set by its binding), none: an index over the chunk's rows no unit reads (a template's made the
-/// chunk's whole relations' indexes, about a twelfth of a chunk's CPU at a unit a time: decision 0724 §9, 200 Rust
-/// files, 2026-11-28). It is `unindexed`'s, recorded (`WANTED`): each unit's rule gets the unit's own.
-fn tracked_index(rel: &Arc<InRel>, cols: &[usize], unindexed: &dyn Fn(&[usize]) -> Arc<Csr>) -> Arc<Csr> {
-    if UNIT.get() == Some(TRACK) && UNIT_READ.get() {
-        let ix = unindexed(cols);
-        WANTED.with_borrow_mut(|w| w.push(Arc::clone(&ix)));
-        return ix;
-    }
-    rel.index(cols)
-}
-
-/// The unit a template is made for (`TRACK` as `UNIT`): its inputs bound whole, the chunk's, and what of them is read
-/// by unit recorded (`UNIT_READ`, `UNIT_DEPS`, `TRACKED`), as a unit's would be.
-const TRACK: usize = usize::MAX;
-
-/// A component's rules analysed once over the chunk's inputs (decision 0724 §9), by their spec's digest, whether
-/// indexed, the slots bound before and the item skipped: each unit's rule is the template with its inputs rebound to
-/// the unit's (`Template::bound_for`). What a plan learns of its inputs' rows (at most one row a key, an empty input
-/// dropped) holds for each unit's, a part of them.
-type Templates = Arc<parking_lot::Mutex<HashMap<(u64, bool, Vec<usize>, Option<usize>), Arc<Template>>>>;
-
-struct Template {
-    plan: Section<steps::Plan>,
-    /// Why it reads an input not by unit (`mixed_by`), if it does; whether it reads one by unit; what of them.
-    mixed: Option<String>,
-    read: bool,
-    /// Whether it reads no unit's rows (`UNIT_SHARED`).
-    shared: bool,
-    deps: Vec<UnitDep>,
-    /// Its inputs bound by unit, by their relation's address in `plan`, and their specs.
-    inputs: Vec<(usize, spec::InputKey)>,
-    /// The indexes it asked of inputs read by unit, not made over the chunk's rows (`tracked_index`): each unit's
-    /// rule has the unit's of them.
-    wanted: Vec<Arc<Csr>>,
-    /// What its positive atoms read by unit (`RULE_NEEDS`).
-    needs: Option<Vec<UnitDep>>,
-}
-
-impl Template {
-    /// Its rule for the unit `UNIT` names: each input read by unit bound to the unit's (its rows, or its source's
-    /// view), with the same index of it; its flags given as its making gave them.
-    fn bound_for(&self, conn: impl Scoped, syms: &mut Interner) -> Result<JoinRule> {
-        let conn = conn.db();
-        if let Some(why) = &self.mixed {
-            mixed_by(|| why.clone());
-        }
-        if self.read {
-            UNIT_READ.set(true);
-        }
-        if self.shared {
-            UNIT_SHARED.set(true);
-        }
-        UNIT_DEPS.with_borrow_mut(|d| d.extend(self.deps.iter().cloned()));
-        RULE_NEEDS.set(self.needs.clone());
-        UNIT_SHARE.set(None);
-        let mut plan = steps::Plan::decoded(&self.plan);
-        for st in &mut plan.steps {
-            let (steps::Step::Atom { src: steps::Src::In(rel, ix), .. } | steps::Step::Scalar { src: steps::Src::In(rel, ix), .. } | steps::Step::StrJoin { src: steps::Src::In(rel, ix), .. }) = st else { continue };
-            let at = Arc::as_ptr(&rel.0) as usize;
-            let unit = match self.inputs.iter().find(|(p, _)| *p == at) {
-                Some((_, key)) => input_of(conn, key, syms)?,
-                None => unit_rel(Arc::clone(&rel.0)),
-            };
-            if UNIT_SHARE.get().is_none() {
-                UNIT_SHARE.set(Some(if rel.0.len() == 0 { 1.0 } else { (unit.len() as f64 / rel.0.len() as f64).min(1.0) }));
-            }
-            let old = &ix.0;
-            let wanted = self.wanted.iter().any(|w| Arc::ptr_eq(w, old));
-            if Arc::ptr_eq(&unit, &rel.0) {
-                // The chunk's relation itself: the index the template did not make, made now.
-                if wanted {
-                    *ix = rerail_section::Bound(unit.index_in_order(&old.cols));
-                }
-                continue;
-            }
-            let indexed = wanted || rel.0.idx.lock().unwrap().values().any(|x| Arc::ptr_eq(x, old));
-            let new_ix = match old.then {
-                Some(c) => unit.index_then(&old.cols, c),
-                None if indexed => unit.index_in_order(&old.cols),
-                None => Arc::clone(old),
-            };
-            *rel = rerail_section::Bound(unit);
-            *ix = rerail_section::Bound(new_ix);
-        }
-        // Its fused tests read the unit's sources: the template's programs, each view test's source the unit's, where
-        // every one's step reads a view as the template's did; else made again from its rebound steps.
-        let mut j = if rebind_view_tests(&mut plan) {
-            let s = plan.encode();
-            scalars::register(&s, None);
-            JoinRule::encoded(s)
-        } else {
-            JoinRule::encoded(fused_tail(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS")))
-        };
-        // The chunk's node cells (decision 0724 §9), as `join_rule_bound` gives every join made on a connection.
-        j.cells = crate::code_rule_dsl::facts::vtab::cells_of(conn);
-        Ok(j)
-    }
-}
-
-/// A template's fused programs (`rowcode::fuse`) for a unit's rebound steps (`Template::bound_for`): each view test
-/// (`rowcode::ViewTest`) reading its step's view's source, the unit's. A unit's fusion is the template's: a lookup, a
-/// test fused or not, is decided by the steps and their views' kinds, not their rows; a view's own source answers its
-/// tests. False, nothing changed, where a test's step no longer reads a whole view (`fused_tail`'s `view`), or its
-/// source has no batch test of the program's kind: the unit's rule is fused again (a twelfth of a unit's opening
-/// went to fusing and encoding its rules twice, 200 Rust files, 2026-11-28).
-fn rebind_view_tests(plan: &mut steps::Plan) -> bool {
-    let src_of = |st: &steps::Step| -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
-        let steps::Step::Atom { src: steps::Src::In(rel, _), .. } = st else { return None };
-        let v = rel.0.view.as_ref()?;
-        (v.ids.is_none() && v.eqs.is_empty() && rel.0.ndead == 0 && view_tests_on()).then(|| Arc::clone(&v.src))
-    };
-    let mut fused = plan.fused.clone();
-    for (i, f) in fused.iter_mut().enumerate() {
-        let Some(f) = f else { continue };
-        if f.0.tests.iter().all(|t| t.view.is_none()) {
-            continue;
-        }
-        let mut nf = (*f.0).clone();
-        for t in &mut nf.tests {
-            let Some(vt) = &mut t.view else { continue };
-            let Some(src) = plan.steps.get(i + 1 + t.at).and_then(src_of) else { return false };
-            let tests = if vt.pair.is_some() {
-                src.holds_batch([vt.by, vt.col], &[], &mut [])
-            } else {
-                src.read_own_batch(vt.by, &[], &[], &mut [], &mut [], &mut crate::code_rule_dsl::facts::vtab::ProbeCursor::default())
-            };
-            if !tests {
-                return false;
-            }
-            vt.src = src;
-        }
-        *f = rerail_section::Bound(Arc::new(nf));
-    }
-    plan.fused = fused;
-    true
-}
-
-/// While it lives, this thread binds a component's inputs to unit `u`'s rows (decision 0724 §9).
-struct InUnit(Option<usize>);
-
-impl InUnit {
-    fn enter(u: Option<usize>) -> InUnit {
-        UNIT_MIXED.set(false);
-        UNIT_READ.set(false);
-        UNIT_SHARED.set(false);
-        UNIT_DEPS.with_borrow_mut(Vec::clear);
-        InUnit(UNIT.replace(u))
-    }
-    /// Whether an input bound since `enter` was read by unit.
-    fn read(&self) -> bool {
-        UNIT_READ.get()
-    }
-    /// Whether an input bound since `enter` had no rows by unit.
-    fn mixed(&self) -> bool {
-        UNIT_MIXED.get()
-    }
-    /// Whether a rule made since `enter` reads no unit's rows.
-    fn shared(&self) -> bool {
-        UNIT_SHARED.get()
-    }
-}
-
-impl Drop for InUnit {
-    fn drop(&mut self) {
-        if self.0.is_none() {
-            UNIT_SOURCES.set(None);
-            TEMPLATES.set(None);
-        }
-        UNIT.set(self.0);
-    }
-}
-
-/// Notes `table`, of `n` rows, held in `conn`'s run by the planner, not made by unit (decision 0724 §9): held while a
-/// chunk's units are bound, its rows may be any of the chunk's documents', and a unit that reads it runs its component
-/// whole. Rows held before (the program's constants) every unit reads.
-fn held_while_units(conn: impl Scoped, table: &str, n: usize) {
-    let conn = conn.db();
-    let units = crate::code_rule_dsl::facts::vtab::units_of(conn).is_some();
-    let on = on(conn);
-    let mut mixed = on.held_mixed.lock();
-    if units && n > 0 {
-        mixed.insert(table.to_owned());
-    } else {
-        mixed.remove(table);
-    }
-}
-
-/// `rel` as the unit being opened reads it (`InUnit`): the unit's rows, or the whole relation where every unit reads it.
-fn unit_rel(rel: Arc<InRel>) -> Arc<InRel> {
-    let Some(u) = UNIT.get() else { return rel };
-    if u == TRACK {
-        match &rel.units {
-            UnitRows::Starts(s) => {
-                UNIT_READ.set(true);
-                UNIT_DEPS.with_borrow_mut(|d| d.push(UnitDep::Derived(Arc::clone(s))));
-                return rel;
-            }
-            UnitRows::View(uv) if UNIT_SOURCES.with_borrow(|us| us.as_ref().is_some_and(|us| us.per_unit(&uv.base))) => {
-                UNIT_READ.set(true);
-                UNIT_DEPS.with_borrow_mut(|d| d.push(UnitDep::Table(uv.base.to_string())));
-                return rel;
-            }
-            _ => {}
-        }
-    }
-    match &rel.units {
-        UnitRows::Whole => rel,
-        UnitRows::Mixed => {
-            mixed_by(|| format!("{} (derived whole)", rel.name.get().map_or("?", String::as_str)));
-            rel
-        }
-        UnitRows::Starts(s) if u < s.units() => {
-            UNIT_READ.set(true);
-            UNIT_DEPS.with_borrow_mut(|d| d.push(UnitDep::Derived(Arc::clone(s))));
-            Arc::clone(s.slices[u].get_or_init(|| rel.slice(s.starts[u], s.starts[u + 1])))
-        }
-        UnitRows::Starts(_) => {
-            mixed_by(|| format!("{} (fewer units)", rel.name.get().map_or("?", String::as_str)));
-            rel
-        }
-        UnitRows::View(uv) => {
-            let base = &uv.base;
-            let Some(view) = rel.view.as_ref() else { return rel };
-            let conn_units = UNIT_SOURCES.with_borrow(Clone::clone);
-            let Some(us) = conn_units.filter(|us| us.per_unit(base)) else {
-                if view.src.syntax_batch().is_some() {
-                    mixed_by(|| format!("{} (a view of {base}, no unit's)", rel.name.get().map_or("?", String::as_str)));
-                }
-                return rel;
-            };
-            UNIT_READ.set(true);
-            UNIT_DEPS.with_borrow_mut(|d| d.push(UnitDep::Table(base.to_string())));
-            if let Some(unit) = uv.units.lock().get(&(us.id(), u)) {
-                return Arc::clone(unit);
-            }
-            let Some(src) = us.source(u, base) else { return rel };
-            let unit = InRel::viewed(src, view.cols.clone(), rel.types.clone());
-            if let Some(name) = rel.name.get() {
-                let _ = unit.name.set(name.clone());
-            }
-            let mut held = uv.units.lock();
-            // A binding's views only: an earlier chunk's are not read again.
-            held.retain(|(id, _), _| *id == us.id());
-            held.insert((us.id(), u), Arc::clone(&unit));
-            drop(held);
-            unit
-        }
-    }
-}
-/// A key column of a view held in place (`InRel::keyed`): column `col` of the view, its source's column `at`, which
 /// the source keys (`Source::key_row`: a node's own column, through the batch's own index of its documents), the
 /// view's rows its source's row for row.
 #[derive(Clone)]
@@ -7120,7 +6196,6 @@ pub fn forget_inputs_of(conn: &Connection, tables: &[String]) {
     let path = conn_path(conn).to_string();
     let reads = |key: &spec::InputKey| key.sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| tables.iter().any(|t| t == w));
     on(conn).inputs.lock().retain(|key, _| !reads(key));
-    on(conn).unit_inputs.lock().clear();
     crate::code_rule_dsl::logic::profile::shared::<StoredTables>().0.lock().unwrap().retain(|(p, t), _| *p != path || !t.rsplit('.').next().is_some_and(|n| tables.iter().any(|x| x == n)));
 }
 
@@ -7240,7 +6315,6 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     let on = on(conn);
-    held_while_units(conn, table, rel.n);
     on.derived.lock().insert(table.to_owned(), rel);
     on.adopted.lock().insert(table.to_owned());
 }
@@ -7258,10 +6332,6 @@ pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     crate::code_rule_dsl::logic::run::shape::held(table);
     let conn = conn.db();
     forgotten_on_close();
-    // A relation whose rows lie by unit (a component's closed by unit), or a view of a bound source, is read by unit
-    // under any name: a unit reads its own rows of it.
-    let by_unit = matches!(rel.units, UnitRows::Starts(_) | UnitRows::View(_));
-    held_while_units(conn, table, if by_unit { 0 } else { rel.n });
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
@@ -7295,7 +6365,6 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
     Arc::get_mut(&mut rel).unwrap().stored = 0;
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(db, table, rel.n);
     on(db).derived.lock().insert(table.to_owned(), rel);
     Ok(())
 }
@@ -7358,60 +6427,6 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     Arc::get_mut(&mut rel).unwrap().stored = 0;
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, rel.n);
-    on(conn).derived.lock().insert(table.to_owned(), rel);
-    Ok(())
-}
-
-/// Each unit's rows of `table` as `conn`'s run holds or binds it while a chunk's units are bound (decision 0724 §9),
-/// and whether any unit's are its own (else every unit reads all of it): a relation closed by unit
-/// (`UnitRows::Starts`), a table of the units' documents bound for each unit, or rows every unit reads whole (a
-/// program's facts, a table of no document). `None` where it lies otherwise: rows of the chunk's documents not by unit,
-/// a view, or no units bound.
-pub fn unit_sources(conn: impl Scoped, table: &str) -> Option<(Vec<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>, bool)> {
-    let conn = conn.db();
-    let units = crate::code_rule_dsl::facts::vtab::units_of(conn)?;
-    let n = units.count();
-    let on = on(conn);
-    let held = on.derived.lock().get(table).cloned();
-    match held {
-        Some(rel) => match &rel.units {
-            _ if rel.view.is_some() => None,
-            UnitRows::Starts(s) if s.units() == n => {
-                let each = (0..n).map(|u| Derived::source(Arc::clone(s.slices[u].get_or_init(|| rel.slice(s.starts[u], s.starts[u + 1]))), None)).collect();
-                Some((each, true))
-            }
-            UnitRows::Whole if !on.held_mixed.lock().contains(table) => Some(((0..n).map(|_| Derived::source(Arc::clone(&rel), None)).collect(), false)),
-            _ => None,
-        },
-        None if units.per_unit(table) => (0..n).map(|u| units.source(u, table)).collect::<Option<Vec<_>>>().map(|each| (each, true)),
-        None => {
-            let whole = crate::code_rule_dsl::facts::vtab::bound_source(conn, table)?;
-            Some(((0..n).map(|_| Arc::clone(&whole)).collect(), false))
-        }
-    }
-}
-
-/// `retain` of rows made a unit at a time (`unit_sources`): each unit's sorted and made distinct, the relation's rows
-/// each unit's run of them (`UnitRows::Starts`), read by unit.
-pub fn retain_by_unit(conn: impl Scoped, table: &str, each: Vec<Vec<Vector<i64>>>, types: Vec<u8>) -> Result<()> {
-    let conn = conn.db();
-    let mut units = Vec::with_capacity(each.len());
-    for mut rows in each {
-        if rows.iter().any(|r| r.len() != types.len()) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
-        rows.sort_unstable();
-        rows.dedup();
-        let mut rel = Arc::into_inner(InRel::flat(&rows, types.clone())).expect("a relation just made");
-        rel.stored = 0;
-        units.push(Some(rel));
-    }
-    if units.is_empty() {
-        return retain(conn, table, Vec::new(), types);
-    }
-    let rel = Arc::new(InRel::of_units(units, Some(table.to_owned())));
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, 0);
     on(conn).derived.lock().insert(table.to_owned(), rel);
     Ok(())
 }
@@ -7433,7 +6448,6 @@ pub fn retain_flat(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<u8>)
     let rel = InRel::from_flat(rows, n, types);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, rel.n);
     on(conn).derived.lock().insert(table.to_owned(), rel);
     Ok(())
 }
@@ -7450,7 +6464,6 @@ pub fn retain_distinct(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<
     let rel = InRel::from_flat(rows, flat.len() / k, types);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, rel.n);
     on(conn).derived.lock().insert(table.to_owned(), rel);
     Ok(())
 }
@@ -7461,24 +6474,12 @@ pub fn retain_distinct(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<
 /// `Source::sorted_rows`, a field by child off the tape), else an index of its rows in its block. The caller gives
 /// its statistics (`plan`'s `hold_view_in_place`: its base's, or counted when first planned with).
 pub fn hold_view_in_place(conn: impl Scoped, table: &str, src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, cols: Vector<usize>, types: Vec<u8>) {
-    hold_view_in_place_of(conn, table, None, src, cols, types);
-}
-
-/// `hold_view_in_place` of the bound source named `base`: a chunk's per-file program run a unit at a time (decision
-/// 0724 §9) reads it in each unit as the same view of the unit's own source of that name.
-pub fn hold_view_in_place_of(conn: impl Scoped, table: &str, base: Option<&str>, src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, cols: Vector<usize>, types: Vec<u8>) {
     crate::code_rule_dsl::logic::run::shape::held(table);
     let conn = conn.db();
-    let mut rel = InRel::viewed(src, cols, types);
-    if let Some(base) = base
-        && let Some(r) = Arc::get_mut(&mut rel)
-    {
-        r.units = UnitRows::View(Arc::new(UnitView { base: Arc::from(base), units: Default::default() }));
-    }
+    let rel = InRel::viewed(src, cols, types);
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, if matches!(rel.units, UnitRows::View(_)) { 0 } else { rel.n });
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
@@ -7494,7 +6495,7 @@ pub fn give_versions(conn: impl Scoped, table: &str, types: Vec<u8>, given: [(Ar
     let view = |(src, cols): (Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Option<rerail_blocks::vector::Vector<usize>>)| -> Arc<InRel> {
         let viewed = cols.is_some();
         let view = View { src, cols: cols.unwrap_or_else(|| (0..k).collect()), ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types: types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types: types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     };
     forgotten_on_close();
     let given = given.map(view);
@@ -7522,7 +6523,6 @@ pub fn hold_source(conn: impl Scoped, table: &str, src: Arc<dyn crate::code_rule
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, rel.n);
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
@@ -7552,7 +6552,6 @@ pub fn hold_rows(conn: &Connection, table: &str, types: Vec<u8>, rows: Vector<i6
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, 0);
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
@@ -7562,7 +6561,6 @@ pub fn hold_bound(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     // Not observed (`author_joins::observe`): an earlier run's set, which this run's maintenance changes, not its own.
-    held_while_units(conn, table, rel.n);
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
@@ -7663,7 +6661,7 @@ impl InRel {
     /// A relation of `rows` (flat, `types.len()` values each) an earlier run kept (decision 0077 §4), in no table.
     pub fn kept(types: Vec<u8>, rows: Vector<i64>, n: usize) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// Its columns' value types (the engine's codes).
     /// Its table's name, once the run holds it by name.
@@ -7681,7 +6679,7 @@ impl InRel {
     /// A relation of `n` rows given flat, `types.len()` cells each, held where they lie.
     pub fn of_cells(flat: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows: Rows::frozen(k, flat, n), view: None, base: false, types, stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, flat, n), view: None, base: false, types, stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a
     /// `SELECT cols ... WHERE c = v` input (`cols` empty: `SELECT 1`, a gate's, its one column no source column).
@@ -7690,7 +6688,7 @@ impl InRel {
         let k = types.len();
         debug_assert!(cols.len() == k || cols.is_empty());
         let view = View { src, cols, ids: Some(OnceLock::new()), eqs, of: None };
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A view of `src`'s columns `cols`, read in place (`hold_view_in_place`): its rows the source's, row for row, a
     /// row found by a column the source keys (`Keyed`).
@@ -7699,81 +6697,13 @@ impl InRel {
         debug_assert_eq!(cols.len(), k);
         let keyed = Keyed::of(&src, &cols);
         let view = View { src, cols, ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
-    }
-    /// Its rows `lo..hi` as a relation of their own, read where they lie (`Rows::runs`, nothing copied): one unit's
-    /// rows (decision 0724 §9), which that unit's evaluation reads whole.
-    fn slice(&self, lo: u32, hi: u32) -> Arc<InRel> {
-        debug_assert!(self.view.is_none(), "a view's unit is its unit's source, not a slice");
-        let k = self.k;
-        let life = self.rows.parts().next().map_or(crate::code_rule_dsl::facts::rows::Life::Run, |p| p.life());
-        let rows = Rows::of_parts(k, life, self.rows.runs_whole(lo, hi));
-        let n = (hi - lo) as usize;
-        // Its dead rows' bits from `lo`: a word a 64 rows, made for the slice where any row of it is dead.
-        let (dead, ndead) = if self.ndead == 0 {
-            (crate::code_rule_dsl::facts::rows::vector_in(None, 0), 0)
-        } else {
-            let mut d = crate::code_rule_dsl::facts::rows::vector_in(None, n.div_ceil(64));
-            d.resize(n.div_ceil(64), 0u64);
-            let mut ndead = 0;
-            for id in 0..n as u32 {
-                if is_dead(&self.dead, lo + id) {
-                    d[(id >> 6) as usize] |= 1 << (id & 63);
-                    ndead += 1;
-                }
-            }
-            (d, ndead)
-        };
-        let level = if self.level.len() == self.n { self.level[lo as usize..hi as usize].iter().copied().collect() } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
-        let rel = Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows, view: None, base: self.base, types: self.types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None });
-        if let Some(name) = self.name.get() {
-            let _ = rel.name.set(name.clone());
-        }
-        rel
-    }
-    /// The relations `units` (each unit's, in order) as one relation, each unit's rows a run of it (`UnitRows::Starts`),
-    /// read where they lie (`Rows::of_parts`, nothing copied).
-    fn of_units(units: Vec<Option<InRel>>, name: Option<String>) -> InRel {
-        let first = units.iter().flatten().next().expect("a unit opened");
-        let (k, types, base) = (first.k, first.types.clone(), first.base);
-        let life = units.iter().flatten().flat_map(|u| u.rows.parts()).next().map_or(crate::code_rule_dsl::facts::rows::Life::Run, |p| p.life());
-        let mut starts: Vector<u32> = Vector::with_capacity(units.len() + 1);
-        let mut parts = Vec::new();
-        let (mut n, mut stored, mut ndead) = (0usize, 0usize, 0usize);
-        let leveled = units.iter().flatten().all(|u| u.level.len() == u.n);
-        let mut level: Vector<u32> = Vector::new();
-        let mut dead_at: Vec<u32> = Vec::new();
-        for u in &units {
-            starts.push(n as u32);
-            let Some(u) = u else { continue };
-            parts.extend(u.rows.runs_whole(0, u.n as u32));
-            if leveled { level.extend(u.level.iter().copied()); }
-            if u.ndead > 0 {
-                dead_at.extend((0..u.n as u32).filter(|&id| is_dead(&u.dead, id)).map(|id| n as u32 + id));
-            }
-            n += u.n;
-            stored += u.stored;
-            ndead += u.ndead;
-        }
-        starts.push(n as u32);
-        let rows = Rows::of_parts(k, life, parts);
-        let mut dead = crate::code_rule_dsl::facts::rows::vector_in(rows.home().as_ref(), 0);
-        if !dead_at.is_empty() {
-            dead.resize(n.div_ceil(64), 0u64);
-            for id in dead_at { dead[(id >> 6) as usize] |= 1 << (id & 63); }
-        }
-        let level = if leveled { crate::code_rule_dsl::facts::rows::collect_in(rows.home().as_ref(), level) } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
-        let rel = InRel { vers: Default::default(), units: UnitRows::Starts(UnitStarts::new(starts)), viewed: false, keyed: None, k, n, rows, view: None, base, types, stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None };
-        if let Some(name) = name {
-            let _ = rel.name.set(name);
-        }
-        rel
+        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A relation of `n` rows, flat (`types.len()` values each), as a stored frame gives them (t33 K4): read as a
     /// relation the run derived.
     pub fn from_flat(rows: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A kept recursive relation (`packed`, an entry that keeps its rows' levels) read in for a run that maintains it
     /// (`Rel::based`), its types the engine's `types`: `None` when it keeps no levels or is not of `types`' width.
@@ -7870,7 +6800,7 @@ impl InRel {
         let k = types.len();
         debug_assert!(level.is_empty() || level.len() == n, "{} levels of {n} rows", level.len());
         let ndead = dead.iter().map(|w| w.count_ones() as usize).sum();
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows, view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None })
     }
     /// Its rows, as a source of columns `names`.
     pub fn source(self: &Arc<Self>, names: Vec<String>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
@@ -8656,7 +7586,7 @@ impl InRel {
             run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
         }
         let dead = in_block_dead(rel.dead, &rows);
-        InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k: rel.k, n: rel.n, rows, view: None, base: false, types: rel.types, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains, sorted,
+        InRel { vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: rel.n, rows, view: None, base: false, types: rel.types, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains, sorted,
                 sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats }
     }
     /// `rel`'s live rows in canonical order (its columns in turn, as the keep orders a kept relation, decision 0456
@@ -8682,7 +7612,7 @@ impl InRel {
             run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
         }
         let level = crate::code_rule_dsl::facts::rows::collect_in(rows.home().as_ref(), level);
-        InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows, view: None, base: false, types: rel.types, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted,
+        InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types: rel.types, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted,
                 sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats }
     }
     /// What `delta_since_mark` needs of this relation later, without holding it: its address, rows and dead rows.
@@ -9076,7 +8006,7 @@ impl InRel {
     }
     /// No rows, `k` columns.
     fn empty(k: usize) -> InRel {
-        InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }
+        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }
     }
     /// Rows, levels held, and whether it is a view (`RERAIL_LEVELS_WHY`).
     pub fn levels_shape(&self) -> (usize, usize, bool) {
@@ -9182,7 +8112,7 @@ impl InRel {
                 let every = InRel::held(self.rows.shared(self.n), self.n, self.types.clone(), rerail_blocks::vector::Vector::new());
                 let view = View { src: every.source(names), cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None };
                 let n = view.len();
-                Some(Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }))
+                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }))
             }
         }
     }
@@ -9192,7 +8122,7 @@ impl InRel {
         let k = names.len();
         let n = ids.len();
         let view = View { src, cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None };
-        let rel = Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
         rel.source(names)
     }
     /// A relation read in place from every row of `src`, its columns in order (`hold_source`).
@@ -9202,7 +8132,7 @@ impl InRel {
         // step's probes is not sorted again (decision 0187).
         let sorted = src.order().map_or_else(runs::Sorted::default, |cols| runs::Sorted::whole(src.len() as u32, &cols));
         let view = View { src, cols: (0..k).collect(), ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     pub fn in_block(&self) -> Option<InBlock> {
         if self.view.is_some() || self.k == 0 {
@@ -9449,8 +8379,8 @@ impl InRel {
     }
 
     /// `index` in the column order `cols` gives: the one kept for their set where it is in that order, else one made
-    /// in it, not kept. A unit's rule takes its template's key order (decision 0724 §9), which an earlier rule's
-    /// index of the same set may not have: its keys are read in the index's order.
+    /// in it, not kept. A rule's key order may not be an earlier rule's index of the same set: its keys are read in
+    /// the index's order.
     fn index_in_order(&self, cols: &[usize]) -> Arc<Csr> {
         let ix = self.index(cols);
         if ix.cols.iter().eq(cols.iter()) {
@@ -9558,8 +8488,6 @@ impl InRel {
 pub fn forget_inputs(conn: &Connection) {
     let path = conn_path(conn).to_string();
     let on = on(conn);
-    // A unit's inputs are its chunk's units' (decision 0724 §9), made again for the next.
-    on.unit_inputs.lock().clear();
     let changing = on.changing.lock().clone();
     let Some(changing) = changing else {
         on.inputs.lock().clear();
@@ -9588,40 +8516,10 @@ fn input(conn: &Connection, spec: &str, syms: &mut Interner) -> Result<Arc<InRel
 }
 
 fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Result<Arc<InRel>> {
-    // This input's own unit flags (decision 0724 §9), kept with it, then added to the component's.
-    let (mixed, read) = (UNIT_MIXED.replace(false), UNIT_READ.replace(false));
-    let got = input_of_flagged(conn, spec, syms);
-    if UNIT.get() == Some(TRACK) && UNIT_READ.get() && let Ok(rel) = &got {
-        TRACKED.with_borrow_mut(|t| t.push((Arc::as_ptr(rel) as usize, spec.clone())));
-    }
-    UNIT_MIXED.set(UNIT_MIXED.get() || mixed);
-    UNIT_READ.set(UNIT_READ.get() || read);
-    got
-}
-
-fn input_of_flagged(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Result<Arc<InRel>> {
     let conn = conn.db();
     let on = on(conn);
-    // Opened for a unit (decision 0724 §9): its inputs are the unit's, kept apart from the chunk's.
-    let unit = UNIT.get();
-    let deps_at = UNIT_DEPS.with_borrow(Vec::len);
-    // The units bound now: a unit's input is of its binding (a chunk's), never an earlier chunk's unit of that number.
-    let binding = crate::code_rule_dsl::facts::vtab::units_of(conn).map_or(0, |u| u.id());
-    if let Some(u) = unit {
-        if let Some((r, mixed, read, deps)) = on.unit_inputs.lock().get(&(binding, u, spec.clone())) {
-            if *mixed { mixed_by(|| format!("{} (an input read whole)", r.name.get().map_or("?", String::as_str))); }
-            if *read { UNIT_READ.set(true); }
-            UNIT_DEPS.with_borrow_mut(|d| d.extend(deps.iter().cloned()));
-            return Ok(r.clone());
-        }
-    } else if let Some(r) = on.inputs.lock().get(spec) { return Ok(r.clone()); }
-    let keep = |rel: &Arc<InRel>| match unit {
-        Some(u) => {
-            let deps = UNIT_DEPS.with_borrow(|d| d[deps_at..].to_vec());
-            on.unit_inputs.lock().insert((binding, u, spec.clone()), (rel.clone(), UNIT_MIXED.get(), UNIT_READ.get(), deps));
-        }
-        None => { on.inputs.lock().insert(spec.clone(), rel.clone()); }
-    };
+    if let Some(r) = on.inputs.lock().get(spec) { return Ok(r.clone()); }
+    let keep = |rel: &Arc<InRel>| { on.inputs.lock().insert(spec.clone(), rel.clone()); };
     let _load = crate::code_rule_dsl::logic::profile::span(|| "open: input load".into());
     let base = spec.base;
     let (table, cols, types) = (&spec.sql, &spec.cols, spec.types.as_bytes());
@@ -9644,7 +8542,7 @@ fn input_of_flagged(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interne
                     keep(&rel);
                     return Ok(rel);
                 }
-                let rel = Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+                let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
                 loaded(0, thread_cpu() - c0, 0);
                 let _ = rel.name.set(table.clone());
                 keep(&rel);
@@ -9652,7 +8550,7 @@ fn input_of_flagged(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interne
             }
             // A filtered view's rows are counted on its first scan (`InRel::len`), not here.
             let n = 0;
-            let rel = Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k: types.len(), n, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+            let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
             loaded(0, thread_cpu() - c0, 0);
             let _ = rel.name.set(table.clone());
             if env_set!("RDL_PROFILE") {
@@ -9661,10 +8559,6 @@ fn input_of_flagged(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interne
             keep(&rel);
             return Ok(rel);
         }
-    // Rows of a table, not a bound source's: no unit's, so a unit's component runs whole.
-    if unit.is_some() {
-        mixed_by(|| format!("{table} (rows of SQL)"));
-    }
     let mut st = conn.sql()?.prepare(&format!("SELECT {cols} FROM {}", crate::code_rule_dsl::logic::sql::table(table)))?;
     let mut q = st.query([])?;
     let (mut rows, mut n) = (Vector::new(), 0);
@@ -9672,7 +8566,7 @@ fn input_of_flagged(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interne
         for (i, &t) in types.iter().enumerate() { rows.push(read_value(r.get_ref(i)?, t, syms).map_err(|e| err(format!("{table}: {e}")))?); }
         n += 1;
     }
-    let rel = Arc::new(InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: None, k: types.len(), n, rows: Rows::frozen(types.len(), rows, n), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+    let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::frozen(types.len(), rows, n), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
     loaded(usize::from(!base), thread_cpu() - c0, rel.len() as u64);
     if env_set!("RDL_PROFILE") {
         eprintln!("      input {} rows in {:.1} ms: SELECT {cols} FROM {table}", rel.len(), t0.elapsed().as_secs_f64() * 1e3);
@@ -9721,33 +8615,8 @@ fn view(conn: impl Scoped, table: &str, cols: &str) -> Option<View> {
     // `sql::ident`), and is bound by its own name (O-pse-alone-strict).
     let name = &*crate::code_rule_dsl::logic::sql::unquote(name);
     let src = if schema == "main" {
-        // Opened for a unit (decision 0724 §9): the unit's own source of a table of its documents.
-        let units = UNIT.get().and_then(|u| crate::code_rule_dsl::facts::vtab::units_of(conn).map(|us| (u, us)));
-        if let Some((TRACK, us)) = units.as_ref() && us.per_unit(name) {
-            UNIT_READ.set(true);
-            UNIT_DEPS.with_borrow_mut(|d| d.push(UnitDep::Table(name.to_owned())));
-            crate::code_rule_dsl::facts::vtab::bound_source(conn, name)?
-        } else {
-        match units.as_ref().filter(|(_, us)| us.per_unit(name)).and_then(|(u, us)| us.source(*u, name)) {
-            Some(src) => {
-                UNIT_READ.set(true);
-                UNIT_DEPS.with_borrow_mut(|d| d.push(UnitDep::Table(name.to_owned())));
-                src
-            }
-            None => {
-                let src = crate::code_rule_dsl::facts::vtab::bound_source(conn, name)?;
-                // A table of the chunk's documents with no unit's source: read whole, the component with it.
-                if let Some((u, us)) = units.as_ref() && src.syntax_batch().is_some() {
-                    mixed_by(|| format!("{name} (the chunk's, no unit's: per unit {}, unit {u}'s {})", us.per_unit(name), us.source(*u, name).is_some()));
-                }
-                src
-            }
-        }
-        }
+        crate::code_rule_dsl::facts::vtab::bound_source(conn, name)?
     } else {
-        if UNIT.get().is_some() {
-            mixed_by(|| format!("{name} (a stored table)"));
-        }
         // The columns read and those filtered.
         let filtered = filters.into_iter().flat_map(|f| f.split(" AND ")).filter_map(|f| f.split_once(" = ").map(|(c, _)| c));
         let need: Vec<&str> = cols.split(',').filter(|c| c.trim() != "1").chain(filtered).collect();
@@ -10675,56 +9544,9 @@ fn join_rule_with(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interne
 /// not in the spec (a maintain-mode driver's delta atom, its slots bound before the first step).
 fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
     let conn = conn.db();
-    let mut j = join_rule_bound_in(conn, spec, syms, index, pre, skip)?;
+    let mut j = join_rule_whole(conn, spec, syms, index, pre, skip)?;
     j.cells = crate::code_rule_dsl::facts::vtab::cells_of(conn);
     Ok(j)
-}
-
-fn join_rule_bound_in(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
-    let conn = conn.db();
-    // Opened for a unit (decision 0724 §9): its rule the component's template, analysed once over the chunk's
-    // inputs, its inputs rebound to the unit's.
-    if let Some(u) = UNIT.get() && u != TRACK && templates_on() && let Some(templates) = TEMPLATES.with_borrow(Clone::clone) {
-        let key = (level::digest(spec), index, pre.to_vec(), skip);
-        let have = templates.lock().get(&key).cloned();
-        let template = match have {
-            Some(t) => t,
-            None => {
-                let (mixed, read, shared) = (UNIT_MIXED.replace(false), UNIT_READ.replace(false), UNIT_SHARED.replace(false));
-                let deps_at = UNIT_DEPS.with_borrow(Vec::len);
-                TRACKED.with_borrow_mut(Vec::clear);
-                WANTED.with_borrow_mut(Vec::clear);
-                UNIT.set(Some(TRACK));
-                let made = join_rule_whole(conn, spec, syms, index, pre, skip);
-                UNIT.set(Some(u));
-                if let Err(e) = &made {
-                    units_trace(|| format!("a template not made: {e}"));
-                }
-                let made = made?;
-                let t = Arc::new(Template {
-                    plan: made.plan.clone(),
-                    mixed: UNIT_MIXED.get().then(|| UNIT_MIXED_BY.with_borrow(Clone::clone)),
-                    read: UNIT_READ.get(),
-                    shared: UNIT_SHARED.get(),
-                    deps: UNIT_DEPS.with_borrow_mut(|d| d.split_off(deps_at)),
-                    inputs: TRACKED.with_borrow_mut(std::mem::take),
-                    wanted: WANTED.with_borrow_mut(std::mem::take),
-                    needs: RULE_NEEDS.take(),
-                });
-                UNIT_MIXED.set(mixed);
-                UNIT_READ.set(read);
-                UNIT_SHARED.set(shared);
-                templates.lock().insert(key, Arc::clone(&t));
-                t
-            }
-        };
-        let bound = template.bound_for(conn, syms);
-        if let Err(e) = &bound {
-            units_trace(|| format!("a unit's rule not bound: {e}"));
-        }
-        return bound;
-    }
-    join_rule_whole(conn, spec, syms, index, pre, skip)
 }
 
 fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
@@ -10755,11 +9577,6 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     // The items whose steps are left out: an anti-join with a relation held empty passes every row (a narrow copy
     // read in place reads `!rr_gone_<x>`, empty for most copies: 286 such steps read 2 M rows, 145 ms, on leg-083).
     let mut dropped: Vec<usize> = Vec::new();
-    // Whether a positive atom of the rule reads its unit's rows (decision 0724 §9): one with none, opened for a unit,
-    // would make its rows in every unit, so its component runs whole.
-    let mut rule_local = false;
-    // What its positive atoms read by unit (`RULE_NEEDS`): a unit with none of one's rows has no row of the rule.
-    let mut needs: Vec<UnitDep> = Vec::new();
     for (at, item) in spec.items.iter().enumerate() {
         // `skip`: an item read as if it were not in the spec (its slots bound before the first step).
         if Some(at) == skip {
@@ -10805,14 +9622,6 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                 if let Source::Delta(r) | Source::Full(r) = src && !keys.is_empty() {
                     multi.push((*r as usize, keys.iter().map(|&(c, _)| c).collect()));
                 }
-                // Whether the atom reads its unit's rows (decision 0724 §9): a positive one over the component's own
-                // relations, or over an input or derived relation by unit (`UNIT_READ`).
-                let positive = matches!(item, JoinItem::Atom { neg: false, .. });
-                let read_before = UNIT_READ.replace(false);
-                let deps_at = UNIT_DEPS.with_borrow(Vec::len);
-                if positive && matches!(src, Source::Delta(_) | Source::Full(_)) {
-                    rule_local = true;
-                }
                 let src = match src {
                     Source::Delta(r) => Src::Delta(*r as usize),
                     Source::Full(r) if keys.len() >= 2 => {
@@ -10820,21 +9629,14 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     }
                     Source::Full(r) => Src::Full(*r as usize),
                     Source::Native(table) => {
-                        if UNIT.get().is_some() && on(conn).held_mixed.lock().contains(table.as_str()) {
-                            mixed_by(|| format!("{table} (held, not by unit)"));
-                        }
-                        let rel = unit_rel(on(conn).derived.lock().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?);
+                        let rel = on(conn).derived.lock().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
                         let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
-                        let ix = if index { tracked_index(&rel, &cols, &unindexed) } else { unindexed(&cols) };
+                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
                         Src::In(Bound(rel), Bound(ix))
                     }
                     // A held relation's version (decision 0364): a maintained stratum's removal and add joins read
                     // its rows at the run's start, those gone and those new, in place.
                     Source::Version(table, ver) => {
-                        // The maintain mode's versions are the chunk's, not a unit's (decision 0724 §9).
-                        if UNIT.get().is_some() {
-                            mixed_by(|| format!("{table} (a version)"));
-                        }
                         // A changed input's versions are given beside it (`give_versions`); a held relation's are its marks.
                         let on = on(conn);
                         let given = on.given.lock().get(table.as_str()).cloned();
@@ -10857,27 +9659,10 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     Source::Input(key) => {
                         let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
                         let rel = input_of(conn, &key.owned(), syms)?;
-                        let ix = if index { tracked_index(&rel, &cols, &unindexed) } else { unindexed(&cols) };
+                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
                         Src::In(Bound(rel), Bound(ix))
                     }
                 };
-                if positive && UNIT_READ.get() {
-                    rule_local = true;
-                }
-                UNIT_READ.set(read_before || UNIT_READ.get());
-                if positive {
-                    // A view's table, read for a constant: the unit's need is a row of that value.
-                    let consts: Vec<(usize, i64)> = match &src {
-                        Src::In(rel, _) => rel.0.view.as_ref().map_or_else(Vec::new, |v| {
-                            keys.iter().filter_map(|&(c, k)| match k { Key::Const(x) => v.cols.get(c).map(|&sc| (sc, x)), Key::Slot(_) => None }).chain(v.eqs.iter().copied()).collect()
-                        }),
-                        _ => Vec::new(),
-                    };
-                    needs.extend(UNIT_DEPS.with_borrow(|d| d[deps_at..].to_vec()).into_iter().flat_map(|d| match d {
-                        UnitDep::Table(t) if !consts.is_empty() => consts.iter().map(|&(c, x)| UnitDep::Value(t.clone(), c, x)).collect(),
-                        d => vec![d],
-                    }));
-                }
                 // An input's index is kept by its set of key columns (`InRel::index`), in the column order of the join
                 // that asked for it first. A probe reads its key in that order (the index's lead, its table, the
                 // order's columns, `candidates`): the step's keys go in it. In the step's own order, a second join on
@@ -11038,10 +9823,6 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
         ((0..steps.len()).collect(), steps.len())
     };
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
-    if UNIT.get().is_some() && !rule_local {
-        UNIT_SHARED.set(true);
-    }
-    RULE_NEEDS.set(Some(needs));
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
     Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".", |c| syms.name(c).is_empty())))
 }
@@ -11107,7 +9888,7 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
 }
 
 /// A plan's lookups and fused row programs (`rowcode::fuse`) and their spanning forms, made from its steps as their
-/// sources are bound: a unit's rule makes its own (decision 0724 §9), its fused tests reading the unit's sources.
+/// sources are bound.
 fn fused_tail(mut plan: steps::Plan, fuse: bool) -> Section<steps::Plan> {
     let s = plan.encode();
     // A fused test by a derived input's view (t57 E6) reads a whole view's source, of an input with no dead rows, or a
@@ -14134,7 +12915,7 @@ pub mod posted_tests {
 
     impl InRel {
         fn clone_rows(&self) -> InRel {
-            InRel { vers: Default::default(), units: UnitRows::Whole, viewed: false, keyed: self.keyed.clone(), k: self.k, n: self.n, rows: self.rows.clone(), view: None, base: false, types: self.types.clone(), stored: self.stored, idx: Mutex::new(HashMap::default()), chains: self.chains.clone(), sorted: self.sorted.clone(),
+            InRel { vers: Default::default(), viewed: false, keyed: self.keyed.clone(), k: self.k, n: self.n, rows: self.rows.clone(), view: None, base: false, types: self.types.clone(), stored: self.stored, idx: Mutex::new(HashMap::default()), chains: self.chains.clone(), sorted: self.sorted.clone(),
                     sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone() }
         }
     }

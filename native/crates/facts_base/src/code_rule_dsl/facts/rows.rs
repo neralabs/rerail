@@ -1781,29 +1781,43 @@ impl Part {
         let alone = life == Life::Device || extra > 0;
         let chunk = crate::code_rule_dsl::logic::profile::bound::<InChunk>().0;
         let (runs, live_blocks) = (open_blocks(), crate::code_rule_dsl::logic::profile::machine::<Live>());
-        let mut open = chunk.as_ref().map_or(&runs.0[life as usize], |c| &c.open[life as usize]).lock().unwrap_or_else(|e| e.into_inner());
-        for fresh in [false, true] {
-            let facts = match &*open {
-                _ if alone => {
-                    let block = lease_exact(need + extra, life)?;
-                    let f = Arc::new(Facts::new(if rewritten { block.with_free_list() } else { block }, life));
-                    if let Some(c) = &chunk {
-                        c.made.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&f));
-                    }
-                    if life != Life::Device {
-                        let mut live = live_blocks.0.lock().unwrap_or_else(|e| e.into_inner());
-                        live[life as usize].retain(|w| w.strong_count() > 0);
-                        live[life as usize].push(Arc::downgrade(&f));
-                    }
-                    f
+        // The open block is read and replaced under its lock, and a relation made in it after: a block's chunks are
+        // taken without one (`Block::try_alloc_chunk`), and the relation's making writes only its own. Held through
+        // the making, a chunk's units opening their rooms at once waited on it in turn (76 of 530 samples, 0724 §9).
+        let open = chunk.as_ref().map_or(&runs.0[life as usize], |c| &c.open[life as usize]);
+        let lock = || open.lock().unwrap_or_else(|e| e.into_inner());
+        // The block last tried, which had no room: a block opened since by another is tried once, then one of its
+        // own is opened (the last pass's, which holds it).
+        let mut tried: Option<Arc<Facts>> = None;
+        for pass in 0..3 {
+            let facts = if alone {
+                // Its own block each pass, as two were tried before.
+                if pass == 2 {
+                    break;
                 }
-                Some(f) if !fresh && f.admits(need) => f.clone(),
-                _ => {
-                    let f = new_open(&chunk, life, need)?;
-                    *open = Some(f.clone());
-                    f
+                let block = lease_exact(need + extra, life)?;
+                let f = Arc::new(Facts::new(if rewritten { block.with_free_list() } else { block }, life));
+                if let Some(c) = &chunk {
+                    c.made.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&f));
+                }
+                if life != Life::Device {
+                    let mut live = live_blocks.0.lock().unwrap_or_else(|e| e.into_inner());
+                    live[life as usize].retain(|w| w.strong_count() > 0);
+                    live[life as usize].push(Arc::downgrade(&f));
+                }
+                f
+            } else {
+                let mut open = lock();
+                match &*open {
+                    Some(f) if pass < 2 && tried.as_ref().is_none_or(|t| !Arc::ptr_eq(t, f)) && f.admits(need) => f.clone(),
+                    _ => {
+                        let f = new_open(&chunk, life, need)?;
+                        *open = Some(f.clone());
+                        f
+                    }
                 }
             };
+            tried = Some(Arc::clone(&facts));
             if let Some(rel) = Relation::try_create(&facts.block, &spec, None)
                 && rel.rows.try_reserve(&facts.block, rows as u64)
             {
@@ -2033,7 +2047,7 @@ impl Part {
 
     /// `for_writes_with_room`'s relation of `k` columns made in `beside`'s block, with room for `rows` rows, where the
     /// block has it (`None` otherwise): relations a reader reads as one later (`Rows::links`, all their parts in one
-    /// block), such as a recursive head's units' relations (decision 0724 §9), each a block of its own before.
+    /// block), such as a fixpoint's heads' relations.
     pub fn for_writes_beside(beside: &Part, k: usize, rows: usize) -> Option<Part> {
         let facts = Arc::clone(&beside.held.facts);
         let spec = spec(k);
@@ -2876,20 +2890,6 @@ impl Rows {
         out
     }
 
-    /// `runs`, where a run from its relation's first row is that relation's prefix (`Part::prefix`), not a range: rows
-    /// of it alone are then bound alone, in their block, with the indexes kept there (`in_one_block`), as a range's
-    /// never are. A chunk's relation made a unit at a time (decision 0724 §9) holds each unit's relation so, and a unit
-    /// reads its own as one relation: as ranges each unit's derived inputs had a sorted order of their own made at its
-    /// first probe (4,338 on 200 Rust files), not their block's index.
-    pub fn runs_whole(&self, lo: u32, hi: u32) -> Vec<Part> {
-        let mut out = Vec::new();
-        self.each_run(lo, hi, |p, from, to, _| {
-            let r = p.range(from, to);
-            out.push(if r.skip == 0 { Part { held: r.held, cap: r.end, skip: 0, end: u32::MAX } } else { r });
-        });
-        out
-    }
-
     /// Rows of `k` values made of `parts`, in order, ids from 0, each part's rows where they lie: the relation a
     /// session's next batch starts from (decision 0616). Frozen: the rows pushed after them open a relation of their own.
     pub fn of_parts(k: usize, life: Life, parts: Vec<Part>) -> Rows {
@@ -3355,6 +3355,41 @@ mod tests {
     /// at a time, in its tail's room and past its block into regions of their own; the rows laid out in place
     /// (`lay_out`) become the relation's rows, past those it held, the tail claimed and the regions its tail after
     /// (no row copied), whatever order the writers' claims came in.
+    /// Relations made at once on many threads in the shared open block (`Part::try_new_spec`, its lock held only to
+    /// read or replace the open block): each holds its own rows, none another's, past the open blocks they fill.
+    #[test]
+    fn relations_made_at_once_in_the_open_block_hold_their_own_rows() {
+        let k = 2;
+        let all: Vec<Vec<Rows>> = std::thread::scope(|s| {
+            let made: Vec<_> = (0..8i64)
+                .map(|t| {
+                    s.spawn(move || {
+                        (0..300i64)
+                            .map(|r| {
+                                let mut rows = Rows::new(k);
+                                for i in 0..(r % 97 + 1) {
+                                    rows.extend_from_slice(&[t << 32 | r << 12 | i, !i]);
+                                }
+                                rows
+                            })
+                            .collect::<Vec<Rows>>()
+                    })
+                })
+                .collect();
+            made.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (t, rels) in all.iter().enumerate() {
+            for (r, rows) in rels.iter().enumerate() {
+                let n = r as i64 % 97 + 1;
+                assert_eq!(rows.rows(), n as usize, "thread {t}, relation {r}");
+                for i in 0..n {
+                    assert_eq!(rows.get(i as u32, 0), (t as i64) << 32 | (r as i64) << 12 | i, "thread {t}, relation {r}, row {i}");
+                    assert_eq!(rows.get(i as u32, 1), !i, "thread {t}, relation {r}, row {i}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_waves_writers_write_in_place_and_their_rows_are_laid_out() {
         let k = 3;

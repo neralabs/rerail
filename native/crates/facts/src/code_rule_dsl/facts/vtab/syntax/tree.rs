@@ -44,6 +44,11 @@ pub(super) fn node_operators<'f>(f: FactsIn<'f>, dialect: &'f Dialect, x: u32) -
     f.children(x).into_iter().filter(move |&c| f.field(c) != 0 && fields.contains(&Some(f.field(c)))).map(move |c| dialect.name(f, c))
 }
 
+/// The tree's relations' columns of a node of the row's own document (`made::Rows::also`): `token`'s and
+/// `rr_token_anon`'s parent `p`. Their first column's name routes no document (`made::ByDocument::of`), so a read of a
+/// row's document by its declared columns (decision 0724 §9: a row's unit is its node's document) found none.
+pub(super) const OWN_NODES: &[(&str, &[usize])] = &[("token", &[0]), ("rr_token_anon", &[0])];
+
 #[derive(Default)]
 pub(super) struct Tree {
     op_at: bool,

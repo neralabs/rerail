@@ -606,28 +606,6 @@ fn external_inputs(prog: &mut Edit<'_>, shape: &shape::Shape, root: &Path) -> Re
 /// (extensions) holding a tenth of its source bytes or more, in order, and its files' size, as the power of 4 of its mean
 /// bytes per file. Per-document relations (`doc`, `path_part`) grow with files, not nodes, so a chunk of many small
 /// files is not a chunk of a few large ones scaled. Documents are `(path, source bytes)`, independent of the tape representation.
-/// A chunk's units (decision 0724 §9), each its sources by table (`syntax::unit_sources`).
-struct UnitSet {
-    units: Vec<Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)>>,
-    names: BTreeSet<String>,
-    id: u64,
-}
-
-impl crate::code_rule_dsl::facts::vtab::UnitSources for UnitSet {
-    fn id(&self) -> u64 {
-        self.id
-    }
-    fn count(&self) -> usize {
-        self.units.len()
-    }
-    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
-        self.units.get(unit)?.iter().find(|(n, _)| n == name).map(|(_, s)| Arc::clone(s))
-    }
-    fn per_unit(&self, name: &str) -> bool {
-        self.names.contains(name)
-    }
-}
-
 /// A relation's rows as they leave the chunk (decision 0724 §9: a node leaves its file as `Located`, made with its
 /// document's key): where its node columns (by its declaration, `types`) hold based cells, the relation made once with
 /// each of them located by the chunk's cells (`Cells::located`), the chunk's own then forgotten; else `rows` itself.
@@ -648,19 +626,13 @@ fn located_rows(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, ty
     crate::code_rule_dsl::logic::native::component::columns_source(names, values)
 }
 
-/// The chunk's units unbound from its connection as its evaluation ends.
+/// The chunk's cells unbound from its connection as its evaluation ends.
 struct Unbound<'a>(&'a Connection);
 
 impl Drop for Unbound<'_> {
     fn drop(&mut self) {
-        crate::code_rule_dsl::facts::vtab::bind_units(self.0, None);
         crate::code_rule_dsl::facts::vtab::bind_cells(self.0, None);
     }
-}
-
-/// Whether a chunk's per-file program runs a unit at a time (decision 0724 §9): `RERAIL_UNITS=off` runs it whole.
-fn units_wanted() -> bool {
-    crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_UNITS").map_or(true, |v| v != "off"))
 }
 
 fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
@@ -5515,12 +5487,7 @@ fn run_observed_within(
             // Its documents made here, ahead of its evaluation, not inside its joins.
             .inspect(|(sources, _)| {
                 if let Some(batch) = sources.iter().find_map(|(_, s)| s.python_batch()) {
-                    // A chunk run a unit at a time (decision 0724 §9): a group a file, which each unit's batch takes.
-                    if units_wanted() && narrowed.is_none() && !parsing {
-                        batch.make_every_by_file();
-                    } else {
-                        batch.make_every();
-                    }
+                    batch.make_every();
                 }
             })
             .map(|sources| (sources, programs))
@@ -6217,24 +6184,13 @@ fn run_observed_within(
             }).collect(),
             None => sources,
         };
-        // The chunk's units (decision 0724 §9): each file with its programs a batch of its own over the chunk's made
-        // documents, which the per-file program is evaluated over one at a time. Not where the fixpoint admits tape
-        // values (`values`), nor for a chunk of partial hits (its cone's projection).
-        let _units = {
+        // The chunk's node cells' documents (decision 0724 §9): its batch's, and where the fixpoint admits tape values
+        // its values' batches' too (`Layered::cells`). The per-file program runs over the whole chunk: the file-local
+        // split (`typing::file_local`) admits a rule only where its locations join in one component, so no rule of it
+        // joins two files' rows.
+        let _cells = {
             let batch = sources.iter().find_map(|(_, s)| s.python_batch());
-            // The chunk's node cells' documents (decision 0724 §9): its sources', whether its units are bound or not:
-            // its batch's, and where the fixpoint admits tape values its values' batches' too (`Layered::cells`).
-            crate::code_rule_dsl::facts::vtab::bind_cells(db, sources.iter().find_map(|(_, s)| s.cells()).or_else(|| batch.clone().map(|b| b as Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>)));
-            let units = match batch {
-                Some(batch) if values.is_none() && cone.is_none() && units_wanted() => {
-                    let _u = crate::code_rule_dsl::logic::profile::span(|| "the chunk's units".into());
-                    let units = syntax::unit_sources(store, &batch, sets, &chunk_matchers, &vocabulary, binding, &projection).map_err(|e| Error::Plan(format!("the chunk's units (decision 0724 §9): {e}")))?;
-                    let names: BTreeSet<String> = units.iter().flatten().map(|(n, _)| n.clone()).collect();
-                    Some(Arc::new(UnitSet { units, names, id: crate::code_rule_dsl::facts::vtab::next_units_id() }) as Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>)
-                }
-                _ => None,
-            };
-            crate::code_rule_dsl::facts::vtab::bind_units(db, units);
+            crate::code_rule_dsl::facts::vtab::bind_cells(db, sources.iter().find_map(|(_, s)| s.cells()).or_else(|| batch.map(|b| b as Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>)));
             Unbound(db)
         };
         let mut totals_add: Vec<(String, usize, Vec<(String, i64, i64, i64, i64)>)> = Vec::new();
@@ -8801,7 +8757,7 @@ fn run_observed_within(
         crate::code_rule_dsl::logic::profile::decision("the corpus batch's row space (decision 0494)", || format!("{} of {} documents' views' counts kept", given.len(), all.len()));
         // A session's batch is renewed from its last run's (decision 0616): the unchanged documents' rows as made.
         // The chunks' projections are shared (decision 0683): the corpus batch makes only the memo hits' documents.
-        let earlier = syntax::Earlier { held: session_batch.take(), session: session_binds.is_some(), chunks: std::mem::take(&mut corpus_projections), block: None, ids: None, unit_of: None };
+        let earlier = syntax::Earlier { held: session_batch.take(), session: session_binds.is_some(), chunks: std::mem::take(&mut corpus_projections) };
         let sources = syntax::with_matchers_from(store, all, sets, &cross_matchers, &cross_vocabulary, binding, &cross_projection, &given, earlier)
         .map_err(|e| Error::Plan(e.to_string()))?;
         corpus_batch = sources.iter().find_map(|(_, s)| s.python_batch());

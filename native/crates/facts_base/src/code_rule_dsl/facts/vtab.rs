@@ -957,16 +957,12 @@ struct OnVtab {
     unresolved: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Its deferred set-up (`defer_setup`).
     setup: parking_lot::Mutex<Setup>,
-    /// The units a chunk's per-file program is evaluated one at a time over (decision 0724 §9), where bound
-    /// (`bind_units`): each unit's sources, by table.
-    units: parking_lot::Mutex<Option<Arc<dyn UnitSources>>>,
     /// The chunk's node cells' documents (`bind_cells`), where bound.
     cells: parking_lot::Mutex<Option<Arc<dyn Cells>>>,
 }
 
 /// A chunk's node cells (decision 0724 §9): every cell of its per-file program's rows is a node of one of its
-/// documents, in its growth, so its batch's directory names the document of each, whichever unit's evaluation made
-/// it. The one read of a cell's document a reader without the batch makes (the evaluator's `docof`, a document test).
+/// documents, in its growth, so its batch's directory names the document of each. The one read of a cell's document a reader without the batch makes (the evaluator's `docof`, a document test).
 pub trait Cells: Send + Sync + std::any::Any {
     /// The key of the document of cell `cell`: a based cell's from its page, a keyed one's its key; `None` for a
     /// negative value or a based one in no page of the chunk's.
@@ -988,32 +984,6 @@ pub trait Cells: Send + Sync + std::any::Any {
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
 }
 
-/// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
-/// sources are those of its own batch, which shares the chunk's made documents: a table bound whole for the chunk is
-/// read unit by unit through them.
-pub trait UnitSources: Send + Sync {
-    /// How many units the chunk holds.
-    fn count(&self) -> usize;
-    /// Unit `unit`'s source of table `name`: `None` where the chunk binds `name` to no unit's source (a table that is
-    /// no document's, which every unit reads whole).
-    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn Source>>;
-    /// Whether `name` is a table of the units' documents (read unit by unit), not one every unit reads whole.
-    fn per_unit(&self, name: &str) -> bool;
-    /// The binding's own number, none other's in the process: what a unit read is cached under, with the unit's.
-    fn id(&self) -> u64;
-}
-
-/// A new `UnitSources::id`.
-pub fn next_units_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.
-pub fn bind_units(db: &Connection, units: Option<Arc<dyn UnitSources>>) {
-    *on(db).units.lock() = units;
-}
-
 /// Binds the node cells of the chunk `db`'s per-file program runs over (`Cells`), or none.
 pub fn bind_cells(db: &Connection, cells: Option<Arc<dyn Cells>>) {
     *on(db).cells.lock() = cells;
@@ -1022,11 +992,6 @@ pub fn bind_cells(db: &Connection, cells: Option<Arc<dyn Cells>>) {
 /// The node cells bound on `db` (`bind_cells`).
 pub fn cells_of(db: impl Scoped) -> Option<Arc<dyn Cells>> {
     db.db().data().get_if_any::<OnVtab>()?.cells.lock().clone()
-}
-
-/// The units bound on `db` (`bind_units`).
-pub fn units_of(db: impl Scoped) -> Option<Arc<dyn UnitSources>> {
-    db.db().data().get_if_any::<OnVtab>()?.units.lock().clone()
 }
 
 /// What this module keeps for `db` (`OnVtab`).
@@ -2232,26 +2197,11 @@ impl Relation {
     /// they lie (`rows::Part::range`), no row copied (decision 0616). The rows a later `grown` adds go on in a
     /// relation of their own after them. Its orders are not known.
     pub fn of_runs(columns: &[String], runs: &[(&Relation, std::ops::Range<usize>)]) -> Self {
-        Self::of_runs_as(columns, runs, false)
-    }
-
-    /// `of_runs`, each run from its relation's first row that relation's prefix (`rows::Rows::runs_whole`): a run
-    /// that is a segment of its own (a chunk's unit's group, `then_segment`) is bound alone, in its block, as the
-    /// device binds a relation, where a range of a relation is read from that relation's first row.
-    pub fn of_runs_whole(columns: &[String], runs: &[(&Relation, std::ops::Range<usize>)]) -> Self {
-        Self::of_runs_as(columns, runs, true)
-    }
-
-    fn of_runs_as(columns: &[String], runs: &[(&Relation, std::ops::Range<usize>)], whole: bool) -> Self {
         let k = columns.len();
         let mut parts = Vec::new();
         for (r, range) in runs {
             assert!(r.columns.len() == columns.len() && r.columns.iter().zip(columns).all(|(a, b)| a == b), "a run of a relation of other columns");
-            if whole {
-                parts.extend(r.cells().runs_whole(range.start as u32, range.end as u32));
-            } else {
-                parts.extend(r.cells().runs(range.start as u32, range.end as u32));
-            }
+            parts.extend(r.cells().runs(range.start as u32, range.end as u32));
         }
         let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
         let rows = cells.rows();
@@ -2267,31 +2217,6 @@ impl Relation {
             // A column of atoms where every run's relation writes atoms there.
             atoms: (0..k).map(|c| !runs.is_empty() && runs.iter().all(|(r, _)| r.atoms.get(c).copied().unwrap_or(false))).collect(),
             in_place: !runs.is_empty() && runs.iter().all(|(r, _)| r.in_place),
-        }
-    }
-
-    /// These rows and then `more`'s, each a segment of its own (`rows::Rows::of_parts`), neither written again: a
-    /// chunk's rows made a unit at a time (decision 0724 §9), each unit's group a relation from its own first row,
-    /// which the unit's batch takes whole (`of_runs_whole`), and the chunk's read through their links. Its orders are
-    /// not known.
-    pub fn then_segment(&self, more: Relation) -> Relation {
-        assert_eq!(self.columns, more.columns, "a relation followed by rows of other columns");
-        let k = self.columns.len();
-        let mut parts = self.cells().runs_whole(0, self.rows as u32);
-        parts.extend(more.cells().runs_whole(0, more.rows as u32));
-        let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
-        let rows = cells.rows();
-        Relation {
-            columns: self.columns,
-            staged: Default::default(),
-            rows,
-            cells: OnceLock::from(cells),
-            cols: self.cols.iter().map(|_| Col::of(None)).collect(),
-            identity: OnceLock::new(),
-            grows: true,
-            bounds: OnceLock::new(),
-            atoms: self.atoms.iter().zip(&more.atoms).map(|(a, b)| *a && *b).collect(),
-            in_place: self.in_place && more.in_place,
         }
     }
 

@@ -2923,9 +2923,6 @@ pub struct Batch {
     metal: bool,
     atoms: Arc<dyn crate::content_store::AtomTable>,
     wave: Option<(Matchers, crate::code_rule_dsl::facts::nearest::Binding)>,
-    /// Its matcher wave's roots over every file, run once ahead (`make_every_by_file`), by document: each group's
-    /// rows are made from its documents' roots.
-    roots_ahead: parking_lot::Mutex<Option<(HashMap<usize, usize>, WaveRoots)>>,
     /// The rows made, by group (decision 0494).
     rows: made::Rows,
     /// Each registered family's relation's rows as its kept statistics count them (`give_totals`, decision 0494), in
@@ -3024,9 +3021,6 @@ pub struct Growth {
     lines_of: Arc<parking_lot::RwLock<HashMap<u32, Arc<crate::code_rule_dsl::lines::LineTable>>>>,
     /// The batch a session's last run made, which the batch made next is renewed from (decision 0616).
     renew: Option<Arc<Batch>>,
-    /// The chunk whose unit the batch is (decision 0724 §9): its strings and lines are the batch's, and each group the
-    /// chunk made of the unit's documents alone is taken, its rows read where they lie (`make_every_by_file`).
-    unit_of: Option<Arc<Batch>>,
     /// Whether the batch made keeps its groups' strings, for a later run to renew from it (decision 0616).
     keeps_strings: bool,
     /// The run's chunks' made documents, which the batch made next shares where its projection makes them alike
@@ -4599,11 +4593,6 @@ impl Batch {
             grown.shared = Arc::clone(&h.shared);
             grown.lines_of = Arc::clone(h.docs.lines_of());
         }
-        let unit_of = grown.unit_of.take().filter(|c| renew.is_none() && !alone && grown.last.is_none() && same_projection(&c.projection, projection) && c.markers == markers && c.matches.iter().map(|r| r.as_str()).eq(matches.iter().map(|r| r.as_str())));
-        if let Some(c) = &unit_of {
-            grown.shared = Arc::clone(&c.shared);
-            grown.lines_of = Arc::clone(c.docs.lines_of());
-        }
         let last = grown.last.clone();
         if let Some(last) = &last {
             if !last.is_complete() {
@@ -4791,7 +4780,6 @@ impl Batch {
             metal,
             atoms: store.atoms_handle(),
             wave,
-            roots_ahead: Default::default(),
             rows: made::Rows::new(n, Vec::new(), Vec::new(), Vec::new(), None, &HashMap::new()),
             given_rows: OnceLock::new(),
             given_passed: Default::default(),
@@ -4832,14 +4820,9 @@ impl Batch {
             .map(|(m, _)| m.node_columns())
             .unwrap_or_default()
             .into_iter()
-            .chain(guests::OWN_NODES.iter().map(|&(name, cols)| (name.to_owned(), cols.to_vec())))
+            .chain(guests::OWN_NODES.iter().chain(tree::OWN_NODES).map(|&(name, cols)| (name.to_owned(), cols.to_vec())))
             .collect();
         batch.rows = made::Rows::new(n, names, template, statics, prior.as_ref().map(|(whole, at)| (whole, at.clone())), &node_columns);
-        if let Some(c) = &unit_of {
-            let at: Vec<Option<usize>> = (0..c.docs.len()).map(|i| batch.docs.position(c.docs.key(i))).collect();
-            let [groups, docs, _, left] = batch.rows.take_groups(&c.rows, &at, false);
-            crate::code_rule_dsl::logic::profile::decision("a unit's rows taken from its chunk's groups (decision 0724 §9)", || format!("{groups} groups, {docs} of {} documents; {left} left past the segment limit", batch.docs.len()));
-        }
         if let (Some(h), Some(at)) = (&renew, &renewed_at) {
             let [groups, docs, runs, left] = batch.rows.take(&h.rows, at);
             let shared = at.iter().filter(|a| a.is_some()).count();
@@ -5256,18 +5239,9 @@ impl Batch {
                 let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
                     held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
                 let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
-                // Its documents' roots, where the wave ran over the chunk's every file ahead (`wave_ahead`).
-                let ahead = {
-                    let mut r = self.roots_ahead.lock();
-                    r.as_mut().and_then(|(by, roots)| {
-                        let of: Option<Vec<usize>> = held.iter().map(|i| by.get(i).copied()).collect();
-                        of.filter(|_| tapes.len() == held.len()).map(|of| roots.take(&of))
-                    })
-                };
-                match (&matchers.0, ahead) {
-                    (Some(wave), Some(roots)) => wave.matched_from(&tapes, &at, *binding, &*self.atoms, roots)?,
-                    (Some(wave), None) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
-                    (None, _) => Vec::new(),
+                match &matchers.0 {
+                    Some(wave) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
+                    None => Vec::new(),
                 }
             }
             _ => Vec::new(),
@@ -5290,7 +5264,7 @@ impl Batch {
     /// (`with_matchers_from`: decisions 0616, 0683), with no matchers.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn after(store: &dyn FactStore, documents: Vec<impl Into<Input>>, projection: &Projection, earlier: Earlier) -> StoreResult<Arc<Self>> {
-        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, block: earlier.block, ids: earlier.ids, unit_of: earlier.unit_of, ..Growth::default() };
+        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, ..Growth::default() };
         Self::add(&mut growth, store, inputs(documents), projection, &[], &[], false, None, &HashMap::new(), false).map(|(batch, _)| batch)
     }
     /// Its vocabulary's strings (`vocabulary`), sorted: a text test's scan reads them.
@@ -7704,72 +7678,10 @@ pub trait AstWave: Send + Sync {
         binding: crate::code_rule_dsl::facts::nearest::Binding,
         atoms: &dyn crate::content_store::AtomTable,
     ) -> StoreResult<Vec<(String, Relation)>>;
-    /// The wave's roots over `tapes` (every one's projection in `at`), its launch alone: a chunk made a file at a time
-    /// (`Batch::make_every_by_file`) runs it once over all its files, and each file's group's rows are made from its
-    /// tapes' roots (`matched_from`), not a wave of their own. `None` where the wave has no such split.
-    fn roots(
-        &self,
-        _tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
-        _at: &[Option<&Projected>],
-        _binding: crate::code_rule_dsl::facts::nearest::Binding,
-    ) -> StoreResult<Option<WaveRoots>> {
-        Ok(None)
-    }
-    /// `matched`, its roots `roots` (`roots`' of these tapes, in their order), no wave run.
-    fn matched_from(
-        &self,
-        tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
-        at: &[Option<&Projected>],
-        binding: crate::code_rule_dsl::facts::nearest::Binding,
-        atoms: &dyn crate::content_store::AtomTable,
-        roots: WaveRoots,
-    ) -> StoreResult<Vec<(String, Relation)>> {
-        let _ = roots;
-        self.matched(tapes, at, binding, atoms)
-    }
     /// Each matcher's relation and its columns past `n` that hold a node of the row's own document (its node
     /// captures, not a `transform`'s text): a probe of one makes the documents its values name (decision 0494).
     fn node_columns(&self) -> Vec<(String, Vec<usize>)> {
         Vec::new()
-    }
-}
-
-/// A matcher wave's roots (`AstWave::roots`): per matcher, each tape's matched nodes (tape preorder), and the
-/// (matcher, tape) pairs whose program outran the work limit, which W confirms at every candidate root.
-#[derive(Default)]
-pub struct WaveRoots {
-    pub found: Vec<Vec<std::collections::BTreeSet<u32>>>,
-    pub limited: Vec<(usize, usize)>,
-}
-
-impl WaveRoots {
-    /// The roots of tapes `of` (their places among these roots' tapes), in that order, taken out: each group of a
-    /// chunk's files takes its own once.
-    pub fn take(&mut self, of: &[usize]) -> WaveRoots {
-        let found = self.found.iter_mut().map(|per| of.iter().map(|&t| std::mem::take(&mut per[t])).collect()).collect();
-        let limited = self.limited.iter().filter_map(|&(m, t)| of.iter().position(|&x| x == t).map(|k| (m, k))).collect();
-        WaveRoots { found, limited }
-    }
-}
-
-impl Batch {
-    /// Its matcher wave run once over every file with a tape (`AstWave::roots`), its roots kept by document for the
-    /// groups made after (`make_every_by_file`): a wave a file was a launch a file (6,084 on all, 6.7 s against 2.8 s).
-    pub(super) fn wave_ahead(&self) -> StoreResult<()> {
-        let Some((matchers, binding)) = &self.wave else { return Ok(()) };
-        let Some(wave) = matchers.0.as_ref().filter(|_| !matchers.is_empty()) else { return Ok(()) };
-        let held: Vec<usize> = (0..self.docs.len()).filter(|&i| self.docs.input(i).guest.is_none() && self.docs.input(i).tape.is_some()).collect();
-        let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
-            held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
-        if tapes.len() != held.len() {
-            return Ok(());
-        }
-        let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
-        if let Some(roots) = wave.roots(&tapes, &at, *binding)? {
-            let by: HashMap<usize, usize> = held.iter().enumerate().map(|(t, &i)| (i, t)).collect();
-            *self.roots_ahead.lock() = Some((by, roots));
-        }
-        Ok(())
     }
 }
 
@@ -7884,39 +7796,6 @@ pub fn with_matchers(
     Grower::default().sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
 
-/// A chunk's units (decision 0724 §9): each file with its programs, as a batch of its own that shares the chunk's made
-/// documents (`Earlier::chunks`, decision 0683), so none is projected twice. Each unit's sources, in the chunk's file
-/// order: the documents one evaluation has active.
-#[allow(clippy::too_many_arguments)]
-pub fn unit_sources(
-    store: &dyn FactStore,
-    chunk: &Arc<Batch>,
-    sets: &[(String, Vector<i64>)],
-    matchers: &Matchers,
-    tests: &Arc<crate::code_rule_dsl::logic::strings::Vocabulary>,
-    binding: crate::code_rule_dsl::facts::nearest::Binding,
-    projection: &Projection,
-) -> StoreResult<Vec<Vec<(String, Arc<dyn Source>)>>> {
-    let mut by_file: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
-    for i in 0..chunk.docs.len() {
-        by_file.entry(chunk.docs.file(i)).or_default().push(i);
-    }
-    let made = chunk.projections();
-    by_file
-        .into_values()
-        .map(|docs| {
-            let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
-            // In the chunk's block, where the documents it shares lie: a unit's rows of them are read where they lie,
-            // on the device too (`device_chunk::views_in_place`), not refused as of another block's.
-            // And in the chunk's growth (its `Ids`): a unit's document has the number and the ids it has in the
-            // chunk's batch, so a node's cell is the same in the unit's batch and the chunk's (decision 0724 §9), and
-            // no two units' cells are alike.
-            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)), ids: Some(Arc::clone(chunk.docs.ids())), unit_of: Some(Arc::clone(chunk)) };
-            with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
-        })
-        .collect()
-}
-
 /// What a run's corpus batch takes from the batches made before it.
 #[derive(Default)]
 pub struct Earlier {
@@ -7926,14 +7805,6 @@ pub struct Earlier {
     pub session: bool,
     /// The run's chunks' made documents, shared where they are made alike (decision 0683).
     pub chunks: Vec<made::Projections>,
-    /// The block the batch is made in, where it is the chunk's whose documents it shares (a chunk's unit, decision
-    /// 0724 §9); else one of its own.
-    pub block: Option<Arc<Block>>,
-    /// The growth whose ids the batch numbers its documents in (`made::Ids`): the chunk's for a chunk's unit, in the
-    /// chunk's block; else one of its own.
-    pub ids: Option<Arc<made::Ids>>,
-    /// The chunk it is a unit of: its rows are the chunk's groups of its documents (`Growth::unit_of`).
-    pub unit_of: Option<Arc<Batch>>,
 }
 
 /// [`with_matchers`]'s sources of a run's corpus batch, taking what `earlier` holds of its documents as made.
@@ -7953,13 +7824,6 @@ pub fn with_matchers_from(
     grower.growth.renew = earlier.held;
     grower.growth.keeps_strings = earlier.session;
     grower.growth.share = earlier.chunks;
-    if let Some(b) = earlier.block {
-        grower.growth.block = Some(b);
-    }
-    if let Some(ids) = earlier.ids {
-        grower.growth.ids = Some(ids);
-    }
-    grower.growth.unit_of = earlier.unit_of;
     grower.sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
 

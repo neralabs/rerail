@@ -280,6 +280,33 @@ fn a_views_keyed_walk_gives_the_rows_a_per_row_read_finds() {
     assert!(tried >= 8, "{tried} views walked by key");
 }
 
+/// `token`'s and `rr_token_anon`'s parent `p` is a node of the row's own document, declared so (`syntax::node_columns`):
+/// a row's unit is read off its nodes by its relation's declared columns (decision 0724 §9), and their first column's
+/// name routes none. Every row's `p` is a cell of one of the batch's documents.
+#[test]
+fn a_tokens_parent_is_a_declared_node_of_its_document() {
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let store = ContentStore::open(&temp("token-nodes")).unwrap();
+    let file = |k: u32| document(k, &format!("m{k}.py"), "python", &format!("def f{k}(x, y=[1, 2]):\n    return g(x, *y) + 1\n"));
+    let parts = super::ProjectionParts { spans: Default::default(), token_text: true, core_shape: false, partial: Default::default(), error_triple: false, derived: Default::default(), rx_spans: Vec::new(), ast_patterns: Vec::new() };
+    let projection = Projection::of_parts(parts, ["token", "rr_token_anon"].into_iter().map(String::from).collect());
+    let (batch, _, _, _) = Batch::build(&store, vec![file(20), file(23)], &projection, &[], &[], false).unwrap();
+    let batch = Arc::new(batch);
+    let keys: Vec<i64> = (0..2).map(|i| i64::from(batch.docs.key(i))).collect();
+    let made = super::made_sources(&batch);
+    let mut read = 0;
+    for name in ["token", "rr_token_anon"] {
+        let Some((_, _, source)) = made.iter().find(|(n, _, _)| *n == name) else { continue };
+        assert_eq!(super::node_columns(&batch, name), vec![0], "{name}: its parent declared a node");
+        source.for_rows(&[0], &mut |r, row| {
+            let doc = batch.document(row[0]);
+            assert!(doc.is_some_and(|d| keys.contains(&d)), "{name} row {r}: p {:#x} is of document {doc:?}, not one of {keys:?}", row[0]);
+            read += 1;
+        });
+    }
+    assert!(read > 0, "token rows read: made {:?}", made.iter().map(|(n, _, _)| *n).collect::<Vec<_>>());
+}
+
 /// A layered `node`'s bits by kind (`Source::value_bits`) answer for the chunk's nodes alone: a tape value's node is of
 /// a document they do not answer for (`ValueBits::is_other`), by its cell's range in the value's batch (decision 0724
 /// §9: a cell's high bits are 0, so its key named none), and no chunk node is.
@@ -2975,7 +3002,7 @@ fn the_view_reads_are_the_hosts_rows() {
 // resident): no binding.
 typedef struct ViewP { uint64_t d; uint64_t tt; uint64_t ll; uint64_t cd; uint32_t n; uint32_t nf; } ViewP;
 UKL_REFLECT_STRUCT(ViewP, d, tt, ll, cd, n, nf)
-DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[32]",
+DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
                RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
 {
     // A thread a (local, slot): each read is called once with its column a value, so the compiler makes one copy of
@@ -2987,8 +3014,9 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
     UKL_GLOBAL const uint8_t* tt = (UKL_GLOBAL const uint8_t*)p.tt;
     UKL_GLOBAL const uint8_t* ll = (UKL_GLOBAL const uint8_t*)p.ll;
     UKL_GLOBAL const uint8_t* cd = (UKL_GLOBAL const uint8_t*)p.cd;
-    uint32_t v[32];
-    for (uint32_t q = 0u; q < 32u; q++) v[q] = tv[q];
+    // The whole view, its 34 words (`TapeView`, `cells` its last): a shorter copy read `cells` past its end.
+    uint32_t v[34];
+    for (uint32_t q = 0u; q < 34u; q++) v[q] = tv[q];
     int64_t r = 0;
     // The lines by their buffer's base and their offset in it (none: a buffer of their own).
     if (k < 5u) r = (int64_t)clif_view_node(b, d, tt, v, ll, 0u, cd, l, k);
@@ -2999,6 +3027,8 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
     out[l * 16u + k] = r;
 }
 "#;
+    // The kernel copies the view's words whole: as many as `TapeView` has.
+    assert_eq!(std::mem::size_of::<TapeView>(), 34 * 4, "the probe kernel's copy of the view is its words");
     let jit = rerail_clif::jit::Reads::new();
     // SAFETY: `view_node`'s signature: the entry, the tape's base, its view, the lines' base, the codes' directory, a
     // local, a column.

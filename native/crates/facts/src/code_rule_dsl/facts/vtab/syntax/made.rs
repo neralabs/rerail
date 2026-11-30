@@ -534,11 +534,6 @@ impl Docs {
     pub fn guest(&self, i: usize) -> Option<super::GuestOf<'_>> {
         self.slots[i].input.guest()
     }
-    /// Document `i` as it was given (made, or made when first read), for a batch of some of these documents that
-    /// shares their made projections (`unit_sources`).
-    pub fn given_input(&self, i: usize) -> super::Input {
-        self.slots[i].input.clone()
-    }
     /// Document `i`'s file (decision 0431 §4): a program's is its file's, any other document's its own key.
     pub fn file(&self, i: usize) -> u32 {
         Guest::file_key(self.guest(i), self.key(i))
@@ -1318,8 +1313,6 @@ pub(super) struct Rows {
     pub(super) statics: Vec<&'static str>,
     /// Each relation, every document's rows made.
     complete: OnceLock<Vec<Arc<Relation>>>,
-    /// Its groups made a file at a time (`Batch::make_every_by_file`): each group's rows a segment of their own.
-    by_file: std::sync::atomic::AtomicBool,
     /// Each relation's rows as its kept statistics count them (`Batch::give_totals`), where given.
     counted: OnceLock<Vec<Option<usize>>>,
     /// Each relation's distinct values in each column its rules read, as its kept statistics count them
@@ -1498,7 +1491,7 @@ impl Rows {
         let module_column = names.iter().zip(&template).map(|(n, t)| ByDocument::module_column(n, &Source::columns(t.as_ref()))).collect();
         let key_column = names.iter().zip(&template).map(|(n, t)| ByDocument::key_column(n, &Source::columns(t.as_ref()))).collect();
         let also = names.iter().zip(&by).map(|(n, b)| node_columns.get(n).map_or_else(Vec::new, |cs| cs.iter().copied().filter(|&c| Some(c) != b.column()).collect())).collect();
-        let mut this = Self { state: parking_lot::Mutex::new(state), made: parking_lot::Condvar::new(), makes: Default::default(), names, template, by, also, path_column, module_column, key_column, relations: statics.len(), statics, complete: OnceLock::new(), by_file: Default::default(), counted: OnceLock::new(), distinct, published: (0..documents).map(|_| OnceLock::new()).collect() };
+        let mut this = Self { state: parking_lot::Mutex::new(state), made: parking_lot::Condvar::new(), makes: Default::default(), names, template, by, also, path_column, module_column, key_column, relations: statics.len(), statics, complete: OnceLock::new(), counted: OnceLock::new(), distinct, published: (0..documents).map(|_| OnceLock::new()).collect() };
         if let Some(g) = this.state.get_mut().groups.first().cloned() {
             let s = this.state.get_mut();
             let p = Arc::new(Published { group: g, rels: s.rels.clone() });
@@ -1516,18 +1509,12 @@ impl Rows {
     /// made again. Nothing is taken where the relations are not the same. Returns the groups, documents and runs
     /// taken, and the groups left past the limit.
     pub(super) fn take(&self, held: &Rows, at: &[Option<usize>]) -> [usize; 4] {
-        self.take_groups(held, at, true)
-    }
-
-    /// `take`, where `strings` says whether a group taken must have kept its strings (a session's renewal: its
-    /// vocabulary is its groups'); a chunk's unit's batch shares the chunk's strings whole (`Growth::unit_of`).
-    pub(super) fn take_groups(&self, held: &Rows, at: &[Option<usize>], strings: bool) -> [usize; 4] {
         let same = self.names == held.names && self.template.iter().zip(&held.template).all(|(a, b)| Source::columns(a.as_ref()) == Source::columns(b.as_ref()));
         if !same {
             return [0; 4];
         }
         let h = held.state.lock();
-        let takes = |g: &Group| (!strings || g.strings.is_some()) && !g.docs.is_empty() && g.docs.iter().all(|&i| at[i].is_some());
+        let takes = |g: &Group| g.strings.is_some() && !g.docs.is_empty() && g.docs.iter().all(|&i| at[i].is_some());
         // The stretches of consecutive groups taken: their rows are consecutive in every relation.
         let mut runs: Vec<Range<usize>> = Vec::new();
         for (g, group) in h.groups.iter().enumerate() {
@@ -1585,7 +1572,7 @@ impl Rows {
         for rel in 0..self.names.len() {
             let columns = Source::columns(self.template[rel].as_ref());
             let pieces: Vec<(&Relation, Range<usize>)> = runs.iter().map(|run| (h.rels[rel].as_ref(), span(run, rel))).collect();
-            s.rels[rel] = Arc::new(if strings { Relation::of_runs(&columns, &pieces) } else { Relation::of_runs_whole(&columns, &pieces) });
+            s.rels[rel] = Arc::new(Relation::of_runs(&columns, &pieces));
         }
         let rels = s.rels.clone();
         for g in &s.groups[s.groups.len() - groups..] {
@@ -1706,25 +1693,6 @@ impl Batch {
         self.ensure(&every);
     }
 
-    /// Every document's rows made, a group a file (a file and its guests, `Docs::file`), on the worker that projects
-    /// the chunk ahead of its evaluation: a chunk evaluated a unit at a time (decision 0724 §9), each unit's batch
-    /// takes its file's group (`Rows::take`), its rows read where they lie, none made again.
-    pub fn make_every_by_file(&self) {
-        let _made = profile::span(|| "a chunk's documents made ahead, a file at a time".to_owned());
-        let mut by_file: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
-        for i in 0..self.docs.len() {
-            by_file.entry(self.docs.file(i)).or_default().push(i);
-        }
-        self.rows.by_file.store(true, std::sync::atomic::Ordering::Relaxed);
-        // The matcher wave once over every file; each file's group makes its rows from its own roots.
-        if let Err(why) = self.wave_ahead() {
-            self.docs.fail(why.to_string());
-        }
-        for docs in by_file.into_values() {
-            self.ensure_group(&docs, false);
-        }
-    }
-
     /// Its documents made so far, for the run's corpus batch to share (decision 0683).
     pub fn projections(&self) -> Projections {
         Projections { slots: self.docs.made_slots(), projection: Arc::clone(&self.projection) }
@@ -1808,15 +1776,7 @@ impl Batch {
             let mut ranges = Vec::with_capacity(rels.len());
             for (at, r) in s.rels.iter_mut().zip(rels) {
                 let start = Source::len(at.as_ref());
-                // Made a file at a time (`make_every_by_file`): each group a segment of its own, which its unit's batch
-                // takes whole; else one block relation.
-                *at = Arc::new(if start == 0 {
-                    r.growable()
-                } else if self.rows.by_file.load(std::sync::atomic::Ordering::Relaxed) {
-                    at.then_segment(r.growable())
-                } else {
-                    at.grown(r)
-                });
+                *at = Arc::new(if start == 0 { r.growable() } else { at.grown(r) });
                 ranges.push(start..Source::len(at.as_ref()));
             }
             if rerail_prof::heap::on() {
