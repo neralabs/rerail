@@ -515,15 +515,15 @@ impl ProgramPass for DocKey {
             let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head };
             b.rewrite(v, r, &mut each).finish()?;
         }
+        // Each keyed relation's qualifiers, added at once: an addition reads and writes every qualifier row, so one a
+        // relation was quadratic in the program (1,128 of the pass's 1,503 busy samples on the data layer).
+        let mut qualifiers: Vec<(String, String)> = Vec::new();
         for rel in keyed.iter().filter(|r| !own.contains_key(*r)) {
             let cols = f.columns(rel).unwrap_or_default();
             let k = keyed_name(rel);
             let pairs: Vec<(&str, &str)> = std::iter::once((DOC, doc_type.as_str())).chain(cols.iter().copied()).collect();
             b.fields().declare(&k, &pairs);
-            let words: Vec<(&str, &str)> = f.qualifiers_of(rel).into_iter().filter(|q| !q.starts_with("part:")).map(|q| (k.as_str(), q)).collect();
-            if !words.is_empty() {
-                b.fields().add_qualifiers(&words);
-            }
+            qualifiers.extend(f.qualifiers_of(rel).into_iter().filter(|q| !q.starts_with("part:")).map(|q| (k.clone(), q.to_owned())));
             if named_outside(&f, rel) {
                 let row: Vec<String> = (0..cols.len()).map(|i| format!("rr_c{i}")).collect();
                 let head: Vec<T<'_>> = row.iter().map(|s| T::Var(s.as_str())).collect();
@@ -534,6 +534,9 @@ impl ProgramPass for DocKey {
             } else {
                 b.fields().undeclare(rel);
             }
+        }
+        if !qualifiers.is_empty() {
+            b.fields().add_qualifiers(&qualifiers);
         }
         Ok(())
     }

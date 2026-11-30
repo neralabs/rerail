@@ -1828,7 +1828,7 @@ fn empty_corpora_run_global_absence_findings() {
     let policy = dir.join("rule.rerail");
     std::fs::write(&policy, r#"
 .policy "empty-contract" revision 1
-.violation Missing(at: place) code "MISSING" "required file is absent"
+.violation Missing(at: place) cross_file code "MISSING" "required file is absent"
 Missing(@place("required.py", 1)) :- !doc(_, "required.py", _).
 "#).unwrap();
     let result = crate::code_rule_dsl::tools::run_rr(&policy, &corpus, &dir.join("out"), &serde_json::Value::Null).unwrap();
