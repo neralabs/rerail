@@ -1,0 +1,109 @@
+# 0747: A set head's dedup is a composition of a codec, a split, its duplicates within and its held rows, chosen by its facts
+
+Status: decided (2026-11-29), by the user: "I want rust traits that can be combined to implement any strategy with a
+common interface", "hashing should be done in SIMD", "we should have a lot of statistics and static analysis
+information, including in some cases knowledge that there is a single output row. Make sure that it's all used",
+then "go ahead" on the design page *Set Dedup Traits* (after *Set Dedup Strategies*). Built in six steps, with the
+divergences below.
+
+## What was there
+
+A recursive set head's rows were made distinct in two ways: a sort of their packed keys where those fit a bitmap's
+24 bits, else a claim of one shared hash table (12-byte places, atomics) and a probe of the relation's map, reading
+the held row to compare. Its hash was `key_mix` (64-bit multiplies), hashed again, one row at a time, at the
+placing after the gate and at the map's growth. The map started at 4,096 places and grew 4x at a time. Of the
+engine's facts about a head, only its columns' bounds were read.
+
+## The decision
+
+1. **One generic dedup, `Dedup<C, S, W, H>`** (`ukl_rust::join_program::dedup`): a codec `C` (a row to its key:
+   `Bitmap`, `Packed32`, `Packed64`, `IdFp`), a split `S` (`Whole`, or `ByHash`: parts by the hash's top bits, one
+   thread's each, plain stores), its duplicates within `W` (`Sort`, `Table`, `Proven`, `One`), and its held rows `H`
+   (`NoHeld`, `Bits`, `Map`, `Filtered`, `SortedRun`). Every combination is a round in, its kept rows out. The host
+   encodes one method word a dedup (`Dedup::sorted`: its method, codec, and the filtered bit); the join program
+   dispatches on it once a job.
+2. **One row hash, the filters'** (`bloom::key`'s 32-bit multiplies, in lanes): the claim keeps it, and the mark's
+   probe, the placing after the gate (code 7) and the map's growth (code 8) read it there. No row is hashed twice.
+3. **The map keeps its rows by codec**: a packed key of 31 or 63 bits whole in its place (no row read to compare),
+   else a row id and a fingerprint, the row read only where the fingerprints are equal. An empty place is 0.
+4. **The map is in its rows' hash order**, so a split's part probes one run of it (its shard), and a held map past
+   L2 splits its round into more parts.
+5. **The dedup is chosen by its facts** (`setfix::device::choose`, `DedupFacts` destructured whole, so an unread
+   fact fails to compile; each fact has a test where it alone changes the choice; the choice is a profile line):
+
+   | Facts | Dedup |
+   |---|---|
+   | one row of constants a round | `Dedup<C, Whole, One, Map>` |
+   | a key that fits a bitmap (24 bits) | `Dedup<Bitmap, Whole, Sort, Bits>` |
+   | one rule that makes distinct rows over its own relations | `Dedup<C, Whole, Proven, Map>` |
+   | on the CPU, a large round, a held set an eighth of it at most, a key that sorts in 64 bits | `Dedup<Packed, Whole, Sort, SortedRun>` |
+   | on the CPU, a large round | `Dedup<C, ByHash, Table, Map>` |
+   | else | `Dedup<C, Whole, Table, Map>` (the GPU's) |
+   | a map of 4 MiB or more with a held filter | the map read behind its filter (`Filtered`), decided each round |
+
+   A round's size is its last round's rows, else its rules' plan estimates, else its room. The codec is its key's
+   bits.
+6. **A round's statistics**: rows in, firsts, held hits, kept, the hash pass's HyperLogLog registers, and the held
+   filter's hits. They are the next round's facts.
+7. **A map is made at the rows the head ended with before**: an earlier chunk's component of it (`joins::set_rows`),
+   or its rows measured before the run (`prior_stats`, statkeep's), filed under its table's name
+   (`joins::set_rows_key`). It is not grown to them.
+
+## Where the build differs from the page
+
+- **The split is the CPU's only.** The GPU runs `Whole` with shared cells, as the page allows.
+- **The hash and key words for the placing (code 7) are written past the kept rows' columns**, not in a second
+  structure.
+- **The statistics are a buffer of words the program writes** (`ST_*`), read by the host between rounds.
+- **The overlap comes from the held filter's measured hits in this round's hash pass** (`ST_MAY`), not from
+  `bloom::shared` against a batch filter. The page's estimate comes before the probe; the hits are as early, and
+  exact for what was sampled.
+- **The held filter samples keys 1 in 16 by hash past 65,536 held rows.**
+- **An empty round keeps the last statistics.**
+- **An occupied place is marked by its top bit**, not by storing its key + 1.
+- **The packed hash is recomputed from the key** where it is cheaper than keeping it.
+- **The claim compares rows** where its codec is `IdFp`.
+- **`Sharded` is the map in hash order**, its shard a run of places, and its growth is the whole map's. It is not a
+  map a shard.
+- **The SIMD insert into owned tables was dropped**: it was 14% slower than the scalar insert on the DGX Spark.
+- **`One` and `Proven` are chosen only for map heads.** `Proven` holds only for a rule over its head's own
+  relations. `One`'s fact is a head of constants: `at_most_one`'s other sources are not read.
+- **`Filtered` is decided each round, on the device, by that round's `ST_MAY`.** The host's choice (a map of 4 MiB
+  or more with a held filter) only lets it run.
+- **`SortedRun` probes the map with its sorted keys.** It does not merge them with a sorted copy of the held rows,
+  which would be a second structure of them (0353). It runs on the CPU only.
+- **The held rows from before the round size the map; they are not read by `choose`.** The exception is
+  `SortedRun`'s eighth.
+- **The profile's "set dedup" list keeps its top lines only**, so rarely chosen facts can fall off it.
+- **`KeyOf` (a key on a functional dependency's columns) is not built.** setfix takes the keys the layouts give it
+  as claims and checks them as rows are written (decision 0361 step 6, `check_keys`, `key_breaks`). A run that finds
+  a key broken drops it from the model's facts. A dedup on the key's columns alone keeps the first row of a key and
+  drops the others before that check sees them, so a broken key would lose rows without being reported, and the
+  false fact would stay. The page's "rows are equal exactly when their keys are equal" holds only of a key that is
+  never checked. The spec carries no such key, and comparing the other columns on every hit costs what the
+  narrower code saves.
+- **The kept column filters (`bloom::Kept`, the sketches') are not read.** A one-column head's filter holds the same
+  values as its held filter, but it is hashed by value, while the map's hash is of the packed key (its value less
+  its bound). Reading the column filter in place needs the dedup to hash a one-column key as the sketch does. It
+  would replace the held filter only for one-column heads, and the held filter's hits already give the overlap
+  each round.
+
+## Measured
+
+On a DGX Spark, profiled (`stageprof.sh`); W on the Apple M3 Max:
+
+| Step | `flow0`, CPU | `rf_method`, CPU | W instructions | W findings |
+|---|---|---|---|---|
+| 2 (the statistics) | rounds 393 → 388.5 ms | | 500 G | equal |
+| 4 | 0.499–0.523 s | 0.526–0.572 s | 502 G | equal |
+| 5 (the selector) | 0.474–0.483 s | 0.554–0.566 s | 496 G | equal |
+| 6 (`Filtered`) | 0.471–0.499 s | 0.531–0.578 s | 504 G | equal |
+
+`flow0`'s maps stay under 4 MiB, so `Filtered` is not chosen there, and its numbers are no claim for it.
+
+`SortedRun` and the prior rows' sizing were checked under Relax alone, locally, on the CPU's join program. The
+device suite (`setfix::device`) passed 83/83, and 83/83 again with every round split. Breaking `SortedRun`'s
+probe fails its closure test. With nothing filed before the run, the prior-rows test sees 4 growths and fails.
+One round of 2^18 rows, each twice, with no held rows, takes 3,483 ms by `SortedRun` against 4,202 ms by `ByHash`
+for the whole component (best of 3, a Relax build). That is a relative figure only. There is no W or `flow0` run
+of them.
