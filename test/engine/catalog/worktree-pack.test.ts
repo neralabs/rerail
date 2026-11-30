@@ -7,6 +7,7 @@ import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.j
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { loadCheckoutRuleSet, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesStamp } from "../../../src/engine/catalog/worktree-pack.js";
+import type { RrDescription } from "../../../src/engine/rr/rr-runner.js";
 import { approve, currentSubject } from "../../../src/engine/catalog/rule-approval.js";
 import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import type { AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
@@ -148,6 +149,25 @@ describe("a worktree's own rules", () => {
     expect(edited).not.toBe(added);
     expect(edited.packs.get(WORKTREE_PACK_ID)?.rules.find(rule => rule.id === "worktree-no-print")?.mode).toBe("log");
     expect(await worktreeRulesStamp(root)).not.toBe(stamped);
+  });
+
+  it("leave out a rule written in .rerail that includes a file outside its folder and core's library, which approval would not show", async () => {
+    const root = await realpath(await temporaryDirectory());
+    const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print") });
+    // The engine refuses such an include already; this reading stands in for one it let through.
+    const elsewhere = join(root, "elsewhere.rerail");
+    const describe = (paths: readonly string[]): RrDescription[] => paths.map(path => ({
+      path, ok: true, id: "worktree-no-print", revision: 1, description: "d", mode: "steer", language: "python",
+      scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: [], tests: 0, suppresses: false, fixes: false,
+      files: [{ path, sha256: "0" }, { path: elsewhere, sha256: "1" }],
+    }));
+
+    const catalog = worktreeRuleCatalog(testBundle(), root, describe);
+
+    expect(catalog.packs.get(WORKTREE_PACK_ID)).toBeUndefined();
+    expect(catalog.skipped.map(({ path, reason }) => ({ file: path.slice(directory.length + 1), reason }))).toEqual([
+      { file: "local.rerail", reason: `it includes ${elsewhere}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/` },
+    ]);
   });
 
   it("read a rule written in .rerail again when a file it includes from beside it changes", { timeout: CHILD_TIMEOUT }, async () => {

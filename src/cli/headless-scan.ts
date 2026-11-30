@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
@@ -196,14 +196,15 @@ interface RefEntry {
 /**
  * The entries of `.rerail/rules/` at the commit `resolved`, its subfolders' among them: the files a `.rerail` rule
  * includes from beside it (`lib/<name>.rerail`). `<mode> <type> <object>\t<name>`; a name with an empty, `.` or `..`
- * part is left out.
+ * part, or a part holding a `\` or a `:` (a separator or a drive on Windows), is left out.
  */
 function refRuleEntries(root: string, resolved: string): RefEntry[] {
   return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
     const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
     if (match === null) return [];
     const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
-    return name.split("/").some(part => part === "" || part === "." || part === "..") ? [] : [{ mode, type, object, name }];
+    const unsafe = name.split("/").some(part => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes(":"));
+    return unsafe ? [] : [{ mode, type, object, name }];
   });
 }
 
@@ -216,6 +217,8 @@ async function writeRefRules(root: string, resolved: string, folder: string): Pr
   const blobs = await readGitBlobs(root, entries.filter(entry => entry.type === "blob").map(entry => entry.object), { maxBlobBytes: MAX_REF_RULE_BYTES });
   for (const entry of entries) {
     const target = join(folder, ...entry.name.split("/"));
+    const inside = relative(folder, target);
+    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) continue;
     mkdirSync(dirname(target), { recursive: true });
     writeRefEntry(target, entry, blobs.get(entry.object));
   }

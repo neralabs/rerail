@@ -195,6 +195,18 @@ describe("headless rerail scan", () => {
     expect(report.failures).toEqual([]);
   });
 
+  it("writes no entry at --rules-ref whose name holds a \\ or a :, which on Windows would leave the rules folder", async () => {
+    const root = checkout();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "escaped", encoding: "utf8" }).trim();
+    for (const name of ["..\\..\\escaped.json", "c:escaped.json"]) git(root, "update-index", "--add", "--cacheinfo", `100644,${blob},.rerail/rules/${name}`);
+    git(root, "commit", "--quiet", "-m", "names that leave the folder on Windows");
+
+    const report = await scan(root, { rulesRef: "HEAD" });
+
+    expect(report.rules.map(rule => rule.ruleId)).toEqual(["needle"]);
+    expect(report.failures).toEqual([]);
+  });
+
   it("leaves out a symlink entry at --rules-ref, as a checkout's loader does, on a Windows that makes no symlinks", async () => {
     const root = checkout();
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "needle.json", encoding: "utf8" }).trim();

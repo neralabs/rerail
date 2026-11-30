@@ -154,24 +154,20 @@ export function policyIdOf(source: string): string | undefined {
 /** What reading a `.rerail` rule gives: the rule, or why it cannot run outside a pack. */
 export type CreatedRerailRuleRead = { readonly ok: true; readonly rule: RerailRule } | { readonly ok: false; readonly reason: string };
 
-/** The engine's reading of `described`'s rule, or why it is refused: the engine's words, or a limit a pack's `.rerail` rule has too. */
+/**
+ * The engine's reading of `described`'s rule, a rule outside a pack (yours or a worktree's), or why it is refused: the
+ * engine's words, a limit a pack's `.rerail` rule has too, or a file it includes outside its folder and core's library
+ * ({@link includesOutside}), which `rules approve` would not show. The engine refuses such an include already.
+ */
 export function createdRerailRuleOf(described: RrDescription, source: string): CreatedRerailRuleRead {
   if (!described.ok) return { ok: false, reason: described.error };
-  const unsupported = unsupportedRerailRule(described, undefined);
-  if (unsupported !== undefined) return { ok: false, reason: unsupported };
-  return { ok: true, rule: rerailRuleOf(described, source) };
-}
-
-/**
- * {@link createdRerailRuleOf} for a rule created by you: also refused where it includes a file outside its folder and
- * core's library ({@link includesOutside}).
- */
-function storedRerailRuleRead(described: RrDescription, source: string): CreatedRerailRuleRead {
-  const outside = described.ok ? includesOutside(described) : [];
+  const outside = includesOutside(described);
   if (outside.length > 0) {
     return { ok: false, reason: `it includes ${outside.join(", ")}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/` };
   }
-  return createdRerailRuleOf(described, source);
+  const unsupported = unsupportedRerailRule(described, undefined);
+  if (unsupported !== undefined) return { ok: false, reason: unsupported };
+  return { ok: true, rule: rerailRuleOf(described, source) };
 }
 
 /**
@@ -200,7 +196,7 @@ export function readCreatedRerailRule(directory: string, stored: StoredRerailRul
     return { ok: false, reason: `its file could not be written for the engine to read: ${error instanceof Error ? error.message : String(error)}` };
   }
   const [described] = (describe ?? describeKept)([path]);
-  const read = storedRerailRuleRead(described!, stored.source);
+  const read = createdRerailRuleOf(described!, stored.source);
   if (read.ok && read.rule.id !== stored.id) return { ok: false, reason: `its .policy id is ${read.rule.id}, not ${stored.id}` };
   return read;
 }
