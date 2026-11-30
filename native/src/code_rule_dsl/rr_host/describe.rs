@@ -3,6 +3,8 @@
 
 use crate::code_rule_dsl::logic::front::{OPTION_GLOB, Program};
 use crate::code_rule_dsl::logic::front::ast::{Atom, Literal, Rule, Term, Value as FactValue};
+use crate::code_rule_dsl::logic::json_rules::is_policy_path;
+use crate::code_rule_dsl::logic::plan::corpus::phase0;
 use crate::code_rule_dsl::logic::rr;
 use rerail_rr_syntax::syntax::{Item, Tok, tokens};
 use serde_json::{Value, json};
@@ -11,12 +13,26 @@ use std::path::{Path, PathBuf};
 
 /// One row per path, in order: the file described, or why it is not.
 pub fn describe(paths: &[PathBuf]) -> Vec<Value> {
+    derive_graphs(paths);
     paths.iter().map(|path| described(path).unwrap_or_else(|error| json!({"path": path, "ok": false, "error": error}))).collect()
 }
 
+/// Phase 0's include graphs of the files of `paths`, derived by one run of `bootstrap.rerail` for all of them, as a
+/// pack's run derives its programs' (`settings::program_texts`): each file's read (`rr::read_file`) then finds its
+/// graph kept, where it ran `bootstrap.rerail` once a file (0.4 s each; the Python pack's 538 files took 4 minutes).
+/// Where the run for all fails, each file's read derives its own graph and says what failed.
+fn derive_graphs(paths: &[PathBuf]) {
+    if phase0::active() {
+        return;
+    }
+    let seeds: Vec<phase0::Seed> = paths.iter().filter(|path| !is_policy_path(path)).filter_map(|path| dunce::canonicalize(path).ok()).map(phase0::Seed::File).collect();
+    if seeds.len() > 1 {
+        let _ = phase0::graphs(&seeds);
+    }
+}
+
 fn described(path: &Path) -> Result<Value, String> {
-    checked(path)?;
-    let (program, files) = rr::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (program, files) = checked(path)?;
     let header = Header::of(&program.settings).map_err(|e| format!("{}: {e}", path.display()))?;
     let options = Options::of(&program).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(json!({
@@ -151,16 +167,16 @@ fn fact_texts(program: &Program, atom: &Atom, variable: &str) -> Option<Vec<Stri
     texts.collect()
 }
 
-/// The file read and checked as `check-rr` checks it (its reader, then its types): the error otherwise, naming the
-/// file once (the reader's errors name it already, the type check's do not).
-fn checked(path: &Path) -> Result<(), String> {
-    let row = crate::tools::check_rr(&[path.to_path_buf()]).as_array().and_then(|rows| rows.first().cloned()).unwrap_or_default();
-    let error = match row["status"].as_str() {
-        Some("reader-passed") => return Ok(()),
-        _ => row["error"].as_str().unwrap_or("the file does not check"),
+/// The file read and checked as `check-rr` checks it (its reader, then its types, `tools::check_rr`), with what it
+/// read: the error otherwise, naming the file once (the reader's errors name it already, the type check's do not).
+fn checked(path: &Path) -> Result<(Program, Vec<rr::LibraryFile>), String> {
+    let named = |error: String| {
+        let named = path.display().to_string();
+        if error.starts_with(&named) { error } else { format!("{named}: {error}") }
     };
-    let named = path.display().to_string();
-    Err(if error.starts_with(&named) { error.to_owned() } else { format!("{named}: {error}") })
+    let (program, files) = rr::read_file(path).map_err(|e| named(e.to_string()))?;
+    crate::tools::types_checked(&program).map_err(named)?;
+    Ok((program, files))
 }
 
 /// The settings a rule states of itself.

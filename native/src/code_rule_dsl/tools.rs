@@ -227,17 +227,21 @@ pub fn convert_rr_with(rules: &[(std::path::PathBuf, Option<std::path::PathBuf>)
     }).collect())
 }
 
+/// A program the reader passed, typed: each variable one domain (a kind, a name, …), as a run checks when it plans
+/// (`plan::lower::domains`), pruned first, as a run is (a library's relation the outputs do not read is not planned).
+/// The error a run would stop with.
+pub fn types_checked(program: &super::logic::front::Program) -> Result<(), String> {
+    let combined = super::logic::plan::corpus::combine_read_program(program).map_err(|e| e.to_string())?;
+    super::logic::plan::lower::domains(&super::logic::front::prune(combined)).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Check every requested rule and report every refusal. A reader success is not execution parity.
 pub fn check_rr(paths: &[std::path::PathBuf]) -> serde_json::Value {
     serde_json::Value::Array(paths.iter().map(|path| {
         match super::logic::rr::read_file(path) {
-            // A program the reader passes still has to type: each variable one domain (a kind, a name, …), as a run
-            // checks when it plans (`plan::lower::domains`). A run would stop there, so the check does too.
-            Ok((program, _)) if let Err(error) = super::logic::plan::corpus::combine_read_program(&program)
-                .map_err(|e| e.to_string())
-                // Pruned first, as a run is: a library's relation the outputs do not read is not planned.
-                .and_then(|combined| super::logic::plan::lower::domains(&super::logic::front::prune(combined)).map(|_| ()).map_err(|e| e.to_string())) =>
-            {
+            // A program the reader passes still has to type (`types_checked`): a run would stop there, so the check
+            // does too.
+            Ok((program, _)) if let Err(error) = types_checked(&program) => {
                 serde_json::json!({"path": path, "status": "types-failed", "error": error})
             }
             Ok((program, files)) => serde_json::json!({
