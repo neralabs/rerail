@@ -5257,6 +5257,9 @@ fn run_observed_within(
     }
     // The partial hits' entries (`Unbuilt::partial`), by document key, until their chunk takes them.
     let partials: parking_lot::Mutex<HashMap<i64, memo::Entry>> = parking_lot::Mutex::new(HashMap::new());
+    // Every document built this run (a miss or a partial hit): its rows of each export are this run's, those none of
+    // its rows name too (`patch_owners`' evaluated owners).
+    let built_docs: parking_lot::Mutex<rustc_hash::FxHashSet<i64>> = Default::default();
     let partial_hits = std::sync::atomic::AtomicUsize::new(0);
     let partial_rules = std::sync::atomic::AtomicUsize::new(0);
     let guests_unseen = std::sync::atomic::AtomicUsize::new(0);
@@ -5285,6 +5288,7 @@ fn run_observed_within(
             (d, _) => d,
         };
         let content_digest = digest;
+        built_docs.lock().insert(*d);
         if let Some(entry) = partial {
             partials.lock().insert(*d, entry);
             partial_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -9068,6 +9072,10 @@ fn run_observed_within(
                 }
                 // And the documents the cone loaded and took back (decision 0145): their kept rows go.
                 owners.extend(withdrawn.iter().copied());
+                // And every document built this run, those whose rows of an export are none now: an unchanged file
+                // evaluated again (a partial hit whose cone derived a staged relation's reader again) that lost its
+                // rows names no owner in them, and its kept rows would stand (the wave0 tests).
+                owners.extend(built_docs.lock().iter().copied().filter(|d| *d < values));
                 let evaluated: BTreeSet<i64> = owners.into_iter().collect();
                 // The memo hits' documents: not evaluated, their rows the kept ones (`patch_owners`).
                 let hit_keys: rustc_hash::FxHashSet<i64> = kept_hits.values().map(|(_, key, _)| *key).collect();
