@@ -261,10 +261,10 @@ describe("ci.yml's Release pull request guard", () => {
   const steps = jobs.lint.steps;
   const guard = steps.find((step) => step.name === "Check the Release pull request carries the release-prep commit");
 
-  it("runs in lint after the core release notes check, only for the Release pull request from this repository", () => {
+  it("runs in lint after the core release notes check, only for the Release pull request from this repository, and only while RELEASE_PREP_GUARD is on", () => {
     expect(steps.indexOf(guard)).toBe(steps.findIndex((step) => step.name === "Check core's release notes") + 1);
     expect(guard.if).toBe(
-      "github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository",
+      "vars.RELEASE_PREP_GUARD == 'on' && github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository",
     );
   });
 
