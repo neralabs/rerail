@@ -267,8 +267,9 @@ fn the_boot_run_on_the_device_or_mixed_is_the_cpus() {
 
 /// AD-003's residency (R4): the boot run on a device in a memory domain of its own (replicas forced, as on a discrete
 /// card) finds what the CPU finds. Every block a launch reaches is placed in the device's memory as the launch reaches
-/// it (`Directory::place`), no flush or launch end brings one back, and what moves to the host is only what a host use
-/// names (`Directory::moved`): fewer bytes than the blocks the device holds.
+/// it (`Directory::place`), no flush or launch end brings one back, and what moves to the host is what the host's
+/// uses name (`Directory::moves_by_use`): an operation placed on the host, a host read, a freeze's length word. Each
+/// use is listed with its moves: the host reads AD-003's B steps remove.
 #[test]
 fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     use rerail_delta_exec::boot::cold_k_form;
@@ -281,10 +282,110 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let got = cold_k_form(&mut bench, &base("replicas")).unwrap_or_else(|e| panic!("{e}"));
     let ((placed, held), (moves, moved)) = (bench.dir.placings(), bench.dir.moved());
     eprintln!("replicas: {placed} placed ({held} bytes reserved); {moves} moves to the host, {moved} bytes");
+    let by = bench.dir.moves_by_use();
+    for (op, n, bytes) in &by {
+        eprintln!("  {op}: {n} moves, {bytes} bytes");
+    }
     assert!(got == want, "the K-form on replicas is the CPU's");
     assert!(placed > 0, "the device's launches placed their blocks in its memory");
     assert!(moves > 0, "the host's reads brought what they name");
     assert!(moved < held, "only what the host reads moves: {moved} bytes of {held}");
+    let (n, bytes) = by.iter().fold((0, 0), |(n, b), m| (n + m.1, b + m.2));
+    assert_eq!((n, bytes), (moves, moved), "every move is a host use's, named");
+    assert!(by.iter().all(|m| m.0 != "eviction"), "no budget, no eviction: {by:?}");
+    // Launches placed on the CPU or the device by a seed: each CPU launch brings what it reads or writes of what the
+    // device wrote (a read the bytes its block uses, a write all the copy holds), and the device's next launch sends
+    // what the CPU wrote.
+    for seed in 1..=2u64 {
+        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::discrete(1).expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
+        let got = cold_k_form(&mut bench, &base(&format!("mixed-{seed}"))).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let [cpu, dev] = bench.ops.mixed_launches().expect("a mixed runner");
+        eprintln!("replicas, mixed seed {seed}: {cpu} launches on the CPU, {dev} on the device; {:?} moves", bench.dir.moved());
+        assert!(cpu > 0 && dev > 0, "seed {seed}: launches on both");
+        assert!(got == want, "seed {seed}: a mixed run on replicas finds what the CPU finds");
+    }
+}
+
+/// AD-003's residency (R5) on the device: the boot run with every block made in the device's own memory, in the
+/// host's domain (`Gpu::in_device_memory`, `Directory::with_memory`: the managed path, as on NVIDIA's discrete cards
+/// on Linux) finds what the CPU finds, read in place by the host and the device, nothing moved by the directory.
+#[test]
+fn the_boot_run_in_the_devices_memory_is_the_cpus() {
+    use rerail_delta_exec::boot::cold_k_form;
+    use rerail_delta_exec::contract::Bench;
+    device();
+    let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-memory-{}-{name}", std::process::id()));
+    let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::in_device_memory().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut bench = Bench::on(on);
+    let got = cold_k_form(&mut bench, &base("memory")).unwrap_or_else(|e| panic!("{e}"));
+    let made = bench.dir.made_in_memory();
+    eprintln!("device memory: {made} blocks made there; moves {:?}", bench.dir.moved());
+    assert!(got == want, "the K-form in the device's memory is the CPU's");
+    assert!(made > 0, "the blocks were made in the device's memory");
+    assert_eq!((bench.dir.moved(), bench.dir.placings().0), ((0, 0), 0), "one copy, read in place: nothing placed or moved");
+}
+
+/// AD-003's R5 measurement, on the tests' device: the boot run three ways (the host's memory read in place, every
+/// block in the device's own memory, replicas in a domain of the device's own), each after one warm run: each one's
+/// time, and what each moved. Each finds what the CPU finds.
+#[test]
+fn the_boot_run_three_ways_measured() {
+    use rerail_delta_exec::boot::cold_k_form;
+    use rerail_delta_exec::contract::Bench;
+    device();
+    let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-3way-{}-{name}", std::process::id()));
+    let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
+    type Way = (&'static str, fn() -> Option<Gpu>);
+    let ways: [Way; 3] = [("host memory", Gpu::host), ("device memory", Gpu::in_device_memory), ("replicas", || Gpu::discrete(1))];
+    for (name, gpu) in ways {
+        let mut best = std::time::Duration::MAX;
+        // Its blocks in the device's memory, its copies placed (and their bytes), its moves (and theirs).
+        type Counts = (u64, (u64, u64), (u64, u64));
+        let mut last: Option<Counts> = None;
+        for round in 0..2 {
+            let mut bench = Bench::on(Runner::on(Box::new(gpu().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")));
+            let began = std::time::Instant::now();
+            let got = cold_k_form(&mut bench, &base(&format!("{name}-{round}"))).unwrap_or_else(|e| panic!("{name}: {e}"));
+            best = best.min(began.elapsed());
+            assert!(got == want, "{name}: the K-form is the CPU's");
+            last = Some((bench.dir.made_in_memory(), bench.dir.placings(), bench.dir.moved()));
+        }
+        let (made, (placed, held), (moves, moved)) = last.unwrap();
+        eprintln!("{name}: {:.1} ms; {made} blocks in device memory; {placed} copies placed ({held} bytes); {moves} moves to the host ({moved} bytes)", best.as_secs_f64() * 1e3);
+    }
+}
+
+/// AD-003's residency (R3b) on the device: a result word a device's launch wrote in its own memory comes back alone,
+/// 8 bytes, as a run's result code would; the rest of the block stays the device's.
+#[test]
+fn a_result_word_a_device_wrote_comes_back_alone() {
+    device();
+    let gpu = Gpu::discrete(1).expect("the tests' device");
+    let sig = square();
+    let mut reg = Registry::default();
+    let op = reg.declare(sig).unwrap();
+    reg.register_reference(Version::twin(op, "twin", SQUARE, sig.shape)).unwrap();
+    let ukl = Version { imp: Impl::Ukl { source: square_ukl(2), entry: "square" }, devices: EVERY_BACKEND, status: Status::Default, ..Version::twin(op, "square ukl", SQUARE, sig.shape) };
+    let case = |dir: &mut Directory| square_case(&gpu, dir);
+    let checked = reg.check_on(&ukl, &gpu, &case, &[Tiling::WHOLE]).unwrap();
+    reg.register(ukl, checked).unwrap();
+    let mut dir = Directory::default();
+    let c = square_case(&gpu, &mut dir);
+    Runner::of(reg).run_on(&dir, sig, &gpu, &c.slots, &[], Tiling::WHOLE).unwrap();
+    let out = c.slots[1];
+    assert!(dir.block(out).unwrap().is_host_stale(), "the written block stays in the device's memory");
+    assert_eq!(dir.moved(), (0, 0), "nothing came back at the launch's end");
+    let n = dir.read_range("a result", out, BODY_AT + 8, 8).unwrap();
+    assert_eq!(n.bytes(), &1000u64.to_le_bytes(), "the count the kernel wrote");
+    drop(n);
+    assert_eq!(dir.moved(), (1, 8), "the result word alone");
+    let v = (999i64 * 7919 % 5000) - 2500;
+    let last = dir.read_range("a value", out, BODY_AT + 16 + 999 * 8, 8).unwrap();
+    assert_eq!(last.bytes(), &(v * v).to_le_bytes(), "the last square, where the kernel wrote it");
+    drop(last);
+    assert_eq!(dir.moved(), (2, 16));
+    assert!(dir.block(out).unwrap().is_host_stale(), "the rest of the block is still the device's alone");
 }
 
 /// AD-003's R6 on the device: the boot run on replicas within a budget far below what it places (the copies least

@@ -565,6 +565,7 @@ fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
     let whole = dir.capacity(out);
     let l = dir.launch("on the host", &[(out, false)]).unwrap();
     assert_eq!(dir.moved(), (3, 16 + whole as u64));
+    assert_eq!(dir.moves_by_use(), vec![("a result", 1, 8), ("freeze", 1, 8), ("on the host", 1, whole as u64)], "each move by the host use that named it");
     drop(l);
     assert_eq!(dir.block(out).unwrap().bytes(BODY_AT + 8, BODY_AT + 16), &41u64.to_le_bytes());
     assert!(!dir.block(out).unwrap().is_host_stale());

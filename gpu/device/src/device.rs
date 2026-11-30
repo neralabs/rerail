@@ -1192,6 +1192,23 @@ impl MemoryKind {
     pub fn has_own_domain(self) -> bool {
         matches!(self, MemoryKind::Mapped | MemoryKind::Private)
     }
+
+    /// The kind of a CUDA or HIP device by its attributes (`CudaDevice::memory`): it reads the host's pageable memory
+    /// through the host's page tables (a GB10's); else its blocks are managed memory (NVIDIA's discrete cards on
+    /// Linux, `CONCURRENT_MANAGED_ACCESS`); else registered host memory is its at the host's address (pinned memory
+    /// read over the bus, beside its own); else it maps that memory elsewhere (HIP on Windows, 0440's HIP notes): no
+    /// coherent host access to read in place.
+    pub fn of_attributes(pageable: bool, managed: bool, host_pointer: bool) -> MemoryKind {
+        if pageable {
+            MemoryKind::Unified
+        } else if managed {
+            MemoryKind::Managed
+        } else if host_pointer {
+            MemoryKind::Mapped
+        } else {
+            MemoryKind::Private
+        }
+    }
 }
 
 /// `len` bytes of the device's own memory, which the host reads none of: a block's replica in the device's domain
@@ -1240,4 +1257,59 @@ pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &Buffer, length: usi
 /// The device seconds of every event awaited so far in this process.
 pub fn gpu_seconds_awaited() -> f64 {
     native::gpu_seconds_awaited() + cpu::gpu_seconds_awaited() + cl::gpu_seconds_awaited()
+}
+
+#[cfg(test)]
+mod memory_kind_tests {
+    use super::{Device, MemoryKind};
+
+    /// AD-003's residency (R2): a CUDA or HIP device's kind follows its attributes, each machine of the farm's as it
+    /// is (the GB10 reads pageable memory; the V100 on Linux has concurrent managed access; NVIDIA's cards on Windows
+    /// have neither, and read pinned memory at the host's address; HIP on Windows maps it elsewhere).
+    #[test]
+    fn a_cuda_or_hip_devices_kind_follows_its_attributes() {
+        use MemoryKind::*;
+        let gb10 = MemoryKind::of_attributes(true, false, true);
+        let v100_linux = MemoryKind::of_attributes(false, true, true);
+        let nvidia_windows = MemoryKind::of_attributes(false, false, true);
+        let hip_windows = MemoryKind::of_attributes(false, false, false);
+        assert_eq!([gb10, v100_linux, nvidia_windows, hip_windows], [Unified, Managed, Mapped, Private]);
+        assert_eq!([gb10, v100_linux, nvidia_windows, hip_windows].map(MemoryKind::has_own_domain), [false, false, true, true]);
+    }
+
+    /// AD-003's residency (R2): each backend this machine has reports its kind from the device's own attributes, and
+    /// takes the domain the kind calls for: the CPU device the host's memory; Apple's GPU its unified memory, with
+    /// its recommended working set its budget; an OpenCL device the host's when it reads host pages in place, else
+    /// replicas; a CUDA or HIP device by `of_attributes`, its free memory its budget.
+    #[test]
+    fn each_backend_reports_its_memory_kind() {
+        let cpu = &crate::shared::host().device;
+        assert_eq!((cpu.memory(), cpu.domain(), cpu.memory_budget()), (MemoryKind::Unified, 0, None));
+        #[cfg(target_os = "macos")]
+        if let Some(d) = metal::Device::system_default() {
+            let (unified, set) = (d.has_unified_memory(), d.recommended_max_working_set_size());
+            let dev = Device::Native(d);
+            assert_eq!(dev.memory(), if unified { MemoryKind::Unified } else { MemoryKind::Mapped });
+            if cfg!(target_arch = "aarch64") {
+                assert_eq!((dev.memory(), dev.domain()), (MemoryKind::Unified, 0), "Apple silicon's GPU shares the host's memory");
+            }
+            assert!(set > 0 && dev.memory_budget() == Some(set), "Metal's budget is its recommended working set");
+            eprintln!("Metal: {:?}, budget {set} bytes", dev.memory());
+        }
+        if let Ok(d) = crate::compute_kernel_opencl::ClDevice::open() {
+            let dev = Device::OpenCl(d);
+            let kind = dev.memory();
+            assert!(matches!(kind, MemoryKind::Unified | MemoryKind::Private), "OpenCL: {kind:?}");
+            assert_eq!(dev.domain(), u32::from(kind == MemoryKind::Private));
+            eprintln!("{}: {kind:?}", dev.name());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(d) = crate::compute_kernel_cuda::CudaDevice::system_default() {
+            let kind = d.memory();
+            let dev = Device::Native(d);
+            assert_eq!(dev.memory(), kind);
+            assert!(dev.memory_budget().is_some_and(|b| b > 0), "CUDA's or HIP's free memory");
+            eprintln!("{}: {kind:?}, budget {:?}", dev.name(), dev.memory_budget());
+        }
+    }
 }

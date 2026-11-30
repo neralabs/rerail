@@ -100,6 +100,9 @@ pub fn program_text(source: &str, group: u32) -> String {
 pub struct Gpu {
     shared: &'static Shared,
     domain: u32,
+    /// Whether its blocks are made in the device's own memory, which the host addresses too (`memory`): a managed
+    /// device's (the driver moves the pages), or any device's where `RERAIL_DEVICE_MEMORY=device` says so.
+    in_memory: bool,
     /// Its open batch (AD-001): the command a run's launches are queued into, shared with each launch bound on it.
     batch: Rc<RefCell<Option<Batch>>>,
 }
@@ -139,29 +142,38 @@ unsafe impl rerail_gpu::Pod for BatchP {}
 impl Gpu {
     /// The process's device in the host's memory domain (0): each block read where it lies.
     pub fn host() -> Option<Gpu> {
-        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, batch: Rc::default() })
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, in_memory: false, batch: Rc::default() })
     }
 
     /// The process's device, in the memory domain its memory calls for (AD-003's residency,
     /// `rerail_gpu::device::MemoryKind`): the host's (0) for unified and managed memory, each block read where it lies;
     /// one of its own (1) for a card with memory of its own, each block a replica there, born where its writer runs.
     /// `RERAIL_DEVICE_MEMORY=replicas` takes a domain of its own on any device (0440 step 10's gate: the replicas'
-    /// path checked on a unified device); `=host` the host's on any.
+    /// path checked on a unified device); `=host` the host's memory on any; `=device` the device's own memory, in the
+    /// host's domain, on any (the managed path, checked where there is no managed memory).
     pub fn new() -> Option<Gpu> {
         let shared = rerail_gpu::shared::get()?;
-        let own = match std::env::var("RERAIL_DEVICE_MEMORY").as_deref() {
-            Ok("replicas") => true,
-            Ok("host") => false,
-            _ => shared.device.memory().has_own_domain(),
+        let kind = shared.device.memory();
+        let (own, in_memory) = match std::env::var("RERAIL_DEVICE_MEMORY").as_deref() {
+            Ok("replicas") => (true, false),
+            Ok("host") => (false, false),
+            Ok("device") => (false, true),
+            _ => (kind.has_own_domain(), kind == rerail_gpu::device::MemoryKind::Managed),
         };
-        Some(Gpu { shared, domain: u32::from(own), batch: Rc::default() })
+        Some(Gpu { shared, domain: u32::from(own), in_memory, batch: Rc::default() })
+    }
+
+    /// The process's device in the host's domain, every block made in the device's own memory (`DeviceMemory`): the
+    /// managed path (R5) on any device, as a managed device takes it.
+    pub fn in_device_memory() -> Option<Gpu> {
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, in_memory: true, batch: Rc::default() })
     }
 
     /// The process's device in memory domain `domain` (1 and up) of its own: each block a kernel reads a replica there
     /// (`replicate`).
     pub fn discrete(domain: u32) -> Option<Gpu> {
         assert_ne!(domain, 0, "a device domain of its own (the host's is `host`)");
-        Some(Gpu { shared: rerail_gpu::shared::get()?, domain, batch: Rc::default() })
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain, in_memory: false, batch: Rc::default() })
     }
 
     /// Places block `id` in the device's domain: a copy of it in the device's memory (`region::DeviceCopy`), kept by
@@ -189,7 +201,7 @@ impl Kernels for Gpu {
     fn memory(&self) -> Option<rerail_delta_exec::dir::Slabs> {
         // Managed memory (the driver migrates its pages) in the host's domain; elsewhere a block is the host's own
         // memory (unified) or born in the device's as a replica (`replica`).
-        if self.domain != 0 || self.shared.device.memory() != rerail_gpu::device::MemoryKind::Managed {
+        if self.domain != 0 || !self.in_memory {
             return None;
         }
         let shared = self.shared;

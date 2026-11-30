@@ -23,10 +23,14 @@ copies and read its length from the host's bytes, and a host read of one word mo
 |---|---|---|
 | `Unified` | Apple's, a GB10's, an integrated GPU, the CPU device | the host's memory, read in place (domain 0) |
 | `Managed` | NVIDIA's discrete cards on Linux | the card's managed memory, which the host addresses and the driver migrates (domain 0) |
-| `Mapped` | a discrete card beside pinned host memory | a replica in the card's memory (domain 1) |
-| `Private` | a device with no coherent host access (an OpenCL driver's image) | a replica in its memory (domain 1) |
+| `Mapped` | a discrete card beside pinned host memory it reads at the host's address | a replica in the card's memory (domain 1) |
+| `Private` | a device with no coherent host access (an OpenCL driver's image; HIP on Windows, which maps registered memory elsewhere than the host's address) | a replica in its memory (domain 1) |
 
-`Gpu::new` takes the domain the kind calls for; `RERAIL_DEVICE_MEMORY=replicas` (or `host`) forces one. On a managed
+A CUDA or HIP device's kind is `MemoryKind::of_attributes(pageable, managed, host_pointer)`, the table of the farm's
+devices its test.
+
+`Gpu::new` takes the domain the kind calls for; `RERAIL_DEVICE_MEMORY=replicas`, `host` or `device` forces one path
+on any device (`device`: every block in the device's own memory, the managed path; `Gpu::in_device_memory`). On a managed
 device the directory makes every block in the device's memory (`Kernels::memory`, `Directory::with_memory`,
 `region::DeviceMemory`): one copy, read in place by both, which the driver moves (0353: the memory hierarchy).
 
@@ -40,7 +44,8 @@ a kernel writes anywhere within it, past the block's used bytes too (`order` app
 **Nothing comes back when a launch or a flush ends.** The two `sync_host` loops are gone. A host use brings what it
 names, at the moment it starts: a CPU-placed launch or a host read pins for the host (`Pins::Host`) and moves each
 block a device holds the latest of (`Directory::to_host`); a device's launch pins for the device (`Pins::Device`,
-`Pins::Queued`) and moves nothing. Each move is marked `// host point: a move` and counted (`Directory::moved`).
+`Pins::Queued`) and moves nothing. Each move is marked `// host point: a move` and counted (`Directory::moved`), by the host use that named it
+(`Directory::moves_by_use`).
 `engine-no-device-readback` is now a Steer rule at zero findings: a `sync_host` or `sync_host_range` with no mark is
 refused.
 
@@ -54,7 +59,11 @@ still needs the whole block. The validation mode's count is read this way (4 byt
 design took the length from the launch's meter, but the meter's front is the block's, and the freeze trims to the
 body's own length, which its writer leaves in that word), carries the
 open block's copies to the frozen block's region (`Region::carry`, `Region::adopt`; 0440: a frozen version's replicas
-are never invalidated), and freezes the block where it lies. A block frozen with its host bytes behind is a record: it
+are never invalidated), and freezes the block where it lies. A host read moves all the copy holds, as a write does: a block's own structures may lie past what its kernels
+claim (an operator's cache keeps its entries at its own cursor, past the block's used bytes), and the cache's host
+readers read them there. The region can hand a read the used bytes alone (`Region::try_begin_read_of`: a read pin
+of a block whose host bytes hold its used bytes is given those, and no more); the directory takes it once the cache's
+kernels claim their bytes. A block frozen with its host bytes behind is a record: it
 is not writable, and its header's stamp and page protection wait for the download that brings its bytes. A read in
 place of a block whose host bytes are behind panics (`Block::bytes`): a stale read is never silent. A kept block's
 file is the host's, so its bytes come back before it is frozen.
@@ -68,13 +77,27 @@ When no copy can go, the launch fails naming the budget: nothing falls back to t
 
 ## What it measures
 
-The boot run of l0 in a domain of its own on the M5 (Metal, replicas forced: `Gpu::discrete(1)`) finds what the CPU
-finds. 74 copies placed (252 MB of capacity); 40 moves to the host, 114 MB. Those moves are the host reads the B steps
-of AD-003 remove: each one gone is a move gone. Within a budget of 192 MB, 12 copies are evicted (115 MB), one move
-more, and it still finds what the CPU finds.
+The boot run of l0 on the M5's Metal, three ways, each finds what the CPU finds:
+
+| Path | Blocks | Moves to the host | Time (Relax, best of 2) |
+|---|---|---|---|
+| The host's memory, read in place (`Gpu::host`) | 0 in the device's memory | 0 | 57-295 ms |
+| The device's own memory (`Gpu::in_device_memory`: the managed path) | 96 made there | 0 | 98-136 ms |
+| Replicas (`Gpu::discrete(1)`) | 74 copies placed, 252 MB | 40, 114 MB | 159-189 ms |
+
+The times are Relax's, on a loaded machine, and moved by a factor of up to 5 from run to run: they rank nothing. The
+moves are the measure: each is a host read the B steps of AD-003 remove. By the use that named it: `atoms` 1 (102
+MB, the whole copy: the reason above), `read` 9 (10.6 MB), `digest` 1 (1.2 MB), `L1's runs` 8, `a parts block` 4,
+`freeze` 11 (88 bytes: the length words), and 6 more of one or two each. Within a budget of 192 MB, 12 copies are
+evicted (115 MB), one move more. With launches placed on the CPU or the device by a seed (2 seeds, 8 on the CPU and
+6 on the device each), replicas find what the CPU finds: 21 and 29 moves.
 
 ## Tests
 
+- `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on
+  Linux, NVIDIA's cards and HIP on Windows); each backend this machine has reports its kind and budget (the CPU's,
+  Metal's on the M5: unified, its recommended working set; OpenCL's).
+- `region::tests::a_host_read_needs_the_used_bytes_alone_and_a_write_the_whole_copy`.
 - `region::tests::a_range_comes_back_alone_and_a_freeze_keeps_the_device_copy`: a range moves alone, the rest stays
   behind, a read in place of stale bytes panics, a freeze carries the copy with nothing moved, the first download
   stamps the frozen header.
@@ -83,12 +106,17 @@ more, and it still finds what the CPU finds.
   nothing; a host launch brings the block once.
 - `op_tests::a_device_domains_copies_stay_within_its_budget`: the copy reached longest ago goes, an owner's version
   brought to the host first; with every copy kept, the placement fails naming the budget.
-- `delta_device::tests::the_boot_run_on_replicas_moves_only_what_the_host_reads` and
-  `the_boot_run_on_replicas_within_a_small_budget_is_the_cpus`: the above, on Metal.
+- `delta_device::tests::the_boot_run_on_replicas_moves_only_what_the_host_reads` (every move a host use's, named;
+  mixed runs too), `the_boot_run_on_replicas_within_a_small_budget_is_the_cpus`,
+  `the_boot_run_in_the_devices_memory_is_the_cpus`, `the_boot_run_three_ways_measured` and
+  `a_result_word_a_device_wrote_comes_back_alone` (a square's count and last value, 8 bytes each, from a Metal copy):
+  on Metal.
 
 ## Open
 
-- The managed path and the replicas on a discrete card (R5's measurement: the boot run pinned, managed and with
-  replicas, on the V100) are built and not measured: from 2026-11-30, validation is local Relax only.
+- The three ways on a discrete card (the V100: pinned, managed, replicas) are measured on the M5 only, where the
+  device's memory is the host's: the managed path's and the replicas' code ran there, CUDA's and HIP's attributes and
+  budget query did not run on a card.
+- A host read moves the whole copy until the cache's kernels claim the bytes they write (above).
 - Under Relax the CPU device's kernels write other facts than their twins at R1's tree too (`order`, `semi_change`;
   a bus error once): the device tests here run on Metal (`RERAIL_GPU=metal`).

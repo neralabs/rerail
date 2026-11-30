@@ -901,9 +901,6 @@ pub struct CudaDevice {
 }
 
 impl CudaDevice {
-    /// What its memory is to the host (`device::MemoryKind`): the host's own pages (a GB10's), managed memory the
-    /// driver migrates (NVIDIA's discrete cards on Linux), or pinned host memory read over the bus, beside the
-    /// card's own (every other discrete card).
     /// The bytes free in the card's memory now: what a device domain's copies may hold at most.
     pub fn free_memory(&self) -> Option<u64> {
         let a = self.current();
@@ -911,15 +908,12 @@ impl CudaDevice {
         ck(unsafe { (a.cu_mem_get_info)(&mut free, &mut total) }, "cuMemGetInfo").ok().map(|()| free as u64)
     }
 
+    /// What its memory is to the host (`device::MemoryKind`): the host's own pages (a GB10's), managed memory the
+    /// driver migrates (NVIDIA's discrete cards on Linux), pinned host memory read over the bus at the host's address
+    /// beside the card's own (every other discrete card), or neither: registered memory the device maps elsewhere
+    /// than the host's address (HIP on Windows, 0440's HIP notes), no coherent host access to read in place.
     pub fn memory(&self) -> crate::device::MemoryKind {
-        use crate::device::MemoryKind::*;
-        if self.pageable {
-            Unified
-        } else if self.managed {
-            Managed
-        } else {
-            Mapped
-        }
+        crate::device::MemoryKind::of_attributes(self.pageable, self.managed, self.host_pointer)
     }
 }
 

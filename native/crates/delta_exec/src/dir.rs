@@ -158,6 +158,10 @@ pub struct Directory {
     clock: Cell<u64>,
     /// The copies evicted past the budget, and their bytes (`evicted`).
     evictions: Cell<(u64, u64)>,
+    /// The moves to the host by the host use that named them (`moves_by_use`).
+    moves_by: RefCell<Vec<(&'static str, u64, u64)>>,
+    /// The blocks made in a device's memory (`made_in_memory`).
+    in_memory: Cell<u64>,
 }
 
 /// An open batch (AD-001): its device, the launches queued (in order) and every block they pin, and the checks of
@@ -237,7 +241,10 @@ impl Directory {
     /// (`with_memory`, a managed device's: AD-003's residency), else the host's.
     fn new_block(&self, kind: u32, bytes: usize) -> Block {
         match self.memory.as_ref().and_then(|m| m(bytes)) {
-            Some(back) => Block::over(kind, back),
+            Some(back) => {
+                self.in_memory.set(self.in_memory.get() + 1);
+                Block::over(kind, back)
+            }
             None => Block::anon(kind, bytes),
         }
     }
@@ -724,7 +731,7 @@ impl Directory {
             let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
             if b.is_host_stale() && b.is_file() {
                 // A kept block's file is the host's: its bytes come back whole.
-                self.to_host(id);
+                self.to_host("freeze", id);
             }
             let r = self.read_range("freeze", id, BODY_AT, 8)?;
             (u64::from_le_bytes(r.bytes().try_into().expect("8 bytes")) as usize).max(8)
@@ -843,7 +850,7 @@ impl Directory {
                 }
                 // host point: a move (an evicted copy that alone holds its block's latest version: 0440 §7.3)
                 let Ok(moved) = w.region().drop_copy(domain) else { continue };
-                self.count_move(moved);
+                self.count_move("eviction", moved);
                 if w.region().copy_domains().is_empty() {
                     *e.placed.borrow_mut() = None;
                 }
@@ -868,24 +875,51 @@ impl Directory {
 
     /// Brings block `id`'s latest bytes to the host for a host use of them (a CPU-placed launch, a host read): only a
     /// block whose host bytes are behind a device's copy moves, counted (`moved`).
-    fn to_host(&self, id: BlockId) {
-        if let Some(b) = self.block(id).filter(|b| b.is_host_stale()) {
-            // host point: a move (the runner placed a reader on the host; AD-003's residency)
-            let n = rerail_blocks::region::whole(&b).region().sync_host();
-            self.count_move(n);
+    /// A block a device holds the latest of comes back whole, all its copy holds, for a read too: a block's own
+    /// structures may lie past what its kernels claim (an operator's cache, its entries at its own cursor), and its
+    /// host readers read them there. Until those claim their bytes, its used bytes are not all a read reads.
+    fn to_host(&self, op: &'static str, id: BlockId) {
+        let Some(w) = self.entries.get(id.0 as usize).and_then(|e| e.placed.borrow().clone()) else { return };
+        // Nothing behind (a device's write still queued is the pin's to refuse): nothing moves.
+        if w.region().owner() == 0 {
+            return;
         }
+        // host point: a move (the runner placed a use on the host; AD-003's residency)
+        let n = w.region().sync_host();
+        self.count_move(op, n);
     }
 
-    fn count_move(&self, bytes: usize) {
+    /// A move of `bytes` to the host for host use `op`, counted in all and by the use that named it.
+    fn count_move(&self, op: &'static str, bytes: usize) {
         if bytes > 0 {
             let (n, b) = self.moved.get();
             self.moved.set((n + 1, b + bytes as u64));
+            let mut by = self.moves_by.borrow_mut();
+            match by.iter_mut().find(|m| m.0 == op) {
+                Some(m) => {
+                    m.1 += 1;
+                    m.2 += bytes as u64;
+                }
+                None => by.push((op, 1, bytes as u64)),
+            }
         }
     }
 
     /// The moves to the host so far, and their bytes (AD-003's residency: what reads on the host still cost).
     pub fn moved(&self) -> (u64, u64) {
         self.moved.get()
+    }
+
+    /// The moves to the host so far by the host use that named them (an operation placed on the host, a read, a
+    /// freeze's length word, an eviction), each its moves and bytes, in the order each first moved: the host reads the
+    /// B steps of AD-003 remove, one by one.
+    pub fn moves_by_use(&self) -> Vec<(&'static str, u64, u64)> {
+        self.moves_by.borrow().clone() // copy: not block data (counters)
+    }
+
+    /// The blocks made in a device's memory (`with_memory`) so far.
+    pub fn made_in_memory(&self) -> u64 {
+        self.in_memory.get()
     }
 
     /// Bytes `at..at + len` of block `id`, read on the host: only that range comes from a device that holds the
@@ -897,7 +931,7 @@ impl Directory {
         if b.is_host_stale() {
             // host point: a move (the range a host read names, alone)
             let n = rerail_blocks::region::whole(&b).region().sync_host_range(at, len);
-            self.count_move(n);
+            self.count_move(op, n);
         }
         rerail_blocks::region::pin_range(&b, op, at, len).map_err(|e| format!("{op}: {e}"))
     }
@@ -1093,7 +1127,7 @@ impl Directory {
         if how == Pins::Host {
             // A host use reads the host's bytes: a block a device holds the latest of comes back, counted.
             for &id in &all {
-                self.to_host(id);
+                self.to_host(op, id);
             }
         }
         // A device's pins are its uses' (`pin_block_queued`): its bytes need not be the host's.
