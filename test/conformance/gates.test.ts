@@ -149,6 +149,35 @@ describe("a gated tool-pack's rules", () => {
     expect(comment.startsWith(`${COMMENT_MARKER}\n## Conformance: `)).toBe(true);
     expect(comment).toContain("🟢 1 candidate ready to promote");
   });
+
+  it("score and judge a port written in .rerail as its JSON document, through the .rerail runner", async () => {
+    setUnits({ "asserts.py": { rules: ["EX101"] }, "clean.py": { rules: ["EX101"] } });
+    const json = await judge();
+    rmSync(join(pack, "rules", "assert-used.json"));
+    writeFileSync(join(pack, "rules", "assert-used.rerail"), [
+      '.policy "assert-used" revision 1',
+      '.description "Port of examplelint\'s EX101: every assert statement."',
+      ".language python",
+      ".mode steer",
+      '.scope include "**/*"',
+      '.violation EX101(at: node) code "EX101"',
+      '    "Replace this assert statement with an explicit check."',
+      'EX101(a) :- kind(a, "assert_statement").',
+      "",
+    ].join("\n"));
+    for (const [file, key] of [["conformance.json", "policy"], ["pack.json", "document"]] as const) {
+      const path = join(pack, file);
+      const read = JSON.parse(readFileSync(path, "utf8")) as { rules: Record<string, unknown>[] };
+      writeFileSync(path, JSON.stringify({ ...read, rules: read.rules.map(rule => (rule[key] === "rules/assert-used.json" ? { ...rule, [key]: "rules/assert-used.rerail" } : rule)) }));
+    }
+    const rerail = await judge();
+    const row = (report: typeof json.report) => report.rules.map(({ rule, source, tp, fp, fn, engineFailures }) => ({ rule, source, tp, fp, fn, engineFailures }));
+    expect(row(rerail.report)).toEqual(row(json.report));
+    expect(rerail.report.errors).toEqual([]);
+    expect(rerail.verdict.rules[0]).toMatchObject({ id: "assert-used", file: "packs/valid/rules/assert-used.rerail", pass: true, stoppedAt: null });
+    expect(rerail.verdict.rules[0]!.gates.loads.map(check => check.id)).toEqual(["reads", "identity", "current-contract", "in-scope"]);
+    expect(rerail.verdict.checks[0]).toMatchObject({ id: "bundled-load", ok: true });
+  });
 });
 
 describe("a pack's own rules (conformance.json own)", () => {

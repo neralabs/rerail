@@ -762,13 +762,21 @@ function catalogChecks(run: PackRun): Partial<Record<Check, CheckReport>> {
   return out;
 }
 
+/** The pack's tool-call rules (`sample.boundary: "tool-call"`), each with its `sample.source`: their examples are calls, not files. */
+function toolCallRules(run: PackRun): Map<string, string> {
+  return new Map(run.ids.flatMap(id => {
+    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(originalPath(run.layout, id)).sample;
+    return sample?.boundary === "tool-call" ? [[id, sample.source ?? ""] as const] : [];
+  }));
+}
+
 /** Every check --checks names, run on the pack. */
 async function runChecks(run: PackRun, notes: string[]): Promise<Partial<Record<Check, CheckReport>>> {
   const checks: Partial<Record<Check, CheckReport>> = {};
   const wants = (...names: Check[]): boolean => names.some(name => run.o.checks.includes(name));
   if (wants("conformance")) checks.conformance = await conformanceCheck(run);
   const needsCorpora = wants("messages", "fixes", "options");
-  const { corpora, incomplete } = needsCorpora ? packCorpora(run.pack, run.o.corpora, run.work, notes, new Map()) : { corpora: [], incomplete: {} };
+  const { corpora, incomplete } = needsCorpora ? packCorpora(run.pack, run.o.corpora, run.work, notes, toolCallRules(run)) : { corpora: [], incomplete: {} };
   const notCompared = Object.entries(incomplete).map(([corpus, why]) => `not compared on ${corpus}: ${why}`);
   if (wants("messages", "fixes")) {
     const rulesDirs = { original: writeRulesDir(run, "original", run.ids, join(run.work, "rules", "original")), translation: writeRulesDir(run, "translation", run.ids, join(run.work, "rules", "translation")) };
