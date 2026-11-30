@@ -3,7 +3,8 @@
 //! of `N` places, each lane's probe masked past its end. A claim's compare-and-swap is each lane's (no CPU has a
 //! vector one): its places come from the lanes' hashes.
 //!
-//! Each lane's result is `dedup_mark_held`'s, `dedup_claim_one`'s, `dedup_place`'s and `ix_key`'s for its row.
+//! Each lane's result is `dedup_held`'s, `dedup_claim_one`'s, `dedup_place`'s and `ix_key`'s for its row; the dedup's
+//! mark is its composition's (`dedup::mark`).
 
 use super::*;
 use crate::lanes as ln;
@@ -58,7 +59,7 @@ where
 }
 
 /// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, unmasked).
-struct Rows<const N: usize>
+pub(super) struct Rows<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
 {
@@ -70,7 +71,7 @@ impl<const N: usize> Rows<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
+    pub(super) unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
         let mut v = [I::splat(0); 16];
         let mut h = U::splat(KEY_SEED);
         for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
@@ -81,7 +82,7 @@ where
     }
 
     /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place.
-    unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
+    pub(super) unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
         let m = hb.add(d.h_at as usize) as *const u32;
         let rd = rel.wrapping_add(d.r_at as usize);
         let (mut at, mut go, mut held) = (self.h & sr(d.hmask), on, Mask::splat(false));
@@ -109,36 +110,9 @@ where
     }
 }
 
-/// Rows `x0..x1` of a dedup (all below its rows): each kept (1) where its place (its claim's, past the places) holds
-/// it, the least of its equal rows, and, less a relation's (`Dedup::seen`), the relation holds no equal row.
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn dedup_mark_lanes<const N: usize>(t: *const i64, p: *const u32, counts: *mut u32, rel: *const u8, hb: *const u8, d: &Dedup, x0: u32, x1: u32)
-where
-    LaneCount<N>: SupportedLaneCount,
-{
-    let mut x = x0;
-    while x < x1 {
-        let n = (x1 - x).min(N as u32);
-        let me = sr::<N>(x) + iota::<N>();
-        let mut a = [NONE; N];
-        core::ptr::copy_nonoverlapping(p.add((d.places + x) as usize), a.as_mut_ptr(), n as usize);
-        let at = Simd::from_array(a);
-        let on = at.simd_ne(sr(NONE));
-        // A lane with no place reads place 0, and is not kept.
-        let y = ln::gather32_ix(p.cast::<u8>(), on.select(at, sr(0)), 2);
-        let mut keep = on & y.simd_eq(me);
-        if d.seen != 0 && keep.any() {
-            keep &= !Rows::<N>::of(d, t, x, n).held(d, rel, hb, keep);
-        }
-        let c: [u32; N] = keep.select(sr(1), sr(0)).to_array();
-        core::ptr::copy_nonoverlapping(c.as_ptr(), counts.add(x as usize), n as usize);
-        x += n;
-    }
-}
-
-/// Rows `x0..x1` of a dedup (all below its rows) claim their places: each lane's compare-and-swap from its hash's
-/// place, as `dedup_claim_one`.
-pub(super) unsafe fn dedup_claim_lanes<const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, x0: u32, x1: u32)
+/// Rows `x0..x1` of a dedup (all below its rows) claim their places: each lane's claim (`M`'s) from its hash's place,
+/// as `dedup_claim_one`.
+pub(super) unsafe fn dedup_claim_lanes<M: super::dedup::Cells, const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, x0: u32, x1: u32)
 where
     LaneCount<N>: SupportedLaneCount,
 {
@@ -150,14 +124,14 @@ where
             let me = x + i as u32;
             let (mut a, mut ended) = (a0, NONE);
             for _ in 0..=mask {
-                let place = at(p.add(a as usize));
-                match place.compare_exchange(NONE, me, SeqCst, SeqCst) {
-                    Ok(_) => {
+                let place = p.add(a as usize);
+                match M::claim(place, me) {
+                    Ok(()) => {
                         ended = a;
                         break;
                     }
                     Err(seen) if same_row(d, t, seen, me) => {
-                        place.fetch_min(me, SeqCst);
+                        M::lower(place, me);
                         ended = a;
                         break;
                     }
@@ -185,7 +159,7 @@ where
         for (i, &a0) in at0.iter().enumerate().take(c as usize) {
             let mut a = a0;
             for _ in 0..=d.hmask {
-                if at(m.add(3 * a as usize)).compare_exchange(NONE, id + k + i as u32, SeqCst, SeqCst).is_ok() {
+                if <super::dedup::Shared as super::dedup::Cells>::claim(m.add(3 * a as usize), id + k + i as u32).is_ok() {
                     break;
                 }
                 a = (a + 1) & d.hmask;

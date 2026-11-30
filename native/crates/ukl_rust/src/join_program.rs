@@ -1741,6 +1741,7 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
 // ---- The stages' functions, a thread a binding (or a candidate row). ----
 
 /// The buffers an item's job reaches (`Job`, its words placed in the arena where its size script placed them).
+mod dedup;
 mod dedup_lanes;
 pub mod reads;
 mod stage_lanes;
@@ -2644,13 +2645,6 @@ unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn dedup_mark_range(t: *const i64, totals: *const u32, p: *const u32, counts: *mut u32, r: *const u8, hb: *const u8, d: &Dedup, x0: u32, x1: u32) {
-    let x1 = x1.min(d.cap.saturating_add(1));
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    fill_u32(counts, x0.max(n), x1, 0);
-    dedup_lanes::dedup_mark_lanes::<{ stage_lanes::LANES }>(t, p, counts, r, hb, d, x0.min(n), x1.min(n));
-}
 
 unsafe fn stage_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     let s = st.s;
@@ -2811,83 +2805,9 @@ unsafe fn head_row(mut k: u64, p: &HeadKeyP, o: *mut i64, ocap: u32, at: u32) {
     }
 }
 
-/// Rows `x0..x1`' keys at `eb` of the level's wide sort (`dedup_key_one`).
-unsafe fn dedup_key_range(t: *const i64, totals: *const u32, keys: *mut u64, d: &Dedup, p: &HeadKeyP, eb: u32, x0: u32, x1: u32) {
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    for x in x0..x1.min(n) {
-        *keys.add((eb + x) as usize) = head_key(t, d, p, x);
-    }
-}
 
-/// Sorted keys `t0..t1`: each kept where it is not the one before it, and its held bit (where it has a bitmap) is
-/// clear (`dedup_mark_sorted_one`).
-unsafe fn dedup_mark_sorted_range(totals: *const u32, keys: *const u64, counts: *mut u32, d: &Dedup, vc: *mut u8, eb: u32, t0: u32, t1: u32) {
-    let t1 = t1.min(d.cap.saturating_add(1));
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    fill_u32(counts, t0.max(n), t1, 0);
-    let k = keys.add(eb as usize);
-    match held_bits(d, vc) {
-        None => {
-            for s in t0..t1.min(n) {
-                *counts.add(s as usize) = u32::from(s == 0 || *k.add(s as usize) != *k.add(s as usize - 1));
-            }
-        }
-        Some((bits, mask)) => {
-            for s in t0..t1.min(n) {
-                let key = *k.add(s as usize);
-                let x = key & mask;
-                let held = (*bits.add((x >> 5) as usize) >> (x & 31)) & 1;
-                *counts.add(s as usize) = u32::from((s == 0 || key != *k.add(s as usize - 1)) && held == 0);
-            }
-        }
-    }
-}
 
-/// Sorted keys `t0..t1`' rows where they were kept, decoded from them, in their order, and each one's held bit set
-/// (`dedup_scatter_sorted_one`).
-#[allow(clippy::too_many_arguments)]
-unsafe fn dedup_scatter_sorted_range(totals: *mut u32, offsets: *const u32, o: *mut i64, d: &Dedup, vc: *mut u8, p: &HeadKeyP, keys: *const u64, eb: u32, t0: u32, t1: u32) {
-    let bits = held_bits(d, vc);
-    let o0 = *offsets;
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    if t0 == 0 && t1 > 0 {
-        *totals.add(d.out_slot as usize) = (*offsets.add(n as usize)).wrapping_sub(o0);
-    }
-    let k = keys.add(eb as usize);
-    for s in t0..t1.min(n) {
-        let at = (*offsets.add(s as usize)).wrapping_sub(o0);
-        if (*offsets.add(s as usize + 1)).wrapping_sub(o0) == at || at >= d.ocap {
-            continue;
-        }
-        let key = *k.add(s as usize);
-        head_row(key, p, o, d.ocap, at);
-        if let Some((bits, mask)) = bits {
-            let x = key & mask;
-            (*(bits.add((x >> 5) as usize) as *const AtomicU32)).fetch_or(1 << (x & 31), Ordering::Relaxed);
-        }
-    }
-}
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn dedup_scatter_range(t: *const i64, totals: *mut u32, offsets: *const u32, o: *mut i64, r: *const u8, hb: *mut u8, d: &Dedup, x0: u32, x1: u32) {
-    let o0 = *offsets;
-    // The rows they become (`Dedup::seen`): the relation's rows as the device holds them, and their places among the
-    // new ones (`Batch::append_live` writes them there).
-    let had = if d.seen == 1 { rows_len(r, d.r_rows_at) } else { 0 };
-    let n = (*totals.add(d.in_slot as usize)).min(d.cap);
-    if x0 == 0 && x1 > 0 {
-        *totals.add(d.out_slot as usize) = (*offsets.add(n as usize)).wrapping_sub(o0);
-    }
-    kept_runs(offsets, o0, x0, x1.min(n), |x, a, len| {
-        let len = below(a, len, d.ocap);
-        for c in 0..d.ncols.min(16) {
-            copy_col(colp(t, d.cols[c as usize], d.cap, x), colp_mut(o, c, d.ocap, a), len, false);
-        }
-        if d.seen == 1 {
-            dedup_lanes::dedup_place_lanes::<{ stage_lanes::LANES }>(t, hb, d, x, len, had + a);
-        }
-    });
-}
 
 /// A stage's map of its bindings' columns: each bind's column over the range, a document's high words 2 a step.
 unsafe fn stage_map_range(s: &Stage, bb: *mut i64, totals: *const u32, t0: u32, t1: u32) {
@@ -4231,40 +4151,18 @@ impl Prog {
             PK_IX_PLACE => ix_place_range(b.l as *const u8, j.vc as *const u32, j.counters, &*(j.p as *const IxP), b.eb, t0, t1),
             PK_IX_OFFS => ix_offs_range(b.l as *const u8, b.v as *const u32, j.a, &*(j.p as *const IxP), b.kb, b.eb, t0, t1),
             PK_IX_MARK => ix_mark_range(b.l as *const u8, b.v as *const u32, j.a, j.counters, j.o as *const u32, &*(j.p as *const IxP), far(j.rf, b.l), b.kb, b.eb, t0, t1),
-            // Threads [t0, t1) clear places 4 t0 to 4 t1, within those the rows use (`dedup_mask`).
-            PK_DEDUP_CLEAR => {
-                let end = dedup_mask(j.totals, &*j.dd) as u64 + 1;
-                let (a, z) = ((4 * t0 as u64).min(end) as u32, (4 * t1 as u64).min(end) as u32);
-                fill_u32(b.h, a, z, NONE)
+            // A set's dedup (`dedup`): its composition, by its words. A sorted one's `h` is its wide sort's region.
+            PK_DEDUP_CLEAR | PK_DEDUP_CLAIM | PK_DEDUP_KEY | PK_DEDUP_MARK | PK_DEDUP_SCATTER => {
+                let cx = dedup::Cx { d: &*j.dd, t: b.l, totals: j.totals, h: b.h, c: b.c, o: b.o, rel: j.s_, vc: j.vc, key: j.p, eb: b.eb };
+                dedup::phase(kind, &cx, t0, t1)
             }
             PK_MAP => stage_map_range(&*j.s, b.o, j.totals, t0, t1),
-            PK_DEDUP_CLAIM => {
-                let d = &*j.dd;
-                let n = (*j.totals.add(d.in_slot as usize)).min(d.cap);
-                dedup_lanes::dedup_claim_lanes::<{ stage_lanes::LANES }>(b.l, b.h, d, dedup_mask(j.totals, d), t0.min(n), t1.min(n))
-            }
             PK_STAGE_COUNT => stage_count_range(&stage(j.s), j, b, t0, t1),
             PK_SCAN_COUNT => scan_count_range(&stage(j.s), j, b, t0, t1),
             PK_WITNESS_COUNT => witness_count_range(&stage(j.s), j, b, t0, t1),
-            // A sorted dedup's (t58 increment A): `h` its keys in, `w[0]` its places in; `w[1]`, `w[2]` its keys and
-            // places sorted.
-            PK_DEDUP_KEY => {
-                let p = &*(j.p as *const HeadKeyP);
-                dedup_key_range(b.l, j.totals, wide_at(b.h, p.total).keys[0], &*j.dd, p, b.eb, t0, t1)
-            }
-            PK_DEDUP_MARK if (*j.dd).sorted != 0 => {
-                let p = &*(j.p as *const HeadKeyP);
-                dedup_mark_sorted_range(j.totals, wide_at(b.h, p.total).keys[p.odd as usize], b.c, &*j.dd, j.vc, b.eb, t0, t1)
-            }
-            PK_DEDUP_MARK => dedup_mark_range(b.l, j.totals, b.h, b.c, j.s_, j.vc, &*j.dd, t0, t1),
             PK_STAGE_SCATTER => stage_scatter_range(&stage(j.ws), j, b, t0, t1),
             PK_SCAN_SCATTER => scan_scatter_range(&stage(j.s), j, b, t0, t1),
             PK_ROW_SCATTER => row_scatter_range(&stage(j.s), j, b, t0, t1),
-            PK_DEDUP_SCATTER if (*j.dd).sorted != 0 => {
-                let p = &*(j.p as *const HeadKeyP);
-                dedup_scatter_sorted_range(j.totals, b.c, b.o, &*j.dd, j.vc, p, wide_at(b.h, p.total).keys[p.odd as usize], b.eb, t0, t1)
-            }
-            PK_DEDUP_SCATTER => dedup_scatter_range(b.l, j.totals, b.c, b.o, j.s_, j.vc, &*j.dd, t0, t1),
             PK_LAT_HCLEAR => lat_hclear_range(j.vc, lat(), t0, t1),
             // A program's tail's growth of a map that did not grow (`omask` all ones, `Batch::lattice_tail`): no
             // thread has a place to move, so the range is skipped whole rather than thread by thread.
