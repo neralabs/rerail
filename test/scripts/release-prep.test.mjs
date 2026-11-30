@@ -1,12 +1,15 @@
 // scripts/release/prep/rules.mjs: the rules the release-prep run decides by (docs/release.md, "Release-prep pull
 // request"): the watermark in the prep PR's description, the merged pull requests since it, whether a run has work,
 // and the paths and package.json keys the agent may edit. scripts/release/prep/plan.mjs and push.mjs: the decisions the
-// plan and push steps make.
+// plan and push steps make. scripts/release/prep/edits.mjs: the edit set that reproduces the agent's commit on a
+// rebuilt Release pull request.
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
+import { applyEdits, deriveEdits, editSetDigest } from "../../scripts/release/prep/edits.mjs";
 import { planRun } from "../../scripts/release/prep/plan.mjs";
 import { changedEntries, commitMessage, conflictBody, prepBody, PUSH_REFSPEC, pushPlan, refusedBody, rejectedAsBehind, reviewerRemovalFields, staleBody, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { mergedPullRequests, packageJsonRefusal, PREP_BRANCH, prepPathRefusal, prepTitle, readStableMark, readWatermark, RELEASE_BRANCH, runKind, withStableMark, withWatermark } from "../../scripts/release/prep/rules.mjs";
@@ -365,5 +368,200 @@ describe("rejectedAsBehind", () => {
   it("is false when the remote refused the push for another reason", () => {
     expect(rejectedAsBehind(" ! [remote rejected] HEAD -> release-prep/main (protected branch hook declined)")).toBe(false);
     expect(rejectedAsBehind("fatal: could not read from remote repository")).toBe(false);
+  });
+});
+
+/** A file reader over `files` (path to text), null for a path it does not hold. */
+const reader = (files) => (path) => files[path] ?? null;
+
+/** Derives the edits that turn `before` into `after` and checks that applying them gives `after` exactly, none stale. */
+function roundTrip(before, after, paths = Object.keys({ ...before, ...after })) {
+  const edits = deriveEdits(reader(before), reader(after), paths);
+  const { files, applied, stale } = applyEdits(reader(before), edits);
+  expect(stale).toEqual([]);
+  expect(applied).toHaveLength(edits.length);
+  for (const path of paths) expect(files.has(path) ? files.get(path) : reader(before)(path)).toBe(reader(after)(path));
+  return edits;
+}
+
+// The 0.2.2 section of the real CHANGELOG.md, as a Release commit writes it (no lead), and as the agent leaves it.
+const REAL_SECTION = changelogSection(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../CHANGELOG.md"), "utf8"), "0.2.2");
+const REAL_LEAD = changelogLead(REAL_SECTION);
+const REAL_ENTRIES = REAL_SECTION.slice(REAL_SECTION.indexOf("### "));
+const REAL_BULLETS = REAL_ENTRIES.split("\n").filter((line) => line.startsWith("- "));
+const releaseCommit = (date, entries = REAL_ENTRIES) => `# Changelog\n\n## 0.2.2 (${date})\n\n${entries}\n\n## 0.2.1 (2026-11-24)\n\n- An older entry.\n`;
+const EDITED_BULLETS = [REAL_BULLETS[0].replace("Rule packs can give", "A rule pack can give"), `${REAL_BULLETS[6]} Edited.`];
+const withAgentEdits = (text, lead = `${REAL_LEAD}\n\n`) =>
+  text
+    .replace("## 0.2.2 (2026-11-25)\n\n", (heading) => `${heading}${lead}`)
+    .replace(REAL_BULLETS[0], () => EDITED_BULLETS[0])
+    .replace(REAL_BULLETS[6], () => EDITED_BULLETS[1]);
+
+describe("applyEdits", () => {
+  it("replaces text that occurs once, and returns only the files whose content changed", () => {
+    const { files, applied, stale } = applyEdits(reader({ "a.md": "one\ntwo\n", "b.md": "same\n" }), [
+      { path: "a.md", old: "two", new: "2" },
+      { path: "b.md", old: "same", new: "same" },
+    ]);
+    expect([...files]).toEqual([["a.md", "one\n2\n"]]);
+    expect(applied).toHaveLength(2);
+    expect(stale).toEqual([]);
+  });
+
+  it("applies edits in order, a later one seeing an earlier one's text", () => {
+    const edits = [{ path: "a.md", old: "one", new: "uno" }, { path: "a.md", old: "uno\n", new: "uno\ndos\n" }];
+    expect(applyEdits(reader({ "a.md": "one\n" }), edits).files.get("a.md")).toBe("uno\ndos\n");
+  });
+
+  it("skips and reports an edit that does not apply, and applies the rest", () => {
+    const edits = [
+      { path: "a.md", old: "absent", new: "x" },
+      { path: "a.md", old: "aa", new: "x" },
+      { path: "gone.md", old: "a", new: "b" },
+      { path: "gone.md", delete: true },
+      { path: "a.md", create: "new\n" },
+      { path: "a.md", old: "", new: "x" },
+      { path: "a.md", old: "end" },
+      { path: "a.md", old: "end", new: "fin" },
+    ];
+    const { files, applied, stale } = applyEdits(reader({ "a.md": "aaa end\n" }), edits);
+    expect(stale).toEqual(edits.slice(0, 7));
+    expect(applied).toEqual([edits[7]]);
+    expect(files.get("a.md")).toBe("aaa fin\n");
+  });
+
+  it("creates and deletes files, leaving out a file that ends as it was", () => {
+    const edits = [
+      { path: "new.md", create: "fresh\n" },
+      { path: "old.md", delete: true },
+      { path: "tmp.md", create: "x" },
+      { path: "tmp.md", delete: true },
+      { path: "a.md", old: "a", new: "b" },
+      { path: "a.md", old: "b", new: "a" },
+    ];
+    const { files, stale } = applyEdits(reader({ "old.md": "x\n", "a.md": "a" }), edits);
+    expect(stale).toEqual([]);
+    expect([...files]).toEqual([["new.md", "fresh\n"], ["old.md", null]]);
+  });
+
+  it("writes the new text as it is, replacement patterns included", () => {
+    expect(applyEdits(reader({ "a.md": "x" }), [{ path: "a.md", old: "x", new: "$& $1 $$" }]).files.get("a.md")).toBe("$& $1 $$");
+  });
+
+  it("sets the lead of CHANGELOG.md's first section whatever its heading says", () => {
+    const text = "# Changelog\n\n## 0.2.3 (2026-12-01)\n\nOld lead.\n\n### Added\n\n- x\n\n## 0.2.2 (2026-11-25)\n\nOlder lead.\n";
+    const changed = applyEdits(reader({ "CHANGELOG.md": text }), [{ lead: "New lead.\n\nSecond paragraph." }]).files.get("CHANGELOG.md");
+    expect(changed).toBe(text.replace("Old lead.", "New lead.\n\nSecond paragraph."));
+    expect(changelogLead(firstChangelogSection(changed).body)).toBe("New lead.\n\nSecond paragraph.");
+  });
+
+  it("adds a lead to a section that opens with its entries, and an empty lead removes it", () => {
+    const bare = "## 0.2.3 (2026-12-01)\n\n### Added\n\n- x\n";
+    const led = "## 0.2.3 (2026-12-01)\n\nThe lead.\n\n### Added\n\n- x\n";
+    expect(applyEdits(reader({ "CHANGELOG.md": bare }), [{ lead: "The lead." }]).files.get("CHANGELOG.md")).toBe(led);
+    expect(applyEdits(reader({ "CHANGELOG.md": led }), [{ lead: "" }]).files.get("CHANGELOG.md")).toBe(bare);
+    expect(applyEdits(reader({ "CHANGELOG.md": "## 0.2.3 (2026-12-01)\n- x\n" }), [{ lead: "L" }]).files.get("CHANGELOG.md")).toBe("## 0.2.3 (2026-12-01)\n\nL\n\n- x\n");
+  });
+
+  it("sets the lead of a section with no entries, leaving the next section alone", () => {
+    expect(applyEdits(reader({ "CHANGELOG.md": "## Unreleased\n" }), [{ lead: "L" }]).files.get("CHANGELOG.md")).toBe("## Unreleased\n\nL\n");
+    const text = "## 0.2.3 (2026-12-01)\n\nOld.\n\n## 0.2.2 (2026-11-25)\n\nKept.\n\n- y\n";
+    expect(applyEdits(reader({ "CHANGELOG.md": text }), [{ lead: "New." }]).files.get("CHANGELOG.md")).toBe(text.replace("Old.", "New."));
+  });
+
+  it("finds a lead stale with no CHANGELOG.md or no section in it", () => {
+    expect(applyEdits(reader({}), [{ lead: "L" }]).stale).toEqual([{ lead: "L" }]);
+    expect(applyEdits(reader({ "CHANGELOG.md": "# Changelog\n" }), [{ lead: "L" }]).stale).toEqual([{ lead: "L" }]);
+  });
+
+  it("finds an edit of no known shape stale", () => {
+    const edits = [{ path: "a.md" }, { path: "a.md", create: 3 }, { old: "a", new: "b" }, null];
+    expect(applyEdits(reader({ "a.md": "a" }), edits).stale).toEqual(edits);
+  });
+});
+
+describe("deriveEdits", () => {
+  it("round-trips a real CHANGELOG section given a lead and two bullet edits, as a lead and one bullet line each", () => {
+    const before = releaseCommit("2026-11-25");
+    const edits = roundTrip({ "CHANGELOG.md": before }, { "CHANGELOG.md": withAgentEdits(before) });
+    expect(edits).toEqual([
+      { lead: REAL_LEAD },
+      { path: "CHANGELOG.md", old: `${REAL_BULLETS[0]}\n`, new: `${EDITED_BULLETS[0]}\n` },
+      { path: "CHANGELOG.md", old: `${REAL_BULLETS[6]}\n`, new: `${EDITED_BULLETS[1]}\n` },
+    ]);
+  });
+
+  it("keeps the lead and the edits applying after a rebuild with a new heading date and an unrelated entry", () => {
+    const before = releaseCommit("2026-11-25");
+    const edits = deriveEdits(reader({ "CHANGELOG.md": before }), reader({ "CHANGELOG.md": withAgentEdits(before) }), ["CHANGELOG.md"]);
+    const rebuilt = releaseCommit("2026-11-30", `${REAL_ENTRIES}\n- An entry merged since.`);
+    const { files, stale } = applyEdits(reader({ "CHANGELOG.md": rebuilt }), edits);
+    expect(stale).toEqual([]);
+    const text = files.get("CHANGELOG.md");
+    expect(firstChangelogSection(text).heading).toBe("0.2.2 (2026-11-30)");
+    expect(changelogLead(firstChangelogSection(text).body)).toBe(REAL_LEAD);
+    expect(text).toContain(EDITED_BULLETS[0]);
+    expect(text).toContain(EDITED_BULLETS[1]);
+    expect(text).toContain("- An entry merged since.");
+  });
+
+  it("finds an edit stale when a later change rewrote its anchor, and applies the rest", () => {
+    const before = releaseCommit("2026-11-25");
+    const edits = deriveEdits(reader({ "CHANGELOG.md": before }), reader({ "CHANGELOG.md": withAgentEdits(before) }), ["CHANGELOG.md"]);
+    const rebuilt = before.replace(REAL_BULLETS[6], () => "- The entry, rewritten on main.");
+    const { files, applied, stale } = applyEdits(reader({ "CHANGELOG.md": rebuilt }), edits);
+    expect(stale).toEqual([edits[2]]);
+    expect(applied).toEqual(edits.slice(0, 2));
+    expect(files.get("CHANGELOG.md")).toContain(EDITED_BULLETS[0]);
+    expect(changelogLead(firstChangelogSection(files.get("CHANGELOG.md")).body)).toBe(REAL_LEAD);
+  });
+
+  it("round-trips a lead spaced unlike the lead edit writes it, and a lead removed", () => {
+    const before = releaseCommit("2026-11-25");
+    roundTrip({ "CHANGELOG.md": before }, { "CHANGELOG.md": withAgentEdits(before, `\n${REAL_LEAD}\n\n\n`) });
+    const led = withAgentEdits(before);
+    expect(roundTrip({ "CHANGELOG.md": led }, { "CHANGELOG.md": before })[0]).toEqual({ lead: "" });
+  });
+
+  it("anchors an insertion on the adjacent unchanged line", () => {
+    const edits = roundTrip({ "docs/a.md": "# T\n\nalpha\nbeta\n" }, { "docs/a.md": "# T\n\nalpha\nnew\nbeta\n" });
+    expect(edits).toEqual([{ path: "docs/a.md", old: "alpha\n", new: "alpha\nnew\n" }]);
+  });
+
+  it("anchors an insertion between identical lines on enough lines to be unique", () => {
+    const edits = roundTrip({ "docs/a.md": "x\n---\n---\ny\n" }, { "docs/a.md": "x\n---\nmid\n---\ny\n" });
+    expect(edits).toEqual([{ path: "docs/a.md", old: "x\n---\n", new: "x\n---\nmid\n" }]);
+  });
+
+  it("anchors each edit on the text as the edits before it leave it", () => {
+    roundTrip({ "docs/a.md": "- a\n- b\n- a\n- c\n" }, { "docs/a.md": "- a\n- b2\n- a\n- c2\n- a\n" });
+    roundTrip({ "docs/a.md": "x\nx\nx\nx\n" }, { "docs/a.md": "x\ny\nx\nx\ny\nx\n" });
+  });
+
+  it("round-trips a created file and a deleted one", () => {
+    const edits = roundTrip({ "docs/old.md": "gone\n", "docs/kept.md": "same\n" }, { "docs/new.md": "made\n", "docs/kept.md": "same\n" }, ["docs/old.md", "docs/new.md", "docs/kept.md"]);
+    expect(edits).toEqual([{ path: "docs/old.md", delete: true }, { path: "docs/new.md", create: "made\n" }]);
+  });
+
+  it("round-trips a trailing newline added or removed, and an empty file filled or emptied", () => {
+    roundTrip({ "docs/a.md": "one\ntwo" }, { "docs/a.md": "one\ntwo\n" });
+    roundTrip({ "docs/a.md": "two\ntwo\n" }, { "docs/a.md": "two\ntwo" });
+    roundTrip({ "docs/a.md": "" }, { "docs/a.md": "text\n" });
+    roundTrip({ "docs/a.md": "text\n" }, { "docs/a.md": "" });
+  });
+
+  it("derives nothing for a path that did not change", () => {
+    expect(deriveEdits(reader({ "a.md": "x" }), reader({ "a.md": "x" }), ["a.md", "absent.md"])).toEqual([]);
+  });
+});
+
+describe("editSetDigest", () => {
+  it("is the same whatever order an edit's keys are in, and changes with the edits' order", () => {
+    const one = { path: "a.md", old: "x", new: "y" };
+    const two = { lead: "L" };
+    expect(editSetDigest([one, two])).toMatch(/^[0-9a-f]{64}$/u);
+    expect(editSetDigest([{ new: "y", old: "x", path: "a.md" }, two])).toBe(editSetDigest([one, two]));
+    expect(editSetDigest([two, one])).not.toBe(editSetDigest([one, two]));
+    expect(editSetDigest({ b: [1, { d: 2, c: 3 }], a: null })).toBe(editSetDigest({ a: null, b: [1, { c: 3, d: 2 }] }));
   });
 });
