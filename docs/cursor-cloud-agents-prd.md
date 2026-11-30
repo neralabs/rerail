@@ -338,7 +338,9 @@ who follows it (docs/release.md).
    `cursor-cloud.json` marker), `stop` answers with the held steers as Cursor's `followup_message`, whether or not the
    missed-steer digest experiment is on, up to the same follow-up bound (`CURSOR_FOLLOWUP_LOOP_LIMIT`). Each steer
    goes out once: one given at `stop` doesn't come again at the next `postToolUse`, and one given at a `postToolUse`
-   doesn't come again at `stop`. A person's machine is unchanged: there `stop` carries steers only with the digest on.
+   doesn't come again at `stop`. A run the person aborted, or one that failed (`status` other than `completed`), gets
+   no follow-up, since Cursor submits it as the person's next message and would start the agent again: its steers wait
+   for the next `postToolUse`. A person's machine is unchanged: there `stop` carries steers only with the digest on.
    What stays open is the cold start itself (CC-8): `stop` carries only what the checker has found by then.
 
 ## Issue log

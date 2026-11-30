@@ -218,6 +218,21 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     expect(await handleCursorEvent(run.stop, daemonLoop(), storage, undefined, true)).toEqual({});
   });
 
+  it("follows no run the person aborted, or that failed, up: its steers wait for the next tool result", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("aborted-session", root);
+    await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
+    await handleCursorEvent(run.result, daemonLoop(), storage, undefined, true);
+    for (const status of ["aborted", "error"]) {
+      const ended = { ...run.stop, status };
+      expect(await handleCursorEvent(ended, daemonLoop({ "turn-end": [steer("aborted-session", `Remove print (${status}).`)] }), storage, undefined, true)).toEqual({});
+    }
+    const next = String((await handleCursorEvent(run.nextResult, daemonLoop(), storage, undefined, true)).additional_context);
+    expect(next).toContain("Remove print (aborted).");
+    expect(next).toContain("Remove print (error).");
+  });
+
   it("keeps a person's machine as it was: the end of the run carries no held steer without the missed-steer digest", async () => {
     const root = await temporaryDirectory({ started: false });
     const storage = join(root, "sessions");
