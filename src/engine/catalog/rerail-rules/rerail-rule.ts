@@ -1,5 +1,6 @@
 /**
- * A pack rule written in `.rerail` (docs/pack-format.md, "Rules written in .rerail"): the file is the rule. The engine
+ * A rule written in `.rerail` (docs/pack-format.md, "Rules written in .rerail"): a pack's, one created by you
+ * (`created-rerail-rule.ts`) or a worktree's own (`worktree-pack.ts`). The file is the rule. The engine
  * reads it with every file it includes and states what it says (`describeRerailRules`): its id and revision, mode,
  * description, language, scope and violation codes, none of which `pack.json` restates. Such a rule runs through the
  * `.rerail` runner (`src/engine/rr/`), never through the JSON engine, and takes no options.
@@ -28,7 +29,7 @@ export interface RerailScope {
 }
 
 export interface RerailRule {
-  /** The file's `.policy` id, which is also its file name in the pack. */
+  /** The file's `.policy` id, which is also its file name in a pack. */
   readonly id: string;
   readonly revision: number;
   /** The mode the file's `.mode` names; an effective rule carries the mode its settings give it instead. */
@@ -40,7 +41,7 @@ export interface RerailRule {
   readonly codes: readonly string[];
   /** The file's text. */
   readonly source: string;
-  /** The absolute path of the installed file. */
+  /** The absolute path of the file the engine read: in an installed pack, under `created-rules/`, or in a worktree's `.rerail/rules/`. */
   readonly path: string;
   /** The SHA-256 (hex) of the file's bytes as the engine read them. */
   readonly sha256: string;
@@ -58,7 +59,7 @@ export type RerailDescriber = (paths: readonly string[]) => readonly RrDescripti
 export const describeRerailRules: RerailDescriber = paths => (paths.length === 0 ? [] : describeRerailPoliciesSync([...paths]));
 
 /**
- * Why a `.rerail` rule cannot be one of a pack's rules yet, or undefined: what a finding of it carries or where it
+ * Why a `.rerail` rule cannot run yet, in a pack or outside one, or undefined: what a finding of it carries or where it
  * reads must be something the product runs. `entryMode` is the mode `pack.json` starts it in, when it names one.
  */
 export function unsupportedRerailRule(described: RerailDescription, entryMode: RuleMode | undefined): string | undefined {

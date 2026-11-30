@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, type Dirent } from "node:fs";
 import { opendir, readFile, stat } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
 import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
@@ -35,12 +35,17 @@ import { CODE_RULE_FORMAT, codeRuleSchema, type CodeRule } from "../engine/code-
 import { ConversationRuleRegistry } from "../engine/catalog/registry.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { folderContains, normalizeFolder, type CheckoutContext, type EffectiveRule, type LibraryRule, type RuleCatalog } from "../engine/catalog/repository-model.js";
-import type { JsonRuleDocument } from "../engine/catalog/rule-store.js";
-import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import type { JsonRuleDocument, RuleDocument } from "../engine/catalog/rule-store.js";
+import { describeRerailRules, RERAIL_DOCUMENT_EXTENSION, type RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import {
+  createdRulesDirectory, ownRerailFiles, policyIdOf, readCreatedRerailRule, storedRerailRuleOf, withPolicyId,
+} from "../engine/catalog/rerail-rules/created-rerail-rule.js";
+import type { RrDescription } from "../engine/rr/rr-runner.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
 import { checkoutStatus, followsGitignore, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { addAttachment, listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
+import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
 import {
   copyLibraryRuleToLibrary,
   copyRerailRuleToLibrary,
@@ -48,17 +53,19 @@ import {
   libraryHoldsId,
   libraryRuleFolders,
   libraryRuleRepositories,
+  libraryRuleDigest,
   rerailRuleCopiesIn,
   rerailRuleFolders,
-  upsertLibraryRule,
+  storeLibraryRule,
   validateLibraryDocument,
   type CopiedRule,
+  type RerailEdit,
 } from "../engine/catalog/rule-library.js";
 import { isApproved, ruleSubject } from "../engine/catalog/rule-approval.js";
 import { parseConversationRule, ruleTitleSchema, sampleSourceSchema, SAMPLE_BOUNDARIES, untitledRuleRefusal, type ConversationRule } from "../engine/catalog/rule-schema.js";
 import { readRulesDashboard } from "../presentation/session-presentation.js";
 import { deniedByPathBoundary } from "../engine/path-boundary.js";
-import { ruleDocumentDigest, stableJsonText } from "../engine/stable-json.js";
+import { stableJsonText } from "../engine/stable-json.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import type { CodeRuleSourceLanguage } from "../engine/code-rule/code-rule.js";
 import { UNLISTED_TEXT_LANGUAGE } from "../engine/code-rule/code-rule-languages.js";
@@ -490,7 +497,7 @@ function draftPlacement(draft: RuleDraft, root: string, session: AgentSession | 
       const ruleCatalog = listedRuleCatalog();
       if (ruleCatalog.documents.has(id)) {
         const folders = rerailRuleFolders(database, ruleCatalog, checkout.repositoryKey, id);
-        return { folders, refusal: copyRefusal(database, ruleCatalog, checkout, draft), unread: undefined };
+        return { folders, refusal: copyRefusal(database, ruleCatalog, checkout, id, draft.folder), unread: undefined };
       }
     }
     // In the order `rules add` refuses: a copy made for another repository first, then an agent's edit of an approved rule.
@@ -735,6 +742,8 @@ export interface AddedRule {
   mode: RuleMode;
   /** Whether the rule's content is approved, so it steers; otherwise it runs in Log until `rerail rules approve`. */
   approved: boolean;
+  /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
+  notes: readonly string[];
 }
 
 function libraryWriteError(error: unknown, ruleId: string): RuleDraftError {
@@ -762,27 +771,25 @@ function placeText(name: string, folder: string): string {
  * checkout's repository already has a copy of the rule (that copy is the one to change), or the original is not
  * added there. `rules test` reports the same.
  */
-function copyRefusal(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, draft: RuleDraft): string | undefined {
-  const sourceId = draft.rule.id;
+function copyRefusal(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, sourceId: string, folder: string | undefined): string | undefined {
   const name = repositoryName(checkout.checkoutPath);
-  if (draft.folder !== undefined) return `folder: your copy of ${sourceId} is added where ${sourceId} is, so the draft cannot name a folder`;
+  if (folder !== undefined) return `folder: your copy of ${sourceId} is added where ${sourceId} is, so the draft cannot name a folder`;
   const copies = rerailRuleCopiesIn(database, checkout.repositoryKey, sourceId);
   if (copies.length > 0) return copyAddedText(sourceId, name, copies);
   return rerailRuleFolders(database, ruleCatalog, checkout.repositoryKey, sourceId).length === 0 ? notAddedText(sourceId, name) : undefined;
 }
 
 /**
- * Store a draft of a By Rerail rule as your copy, as `library_rules_upsert` does for its id: added wherever the
- * original is in the checkout's repository, where approving the copy switches the original off. Refused as
- * {@link copyRefusal} says.
+ * Store an edit of the By Rerail rule `sourceId` as your copy, as `library_rules_upsert` does for its id: added wherever
+ * the original is in the checkout's repository, where approving the copy switches the original off. Refused as
+ * {@link copyRefusal} says. `edited`: a draft's rule, or a `.rerail` file read under the copy's id ({@link RerailEdit}).
  */
-function addRerailRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, draft: RuleDraft): AddedRule {
-  const sourceId = draft.rule.id;
-  const refusal = copyRefusal(database, ruleCatalog, checkout, draft);
+function addRerailRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, sourceId: string, folder: string | undefined, edited: unknown): AddedRule {
+  const refusal = copyRefusal(database, ruleCatalog, checkout, sourceId, folder);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   let copied: CopiedRule;
   try {
-    copied = copyRerailRuleToLibrary(database, ruleCatalog, checkout.repositoryKey, sourceId, draft.rule);
+    copied = copyRerailRuleToLibrary(database, ruleCatalog, checkout.repositoryKey, sourceId, edited);
   } catch (error) {
     throw libraryWriteError(error, sourceId);
   }
@@ -790,7 +797,7 @@ function addRerailRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, c
   // A copy that was approved, removed and made again with the same content is approved already.
   const approved = isApproved(database, ruleSubject(ruleId, copied.rule.payloadHash));
   const name = repositoryName(checkout.checkoutPath);
-  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, copyOfYours: false, setUp: false, mode: draft.rule.mode, approved };
+  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, copyOfYours: false, setUp: false, mode: copied.rule.document.rule.mode, approved, notes: [] };
 }
 
 /**
@@ -800,16 +807,40 @@ function addRerailRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, c
  * approves the copy. A rule that waits for approval, and a draft that says the same, are changed in place as before.
  */
 function editsApprovedRule(database: RerailDatabase, draft: RuleDraft, session: AgentSession | undefined): boolean {
+  return changesApprovedRule(database, draftEdit(draft), session);
+}
+
+/** {@link editsApprovedRule} for any edit `rules add` stores, a draft's or a `.rerail` file's. */
+function changesApprovedRule(database: RerailDatabase, edit: LibraryEdit, session: AgentSession | undefined): boolean {
   if (session === undefined) return false;
-  const stored = getLibraryRule(database, draft.rule.id);
-  if (stored === undefined || !isApproved(database, ruleSubject(draft.rule.id, stored.payloadHash))) return false;
-  let document: JsonRuleDocument;
+  const stored = getLibraryRule(database, edit.id);
+  if (stored === undefined || !isApproved(database, ruleSubject(edit.id, stored.payloadHash))) return false;
+  return libraryRuleDigest(validatedEdit(edit)) !== stored.payloadHash;
+}
+
+/** An edit `rules add` stores as your rule `id`: a draft's rule, or a `.rerail` rule file. */
+interface LibraryEdit {
+  readonly id: string;
+  /** The folder a draft names; a `.rerail` file names none. */
+  readonly folder: string | undefined;
+  /** What a copy of the rule it edits is made of: a draft's rule body, or the file read under the copy's id ({@link RerailEdit}). */
+  readonly edited: unknown;
+  /** The edit as your rule `id`, validated as a write validates it; it throws where it is refused. */
+  readonly document: () => RuleDocument;
+}
+
+/** A draft as an edit `rules add` stores. */
+function draftEdit(draft: RuleDraft): LibraryEdit {
+  return { id: draft.rule.id, folder: draft.folder, edited: draft.rule, document: () => validateLibraryDocument(draft.rule, draft.kind) };
+}
+
+/** `edit`'s document, or the {@link RuleDraftError} that says why it is refused. */
+function validatedEdit(edit: LibraryEdit): RuleDocument {
   try {
-    document = validateLibraryDocument(draft.rule, draft.kind);
+    return edit.document();
   } catch (error) {
-    throw libraryWriteError(error, draft.rule.id);
+    throw error instanceof RuleDraftError ? error : libraryWriteError(error, edit.id);
   }
-  return ruleDocumentDigest(document) !== stored.payloadHash;
 }
 
 /**
@@ -831,20 +862,19 @@ function ownCopyRefusal(database: RerailDatabase, checkout: CheckoutContext, id:
  * the checkout's repository: it runs in Log, and the rule keeps running unchanged, until a person approves the copy,
  * which turns the rule off there. Refused as {@link ownCopyRefusal} says.
  */
-function addOwnRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, draft: RuleDraft): AddedRule {
-  const sourceId = draft.rule.id;
-  const refusal = ownCopyRefusal(database, checkout, sourceId, draft.folder);
+function addOwnRuleCopy(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, sourceId: string, folder: string | undefined, edited: unknown): AddedRule {
+  const refusal = ownCopyRefusal(database, checkout, sourceId, folder);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   let copied: CopiedRule;
   try {
-    copied = copyLibraryRuleToLibrary(database, ruleCatalog, checkout.repositoryKey, sourceId, draft.rule);
+    copied = copyLibraryRuleToLibrary(database, ruleCatalog, checkout.repositoryKey, sourceId, edited);
   } catch (error) {
     throw libraryWriteError(error, sourceId);
   }
   const ruleId = copied.rule.document.rule.id;
   const approved = isApproved(database, ruleSubject(ruleId, copied.rule.payloadHash));
   const name = repositoryName(checkout.checkoutPath);
-  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, copyOfYours: true, setUp: false, mode: draft.rule.mode, approved };
+  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, copyOfYours: true, setUp: false, mode: copied.rule.document.rule.mode, approved, notes: [] };
 }
 
 /**
@@ -863,16 +893,15 @@ function copyFromElsewhereRefusal(database: RerailDatabase, checkout: CheckoutCo
 }
 
 /**
- * Add the stored library rule of `draft` to the checkout's repository at the draft's folder, setting the repository up
- * with it if it is not yet. A rule already added there stays where it is when the draft names no folder, as a draft
- * from `rules show` does: changing a rule never widens where it runs. A draft that names `""` adds it to the whole
- * repository.
+ * Add your library rule `id` to the checkout's repository at `folder` (a draft's), setting the repository up with it if
+ * it is not yet. A rule already added there stays where it is when no folder is named, as a draft from `rules show`
+ * names none: changing a rule never widens where it runs. A draft that names `""` adds it to the whole repository.
  */
-function attachLibraryRule(database: RerailDatabase, checkout: CheckoutContext, draft: RuleDraft): { folders: string[]; setUp: boolean } {
-  const attached = libraryRuleFolders(database, checkout.repositoryKey, draft.rule.id);
-  if (draft.folder === undefined && attached.length > 0) return { folders: attached, setUp: false };
-  const folder = draft.folder ?? "";
-  const attachment = { sourceKind: "library_rule" as const, sourceId: draft.rule.id, folder };
+function attachLibraryRule(database: RerailDatabase, checkout: CheckoutContext, id: string, wanted: string | undefined): { folders: string[]; setUp: boolean } {
+  const attached = libraryRuleFolders(database, checkout.repositoryKey, id);
+  if (wanted === undefined && attached.length > 0) return { folders: attached, setUp: false };
+  const folder = wanted ?? "";
+  const attachment = { sourceKind: "library_rule" as const, sourceId: id, folder };
   const setUp = checkoutStatus(database, checkout).setUp === false;
   if (setUp) setUpRepository(database, checkout.repositoryKey, { packs: [], rules: [attachment] });
   else addAttachment(database, { repositoryKey: checkout.repositoryKey, ...attachment });
@@ -895,24 +924,157 @@ export function addRuleDraft(
   if (untitled !== undefined) throw new RuleDraftError(untitled);
   const database = openRerailDatabase(databasePath);
   try {
+    return addLibraryEdit(database, loadRuleCatalog(), recordCheckout(database, repo), draftEdit(draft), session);
+  } finally {
+    database.$client.close();
+  }
+}
+
+/** What {@link addRuleDraft} does with a draft, for any edit `rules add` stores. */
+function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, session: AgentSession | undefined): AddedRule {
+  // A library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
+  if (ruleCatalog.documents.has(edit.id) && !libraryHoldsId(database, edit.id)) {
+    return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited);
+  }
+  const refusal = copyFromElsewhereRefusal(database, checkout, edit.id, () => ruleCatalog);
+  if (refusal !== undefined) throw new RuleDraftError(refusal);
+  if (changesApprovedRule(database, edit, session)) return addOwnRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited);
+  const stored = storedEdit(database, ruleCatalog, edit);
+  const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
+  const approved = isApproved(database, ruleSubject(edit.id, stored.payloadHash));
+  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, copyOfYours: false, setUp, mode: stored.document.rule.mode, approved, notes: [] };
+}
+
+/** `edit` stored as your rule, or the {@link RuleDraftError} that says why it is refused. */
+function storedEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, edit: LibraryEdit): LibraryRule {
+  try {
+    return storeLibraryRule(database, ruleCatalog, validatedEdit(edit));
+  } catch (error) {
+    throw error instanceof RuleDraftError ? error : libraryWriteError(error, edit.id);
+  }
+}
+
+/** A `.rerail` rule file as `rules add` reads it: where it is, its text, the id its `.policy` names, and the engine's reading of it there. */
+interface RerailFile {
+  readonly path: string;
+  readonly source: string;
+  readonly id: string;
+  readonly described: RrDescription;
+}
+
+/** The `.rerail` rule file `file`, read by the engine where it is; refused where it cannot be read or names no `.policy` id. */
+function readRerailFile(file: string): RerailFile {
+  const path = resolve(file);
+  let source: string;
+  try {
+    source = readFileSync(path, "utf8");
+  } catch (error) {
+    throw new RuleDraftError(`${file} cannot be read: ${errorMessage(error)}`);
+  }
+  let described: RrDescription;
+  try {
+    [described] = describeRerailRules([path]) as [RrDescription];
+  } catch (error) {
+    throw new RuleDraftError(`the Engine is unavailable, so ${file} cannot be checked: ${errorMessage(error)}`);
+  }
+  const id = described.ok ? described.id : policyIdOf(source);
+  if (id === undefined) throw new RuleDraftError(described.ok ? `${file} names no .policy id` : described.error);
+  return { path, source, id, described };
+}
+
+/** The fixture files (`.fixture "<path>" from "<file>"`) the `.rerail` rule at `path`, of text `source`, reads that are not there. */
+function missingFixtures(path: string, source: string): string[] {
+  const named = [...source.matchAll(/^\s*\.fixture\s+"(?:[^"\\\n]|\\.)*"\s+from\s+("(?:[^"\\\n]|\\.)*")/gmu)].map(match => JSON.parse(match[1]!) as string);
+  return named.filter(file => !existsSync(resolve(dirname(path), file)));
+}
+
+/**
+ * The `.test` blocks of `file`'s rule that fail, each with its line and what failed, or why they cannot run: a fixture
+ * file they read is not there (a pack's `cases/`, which it does not publish). They run where `file` is when the engine
+ * reads it there, so fixtures beside it are found, else at `stored`, its file as the library stores it. A test the
+ * engine cannot run for another reason fails.
+ */
+function rrTestsOf(file: RerailFile, stored: string): { readonly failed: readonly string[]; readonly notRun?: string } {
+  const at = file.described.ok ? file.path : stored;
+  const missing = missingFixtures(at, file.source);
+  if (missing.length > 0) return { failed: [], notRun: `they read fixture files that are not there (${missing.join(", ")})` };
+  let results: NativeRrTestResult[];
+  try {
+    results = rrTestResults(at);
+  } catch (error) {
+    return { failed: [errorMessage(error)] };
+  }
+  return {
+    failed: results.filter(result => result.status !== "pass")
+      .map(result => `${result.test} (line ${result.line})${result.failures.length === 0 ? "" : `: ${result.failures.join("; ")}`}`),
+  };
+}
+
+/**
+ * `file` as your rule `id`: its text with `.policy` naming `id`, and the files it includes from beside it. A file that
+ * edits a rule written in `.rerail` (`base`, as `rules show` printed it) takes the files `base` includes from beside it
+ * where `file` has none of its own at that path, so a copy of a pack's rule keeps its `lib/`. The engine reads it as it
+ * reads a pack's rule, with the same limits (`createdRerailRuleOf`); it is refused without a `.description`, which the
+ * dashboard lists it by, or where one of its `.test` blocks fails. Where they cannot run, `notes` says so.
+ */
+function rerailDocument(file: RerailFile, base: RuleDocument | undefined, databaseFile: string, id: string, notes: string[]): RuleDocument {
+  if (!file.described.ok && base?.kind !== "rerail") throw new RuleDraftError(file.described.error);
+  const read = readCreatedRerailRule(createdRulesDirectory(databaseFile), { id, source: withPolicyId(file.source, id), files: rerailFilesOf(file, base) });
+  if (!read.ok) throw new RuleDraftError(read.reason);
+  checkRerailAdd(file, read.rule, notes);
+  return { kind: "rerail", rule: read.rule };
+}
+
+/** The files `file` includes from beside it, over those `base`, the `.rerail` rule it edits, includes from beside it. */
+function rerailFilesOf(file: RerailFile, base: RuleDocument | undefined): Record<string, string> {
+  const inherited = base?.kind === "rerail" ? storedRerailRuleOf(base.rule).files : {};
+  return { ...inherited, ...(file.described.ok ? ownRerailFiles(file.described) : {}) };
+}
+
+/**
+ * Refuses `rule`, read from `file`, that the engine accepts, where it has no `.description` or a `.test` block fails;
+ * `notes` says, in place of what it said before, that its tests could not run and why, where they could not.
+ */
+function checkRerailAdd(file: RerailFile, rule: RerailRule, notes: string[]): void {
+  if (rule.description === null) {
+    throw new RuleDraftError(`${file.path} has no .description, and rules add needs one: the rule in plain words, as a person reads it in the dashboard`);
+  }
+  const tests = rrTestsOf(file, rule.path);
+  if (tests.failed.length > 0) throw new RuleDraftError(`a .test block of ${file.path} fails: ${tests.failed.join(" | ")}. rerail rules test ${file.path} shows each`);
+  notes.splice(0, notes.length, ...tests.notRun === undefined ? [] : [`Its .test blocks were not run: ${tests.notRun}`]);
+}
+
+/**
+ * `file` as an edit `rules add` stores, of `base`, the rule it edits where there is one, its document read once; and
+ * what the person should know of the last reading (`notes`).
+ */
+function rerailEdit(file: RerailFile, base: RuleDocument | undefined, databaseFile: string): { edit: LibraryEdit; notes: readonly string[] } {
+  const notes: string[] = [];
+  const documentFor: RerailEdit = id => rerailDocument(file, base, databaseFile, id, notes);
+  let own: RuleDocument | undefined;
+  return { edit: { id: file.id, folder: undefined, edited: documentFor, document: () => (own ??= documentFor(file.id)) }, notes };
+}
+
+/**
+ * Store the `.rerail` rule in `file` in your library, as {@link addRuleDraft} stores a draft, and add it to `repo`'s
+ * repository: to the whole repository, or where it is added already. Its `.policy` id is its id; one that keeps a By
+ * Rerail rule's id is stored as your copy (`<id>-copy`, its `.policy` changed to match). It runs in Log until a person
+ * approves it.
+ */
+export function addRerailRuleFile(
+  file: string,
+  repo: string,
+  databasePath = defaultRerailDatabasePath(),
+  session: AgentSession | undefined = agentSession(),
+): AddedRule {
+  const read = readRerailFile(file);
+  const database = openRerailDatabase(databasePath);
+  try {
     const checkout = recordCheckout(database, repo);
     const ruleCatalog = loadRuleCatalog();
-    // A library rule a later release bundled the id of wins over the By Rerail rule, so a draft with its id edits it.
-    if (ruleCatalog.documents.has(draft.rule.id) && !libraryHoldsId(database, draft.rule.id)) {
-      return addRerailRuleCopy(database, ruleCatalog, checkout, draft);
-    }
-    const refusal = copyFromElsewhereRefusal(database, checkout, draft.rule.id, () => ruleCatalog);
-    if (refusal !== undefined) throw new RuleDraftError(refusal);
-    if (editsApprovedRule(database, draft, session)) return addOwnRuleCopy(database, ruleCatalog, checkout, draft);
-    try {
-      upsertLibraryRule(database, ruleCatalog, draft.rule, draft.kind);
-    } catch (error) {
-      throw libraryWriteError(error, draft.rule.id);
-    }
-    const { folders, setUp } = attachLibraryRule(database, checkout, draft);
-    const stored = getLibraryRule(database, draft.rule.id);
-    const approved = stored !== undefined && isApproved(database, ruleSubject(draft.rule.id, stored.payloadHash));
-    return { ruleId: draft.rule.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, copyOfYours: false, setUp, mode: draft.rule.mode, approved };
+    const base = libraryHoldsId(database, read.id) ? getLibraryRule(database, read.id)?.document : ruleCatalog.documents.get(read.id);
+    const { edit, notes } = rerailEdit(read, base, database.$client.name);
+    return { ...addLibraryEdit(database, ruleCatalog, checkout, edit, session), notes };
   } finally {
     database.$client.close();
   }
@@ -920,7 +1082,7 @@ export function addRuleDraft(
 
 /**
  * A rule as a draft (`{ kind, rule }`), with what the person should know about changing it; for a rule written in
- * `.rerail`, which no draft can copy yet, its file's text instead.
+ * `.rerail`, its file's text instead, which `rules add <file>.rerail` takes back.
  */
 export type ShownRule = ShownDraft | { readonly source: string; readonly notes: readonly string[] };
 
@@ -969,8 +1131,11 @@ function rerailRuleNote(id: string, name: string, presences: readonly EffectiveR
   return `${id} ships with Rerail. rules add stores your edit of it as your copy, added where ${id} is; approving the copy turns ${id} off there.`;
 }
 
-/** The By Rerail rule `id` as it runs in `repo`'s repository, with what saving an edit of it there does. */
-function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: JsonRuleDocument, repo: string, id: string): ShownDraft {
+/**
+ * The By Rerail rule `id` as it runs in `repo`'s repository, with what saving an edit of it there does. One written in
+ * `.rerail` is its file as it ships: its options and mode are its settings', which a copy of the file does not carry.
+ */
+function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: RuleDocument, repo: string, id: string): { draft: RuleDocument; notes: string[] } {
   const checkout = lookupCheckout(database, repo);
   if (checkout === undefined) return { draft: bundled, notes: [notAddedText(id, repositoryName(repo))] };
   const name = repositoryName(checkout.checkoutPath);
@@ -981,17 +1146,29 @@ function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bun
     .filter(rule => rule.document.rule.id === id && rule.source.kind !== "library_rule");
   const running = presences[0];
   if (running === undefined) return { draft: bundled, notes: [notAddedText(id, name)] };
-  return { draft: runningDocument(running, bundled), notes: [rerailRuleNote(id, name, presences)] };
+  return { draft: bundled.kind === "rerail" ? bundled : runningDocument(running, bundled), notes: [rerailRuleNote(id, name, presences)] };
 }
 
-/** A pack's rule written in `.rerail`, shown as its file's text: `rules add` cannot store a copy of one yet. */
-function rerailFileShown(rule: RerailRule, ruleCatalog: RuleCatalog): ShownRule {
-  const packId = ruleCatalog.packOf.get(rule.id);
-  const pack = packId === undefined ? undefined : ruleCatalog.packs.get(packId);
-  return {
-    source: rule.source,
-    notes: [`${rule.id} is written in .rerail and ships in the rule pack ${pack?.name ?? packId}. Rules created by you are JSON, so rules add cannot store a copy of it yet; turn it on or off, or change its mode, in the dashboard.`],
-  };
+/** How a rule written in `.rerail` that `rules show` printed is saved again: its file, with the files it includes. */
+function rerailSaveNote(id: string, rule: RerailRule): string {
+  const own = Object.keys(storedRerailRuleOf(rule).files);
+  const kept = own.length === 0 ? "" : ` The files it includes from beside it (${own.join(", ")}) come with it unless the file has its own beside it.`;
+  return `${id} is written in .rerail: save the text above as a file, edit it, and store it with rerail rules add <file>.rerail.${kept}`;
+}
+
+/** A rule written in `.rerail` that `rules show` prints: its file's text, with what saving an edit of it does. */
+function rerailShown(rule: RerailRule, notes: readonly string[]): ShownRule {
+  return { source: rule.source, notes: [...notes, rerailSaveNote(rule.id, rule)] };
+}
+
+/**
+ * The checkout's own rule `id` written in `.rerail` (`.rerail/rules/`), as `rules show` prints it: its file, which is
+ * the rule; undefined where the checkout has no such rule.
+ */
+function worktreeRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, repo: string, id: string): ShownRule | undefined {
+  const document = worktreeRuleCatalog(ruleCatalog, lookupCheckout(database, repo)?.checkoutPath ?? repo).documents.get(id);
+  if (document?.kind !== "rerail" || ruleCatalog.documents.has(id)) return undefined;
+  return { source: document.rule.source, notes: [`${id} is this worktree's own rule, ${document.rule.path}: edit that file, and Rerail reads it again.`] };
 }
 
 /**
@@ -1034,29 +1211,40 @@ export function showRule(id: string, repo: string, databasePath = defaultRerailD
   const database = openRerailDatabase(databasePath);
   try {
     const own = getLibraryRule(database, id);
-    if (own !== undefined) {
-      const checkout = lookupCheckout(database, repo);
-      const kept = session !== undefined && isApproved(database, ruleSubject(id, own.payloadHash))
-        ? [keptNote(database, checkout, own, session)].filter(line => line !== undefined)
-        : [];
-      const note = ownRuleNote(database, own, repositoryName(checkout?.checkoutPath ?? repo), checkout?.repositoryKey, kept.length > 0);
-      return { draft: own.document, notes: [note, ...kept, ...untitledNotes(own.document)] };
-    }
+    if (own !== undefined) return ownRuleShown(database, own, repo, session);
     if (libraryHoldsId(database, id)) throw new RuleDraftError(`your rule ${id} could not be read; the dashboard shows why`);
     const ruleCatalog = loadRuleCatalog();
     const bundled = ruleCatalog.documents.get(id);
-    if (bundled === undefined) {
-      throw new RuleDraftError(`there is no rule ${id}: it is neither yours nor in an installed pack. A worktree's own rules are files in its .rerail/rules/`);
-    }
-    if (bundled.kind === "rerail") return rerailFileShown(bundled.rule, ruleCatalog);
-    const shown = rerailRuleShown(database, ruleCatalog, bundled, repo, id);
-    const draft = withPackTitle(shown.draft, ruleCatalog);
-    // The reason names the pack as its pack.json does, which a third party writes: no control characters reach the terminal.
-    const notRun = ruleCatalog.notRun.get(id);
-    return { draft, notes: [...notRun === undefined ? [] : [`${id} does not run, whether it is on or off. ${clean(notRun)}`], ...shown.notes, ...untitledNotes(draft)] };
+    if (bundled !== undefined) return byRerailShown(database, ruleCatalog, bundled, repo, id);
+    const worktree = worktreeRerailShown(database, ruleCatalog, repo, id);
+    if (worktree !== undefined) return worktree;
+    throw new RuleDraftError(`there is no rule ${id}: it is neither yours nor in an installed pack. A worktree's own rules are files in its .rerail/rules/`);
   } finally {
     database.$client.close();
   }
+}
+
+/** Your rule `own` as `rules show` prints it, seen from `repo`'s repository. */
+function ownRuleShown(database: RerailDatabase, own: LibraryRule, repo: string, session: AgentSession | undefined): ShownRule {
+  const id = own.document.rule.id;
+  const checkout = lookupCheckout(database, repo);
+  const kept = session !== undefined && isApproved(database, ruleSubject(id, own.payloadHash))
+    ? [keptNote(database, checkout, own, session)].filter(line => line !== undefined)
+    : [];
+  const note = ownRuleNote(database, own, repositoryName(checkout?.checkoutPath ?? repo), checkout?.repositoryKey, kept.length > 0);
+  if (own.document.kind === "rerail") return rerailShown(own.document.rule, [note, ...kept]);
+  return { draft: own.document, notes: [note, ...kept, ...untitledNotes(own.document)] };
+}
+
+/** The By Rerail rule `id` (`bundled`) as `rules show` prints it for `repo`'s repository. */
+function byRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: RuleDocument, repo: string, id: string): ShownRule {
+  const shown = rerailRuleShown(database, ruleCatalog, bundled, repo, id);
+  // The reason names the pack as its pack.json does, which a third party writes: no control characters reach the terminal.
+  const notRun = ruleCatalog.notRun.get(id);
+  const notes = [...notRun === undefined ? [] : [`${id} does not run, whether it is on or off. ${clean(notRun)}`], ...shown.notes];
+  if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, notes);
+  const draft = withPackTitle(shown.draft, ruleCatalog);
+  return { draft, notes: [...notes, ...untitledNotes(draft)] };
 }
 
 function caseLine(result: RuleDraftCaseResult): string {
@@ -1167,16 +1355,18 @@ function ruleDraftHelp(): string {
     "Usage:",
     "  rerail rules show <rule id> [--repo <dir>]",
     "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
-    "  rerail rules add <draft.json> [--repo <dir>]",
+    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "",
-    "rules show prints a rule as a draft: one of yours, or a By Rerail rule from an installed pack.",
+    "rules show prints a rule as a draft: one of yours, or a By Rerail rule from an installed pack. A rule written in",
+    ".rerail, yours, a pack's or this worktree's own, is printed as its file.",
     "rules test checks a draft without storing it: it validates the rule, runs its cases, and for a code rule lists the",
     "places it matches in the repository, in the folders rules add would add it at, and says where rules add would",
     "refuse the draft. It also takes a rule document on its own (a worktree's .rerail/rules/<name>.json), which has no",
     "cases, and a .rerail rule file, whose own tests (.test ... .end) it runs; a .rerail file that is not there, does",
     "not parse or holds no tests is an error. rules add stores the rule in your library and adds it to the",
     "repository. A draft that keeps a By Rerail rule's id is stored as your copy of it, added where the original is;",
-    "approving the copy turns the original off there.",
+    "approving the copy turns the original off there. A .rerail rule file is added the same way, under its .policy id:",
+    "it needs a .description, its .test blocks must pass, and the files it includes from beside it are stored with it.",
     "",
     "A draft is one JSON file:",
     "  {",
@@ -1262,28 +1452,39 @@ function addedLine(added: AddedRule): string {
  * session on its page in the dashboard, since `rules approve` is refused there, else with `rules approve`.
  */
 function addedLines(added: AddedRule, session: AgentSession | undefined): string[] {
-  const source = added.copiedFromRuleId;
   const lines = [addedLine(added)];
   if (added.setUp) lines.push(`  ${added.repositoryName} was not set up, so it is now set up with this rule.`);
   if (added.mode === "block") lines.push(`  ${added.ruleId} is on Block. ${BLOCK_STEERS_NOTE}`);
-  if (added.approved) return lines;
-  if (session !== undefined) {
-    lines.push(source === null
-      ? "  It runs in Log until a person approves it on its page in the dashboard."
-      : `  It runs in Log beside ${source} until a person approves it on its page in the dashboard, which turns ${source} off there.`);
-  } else {
-    lines.push(source === null
-      ? `  It runs in Log until a person approves it: rerail rules approve ${added.ruleId}`
-      : `  It runs in Log beside ${source} until a person approves it, which turns ${source} off there: rerail rules approve ${added.ruleId}`);
-  }
+  for (const note of added.notes) lines.push(`  ${note}`);
+  if (!added.approved) lines.push(awaitingApprovalLine(added, session));
   return lines;
+}
+
+/** The line that says how a person approves an added rule that runs in Log until they do. */
+function awaitingApprovalLine(added: AddedRule, session: AgentSession | undefined): string {
+  const source = added.copiedFromRuleId;
+  if (session !== undefined) {
+    return source === null
+      ? "  It runs in Log until a person approves it on its page in the dashboard."
+      : `  It runs in Log beside ${source} until a person approves it on its page in the dashboard, which turns ${source} off there.`;
+  }
+  return source === null
+    ? `  It runs in Log until a person approves it: rerail rules approve ${added.ruleId}`
+    : `  It runs in Log beside ${source} until a person approves it, which turns ${source} off there: rerail rules approve ${added.ruleId}`;
+}
+
+/** `rules add` of `file`: a `.rerail` rule file, or a draft. */
+function addFile(file: string, repo: string, session: AgentSession | undefined): AddedRule {
+  return file.endsWith(RERAIL_DOCUMENT_EXTENSION)
+    ? addRerailRuleFile(file, repo, defaultRerailDatabasePath(), session)
+    : addRuleDraft(refuseExperimentsOff(readRuleDraft(file)), repo, defaultRerailDatabasePath(), session);
 }
 
 async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr: CommandOutput): Promise<number> {
   let added: AddedRule;
   const session = agentSession();
   try {
-    added = addRuleDraft(refuseExperimentsOff(readRuleDraft(file)), repo, defaultRerailDatabasePath(), session);
+    added = addFile(file, repo, session);
   } catch (error) {
     if (!(error instanceof RuleDraftError)) throw error;
     stderr.write(`● The rule was not added: ${error.message}\n`);
@@ -1308,10 +1509,14 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
  * error, and a file with no tests is one too: with nothing run, a script or CI step would read it as a pass.
  */
 export function testRrFile(file: string): NativeRrTestResult[] {
-  const binding = loadNativeBinding();
-  const results = JSON.parse(binding.CodeRuleDslRuntime.testRr(JSON.stringify([resolve(file)]), null)) as NativeRrTestResult[];
+  const results = rrTestResults(file);
   if (results.length === 0) throw new RuleDraftError(`${file} holds no tests (.test ... .end): there is nothing to run`);
   return results;
+}
+
+/** Each `.test` block of the `.rerail` rule file `file`, run by the Engine. */
+function rrTestResults(file: string): NativeRrTestResult[] {
+  return JSON.parse(loadNativeBinding().CodeRuleDslRuntime.testRr(JSON.stringify([resolve(file)]), null)) as NativeRrTestResult[];
 }
 
 export function formatRrTestReport(results: readonly NativeRrTestResult[]): string {
@@ -1337,7 +1542,7 @@ async function runTest(file: string, repo: string, json: boolean, stdout: Comman
 }
 
 /**
- * `rerail rules show <id>`, `rerail rules test <draft.json | rule.json | rule.rerail>` and `rerail rules add <draft.json>`;
+ * `rerail rules show <id>`, `rerail rules test <draft.json | rule.json | rule.rerail>` and `rerail rules add <draft.json | rule.rerail>`;
  * with `--help`, the draft format.
  */
 export async function runRuleDraftCommand(

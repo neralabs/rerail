@@ -299,14 +299,17 @@ violation codes it reports. `pack.json` restates none of it; `title`, `group`, `
 <details>
 <summary>What a rule written in .rerail cannot do yet</summary>
 
-Core refuses these with a message that says they are not supported yet; the pack is left out:
+Core refuses these in a pack with a message that says they are not supported yet; the pack is left out:
 
 - `.mode block`, or `"mode": "block"` in `pack.json`; a setting that puts the rule on Block is refused too.
 - `.scope tool_calls`: a rule that reads the coding agent's tool calls.
 - A violation that carries a `fix`.
 - Options: a setting that gives the rule `config` is a configuration error, and the rule runs nowhere.
-- A rule created by you, or a worktree's own rule in `.rerail/rules/`, written in `.rerail`; and `rerail rules add` of
-  an edited copy of a pack's `.rerail` rule (`rerail rules show <id>` prints its file).
+
+The same limits, with the same words, hold for a rule created by you written in `.rerail` (`rerail rules add
+<rule>.rerail`, an edited copy of a pack's rule among them) and for a worktree's own `.rerail` rule in
+`.rerail/rules/` ([testing a draft](writing-rules.md#testing-a-draft), "Adding a rule written in .rerail"). `rules
+add` refuses such a rule; a worktree's is left out with why.
 
 </details>
 

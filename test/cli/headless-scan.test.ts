@@ -176,6 +176,25 @@ describe("headless rerail scan", () => {
     expect(report.status).toBe("completed");
   });
 
+  it("runs a .rerail rule at --rules-ref with the files it includes from beside it, as a checkout's own", { timeout: 120_000 }, async () => {
+    const root = checkout();
+    mkdirSync(join(root, ".rerail", "rules", "lib"), { recursive: true });
+    writeFileSync(join(root, ".rerail", "rules", "lib", "calls.rerail"), '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n');
+    writeFileSync(join(root, ".rerail", "rules", "no-print.rerail"), [
+      '.policy "ref-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '#include "lib/calls.rerail"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- named_call(c, "print").', "",
+    ].join("\n"));
+    writeFileSync(join(root, "b.py"), "print(1)\n");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "a .rerail rule");
+
+    const report = await scan(root, { rulesRef: "HEAD" });
+
+    expect(report.rules.map(rule => rule.ruleId).sort()).toEqual(["needle", "ref-no-print"]);
+    expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", code: "P1", path: "b.py" })]));
+    expect(report.failures).toEqual([]);
+  });
+
   it("leaves out a symlink entry at --rules-ref, as a checkout's loader does, on a Windows that makes no symlinks", async () => {
     const root = checkout();
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "needle.json", encoding: "utf8" }).trim();

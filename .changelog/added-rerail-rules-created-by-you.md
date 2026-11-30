@@ -1,0 +1,1 @@
+Rules written in `.rerail` no longer need a rule pack: `rerail rules add <rule>.rerail` stores one as your rule, in Log until you approve it, and stores an edited copy of a pack's `.rerail` rule from `rerail rules show`; a worktree's `.rerail/rules/<name>.rerail` runs in that worktree. They keep the limits a pack's `.rerail` rule has.

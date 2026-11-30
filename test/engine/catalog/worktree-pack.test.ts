@@ -6,7 +6,7 @@ import { CheckoutOwners } from "../../../src/engine/catalog/checkout-owner.js";
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { loadCheckoutRuleSet, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
-import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeRulesStamp } from "../../../src/engine/catalog/worktree-pack.js";
+import { WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesStamp } from "../../../src/engine/catalog/worktree-pack.js";
 import { approve, currentSubject } from "../../../src/engine/catalog/rule-approval.js";
 import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import type { AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
@@ -39,6 +39,17 @@ function needle(id: string, code: string, mode = "steer", message = `No ${code}`
     clauses: [{ id: "needle", violation: { code, anchor: "witness.span", message }, forbid: { regex: { pattern: "NEEDLE", source: "file.content" } } }],
   };
 }
+
+/** A `.rerail` rule reporting each `print(...)` call in Python files, as a person writes one into `.rerail/rules`. */
+function printRule(id: string, mode = "steer"): string {
+  return [
+    `.policy "${id}" revision 1`, '.description "Use logging, not print."', ".language python", `.mode ${mode}`, '.scope include "**/*.py"',
+    '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+  ].join("\n");
+}
+
+/** Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds. */
+const CHILD_TIMEOUT = 120_000;
 
 /** Writes `files` (name → JSON value, or raw text) into `<root>/.rerail/rules`; returns the folder. */
 function writeRules(root: string, files: Record<string, unknown>): string {
@@ -105,24 +116,52 @@ describe("a worktree's own rules", () => {
     expect(second.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => [rule.id, rule.mode])).toEqual([["worktree-needle", "log"], ["second", "steer"]]);
   });
 
-  it("list a rule written in .rerail as left out, and its edit moves the stamp the change stream reads as it moves the catalog", async () => {
-    const root = await temporaryDirectory();
+  it("load a rule written in .rerail as the engine reads it, leave out one it refuses or one a pack's may not be, and are read again when it changes", { timeout: CHILD_TIMEOUT }, async () => {
+    const root = await realpath(await temporaryDirectory());
     const installed = testBundle();
     const directory = writeRules(root, { "a.json": needle("worktree-needle", "NEEDLE") });
     const before = await worktreeRulesStamp(root);
 
-    writeRules(root, { "local.rerail": "rule local\n" });
+    writeRules(root, {
+      "local.rerail": printRule("worktree-no-print"),
+      "on-block.rerail": printRule("worktree-on-block", "block"),
+      "unread.rerail": "rule local\n",
+    });
     const added = worktreeRuleCatalog(installed, root);
+    expect(added.packs.get(WORKTREE_PACK_ID)?.rules).toEqual([
+      expect.objectContaining({ id: "worktree-needle" }),
+      { id: "worktree-no-print", kind: "code", title: "Use logging, not print.", group: "This worktree", mode: "steer", on: true },
+    ]);
+    const local = added.documents.get("worktree-no-print");
+    expect(local?.kind).toBe("rerail");
+    expect(local?.kind === "rerail" && local.rule.path).toBe(join(directory, "local.rerail"));
     expect(added.skipped.map(({ path, reason }) => ({ file: path.slice(directory.length + 1), reason }))).toEqual([
-      { file: "local.rerail", reason: `a rule written in .rerail is not supported yet in ${WORKTREE_RULES_FOLDER}; it runs from a rule pack` },
+      { file: "on-block.rerail", reason: "block mode is not supported yet for a .rerail rule; use steer or log" },
+      { file: "unread.rerail", reason: expect.stringContaining("unread.rerail") as string },
     ]);
     const stamped = await worktreeRulesStamp(root);
     expect(stamped).not.toBe(before);
 
     // A size of its own, so the stamp moves however coarse the file system's times are.
-    writeRules(root, { "local.rerail": "rule local, edited\n" });
-    expect(worktreeRuleCatalog(installed, root)).not.toBe(added);
+    writeRules(root, { "local.rerail": printRule("worktree-no-print", "log") });
+    const edited = worktreeRuleCatalog(installed, root);
+    expect(edited).not.toBe(added);
+    expect(edited.packs.get(WORKTREE_PACK_ID)?.rules.find(rule => rule.id === "worktree-no-print")?.mode).toBe("log");
     expect(await worktreeRulesStamp(root)).not.toBe(stamped);
+  });
+
+  it("read a rule written in .rerail again when a file it includes from beside it changes", { timeout: CHILD_TIMEOUT }, async () => {
+    const root = await realpath(await temporaryDirectory());
+    const installed = testBundle();
+    const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print").replace(".violation", '#include "lib/extra.rerail"\n.violation') });
+    mkdirSync(join(directory, "lib"));
+    writeFileSync(join(directory, "lib", "extra.rerail"), ".decl extra_unused(n: node)\n");
+    const first = worktreeRuleCatalog(installed, root);
+    expect(first.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id)).toEqual(["worktree-no-print"]);
+    expect(worktreeRuleCatalog(installed, root)).toBe(first);
+
+    writeFileSync(join(directory, "lib", "extra.rerail"), ".decl extra_unused(n: node)\n// edited\n");
+    expect(worktreeRuleCatalog(installed, root)).not.toBe(first);
   });
 
   it("are present in their checkout for the whole checkout without an attachment, follow its settings, and nowhere else", async () => {
@@ -145,6 +184,39 @@ describe("a worktree's own rules", () => {
 
     setRuleSetting(db, { owner: { kind: "checkout", checkoutPath: own }, folder: "", targetKind: "pack", targetId: WORKTREE_PACK_ID, on: false, mode: null });
     expect(rulesIn(own, "deep/x.py")).toMatchObject([{ id: "worktree-needle", on: false }]);
+  });
+
+  it("place a rule written in .rerail for the runner in the linked worktree that holds it only, and refuse options for it", { timeout: CHILD_TIMEOUT }, async () => {
+    const root = await realpath(await temporaryDirectory());
+    const databasePath = join(root, "rerail.sqlite");
+    const main = join(root, "main");
+    await mkdir(main, { recursive: true });
+    await writeFile(join(main, "seed.py"), "seed\n");
+    git(main, "init", "--quiet");
+    git(main, "add", ".");
+    git(main, "commit", "--quiet", "-m", "seed");
+    git(main, "worktree", "add", "--quiet", "-b", "feature", join(root, "feature"));
+    const feature = await realpath(join(root, "feature"));
+    const repositoryKey = setUpTestRepository(main, {}, databasePath);
+    const database = openRerailDatabase(databasePath);
+    cleanups.push(() => { database.$client.close(); });
+    recordCheckout(database, feature);
+    writeRules(feature, { "no-print.rerail": printRule("worktree-no-print") });
+    const catalogs = new CheckoutCatalogs(databasePath);
+    cleanups.push(() => catalogs.close());
+
+    const placed = (checkoutRoot: string) => catalogs.catalog(checkoutRoot).snapshot().rerailRules.map(({ id, path, placement }) => ({ id, path, placement }));
+    expect(placed(feature)).toEqual([{ id: "worktree-no-print", path: join(feature, ".rerail", "rules", "no-print.rerail"), placement: [{ folder: "", mode: "log" }] }]);
+    expect(placed(await realpath(main))).toEqual([]);
+
+    setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "worktree-no-print", on: null, mode: null, config: { ceiling: 3 } });
+    const catalog = catalogs.catalog(feature);
+    catalog.refresh();
+    expect(catalog.snapshot().rerailRules).toEqual([]);
+    expect(catalog.quarantined()).toEqual([expect.objectContaining({
+      ruleId: "worktree-no-print",
+      reason: "The repository's config for this rule does not apply: config: worktree-no-print is written in .rerail, and options for a rule written in .rerail are not supported yet",
+    })]);
   });
 
   it("steer edits in the linked worktree that holds them, and not in the repository's main checkout", async () => {

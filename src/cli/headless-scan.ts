@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
@@ -28,7 +28,7 @@ import { checkoutStatus, lookupCheckout, recordCheckout } from "../engine/catalo
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
-import { upsertLibraryRule } from "../engine/catalog/rule-library.js";
+import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import type { DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RuleCatalog, RuleSetting } from "../engine/catalog/repository-model.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
@@ -185,6 +185,53 @@ interface RefRules {
   readonly skipped: ScanFailure[];
 }
 
+/** An entry of `git ls-tree` below the rules folder at a ref: its mode, type, object and path in that folder. */
+interface RefEntry {
+  readonly mode: string;
+  readonly type: string;
+  readonly object: string;
+  readonly name: string;
+}
+
+/**
+ * The entries of `.rerail/rules/` at the commit `resolved`, its subfolders' among them: the files a `.rerail` rule
+ * includes from beside it (`lib/<name>.rerail`). `<mode> <type> <object>\t<name>`; a name with an empty, `.` or `..`
+ * part is left out.
+ */
+function refRuleEntries(root: string, resolved: string): RefEntry[] {
+  return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
+    const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
+    if (match === null) return [];
+    const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
+    return name.split("/").some(part => part === "" || part === "." || part === "..") ? [] : [{ mode, type, object, name }];
+  });
+}
+
+/**
+ * Writes `.rerail/rules/` at the commit `resolved` into `folder`: regular files as they are, anything else as what it
+ * is, so the loader leaves it out as it would leave it out of a checkout.
+ */
+async function writeRefRules(root: string, resolved: string, folder: string): Promise<void> {
+  const entries = refRuleEntries(root, resolved);
+  const blobs = await readGitBlobs(root, entries.filter(entry => entry.type === "blob").map(entry => entry.object), { maxBlobBytes: MAX_REF_RULE_BYTES });
+  for (const entry of entries) {
+    const target = join(folder, ...entry.name.split("/"));
+    mkdirSync(dirname(target), { recursive: true });
+    writeRefEntry(target, entry, blobs.get(entry.object));
+  }
+}
+
+/** Writes `entry` at `target`, with `blob`, its bytes where they were read (undefined: larger than the loader reads). */
+function writeRefEntry(target: string, { mode, type }: RefEntry, blob: Buffer | undefined): void {
+  // A symlink entry becomes a folder, which the loader leaves out as it leaves out a link: Windows refuses to make a
+  // symlink without Developer Mode or admin rights, and the link's target never mattered.
+  if (type !== "blob" || mode === "120000") return void mkdirSync(target);
+  if (blob !== undefined) return writeFileSync(target, blob);
+  // Larger than the loader reads: a file of that size, which it leaves out as too large.
+  writeFileSync(target, "");
+  truncateSync(target, MAX_REF_RULE_BYTES + 1);
+}
+
 /**
  * The rule documents in `.rerail/rules/` at `ref`, loaded exactly as a checkout's own rules are
  * (`worktreeRuleCatalog`): the ref's files are written to a folder of their own and read from there, so a file that is
@@ -199,35 +246,14 @@ async function rulesAtRef(root: string, ref: string, scratch: string, installed:
   const copy = join(scratch, "rules-ref");
   const folder = join(copy, WORKTREE_RULES_FOLDER);
   mkdirSync(folder, { recursive: true });
-  // `<mode> <type> <object>\t<name>`: regular files are written as they are, anything else as what it is, so the
-  // loader leaves it out as it would leave it out of a checkout.
-  const entries = nulList(git(root, ["ls-tree", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
-    const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
-    if (match === null) return [];
-    const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
-    return name.includes("/") || name === "." || name === ".." ? [] : [{ mode, type, object, name }];
-  });
-  const blobs = await readGitBlobs(root, entries.filter(entry => entry.type === "blob").map(entry => entry.object), { maxBlobBytes: MAX_REF_RULE_BYTES });
-  for (const { mode, type, object, name } of entries) {
-    const target = join(folder, name);
-    const blob = blobs.get(object);
-    // A symlink entry becomes a folder, which the loader leaves out as it leaves out a link: Windows refuses to make a
-    // symlink without Developer Mode or admin rights, and the link's target never mattered.
-    if (type === "blob" && mode === "120000") mkdirSync(target);
-    else if (type === "blob" && blob !== undefined) writeFileSync(target, blob);
-    else if (type === "blob") {
-      // Larger than the loader reads: a file of that size, which it leaves out as too large.
-      writeFileSync(target, "");
-      truncateSync(target, MAX_REF_RULE_BYTES + 1);
-    } else mkdirSync(target);
-  }
+  await writeRefRules(root, resolved, folder);
   const catalog = worktreeRuleCatalog(installed, copy);
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   const documents = pack === undefined || !isWorktreePack(pack)
     ? []
     : pack.rules.flatMap(rule => {
       const document = catalog.documents.get(rule.id);
-      return document?.kind === "code" ? [document] : [];
+      return document?.kind === "code" || document?.kind === "rerail" ? [document] : [];
     });
   const skipped = catalog.skipped.filter(entry => !installed.skipped.includes(entry)).map((entry): ScanFailure => ({
     code: "rule-left-out",
@@ -346,7 +372,8 @@ function setUpThrowawayConfiguration(
   const libraryRules: Array<{ sourceKind: "library_rule"; sourceId: string; folder: string }> = [];
   if (refRules !== undefined) {
     for (const document of refRules.documents) {
-      const stored = upsertLibraryRule(database, catalog, document.rule, "code");
+      // A `.rerail` rule is stored as its text and its own files, read from the ref's copy while the scan runs.
+      const stored = document.kind === "rerail" ? storeLibraryRule(database, catalog, document) : upsertLibraryRule(database, catalog, document.rule, "code");
       const ruleId = stored.document.rule.id;
       refRuleIds.add(ruleId);
       ruleDocuments?.set(stored.payloadHash, stored.document);

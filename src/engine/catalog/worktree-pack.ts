@@ -1,21 +1,23 @@
 /**
- * A worktree's own rules: the rule documents in `<checkout>/.rerail/rules/`, read as one rule pack, `worktree`, that
+ * A worktree's own rules: the rule documents in `<checkout>/.rerail/rules/`, JSON or `.rerail`, read as one rule pack, `worktree`, that
  * only that checkout's catalog holds and that runs there for the whole checkout without being added
  * (docs/rule-packs.md, "A worktree's own rules"). Every other checkout, the same repository's included, never sees it.
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings } from "../stable-json.js";
+import type { RrDescription } from "../rr/rr-runner.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import { catalogDigest } from "./rule-catalog.js";
 import { parseRuleDocument, readJsonDocument } from "./rule-documents.js";
 import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackRule } from "./rule-packs.js";
-import { RERAIL_DOCUMENT_EXTENSION } from "./rerail-rules/rerail-rule.js";
+import { createdRerailRuleOf, describeKept } from "./rerail-rules/created-rerail-rule.js";
+import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 
 /** Where a checkout keeps its own rules, relative to its top level. */
@@ -52,10 +54,7 @@ interface RuleFile {
 /** A rule file's stamp: it changes when the file is edited, replaced or becomes something other than a regular file. */
 const ruleFileStamp = (info: Stats): string => `${info.mtimeMs}:${info.size}:${info.mode}`;
 
-/**
- * The names in the rules folder that the catalog reads, the `.json` and `.rerail` entries, in the order it reads them: a
- * `.rerail` file is listed as left out, so an edit of one changes the catalog and the change stream's token alike.
- */
+/** The names in the rules folder that the catalog reads, the `.json` and `.rerail` entries, in the order it reads them. */
 const ruleNames = (names: readonly string[]): string[] =>
   names.filter(name => name.endsWith(".json") || name.endsWith(RERAIL_DOCUMENT_EXTENSION)).sort(compareDeterministicStrings);
 
@@ -111,21 +110,115 @@ function packRuleOf(document: RuleDocument): RulePackRule {
   return { id: document.rule.id, kind: ruleKindOf(document), title, group: "This worktree", mode: document.rule.mode, on: true };
 }
 
-/** Each `.rerail` file among `files`, left out: a rule written in `.rerail` runs only from a rule pack for now. */
-function leftOutRerailFiles(files: readonly RuleFile[]): SkippedRulePack[] {
-  return files
-    .filter(file => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION))
-    .map(file => ({ path: file.path, packageName: null, version: null, reason: `a rule written in .rerail is not supported yet in ${WORKTREE_RULES_FOLDER}; it runs from a rule pack` }));
+/** Whether `file` is written in `.rerail`. */
+const isRerailFile = (file: RuleFile): boolean => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION);
+
+/** A rule file's document as read, with its document as written for a JSON code rule; or why it is left out. */
+type ReadFile = { readonly document: RuleDocument; readonly source: unknown } | { readonly problem: string };
+
+/**
+ * The rule file `file`: a JSON rule document, or a `.rerail` rule as the engine read it (`described`, by path), with
+ * the limits a pack's `.rerail` rule has (`createdRerailRuleOf`).
+ */
+function readRuleFile(file: RuleFile, described: ReadonlyMap<string, RrDescription>): ReadFile {
+  try {
+    if (!isRerailFile(file)) {
+      const source = readJsonDocument(file.path);
+      return { document: parseRuleDocument(source, file.path), source };
+    }
+    const read = createdRerailRuleOf(described.get(file.path)!, readFileSync(file.path, "utf8"));
+    return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason };
+  } catch (error) {
+    return { problem: documentProblem(error) };
+  }
+}
+
+/** The engine's reading of each `.rerail` file among `files`, by path, in one call. */
+function describedRerailFiles(files: readonly RuleFile[], describe: RerailDescriber): ReadonlyMap<string, RrDescription> {
+  const paths = files.filter(isRerailFile).map(file => file.path);
+  const rows = describe(paths);
+  return new Map(paths.map((path, at) => [path, rows[at]!] as const));
+}
+
+/** Why a file in the rules folder is left out unread: it is not a regular file, or it is larger than 1 MiB. */
+function fileProblem(file: RuleFile): string | undefined {
+  if (!file.regular) return "it is not a regular file";
+  return file.size > MAX_RULE_DOCUMENT_BYTES ? "it is larger than 1 MiB" : undefined;
+}
+
+/** Why `id` cannot be one of the worktree's rules: a file read before it in the folder (`fileOf`) has it, or an installed pack does. */
+function idTaken(id: string, installed: RuleCatalog, fileOf: ReadonlyMap<string, string>): string | undefined {
+  const earlier = fileOf.get(id);
+  if (earlier !== undefined) return `rule ${id} is already in ${earlier}`;
+  if (!installed.documents.has(id)) return undefined;
+  const packId = installed.packOf.get(id);
+  const pack = packId === undefined ? undefined : installed.packs.get(packId);
+  return `rule ${id} is already in the installed pack ${pack?.packageName ?? packId ?? "of another rule"}`;
+}
+
+/** {@link compileProblem}'s answer when there is no engine to compile with: the rules load, unchecked. */
+const ENGINE_UNAVAILABLE = Symbol("engine unavailable");
+
+/** Why the engine cannot run a JSON code rule; undefined for one it runs and for any other document. */
+function compileProblem(document: RuleDocument): string | typeof ENGINE_UNAVAILABLE | undefined {
+  if (document.kind !== "code") return undefined;
+  try {
+    storableCodeRule(document.rule);
+    return undefined;
+  } catch (error) {
+    if (error instanceof EngineUnavailableError) return ENGINE_UNAVAILABLE;
+    if (error instanceof CodeRuleCompileError) return `this Rerail cannot run rule ${document.rule.id}: ${error.reason}`;
+    throw error;
+  }
+}
+
+/** Why a file read as `read` is left out (the engine's compile asked only while `compile`); undefined when it loads. */
+function readProblem(read: ReadFile, installed: RuleCatalog, fileOf: ReadonlyMap<string, string>, compile: boolean): string | typeof ENGINE_UNAVAILABLE | undefined {
+  if ("problem" in read) return read.problem;
+  return idTaken(read.document.rule.id, installed, fileOf) ?? (compile ? compileProblem(read.document) : undefined);
+}
+
+/**
+ * The documents of `files`, each read and checked on its own (`readWorktreePack`), in file name order, with a JSON code
+ * rule's document as written by its id; each that fails is given to `leaveOut` with why. `described`: the engine's
+ * reading of each `.rerail` file among them that is read.
+ */
+function readDocuments(
+  installed: RuleCatalog,
+  files: readonly RuleFile[],
+  described: ReadonlyMap<string, RrDescription>,
+  leaveOut: (path: string, reason: string) => void,
+): { documents: RuleDocument[]; sources: Map<string, unknown> } {
+  const documents: RuleDocument[] = [];
+  const sources = new Map<string, unknown>();
+  const fileOf = new Map<string, string>();
+  let compile = true;
+  for (const file of files) {
+    const unread = fileProblem(file);
+    const read = unread === undefined ? readRuleFile(file, described) : { problem: unread };
+    const problem = readProblem(read, installed, fileOf, compile);
+    if (problem === ENGINE_UNAVAILABLE) compile = false;
+    else if (problem !== undefined) {
+      leaveOut(file.path, problem);
+      continue;
+    }
+    const { document, source } = read as Extract<ReadFile, { document: RuleDocument }>;
+    fileOf.set(document.rule.id, file.name);
+    documents.push(document);
+    if (document.kind === "code") sources.set(document.rule.id, source);
+  }
+  return { documents, sources };
 }
 
 /**
  * The checkout's rules folder read as a pack, beside the installed packs of `installed`. Each document is checked on
  * its own and one that fails is left out with why, while the others load: it must be a regular file of at most 1 MiB
- * holding a code or conversation rule, its id no other document in the folder (the first by file name keeps it) and
- * no installed pack has, and a code rule must compile, unless the engine refuses it only as `language-not-supported`.
- * No pack when no rule loads, or when an installed pack holds the id `worktree`.
+ * holding a code or conversation rule, or a `.rerail` rule the engine reads and checks (`describe`) and that does
+ * nothing a pack's `.rerail` rule cannot do yet; its id no other document in the folder (the first by file name keeps
+ * it) and no installed pack has, and a JSON code rule must compile, unless the engine refuses it only as
+ * `language-not-supported`. No pack when no rule loads, or when an installed pack holds the id `worktree`.
  */
-function readWorktreePack(installed: RuleCatalog, directory: string, files: readonly RuleFile[]): { loaded: LoadedRulePack | undefined; skipped: SkippedRulePack[] } {
+function readWorktreePack(installed: RuleCatalog, directory: string, files: readonly RuleFile[], describe: RerailDescriber): { loaded: LoadedRulePack | undefined; skipped: SkippedRulePack[] } {
   const skipped: SkippedRulePack[] = [];
   const leaveOut = (path: string, reason: string): void => {
     skipped.push({ path, packageName: null, version: null, reason });
@@ -136,58 +229,8 @@ function readWorktreePack(installed: RuleCatalog, directory: string, files: read
     leaveOut(directory, `pack id ${WORKTREE_PACK_ID} is taken by ${holder.packageName ?? holder.id}`);
     return { loaded: undefined, skipped };
   }
-  const documents: RuleDocument[] = [];
-  const sources = new Map<string, unknown>();
-  const fileOf = new Map<string, string>();
-  let compile = true;
-  for (const file of files) {
-    if (!file.regular) {
-      leaveOut(file.path, "it is not a regular file");
-      continue;
-    }
-    if (file.size > MAX_RULE_DOCUMENT_BYTES) {
-      leaveOut(file.path, "it is larger than 1 MiB");
-      continue;
-    }
-    let source: unknown;
-    let document: RuleDocument;
-    try {
-      source = readJsonDocument(file.path);
-      document = parseRuleDocument(source, file.path);
-    } catch (error) {
-      leaveOut(file.path, documentProblem(error));
-      continue;
-    }
-    const id = document.rule.id;
-    const earlier = fileOf.get(id);
-    if (earlier !== undefined) {
-      leaveOut(file.path, `rule ${id} is already in ${earlier}`);
-      continue;
-    }
-    const packId = installed.packOf.get(id);
-    if (installed.documents.has(id)) {
-      const pack = packId === undefined ? undefined : installed.packs.get(packId);
-      leaveOut(file.path, `rule ${id} is already in the installed pack ${pack?.packageName ?? packId ?? "of another rule"}`);
-      continue;
-    }
-    if (compile && document.kind === "code") {
-      try {
-        storableCodeRule(document.rule);
-      } catch (error) {
-        if (error instanceof EngineUnavailableError) {
-          compile = false;
-        } else if (error instanceof CodeRuleCompileError) {
-          leaveOut(file.path, `this Rerail cannot run rule ${id}: ${error.reason}`);
-          continue;
-        } else {
-          throw error;
-        }
-      }
-    }
-    fileOf.set(id, file.name);
-    documents.push(document);
-    if (document.kind === "code") sources.set(id, source);
-  }
+  const described = describedRerailFiles(files.filter(file => fileProblem(file) === undefined), describe);
+  const { documents, sources } = readDocuments(installed, files, described, leaveOut);
   if (documents.length === 0) return { loaded: undefined, skipped };
   const pack: RulePack = {
     id: WORKTREE_PACK_ID,
@@ -198,7 +241,7 @@ function readWorktreePack(installed: RuleCatalog, directory: string, files: read
     category: "repository",
     covers: `The rules in ${WORKTREE_RULES_FOLDER} of this worktree, which run here only.`,
     reason: `has rules in ${WORKTREE_RULES_FOLDER}`,
-    match: { any: [{ files: [`${WORKTREE_RULES_FOLDER}/*.json`], label: WORKTREE_RULES_FOLDER }] },
+    match: { any: [{ files: [`${WORKTREE_RULES_FOLDER}/*.json`, `${WORKTREE_RULES_FOLDER}/*${RERAIL_DOCUMENT_EXTENSION}`], label: WORKTREE_RULES_FOLDER }] },
     honourSuppressionComments: true,
     rules: documents.map(packRuleOf),
   };
@@ -224,21 +267,40 @@ function withWorktreePack(installed: RuleCatalog, loaded: LoadedRulePack | undef
 const worktreeCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
 
 /**
+ * A stamp of the files the checkout's `.rerail` rules include (its own `lib/` beside them, and core's library), which
+ * the folder's stamp does not see: the `.rerail` runner reads them from disk, so an edit to one reads the rules again.
+ */
+function includesStamp(catalog: RuleCatalog): string {
+  const pack = catalog.packs.get(WORKTREE_PACK_ID);
+  if (!isWorktreePack(pack)) return "";
+  return pack!.rules.flatMap(rule => {
+    const document = catalog.documents.get(rule.id);
+    return document?.kind === "rerail" ? document.rule.includes.map(file => file.path) : [];
+  }).map(path => {
+    try {
+      return `${path}\0${ruleFileStamp(lstatSync(path))}`;
+    } catch {
+      return `${path}\0`;
+    }
+  }).join("\n");
+}
+
+/**
  * The catalog of the checkout whose top level is `checkoutRoot`: `installed` plus the checkout's own rules
  * (`.rerail/rules`), or `installed` itself when the checkout has no such folder. The same object is returned until
  * `installed` or a file in the folder changes, so what is derived from a catalog (configured rules) is reused.
  */
-export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string): RuleCatalog {
+export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept): RuleCatalog {
   const files = ruleFiles(checkoutRoot);
   if (files === undefined) {
     worktreeCatalogs.delete(checkoutRoot);
     return installed;
   }
-  const stamp = files.map(file => `${file.name}\0${file.stamp}`).join("\n");
+  const folderStamp = files.map(file => `${file.name}\0${file.stamp}`).join("\n");
   const cached = worktreeCatalogs.get(checkoutRoot);
-  if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return cached.catalog;
-  const { loaded, skipped } = readWorktreePack(installed, worktreeRulesDirectory(checkoutRoot), files.filter(file => file.name.endsWith(".json")));
-  const catalog = withWorktreePack(installed, loaded, [...skipped, ...leftOutRerailFiles(files)]);
-  worktreeCatalogs.set(checkoutRoot, { installed, stamp, catalog });
+  if (cached !== undefined && cached.installed === installed && cached.stamp === `${folderStamp}\n${includesStamp(cached.catalog)}`) return cached.catalog;
+  const { loaded, skipped } = readWorktreePack(installed, worktreeRulesDirectory(checkoutRoot), files, describe);
+  const catalog = withWorktreePack(installed, loaded, skipped);
+  worktreeCatalogs.set(checkoutRoot, { installed, stamp: `${folderStamp}\n${includesStamp(catalog)}`, catalog });
   return catalog;
 }
