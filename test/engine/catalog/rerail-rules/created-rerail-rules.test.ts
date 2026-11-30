@@ -3,22 +3,26 @@
  * the files they include from beside it, written out beside the database for the engine and the `.rerail` runner, and
  * held to the limits a pack's `.rerail` rule has.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
+  coreRerailLibrary,
   createdRerailRuleOf,
   createdRulesDirectory,
   policyIdOf,
   readCreatedRerailRule,
+  storedRerailRuleSchema,
   withPolicyId,
   type StoredRerailRule,
 } from "../../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
 import type { RerailDescription } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
 import { exportRulesDump, importRulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
-import { getLibraryRule, libraryRuleDigest, quarantinedLibraryRules, storeLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
+import { getLibraryRule, libraryRuleDigest, listLibraryRules, quarantinedLibraryRules, storeLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
+import { stableJsonText } from "../../../../src/engine/stable-json.js";
 import { libraryRules } from "../../../../src/engine/storage/schema.js";
 import { temporaryDatabase, temporaryDirectory, testBundle } from "../../../support/rule-configuration-builders.js";
 
@@ -43,6 +47,14 @@ const STORED: StoredRerailRule = {
     "lib/calls.rerail": '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n',
   },
 };
+
+/**
+ * The digest a created rule is approved at, computed here from what the library stores of it, its text and its own
+ * files: nothing of core's library is in it.
+ */
+function storedDigest(stored: StoredRerailRule): string {
+  return `sha256:${createHash("sha256").update(stableJsonText({ kind: "rerail", rule: stored })!).digest("hex")}`;
+}
 
 describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT }, () => {
   it("is written out by its content with the files it includes, and read by the engine there", async () => {
@@ -119,7 +131,7 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     expect(db.select({ document: libraryRules.document, kind: libraryRules.kind }).from(libraryRules).get()).toEqual({
       kind: "code", document: { kind: "rerail", rule: STORED },
     });
-    expect(stored.payloadHash).toBe(libraryRuleDigest({ kind: "rerail", rule: read.rule }));
+    expect(stored.payloadHash).toBe(storedDigest(STORED));
     expect(getLibraryRule(db, "mine-no-print")?.document).toMatchObject({ kind: "rerail", rule: { id: "mine-no-print", source: STORED.source } });
 
     // A rules dump carries it as the library stores it, and another machine reads it back the same.
@@ -133,6 +145,61 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     expect(getLibraryRule(db, "mine-no-print")).toBeUndefined();
     expect(quarantinedLibraryRules(db)).toEqual([expect.objectContaining({ ruleId: "mine-no-print", kind: "code", reason: expect.stringContaining("stays below the rule's folder") })]);
   });
+
+  it("is approved at a digest of its text and its own files, which an edit of its lib/ moves and core's library is not part of", async () => {
+    const directory = createdRulesDirectory(join(await temporaryDirectory(), "rerail.sqlite"));
+    const withCore: StoredRerailRule = { ...STORED, source: STORED.source.replace("#include", '#include "python/calls.rerail"\n#include') };
+
+    const read = readCreatedRerailRule(directory, withCore);
+
+    if (!read.ok) throw new Error(read.reason);
+    // The engine read a file of core's library for it, and the digest is over the stored text and lib/ alone: a
+    // Rerail update that changes core's library leaves the rule approved.
+    expect(read.rule.includes.map(file => file.path)).toContain(join(coreRerailLibrary(), "python", "calls.rerail"));
+    expect(libraryRuleDigest({ kind: "rerail", rule: read.rule })).toBe(storedDigest(withCore));
+
+    const edited: StoredRerailRule = { ...withCore, files: { "lib/calls.rerail": `${withCore.files["lib/calls.rerail"]}// edited\n` } };
+    const readEdited = readCreatedRerailRule(directory, edited);
+    if (!readEdited.ok) throw new Error(readEdited.reason);
+    expect(libraryRuleDigest({ kind: "rerail", rule: readEdited.rule })).toBe(storedDigest(edited));
+    expect(storedDigest(edited)).not.toBe(storedDigest(withCore));
+  });
+
+  it("is refused from a rules dump whose files name a path outside its folder, and nothing is written", async () => {
+    const db = await temporaryDatabase();
+    const read = readCreatedRerailRule(createdRulesDirectory(db.$client.name), STORED);
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(db, testBundle(), { kind: "rerail", rule: read.rule });
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(db))) as ReturnType<typeof exportRulesDump>;
+    const other = await temporaryDatabase();
+    const home = dirname(other.$client.name);
+    const files = (): string[] => readdirSync(home, { recursive: true, encoding: "utf8" }).filter(name => !name.startsWith(basename(other.$client.name))).sort();
+    const before = files();
+
+    for (const path of ["../../escaped.rerail", "lib\\..\\..\\escaped.rerail", "C:escaped.rerail", "/escaped.rerail"]) {
+      const escaping = { ...dump, library: dump.library.map(entry => ({ ...entry, rule: { ...STORED, files: { [path]: "escaped" } } })) };
+      expect(() => importRulesDump(other, testBundle(), escaping)).toThrow("rules dump library[0] is no code rule written in .rerail as Rerail stores one");
+    }
+
+    expect(listLibraryRules(other)).toEqual([]);
+    expect(files()).toEqual(before);
+  });
+});
+
+describe("a stored .rerail rule's file paths", () => {
+  it.each(["lib/calls.rerail", "lib/deeper/calls.rerail"])("take %s, a plain path below the rule's folder", path => {
+    expect(storedRerailRuleSchema.safeParse({ ...STORED, files: { [path]: "" } }).success).toBe(true);
+  });
+
+  // A `\` is a separator, and `C:` a drive, only on Windows: each is refused on every platform, so a stored rule reads the same everywhere.
+  it.each(["../x.rerail", "lib/../../x.rerail", "lib\\x.rerail", "C:x.rerail", "/abs.rerail", "./x", "a//b", "lib/", "", "rule.rerail"])(
+    "refuse %s, which leaves the rule's folder on some platform, is no plain relative path in / form, or is the rule's own file",
+    path => {
+      const parsed = storedRerailRuleSchema.safeParse({ ...STORED, files: { [path]: "" } });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues[0]?.message).toBe(`${path}: an included file's path is relative and stays below the rule's folder`);
+    },
+  );
 });
 
 describe("a .rerail rule's .policy id", () => {
