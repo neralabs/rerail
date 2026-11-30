@@ -346,7 +346,7 @@ BlockingSleep(c) :- c ~ `time.sleep($$$ARGS)`, nearest(c, f, fdef), op(f, "async
 
 `nearest` finds the call's own function, so the last two functions are the near misses: a sync worker defined inside an
 async function may sleep, and so may a lambda handed to a thread, where `await` cannot go. It does not see `sleep`
-imported another way (`from time import sleep`): add a rule for each spelling the repo uses.
+imported another way (`from time import sleep`): where the repo writes that, extend the rule to it, with a test.
 
 ### A module without its test, across files
 
