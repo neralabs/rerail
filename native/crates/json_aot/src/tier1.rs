@@ -474,7 +474,8 @@ unsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64,
 }
 
 /// Of block bits `all` (its records, the first numbered `first`), those of `mine` (the records no type takes) given
-/// the token none (`Token::NOT`'s five words) at `tk[5 * record..]`: the token pass writes every typed record's.
+/// the token none at `tk[2 * record..]` (`<ukl/token.h>`'s two words: 0, then the tag `NONE`, 0xfe): the token pass
+/// writes every typed record's.
 ///
 /// # Safety
 /// `tk` has room for the records' tokens.
@@ -483,11 +484,8 @@ unsafe fn write_none(tk: *mut u32, first: usize, all: u64, mut mine: u64) {
     while mine != 0 {
         let r = first + (all & ((1u64 << mine.trailing_zeros()) - 1)).count_ones() as usize;
         // SAFETY: the caller's.
-        unsafe { *tk.add(5 * r) = 0 };
-        unsafe { *tk.add(5 * r + 1) = 0xffff_ffff };
-        unsafe { *tk.add(5 * r + 2) = 0 };
-        unsafe { *tk.add(5 * r + 3) = 0 };
-        unsafe { *tk.add(5 * r + 4) = 0xffff_ffff };
+        unsafe { *tk.add(2 * r) = 0 };
+        unsafe { *tk.add(2 * r + 1) = 0xfe };
         mine &= mine.wrapping_sub(1);
     }
 }
@@ -1400,7 +1398,7 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
 }
 
 /// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by
-/// its block's lane at its place among the lanes', and each record no type takes its token none at `tokens` (5 words a
+/// its block's lane at its place among the lanes', and each record no type takes its token none at `tokens` (2 words a
 /// record; the token pass writes every typed record's). Every lane given the warp's counts, verdict and end.
 ///
 /// # Safety

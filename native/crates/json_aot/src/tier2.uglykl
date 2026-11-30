@@ -6,6 +6,7 @@
 #include <ukl/memory.h>
 #include <ukl/simd.h>
 #include <ukl/lex_pool.h>
+#include <ukl/token.h>
 
 UKL_TABLE uint8_t json_t2_ROWS[256] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 3, 3, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 3, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3};
 UKL_TABLE uint32_t json_t2_HEX_VALUE[256] = {0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 10u, 11u, 12u, 13u, 14u, 15u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 10u, 11u, 12u, 13u, 14u, 15u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u, 0xffff0000u};
@@ -320,7 +321,7 @@ typedef struct json_t2_TArgs {
 UKL_REFLECT_STRUCT(json_t2_TArgs, n, count)
 
 // The token at the record starting at `s`, record `r`, written; its nodes.
-UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UKL_GLOBAL uint32_t* tokens, uint32_t r)
+UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t r)
 {
     uint32_t b = src[s];
     uint32_t t[5] = {0u, json_t2_NONE, 0u, 0u, json_t2_NONE};
@@ -340,8 +341,7 @@ UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS 
             t[4] = x.v;
         }
     }
-    for (uint32_t k = 0u; k < 5u; k++)
-        tokens[r * 5u + k] = t[k];
+    ukl_token_put(lx, tokens, lx[UKL_LEX_ROOM], r, s, t);
     return t[2];
 }
 
@@ -349,7 +349,7 @@ UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS 
 // The masks' shape's: lane block `q`'s records' tokens (each typed record's, the others none), written; their nodes.
 // Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its newlines', its first record's
 // rank in its chunk), its chunk's first record `base`, its bytes from `at` in the source.
-UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UKL_GLOBAL uint32_t* tokens)
+UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens)
 {
     uint32_t rec = mk[0], typed = 0u, nodes = 0u;
     for (uint32_t t = 0u; t < nt; t++)
@@ -359,17 +359,17 @@ UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL 
         uint32_t p = ukl_ctz32(m);
         if (((typed >> p) & 1u) != 0u) {
             uint32_t one[1] = {at + p};
-            nodes += json_t2_token_of(src, one, 0u, at + p, tokens, r);
+            nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, r);
         } else {
-            for (uint32_t k = 0u; k < 5u; k++)
-                tokens[r * 5u + k] = k == 1u || k == 4u ? json_t2_NONE : 0u;
+            tokens[2u * r] = 0u;
+            tokens[2u * r + 1u] = UKL_TOKEN_NONE;
         }
     }
     return nodes;
 }
 #else
 // The token at record `list[j]` (the token pass's), written; its nodes.
-UKL_INLINE uint32_t json_t2_token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UKL_GLOBAL uint32_t* tokens, uint32_t j)
+UKL_INLINE uint32_t json_t2_token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, UKL_GLOBAL const uint32_t* list, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t j)
 {
     uint32_t r = list[j];
     uint32_t b = src[starts[r]];
@@ -391,8 +391,7 @@ UKL_INLINE uint32_t json_t2_token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL c
             t[4] = x.v;
         }
     }
-    for (uint32_t k = 0u; k < 5u; k++)
-        tokens[r * 5u + k] = t[k];
+    ukl_token_put(lx, tokens, lx[UKL_LEX_ROOM], r, starts[r], t);
     return t[2];
 }
 #endif
@@ -410,7 +409,7 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
                ROBUFFER, uint32_t, starts, "[count + 3]",
                ROBUFFER, uint32_t, list,   "[n]",
                RWBUFFER, uint32_t, lexed,  "[32]",
-               RWBUFFER, uint32_t, tokens, "[count * 5]",
+               RWBUFFER, uint32_t, tokens, "[count * 2]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                GID0,     uint32_t, j,      ,
                TGID1,    uint32_t, file,   ,
@@ -430,11 +429,11 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
     if (mine) {
         uint32_t c = j / (UKL_SIMD_WIDTH * lx[UKL_LEX_BLOCKS] * (64u / lb));
         uint32_t base = lx[lx[UKL_LEX_OS] + c * UKL_SIMD_WIDTH * lx[6] + 2u];
-        nodes = json_t2_tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, base, off + lb * j, tokens + at[4]);
+        nodes = json_t2_tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, base, off + lb * j, (UklLexPool)lx, tokens + at[4]);
     }
 #else
     bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
-    uint32_t nodes = mine ? json_t2_token_at(src + at[0], starts + at[2], list + at[3], tokens + at[4], j) : 0u;
+    uint32_t nodes = mine ? json_t2_token_at(src + at[0], starts + at[2], list + at[3], (UklLexPool)lx, tokens + at[4], j) : 0u;
 #endif
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)

@@ -22,6 +22,8 @@ fn files() -> Vec<Vec<u8>> {
     v.push(b"[\"open".to_vec());
     v.push(b"{}".to_vec());
     v.push(b"[1,\r\n2,\r3,\n\r\n4]\r".to_vec());
+    // Long tokens (`<ukl/token.h>`: a string past 64 KB), more than a file's first room for them: run again.
+    v.push(format!("[{}]", (0..70).map(|i| format!("\"{}\"", "x".repeat(66_000 + i))).collect::<Vec<_>>().join(",")).into_bytes());
     v.push(format!("[{}]", (0..3000).map(|i| format!("\"{}\"", "\\\\".repeat(i % 5))).collect::<Vec<_>>().join(",")).into_bytes());
     v
 }
@@ -46,7 +48,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     let mut all = files();
     all.push(b"[1, -0, 0.5, 1e9, -12.75E-3, 01, 1., -, 1e, true, false, null, tru, nul, \"\\ud83d\\ude00\", \"\\ud83d\", \"\\ude00\", \"\\u12\", \"\\x\", \"\"]".to_vec());
     all.push(b"{\"k\": 3truex}".to_vec());
-    let (mut spans_run, mut records, mut tokens_refused, mut refusals) = (0usize, 0usize, 0usize, 0usize);
+    let (mut spans_run, mut records, mut tokens_refused, mut refusals, mut longs) = (0usize, 0usize, 0usize, 0usize, 0usize);
     for (k, f) in all.iter().enumerate().flat_map(|kf| [(kf, 0u8), (kf, 1), (kf, 3)]).map(|(kf, g)| {
         T1_WRITE_G.store(g, std::sync::atomic::Ordering::Relaxed);
         kf
@@ -132,14 +134,27 @@ fn json_tier1_as_ukl_is_its_rust() {
                 assert!(lists == typed.types.concat(), "{}", at("each type's records"));
             }
             let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
-            let got: Vec<u32> = lex.tokens_words(count * 5);
+            let got = lex.tokens(count, &typed.lexed.starts);
+            longs += lex.pool_words(32)[24] as usize;
             for (r, w) in want.iter().enumerate() {
-                assert_eq!(&got[r * 5..r * 5 + 5], &[w.end, w.kind, w.nodes, w.last, w.err], "{}", at(&format!("record {r}'s token")));
+                assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{}", at(&format!("record {r}'s token")));
                 tokens_refused += usize::from(w.err != middle::NONE);
             }
             records += count;
         }
     }
+    assert!(longs >= 70, "the long tokens stored whole ({longs})");
+    // A file past its long tokens' room (its records' room tight, so its long tokens' the least) runs again, and its
+    // tokens are the CPU's.
+    let mut tight = Kept::tight();
+    let f = all.iter().find(|f| f.len() > 4_000_000).expect("the long tokens' file");
+    let (buf, n) = (rerail_json_aot::padded(f), f.len());
+    let lex = Lex::go(&mut q, &mut tight, p1, p2, &buf, n, 16);
+    assert!(tight.bails.iter().any(|b| b.0 == "the long tokens"), "{}: a file past its long tokens' room ran again: {:?}", crate::device::backend(), tight.bails);
+    let typed = rerail_json_aot::lex_typed(&buf, n, 16);
+    let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
+    let got = lex.tokens(typed.lexed.count, &typed.lexed.starts);
+    assert!(want.iter().zip(&got).all(|(w, g)| *g == [w.end, w.kind, w.nodes, w.last, w.err]), "the long tokens' file's tokens");
     eprintln!("{}: tier 1 and the token pass from the bytes, {spans_run} spans of 1, 3 and 16 blocks ({refusals} runs refused); {records} records, their types and their tokens ({tokens_refused} refused) lex_typed's and tokens'", crate::device::backend());
 }
 
@@ -399,7 +414,7 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                             let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
                             let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
                             // The tokens: a word no token holds, where the pass writes none.
-                            let mut tk = vec![0x5a5a_5a5au32; 5 * room];
+                            let mut tk = vec![0x5a5a_5a5au32; 2 * room];
                             // SAFETY: each list has room for a chunk's records.
                             let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
                                 (
@@ -411,8 +426,8 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                             // Each record no type takes its token none (`Token::NOT`'s words), every typed one's untouched.
                             let typed: std::collections::HashSet<u32> = (0..TYPES).flat_map(|t| tb[t * room..t * room + atb[1 + t]].iter().copied()).collect();
                             for r in 0..atb[0] {
-                                let want: [u32; 5] = if typed.contains(&(r as u32)) { [0x5a5a_5a5a; 5] } else { [0, u32::MAX, 0, 0, u32::MAX] };
-                                assert!(tk[5 * r..5 * r + 5] == want, "{}: file {k}, chunk {c}, lane {l}: record {r}'s token", stringify!($w));
+                                let want: [u32; 2] = if typed.contains(&(r as u32)) { [0x5a5a_5a5a; 2] } else { [0, rerail_simd8::token::NO_TOKEN] };
+                                assert!(tk[2 * r..2 * r + 2] == want, "{}: file {k}, chunk {c}, lane {l}: record {r}'s token", stringify!($w));
                             }
                         }
                     }
@@ -523,7 +538,7 @@ fn json_tier1_batch_timings() {
         let (_, n, ty) = l.said();
         (r + n, t + ty)
     });
-    eprintln!("  {rec} records, {typed} typed: {:.0} MB of records and types, {:.0} MB of tokens", (4 * (rec + typed)) as f64 / 1e6, (20 * rec) as f64 / 1e6);
+    eprintln!("  {rec} records, {typed} typed: {:.0} MB of records and types, {:.0} MB of tokens", (4 * (rec + typed)) as f64 / 1e6, (8 * rec) as f64 / 1e6);
     // Every file's records and types the CPU's.
     for (i, l) in all.files.iter().enumerate() {
         let want = rerail_json_aot::lex_typed(&inputs[i], fs[i].len(), LEX_BLOCKS);
@@ -920,12 +935,14 @@ struct Kept {
     seen: [f64; 2],
     /// The runs that bailed past a room, and the room each said it needs (records).
     bails: Vec<(&'static str, usize)>,
+    /// The long tokens' room a file needed (`<ukl/token.h>`): at least that many a file after.
+    longs: usize,
 }
 
 impl Default for Kept {
     fn default() -> Kept {
         // Before any file, JSON's average: 0.3 records a byte.
-        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new() }
+        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0 }
     }
 }
 
@@ -1036,16 +1053,28 @@ impl Lex {
     fn types_words(&self, n: usize) -> Vec<u32> {
         Lex::part(&self.types, self.at[3], n)
     }
-    fn tokens_words(&self, n: usize) -> Vec<u32> {
-        Lex::part(&self.tokens, self.at[4], n)
+    /// Its first `n` records' tokens, each record's start `starts[r]` (`rerail_simd8::token`'s two words, the long
+    /// ones after the records' room).
+    fn tokens(&self, n: usize, starts: &[u32]) -> Vec<[u32; 5]> {
+        let w = Lex::part(&self.tokens, self.at[4], 2 * n);
+        let longs = self.pool_words(32)[24] as usize;
+        let long = Lex::part(&self.tokens, self.at[4] + 8 * self.records as u64, 5 * longs);
+        (0..n).map(|r| rerail_simd8::token::unpack(starts[r], [w[2 * r], w[2 * r + 1]], &long)).collect()
     }
 
     /// After its run: `None` where its records fit (the averages updated), else the room it says it needs.
     fn done(&self, kept: &mut Kept) -> Option<usize> {
-        let need = self.pool_words(32)[23] as usize;
+        let h = self.pool_words(32);
+        let need = h[23] as usize;
         if need != 0 {
             kept.bails.push(("tier 1's records", need));
             return Some(need);
+        }
+        // Past its long tokens' room: again with room for them all.
+        if h[24] > h[25] {
+            kept.bails.push(("the long tokens", h[24] as usize));
+            kept.longs = kept.longs.max(h[24] as usize);
+            return Some(self.records);
         }
         kept.seen[0] += self.n as f64;
         kept.seen[1] += self.said().1 as f64;
@@ -1093,7 +1122,8 @@ impl Lexes {
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let lb = lane_bytes();
                 let recs = if t1_shape() == 2 { (4 * (records + 3)).max(2 * T1_SLOTS * n.div_ceil(lb)) } else { 4 * (records + 3) };
-                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, 20 * records, 8 * tn])
+                // The tokens: two words a record, then the long ones' five (`<ukl/token.h>`).
+                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, 8 * records + 20 * long_room(kept, records), 8 * tn])
             })
             .collect();
         let mut ends = [0usize; 6];
@@ -1139,6 +1169,7 @@ impl Lexes {
                 // and the types.
                 (pool[6], pool[7]) = (span as u32, (lane_bytes() | T1_SLOTS << 8 | rerail_json_aot::TYPES << 16) as u32);
                 (pool[21], pool[22]) = (epoch, records as u32);
+                pool[25] = long_room(kept, records) as u32;
             }
             // Its row: the source's place in the block in bytes, the rest in words (the arrivals' in theirs).
             rows[6 * f] = a[0] as u32;
@@ -1184,6 +1215,12 @@ impl Lexes {
             .run(&[(widest / 64) as u64, self.files.len() as u64], &[64, 1])
             .unwrap();
     }
+}
+
+/// A file's room for long tokens (`<ukl/token.h>`): a record in 64 of its room, at least 64, at least what a file
+/// needed before.
+fn long_room(kept: &Kept, records: usize) -> usize {
+    (records / 64).max(64).max(kept.longs)
 }
 
 /// A lane's block's bytes (`RERAIL_T1_BITS`, `<ukl/lane.h>`'s `UKL_LANE_BITS`).

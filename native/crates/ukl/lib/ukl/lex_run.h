@@ -61,8 +61,8 @@
 
 typedef struct UklLex {
     // The batch's block, and the file's parts in it: its source (a byte's offset), its pool, tier 1's records (with
-    // their three words after), each type's records' numbers (one list after another) and each record's token (5
-    // words, its none written here), words' offsets. No pointer to a part held: each address is formed where it is
+    // their three words after), each type's records' numbers (one list after another) and each record's token (2
+    // words, `<ukl/token.h>`; its none written here in the lists' shape), words' offsets. No pointer to a part held: each address is formed where it is
     // read, from the 32-bit sum.
     UKL_GLOBAL uint32_t* blk;
     uint32_t src, pool, starts, types, tokens;

@@ -32,6 +32,9 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 // needs past it (0: it fits): then no record is written, and the host runs it again with that room.
 #define UKL_LEX_ROOM 22u
 #define UKL_LEX_SHORT 23u
+// The token pass's long tokens (`<ukl/token.h>`): how many it found, and the host's room for them.
+#define UKL_LEX_LONGS 24u
+#define UKL_LEX_LONG_ROOM 25u
 // The file's newlines (the line index's `m`), said by the sums' root.
 #define UKL_LEX_NEWLINES 31u
 

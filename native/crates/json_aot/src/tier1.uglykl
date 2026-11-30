@@ -135,11 +135,8 @@ UKL_INLINE void json_t1_write_none(UKL_GLOBAL uint32_t* blk, uint32_t tk, uint32
 while ((mine != 0u)) {
 uint32_t r = (first + ((uint32_t)(ukl_popcount64((all & ((1ull << ukl_ctz64(mine)) - 1u))))));
 // SAFETY: the caller's.
-blk[(tk + (5u * r))] = 0u;
-blk[(tk + ((5u * r) + 1u))] = 0xffffffffu;
-blk[(tk + ((5u * r) + 2u))] = 0u;
-blk[(tk + ((5u * r) + 3u))] = 0u;
-blk[(tk + ((5u * r) + 4u))] = 0xffffffffu;
+blk[(tk + (2u * r))] = 0u;
+blk[(tk + ((2u * r) + 1u))] = 0xfeu;
 mine &= (mine - 1u);
 }
 }
