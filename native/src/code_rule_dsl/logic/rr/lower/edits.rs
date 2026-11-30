@@ -4,9 +4,11 @@
 //! head, E's body added to the fix rule's and E's edits in place of `E(args)`, each expanded again (to `DEPTH`
 //! relations deep). E's own variables are renamed apart (`rr_e<k>_<name>`, k counting the rules written into the one
 //! rule expanded, so its names do not depend on the rules expanded before it): in its terms, its texts' placeholders
-//! and the named groups of its `match` regexes. A text argument (`add_top(d, `import $m`)`) stands for its parameter
-//! in E's edits; a rule of E that reads it in its body, writes a pattern or an `ast` capture, or whose head does not
-//! take the arguments, gives no rule. The fix's rules then hold only built-in edits, which lowering runs (`fixes`).
+//! and the named groups of its `match` regexes, each group renamed once. A text argument (`add_top(d, `import $m`)`)
+//! stands for its parameter in E's edits; a rule of E that reads it in its body, writes a pattern or an `ast`
+//! capture, or whose head does not take the arguments, gives no rule. A fix's rule that would come out in more than
+//! `WAYS` rules (a relation whose rules call it twice, say) gives none, and is not offered, as a rule whose edits do
+//! not lower is not. The fix's rules then hold only built-in edits, which lowering runs (`fixes`).
 
 use super::fixes::{Kind, Part, template_parts};
 use super::groups;
@@ -15,6 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How many `.edit` relations deep one edit's expansion may go.
 const DEPTH: usize = 8;
+
+/// How many rules one fix's rule may come out in: every choice of one rule of each `.edit` relation it reaches is
+/// one, so a relation that calls itself twice doubles the count at each level.
+const WAYS: usize = 64;
 
 /// One rule of a `.edit` relation: its head's arguments, its body and its edits.
 type EditRule = (Vec<Term>, Vec<Lit>, Vec<Term>);
@@ -57,7 +63,7 @@ pub fn expand(statements: Vec<Statement>, rules: &EditRules) -> Vec<Statement> {
         match item {
             Item::Clause { heads, body, edits } if edits.iter().any(|edit| expander.expands(edit)) => {
                 expander.fresh = 0;
-                for (more, edits) in expander.ways(&edits, 0) {
+                for (more, edits) in expander.ways(&edits, 0).unwrap_or_default() {
                     out.push((Item::Clause { heads: heads.clone(), body: [body.clone(), more].concat(), edits }, line));
                 }
             }
@@ -79,11 +85,14 @@ impl Expander<'_> {
         matches!(edit, Term::Call { name, functor: false, .. } if self.rules.contains_key(name))
     }
 
-    /// The ways `edits` come out, `depth` relations deep: every choice of one way for each edit.
-    fn ways(&mut self, edits: &[Term], depth: usize) -> Vec<Way> {
+    /// The ways `edits` come out, `depth` relations deep: every choice of one way for each edit; `None` past `WAYS`.
+    fn ways(&mut self, edits: &[Term], depth: usize) -> Option<Vec<Way>> {
         let mut ways: Vec<Way> = vec![(Vec::new(), Vec::new())];
         for edit in edits {
-            let each = self.edit_ways(edit, depth);
+            let each = self.edit_ways(edit, depth)?;
+            if ways.len() * each.len() > WAYS {
+                return None;
+            }
             let mut next = Vec::with_capacity(ways.len() * each.len());
             for (lits, done) in &ways {
                 for (more, built) in &each {
@@ -92,25 +101,27 @@ impl Expander<'_> {
             }
             ways = next;
         }
-        ways
+        Some(ways)
     }
 
     /// The ways one edit comes out: a built-in edit (or any edit no rule names) as it is, a `.edit` relation's by
-    /// each of its rules; none past `DEPTH`.
-    fn edit_ways(&mut self, edit: &Term, depth: usize) -> Vec<Way> {
+    /// each of its rules; none past `DEPTH`, and `None` past `WAYS`.
+    fn edit_ways(&mut self, edit: &Term, depth: usize) -> Option<Vec<Way>> {
         let rules = self.rules;
-        let (Term::Call { name, functor: false, args }, true) = (edit, self.expands(edit)) else { return vec![(Vec::new(), vec![edit.clone()])] };
+        let (Term::Call { name, functor: false, args }, true) = (edit, self.expands(edit)) else { return Some(vec![(Vec::new(), vec![edit.clone()])]) };
         if depth >= DEPTH {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let mut out = Vec::new();
         for rule in &rules[name] {
             let Some((lits, edits)) = self.inlined(rule, args) else { continue };
-            for (more, built) in self.ways(&edits, depth + 1) {
-                out.push(([lits.as_slice(), &more].concat(), built));
+            let ways = self.ways(&edits, depth + 1)?;
+            if out.len() + ways.len() > WAYS {
+                return None;
             }
+            out.extend(ways.into_iter().map(|(more, built)| ([lits.as_slice(), &more].concat(), built)));
         }
-        out
+        Some(out)
     }
 
     /// Rule `rule` of a `.edit` relation, called with `args`: the literals it adds (its head bound to `args`, then its
@@ -274,16 +285,25 @@ impl Subst {
         })
     }
 
-    /// Regex `re` with each named group renamed as its variable; `None` where a group's variable took a value.
+    /// Regex `re` with each named group renamed as its variable, in one pass over `re`, so a group's new name is
+    /// never renamed again; `None` where a group's variable took a value. Groups are found as `groups` finds them.
     fn regex(&self, re: &str) -> Option<String> {
-        let mut re = re.to_owned();
-        for group in groups(&re) {
-            let Some(Term::Var(v)) = self.0.get(&group) else { return None };
-            for open in ["(?<", "(?P<"] {
-                re = re.replace(&format!("{open}{group}>"), &format!("{open}{v}>"));
+        let mut out = String::with_capacity(re.len());
+        let mut rest = re;
+        while let Some((at, open)) = ["(?<", "(?P<"].iter().filter_map(|open| rest.find(open).map(|at| (at, open.len()))).min() {
+            out.push_str(&rest[..at + open]);
+            rest = &rest[at + open..];
+            let Some(end) = rest.find('>') else { break };
+            let name = &rest[..end];
+            match self.0.get(name) {
+                _ if name.is_empty() || name.starts_with(['=', '!']) => out.push_str(name),
+                Some(Term::Var(v)) => out.push_str(v),
+                _ => return None,
             }
+            rest = &rest[end..];
         }
-        Some(re)
+        out.push_str(rest);
+        Some(out)
     }
 }
 

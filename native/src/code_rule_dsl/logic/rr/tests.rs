@@ -4605,3 +4605,25 @@ fn a_text_read_in_a_body_or_an_edit_too_deep_gives_no_rule() {
     let text = ".edit again(n: node)\nagain(n) :- g(n) => again(n).\nf(n) :- g(n) => again(n).\n";
     assert!(edits_expanded(text).is_empty());
 }
+
+/// A `.edit` relation whose rule calls it twice comes out in 1 + W² ways a level down (1, 2, 5, 26, 677, …): past
+/// `WAYS` the fix's rule gives no rule, at once, where it would otherwise grow to some 10¹¹ rules. Calling itself once
+/// it comes out in a way a level, eight in all, and is expanded.
+#[test]
+fn a_library_edit_past_its_ways_gives_no_rule() {
+    let twice = ".edit strip(n: node)\nstrip(n) :- kind(n, \"x\") => delete(n).\n\
+        strip(n) :- field(n, \"left\", l), field(n, \"right\", r) => strip(l), strip(r).\nf(n) :- g(n) => strip(n).\n";
+    assert!(edits_expanded(twice).is_empty());
+    let once = ".edit strip(n: node)\nstrip(n) :- kind(n, \"x\") => delete(n).\nstrip(n) :- field(n, \"left\", l) => strip(l).\nf(n) :- g(n) => strip(n).\n";
+    assert_eq!(edits_expanded(once).len(), 8);
+}
+
+/// A regex group renamed as the argument its variable takes is not renamed again by another group taking that name:
+/// `e(o)` called as `e(p)` names its group `o` `p`, and its own `p` apart.
+#[test]
+fn a_regex_group_is_renamed_once() {
+    let text = ".edit e(o: node)\ne(o) :- match(\"(?<o>a)(?<p>b)\", n), g(o, n) => replace(n, \"x\").\nf(p) :- h(p) => e(p).\n";
+    let ways = edits_expanded(text);
+    let syntax::Lit::Atom { rel, args, .. } = &ways[0].0[1] else { panic!("{ways:?}") };
+    assert_eq!((rel.as_str(), &args[0]), ("match", &syntax::Term::Str("(?<p>a)(?<rr_e1_p>b)".to_owned())));
+}

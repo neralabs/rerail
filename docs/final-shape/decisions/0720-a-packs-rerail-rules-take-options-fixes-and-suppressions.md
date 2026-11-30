@@ -60,19 +60,22 @@ the one floor the release scripts knew for them.
    `.edit` relation (`unbrace(b)`, `remove_alias(a)`, `ensure_import(d, m, x)`) is expanded before lowering
    (`lower::edits`): F's rule becomes one rule for each of the relation's rules, the edit's arguments bound to its
    head (a text argument stands for its parameter in the relation's edits), its body added to F's and its edits in
-   place of the call, expanded again up to eight relations deep, its variables (its regexes' named groups among them)
-   renamed apart. Column types are those of the atoms that bind each variable; a target or placeholder that is a span
-   (a column written `span` or `loc`, or a regex group of a `match` over a node) also has its line, column and text in
-   the row, as the run makes such spans and the host cannot number them. A rule one of whose edits is not run (a
-   list placeholder `$$$X`), whose target or placeholder no positive atom types, or which does not lower, gives no
-   rows for any of its edits, and the policy's own rules are lowered as before. The host reads the rows back with the
-   findings (`rr_host::fixes`): a fix's edits are those of every rule of it that has rows for the finding, as
-   core.rerail's rules derive a fix's edits (a rule's only where each of its edits has a row, the same edit twice
-   being one), and a finding takes its first fix, by `fix` line, whose edits compose. Each edit's text is filled from
-   the file (a node's source, a span's text, a symbol, a number) and placed as core.rerail says the applier places
-   it: `delete` takes, in a list (a node's parent whose children are separated by commas, or of a list's kind), one
-   comma with the item, and for a target alone on its lines those lines; an insertion goes, in a list, with a comma,
-   and beside a target alone on its lines on a line of its own at its indentation. A replaced or inserted text is
+   place of the call, expanded again up to eight relations deep, its variables (its regexes' named groups among them,
+   each renamed once) renamed apart. F's rule comes out in at most 64 rules: one past that (a relation whose rules
+   call it twice grows as 1 + W² a level) gives none, and its fix is not offered, as a rule whose edits do not lower
+   is not; nothing is refused. Column types are those of the atoms that bind each variable; a target or placeholder
+   that is a span (a column written `span` or `loc`, or a regex group of a `match` over a node) also has its line,
+   column and text in the row, as the run makes such spans and the host cannot number them. A rule one of whose
+   edits is not run (a list placeholder `$$$X`), whose target or placeholder no positive atom types, or which does
+   not lower, gives no rows for any of its edits, and the policy's own rules are lowered as before. The host reads
+   the rows back with the findings (`rr_host::fixes`): a fix's edits are those of every rule of it that has rows
+   for the finding, as core.rerail's rules derive a fix's edits (a rule's only where each of its edits has a row,
+   the same edit twice being one), and a finding takes its first fix, by `fix` line, whose edits compose. Each
+   edit's text is filled from the file (a node's source, a span's text, a symbol, a number) and placed as
+   core.rerail says the applier places it: `delete` takes, in a list (a node's parent whose children are separated
+   by commas, or of a list's kind), one comma with the item, and for a target alone on its lines those lines; an
+   insertion goes, in a list, with a comma, and beside a target alone on its lines on a line of its own at its
+   indentation. A replaced or inserted text is
    reindented to where it lands, as core.rerail's applier says, after ast-grep's fix: a node's source put in for a
    placeholder loses, on its lines after the first, the indentation of the line it starts on, and the text's lines
    after its first take that of the line the target starts on. It is padded where it would join an identifier. The
