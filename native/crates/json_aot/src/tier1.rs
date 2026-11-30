@@ -479,8 +479,8 @@ unsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64,
 }
 
 /// Of block bits `all` (its records, the first numbered `first`), those of `mine` (the records no type takes) given
-/// the token none at `tk[2 * record..]` (`<ukl/token.h>`'s two words: 0, then the tag `NONE`, 0xfe): the token pass
-/// writes every typed record's.
+/// the token none at `tk[record]` (`<ukl/token.h>`'s word: the tag `NONE`, 13): the token pass writes every typed
+/// record's.
 ///
 /// # Safety
 /// `tk` has room for the records' tokens.
@@ -489,8 +489,7 @@ unsafe fn write_none(tk: *mut u32, first: usize, all: u64, mut mine: u64) {
     while mine != 0 {
         let r = first + (all & ((1u64 << mine.trailing_zeros()) - 1)).count_ones() as usize;
         // SAFETY: the caller's.
-        unsafe { *tk.add(2 * r) = 0 };
-        unsafe { *tk.add(2 * r + 1) = 0xfe };
+        unsafe { *tk.add(r) = 13 };
         mine &= mine.wrapping_sub(1);
     }
 }

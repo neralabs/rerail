@@ -425,7 +425,7 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                             let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
                             let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
                             // The tokens: a word no token holds, where the pass writes none.
-                            let mut tk = vec![0x5a5a_5a5au32; 2 * room];
+                            let mut tk = vec![0x5a5a_5a5au32; room];
                             // SAFETY: each list has room for a chunk's records.
                             let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
                                 (
@@ -437,8 +437,8 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                             // Each record no type takes its token none (`Token::NOT`'s words), every typed one's untouched.
                             let typed: std::collections::HashSet<u32> = (0..TYPES).flat_map(|t| tb[t * room..t * room + atb[1 + t]].iter().copied()).collect();
                             for r in 0..atb[0] {
-                                let want: [u32; 2] = if typed.contains(&(r as u32)) { [0x5a5a_5a5a; 2] } else { [0, rerail_simd8::token::NO_TOKEN] };
-                                assert!(tk[2 * r..2 * r + 2] == want, "{}: file {k}, chunk {c}, lane {l}: record {r}'s token", stringify!($w));
+                                let want = if typed.contains(&(r as u32)) { 0x5a5a_5a5a } else { rerail_simd8::token::NO_TOKEN };
+                                assert!(tk[r] == want, "{}: file {k}, chunk {c}, lane {l}: record {r}'s token", stringify!($w));
                             }
                         }
                     }
@@ -1070,11 +1070,11 @@ impl Lex {
     /// The masks' shape's tokens are dense: a token a record of a token-bearing type (`BEARS`, `types` each type's
     /// records), in record order; every other record's is none, as a token none unpacks.
     fn tokens(&self, n: usize, starts: &[u32], types: &[Vec<u32>]) -> Vec<[u32; 5]> {
-        let w = Lex::part(&self.tokens, self.at[4], 2 * n);
+        let w = Lex::part(&self.tokens, self.at[4], n);
         let longs = self.pool_words(32)[24] as usize;
-        let long = Lex::part(&self.tokens, self.at[4] + 8 * self.records as u64, 5 * longs);
+        let long = Lex::part(&self.tokens, self.at[4] + 4 * self.records as u64, 5 * longs);
         if t1_shape() != 2 {
-            return (0..n).map(|r| rerail_simd8::token::unpack(starts[r], [w[2 * r], w[2 * r + 1]], &long)).collect();
+            return (0..n).map(|r| rerail_simd8::token::unpack(starts[r], w[r], &long)).collect();
         }
         let mut bears = vec![false; n];
         for (_, list) in types.iter().enumerate().filter(|(t, _)| rerail_json_aot::BEARS[*t]) {
@@ -1086,10 +1086,10 @@ impl Lex {
         (0..n)
             .map(|r| {
                 if !bears[r] {
-                    return rerail_simd8::token::unpack(starts[r], [0, rerail_simd8::token::NO_TOKEN], &long);
+                    return rerail_simd8::token::unpack(starts[r], rerail_simd8::token::NO_TOKEN, &long);
                 }
                 k += 1;
-                rerail_simd8::token::unpack(starts[r], [w[2 * (k - 1)], w[2 * (k - 1) + 1]], &long)
+                rerail_simd8::token::unpack(starts[r], w[k - 1], &long)
             })
             .collect()
     }
@@ -1154,8 +1154,8 @@ impl Lexes {
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let lb = lane_bytes();
                 let recs = if t1_shape() == 2 { (4 * (records + 3)).max(2 * T1_SLOTS * n.div_ceil(lb)) } else { 4 * (records + 3) };
-                // The tokens: two words a record, then the long ones' five (`<ukl/token.h>`).
-                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, 8 * records + 20 * long_room(kept, records), 8 * tn])
+                // The tokens: a word a record, then the long ones' five (`<ukl/token.h>`).
+                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, 4 * records + 20 * long_room(kept, records), 8 * tn])
             })
             .collect();
         let mut ends = [0usize; 6];
