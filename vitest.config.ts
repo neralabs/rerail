@@ -69,6 +69,8 @@ export default defineConfig({
       "**/scripts/sql-profile/**",
       "**/scripts/sql-execution-budget.test.mjs",
       ".worktrees/**",
+      // The release journeys run through vitest.journeys.config.ts; their unit tests (`*.test.ts`) stay collected.
+      "journeys/**/*.journey.ts",
       "**/docs/transducer-design.test.mjs",
       ...(process.env.RERAIL_RELATIONAL_TESTS === "1" ? [] : psAddonExclusions),
     ],

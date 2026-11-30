@@ -1,7 +1,7 @@
 // #5 Test roots.
 //
 // Predicate: every tracked test file (`*.test.*`/`*.spec.*` scripts, pytest `test_*.py`/`*_test.py`,
-// PHPUnit `*Test.php`) sits under `test/` (unit), `integration/` (integration) or `e2e/` (Playwright browser
+// PHPUnit `*Test.php`) sits under `test/` (unit), `integration/` (integration), `journeys/` (unit tests of the release journeys' support) or `e2e/` (Playwright browser
 // specs of the dashboard; kept out of `test/` because vitest runs every spec file under it).
 // Exemption `data-roots`: `fixtures/**` and `packs/<id>/upstream/**` hold upstream projects' copied tests
 // as recorded data; they are never run as Rerail's tests.
@@ -20,9 +20,9 @@ import { finding, isDataPath, isTestFile, sortFindings } from "../lib.mjs";
 
 export const id = 5;
 export const title = "Test roots";
-export const target = "test/, integration/, e2e/";
+export const target = "test/, integration/, journeys/, e2e/";
 
-const ROOTS = ["test/", "integration/", "e2e/"];
+const ROOTS = ["test/", "integration/", "journeys/", "e2e/"];
 
 /** Exemption `workbench-samples`. */
 const WORKBENCH_SAMPLES = "docs/rule-syntax/site/explorer/scenarios/";
@@ -45,7 +45,7 @@ export function check(repo) {
       continue;
     }
     roots.add(path.includes("/") ? path.slice(0, path.indexOf("/")) : ".");
-    findings.push(finding(path, "test file outside test/, integration/ and e2e/"));
+    findings.push(finding(path, "test file outside test/, integration/, journeys/ and e2e/"));
   }
   const listed = [...roots].sort();
   return { actual: `${listed.length} (${listed.join(", ")})`, findings: sortFindings(findings) };

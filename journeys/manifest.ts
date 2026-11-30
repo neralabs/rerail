@@ -1,0 +1,26 @@
+/**
+ * The journeys and what each covers. Every `*.journey.ts` has one entry here, so the coverage check can compare what
+ * the product ships (`support/inventories.ts`) with what the journeys exercise.
+ */
+
+/** The items of each inventory a journey exercises; the values are the inventory's own keys. */
+export interface Covers {
+  commands?: string[];
+  skills?: string[];
+  slashCommands?: string[];
+  routes?: string[];
+  hosts?: string[];
+}
+
+export interface JourneyDeclaration {
+  /** A short, unique name. */
+  id: string;
+  /** The journey's file, relative to `journeys/`. */
+  file: string;
+  /** `scripted`: a scripted agent sends the hook events; `agent`: a real coding agent drives the session. */
+  tier: "scripted" | "agent";
+  covers: Covers;
+}
+
+/** One entry per `*.journey.ts`; each journey's task adds its own. */
+export const JOURNEYS: JourneyDeclaration[] = [];
