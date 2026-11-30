@@ -4353,20 +4353,30 @@ fn dropping_unreached_clauses_prunes_to_the_same_program_other_packs() {
 }
 
 
-/// tsx/es-globals.rerail is es_global's rows: the engine's ECMAScript globals table for `ecmaVersion: "latest"`, name for
-/// name (the scope code reads the same table, `scope::options::EsGlobals`).
+/// tsx/es-globals.rerail is es_global_since's and es_latest's rows: for every ecmaVersion of the engine's ECMAScript
+/// globals table, the names since it or before are that version's, name for name, and es_latest is the year
+/// `ecmaVersion: "latest"` is (the scope code reads the same table, `scope::options::EsGlobals`).
 #[test]
 fn es_globals_match_the_engines_table() {
     let table: serde_json::Value = serde_json::from_str(include_str!("../../scope/data/es_globals.generated.json")).unwrap();
-    let latest = table["latest"].as_u64().unwrap().to_string();
-    let want: std::collections::BTreeSet<String> = table["versions"][&latest].as_object().unwrap().keys().cloned().collect();
     let rows = include_str!("../../../../../docs/rule-syntax/lib/tsx/es-globals.rerail");
-    let got: std::collections::BTreeSet<String> = rows
+    let since: Vec<(String, u64)> = rows
         .lines()
-        .filter_map(|l| l.strip_prefix("es_global(\"")?.strip_suffix("\").").map(str::to_owned))
+        .filter_map(|l| {
+            let (name, version) = l.strip_prefix("es_global_since(\"")?.strip_suffix(").")?.split_once("\", ")?;
+            Some((name.to_owned(), version.parse().ok()?))
+        })
         .collect();
-    assert!(!want.is_empty());
-    assert_eq!(got, want, "regenerate tsx/es-globals.rerail from es_globals.generated.json's version {latest}");
+    let versions = table["versions"].as_object().unwrap();
+    assert!(!since.is_empty() && !versions.is_empty());
+    for (version, names) in versions {
+        let v: u64 = version.parse().unwrap();
+        let want: std::collections::BTreeSet<&str> = names.as_object().unwrap().keys().map(String::as_str).collect();
+        let got: std::collections::BTreeSet<&str> = since.iter().filter(|(_, s)| *s <= v).map(|(name, _)| name.as_str()).collect();
+        assert_eq!(got, want, "regenerate tsx/es-globals.rerail from es_globals.generated.json: version {version}");
+    }
+    let latest = table["latest"].as_u64().unwrap();
+    assert!(rows.lines().any(|l| l == format!("es_latest({latest}).")), "es_latest is {latest}");
 }
 
 /// What only the engine reads is reached: a library's request rule, whose head nothing reads but whose body reads

@@ -532,11 +532,25 @@ global_directives(n, "eslint") :- ref(n, x, "value"), docof(n, d), directive_glo
 .decl imported_sym(n: node, q: symbol)
 imported_sym(n, q) :- sym_of(n, q), ref_site(n, sp), import_binding(sp, _, _, _).
 
-// es_global(x): names that exist without a declaration: "window", "document", "Promise", "process", ….
-// No rules here; the facts are generated and shipped with the library.
-.decl es_global(x: symbol)  // shipped as facts, generated from ESLint's and TypeScript's lib tables
+// es_global(x): names that exist without a declaration, ESLint's ECMAScript globals for the run's ecmaVersion (the
+// `ecmaVersion` option, as ESLint's languageOptions give it; "latest" without one): Promise from 2015 (6),
+// globalThis from 2020, Temporal from 2026. The rows (es_global_since, es_latest) are generated from the engine's
+// table and shipped with the library.
+.decl es_global(x: symbol)
+.decl es_global_since(x: symbol, v: number)  // x is a global from ecmaVersion v (3, 5, or a year)
+.decl es_latest(y: number)  // the year `ecmaVersion: "latest"` is
 #include "tsx/exports.rerail"
 #include "tsx/es-globals.rerail"
+es_global(x) :- es_global_since(x, v), ecma_year(y), v <= y.
+// ecma_year(y): the run's ecmaVersion as es_global_since numbers them: 3 and 5 as they are, 6 to 17 as their
+// years (6 is 2015), a year as it is, the latest year without the option or for "latest".
+.decl ecma_year(y: number)
+.decl ecma_given(n: number)
+ecma_given(to_number(v)) :- option("ecmaVersion", v), v != "latest".
+ecma_year(n) :- ecma_given(n), n < 6.
+ecma_year(n + 2009) :- ecma_given(n), n >= 6, n < 2015.
+ecma_year(n) :- ecma_given(n), n >= 2015.
+ecma_year(y) :- es_latest(y), !ecma_given(_).
 
 // write_anchor(a, d): where ESLint reports the variable that site d defines (main's `resolves.write: "last"`,
 // scope/usage/ecma.rs `anchor`): its last write made from its own function scope (eslint-scope's variableScope),

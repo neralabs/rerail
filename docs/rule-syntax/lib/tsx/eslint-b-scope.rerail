@@ -43,7 +43,12 @@
 
 // ---- built-in globals ------------------------------------------------------------------------------------------
 .decl builtin_ref(r: node, x: symbol)
-builtin_ref(r, x) :- free_ref(r, x), docof(r, d), global_var(d, x), !global_off(d, x).
+builtin_ref(r, x) :- free_ref(r, x), docof(r, d), (global_var(d, x) ; global_listed(d, x)), !global_off(d, x).
+// global_listed(d, x): `/* global Reflect */` declares the global variable x in document d, whatever the ecmaVersion's
+// globals are: `/* globals Reflect: true */ Reflect()` at ecmaVersion 5. Read from the comment's text (global_item),
+// as names.rerail's directive_global, read through the comment's guest, is not made for a .js file's run.
+.decl global_listed(d: number, x: symbol)
+global_listed(d, x) :- global_item(c, x, v, _), v != "off", docof(c, d).
 // global_off(d, x): `/* global Boolean:off */` (or `globals`) removes the global variable x from document d.
 .decl global_off(d: number, x: symbol)
 global_off(d, x) :- global_item(c, x, "off", _), docof(c, d).
