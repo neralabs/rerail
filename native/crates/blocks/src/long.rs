@@ -164,9 +164,9 @@ impl Long {
         let slot = ((at - self.run_at(r)) / size) as u32;
         if run.live == 1 {
             // Its last slot: the run goes back whole; past `RESIDENT` such runs its pages go to the OS, while no GPU work
-            // binds the block.
+            // binds the block and frees give pages (`ledger::hold_give_backs`).
             let resident = s.resident.len() < RESIDENT;
-            let given = !resident && self.block.ledger().quiet();
+            let given = !resident && self.block.ledger().quiet() && crate::ledger::may_give_pages();
             if given {
                 // SAFETY: the run's own pages: no region of it is live.
                 unsafe { crate::mem::give_back(self.base.add(self.run_at(r)), RUN) };

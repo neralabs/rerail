@@ -605,32 +605,150 @@ UKL_SHARED bool cand_matches(StageP s, RelB R, uint32_t how, uint32_t q, uint32_
     return key && row_live(s, R, r) && row_passes(s, R, r);
 }
 
-// An aggregate's value over the binding's matching rows (mode 4, `Stage::agg`): 0 with `v`, 1 when it has none (a min
-// or max of no rows, or a tested value that differs), 2 when a sum passes 64 bits.
+// An aggregate's fold so far: its rows, their values' sum, least and greatest, the sum of their magnitudes (a group's
+// fold's, `agg_lane`), whether it has a value, and whether its sum passed 64 bits.
+typedef struct AggPart { int64_t cnt, sum, mn, mx; uint64_t mag; uint32_t any, over; } AggPart;
+
+// An aggregate's value from its fold (mode 4, `Stage::agg`): 0 with `v`, 1 when it has none (a min or max of no rows, or
+// a tested value that differs), 2 when a sum passes 64 bits.
+UKL_INLINE uint32_t agg_finish(StageP s, Longs L, uint32_t t, AggPart a, UKL_PRIVATE int64_t* v) {
+    uint32_t kind = s->agg[0] & 0xff;
+    if (kind == 1 && a.over != 0u) return 2;
+    if ((kind == 2 || kind == 3) && a.any == 0u) return 1;
+    *v = kind == 0 ? a.cnt : (kind == 1 ? a.sum : (kind == 2 ? a.mn : a.mx));
+    if (((s->agg[0] >> 8) & 1) == 0 && L[(uint64_t)s->bind_slot[0] * s->cap_in + t] != *v) return 1;
+    return 0;
+}
+
+// An aggregate's value over the binding's matching rows, folded in their order (`agg_finish`).
 UKL_LARGE uint32_t aggregate(StageP s, Longs L, uint32_t t, RelB R, uint32_t lo, uint32_t hi, uint32_t how,
                               UKL_PRIVATE const int64_t* kv, UKL_PRIVATE int64_t* v) {
-    uint32_t kind = s->agg[0] & 0xff;
-    int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
-    bool any = false, over = false;
+    AggPart a = {0, 0, 0, 0, 0u, 0u, 0u};
     Walked wk = {0u, 3u};
     for (uint32_t q = lo; q < hi; q = cand_next(s, how, q)) {
         uint32_t r = cand_row(s, R, how, q);
         if (!cand_matches(s, R, how, q, r, kv, &wk)) continue;
-        cnt++;
+        a.cnt++;
         if (s->agg[1] == NONE) continue;
         int64_t x = rget(s, R, r, s->agg[1]);
-        int64_t y = (int64_t)((uint64_t)sum + (uint64_t)x);
-        if ((sum < 0) == (x < 0) && (y < 0) != (sum < 0)) over = true;
-        sum = y;
-        if (!any || x < mn) mn = x;
-        if (!any || x > mx) mx = x;
-        any = true;
+        int64_t y = (int64_t)((uint64_t)a.sum + (uint64_t)x);
+        if ((a.sum < 0) == (x < 0) && (y < 0) != (a.sum < 0)) a.over = 1u;
+        a.sum = y;
+        if (a.any == 0u || x < a.mn) a.mn = x;
+        if (a.any == 0u || x > a.mx) a.mx = x;
+        a.any = 1u;
     }
-    if (kind == 1 && over) return 2;
-    if ((kind == 2 || kind == 3) && !any) return 1;
-    *v = kind == 0 ? cnt : (kind == 1 ? sum : (kind == 2 ? mn : mx));
-    if (((s->agg[0] >> 8) & 1) == 0 && L[(uint64_t)s->bind_slot[0] * s->cap_in + t] != *v) return 1;
-    return 0;
+    return agg_finish(s, L, t, a, v);
+}
+
+// Whether an aggregate's value is its stage's, the same for every binding: no key is a binding's slot, its candidates
+// consecutive places (a scan of its rows, or an index's group). The group folds it once (`agg_group`).
+UKL_INLINE bool agg_row_free(StageP s) {
+    if (s->mode != 4 || s->v_has != 0u || s->v_parent != 0u) return false;
+    for (uint32_t i = 0; i < s->nkeys && i < 8; i++) if (s->key_kind[i] == 1) return false;
+    return true;
+}
+
+// Lane `l`'s fold of a row-free aggregate's candidates (`agg_row_free`) `lo + l`, `lo + l + JOIN_TG`, ...: each one's
+// match checked by itself (no walk's verdict carried from the place before). Its sum's `over` is that its values'
+// magnitudes pass 64 bits: a running sum that passes them in any order implies it, so the group refuses every sum the
+// rows' order refuses (the stratum then the CPU's), and a sum it answers is that order's.
+UKL_INLINE AggPart agg_lane(StageP s, RelB R, uint32_t lo, uint32_t hi, uint32_t how, UKL_PRIVATE const int64_t* kv, uint32_t l) {
+    AggPart a = {0, 0, 0, 0, 0u, 0u, 0u};
+    for (uint32_t q = lo + l; q < hi; q += JOIN_TG) {
+        uint32_t r = cand_row(s, R, how, q);
+        Walked wk = {0u, 3u};
+        if (!cand_matches(s, R, how, q, r, kv, &wk)) continue;
+        a.cnt++;
+        if (s->agg[1] == NONE) continue;
+        int64_t x = rget(s, R, r, s->agg[1]);
+        uint64_t m = x < 0 ? (uint64_t)0 - (uint64_t)x : (uint64_t)x;
+        if (a.mag + m < a.mag || a.mag + m > 0x7ffffffffffffffful) a.over = 1u;
+        a.mag += m;
+        a.sum = (int64_t)((uint64_t)a.sum + (uint64_t)x);
+        if (a.any == 0u || x < a.mn) a.mn = x;
+        if (a.any == 0u || x > a.mx) a.mx = x;
+        a.any = 1u;
+    }
+    return a;
+}
+
+// Two folds' fold, in either order.
+UKL_INLINE AggPart agg_join(AggPart a, AggPart b) {
+    AggPart c;
+    c.cnt = a.cnt + b.cnt;
+    c.sum = (int64_t)((uint64_t)a.sum + (uint64_t)b.sum);
+    c.mn = a.any == 0u ? b.mn : (b.any == 0u || a.mn < b.mn ? a.mn : b.mn);
+    c.mx = a.any == 0u ? b.mx : (b.any == 0u || a.mx > b.mx ? a.mx : b.mx);
+    c.mag = a.mag + b.mag;
+    c.any = a.any | b.any;
+    c.over = a.over | b.over | (c.mag < a.mag || c.mag > 0x7ffffffffffffffful ? 1u : 0u);
+    return c;
+}
+
+// A 64-bit value of the SIMD group's lane `l ^ m`.
+UKL_INLINE uint64_t sg_xor64(uint64_t v, uint32_t m __UKL_PARAMS) {
+    uint32_t lo = ukl_sg_shuffle_xor((uint32_t)v, m __UKL_ARGS), hi = ukl_sg_shuffle_xor((uint32_t)(v >> 32), m __UKL_ARGS);
+    return ((uint64_t)hi << 32) | lo;
+}
+
+// The words of a fold its SIMD group's partial is staged in (`agg_group`).
+#define AGG_WORDS 12u
+
+// A fold staged at `w` (`AGG_WORDS` words), and read back.
+UKL_INLINE void agg_put(UKL_LOCAL uint32_t* w, AggPart a) {
+    uint64_t v[5] = {(uint64_t)a.cnt, (uint64_t)a.sum, (uint64_t)a.mn, (uint64_t)a.mx, a.mag};
+    for (uint32_t i = 0; i < 5u; i++) { w[2u * i] = (uint32_t)v[i]; w[2u * i + 1u] = (uint32_t)(v[i] >> 32); }
+    w[10] = a.any;
+    w[11] = a.over;
+}
+UKL_INLINE AggPart agg_get(UKL_LOCAL const uint32_t* w) {
+    AggPart b;
+    b.cnt = (int64_t)(((uint64_t)w[1] << 32) | w[0]);
+    b.sum = (int64_t)(((uint64_t)w[3] << 32) | w[2]);
+    b.mn = (int64_t)(((uint64_t)w[5] << 32) | w[4]);
+    b.mx = (int64_t)(((uint64_t)w[7] << 32) | w[6]);
+    b.mag = ((uint64_t)w[9] << 32) | w[8];
+    b.any = w[10];
+    b.over = w[11];
+    return b;
+}
+
+// A row-free aggregate's fold (`agg_row_free`), in every thread of the group: each lane folds a stride of its
+// candidates (`agg_lane`), each SIMD group joins its lanes' (a butterfly), and every thread joins the SIMD groups',
+// staged in `stage` (`AGG_WORDS` words a SIMD group). Its candidates, its keys' (constants) found once by each thread.
+// The group's fold is left in `stage`'s first words (`agg_get`), not held in registers through the bindings' loop (11
+// of them, live through every kind's loop). Whether it folded: false where its
+// candidates are a walk (its places not consecutive), and each binding folds them itself. Every thread of the group
+// calls it (it holds barriers). Called, not inlined (`UKL_RARE`): its frame is not the bindings' loop's.
+UKL_RARE bool agg_group(StageP s, Longs L, RelB R, JSPACE const uint8_t* F, uint32_t l, UKL_LOCAL uint32_t* stage __UKL_PARAMS) {
+    int64_t kv[8];
+    uint32_t lo, hi, how;
+    candidates(s, L, 0u, R, F, kv, &lo, &hi, &how);
+    bool folded = how <= 1u;
+    AggPart a = {0, 0, 0, 0, 0u, 0u, 0u};
+    if (folded) a = agg_lane(s, R, lo, hi, how, kv, l);
+    for (uint32_t m = 1u; m < SGW; m <<= 1u) {
+        AggPart b;
+        b.cnt = (int64_t)sg_xor64((uint64_t)a.cnt, m __UKL_ARGS);
+        b.sum = (int64_t)sg_xor64((uint64_t)a.sum, m __UKL_ARGS);
+        b.mn = (int64_t)sg_xor64((uint64_t)a.mn, m __UKL_ARGS);
+        b.mx = (int64_t)sg_xor64((uint64_t)a.mx, m __UKL_ARGS);
+        b.mag = sg_xor64(a.mag, m __UKL_ARGS);
+        b.any = ukl_sg_shuffle_xor(a.any, m __UKL_ARGS);
+        b.over = ukl_sg_shuffle_xor(a.over, m __UKL_ARGS);
+        a = agg_join(a, b);
+    }
+    uint32_t sg = l / SGW, groups = JOIN_TG / SGW;
+    if (l % SGW == 0u) agg_put(stage + AGG_WORDS * sg, a);
+    ukl_tg_barrier();
+    AggPart t = {0, 0, 0, 0, 0u, 0u, 0u};
+    for (uint32_t k = 0u; k < groups; k++) t = agg_join(t, agg_get(stage + AGG_WORDS * k));
+    // The SIMD groups' words read, the group's fold over the first.
+    ukl_tg_barrier();
+    if (l == 0u) agg_put(stage, t);
+    ukl_tg_barrier();
+    return folded;
 }
 
 // A key's value: a slot of binding t, or a constant.
@@ -1013,8 +1131,9 @@ UKL_INLINE int64_t strcmp_value(StageP s, Longs L, uint32_t t, JSPACE const uint
 #define FINDS_WALK ((int64_t)NONE)
 
 // Each binding's rows out (`stage_scatter` writes them at their scanned offsets); a join's, its finds (`V`).
+// `once`: a row-free aggregate's fold, its group's, staged (`agg_group`, where `folded`).
 UKL_LARGE void stage_count_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE const uint32_t* totals, JSPACE uint32_t* counters, JSPACE uint32_t* counts,
-                            JSPACE int64_t* V, JSPACE uint32_t* A, JSPACE const uint8_t* D, JSPACE const uint8_t* F, StageP s, uint32_t t)
+                            JSPACE int64_t* V, JSPACE uint32_t* A, JSPACE const uint8_t* D, JSPACE const uint8_t* F, StageP s, bool folded, UKL_LOCAL const uint32_t* once, uint32_t t)
 {
     RelB R = rel_b(R_rows, R_far);
     if (t > s->cap_in) return;
@@ -1029,6 +1148,13 @@ UKL_LARGE void stage_count_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_fa
         // A symbol the atoms directory does not hold (`TEXTFN_UNHELD`), a bound pattern holding the separator
         // (`TEXTFN_HOST`): the stratum on the host.
         if (s->counter != NONE && (unheld || host)) ukl_atomic_or(&counters[s->counter], (unheld ? 4u : 0u) | (host ? 2u : 0u));
+        return;
+    }
+    if (s->mode == 4 && folded) {
+        int64_t v = 0;
+        uint32_t st = agg_finish(s, L, t, agg_get(once), &v);
+        if (st == 2 && s->counter != NONE) ukl_atomic_store(&counters[s->counter], 1u);
+        counts[t] = (uint32_t)(st == 0);
         return;
     }
     candidates(s, L, t, R, F, kv, &lo, &hi, &how);
@@ -1081,7 +1207,8 @@ UKL_LARGE void write_row(StageP s, Longs L, uint32_t t, RelB R, uint32_t r, JSPA
 
 // Each binding's rows at its offset; the rows' count into `totals[out_slot]`.
 UKL_LARGE void stage_scatter_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE uint32_t* totals, JSPACE const uint32_t* offsets, JSPACE int64_t* O,
-                              JSPACE const int64_t* V, JSPACE uint32_t* A, JSPACE uint32_t* counters, JSPACE const uint8_t* D, JSPACE const uint8_t* F, StageP s, uint32_t t)
+                              JSPACE const int64_t* V, JSPACE uint32_t* A, JSPACE uint32_t* counters, JSPACE const uint8_t* D, JSPACE const uint8_t* F, StageP s,
+                              bool folded, UKL_LOCAL const uint32_t* once, uint32_t t)
 {
     RelB R = rel_b(R_rows, R_far);
     // Its offsets are its own: the level's scan's, less its first (`Batch::level`).
@@ -1108,9 +1235,12 @@ UKL_LARGE void stage_scatter_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_
     }
     if (s->mode == 4) {
         if ((offsets[t + 1] - o0) <= at) return;
-        candidates(s, L, t, R, F, kv, &lo, &hi, &how);
         int64_t v = 0;
-        aggregate(s, L, t, R, lo, hi, how, kv, &v);
+        if (folded) agg_finish(s, L, t, agg_get(once), &v);
+        else {
+            candidates(s, L, t, R, F, kv, &lo, &hi, &how);
+            aggregate(s, L, t, R, lo, hi, how, kv, &v);
+        }
         write_row(s, L, t, R, 0, O, at);
         if ((s->agg[0] >> 8) & 1) O[(uint64_t)s->bind_slot[0] * s->cap_out + at] = v;
         return;
@@ -2972,6 +3102,8 @@ UKL_LARGE bool size_one(UKL_GLOBAL const SizeOp* ops, uint32_t n, uint32_t t)
 }
 
 // The threadgroup memory the scans' and sorts' tile passes take.
+// A row-free aggregate's SIMD groups' folds are staged in the radix's counts (`agg_group`): free while a stage runs.
+UKL_STATIC_ASSERT(UKL_RADIX_GROUPS * UKL_RADIX_DIGITS >= AGG_WORDS * (JOIN_TG / SGW), "agg_group: its staging words");
 typedef struct ProgLocal {
     UKL_LOCAL uint32_t* scratch;
     UKL_LOCAL uint32_t* h;
@@ -3079,6 +3211,14 @@ UKL_INLINE bool prog_item(UKL_GLOBAL const Job* jobs, UKL_GLOBAL const ScanLevel
         LT = H + places;
         H = H + 2u * places;
     }
+    // A row-free aggregate's value (`agg_row_free`) is its stage's, the same for every binding: the group folds its
+    // candidates once together, and its bindings take it. Each binding folded all of them itself: 3,000 bindings of a
+    // count over 40,000 rows, 40 ms a thread on a GB10 (decision 0731). Before the bindings' loop, where every thread is.
+    bool folded = false;
+    if (kind == PK_STAGE_COUNT || kind == PK_STAGE_SCATTER) {
+        StageP as = kind == PK_STAGE_COUNT ? j->s : j->ws;
+        if (agg_row_free(as)) folded = agg_group(as, L, rel_b(j->R, j->RF), j->F, l, m.counts __UKL_ARGS);
+    }
     for (uint32_t pass = 0u; pass < PHASE_TURNS; pass++) {
     // A segment's thread past its limit is past the room its size script placed (its counts' `count + plus`): the
     // next job's, which it would write in whatever order the groups run (a scan's zeros over the next job's counts).
@@ -3100,7 +3240,7 @@ UKL_INLINE bool prog_item(UKL_GLOBAL const Job* jobs, UKL_GLOBAL const ScanLevel
             break;
         }
         case PK_MAP: stage_map_one(O, j->totals, j->s, t); break;
-        case PK_STAGE_COUNT: stage_count_one(L, j->R, j->RF, j->totals, j->counters, c, V, j->A, j->D, j->F, j->s, t); break;
+        case PK_STAGE_COUNT: stage_count_one(L, j->R, j->RF, j->totals, j->counters, c, V, j->A, j->D, j->F, j->s, folded, m.counts, t); break;
         case PK_SCAN_COUNT: scan_count_one(L, j->R, j->RF, j->counters, c, j->totals, j->s, t); break;
         case PK_WITNESS_COUNT: witness_count_one(L, j->R, j->RF, j->totals, c, j->bs, j->W[0], j->W[1], j->W[2], j->WF[0], j->WF[1], j->WF[2], j->F, j->s, t); break;
         case PK_ROW_TEXT:
@@ -3114,7 +3254,7 @@ UKL_INLINE bool prog_item(UKL_GLOBAL const Job* jobs, UKL_GLOBAL const ScanLevel
             }
             else dedup_mark_one(L, j->totals, H, c, (JSPACE const uint8_t*)j->S, j->VC, j->dd, t);
             break;
-        case PK_STAGE_SCATTER: stage_scatter_one(L, j->R, j->RF, j->totals, c, O, V, j->A, j->counters, j->D, j->F, j->ws, t); break;
+        case PK_STAGE_SCATTER: stage_scatter_one(L, j->R, j->RF, j->totals, c, O, V, j->A, j->counters, j->D, j->F, j->ws, folded, m.counts, t); break;
         case PK_SCAN_SCATTER: scan_scatter_one(L, j->R, j->RF, j->totals, c, O, j->s, t); break;
         case PK_ROW_SCATTER: row_scatter_one(L, V, j->totals, c, O, j->s, t); break;
         case PK_DEDUP_SCATTER:

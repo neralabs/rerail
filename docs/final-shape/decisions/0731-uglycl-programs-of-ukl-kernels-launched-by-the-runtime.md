@@ -611,3 +611,50 @@ its device enqueue (OpenCL 3.0's `CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES`, 2.x's 
 PCs have no OpenCL driver, and the Windows sides could not build the probe that day (`rustc` exited
 `STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format`, on both). OpenCL keeps the re-dispatcher until a device
 that offers enqueue can run the program.
+
+### `seeds ×10`: the gap closed (2026-11-29)
+
+Three causes, each found by a measure, not a profile's bucket:
+
+1. **A row-free aggregate folded by every binding.** `seeds ×10`'s `count {b} _ _` has no key a binding gives: its value
+   is the same for each of its 3,000 bindings, and each folded all 40,000 rows itself. Now the group folds them once
+   (`agg_group`, `join_stages.uglykl`): each lane a stride of the candidates, a butterfly over each SIMD group, the
+   SIMD groups' partials staged in the radix's counts (free while a stage runs), and the group's fold left there for
+   its bindings to take (`agg_get`), not held in registers through the bindings' loop. It is a call (`UKL_RARE`), so
+   its frame is not the loop's: `join_phase` keeps CUDA's 238 registers and 1,168 bytes of stack (inlined, 1,272).
+   An aggregate qualifies (`agg_row_free`) when it is mode 4, binds no value or parent, and has no key from a slot;
+   its candidates a scan or an index's group (`how <= 1`), else each binding folds them as before. A sum is refused
+   when its values' magnitudes pass 64 bits: a running sum that passes them in any order implies that, so it refuses
+   every sum the rows' order would. The CPU device's copy (`join_program.rs`, `St::agg_once`) folds once a range.
+   GB10 138.7 -> 47.4 ms, M3 74.9 -> 12.5.
+2. **Pages given back between launches.** The host side's drops (`Region`s, `rows::Held`, a setfix `Run`'s vectors,
+   a sort's scratch) gave 359 ranges back to the OS (`MADV_FREE`, 256 KB each) in a measure, none while a GPU use was
+   queued. On a GB10 the device reads the CPU's own page tables (ATS), and each give flushes its translations of the
+   whole process and splits the huge page the range lies in, so each launch after walks the tables again, over 4 KB
+   pages. A standalone kernel's scattered reads of a populated 128 MB took 0.32 ms, and 38.7 ms while a thread of the
+   same process mapped and unmapped 64 KB in a loop (huge pages: 0.33 ms either way; another process's churn: 0.36).
+   Over 1 GB of 4 KB pages they took 34 ms against 3.5 on huge pages. So where the device reads the CPU's page tables
+   (`rerail_device::device::populates`), the device layer holds give-backs (`ledger::hold_give_backs`): a free keeps
+   its pages, and a run's end gives them (`trim_all`, the only give a hold lets through). Linux counts pages given by
+   `MADV_FREE` in a process's memory until it reclaims them anyway. 47 -> 8.9 ms.
+3. **The head's pages faulted in by the device.** `populate_room` populates a head's room's first rows (its guess) on
+   the host before the program writes them, with `populate`'s huge-page advice: 15 ms without it, 8.9 with it.
+
+Ruled out on the way: the head's block is anonymous (not a file mapping that writeback would protect again) and not
+in a slab; a host thread reading or writing the line of a header the GPU reads costs 0.04 ms; another process on the
+GPU (the other GB10 has none, and measures the same); the CPU's load and the GPU's clock (6% busy, 2,424 MHz, same
+times).
+
+With all three (`measure_one_program_against_a_launch_a_level`, 5 runs; device time, then wall):
+
+| ms | GB10 device | M3 device | GB10 wall | M3 wall |
+|---|---|---|---|---|
+| closure | 25.1 | 44.9 | 48.6 | 81.0 |
+| seeds | 3.1 | 4.9 | 25.5 | 26.7 |
+| seeds ×10 | 8.9 | 12.1 | 204.9 | 211.4 |
+| leveled reach | 19.7 | 25.6 | 51.7 | 44.9 |
+| leveled dist (min) | 18.7 | 20.1 | 59.9 | 33.8 |
+
+The fold's cost to the programs without one, the shader before it and after it, interleaved on one GB10 (10 runs,
+two each, the hold in both): closure 24.9, 23.4 -> 25.4, 25.2; leveled reach 19.2, 19.0 -> 19.6, 19.6; leveled dist
+18.3, 18.2 -> 18.6, 18.6: 1-4%, with the same registers and stack. Single runs of closure vary ±3 ms.
