@@ -25,9 +25,30 @@
     suppress eslint "react-hooks/rules-of-hooks"
     suppress oxlint "rules-of-hooks"
     suppress biome "lint/correctness/useHookAtTopLevel"
-rules_of_hooks(f, m) :- report(c, w), hook_call(c, f), says(w, m), docof(c, d), react_doc(d), !flow_fixme(c),
-    !hook_dead(c).
+rules_of_hooks(f, m) :- report(c, w), hook_call(c, f), !foreign_use(f), says(w, m), docof(c, d), react_doc(d),
+    !flow_fixme(c), !hook_dead(c).
 rules_of_hooks(at, m) :- effect_event(at, w), says(w, m), docof(at, d), react_doc(d).
+
+// foreign_use(f): a departure from upstream, whose isHook goes by name alone. A `use` (or `X.use`) callee the file
+// binds to anything but React is not React's `use`: chai's `use(plugin)`, markdown-it's `Md.use(plugin)`. React is
+// an import from `react`, or a declarator initialised from `React` or `require('react')`; any other import,
+// declaration or parameter is not. An unbound `use` / `X.use`, and every `useX`, stay Hooks.
+.decl foreign_use(f: node)
+foreign_use(f) :- hook_call(_, f), kind(f, "identifier"), text(f, "use"), ref_site(f, s), !react_site(s).
+foreign_use(f) :- hook_call(_, f), kind(f, "member_expression"), field(f, "property", p), text(p, "use"),
+    field(f, "object", o), kind(o, "identifier"), ref_site(o, s), !react_site(s).
+.decl react_site(s: node)
+react_site(s) :- kind(s, "variable_declarator"), field(s, "value", v), react_init(v).
+react_site(s) :- pattern_name(s, _, d), field(d, "value", v), react_init(v).
+react_site(s) :- inside(s, i, "import_statement"), field(i, "source", m), text(m, x), (x = "'react'" ; x = "\"react\"").
+.decl react_init(v: node)  // `React`, `React.x`, `require('react')`, `require('react').x`
+react_init(v) :- kind(v, "identifier"), text(v, "React").
+react_init(v) :- require_react(v).
+react_init(v) :- kind(v, "member_expression"), field(v, "object", o), (kind(o, "identifier"), text(o, "React") ;
+    require_react(o)).
+.decl require_react(c: node)
+require_react(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"), text(f, "require"),
+    call_arg(c, a, 0), kind(a, "string"), text(a, x), (x = "'react'" ; x = "\"react\"").
 
 // report(c, why): the plugin's checks in its order. Each Hook call takes the first that applies to its code path p.
 .decl report(c: node, why: symbol)
@@ -74,3 +95,69 @@ says("async", "React Hook cannot be called in an async function.").
 says("try", "Move this use() call out of the try/catch block, and handle its errors with an error boundary.").
 says("reference", "A function created with React Hook \"useEffectEvent\" can only be called from Effects and Effect Events in the same component.").
 says("passed", "React Hook \"useEffectEvent\" can only be called at the top level of your component. It cannot be passed down.").
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// A `use` the file binds to anything but React is no Hook: an import from elsewhere, a local declaration, a parameter.
+.test a_foreign_use_is_no_hook exactly
+    .fixture "a.ts" ```
+        import { expect, use } from 'chai';
+        use(chaiAsPromised);
+        const Md = markdownIt();
+        Md.use(MdTaskList);
+        ```
+    .fixture "b.ts" ```
+        import chai from 'chai';
+        import * as Chai from 'chai';
+        import I18n from 'i18next';
+        import { plugin as use } from './plugins';
+        Chai.use(chaiAsPromised);
+        I18n.use(initReactI18next);
+        function setup() { use(plugin); }
+        try { use(plugin); } catch {}
+        class Server { start() { use(router); } }
+        function Page() { const App = createApp(); if (ready) App.use(router); return null; }
+        ```
+    .fixture "c.ts" ```
+        function use(plugin: unknown) {}
+        use(plugin);
+        function setup2(use: (p: unknown) => void) { use(plugin); }
+        ```
+.end
+
+// React's `use`, imported, through React, destructured or required, or unbound, and every useX stay Hooks.
+.test react_s_use_stays_a_hook exactly
+    .fixture "a.ts" ```
+        import { use } from 'react';
+        import * as React from 'react';
+        use(promise);
+        React.use(promise);
+        function load() { use(promise); }
+        ```
+    .fixture "b.ts" ```
+        use(promise);
+        Ns.use(promise);
+        import { useStore } from 'zustand';
+        useStore();
+        ```
+    .fixture "c.ts" ```
+        import * as React from 'react';
+        const { use } = React;
+        use(promise);
+        ```
+    .fixture "d.js" ```
+        const { use } = require('react');
+        const Re = require('react');
+        use(promise);
+        Re.use(promise);
+        ```
+    .expect "react-hooks/rules-of-hooks" at "a.ts":3
+    .expect "react-hooks/rules-of-hooks" at "a.ts":4
+    .expect "react-hooks/rules-of-hooks" at "a.ts":5
+    .expect "react-hooks/rules-of-hooks" at "b.ts":1
+    .expect "react-hooks/rules-of-hooks" at "b.ts":2
+    .expect "react-hooks/rules-of-hooks" at "b.ts":4
+    .expect "react-hooks/rules-of-hooks" at "c.ts":3
+    .expect "react-hooks/rules-of-hooks" at "d.js":3
+    .expect "react-hooks/rules-of-hooks" at "d.js":4
+.end
