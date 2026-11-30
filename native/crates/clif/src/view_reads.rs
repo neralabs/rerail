@@ -16,7 +16,7 @@ use crate::reads::B;
 use cranelift_codegen::ir::{
     InstBuilder, Value,
     condcodes::IntCC,
-    types::{I8, I16, I32, I64},
+    types::{I16, I32, I64},
 };
 
 /// The entry in UKL: `struct ViewDoc`, each field's offset and the size asserted against this definition's.
