@@ -732,3 +732,10 @@ Checked:
 - The join program's measure on the Radeon did not run: the engine's test build there stops at `rerail-ukl`'s build
   script, which the PC's Application Control policy blocks (os error 4551; the device crates' builds pass it). On
   the way, `rerail-atoms` named `windows-sys` without depending on it; it does now.
+- Then (the user: "please allow the build script on the PC") the PC's Smart App Control, which has no per-file
+  exceptions, was turned off, and the engine's tests build there: `rerail-facts`' device reads were gated to macOS and
+  Linux though their module was Windows' too (widened), and a measure's `getrusage` is Unix's (the test is). The
+  program then refuses on the Radeon, as on the GB10's OpenCL: `UnsupportedBackend` (decision 0601: a buffer with
+  no device address, OpenCL's without Intel's unified shared memory, runs no join on the device). So the join
+  program on OpenCL waits for its buffers' addresses (OpenCL 2.0's shared virtual memory, `clSVMAlloc`, where the
+  device has it), not for the enqueue.
