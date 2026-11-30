@@ -90,15 +90,13 @@ describe("fresh install of the candidate", () => {
   };
 
   beforeAll(async () => {
-    try {
-      candidate = await journeyCandidate();
-      sandbox = await createSandbox({ name: "fresh-install" });
-      sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-      await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
-    } catch (error) {
-      failed = true;
-      throw error;
-    }
+    // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
+    failed = true;
+    candidate = await journeyCandidate();
+    sandbox = await createSandbox({ name: "fresh-install" });
+    sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
+    failed = false;
   }, SETUP_TIMEOUT_MS);
 
   afterEach((context) => {
