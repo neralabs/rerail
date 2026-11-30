@@ -160,6 +160,24 @@ fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
     assert_eq!(finding("src/call.py")["span"], json!({"startByte": at, "endByte": MULTI_LINE.rfind(')').unwrap() + 1, "startLine": 1, "startColumn": "    return ".len(), "endLine": 3, "endColumn": 5}));
 }
 
+/// A source with bytes that are not UTF-8 in a string literal (a test fixture's binary string) is read as the host
+/// reads it, its bytes replacement characters: it fails no run, and is scanned as the other files are.
+#[test]
+fn a_file_with_bytes_that_are_not_utf8_in_a_literal_is_scanned_and_fails_no_run() {
+    let root = folder("rr-host-not-utf8", &[("src/text.py", MULTI_BYTE), ("src/call.py", MULTI_LINE)]);
+    std::fs::write(root.join("src/binary.py"), b"blob = '\xf0\xf0\xf0\xf0'; shout(3)\n").unwrap();
+    let rules = folder("rr-host-not-utf8-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let result = run_over(&root, &[rules.join("shout.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert!(result["failures"].as_array().unwrap().is_empty(), "{result:#}");
+    let mut paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["src/binary.py", "src/call.py", "src/text.py"], "{result:#}");
+    let finding = |path: &str| result["findings"].as_array().unwrap().iter().find(|f| f["path"] == path).cloned().unwrap();
+    assert_eq!(finding("src/text.py")["span"], span_of(MULTI_BYTE, "shout(\"ü\")"));
+    assert_eq!(finding("src/binary.py")["span"], span_of("blob = '\u{fffd}\u{fffd}\u{fffd}\u{fffd}'; shout(3)\n", "shout(3)"));
+}
+
 /// The span of `needle`'s first place in `text`, as a finding's span gives it (byte and line, 0-based, the column in
 /// bytes).
 fn span_of(text: &str, needle: &str) -> Value {

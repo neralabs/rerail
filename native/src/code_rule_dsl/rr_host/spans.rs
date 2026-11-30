@@ -19,7 +19,7 @@
 use crate::code_rule_dsl::facts::core::{self, Built, Facts, Source};
 use crate::code_rule_dsl::facts::vtab::syntax::core_rr::Lines;
 use crate::code_rule_dsl::facts::vtab::syntax::{Dialect, Document, Placement, Projected, Shape};
-use crate::code_rule_dsl::logic::plan::corpus::guests::{self, GuestDoc};
+use crate::code_rule_dsl::logic::plan::corpus::{guests::{self, GuestDoc}, texts};
 use crate::code_rule_dsl::lines::Span;
 use crate::code_rule_dsl::tape::TapeDoc;
 use std::cell::RefCell;
@@ -101,7 +101,8 @@ pub struct FileSpans {
 
 impl FileSpans {
     /// The file at `path` under `root`, parsed as `label`'s dialect (`None`: read as text, as a run reads a file of
-    /// no grammar of its own); `None` where it cannot be read.
+    /// no grammar of its own), its text decoded as the run decodes it (`texts::decode`); `None` where it cannot be
+    /// read.
     pub fn read(root: &Path, path: &str, label: Option<&str>) -> Option<FileSpans> {
         Self::read_as(root, path, label, false)
     }
@@ -112,7 +113,7 @@ impl FileSpans {
     }
 
     fn read_as(root: &Path, path: &str, label: Option<&str>, keep: bool) -> Option<FileSpans> {
-        let source = Arc::new(std::fs::read_to_string(root.join(path)).ok()?);
+        let source = Arc::new(texts::decode(std::fs::read(root.join(path)).ok()?));
         let parsed = label.and_then(|label| parse(label, &source, keep));
         let (facts, dialect, tree) = match parsed {
             Some((facts, dialect, tree)) => (facts, Some(dialect), tree),
