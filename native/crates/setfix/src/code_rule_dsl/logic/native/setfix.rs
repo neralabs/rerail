@@ -8320,6 +8320,48 @@ fn last_splits(steps: &[Step], head: &[Term], is_dot: impl Fn(i64) -> bool) -> V
 }
 
 
+/// A text's parts as `str_concat` steps made it (`made`: each slot a concatenation bound or tested before), the empty
+/// constants (`is_empty`) left out: a slot no concatenation made is its own part.
+fn concat_parts_of(k: Key, made: &HashMap<usize, Vec<Key>>, is_empty: &impl Fn(i64) -> bool) -> Vec<Key> {
+    match k {
+        Key::Slot(x) => made.get(&x).cloned().unwrap_or_else(|| vec![k]),
+        Key::Const(c) if is_empty(c) => Vec::new(),
+        Key::Const(_) => vec![k],
+    }
+}
+
+/// The concatenation inverses (`simplify::ConcatInverses`) a plan reaches with their part bound: `$x =
+/// @str_between($v, before, after)` tested where `$v` is the concatenation of `before`, `$x` and `after`, as a
+/// `str_concat` step before it bound or tested it. It holds of every row there, by construction (the inverse is for
+/// the plan that reaches `$v` first), and is unused. Each one read the text it tests as a whole, two per dotted name:
+/// `rf_method`, `rf_super_method` and `reach_edges` had no device form for it, and the CPU walk spent about a quarter
+/// of its time a row on them (2026-11-29). The edits, on the plan's view (`steps::Edit`).
+fn implied_inverses(steps: &[Step], is_empty: impl Fn(i64) -> bool) -> Vec<Edit> {
+    let mut made: HashMap<usize, Vec<Key>> = HashMap::default();
+    let mut edits = Vec::new();
+    for (i, st) in steps.iter().enumerate() {
+        let Step::Func { name, args, out, bind, .. } = st else { continue };
+        match (name.as_str(), &args[..]) {
+            ("str_concat", [a, b]) => {
+                let mut parts = concat_parts_of(*a, &made, &is_empty);
+                parts.extend(concat_parts_of(*b, &made, &is_empty));
+                made.insert(*out, parts);
+            }
+            ("str_between", [Key::Slot(v), before, after]) if !*bind => {
+                let Some(whole) = made.get(v) else { continue };
+                let mut parts = concat_parts_of(*before, &made, &is_empty);
+                parts.push(Key::Slot(*out));
+                parts.extend(concat_parts_of(*after, &made, &is_empty));
+                if parts == *whole {
+                    edits.push(Edit::Unused(i, crate::code_rule_dsl::logic::analysis::Decision::new(true, "a concatenation's inverse tested where the concatenation of its part made the text")));
+                }
+            }
+            _ => {}
+        }
+    }
+    edits
+}
+
 /// A native join: its plan, in a section (`steps::Plan`), and what its walks count and keep as they run.
 /// `counts`: per step, the bindings that entered it and those it passed on, since `set_fixpoint_steps` last read
 /// them: the observed fanout of each step, which replanning uses in place of the estimate.
@@ -9078,17 +9120,23 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     };
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
-    Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".")))
+    Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".", |c| syms.name(c).is_empty())))
 }
 
 /// `plan`'s section, its analyses made on its view and their edits on its steps (`steps::Edit`): the splits at the
-/// last "." (`last_splits`, a constant `is_dot`), the sums and copies no one reads elided (`liveness`), the scalars'
+/// last "." (`last_splits`, a constant `is_dot`), the concatenations' inverses tested where they hold
+/// (`implied_inverses`, `is_empty` the empty text's constant), the sums and copies no one reads elided (`liveness`), the scalars'
 /// bags (`scalars`), the ranged probes' orders (`ranges`), and then what is read by step: the texts only probed (`probes`) and, where `fuse`, the row programs (`rowcode`).
-fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool) -> Section<steps::Plan> {
+fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_empty: impl Fn(i64) -> bool) -> Section<steps::Plan> {
     let mut s = plan.encode();
     let last = last_splits(&s.steps, &s.out, is_dot);
     if !last.is_empty() {
         plan.edit(last);
+        s = plan.encode();
+    }
+    let implied = implied_inverses(&s.steps, is_empty);
+    if !implied.is_empty() {
+        plan.edit(implied);
         s = plan.encode();
     }
     let unused = liveness::sums(&s.steps, &s.out);
@@ -11878,6 +11926,33 @@ pub mod probe_tests {
         // A test of another text.
         let s = plan(vec![split(), test(8)], Vec::new());
         assert!(!last(&s.steps));
+    }
+
+    /// A concatenation's inverses reached with their parts bound (`$q = $b ++ "." ++ $f`, then `$b = @str_between($q,
+    /// "", "." ++ $f)` and `$f = @str_between($q, $b ++ ".", "")`) hold by construction: unused, and the
+    /// concatenations only they read unread. An inverse of another part is kept.
+    #[test]
+    fn a_concatenations_inverse_of_bound_parts_is_unused() {
+        use steps::Step as Made;
+        const DOT: i64 = 7;
+        const EMPTY: i64 = 0;
+        let concat = |a: Key, b: Key, out: usize| Made::Func { name: "str_concat", kinds: &[], args: vec![a, b], out, bind: true, texts: None, kept: None };
+        let between = |v: usize, a: Key, b: Key, out: usize| Made::Func { name: "str_between", kinds: &[], args: vec![Key::Slot(v), a, b], out, bind: false, texts: None, kept: None };
+        let plan = |steps: Vec<Made>| {
+            let mut plan = steps::Plan { steps, out: vec![Term::Slot(3)], nslots: 6, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+            let s = plan.encode();
+            plan.edit(implied_inverses(&s.steps, |c| c == EMPTY));
+            let s = plan.encode();
+            plan.edit(liveness::sums(&s.steps, &s.out));
+            plan.encode()
+        };
+        let (b, f, dot, empty) = (Key::Slot(0), Key::Slot(1), Key::Const(DOT), Key::Const(EMPTY));
+        let s = plan(vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(dot, f, 4), between(3, empty, Key::Slot(4), 0), concat(b, dot, 5), between(3, Key::Slot(5), empty, 1)]);
+        let unused: Vec<bool> = s.steps.iter().map(|st| matches!(st, Step::Unused { .. })).collect();
+        assert_eq!(unused, [false, false, true, true, true, true], "the inverses and their parts unused, the text made");
+        // The inverse of another part than the one it binds: kept, and its parts read.
+        let s = plan(vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(b, dot, 5), between(3, Key::Slot(5), empty, 0)]);
+        assert!(s.steps.iter().all(|st| !matches!(st, Step::Unused { .. })), "a test that need not hold kept");
     }
 }
 

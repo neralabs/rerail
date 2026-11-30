@@ -4728,6 +4728,11 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
         Some((seeds, ssizes, ssums)) => Some(encode_round(seeds, None, side, None, heads, store, names, named, shared, lp, live, ssizes, ssums, logs, round, batch, kept)?),
         None => None,
     };
+    // The indexes the delta rules probe their inputs by, built here, before the rounds' first phase: a round's end
+    // jumps back to that phase, and an index a template's stage built in its own phases was built again each round
+    // (`flow0`'s inputs, 0.95 M rows: 13.4 M rows indexed over its 29 rounds, a third of its time, 2026-11-29). The
+    // templates' stages find them built in this batch (`Batch::index`).
+    inputs_first(deltas, batch, lp.rep);
     let first = batch.next_phase().map_err(e)?;
     let mut templates = Vec::new();
     for t in 0..2 {
@@ -4758,6 +4763,31 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
     }
     kept.rels.extend(lp.own.total.values().cloned());
     Ok((seeded, templates))
+}
+
+/// Builds into `batch` the index of each input `rules`' stages probe where it lies (`index_stages`' kinds: read in
+/// place, by its key columns), in the phases before the rounds'. One its stage cannot read is left to it, and refused
+/// there with why.
+fn inputs_first(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report) {
+    for (plan, _, _) in rules {
+        let mut probe = |rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32| {
+            if cols.is_empty() || walked_by(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) || !(read_in_place(rel) || filtered_in_place(rel, cols)) {
+                return;
+            }
+            drop(resident(rel, need, cols, mode, batch, rep));
+        };
+        for s in &plan.stages {
+            match &s.kind {
+                Kind::Atom { rel, cols } => probe(rel, &right_cols(&s.desc), cols, s.desc.mode),
+                Kind::Witness { rest, .. } => {
+                    for (r, bcols, b) in rest {
+                        probe(r, &right_cols(b), bcols, b.mode);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// A recursive relation in its block as the device claims its rows, at most `rows`.

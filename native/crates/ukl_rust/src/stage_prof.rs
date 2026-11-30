@@ -70,7 +70,10 @@ pub fn set_tag(t: u32) -> u32 {
     TAG.with(|c| c.replace(t))
 }
 
-/// This thread's instructions and cycles retired so far.
+/// This thread's instructions and cycles retired so far; where a thread's counters cannot be read (Linux without
+/// perf's events: a kernel's `perf_event_paranoid` of 4 refuses them to a user), no instructions, and in place of
+/// cycles the nanoseconds of the CPU's own timer (arm64's `CNTVCT_EL0`, x86's time stamp counter, read in user space:
+/// an item's time while its thread runs it).
 #[inline]
 pub fn counts() -> [u64; 2] {
     #[cfg(target_os = "macos")]
@@ -83,7 +86,22 @@ pub fn counts() -> [u64; 2] {
         unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
         b
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+    {
+        let (ticks, hz): (u64, u64);
+        // SAFETY: reads the virtual counter and its frequency, which EL0 may read (Linux sets CNTKCTL_EL1.EL0VCTEN).
+        unsafe {
+            std::arch::asm!("isb", "mrs {t}, cntvct_el0", "mrs {f}, cntfrq_el0", t = out(reg) ticks, f = out(reg) hz, options(nomem, nostack));
+        }
+        [0, (u128::from(ticks) * 1_000_000_000 / u128::from(hz.max(1))) as u64]
+    }
+    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    {
+        // SAFETY: the time stamp counter is readable in user space. Its ticks, not nanoseconds: the counter's rate is
+        // the processor's base clock.
+        [0, unsafe { std::arch::x86_64::_rdtsc() }]
+    }
+    #[cfg(all(not(target_os = "macos"), not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         [0, 0]
     }
