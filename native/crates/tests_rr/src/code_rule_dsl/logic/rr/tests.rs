@@ -2497,8 +2497,10 @@ fn outputs_do_not_depend_on_the_chunk_size() {
         std::fs::write(dir.join(format!("big{j}.py")), format!("def b{j}_0():\n    return 0\n\n{body}")).unwrap();
     }
     let rule = dir.join("c.rerail");
+    // `defined` is every file's names (decision 0729 rule 3): a call in one file of a function another defines is
+    // called, at every chunking. Per file, it would be the call's own file's alone.
     std::fs::write(&rule, r#"
-.decl defined(x: symbol)
+.decl defined(x: symbol) cross_file staged
 defined(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
 .decl called(x: symbol, p: symbol)
 called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(x), docof(c, d), doc(d, p, _).
