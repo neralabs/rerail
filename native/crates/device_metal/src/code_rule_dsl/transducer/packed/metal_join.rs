@@ -2090,6 +2090,12 @@ impl Batch {
         self.open()
     }
 
+    /// The open submission, for a join class stratum's launch encoded into this batch (decision 0724, a wave's:
+    /// committed with it, `commit_open`), the programs queued before it launched first.
+    pub(in crate::code_rule_dsl) fn class_pass(&mut self) -> Result<&Pass, Error> {
+        self.pass()
+    }
+
     /// The open submission (a new one when none is open), the level left queued: what a queued job makes resident.
     fn open(&mut self) -> Result<&Pass, Error> {
         if self.pass.is_none() {

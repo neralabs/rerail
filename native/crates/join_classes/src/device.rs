@@ -388,49 +388,91 @@ pub struct StratumRan {
 /// that room grown, every head's rows from its own (its chunks reserved to what it claimed).
 #[cfg(feature = "device")]
 pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<StratumRan, String> {
-    use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
-    use std::sync::atomic::Ordering::{Acquire, Release};
-    struct Prep {
-        phases: usize,
-        rows: usize,
-        records: Held,
-        pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
-    }
-    let mut preps = Vec::with_capacity(rules.len());
-    for r in rules {
-        let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-        let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
-        if parts.len() != chain.len() + 1 {
-            return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
-        }
-        let reads = chain.iter().filter(|n| reads_block(n)).count();
-        if blocks.len() != reads {
-            return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
-        }
-        let head = heads.get(r.head).ok_or("a rule of no head")?;
-        if (parts[chain.len()].hindex == NONE) != head.held.is_none() {
-            return Err("an emit's rows held and the block they are in, given together or not at all".into());
-        }
-        let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
-        let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
-        // SAFETY: `ClassPart` is plain integers, `repr(C)`.
-        let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts)) };
-        preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), records: Held::of(bytes.iter().copied())?, pipe });
-    }
-    let device = rerail_accel_gpu::gpu::join::device()?;
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
-    let mut caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
-    let mut ran = StratumRan::default();
-    // The rows each head has (an earlier run's): its rules' go after them.
-    let bases: Vec<u32> = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
-    loop {
+    Launch::new(rules, heads)?.run(rules, heads)
+}
+
+/// A stratum's run on the device (`run_stratum`), launch after launch: what its rules make ready once (each rule's
+/// kernel, its queues' room, the rows its heads had), and the buffers of the launch encoded last. A launch is encoded
+/// into a pass (`encode`, one of its own or a wave's, decision 0386), and read once that pass's work is done
+/// (`after`): the stratum's rows, or its rooms grown for another.
+#[cfg(feature = "device")]
+pub struct Launch {
+    preps: Vec<Prep>,
+    caps: Vec<usize>,
+    bases: Vec<u32>,
+    /// The launch encoded last: its queues, distinct tables, control words, and the words no part reads.
+    held: Option<[rerail_accel_gpu::gpu::join::Held; 4]>,
+    ran: StratumRan,
+}
+
+#[cfg(feature = "device")]
+struct Prep {
+    phases: usize,
+    rows: usize,
+    records: rerail_accel_gpu::gpu::join::Held,
+    pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
+}
+
+#[cfg(feature = "device")]
+impl Launch {
+    /// The stratum of `rules` and `heads` made ready: each rule's chain's kernel and records, its queues' first room.
+    pub fn new(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Launch, String> {
+        use rerail_accel_gpu::gpu::join::{Held, pipeline};
+        use std::sync::atomic::Ordering::Acquire;
+        let mut preps = Vec::with_capacity(rules.len());
+        for r in rules {
+            let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
+            let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+            if parts.len() != chain.len() + 1 {
+                return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
+            }
+            let reads = chain.iter().filter(|n| reads_block(n)).count();
+            if blocks.len() != reads {
+                return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
+            }
+            let head = heads.get(r.head).ok_or("a rule of no head")?;
+            if (parts[chain.len()].hindex == NONE) != head.held.is_none() {
+                return Err("an emit's rows held and the block they are in, given together or not at all".into());
+            }
+            let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
+            let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+            // SAFETY: `ClassPart` is plain integers, `repr(C)`.
+            let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts)) };
+            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), records: Held::of(bytes.iter().copied())?, pipe });
+        }
+        let caps = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
+        // The rows each head has (an earlier run's): its rules' go after them.
+        let bases = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
+        Ok(Launch { preps, caps, bases, held: None, ran: StratumRan::default() })
+    }
+
+    /// Its launches to its rows, each in a pass of its own.
+    pub fn run(mut self, rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<StratumRan, String> {
+        loop {
+            let pass = rerail_accel_gpu::gpu::join::Pass::new()?;
+            self.encode(rules, heads, &pass)?;
+            let seconds = pass.commit_wait()?;
+            if let Some(ran) = self.after(rules, heads, seconds)? {
+                return Ok(ran);
+            }
+        }
+    }
+
+    /// A launch encoded into `pass`: each rule's chain one after another (`Pass::chain_on`), with no host step
+    /// between them, each its control words and queues; the rules of a head share its distinct table.
+    pub fn encode(&mut self, rules: &[RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_gpu::gpu::join::Pass) -> Result<(), String> {
+        use rerail_accel_gpu::gpu::join::Held;
+        use std::sync::atomic::Ordering::Release;
+        let device = rerail_accel_gpu::gpu::join::device()?;
+        let (preps, caps) = (&self.preps, &self.caps);
         // Each rule's blocks, its head's and the held rows' (its head's where none are held): bound each launch, a
         // head's block grown since (`try_reserve`) bound as it is now.
         let bufs: Vec<Vec<rerail_device::device::Buffer>> = rules.iter().map(|r| {
             let h = &heads[r.head];
             r.blocks.iter().chain([&h.block, &h.held.unwrap_or(h.block)]).map(|b| b.device_buffer(device)).collect::<Result<_, _>>()
         }).collect::<Result<_, _>>()?;
-        for (h, &base) in heads.iter().zip(&bases) {
+        for (h, &base) in heads.iter().zip(&self.bases) {
             h.rel.rows.len.store(base, Release);
             h.rel.rows.needed.store(0, Release);
         }
@@ -438,7 +480,7 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
         // twice its rules' rows into their distinct phases.
         let mut qbase = Vec::with_capacity(rules.len());
         let mut items = 0usize;
-        for (p, &cap) in preps.iter().zip(&caps) {
+        for (p, &cap) in preps.iter().zip(caps) {
             qbase.push(items);
             items += (p.phases - 1) * cap;
         }
@@ -449,7 +491,7 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
         let mut tslots = Vec::with_capacity(heads.len());
         let mut words = 0usize;
         for h in 0..heads.len() {
-            let n: usize = rules.iter().zip(&caps).filter(|(r, _)| r.head == h).map(|(_, &c)| c).sum();
+            let n: usize = rules.iter().zip(caps).filter(|(r, _)| r.head == h).map(|(_, &c)| c).sum();
             let slots = (2 * n.max(1)).next_power_of_two();
             tbase.push(words);
             tslots.push(slots);
@@ -473,7 +515,6 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
         }
         // No recursive head's maps or words (`run_rounds`'): no part reads them.
         let none = Held::zeroed(64)?;
-        let pass = Pass::new()?;
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
             let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
@@ -485,37 +526,48 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
                 pass.chain_on(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
             }
         }
-        ran.seconds += pass.commit_wait()?;
-        ran.launches += 1;
+        self.held = Some([queues, table, ctl, none]);
+        Ok(())
+    }
+
+    /// The launch encoded last, its pass's work done (its device's `seconds`): the stratum's rows, or `None` where a
+    /// queue or a head ran past its room, grown for the launch to come (every head's rows from its own, its chunks
+    /// reserved to what it claimed).
+    pub fn after(&mut self, rules: &[RuleRun<'_>], heads: &[HeadRun<'_>], seconds: f64) -> Result<Option<StratumRan>, String> {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        let ctl = &self.held.as_ref().ok_or("a stratum's launch read before it was encoded")?[2];
+        self.ran.seconds += seconds;
+        self.ran.launches += 1;
         // SAFETY: the launch is done; the buffer holds a rule's `CTL_WORDS` words each.
         let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), rules.len() * CTL_WORDS) };
         let mut grow = false;
         // Each head's rows into its distinct phases, at most its rows out: where a queue before ran past its room,
         // scaled by how far (the items it took were that share of those it wanted).
         let mut into = vec![0u64; heads.len()];
-        for (k, p) in preps.iter().enumerate() {
+        for (k, p) in self.preps.iter().enumerate() {
             let w = &w[k * CTL_WORDS..(k + 1) * CTL_WORDS];
             let wanted = (1..p.phases).map(|q| w[CTL_QLEN + q] as usize).max().unwrap_or(0);
-            let scale: f64 = (1..p.phases - 1).map(|q| (f64::from(w[CTL_QLEN + q]) / caps[k] as f64).max(1.0)).product();
+            let scale: f64 = (1..p.phases - 1).map(|q| (f64::from(w[CTL_QLEN + q]) / self.caps[k] as f64).max(1.0)).product();
             into[rules[k].head] += (f64::from(w[CTL_QLEN + p.phases - 1]) * scale).ceil() as u64;
-            if wanted > caps[k] {
-                caps[k] = wanted.next_power_of_two();
+            if wanted > self.caps[k] {
+                self.caps[k] = wanted.next_power_of_two();
                 grow = true;
             }
         }
         let claimed: Vec<u32> = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
         let short: Vec<bool> = heads.iter().zip(&claimed).map(|(h, &c)| c > h.rel.rows.reserved()).collect();
         if !grow && !short.contains(&true) {
-            ran.rows = claimed.iter().zip(&bases).map(|(c, b)| c - b).collect();
+            let mut ran = std::mem::take(&mut self.ran);
+            ran.rows = claimed.iter().zip(&self.bases).map(|(c, b)| c - b).collect();
             ran.over = (0..rules.len()).any(|k| w[k * CTL_WORDS + CTL_OVER] != 0);
             ran.counts = rules.iter().enumerate().map(|(k, r)| w[k * CTL_WORDS + CTL_COUNT..k * CTL_WORDS + CTL_COUNT + r.chain.len() + 2].to_vec()).collect();
-            return Ok(ran);
+            return Ok(Some(ran));
         }
-        if ran.launches > 8 {
-            return Err(format!("a stratum of {} rules still past its room after {} launches", rules.len(), ran.launches));
+        if self.ran.launches > 8 {
+            return Err(format!("a stratum of {} rules still past its room after {} launches", rules.len(), self.ran.launches));
         }
         // Each head's chunks reserved for what it claimed, or for the rows its distinct phases took, the more.
-        for (((h, &c), &base), &n) in heads.iter().zip(&claimed).zip(&bases).zip(&into) {
+        for (((h, &c), &base), &n) in heads.iter().zip(&claimed).zip(&self.bases).zip(&into) {
             let need = u64::from(c).max(u64::from(base) + n);
             if need > u64::from(h.rel.rows.reserved()) {
                 h.rel.rows.len.store(base, Release);
@@ -524,6 +576,7 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
                 }
             }
         }
+        Ok(None)
     }
 }
 

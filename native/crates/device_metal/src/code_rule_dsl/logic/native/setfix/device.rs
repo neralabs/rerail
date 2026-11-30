@@ -2476,84 +2476,122 @@ fn held_index(held: &crate::code_rule_dsl::facts::rows::InBlock, k: usize) -> Re
 /// rows written into one relation of its own (`Part::for_writes`), distinct across its rules and none the head holds
 /// (their every-column index found or built first), the lot `fresh` takes. Rows per head, at its first rule's place.
 fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
-    use rerail_join_classes::device::{HeadRun, RuleRun, run_stratum};
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes".into());
-    let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
-    let mut out = rerail_blocks::vector![0; rules.len()];
-    // The stratum's heads, each its relation of its own, the rows it holds and their index.
-    let mut heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)> = Vec::new();
-    // Each rule's rows out, guessed: a chain that does not fan out makes at most its scan's rows; one that does, the
-    // planner's estimate of its last stage (`EST_MARGIN` over), at least its scan's. A head's first room their sum,
-    // so its stratum is one launch where the guess holds (past it, the room grows and it is launched again).
-    let guess = |k: usize, c: &super::DeviceClass| {
-        let scanned = c.blocks.first().map_or(0, |b| b.rows as usize);
-        if !c.chain.contains(&"Probe") {
-            return scanned;
-        }
-        rules[k].0.est.iter().rev().flatten().next().map_or(scanned, |&e| ((e * EST_MARGIN).ceil() as usize).max(scanned))
+    // The wave's work first, as a batch of its own commits it (`direct_batch`, Q48): the indexes the classes find
+    // may be its.
+    commit_wave()?;
+    let st = ClassStratum::new(rules, cs, store)?;
+    let ran = {
+        let (runs, hruns) = st.runs();
+        rerail_join_classes::device::run_stratum(&runs, &hruns)?
     };
-    let mut room: Vec<(usize, usize)> = Vec::new();
-    for (k, c, _) in &cs {
-        let h = rules[*k].2;
-        match room.iter_mut().find(|r| r.0 == h) {
-            Some(r) => r.1 += guess(*k, c),
-            None => room.push((h, guess(*k, c))),
-        }
-    }
-    let mut of = Vec::with_capacity(cs.len());
-    for (k, _, held) in &cs {
-        let h = rules[*k].2;
-        let at = match heads.iter().position(|x| x.0 == h) {
-            Some(at) => at,
-            None => {
-                let rows = room.iter().find(|r| r.0 == h).map_or(1, |r| r.1).max(1);
-                let part = Part::for_writes(store.rels[h].k, rows);
-                let hb = part.in_block(0);
-                let held = match held {
-                    Some(b) => Some((b.clone(), held_index(b, store.rels[h].k)?)),
-                    None => None,
-                };
-                heads.push((h, part, hb, held));
-                heads.len() - 1
+    let rep = Report { rules: rules.len() as u32, ..Report::default() };
+    st.finish(rules, ran, rep, fresh)
+}
+
+/// A stratum the join classes run (`run_classes`, or a wave's `submit_` to `resume_`): its live rules' classes, each
+/// head's relation of its own (the rows it holds and their index), each rule's head and its queues' first room.
+struct ClassStratum {
+    cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>,
+    heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)>,
+    of: Vec<usize>,
+    most: Vec<usize>,
+}
+
+impl ClassStratum {
+    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store) -> Result<ClassStratum, String> {
+        // The stratum's heads, each its relation of its own, the rows it holds and their index.
+        let mut heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)> = Vec::new();
+        // Each rule's rows out, guessed: a chain that does not fan out makes at most its scan's rows; one that does,
+        // the planner's estimate of its last stage (`EST_MARGIN` over), at least its scan's. A head's first room
+        // their sum, so its stratum is one launch where the guess holds (past it, the room grows and it is launched
+        // again).
+        let guess = |k: usize, c: &super::DeviceClass| {
+            let scanned = c.blocks.first().map_or(0, |b| b.rows as usize);
+            if !c.chain.contains(&"Probe") {
+                return scanned;
             }
+            rules[k].0.est.iter().rev().flatten().next().map_or(scanned, |&e| ((e * EST_MARGIN).ceil() as usize).max(scanned))
         };
-        of.push(at);
-    }
-    let mut cs = cs;
-    for ((_, c, _), &at) in cs.iter_mut().zip(&of) {
-        let (_, _, hb, held) = &heads[at];
-        let emit = c.parts.last_mut().expect("an emit's record");
-        emit.rel = hb.at as u64;
-        if let Some((b, index)) = held {
-            *emit = emit.holding(b.at as u64, *index);
+        let mut room: Vec<(usize, usize)> = Vec::new();
+        for (k, c, _) in &cs {
+            let h = rules[*k].2;
+            match room.iter_mut().find(|r| r.0 == h) {
+                Some(r) => r.1 += guess(*k, c),
+                None => room.push((h, guess(*k, c))),
+            }
         }
+        let mut of = Vec::with_capacity(cs.len());
+        for (k, _, held) in &cs {
+            let h = rules[*k].2;
+            let at = match heads.iter().position(|x| x.0 == h) {
+                Some(at) => at,
+                None => {
+                    let rows = room.iter().find(|r| r.0 == h).map_or(1, |r| r.1).max(1);
+                    let part = Part::for_writes(store.rels[h].k, rows);
+                    let hb = part.in_block(0);
+                    let held = match held {
+                        Some(b) => Some((b.clone(), held_index(b, store.rels[h].k)?)),
+                        None => None,
+                    };
+                    heads.push((h, part, hb, held));
+                    heads.len() - 1
+                }
+            };
+            of.push(at);
+        }
+        let mut cs = cs;
+        for ((_, c, _), &at) in cs.iter_mut().zip(&of) {
+            let (_, _, hb, held) = &heads[at];
+            let emit = c.parts.last_mut().expect("an emit's record");
+            emit.rel = hb.at as u64;
+            if let Some((b, index)) = held {
+                *emit = emit.holding(b.at as u64, *index);
+            }
+        }
+        // A rule's queues' first room: the most rows the planner expects of a stage of it.
+        let most = cs.iter().map(|(k, ..)| rules[*k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize).collect();
+        Ok(ClassStratum { cs, heads, of, most })
     }
-    // A rule's queues' first room: the most rows the planner expects of a stage of it.
-    let most = |k: usize| rules[k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize;
-    let runs: Vec<RuleRun<'_>> = cs.iter().zip(&of).map(|((k, c, _), &at)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most(*k) }).collect();
-    let hruns: Vec<HeadRun<'_>> = heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
-    let ran = run_stratum(&runs, &hruns)?;
-    drop((runs, hruns));
-    if ran.over {
-        return Err("a sum past 64 bits in a join class".into());
+
+    /// Its rules and heads as the device runs them.
+    fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
+        use rerail_join_classes::device::{HeadRun, RuleRun};
+        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most }).collect();
+        let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
+        (runs, hruns)
     }
-    let rep = Report { rules: rules.len() as u32, classes: cs.len() as u32, programs: ran.launches, gpu_seconds: ran.seconds, rows: ran.rows.iter().map(|&n| u64::from(n)).sum(), ..Report::default() };
-    count("rules run as their classes", cs.len() as u64);
-    count("launches", u64::from(ran.launches));
-    count("head rows written", rep.rows);
-    for ((h, part, hb, _), &n) in heads.into_iter().zip(&ran.rows) {
-        // The rows the run claimed, the part's own (`written` takes them from none).
-        hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
-        drop(hb);
-        // SAFETY: the run is done, and wrote every value of its `n` rows, within the rows reserved.
-        unsafe { part.written(n) };
-        fresh[h].place(super::Placed::Part(part), None);
-        let first = cs.iter().find(|c| rules[c.0].2 == h).map(|c| c.0).expect("a head's rule");
-        out[first] = u64::from(n);
+
+    /// Its run done (`ran`): each head's rows to `fresh`, as they lie; `rep` its report so far. Rows per head, at its
+    /// first rule's place.
+    fn finish(self, rules: &[(&Plan, &JoinRule, usize)], ran: rerail_join_classes::device::StratumRan, mut rep: Report, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
+        let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
+        if ran.over {
+            return Err("a sum past 64 bits in a join class".into());
+        }
+        let ClassStratum { cs, heads, .. } = self;
+        let mut out = rerail_blocks::vector![0; rules.len()];
+        rep.classes = cs.len() as u32;
+        rep.programs += ran.launches;
+        rep.gpu_seconds += ran.seconds;
+        rep.rows = ran.rows.iter().map(|&n| u64::from(n)).sum();
+        count("rules run as their classes", cs.len() as u64);
+        count("launches", u64::from(ran.launches));
+        count("head rows written", rep.rows);
+        for ((h, part, hb, _), &n) in heads.into_iter().zip(&ran.rows) {
+            // The rows the run claimed, the part's own (`written` takes them from none).
+            hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
+            drop(hb);
+            // SAFETY: the run is done, and wrote every value of its `n` rows, within the rows reserved.
+            unsafe { part.written(n) };
+            fresh[h].place(super::Placed::Part(part), None);
+            let first = cs.iter().find(|c| rules[c.0].2 == h).map(|c| c.0).expect("a head's rule");
+            out[first] = u64::from(n);
+        }
+        LAST.with_borrow_mut(|l| *l = Some(rep));
+        Ok(out)
     }
-    LAST.with_borrow_mut(|l| *l = Some(rep));
-    Ok(out)
 }
 
 /// `f`, a stratum's work on the device, as one job of the Metal binding's GPU lane (`Executor::inline`): its
@@ -2666,6 +2704,12 @@ thread_local! {
     /// Strata waiting for their wave, by ticket: their encoded runs, their wave, their report so far.
     // state: bookkeeping (strata parked until their wave completes; no relation's rows).
     static SUSPENDED: RefCell<HashMap<u64, (Vec<Run<'static>>, u64, Report, Vector<usize>, Option<PrePlaced>)>> = RefCell::new(HashMap::new());
+    /// Join class strata waiting for their wave, by ticket: their wave, their classes and heads, their launch encoded.
+    // state: bookkeeping (strata parked until their wave completes; their heads' relations are theirs, unread).
+    static CLASS_SUSPENDED: RefCell<HashMap<u64, (u64, ClassStratum, rerail_join_classes::device::Launch)>> = RefCell::new(HashMap::new());
+    /// Each open or flushed wave's join class launches (a chain each, `submit_classes`): among the wave's launches,
+    /// which its first program stratum counts (`tally`, `one_launch`).
+    static WAVE_CLASSES: RefCell<HashMap<u64, u32>> = RefCell::new(HashMap::new());
     /// How many device strata this thread is inside (`InDevice`): nested when a wait ran another job's.
     static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
@@ -2691,7 +2735,7 @@ impl Drop for InDevice {
             d.set(d.get() - 1);
             d.get() == 0
         });
-        if outer && SUSPENDED.with_borrow(HashMap::is_empty) {
+        if outer && SUSPENDED.with_borrow(HashMap::is_empty) && CLASS_SUSPENDED.with_borrow(HashMap::is_empty) {
             let n = rerail_accel_gpu::gpu::join::scratch_return();
             if n > 0 {
                 crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "join scratch given back (MB)", (n >> 20) as u64);
@@ -2744,6 +2788,44 @@ fn commit_wave() -> Result<(), String> {
     })
 }
 
+/// The job's wave opened where none is (`lanes::wave::with_open`), its flush deferred: its batch finished once, kept
+/// for the strata that wait on it (program strata's and join class strata's).
+fn open_wave() -> Result<(), String> {
+    use crate::code_rule_dsl::logic::lanes::wave::with_open;
+    // A process that did not make the pool (`threads::configure`: a test's) gets the job scopes at its first wave.
+    crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
+    let opened = with_open::<Wave, _>(|w| w.is_none());
+    if opened {
+        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        with_open::<Wave, _>(|w| -> Result<(), String> {
+            // Its arena address space mapped as its claims reach it, as `group`'s: a claim past its pages parks and
+            // the program goes on, never a rerun. Host-read, as its strata's heads may be read on the host.
+            let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
+            batch.arena_reserved(true);
+            *w = Some((n, batch));
+            Ok(())
+        })?;
+        crate::code_rule_dsl::logic::lanes::wave::defer(Box::new(move || {
+            let Some((n, mut batch)) = with_open::<Wave, _>(Option::take) else { return Ok(()) };
+            // Its strata's launches were charged as each encoded (`in_device`); what it commits here is checked in an
+            // evaluation of its own.
+            let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
+            let done = on_lane("stratum joins (a wave)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
+            // A failed wave fails its strata, which then run on the CPU: the flush itself goes on.
+            // Kept for the strata that wait on it; a wave none waits on (its work held, unread) keeps nothing.
+            if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) || CLASS_SUSPENDED.with_borrow(|s| s.values().any(|v| v.0 == n)) {
+                FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
+                    let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
+                    let stopped = d.stopped;
+                    (Some(d), full, stopped)
+                })));
+            }
+            Ok(())
+        }));
+    }
+    Ok(())
+}
+
 /// A stratum's joins encoded into the level's open command buffer, to wait for the wave (`lanes::wave::flush`
 /// commits it once, for every stratum in it): its ticket for `resume`. `None` when they do not all fit one
 /// submission's space (the stratum then runs on its own, `run`).
@@ -2752,9 +2834,9 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 }
 
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
-    // A stratum the join classes run is run apart (`run`), its launches its own.
-    if classes(rules, store).is_ok() {
-        return Ok(None);
+    // A stratum the join classes run: its first launch encoded into the wave's batch.
+    if let Ok(cs) = classes(rules, store) {
+        return submit_classes(rules, cs, store);
     }
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
@@ -2778,38 +2860,8 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
     made_before_encoding(rules);
     // Its tables' room, reserved whole before anything is encoded: a wait for it holds no command buffer (0386).
     let _room = admitted(rules);
+    open_wave()?;
     use crate::code_rule_dsl::logic::lanes::wave::with_open;
-    // A process that did not make the pool (`threads::configure`: a test's) gets the job scopes at its first wave.
-    crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
-    let opened = with_open::<Wave, _>(|w| w.is_none());
-    if opened {
-        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        with_open::<Wave, _>(|w| -> Result<(), String> {
-            // Its arena address space mapped as its claims reach it, as `group`'s: a claim past its pages parks and
-            // the program goes on, never a rerun. Host-read, as its strata's heads may be read on the host.
-            let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
-            batch.arena_reserved(true);
-            *w = Some((n, batch));
-            Ok(())
-        })?;
-        crate::code_rule_dsl::logic::lanes::wave::defer(Box::new(move || {
-            let Some((n, mut batch)) = with_open::<Wave, _>(Option::take) else { return Ok(()) };
-            // Its strata's launches were charged as each encoded (`in_device`); what it commits here is checked in an
-            // evaluation of its own.
-            let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
-            let done = on_lane("stratum joins (a wave)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
-            // A failed wave fails its strata, which then run on the CPU: the flush itself goes on.
-            // Kept for the strata that wait on it; a wave none waits on (its work held, unread) keeps nothing.
-            if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) {
-                FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
-                    let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
-                    let stopped = d.stopped;
-                    (Some(d), full, stopped)
-                })));
-            }
-            Ok(())
-        }));
-    }
     // Encoded and committed before it returns (decision 0386): the wave's batch holds its strata's committed command
     // buffers, waited for once when the wave is flushed, and no open one. An open command buffer outliving this call
     // would be held by a thread that then waits, or goes idle: past the queue's 64, every thread asking for one waits.
@@ -2853,6 +2905,9 @@ pub(in crate::code_rule_dsl) fn resume(ticket: u64, rules: &[(&Plan, &JoinRule, 
 }
 
 fn resume_(ticket: u64, rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
+    if let Some(parked) = CLASS_SUSPENDED.with_borrow_mut(|s| s.remove(&ticket)) {
+        return resume_classes(parked, rules, fresh);
+    }
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (after the wave)".into());
     let Some((runs, wave, mut rep, live, pre)) = SUSPENDED.with_borrow_mut(|s| s.remove(&ticket)) else { return Err("a stratum's device joins were not submitted".into()) };
@@ -2867,12 +2922,13 @@ fn resume_(ticket: u64, rules: &[(&Plan, &JoinRule, usize)], store: &Store, name
     });
     // The wave's last stratum to resume lets its entry go: a wave's strata all wait on the thread that opened it, and
     // none joins it once flushed.
-    if !SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == wave)) {
-        FLUSHED.with_borrow_mut(|f| f.remove(&wave));
-    }
+    let class_launches = WAVE_CLASSES.with_borrow(|c| c.get(&wave).copied().unwrap_or(0));
+    forget_flushed(wave);
     let (done, full, stopped) = done?;
     if let Some(d) = done {
         tally(&mut rep, &d);
+        // The wave's class strata's launches, among its dispatches.
+        rep.programs += class_launches;
     }
     rep.waved = 1;
     let c0 = thread_cpu();
@@ -2884,6 +2940,80 @@ fn resume_(ticket: u64, rules: &[(&Plan, &JoinRule, usize)], store: &Store, name
     one_launch(&rep);
     LAST.with_borrow_mut(|l| *l = Some(rep));
     Ok(spliced(all, &live, out))
+}
+
+/// The wave's last stratum to resume lets its entry go: a wave's strata all wait on the thread that opened it, and
+/// none joins it once flushed.
+fn forget_flushed(wave: u64) {
+    if !SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == wave)) && !CLASS_SUSPENDED.with_borrow(|s| s.values().any(|v| v.0 == wave)) {
+        FLUSHED.with_borrow_mut(|f| f.remove(&wave));
+        WAVE_CLASSES.with_borrow_mut(|c| c.remove(&wave));
+    }
+}
+
+/// A join class stratum's first launch encoded into the level's wave (`submit`): its ticket for `resume`. Run apart
+/// (`None`) where the wave's budget was spent, as a program stratum is.
+fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store) -> Result<Option<u64>, String> {
+    use crate::code_rule_dsl::logic::lanes::wave::with_open;
+    let _in = in_device();
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes (to the wave)".into());
+    if mj::device_bytes_left() < headroom() {
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "strata run apart: the wave's budget was spent", 1);
+        return Ok(None);
+    }
+    let st = ClassStratum::new(rules, cs, store)?;
+    let launch = {
+        let (runs, hruns) = st.runs();
+        let mut launch = rerail_join_classes::device::Launch::new(&runs, &hruns)?;
+        crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
+        open_wave()?;
+        let wave = with_open::<Wave, _>(|w| -> Result<u64, String> {
+            let (n, batch) = w.as_mut().expect("the open wave");
+            let encoded = batch.class_pass().map_err(|e| format!("{e:?}")).and_then(|pass| launch.encode(&runs, &hruns, pass));
+            if encoded.is_err() {
+                // Half encoded into the wave's batch, beside its other strata's work: the wave fails, and its strata
+                // run on the CPU.
+                batch.spoil();
+            }
+            encoded?;
+            batch.commit_open().map_err(|e| format!("{e:?}"))?;
+            WAVE_CLASSES.with_borrow_mut(|c| *c.entry(*n).or_default() += 1);
+            Ok(*n)
+        })?;
+        (wave, launch)
+    };
+    let (wave, launch) = launch;
+    let t = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    CLASS_SUSPENDED.with_borrow_mut(|s| s.insert(t, (wave, st, launch)));
+    crate::code_rule_dsl::logic::lanes::wave::joined();
+    Ok(Some(t))
+}
+
+/// A join class stratum that waited for its wave (`submit_classes`), finished: its launch read, launched again on
+/// its own where a room ran past, its heads' rows to `fresh`.
+fn resume_classes(parked: (u64, ClassStratum, rerail_join_classes::device::Launch), rules: &[(&Plan, &JoinRule, usize)], fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
+    let (wave, st, mut launch) = parked;
+    let _in = in_device();
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes (after the wave)".into());
+    let done = FLUSHED.with_borrow_mut(|f| match f.get_mut(&wave) {
+        None => Err("a stratum's wave was not flushed".to_owned()),
+        Some(Err(e)) => Err(e.clone()),
+        // The wave's device seconds, counted once: by a program stratum of it where one waits (with the wave's
+        // launches, `tally`), else by its first class stratum.
+        Some(Ok((d, _, _))) if !SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == wave)) => Ok(d.take().map_or(0.0, |d| d.gpu_seconds)),
+        Some(Ok(_)) => Ok(0.0),
+    });
+    forget_flushed(wave);
+    let seconds = done?;
+    let ran = {
+        let (runs, hruns) = st.runs();
+        match launch.after(&runs, &hruns, seconds)? {
+            Some(ran) => ran,
+            None => launch.run(&runs, &hruns)?,
+        }
+    };
+    let rep = Report { rules: rules.len() as u32, waved: 1, ..Report::default() };
+    st.finish(rules, ran, rep, fresh)
 }
 
 /// The first rules of `rules` that fit one submission's space, run: their head rows as `run`'s.

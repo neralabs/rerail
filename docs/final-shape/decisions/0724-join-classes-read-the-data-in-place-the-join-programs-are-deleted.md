@@ -108,8 +108,15 @@ the CPU (8.7 s against 10.3 s process CPU).
   (`a_stratum_is_one_launch_and_its_budgets_relaunches`), its rooms mapped in one program
   (`a_recursive_components_rooms_are_mapped_as_its_rounds_reach_them`, and the leveled test's `RERAIL_ROOMS_MAPPED`
   half), and its captures (`a_launch_captured_names_its_shapes_and_regions`).
-- Step 4, still to build: device forms of views (`ViewJoin`, `ViewSemi`, `ViewAnti`, a view's scan), texts
-  (`MadeText`, `TextIs`, `TextOp`, `NodeText`, text tests), `Func`, `Witness`; inputs of dead rows; lattice heads of
-  recursive components; the levels' waves (three wave tests lock the program's and are red while class strata run
-  apart); the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of `join_stages.uglykl`;
-  then the program deleted.
+- Step 4, waves (2026-11-30): a class stratum placed on the device joins its level's wave (decision 0386) as a
+  program stratum does: its launch encoded into the wave's batch (`Batch::class_pass`, committed with it), its
+  ticket parked (`submit_classes`), and once the wave is flushed, its launch read (`join_classes::device::Launch`:
+  `new`, `encode` into any pass, `after`), launched again on its own where a room ran past, its heads' rows placed
+  (`resume_classes`). The wave's class launches count among its launches, which its first program stratum's report
+  holds. The three wave tests pass. `text_functions_on_the_device_are_the_cpus` breaks its one-launch check in some
+  parallel runs of the module: its text stratum, on the join program, splits into submissions under the Metal budget
+  the other tests hold (seven programs); it passes alone.
+- Step 4, still to build: device forms of views (read in place through their directories, `vread`, by their own
+  indexes: a view kind is a view not in a block), texts (`MadeText`, `TextIs`, `TextOp`, `NodeText`, text tests),
+  `Func`, `Witness`; inputs of dead rows; lattice heads of recursive components; the generator named from
+  `setfix::join_shape_parts`; the index builds (`ix_*`) out of `join_stages.uglykl`; then the program deleted.
