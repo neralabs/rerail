@@ -4,7 +4,14 @@
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
 // previous edit set applied to the work tree, so the model starts from the agent's last commit made again.
 // It writes <out-dir>/plan.json, which the model step and export.mjs read, and the GitHub outputs `kind`, `head`,
-// `release` and `stable` (each empty when there is none). The push job never reads this plan: push.mjs reads the
+// `release` and `stable` (each empty when there is none). For a model run ("incremental" or "full") it also writes what
+// the model would otherwise fetch, since the model runs no git, gh or npm (context.mjs): <out-dir>/context/ holds
+// commits.md (every commit on main since the stable release), shipping-prs.md, diffs/<sha>.diff for each of those
+// commits, prs/<n>.json for the pull requests the run checks (every one since stable on a full pass), checklist.md,
+// npm.json (core's and each pack's dist-tags, keywords, repository and readme) and release-changes.md; and, when
+// RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there (a detached worktree). plan.json's
+// `paths` name the work tree, the run's folder, the stable tree and the trusted copy the model runs scripts from
+// (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan: push.mjs reads the
 // Release pull request itself, treats the run as stale when its head is not this plan's `head`, and records this
 // plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the run still gets its full pass.
 //
@@ -20,12 +27,14 @@
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { mergedPullRequests, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests } from "./rules.mjs";
+import { BEFORE_MERGING } from "./before-merging.mjs";
+import { capped, commitList, firstParentCommits, prContext, shippingLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
@@ -151,16 +160,96 @@ function releasePlan(outDir, pull, commits) {
   return { ...planRun(input), mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
 }
 
+/** The most characters one commit's diff in context/diffs/ keeps. */
+const DIFF_LIMIT = 400_000;
+
+/** The pull request numbers shipping-prs.md names. */
+const shippingNumbers = (lines) => lines.map((line) => Number(/^- #(\d+) /u.exec(line)[1]));
+
+/** The first core release tag that has `sha`, or "" with none. */
+const firstTag = (sha) => run("git", ["tag", "--contains", sha, "--list", "v*", "--sort=creatordate"]).split("\n")[0] ?? "";
+
+/** npm's view of `name` (dist-tags, keywords, repository, readme), or null where npm has none. */
+function npmView(name) {
+  try {
+    // Quiet: an unpublished pack is an npm 404, which is expected.
+    return JSON.parse(execFileSync("npm", ["view", name, "dist-tags", "keywords", "repository", "readme", "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: READ_LIMIT }));
+  } catch {
+    return null;
+  }
+}
+
+/** The npm names of core and each pack. */
+function packageNames() {
+  const packs = readdirSync("packs", { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync(join("packs", entry.name, "package.json")));
+  return ["@neralabs/rerail", ...packs.map((entry) => JSON.parse(readFileSync(join("packs", entry.name, "package.json"), "utf8")).name)];
+}
+
+/** Writes context/commits.md, shipping-prs.md and diffs/ for the commits on main since the stable release; returns shipping-prs.md's lines. */
+function writeHistory(context, plan) {
+  const commits = firstParentCommits(output("git", ["log", "--first-parent", "--name-only", "--format=@%H%x09%s", `v${plan.stable}..${plan.watermark}`]));
+  const fresh = new Set(plan.since === "" ? [] : run("git", ["rev-list", "--first-parent", `${plan.since}..${plan.watermark}`]).split("\n"));
+  const short = commits.map((commit) => ({ ...commit, sha: commit.sha.slice(0, 10), full: commit.sha }));
+  writeFileSync(join(context, "commits.md"), commitList(short.map((commit) => ({ ...commit, tag: firstTag(commit.full), fresh: fresh.has(commit.full) }))));
+  for (const { sha, full } of short) {
+    const message = output("git", ["log", "-1", "--format=%B", full]);
+    writeFileSync(join(context, "diffs", `${sha}.diff`), capped(`${message}\n${output("git", ["diff", "--no-renames", `${full}^1`, full, "--"])}`, DIFF_LIMIT));
+  }
+  const lines = shippingLines(short);
+  writeFileSync(join(context, "shipping-prs.md"), `# Pull requests merged since the stable release, and what each ships\n\n${lines.join("\n")}\n`);
+  return lines;
+}
+
+/**
+ * Writes <out-dir>/context/ for a model run (plan.mjs's header), the folders the skill writes into, and the stable
+ * release's tree at `stableTree` when one is named.
+ */
+function writeContext(outDir, plan, stableTree) {
+  const context = join(outDir, "context");
+  for (const folder of [join(context, "diffs"), join(context, "prs"), ...["findings", "edits", "undo", "stale"].map((name) => join(outDir, name))]) mkdirSync(folder, { recursive: true });
+  const shipping = writeHistory(context, plan);
+  for (const number of plan.kind === "full" ? shippingNumbers(shipping) : plan.prs) {
+    const view = gh(["pr", "view", String(number), "--json", "number,title,body,files,mergeCommit"]);
+    writeFileSync(join(context, "prs", `${number}.json`), `${JSON.stringify(prContext(view), null, 2)}\n`);
+  }
+  writeFileSync(join(context, "checklist.md"), `# The Release pull request's "Before merging" checklist\n\n${BEFORE_MERGING.map((item) => `- ${item}`).join("\n")}\n`);
+  const npm = Object.fromEntries(packageNames().map((name) => [name, npmView(name)]));
+  writeFileSync(join(context, "npm.json"), `${JSON.stringify(npm, null, 2)}\n`);
+  writeFileSync(join(context, "release-changes.md"), `# Files the Release commit changed on main\n\n${run("git", ["diff", "--name-only", "--no-renames", plan.watermark, plan.release, "--"]).split("\n").map((path) => `- ${path}`).join("\n")}\n`);
+  if (stableTree !== "") git(["worktree", "add", "--quiet", "--detach", stableTree, `v${plan.stable}`]);
+}
+
+/** Whether a run of `kind` starts the model. */
+const MODEL_RUNS = new Set(["incremental", "full"]);
+
+/** A folder an environment variable names, resolved, or `fallback` when it names none. */
+const namedFolder = (name, fallback) => (process.env[name] ? resolve(process.env[name]) : fallback);
+
+/** plan.json's `paths` for a run of `kind`: the stable tree is checked out only for a model run. */
+const planPaths = (kind, outDir) => ({
+  workspace: process.cwd(),
+  out: outDir,
+  stable: MODEL_RUNS.has(kind) ? namedFolder("RELEASE_PREP_STABLE_TREE", "") : "",
+  trusted: namedFolder("RELEASE_PREP_TRUSTED", process.cwd()),
+});
+
+/** Writes `plan`'s outputs: to GITHUB_OUTPUT on Actions, else to stdout. */
+function writeOutputs(plan) {
+  const outputs = ["kind", "head", "release", "stable"].map((name) => `${name}=${plan[name] ?? ""}\n`).join("");
+  if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(outputs);
+  else appendFileSync(process.env.GITHUB_OUTPUT, outputs);
+}
+
 function main(outDir) {
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   const commits = pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid);
   mkdirSync(outDir, { recursive: true });
-  const plan = commits?.kind === "release" ? releasePlan(outDir, pull, commits) : planRun({ commits });
+  const planned = commits?.kind === "release" ? releasePlan(outDir, pull, commits) : planRun({ commits });
+  const plan = { ...planned, paths: planPaths(planned.kind, outDir) };
+  if (MODEL_RUNS.has(plan.kind)) writeContext(outDir, plan, plan.paths.stable);
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
-  const outputs = `kind=${plan.kind}\nhead=${plan.head ?? ""}\nrelease=${plan.release ?? ""}\nstable=${plan.stable ?? ""}\n`;
-  if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, outputs);
-  else process.stdout.write(outputs);
+  writeOutputs(plan);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
