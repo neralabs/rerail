@@ -120,14 +120,9 @@ fn a_bad_statement_is_one_error_and_parsing_resumes() {
     assert_eq!(syntax_error(src).unwrap().1, "unterminated string at line 2");
 }
 
-/// Every `.rerail` file in the repository tapes. Its tape has an ERROR exactly when running it fails to parse, every
-/// node's span holds its children's, and the leaves and comments cover every byte but whitespace and the tokens the
-/// grammar implies, once (a named-only tape, decision 0161).
-#[test]
-fn every_rule_file_tapes_and_its_leaves_cover_it() {
-    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax");
+/// The `.rerail` files under the directories `pending`, at any depth.
+fn rerail_files_under(mut pending: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
-    let mut pending = vec![root];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -138,6 +133,17 @@ fn every_rule_file_tapes_and_its_leaves_cover_it() {
             }
         }
     }
+    files
+}
+
+/// Every `.rerail` file in the repository (the rule syntax's, and the translated packs' rules and tables) tapes. Its
+/// tape has an ERROR exactly when running it fails to parse, every node's span holds its children's, and the leaves
+/// and comments cover every byte but whitespace and the tokens the grammar implies, once (a named-only tape, decision
+/// 0161).
+#[test]
+fn every_rule_file_tapes_and_its_leaves_cover_it() {
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax");
+    let files = rerail_files_under(std::iter::once(root).chain(crate::code_rule_dsl::test_support::translated_packs()).collect());
     assert!(files.len() > 100, "{} files", files.len());
     let mut refused = 0;
     for path in &files {
@@ -160,34 +166,39 @@ fn every_rule_file_tapes_and_its_leaves_cover_it() {
                 }
             }
         }
-        // A run of uncovered bytes is an implied token (`.decl` as `.` and `decl`).
-        const IMPLIED: &[&str] = &[
-            "(", ")", ",", ":", ":-", "=>", ".", ";", "!", "@", "~", "-", "{", "}", "<", ">", "->", "#include", "decl", "edit",
-            "functor", "type", "lattice", "pragma", "violation", "policy", "code", "tag", "in", "fix", "suppress", "over",
-            "options", "count", "test", "fixtures", "uses", "end", "at",
-        ];
-        let mut at = 0;
-        while at < src.len() {
-            let byte = src.as_bytes()[at];
-            assert!(covered[at] <= 1, "{}: byte {at} ({:?}) covered {} times", path.display(), byte as char, covered[at]);
-            if covered[at] == 1 || byte.is_ascii_whitespace() {
-                at += 1;
-                continue;
-            }
-            let run = src[at..].bytes().take_while(|&b| !b.is_ascii_whitespace()).count();
-            let run = (0..run).take_while(|&k| covered[at + k] == 0).count();
-            let text = &src[at..at + run];
-            let mut rest = text;
-            while !rest.is_empty() {
-                let Some(token) = IMPLIED.iter().filter(|t| rest.starts_with(**t)).max_by_key(|t| t.len()) else {
-                    panic!("{}: byte {at}: {text:?} is no implied token", path.display());
-                };
-                rest = &rest[token.len()..];
-            }
-            at += run;
-        }
+        uncovered_bytes_are_implied_tokens(path, &src, &covered);
     }
     assert!(refused < files.len() / 10, "{refused} of {} files do not parse", files.len());
+}
+
+/// Each byte of `src` (the file `path`) is covered once by the leaves and comments (`covered`) or not at all, and a run
+/// of uncovered bytes is whitespace or implied tokens (`.decl` as `.` and `decl`).
+fn uncovered_bytes_are_implied_tokens(path: &std::path::Path, src: &str, covered: &[u8]) {
+    const IMPLIED: &[&str] = &[
+        "(", ")", ",", ":", ":-", "=>", ".", ";", "!", "@", "~", "-", "{", "}", "<", ">", "->", "#include", "decl", "edit",
+        "functor", "type", "lattice", "pragma", "violation", "policy", "code", "tag", "in", "fix", "suppress", "over",
+        "options", "count", "test", "fixtures", "uses", "end", "at",
+    ];
+    let mut at = 0;
+    while at < src.len() {
+        let byte = src.as_bytes()[at];
+        assert!(covered[at] <= 1, "{}: byte {at} ({:?}) covered {} times", path.display(), byte as char, covered[at]);
+        if covered[at] == 1 || byte.is_ascii_whitespace() {
+            at += 1;
+            continue;
+        }
+        let run = src[at..].bytes().take_while(|&b| !b.is_ascii_whitespace()).count();
+        let run = (0..run).take_while(|&k| covered[at + k] == 0).count();
+        let text = &src[at..at + run];
+        let mut rest = text;
+        while !rest.is_empty() {
+            let Some(token) = IMPLIED.iter().filter(|t| rest.starts_with(**t)).max_by_key(|t| t.len()) else {
+                panic!("{}: byte {at}: {text:?} is no implied token", path.display());
+            };
+            rest = &rest[token.len()..];
+        }
+        at += run;
+    }
 }
 
 /// A `.rerail` file's tape encodes through the tape format, its kinds and fields read back by the `rr` catalog.
@@ -518,7 +529,7 @@ fn a_policy_reads_in_a_pack_only_the_guests_it_asks_for_alone() {
         "from typing import List, Literal, cast\n\na: \"dict()\" = 1\nb: \"dict(\" \")\" = 1\nc: List[\"dict(a=1)\"] = []\nd: Literal[\"dict()\"] = 1\ne = cast(\"(dict)( )\", None)\n",
     )
     .unwrap();
-    let c408 = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax/packs/python/ruff-c408-unnecessary-collection-call.rerail");
+    let c408 = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs/python/rules/ruff-c408-unnecessary-collection-call.rerail");
     let text = std::fs::read_to_string(&c408).unwrap();
     let twin = dir.join("twin.rerail");
     std::fs::write(&twin, text.replace("\"ruff-c408-unnecessary-collection-call\"", "\"t:c408-twin\"")).unwrap();
@@ -600,9 +611,11 @@ fn a_policy_refused_its_kept_inputs_runs_again_over_its_store() {
 /// the parser's own, statement for statement, and a file that does not parse gives the parser's error.
 #[test]
 fn statements_from_the_tape_are_the_parsers() {
-    // The rule library and packs, and the engine's own programs (typing's, and the pinned golden ones).
+    // The rule library and packs (the workbench's and the translated packs' rules), and the engine's own programs
+    // (typing's, and the pinned golden ones).
     let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let mut pending = vec![manifest.join("../docs/rule-syntax"), manifest.join("src/code_rule_dsl/typing/programs"), manifest.join("src/code_rule_dsl/logic/plan/golden/programs")];
+    pending.extend(crate::code_rule_dsl::test_support::translated_packs());
     let mut checked = 0;
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {

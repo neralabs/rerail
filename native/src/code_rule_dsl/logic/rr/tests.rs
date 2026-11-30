@@ -231,7 +231,8 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The hand-written `.rerail` files: the library, the data-layer rules and the spikes (`site/` is the page's code).
+/// The hand-written `.rerail` files: the library, the data-layer rules and the spikes (`site/` is the page's code), and
+/// the translated packs' rules and tables (`packs/<pack>/rules`).
 fn rr_files() -> Vec<PathBuf> {
     let mut out = Vec::new();
     files(&rule_syntax(), "rerail", &mut out);
@@ -240,11 +241,14 @@ fn rr_files() -> Vec<PathBuf> {
     // refuses too, so a test over every rule of main sees them all; its own check is `reader-check.txt`.
     let generated = rule_syntax().join("packs/python-main");
     out.retain(|p| !p.starts_with(rule_syntax().join("site")) && !p.starts_with(rule_syntax().join("typing")) && !p.starts_with(&generated));
+    for rules in crate::code_rule_dsl::test_support::translated_packs() {
+        files(&rules, "rerail", &mut out);
+    }
     out
 }
 
 fn short(p: &Path) -> String {
-    p.strip_prefix(rule_syntax()).unwrap_or(p).display().to_string()
+    p.strip_prefix(rule_syntax()).or_else(|_| p.strip_prefix(repo())).unwrap_or(p).display().to_string()
 }
 
 #[test]
@@ -3257,11 +3261,12 @@ fn rule_files_pass_their_own_tests() {
 }
 
 /// A test is no part of its file's program (decision 0130): the program, and so every key made of it, is the one the
-/// file has with its tests' lines blank.
+/// file has with its tests' lines blank. The file is read as a run reads it (`settings::program_text`): a table beside
+/// it (a translated pack's `lib/`) written in, which a text read alone could not find.
 #[test]
 fn a_rule_files_tests_are_no_part_of_its_program() {
     for file in files_with_tests() {
-        let text = std::fs::read_to_string(&file).unwrap();
+        let text = crate::code_rule_dsl::logic::settings::program_text(&file).unwrap();
         let with = super::parse(&text).unwrap();
         let without = super::parse(&without_tests(&text)).unwrap();
         assert_eq!(format!("{with:?}"), format!("{without:?}"), "{}", file.display());
@@ -3418,7 +3423,7 @@ fn run_tests_of(name: &str, text: &str) -> Vec<(String, Result<Vec<String>, Stri
 
 #[test]
 fn review_regressions_preserve_library_rule_results() {
-    let parameter_rule = std::fs::read_to_string(super::library().parent().unwrap().join("packs/typescript/typescript-eslint-parameter-properties.rerail")).unwrap();
+    let parameter_rule = std::fs::read_to_string(repo().join("packs/typescript/rules/typescript-eslint-parameter-properties.rerail")).unwrap();
     let typed = format!("{parameter_rule}\n{}", r#"
 .decl hit(p: symbol)
 hit(p) :- parameter_properties(f, _), docof(f, d), doc(d, p, _).
@@ -3814,7 +3819,7 @@ fn a_flattened_file_keeps_its_tests() {
 /// none. They are printed for a rule that needs a hand-written port too, and read back one test a case.
 #[test]
 fn converted_cases_are_tests() {
-    let rule = repo().join("packs/rerail/rules/rerail-fixed-value-lists.json");
+    let rule = Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!()).join("rerail/rerail-fixed-value-lists.json");
     let cases = Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!()).join("rerail/rerail-fixed-value-lists.cases.json");
     let report = crate::code_rule_dsl::tools::convert_rr_with(&[(rule, Some(cases.clone()))]);
     let tests = report[0]["tests"].as_str().unwrap_or_else(|| panic!("{report}"));
@@ -3855,18 +3860,28 @@ fn aggregate_demand_keeps_the_candidates_a_whole_stratification_keeps() {
     assert!(read > 20 && demanded > 3, "{read} policies read, {demanded} with aggregate demand");
 }
 
-/// Lowering is idempotent: each program file under `dirs` (shard `k` of `n`, by its place in name order), printed and
-/// lowered again, prints as the same text, statement for statement and in order.
+/// The directories of `dir`'s pack files: `dir` (from the repository's root) and its `lib/` (a translated pack's
+/// tables), and for a translated pack's rules (`packs/<pack>/rules`) the workbench's directory of the pack
+/// (`docs/rule-syntax/packs/<pack>`), which keeps a table no rule includes beside the scripts that make it.
+fn pack_dirs(dir: &str) -> Vec<PathBuf> {
+    let workbench = dir.strip_prefix("packs/").and_then(|d| d.strip_suffix("/rules")).map(|pack| rule_syntax().join("packs").join(pack));
+    [repo().join(dir), repo().join(dir).join("lib")].into_iter().chain(workbench).collect()
+}
+
+/// The `.rerail` files directly in each of `dirs`' directories (`pack_dirs`), in `test_support::pack_order`: a pack's
+/// by name, its tables among its rules as in the workbench.
+fn pack_files(dirs: &[&str]) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = dirs.iter().copied().flat_map(pack_dirs).flat_map(|d| crate::code_rule_dsl::test_support::files_in(&d, "rerail")).collect();
+    paths.sort_by_key(|p| crate::code_rule_dsl::test_support::pack_order(p));
+    paths
+}
+
+/// Lowering is idempotent: each program file of `dirs` (`pack_files`; shard `k` of `n`, by its place in that order),
+/// printed and lowered again, prints as the same text, statement for statement and in order.
 /// A file that is no program of its own (a library module's part) is passed over. `RERAIL_IDEMPOTENCY_DUMP=<dir>`
 /// writes both prints of each that differs.
 fn lowers_back(dirs: &[&str], k: usize, n: usize) {
-    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax");
-    let mut paths: Vec<_> = dirs
-        .iter()
-        .flat_map(|d| std::fs::read_dir(root.join(d)).unwrap().map(|e| e.unwrap().path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rerail"))
-        .collect();
-    paths.sort();
+    let paths = pack_files(dirs);
     crate::code_rule_dsl::logic::plan::corpus::phase0::keep_files(paths.iter().skip(k).step_by(n));
     let (mut read, mut differ) = (0, Vec::new());
     for path in paths.iter().skip(k).step_by(n) {
@@ -3897,57 +3912,57 @@ fn lowers_back(dirs: &[&str], k: usize, n: usize) {
 
 #[test]
 fn lowering_is_idempotent_data_layer() {
-    lowers_back(&["data-layer"], 0, 1);
+    lowers_back(&["docs/rule-syntax/data-layer"], 0, 1);
 }
 
 #[test]
 fn lowering_is_idempotent_python_0() {
-    lowers_back(&["packs/python"], 0, 8);
+    lowers_back(&["packs/python/rules"], 0, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_1() {
-    lowers_back(&["packs/python"], 1, 8);
+    lowers_back(&["packs/python/rules"], 1, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_2() {
-    lowers_back(&["packs/python"], 2, 8);
+    lowers_back(&["packs/python/rules"], 2, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_3() {
-    lowers_back(&["packs/python"], 3, 8);
+    lowers_back(&["packs/python/rules"], 3, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_4() {
-    lowers_back(&["packs/python"], 4, 8);
+    lowers_back(&["packs/python/rules"], 4, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_5() {
-    lowers_back(&["packs/python"], 5, 8);
+    lowers_back(&["packs/python/rules"], 5, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_6() {
-    lowers_back(&["packs/python"], 6, 8);
+    lowers_back(&["packs/python/rules"], 6, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_7() {
-    lowers_back(&["packs/python"], 7, 8);
+    lowers_back(&["packs/python/rules"], 7, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_javascript_typescript() {
-    lowers_back(&["packs/javascript", "packs/typescript"], 0, 1);
+    lowers_back(&["packs/javascript/rules", "packs/typescript/rules"], 0, 1);
 }
 
 #[test]
 fn lowering_is_idempotent_other_packs() {
-    lowers_back(&["packs/react", "packs/node", "packs/rust", "packs/vue", "packs/sql", "packs/next", "packs/php", "packs/blade", "packs/complexity", "packs/rr"], 0, 1);
+    lowers_back(&["packs/react/rules", "packs/node/rules", "packs/rust/rules", "packs/vue/rules", "packs/sql/rules", "packs/next/rules", "packs/php/rules", "packs/blade/rules", "packs/complexity/rules", "docs/rule-syntax/packs/rr"], 0, 1);
 }
 
 /// `unreached_dropped`: an included file's clauses that nothing reaches are dropped before they are checked and
@@ -4137,6 +4152,15 @@ fn dropping_unreached_clauses_in(dirs: &[&str], skip: &[&str], part: (usize, usi
     compared
 }
 
+/// `dropping_unreached_clauses_in` over the translated packs `packs` (each one's rules and tables, `packs/<pack>/rules`,
+/// and what the workbench keeps of it, `docs/rule-syntax/packs/<pack>`) and the workbench's directories `more`: the
+/// directories that function reads are under `docs/rule-syntax`.
+fn dropping_unreached_clauses_in_packs(packs: &[&str], more: &[&str], part: (usize, usize)) -> usize {
+    let shipped: Vec<String> = packs.iter().flat_map(|pack| [format!("../../packs/{pack}/rules"), format!("packs/{pack}")]).collect();
+    let dirs: Vec<&str> = shipped.iter().map(String::as_str).chain(more.iter().copied()).collect();
+    dropping_unreached_clauses_in(&dirs, &[], part)
+}
+
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program() {
     let n = dropping_unreached_clauses_in(&["data-layer"], &[], (0, 1));
@@ -4145,37 +4169,37 @@ fn dropping_unreached_clauses_prunes_to_the_same_program() {
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_0() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (0, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (0, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_1() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (1, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (1, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_2() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (2, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (2, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_3() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (3, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (3, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_script_packs() {
-    let n = dropping_unreached_clauses_in(&["packs/javascript", "packs/typescript", "packs/react", "packs/next", "packs/node", "packs/vue"], &[], (0, 1));
+    let n = dropping_unreached_clauses_in_packs(&["javascript", "typescript", "react", "next", "node", "vue"], &[], (0, 1));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_other_packs() {
-    let n = dropping_unreached_clauses_in(&["packs/php", "packs/blade", "packs/rust", "packs/sql", "packs/rr", "packs/complexity"], &[], (0, 1));
+    let n = dropping_unreached_clauses_in_packs(&["php", "blade", "rust", "sql", "complexity"], &["packs/rr"], (0, 1));
     assert!(n > 20, "{n} programs compared");
 }
 
@@ -4241,17 +4265,18 @@ fn has_over_a_guest_holds_with_two_programs() {
 }
 
 /// Decision 0246 §1: a pack's library lowered one module at a time, each module against the modules it reaches, and
-/// linked, is the program lowering its files as one gives. Every pack's library, in the order a run of the pack
-/// lists its files (each program's includes first).
+/// linked, is the program lowering its files as one gives. Every pack's library (the workbench's packs and the
+/// translated packs' rules), in the order a run of the pack lists its files (each program's includes first).
 #[test]
 fn library_modules_link_to_the_lowering_of_them_together() {
     let packs = crate::code_rule_dsl::logic::rr::library().join("../packs");
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&packs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+    let workbench = std::fs::read_dir(&packs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir());
+    let mut dirs: Vec<PathBuf> = workbench.chain(crate::code_rule_dsl::test_support::translated_packs()).collect();
     dirs.sort();
     let mut checked = 0;
     for dir in dirs {
         let mut programs: Vec<PathBuf> = walk_rr(&dir);
-        programs.sort();
+        programs.sort_by_key(|p| crate::code_rule_dsl::test_support::pack_order(p));
         let mut paths: Vec<PathBuf> = Vec::new();
         for p in &programs {
             let Ok(src) = std::fs::read_to_string(p) else { continue };

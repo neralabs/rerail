@@ -12,8 +12,15 @@ const RULES: [&str; 4] = [
     "ruff-async230-blocking-open-call-in-async-function.rerail",
 ];
 
+/// The Python pack's rules (`packs/python/rules`), in the checkout the rule library (`docs/rule-syntax/lib`) is read
+/// from.
+fn python_rules() -> PathBuf {
+    let library = crate::code_rule_dsl::logic::rr::library();
+    library.ancestors().nth(3).expect("the rule library's checkout").join("packs/python/rules")
+}
+
 fn run(root: &Path, out: &Path) -> (Value, Keys) {
-    let base = std::env::var_os("RERAIL_RR_RULE_DIR").map(PathBuf::from).unwrap_or_else(||crate::code_rule_dsl::logic::rr::library().parent().expect("rule library parent").join("packs/python"));
+    let base = std::env::var_os("RERAIL_RR_RULE_DIR").map(PathBuf::from).unwrap_or_else(python_rules);
     let began = cpu_ns();
     let wall = Instant::now();
     let rule_paths: Vec<_> = RULES.iter().map(|r| base.join(r)).collect();
@@ -141,7 +148,7 @@ fn authored_rr_batched_positive_documents_preserve_all_four_labels() {
 #[test]
 fn async_demand_uses_semantic_batches_without_global_name_derivations() {
     use crate::code_rule_dsl::logic::{front, rr};
-    let base = crate::code_rule_dsl::logic::rr::library().parent().expect("rule library parent").join("packs/python");
+    let base = python_rules();
     for rule in RULES {
         let p = rr::parse(&tools::flatten(&base.join(rule)).unwrap()).unwrap();
         let mut facts=std::collections::BTreeMap::new();
@@ -214,7 +221,7 @@ fn complete_async_family_sql_shape_lab() {
 #[test]
 fn candidate_contract_lowers_before_projection_and_roundtrips() {
     use crate::code_rule_dsl::logic::{front,rr,program_facts};
-    let root=crate::code_rule_dsl::logic::rr::library().parent().expect("rule library parent").join("packs/python");
+    let root=python_rules();
     for name in RULES {
         let p=rr::parse(&tools::flatten(&root.join(name)).unwrap()).unwrap();
         assert!(p.natives.values().any(|n|matches!(n,front::Native::PythonCandidates{context,member,..} if context=="async_function"&&member=="open")));

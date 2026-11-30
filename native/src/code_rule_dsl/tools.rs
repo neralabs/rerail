@@ -2116,19 +2116,19 @@ mod pack_split_tests {
 
     packs! {
         the_data_layer_is_split_with_its_crossings_declared: "docs/rule-syntax/data-layer",
-        the_blade_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/blade",
-        the_complexity_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/complexity",
+        the_blade_pack_is_split_with_its_crossings_declared: "packs/blade/rules",
+        the_complexity_pack_is_split_with_its_crossings_declared: "packs/complexity/rules",
         the_django_pack_is_split_with_its_crossings_declared: "packs/django/rules",
-        the_next_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/next",
-        the_node_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/node",
-        the_php_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/php",
-        the_react_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/react",
-        the_rerail_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rerail",
+        the_next_pack_is_split_with_its_crossings_declared: "packs/next/rules",
+        the_node_pack_is_split_with_its_crossings_declared: "packs/node/rules",
+        the_php_pack_is_split_with_its_crossings_declared: "packs/php/rules",
+        the_react_pack_is_split_with_its_crossings_declared: "packs/react/rules",
+        the_rerail_pack_is_split_with_its_crossings_declared: "packs/rerail/rules",
         the_rr_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rr",
-        the_rust_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rust",
-        the_sql_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/sql",
-        the_typescript_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/typescript",
-        the_vue_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/vue",
+        the_rust_pack_is_split_with_its_crossings_declared: "packs/rust/rules",
+        the_sql_pack_is_split_with_its_crossings_declared: "packs/sql/rules",
+        the_typescript_pack_is_split_with_its_crossings_declared: "packs/typescript/rules",
+        the_vue_pack_is_split_with_its_crossings_declared: "packs/vue/rules",
     }
 
     #[test]
@@ -2159,13 +2159,13 @@ mod pack_split_tests {
     }
 
     shards! {
-        "docs/rule-syntax/packs/python", 2,
+        "packs/python/rules", 2,
         the_python_pack_is_split_with_its_crossings_declared_0: 0,
         the_python_pack_is_split_with_its_crossings_declared_1: 1,
     }
 
     shards! {
-        "docs/rule-syntax/packs/javascript", 3,
+        "packs/javascript/rules", 3,
         the_javascript_pack_is_split_with_its_crossings_declared_0: 0,
         the_javascript_pack_is_split_with_its_crossings_declared_1: 1,
         the_javascript_pack_is_split_with_its_crossings_declared_2: 2,

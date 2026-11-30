@@ -5,7 +5,8 @@ use super::model::{ClauseKind, Query};
 use super::{CodeRuleDslRuntime, CompiledCodeRuleDsl};
 use napi::Result;
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 pub(super) const CAPABILITIES: &str = include_str!("capabilities.json");
 
@@ -24,6 +25,95 @@ pub(super) fn pack_test_data(relative: &str) -> PathBuf {
          data\")"
     );
     path
+}
+
+/// The repository's root, above the engine's crate.
+pub(super) fn repository() -> PathBuf {
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The rules directories (`packs/<pack>/rules`) of the packs whose rules are translations of JSON
+/// rules, by pack name: the packs whose JSON originals the rule syntax's workbench keeps
+/// (`docs/rule-syntax/packs/<pack>/originals`).
+pub(super) fn translated_packs() -> Vec<PathBuf> {
+    let root = repository();
+    let workbench = root.join("docs/rule-syntax/packs");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root.join("packs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|pack| {
+            pack.file_name()
+                .is_some_and(|name| workbench.join(name).join("originals").is_dir())
+        })
+        .map(|pack| pack.join("rules"))
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// A translated pack's JSON rules as the pack shipped them before its rules were `.rerail`, its
+/// originals (`docs/rule-syntax/packs/<pack>/originals`): the pack's whole JSON catalog, for the
+/// tests of the JSON engine that read every rule of a pack.
+pub(super) fn json_originals(pack: &str) -> PathBuf {
+    repository()
+        .join("docs/rule-syntax/packs")
+        .join(pack)
+        .join("originals")
+}
+
+/// The files directly in `dir` whose extension is `ext`, sorted (none when it is not there).
+pub(super) fn files_in(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == ext))
+        .collect();
+    files.sort();
+    files
+}
+
+/// A rule file's place in a walk of the packs: its pack (the directory under the workbench's
+/// `docs/rule-syntax/packs/`, or `<pack>` of `packs/<pack>/rules`), then its name, so a pack's
+/// tables (`rules/lib/`) sit among its rules as they did beside them in the workbench; a file of
+/// no pack by its path.
+pub(super) fn pack_order(file: &Path) -> (Option<OsString>, PathBuf) {
+    let mut dir = file.parent().unwrap_or(file);
+    if dir.ends_with("lib") {
+        dir = dir.parent().unwrap_or(dir);
+    }
+    let in_workbench = dir
+        .parent()
+        .is_some_and(|p| p.ends_with("rule-syntax/packs"));
+    let pack = match (dir.ends_with("rules"), in_workbench) {
+        (true, _) => dir.parent(),
+        (false, true) => Some(dir),
+        (false, false) => None,
+    };
+    match (pack.and_then(Path::file_name), file.file_name()) {
+        (Some(pack), Some(name)) => (Some(pack.to_owned()), PathBuf::from(name)),
+        _ => (None, file.to_owned()),
+    }
+}
+
+/// The pack rule files: those directly in each pack directory of the workbench
+/// (`docs/rule-syntax/packs/<pack>/`) and in each translated pack's rules and tables
+/// (`translated_packs`, and its `lib/`), in `pack_order`.
+pub(super) fn pack_rule_files() -> Vec<PathBuf> {
+    let workbench = std::fs::read_dir(repository().join("docs/rule-syntax/packs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|dir| dir.is_dir());
+    let shipped = translated_packs()
+        .into_iter()
+        .flat_map(|rules| [rules.join("lib"), rules]);
+    let mut files: Vec<PathBuf> = workbench
+        .chain(shipped)
+        .flat_map(|dir| files_in(&dir, "rerail"))
+        .collect();
+    files.sort_by_key(|file| pack_order(file));
+    files
 }
 
 /// Runs `test` (its whole path, an ignored test of this binary) alone in a child process of this binary. Every test
