@@ -148,6 +148,16 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
         run: node scripts/release/core-changelog-check.mjs "$BASE"
 
+      # The Release pull request also needs the release-prep agent's commit on top (docs/release.md, "Release pull
+      # request"); this fails `CI result` until it is, so the pull request cannot merge without the agent's notes.
+      - name: Check the Release pull request carries the release-prep commit
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --depth=2 origin "$HEAD_SHA"
+          node scripts/release/prep/guard.mjs "$HEAD_SHA"
+
       # `npm run check` type-checks and runs the structure gate (docs/repository-structure.md); then the UI
       # token reference check and the policy DSL reference grammar check.
       - name: Type-check, structure gate, and generated references

@@ -14,6 +14,7 @@ import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, editSetDigest } from "../../scripts/release/prep/edits.mjs";
 import { planRun, previousEditSet } from "../../scripts/release/prep/plan.mjs";
 import { agentInputs, carriedLines, changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, movedSinceAgent, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
   agentCommitSubject,
   mergedPullRequests,
@@ -143,6 +144,45 @@ describe("releaseCommits", () => {
 
   it("names the agent's commit after the first 10 characters of the watermark", () => {
     expect(agentCommitSubject("0123456789abcdef0123456789abcdef01234567")).toBe("Release prep through 0123456789");
+  });
+});
+
+describe("guardRefusal", () => {
+  const [h, r, m, x] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
+  const line = (sha, parents, author, subject) => `${sha}\t${parents}\t${author}\t${subject}`;
+  const release = line(r, m, RELEASE_BOT, "Release");
+  const agent = line(h, r, RELEASE_BOT, agentCommitSubject(m));
+  const ADVICE = "Run the release-prep workflow (`gh workflow run release-prep.yml`), or wait for it after the rebuild.";
+
+  it("accepts the bot's release-prep commit on top of the bot's Release commit", () => {
+    expect(guardRefusal(`${agent}\n${release}\n`)).toBeNull();
+  });
+
+  it("refuses a bare Release commit, naming it and the workflow to run", () => {
+    const reason = guardRefusal(`${release}\n${line(m, x, "someone", "A fix (#1)")}\n`);
+    expect(reason).toContain("only the Release commit");
+    expect(reason).toContain(r.slice(0, 10));
+    expect(reason?.endsWith(ADVICE)).toBe(true);
+  });
+
+  it("refuses a foreign commit on top, naming it", () => {
+    const reason = guardRefusal(`${line(h, r, "someone", "Fix the lead")}\n${release}`);
+    expect(reason).toContain('"Fix the lead" by someone');
+    expect(reason?.endsWith(ADVICE)).toBe(true);
+  });
+
+  it("refuses a release-prep subject by anyone but the bot", () => {
+    expect(guardRefusal(`${line(h, r, "someone", agentCommitSubject(m))}\n${release}`)).toContain("by someone");
+  });
+
+  it("refuses the bot's release-prep commit whose parent is not the bot's Release commit", () => {
+    expect(guardRefusal(`${agent}\n${line(r, m, "someone", "Release")}`)).not.toBeNull();
+    expect(guardRefusal(`${agent}\n${line(r, m, RELEASE_BOT, "Something else")}`)).not.toBeNull();
+    expect(guardRefusal(`${line(h, x, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).not.toBeNull();
+  });
+
+  it("refuses a merge commit on top", () => {
+    expect(guardRefusal(`${line(h, `${r} ${x}`, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).not.toBeNull();
   });
 });
 

@@ -254,3 +254,27 @@ describe("release-pr.yml", () => {
     expect(version.env.RELEASE_CORE_REFUSALS).toBe("${{ needs.core-refusals.outputs.refusals }}");
   });
 });
+
+describe("ci.yml's Release pull request guard", () => {
+  const { jobs } = workflow("ci.yml");
+  const steps = jobs.lint.steps;
+  const guard = steps.find((step) => step.name === "Check the Release pull request carries the release-prep commit");
+
+  it("runs in lint after the core release notes check, only for the Release pull request from this repository", () => {
+    expect(steps.indexOf(guard)).toBe(steps.findIndex((step) => step.name === "Check core's release notes") + 1);
+    expect(guard.if).toBe(
+      "github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository",
+    );
+  });
+
+  it("takes the head SHA through env, never interpolated into the script, and checks it at depth 2", () => {
+    expect(guard.env.HEAD_SHA).toBe("${{ github.event.pull_request.head.sha }}");
+    expect(guard.run).not.toContain("${{");
+    expect(guard.run).toContain('git fetch --depth=2 origin "$HEAD_SHA"');
+    expect(guard.run).toContain('node scripts/release/prep/guard.mjs "$HEAD_SHA"');
+  });
+
+  it("keeps ci-result needing lint, so a refusal fails the required check", () => {
+    expect(jobs["ci-result"].needs).toContain("lint");
+  });
+});
