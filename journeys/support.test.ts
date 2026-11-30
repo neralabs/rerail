@@ -1,0 +1,299 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startCandidateRegistry } from "./support/candidate-registry.js";
+import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
+import { createSandbox } from "./support/sandbox.js";
+
+const CORE = "@neralabs/rerail";
+
+/** A stub `npm view` over fixed packuments; a package it does not know fails, as a missing one does. */
+function stubView(packuments: Record<string, { tags: Record<string, string>; peers?: Record<string, string> }>): NpmView {
+  return async (name) => {
+    const entry = packuments[name];
+    if (entry === undefined) throw new Error(`no such package ${name}`);
+    const versions: Packument["versions"] = {};
+    for (const version of Object.values(entry.tags)) versions[version] = entry.peers === undefined ? {} : { peerDependencies: { [CORE]: entry.peers[version] ?? "*" } };
+    return { "dist-tags": entry.tags, versions };
+  };
+}
+
+/** A repository root with these packs: a name, and whether it is private. */
+function packsRoot(packs: Array<{ id: string; private?: boolean }>): string {
+  const root = mkdtempSync(join(tmpdir(), "rerail-candidate-set-test-"));
+  for (const pack of packs) {
+    mkdirSync(join(root, "packs", pack.id), { recursive: true });
+    writeFileSync(join(root, "packs", pack.id, "package.json"), JSON.stringify({ name: `@neralabs/rerail-pack-${pack.id}`, version: "1.0.0", ...(pack.private === true ? { private: true } : {}) }));
+  }
+  return root;
+}
+
+describe("resolving the candidate set", () => {
+  const roots: string[] = [];
+  const root = (packs: Array<{ id: string; private?: boolean }>): string => {
+    const made = packsRoot(packs);
+    roots.push(made);
+    return made;
+  };
+  afterAll(() => {
+    for (const made of roots) rmSync(made, { recursive: true, force: true });
+  });
+
+  it("takes a pack's next when it is newer than its latest", async () => {
+    const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0", next: "1.1.0-next.2" } } });
+    const set = await resolveCandidateSet({ core: "next" }, view, root([{ id: "react" }]));
+    expect(set).toEqual({ core: "0.3.0-next.1", packs: { "@neralabs/rerail-pack-react": "1.1.0-next.2" }, leftOut: {} });
+  });
+
+  it("keeps a pack's latest when its next is older", async () => {
+    const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.2.0", next: "1.1.0-next.2" } } });
+    const set = await resolveCandidateSet({ core: "0.2.0" }, view, root([{ id: "react" }]));
+    expect(set.core).toBe("0.2.0");
+    expect(set.packs).toEqual({ "@neralabs/rerail-pack-react": "1.2.0" });
+  });
+
+  it("leaves out a pack whose peer range excludes core, and says which range", async () => {
+    const view = stubView({
+      [CORE]: { tags: { latest: "0.2.0" } },
+      "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=9.0.0" } },
+      "@neralabs/rerail-pack-django": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=0.1.0-0" } },
+    });
+    const set = await resolveCandidateSet({ core: "0.2.0" }, view, root([{ id: "react" }, { id: "django" }]));
+    expect(set.packs).toEqual({ "@neralabs/rerail-pack-django": "1.0.0" });
+    expect(set.leftOut["@neralabs/rerail-pack-react"]).toContain(">=9.0.0");
+  });
+
+  it("accepts a prerelease core that a pack's range names", async () => {
+    const view = stubView({ [CORE]: { tags: { next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=0.1.0-0" } } });
+    expect((await resolveCandidateSet({ core: "next" }, view, root([{ id: "react" }]))).packs).toEqual({ "@neralabs/rerail-pack-react": "1.0.0" });
+  });
+
+  it("skips private packs and does not ask npm about them", async () => {
+    const view = stubView({ [CORE]: { tags: { latest: "0.2.0" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" } } });
+    const set = await resolveCandidateSet({ core: "0.2.0" }, view, root([{ id: "react" }, { id: "rerail", private: true }]));
+    expect(Object.keys(set.packs)).toEqual(["@neralabs/rerail-pack-react"]);
+    expect(set.leftOut).toEqual({});
+  });
+
+  it("resolves today's latest set", async () => {
+    const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0", next: "1.1.0-next.2" } } });
+    expect(await resolveLatestSet(view, root([{ id: "react" }]))).toEqual({ core: "0.2.0", packs: { "@neralabs/rerail-pack-react": "1.0.0" }, leftOut: {} });
+  });
+});
+
+describe("the candidate set's hash", () => {
+  const set = { core: "0.3.0", packs: { "@neralabs/rerail-pack-a": "1.0.0", "@neralabs/rerail-pack-b": "2.0.0" }, leftOut: {} };
+
+  it("is the same for the same set in any key order, and ignores what was left out", () => {
+    const reordered = { leftOut: { x: "y" }, packs: { "@neralabs/rerail-pack-b": "2.0.0", "@neralabs/rerail-pack-a": "1.0.0" }, core: "0.3.0" };
+    expect(candidateSetHash(reordered)).toBe(candidateSetHash(set));
+    expect(candidateSetHash(set)).toMatch(/^[0-9a-f]{64}$/u);
+  });
+
+  it("differs when one pack version differs", () => {
+    expect(candidateSetHash({ ...set, packs: { ...set.packs, "@neralabs/rerail-pack-b": "2.0.1" } })).not.toBe(candidateSetHash(set));
+  });
+});
+
+describe("the candidate registry", () => {
+  const tarball = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x00, 0xff, 0x10, 0x20]);
+  const full = { name: CORE, "dist-tags": { latest: "0.2.0", next: "0.3.0" }, versions: { "0.2.0": { name: CORE }, "0.3.0": { name: CORE } }, time: { created: "x" } };
+  const abbreviated = { name: CORE, "dist-tags": { latest: "0.2.0", next: "0.3.0" }, versions: { "0.2.0": {}, "0.3.0": {} } };
+  const other = { name: "left-pad", "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": {} } };
+  let upstream: Server;
+  let upstreamUrl: string;
+  const seen: Array<{ url: string; acceptEncoding: string | undefined }> = [];
+
+  function answer(request: IncomingMessage, response: ServerResponse): void {
+    seen.push({ url: request.url ?? "", acceptEncoding: request.headers["accept-encoding"] as string | undefined });
+    const url = request.url ?? "";
+    if (url === "/-/npm/v1/keys") return void response.writeHead(200, { "content-type": "application/json" }).end('{"keys":[]}');
+    if (url.endsWith(".tgz")) return void response.writeHead(200, { "content-type": "application/octet-stream", etag: '"tar"' }).end(tarball);
+    if (url === "/left-pad") return void response.writeHead(200, { "content-type": "application/json", etag: '"pad"' }).end(JSON.stringify(other));
+    if (url === "/@neralabs%2frerail" || url === "/@neralabs/rerail") {
+      const abridged = request.headers.accept?.includes("install-v1");
+      const body = Buffer.from(JSON.stringify(abridged === true ? abbreviated : full));
+      return void response.writeHead(200, { "content-type": "application/json", etag: '"x"', "content-length": body.length }).end(body);
+    }
+    if (url === "/@neralabs%2frerail-gzip") {
+      const body = gzipSync(JSON.stringify({ ...full, name: "@neralabs/rerail-gzip" }));
+      return void response.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip", etag: '"z"', "content-length": body.length }).end(body);
+    }
+    response.writeHead(404).end("{}");
+  }
+
+  beforeAll(async () => {
+    upstream = createServer(answer);
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  });
+  afterAll(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
+
+  async function withRegistry<T>(setting: Record<string, string>, use: (url: string) => Promise<T>): Promise<T> {
+    const registry = await startCandidateRegistry({ upstream: upstreamUrl });
+    registry.setLatest(setting);
+    try {
+      return await use(registry.url);
+    } finally {
+      await registry.close();
+    }
+  }
+
+  it("rewrites latest in a full packument and fixes its length", async () => {
+    await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
+      const response = await fetch(`${url}/@neralabs%2frerail`);
+      const text = await response.text();
+      expect(JSON.parse(text)["dist-tags"]).toEqual({ latest: "0.3.0", next: "0.3.0" });
+      expect(JSON.parse(text).time).toEqual({ created: "x" });
+      expect(Number(response.headers.get("content-length"))).toBe(Buffer.byteLength(text));
+      expect(response.headers.get("etag")).toBeNull();
+    });
+  });
+
+  it("rewrites latest in an abbreviated packument, whichever way the scoped name is written", async () => {
+    await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
+      for (const path of ["/@neralabs%2frerail", "/@neralabs/rerail"]) {
+        const response = await fetch(`${url}${path}`, { headers: { accept: "application/vnd.npm.install-v1+json" } });
+        expect(JSON.parse(await response.text())["dist-tags"].latest).toBe("0.3.0");
+      }
+    });
+  });
+
+  it("asks upstream for an uncompressed packument and rewrites a gzip body upstream sends anyway", async () => {
+    await withRegistry({ "@neralabs/rerail-gzip": "0.3.0" }, async (url) => {
+      seen.length = 0;
+      const response = await fetch(`${url}/@neralabs%2frerail-gzip`, { headers: { "accept-encoding": "gzip" } });
+      expect(response.headers.get("content-encoding")).toBeNull();
+      expect(JSON.parse(await response.text())["dist-tags"].latest).toBe("0.3.0");
+      expect(seen.at(-1)?.acceptEncoding).toBeUndefined();
+    });
+  });
+
+  it("refuses to make latest a version the package does not have", async () => {
+    await withRegistry({ [CORE]: "9.9.9" }, async (url) => {
+      expect((await fetch(`${url}/@neralabs%2frerail`)).status).toBe(502);
+    });
+  });
+
+  it("passes a tarball through byte for byte", async () => {
+    await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
+      const response = await fetch(`${url}/@neralabs/rerail/-/rerail-0.3.0.tgz`);
+      expect(Buffer.from(await response.arrayBuffer()).equals(tarball)).toBe(true);
+      expect(response.headers.get("etag")).toBe('"tar"');
+    });
+  });
+
+  it("passes the signing keys through untouched", async () => {
+    await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
+      expect(await (await fetch(`${url}/-/npm/v1/keys`)).text()).toBe('{"keys":[]}');
+    });
+  });
+
+  it("leaves a package that is not in the map as upstream sent it", async () => {
+    await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
+      const response = await fetch(`${url}/left-pad`);
+      expect(await response.json()).toEqual(other);
+      expect(response.headers.get("etag")).toBe('"pad"');
+    });
+  });
+
+  it("serves upstream's own latest until a package is set", async () => {
+    await withRegistry({}, async (url) => {
+      expect(((await (await fetch(`${url}/@neralabs%2frerail`)).json()) as typeof full)["dist-tags"].latest).toBe("0.2.0");
+    });
+  });
+});
+
+describe("the sandbox", () => {
+  it("gives two sandboxes disjoint port blocks and each a home of its own", async () => {
+    const [first, second] = await Promise.all([createSandbox({ name: "first", repo: "empty" }), createSandbox({ name: "second", repo: "empty" })]);
+    try {
+      expect(first.ports.count).toBe(20);
+      const [low, high] = first.ports.first < second.ports.first ? [first, second] : [second, first];
+      expect(low.ports.first + low.ports.count).toBeLessThanOrEqual(high.ports.first);
+      expect(first.home).not.toBe(second.home);
+      expect(first.registry.url).not.toBe(second.registry.url);
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
+  });
+
+  it("frees its port block when it closes", async () => {
+    const one = await createSandbox({ name: "reuse-a", repo: "empty" });
+    const { first } = one.ports;
+    await one.close();
+    const two = await createSandbox({ name: "reuse-b", repo: "empty" });
+    try {
+      expect(two.ports.first).toBeLessThanOrEqual(first);
+    } finally {
+      await two.close();
+    }
+  });
+
+  it("runs a person with no agent variable and an agent with its own", async () => {
+    process.env.AI_AGENT = "leaked";
+    const sandbox = await createSandbox({ name: "env", repo: "empty" });
+    try {
+      const person = sandbox.env("person");
+      for (const variable of ["CLAUDECODE", "CODEX_THREAD_ID", "CURSOR_AGENT", "PI_CODING_AGENT", "AI_AGENT"]) expect(person[variable]).toBeUndefined();
+      expect(sandbox.env({ agent: "claude-code", sessionId: "s" }).CLAUDECODE).toBe("1");
+      expect(sandbox.env({ agent: "codex", sessionId: "thread-1" }).CODEX_THREAD_ID).toBe("thread-1");
+      expect(sandbox.env({ agent: "cursor", sessionId: "s" }).CURSOR_AGENT).toBe("1");
+    } finally {
+      delete process.env.AI_AGENT;
+      await sandbox.close();
+    }
+  });
+
+  it("keeps the home, the Rerail home, the content store, npm and the browser inside the sandbox", async () => {
+    const sandbox = await createSandbox({ name: "paths" });
+    try {
+      const env = sandbox.env("person");
+      expect(env.HOME).toBe(sandbox.home);
+      expect(env.USERPROFILE).toBe(sandbox.home);
+      expect(env.RERAIL_HOME).toBe(sandbox.rerailHome);
+      for (const variable of ["RERAIL_CONTENT_STORE_PATH", "npm_config_cache"]) expect(env[variable]?.startsWith(sandbox.root)).toBe(true);
+      expect(env.npm_config_registry).toBe(`${sandbox.registry.url}/`);
+      expect(env.BROWSER).toBe("none");
+    } finally {
+      await sandbox.close();
+    }
+  });
+
+  it("builds the project the environment matrix builds, committed", async () => {
+    const sandbox = await createSandbox({ name: "repo" });
+    try {
+      const { execFileSync } = await import("node:child_process");
+      expect(execFileSync("git", ["log", "--format=%s"], { cwd: sandbox.repo, encoding: "utf8" }).trim()).toBe("init");
+      expect(execFileSync("git", ["status", "--porcelain"], { cwd: sandbox.repo, encoding: "utf8" })).toBe("");
+      expect((await import("node:fs")).readFileSync(join(sandbox.repo, "package.json"), "utf8")).toContain('"react": "^19.0.0"');
+    } finally {
+      await sandbox.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("puts a fake gh first on PATH that logs its arguments and fails", async () => {
+    const sandbox = await createSandbox({ name: "gh", repo: "empty" });
+    try {
+      const { spawnSync } = await import("node:child_process");
+      const result = spawnSync("gh", ["pr", "list"], { env: sandbox.env("person"), encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect((await import("node:fs")).readFileSync(join(sandbox.root, "gh-calls.log"), "utf8")).toBe("pr list\n");
+    } finally {
+      await sandbox.close();
+    }
+  });
+
+  it("fails to run Rerail before it is installed", async () => {
+    const sandbox = await createSandbox({ name: "none", repo: "empty" });
+    try {
+      expect((await sandbox.rerail(["version"])).status).not.toBe(0);
+    } finally {
+      await sandbox.close();
+    }
+  });
+});

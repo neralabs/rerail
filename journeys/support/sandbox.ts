@@ -1,0 +1,144 @@
+/**
+ * A journey's sandbox: its own home, Rerail home, content store, npm cache and port block, a Git repository built for
+ * the journey, a fake `gh`, and npm pointed at a candidate registry. Nothing in it reaches the user's or CI's real home,
+ * daemon, browser or GitHub account. `env(actor)` is the environment a step runs in, as a person (every coding-agent
+ * variable cleared) or as a coding agent (its variables set).
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
+import { ENTRY_POINTS } from "../../src/engine/index.js";
+import { startCandidateRegistry, type CandidateRegistry } from "./candidate-registry.js";
+import { takePortBlock } from "./port-blocks.js";
+
+export type Actor = "person" | { agent: "claude-code" | "codex" | "cursor"; sessionId: string };
+
+export interface Sandbox {
+  root: string;
+  home: string;
+  rerailHome: string;
+  repo: string;
+  ports: { first: number; count: number };
+  registry: CandidateRegistry;
+  env(actor: Actor): NodeJS.ProcessEnv;
+  /** Runs the installed launcher's CLI (`<rerailHome>/current/dist/cli/cli.js`); before Rerail is installed it fails. */
+  rerail(args: string[], options?: { actor?: Actor; cwd?: string; input?: string }): Promise<{ stdout: string; stderr: string; status: number }>;
+  close(): Promise<void>;
+}
+
+/** The variable each coding agent sets in its shell, with its value (Codex's names the session). */
+function agentVariables(agent: { agent: "claude-code" | "codex" | "cursor"; sessionId: string }): Record<string, string> {
+  switch (agent.agent) {
+    case "claude-code":
+      return { CLAUDECODE: "1" };
+    case "codex":
+      return { CODEX_THREAD_ID: agent.sessionId };
+    case "cursor":
+      return { CURSOR_AGENT: "1" };
+  }
+}
+
+/** The package.json, source and commit `scripts/host/azure/guest.sh` (make_project) builds: a small React and TypeScript project. */
+function buildRepository(repo: string, kind: "react-ts" | "empty"): void {
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]): void => {
+    const result = spawnSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+  };
+  git("init", "-q");
+  if (kind === "react-ts") {
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), '{ "name": "proj", "private": true, "dependencies": { "react": "^19.0.0" }, "devDependencies": { "typescript": "^5.0.0" } }\n');
+    writeFileSync(join(repo, "src", "index.ts"), "export const answer = 42;\n");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+  } else {
+    git("commit", "-q", "--allow-empty", "-m", "init");
+  }
+}
+
+/** A `gh` that records its arguments in `log` and fails, as `gh` does with no login. */
+function writeFakeGh(bin: string, log: string): void {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >>'${log}'\nexit 1\n`);
+  chmodSync(join(bin, "gh"), 0o755);
+  writeFileSync(join(bin, "gh.cmd"), `@echo off\r\necho %* >>"${log}"\r\nexit /b 1\r\n`);
+}
+
+/** This process's environment without another run's Rerail settings, its coding-agent markers and its npm configuration. */
+function inheritedEnvironment(): NodeJS.ProcessEnv {
+  const dropped = (name: string): boolean => name.startsWith("RERAIL_") || AGENT_SESSION_VARIABLES.includes(name) || /^npm_config_/iu.test(name);
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !dropped(name)));
+}
+
+/** Windows keeps per-user data under these, not under the home folder alone. */
+function windowsFolders(home: string): NodeJS.ProcessEnv {
+  return process.platform === "win32" ? { APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local") } : {};
+}
+
+export async function createSandbox(options: { name: string; repo?: "react-ts" | "empty" }): Promise<Sandbox> {
+  const root = mkdtempSync(join(tmpdir(), `rerail-journey-${options.name.replace(/[^A-Za-z0-9-]/gu, "-").slice(0, 24)}-`));
+  const home = join(root, "home");
+  const rerailHome = join(root, "rerail-home");
+  const repo = join(root, "repo");
+  const bin = join(root, "bin");
+  const ghLog = join(root, "gh-calls.log");
+  const block = await takePortBlock();
+  let registry: CandidateRegistry | undefined;
+  try {
+    for (const folder of [home, rerailHome, join(home, ".claude"), join(home, ".codex"), join(home, ".cursor")]) mkdirSync(folder, { recursive: true });
+    writeFakeGh(bin, ghLog);
+    buildRepository(repo, options.repo ?? "react-ts");
+    registry = await startCandidateRegistry();
+  } catch (error) {
+    await block.release();
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  const candidateRegistry = registry;
+
+  const env = (actor: Actor): NodeJS.ProcessEnv => ({
+    ...inheritedEnvironment(),
+    HOME: home,
+    USERPROFILE: home,
+    ...windowsFolders(home),
+    RERAIL_HOME: rerailHome,
+    RERAIL_CONTENT_STORE_PATH: join(root, "content-store"),
+    npm_config_registry: `${candidateRegistry.url}/`,
+    npm_config_cache: join(root, "npm-cache"),
+    npm_config_userconfig: join(root, "npmrc"),
+    npm_config_globalconfig: join(root, "npmrc-global"),
+    BROWSER: "none",
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    ...(actor === "person" ? {} : agentVariables(actor)),
+  });
+
+  return {
+    root,
+    home,
+    rerailHome,
+    repo,
+    ports: { first: block.first, count: block.count },
+    registry: candidateRegistry,
+    env,
+    rerail: (args, runOptions = {}) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: env(runOptions.actor ?? "person"), stdio: ["pipe", "pipe", "pipe"] });
+        const stdout: Buffer[] = [];
+        const stderr: Buffer[] = [];
+        child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+        child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+        child.on("error", reject);
+        child.on("close", (status) => resolve({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), status: status ?? 1 }));
+        child.stdin.on("error", () => undefined);
+        child.stdin.end(runOptions.input ?? "");
+      }),
+    close: async () => {
+      await candidateRegistry.close();
+      await block.release();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
