@@ -20,8 +20,7 @@ function describeHead(log) {
 export function guardRefusal(log) {
   const commits = releaseCommits(log, RELEASE_BOT);
   if (commits.kind === "release" && commits.head !== commits.release) return null;
-  const top = commits.kind === "release" ? "only the Release commit" : "a commit that is not the release-prep agent's";
-  return `The Release pull request has ${top} on top (${describeHead(log)}), not the release-prep commit. ${NEXT_STEP}`;
+  return `The Release pull request has no release-prep commit on top; its head is ${describeHead(log)}. ${NEXT_STEP}`;
 }
 
 /* v8 ignore start -- the CLI is a thin shell over guardRefusal, run by CI's lint job. */

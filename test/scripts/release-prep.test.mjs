@@ -5,7 +5,9 @@
 // scripts/release/prep/edits.mjs: the edit set that reproduces the agent's commit on a rebuilt Release pull request.
 // scripts/release/prep/apply.mjs: the release-prep skill's applier of one subagent's edit set, whole or not at all.
 
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -14,6 +16,7 @@ import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, editSetDigest } from "../../scripts/release/prep/edits.mjs";
 import { planRun, previousEditSet } from "../../scripts/release/prep/plan.mjs";
 import { agentInputs, carriedLines, changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, movedSinceAgent, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
   agentCommitSubject,
@@ -160,7 +163,7 @@ describe("guardRefusal", () => {
 
   it("refuses a bare Release commit, naming it and the workflow to run", () => {
     const reason = guardRefusal(`${release}\n${line(m, x, "someone", "A fix (#1)")}\n`);
-    expect(reason).toContain("only the Release commit");
+    expect(reason).toContain('"Release" by ' + RELEASE_BOT);
     expect(reason).toContain(r.slice(0, 10));
     expect(reason?.endsWith(ADVICE)).toBe(true);
   });
@@ -179,6 +182,36 @@ describe("guardRefusal", () => {
     expect(guardRefusal(`${agent}\n${line(r, m, "someone", "Release")}`)).not.toBeNull();
     expect(guardRefusal(`${agent}\n${line(r, m, RELEASE_BOT, "Something else")}`)).not.toBeNull();
     expect(guardRefusal(`${line(h, x, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).not.toBeNull();
+  });
+
+  it("decides the same through a real depth-3 clone, as CI's step fetches it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "guard-"));
+    try {
+      const git = (cwd, name, ...args) => execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: "a@example.com" } }).trim();
+      const source = join(dir, "source");
+      git(dir, "x", "init", "-q", source);
+      for (const subject of ["one", "two"]) git(source, "someone", "commit", "-q", "--allow-empty", "-m", subject);
+      git(source, RELEASE_BOT, "commit", "-q", "--allow-empty", "-m", "Release");
+      const bare = git(source, "x", "rev-parse", "HEAD");
+      git(source, RELEASE_BOT, "commit", "-q", "--allow-empty", "-m", agentCommitSubject("a".repeat(40)));
+      const prepped = git(source, "x", "rev-parse", "HEAD");
+      const cli = join(here, "../../scripts/release/prep/guard.mjs");
+      const verdict = (sha) => {
+        const clone = join(dir, `clone-${sha.slice(0, 6)}`);
+        git(dir, "x", "init", "-q", clone);
+        git(clone, "x", "fetch", "-q", "--depth=3", `file://${source}`, sha);
+        try {
+          execFileSync("node", [cli, sha], { cwd: clone, stdio: "pipe" });
+          return 0;
+        } catch (error) {
+          return error.status;
+        }
+      };
+      expect(verdict(prepped)).toBe(0);
+      expect(verdict(bare)).toBe(1);
+    } finally {
+      removeFolderSync(dir);
+    }
   });
 
   it("refuses a merge commit on top", () => {

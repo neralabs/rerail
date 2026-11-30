@@ -155,7 +155,9 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --depth=2 origin "$HEAD_SHA"
+          # Depth 3: the commit under the Release commit must be in the history, or git prints no parents for the Release
+          # commit (the boundary of a shallow fetch has none) and the guard cannot tell it from a foreign one.
+          git fetch --depth=3 origin "$HEAD_SHA"
           node scripts/release/prep/guard.mjs "$HEAD_SHA"
 
       # `npm run check` type-checks and runs the structure gate (docs/repository-structure.md); then the UI

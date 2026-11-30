@@ -267,10 +267,10 @@ describe("ci.yml's Release pull request guard", () => {
     );
   });
 
-  it("takes the head SHA through env, never interpolated into the script, and checks it at depth 2", () => {
+  it("takes the head SHA through env, never interpolated into the script, and checks it at depth 3", () => {
     expect(guard.env.HEAD_SHA).toBe("${{ github.event.pull_request.head.sha }}");
     expect(guard.run).not.toContain("${{");
-    expect(guard.run).toContain('git fetch --depth=2 origin "$HEAD_SHA"');
+    expect(guard.run).toContain('git fetch --depth=3 origin "$HEAD_SHA"');
     expect(guard.run).toContain('node scripts/release/prep/guard.mjs "$HEAD_SHA"');
   });
 
