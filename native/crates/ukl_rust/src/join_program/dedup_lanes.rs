@@ -58,8 +58,8 @@ where
     Mask::from_bitmask(if n as usize >= N { u64::MAX } else { (1u64 << n) - 1 })
 }
 
-/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, unmasked): the low half,
-/// a place's, and the high, the fingerprint a map's place keeps beside its row (`fingerprint`).
+/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`): the low half, a
+/// place's, and the high, the fingerprint a map's place keeps beside its row.
 pub(super) struct Rows<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
@@ -69,14 +69,24 @@ where
     fp: R<N>,
 }
 
-/// A row's fingerprint in a set's map (decision 0747, `IdFp`): its key hash's high half, kept in its place's second
-/// word beside its row, so a probe reads a row only where the fingerprints are equal.
+/// A set's row hash (decision 0747): `rerail_blocks::bloom::key` of its columns, the filters' and sketches' hash (one
+/// column's value hashed as a filter hashes it; several folded by the index's key hash first), as its low and high
+/// halves. A map's place is from the low half, and its fingerprint (kept in its place's second word beside its row,
+/// so a probe reads a row only where the fingerprints are equal) is the high half; a filter's bits are from the low
+/// half and its word from the high, and a HyperLogLog register is the high half's top byte (`Sketch`'s format).
 #[inline(always)]
-pub(super) fn fingerprint<const N: usize>(h: U<N>) -> R<N>
+pub(super) fn row_hash<const N: usize>(v: &[I<N>], ncols: u32) -> (R<N>, R<N>)
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    (h >> U::splat(32)).cast::<u32>()
+    if ncols == 1 {
+        return ln::bloom_hash(v[0].cast::<u64>());
+    }
+    let mut h = U::splat(KEY_SEED);
+    for v in v.iter().take(ncols.min(16) as usize) {
+        h = ln::key_mix(h, v.cast::<u64>());
+    }
+    ln::bloom_hash(h)
 }
 
 impl<const N: usize> Rows<N>
@@ -85,12 +95,23 @@ where
 {
     pub(super) unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
         let mut v = [I::splat(0); 16];
-        let mut h = U::splat(KEY_SEED);
         for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
             *v = load(colp(t, d.cols[c], d.cap, x), n);
-            h = ln::key_mix(h, v.cast::<u64>());
         }
-        Rows { v, h: h.cast::<u32>(), fp: fingerprint(h) }
+        let (h, fp) = row_hash(&v, d.ncols);
+        Rows { v, h, fp }
+    }
+
+    /// Rows `x..x + n`, their hashes' halves as their claim kept them (`lo`, `hi`, by row): no hash again.
+    pub(super) unsafe fn kept(d: &Dedup, t: *const i64, x: u32, n: u32, lo: *const u32, hi: *const u32) -> Self {
+        let mut v = [I::splat(0); 16];
+        for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
+            *v = load(colp(t, d.cols[c], d.cap, x), n);
+        }
+        let (mut h, mut fp) = ([0u32; N], [0u32; N]);
+        core::ptr::copy_nonoverlapping(lo.add(x as usize), h.as_mut_ptr(), n.min(N as u32) as usize);
+        core::ptr::copy_nonoverlapping(hi.add(x as usize), fp.as_mut_ptr(), n.min(N as u32) as usize);
+        Rows { v, h: Simd::from_array(h), fp: Simd::from_array(fp) }
     }
 
     /// Its hashes' low halves (a place's).
@@ -149,15 +170,20 @@ where
 }
 
 /// Rows `x0..x1` of a dedup (all below its rows) claim their places: each lane's claim (`M`'s) from its hash's place,
-/// as `dedup_claim_one`.
-pub(super) unsafe fn dedup_claim_lanes<M: super::dedup::Cells, const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, x0: u32, x1: u32)
+/// as `dedup_claim_one`. Each row's hash kept, its halves at `lo` and `hi` (by row), for its mark and its placing.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn dedup_claim_lanes<M: super::dedup::Cells, const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, lo: *mut u32, hi: *mut u32, x0: u32, x1: u32)
 where
     LaneCount<N>: SupportedLaneCount,
 {
     let mut x = x0;
     while x < x1 {
         let n = (x1 - x).min(N as u32);
-        let at0 = (Rows::<N>::of(d, t, x, n).h & sr(mask)).to_array();
+        let rows = Rows::<N>::of(d, t, x, n);
+        let (h, fp) = (rows.h.to_array(), rows.fp.to_array());
+        core::ptr::copy_nonoverlapping(h.as_ptr(), lo.add(x as usize), n as usize);
+        core::ptr::copy_nonoverlapping(fp.as_ptr(), hi.add(x as usize), n as usize);
+        let at0 = (rows.h & sr(mask)).to_array();
         for (i, &a0) in at0.iter().enumerate().take(n as usize) {
             let me = x + i as u32;
             let (mut a, mut ended) = (a0, NONE);
@@ -183,22 +209,14 @@ where
     }
 }
 
-/// Kept rows `x..x + n` of a dedup placed in its relation's map (`Dedup::seen`) as rows `id..id + n`: each lane's
-/// compare-and-swap from its hash's place, as `dedup_place`.
-pub(super) unsafe fn dedup_place_lanes<const N: usize>(t: *const i64, hb: *mut u8, d: &Dedup, x: u32, n: u32, id: u32)
-where
-    LaneCount<N>: SupportedLaneCount,
-{
+/// Kept rows `x..x + n` of a dedup placed in its relation's map (`Dedup::seen`) as rows `id..id + n`, from their
+/// hashes as their claim kept them (`lo`, `hi`, by row): each one's compare-and-swap from its hash's place, as
+/// `dedup_place`.
+pub(super) unsafe fn dedup_place_kept(lo: *const u32, hi: *const u32, hb: *mut u8, d: &Dedup, x: u32, n: u32, id: u32) {
     let m = hb.add(d.h_at as usize) as *mut u32;
-    let mut k = 0;
-    while k < n {
-        let c = (n - k).min(N as u32);
-        let rows = Rows::<N>::of(d, t, x + k, c);
-        let (at0, fp) = ((rows.h & sr(d.hmask)).to_array(), rows.fp.to_array());
-        for i in 0..c as usize {
-            super::dedup::Map::put(m, d.hmask, at0[i], id + k + i as u32, fp[i]);
-        }
-        k += c;
+    for i in 0..n {
+        let (l, h) = (*lo.add((x + i) as usize), *hi.add((x + i) as usize));
+        super::dedup::Map::put(m, d.hmask, l & d.hmask, id + i, h, l);
     }
 }
 

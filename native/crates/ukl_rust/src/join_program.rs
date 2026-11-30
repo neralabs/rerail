@@ -2220,9 +2220,9 @@ unsafe fn lat_rows(p: &LatP, cnt: *const u32) -> u32 {
 }
 
 /// A lattice's map grown: place `s` of the old map moved to the new. A set's codes (4, 6, 7) are
-/// `dedup::place_range`'s.
+/// `dedup::place_range`'s, and its growth (8) `dedup::grow_range`'s.
 unsafe fn lat_rehash_one(r: *const u8, ob: *const u8, hb: *mut u8, p: &LatP, s: u32) {
-    debug_assert!(!dedup::places(p.code), "a set's rows are placed in lanes (`dedup::place_range`)");
+    debug_assert!(!dedup::places(p.code) && p.code != 8, "a set's rows are placed in lanes (`dedup::place_range`, `dedup::grow_range`)");
     if s > p.omask || p.omask == NONE {
         return;
     }
@@ -4134,7 +4134,9 @@ impl Prog {
             // thread has a place to move, so the range is skipped whole rather than thread by thread.
             PK_LAT_REHASH if lat().omask == NONE => {}
             // A set's held rows placed, in lanes (`dedup::place_range`).
-            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, j.g, j.vc, lat(), t0, t1),
+            PK_LAT_REHASH | PK_SET_PLACE if dedup::places(lat().code) => dedup::place_range(j.s_, b.l, j.g, j.vc, lat(), t0, t1),
+            // A set's map grown, from its places' kept hashes (`dedup::grow_range`).
+            PK_LAT_REHASH if lat().code == 8 => dedup::grow_range(j.g, j.vc, lat(), t0, t1),
             PK_LAT_CLEAR => lat_clear_range(b.la, b.lt, b.h, lat(), t0, t1),
             PK_SUM if t0 == 0 && t1 > 0 => sum_one(j.p as *const SumP),
             PK_ROUND if t0 == 0 && t1 > 0 => round_one(j.p as *const RoundP, self.ctl),

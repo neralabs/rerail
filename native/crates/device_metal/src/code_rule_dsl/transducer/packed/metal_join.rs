@@ -2951,17 +2951,19 @@ impl Batch {
             None => None,
         };
         // Its places placed with its input where that is placed: twice its rows, a power of two (5d); and as many
-        // again past them, each row's place (`dedup_claim_one`'s, its mark's). A sorted one has none.
-        // A split one's 9 words a place (`dedup::SplitAt`).
-        let p = Held::new(if table.placed() || key.is_some() { 16 } else { 4 * if split { 9 } else { 2 } * places })?;
+        // again past them, each row's place (`dedup_claim_one`'s, its mark's), then its rows' hashes' low halves and
+        // high (its claim's, its mark's and its placing's: decision 0747). A sorted one has none. A split one's 9
+        // words a place (`dedup::SplitAt`).
+        let p = Held::new(if table.placed() || key.is_some() { 16 } else { 4 * if split { 9 } else { 4 } * places })?;
         let n = table.room() + 1;
         let mut job = Job::new(JobKind::Dedup, 0, Stage::default());
         job.dedup = Some(d);
         job.dedup_map = held.and_then(|(_, m)| m.grows);
         job.reads_placed(table, &[(3, DD_CAP)]);
         job.makes_placed(out, &[(3, DD_OCAP)]);
-        // A split one's 9 words a place: its parts' lists, hashes, slots and tables (`dedup::SplitAt`).
-        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: if split { 9 } else { 2 } });
+        // 4 words a place (its places, its rows' places, their hashes' halves); a split one's 9: its parts' lists,
+        // hashes, slots and tables (`dedup::SplitAt`).
+        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: if split { 9 } else { 4 } });
         job.desc.l = table.reach_by(&mut job, false)?;
         job.desc.totals = job.reach(&totals.buffer.buffer, 0, true)?;
         job.desc.h = job.reach(&p.buffer, 0, true)?;
@@ -3209,12 +3211,13 @@ impl Batch {
     /// map, every key placed again, its parameters the host's at a park (`Kit::grow_rooms`: none grows where its map
     /// did not); then a jump to the phase after the gate that parked, which the host writes. No phase reaches it but a
     /// park's release, so the program ends before it (`Ran::last`).
-    pub(in crate::code_rule_dsl) fn lattice_tail(&mut self, heads: &[(usize, &DevRel, usize, LatMap<'_>, usize)], round: &Words, one: &Words) -> Result<(), Error> {
+    /// A set head's map (`set`) grows by code 8: each place placed again from the hash it keeps (decision 0747).
+    pub(in crate::code_rule_dsl) fn lattice_tail(&mut self, heads: &[(usize, &DevRel, usize, LatMap<'_>, usize, bool)], round: &Words, one: &Words) -> Result<(), Error> {
         self.flush()?;
         self.program.rooms.tail = Some(Tail { first: self.program.phases.len() as u32, grows: Vec::new() });
-        for &(h, r, nkeys, map, most) in heads {
+        for &(h, r, nkeys, map, most, set) in heads {
             // Its items as its map's places at most; its masks the host's (none grows until it writes them).
-            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: 0, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
+            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: if set { 8 } else { 0 }, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
                                 counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: map.at as u64 };
             let hb = bound(map.home)?;
             let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -3350,9 +3353,11 @@ impl Batch {
     /// threads as guessed), once
     /// `append_live` wrote them there. Its dedup read the map only (`Dedup::seen` 2), so a park before it grew the map
     /// with every row it held; a map that grows is re-pointed here too (`LatMap::grows`, `Rooms::folds`).
-    pub(in crate::code_rule_dsl) fn set_place(&mut self, r: &DevRel, cap: usize, count: (usize, &Words), map: LatMap<'_>) -> Result<(), Error> {
-        assert!(map.places.is_power_of_two() && r.cols <= 8);
-        let p = LatParams { top: 0, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: 0,
+    /// Its rows' hashes are its dedup's (`fresh`, its rows out, column `r.cols`: `dedup_less` of a map that grows writes
+    /// them there), so none is read or hashed again (decision 0747).
+    pub(in crate::code_rule_dsl) fn set_place(&mut self, r: &DevRel, fresh: &Table, cap: usize, count: (usize, &Words), map: LatMap<'_>) -> Result<(), Error> {
+        assert!(map.places.is_power_of_two() && r.cols <= 8 && fresh.slots > r.cols);
+        let p = LatParams { top: r.cols as i64, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: fresh.room() as u32, hmask: (map.places - 1) as u32, level: 0, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 4 * count.0 as u64 };
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -3360,15 +3365,18 @@ impl Batch {
         job.desc.s = job.reach(&r.wrap()?, 0, false)?;
         job.desc.vc = job.reach(&hb.buffer, 0, true)?;
         job.desc.g = job.reach(&count.1.buffer.buffer, 0, false)?;
-        for d in [&mut job.desc.l, &mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v] {
+        for d in [&mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v] {
             *d = job.desc.s;
         }
+        // Its rows' hashes' stride its room, or where it is placed its size script's.
+        job.reads_placed(fresh, &[(4, LP_PMASK)]);
+        job.desc.l = fresh.reach_by(&mut job, false)?;
         job.p = Some(lat_bytes(&p).to_vec());
         job.lat = map.grows.map(|h| (h, false));
         // Its items as many as the round's rows (its count's word on the device), `cap` its threads as guessed.
         job.rows = Some((job.desc.g + 4 * count.0 as u64, 0));
         (job.count, job.clear, job.lattice, job.set_place) = (0, 0, [0, 0], cap);
-        job.order(&[job.desc.s, job.desc.g], &[job.desc.vc]);
+        job.order(&[job.desc.s, job.desc.g, fresh.key(job.desc.l)], &[job.desc.vc]);
         job.own.push(hb);
         self.queue(job)
     }

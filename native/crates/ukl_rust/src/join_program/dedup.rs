@@ -87,6 +87,8 @@ impl Cells for Shared {
 /// How a round's candidates are cut into parts, and how a part's table cells are written.
 pub(super) trait Split {
     type Cells: Cells;
+    /// Where its claim kept its rows' hashes (`dedup_lanes::row_hash`): their low halves, then their high, by row.
+    unsafe fn hashes(cx: &Cx) -> (*mut u32, *mut u32);
 }
 
 /// One part, every thread's: its cells shared.
@@ -94,6 +96,12 @@ pub(super) struct Whole;
 
 impl Split for Whole {
     type Cells = Shared;
+    /// Past its places and its rows' places (`h_place`'s 4 arrays).
+    #[inline(always)]
+    unsafe fn hashes(cx: &Cx) -> (*mut u32, *mut u32) {
+        let p = cx.d.places as usize;
+        (cx.h.add(2 * p), cx.h.add(3 * p))
+    }
 }
 
 /// One thread's slots: plain loads and stores.
@@ -122,6 +130,11 @@ pub(super) struct ByHash;
 
 impl Split for ByHash {
     type Cells = Owned;
+    #[inline(always)]
+    unsafe fn hashes(cx: &Cx) -> (*mut u32, *mut u32) {
+        let sp = SplitAt::of(cx);
+        (sp.lo, sp.hi)
+    }
 }
 
 /// A part's rows at most, as its parts are chosen (`ByHash`): about a core's L2 of its table's slots.
@@ -197,9 +210,11 @@ pub(super) struct Cols;
 
 impl Codec for Cols {
     type Keys = Rows<N>;
+    /// Its rows' columns, and their hashes as their claim kept them (`Whole`'s: a split's mark reads its own).
     #[inline(always)]
     unsafe fn keys(cx: &Cx, x: u32, n: u32) -> Rows<N> {
-        Rows::of(cx.d, cx.t, x, n)
+        let (lo, hi) = Whole::hashes(cx);
+        Rows::kept(cx.d, cx.t, x, n, lo, hi)
     }
     unsafe fn emit(cx: &Cx, x: u32, a: u32, len: u32) {
         let d = cx.d;
@@ -250,7 +265,8 @@ pub(super) struct Claim;
 impl Within<Cols> for Claim {
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
         let n = cx.n();
-        dedup_lanes::dedup_claim_lanes::<S::Cells, N>(cx.t, cx.h, cx.d, dedup_mask(cx.totals, cx.d), x0.min(n), x1.min(n))
+        let (lo, hi) = S::hashes(cx);
+        dedup_lanes::dedup_claim_lanes::<S::Cells, N>(cx.t, cx.h, cx.d, dedup_mask(cx.totals, cx.d), lo, hi, x0.min(n), x1.min(n))
     }
     /// A row whose place (its claim's, past the places) holds it.
     #[inline(always)]
@@ -300,8 +316,8 @@ pub(super) trait Held<C: Codec> {
     /// The lanes of `on` whose row it holds.
     unsafe fn held(cx: &Cx, k: &C::Keys, on: Lanes) -> Lanes;
     /// The kept candidates at positions `x..x + len`, rows `a..a + len` out, placed in it where it is placed as the
-    /// dedup writes them.
-    unsafe fn place(cx: &Cx, x: u32, a: u32, len: u32);
+    /// dedup writes them (from their hashes as split `S` kept them).
+    unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32);
 }
 
 /// No relation's rows: every first is kept.
@@ -312,22 +328,25 @@ impl<C: Codec> Held<C> for NoHeld {
     unsafe fn held(_: &Cx, _: &C::Keys, _: Lanes) -> Lanes {
         Mask::splat(false)
     }
-    unsafe fn place(_: &Cx, _: u32, _: u32, _: u32) {}
+    unsafe fn place<S: Split>(_: &Cx, _: u32, _: u32, _: u32) {}
 }
 
 /// The relation's map (`Dedup::seen`): each row's place from its hash, its rows read to compare. Seen 1: the kept rows
-/// placed as written; 2: after its head's gate (code 7 of `lat_rehash_one`).
+/// placed as written; 2: after its head's gate (code 7, `place_range`), from their hashes, which the dedup writes in
+/// its rows out's column past its columns (`Dedup::ncols`: a derived fact, written once where it is made).
 pub(super) struct Map;
 
 impl Map {
     /// Row `id` placed in map `m` (`mask` its places less one) from place `a` on, a place of its own: its row in the
-    /// place's first word, its fingerprint (`dedup_lanes::fingerprint`) in its second. The fingerprint is written
-    /// after the claim, in the same phase; the map's readers read it in a later one.
+    /// place's first word, its hash's halves (`dedup_lanes::row_hash`) in its second (the high, its fingerprint) and
+    /// third (the low, its place's: a growth places it again from there, no row read, code 8). They are written after
+    /// the claim, in the same phase; the map's readers read them in a later one.
     #[inline(always)]
-    pub(super) unsafe fn put(m: *mut u32, mask: u32, mut a: u32, id: u32, fp: u32) {
+    pub(super) unsafe fn put(m: *mut u32, mask: u32, mut a: u32, id: u32, hi: u32, lo: u32) {
         for _ in 0..=mask {
             if Shared::claim(m.add(3 * a as usize), id).is_ok() {
-                at(m.add(3 * a as usize + 1)).store(fp, Ordering::Relaxed);
+                at(m.add(3 * a as usize + 1)).store(hi, Ordering::Relaxed);
+                at(m.add(3 * a as usize + 2)).store(lo, Ordering::Relaxed);
                 return;
             }
             a = (a + 1) & mask;
@@ -340,10 +359,21 @@ impl Held<Cols> for Map {
     unsafe fn held(cx: &Cx, k: &Rows<N>, on: Lanes) -> Lanes {
         k.held(cx.d, cx.rel, cx.vc, on)
     }
-    unsafe fn place(cx: &Cx, x: u32, a: u32, len: u32) {
-        if cx.d.seen == 1 {
-            let had = rows_len(cx.rel, cx.d.r_rows_at);
-            dedup_lanes::dedup_place_lanes::<N>(cx.t, cx.vc, cx.d, x, len, had + a);
+    unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32) {
+        let (lo, hi) = S::hashes(cx);
+        match cx.d.seen {
+            1 => {
+                let had = rows_len(cx.rel, cx.d.r_rows_at);
+                dedup_lanes::dedup_place_kept(lo, hi, cx.vc, cx.d, x, len, had + a);
+            }
+            2 => {
+                let col = colp_mut(cx.o, cx.d.ncols, cx.d.ocap, a);
+                for i in 0..len as usize {
+                    let x = x as usize + i;
+                    *col.add(i) = (u64::from(*lo.add(x)) | u64::from(*hi.add(x)) << 32) as i64;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -359,7 +389,7 @@ impl Held<Packed> for Bits {
         let w = ln::gather32_ix(bits.cast::<u8>(), on.select((x >> Simd::splat(5)).cast::<u32>(), Simd::splat(0)), 2);
         on & ((w >> (x & Simd::splat(31)).cast::<u32>()) & Simd::splat(1)).simd_ne(Simd::splat(0))
     }
-    unsafe fn place(cx: &Cx, x: u32, _: u32, len: u32) {
+    unsafe fn place<S: Split>(cx: &Cx, x: u32, _: u32, len: u32) {
         let Some((bits, mask)) = held_bits(cx.d, cx.vc) else { return };
         let k = cx.keys(true);
         for i in 0..len {
@@ -411,7 +441,7 @@ pub(super) const PROF_HELD: u32 = 65;
 
 /// Positions `x0..x1`' kept candidates written in their order, and placed in their relation's rows where it places
 /// them as written.
-unsafe fn scatter<C: Codec, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
+unsafe fn scatter<C: Codec, S: Split, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     let o0 = *cx.c;
     let n = cx.n();
     if x0 == 0 && x1 > 0 {
@@ -420,7 +450,7 @@ unsafe fn scatter<C: Codec, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     kept_runs(cx.c, o0, x0, x1.min(n), |x, a, len| {
         let len = below(a, len, cx.d.ocap);
         C::emit(cx, x, a, len);
-        H::place(cx, x, a, len);
+        H::place::<S>(cx, x, a, len);
     });
 }
 
@@ -454,7 +484,7 @@ impl<C: Codec, W: Within<C>, H: Held<C>> SetDedup for Dedup<C, Whole, W, H> {
             PK_DEDUP_CLEAR => W::clear(cx, t0, t1),
             PK_DEDUP_CLAIM | PK_DEDUP_KEY => W::prepare::<Whole>(cx, t0, t1),
             PK_DEDUP_MARK => mark::<C, W, H>(cx, t0, t1),
-            PK_DEDUP_SCATTER => scatter::<C, H>(cx, t0, t1),
+            PK_DEDUP_SCATTER => scatter::<C, Whole, H>(cx, t0, t1),
             _ => unreachable!("a dedup's phase"),
         }
     }
@@ -578,7 +608,7 @@ impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
                     mark_part::<W, H>(cx, &sp, rows, table, slots);
                 }
             }
-            PK_DEDUP_SCATTER => scatter::<Cols, H>(cx, t0, t1),
+            PK_DEDUP_SCATTER => scatter::<Cols, ByHash, H>(cx, t0, t1),
             _ => unreachable!("a split dedup's phase"),
         }
     }
@@ -654,25 +684,33 @@ pub(super) fn places(code: u32) -> bool {
 }
 
 /// A set's held rows placed (`Held`'s insert, the program's `PK_LAT_REHASH` and `PK_SET_PLACE` of a set's code), rows
-/// `s0..s1` of the job, `N` a step: their keys read where the relation holds them and hashed in lanes, as
-/// `lat_rehash_one`'s:
+/// `s0..s1` of the job, `N` a step:
 ///
-/// - code 4: rows `s` of the relation's first `n`, each in its map;
+/// - code 4: rows `s` of the relation's first `n`, each in its map, its key read where the relation holds it and
+///   hashed in lanes (`dedup_lanes::row_hash`);
 /// - code 7: a round's new rows, past the relation's rows, as many as the word at `h0_at` of `ob` (at most `n`), in its
-///   map after its head's gate;
+///   map after its head's gate, from their hashes as their dedup wrote them: column `top` of its rows out `t` (`pmask`
+///   its rows' room; `Map::place`'s seen 2). No row is read and none hashed again;
 /// - code 6: rows `s` of the first `n`, each its bit in the held bitmap (`held_index`).
-pub(super) unsafe fn place_range(r: *const u8, ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
-    let (first, n) = match p.code {
-        7 => (rows_len(r, p.r_rows_at), (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n)),
-        _ => (0, p.n),
-    };
+pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
+    let h = hb.add(p.h_at as usize) as *mut u32;
+    if p.code == 7 {
+        let first = rows_len(r, p.r_rows_at);
+        let n = (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n);
+        let col = colp(t, p.top as u32, p.pmask, 0);
+        for s in s0.min(n)..s1.min(n) {
+            let k = *col.add(s as usize) as u64;
+            Map::put(h, p.hmask, k as u32 & p.hmask, first + s, (k >> 32) as u32, k as u32);
+        }
+        return;
+    }
+    let n = p.n;
     let (mut s, end) = (s0.min(n), s1.min(n));
     let rd = r.wrapping_add(p.r_at as usize);
-    let h = hb.add(p.h_at as usize) as *mut u32;
     while s < end {
         let m = (end - s).min(N as u32);
         // Lanes past the rows read the first one's: every read is of a row there is.
-        let rows = first_lanes(m).select(Simd::splat(first + s) + iota(), Simd::splat(first + s));
+        let rows = first_lanes(m).select(Simd::splat(s) + iota(), Simd::splat(s));
         let row = ln::rel_at(rd, rows, r);
         if p.code == 6 {
             let k = &*((p as *const LatP).add(1) as *const HeadKeyP);
@@ -689,16 +727,29 @@ pub(super) unsafe fn place_range(r: *const u8, ob: *const u8, hb: *mut u8, p: &L
                 at(h.add((x >> 5) as usize)).fetch_or(1 << (x & 31), Ordering::Relaxed);
             }
         } else {
-            let mut hs = Simd::<u64, N>::splat(KEY_SEED);
-            for c in 0..p.nkeys.min(8) {
-                hs = ln::key_mix(hs, row.get(c));
+            let mut v = [Simd::<i64, N>::splat(0); 8];
+            for (c, v) in v.iter_mut().enumerate().take(p.nkeys.min(8) as usize) {
+                *v = row.get(c as u32).cast::<i64>();
             }
-            let (at0, fp) = ((hs.cast::<u32>() & Simd::splat(p.hmask)).to_array(), dedup_lanes::fingerprint(hs).to_array());
-            let ids = rows.to_array();
+            let (lo, hi) = dedup_lanes::row_hash(&v, p.nkeys.min(8));
+            let (lo, hi, ids) = (lo.to_array(), hi.to_array(), rows.to_array());
             for i in 0..m as usize {
-                Map::put(h, p.hmask, at0[i], ids[i], fp[i]);
+                Map::put(h, p.hmask, lo[i] & p.hmask, ids[i], hi[i], lo[i]);
             }
         }
         s += m;
+    }
+}
+
+/// A set's map grown (code 8, the program's tail, `Batch::lattice_tail`): places `s0..s1` of the old map (at `h0_at`
+/// of `ob`, `omask` its places less one) each placed again in the new from the hash's low half it keeps (`Map::put`):
+/// no row read, none hashed again.
+pub(super) unsafe fn grow_range(ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
+    let (old, h) = (ob.add(p.h0_at as usize) as *const u32, hb.add(p.h_at as usize) as *mut u32);
+    for s in s0..s1.min(p.omask.saturating_add(1)) {
+        let o = old.add(3 * s as usize);
+        if *o != NONE {
+            Map::put(h, p.hmask, *o.add(2) & p.hmask, *o, *o.add(1), *o.add(2));
+        }
     }
 }
