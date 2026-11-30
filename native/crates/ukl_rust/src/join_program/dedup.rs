@@ -471,8 +471,12 @@ impl Within<Bitmap> for Sort {
         let k = cx.keys(true);
         let (mut now, mut before) = ([0u64; N], [0u64; N]);
         core::ptr::copy_nonoverlapping(k.add(x as usize), now.as_mut_ptr(), n as usize);
+        // Each lane's key before it: at the batch's first position, lane 0 has none (it is a first), and lanes 1.. the
+        // keys before them.
         if x > 0 {
             core::ptr::copy_nonoverlapping(k.add(x as usize - 1), before.as_mut_ptr(), n as usize);
+        } else if n > 1 {
+            core::ptr::copy_nonoverlapping(k, before.as_mut_ptr().add(1), n as usize - 1);
         }
         let mut first = Simd::from_array(now).simd_ne(Simd::from_array(before)).cast::<i32>();
         if x == 0 {
