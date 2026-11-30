@@ -656,7 +656,8 @@ DEFINE_KERNEL2(tier2, json_t2_long,
 
 // B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte, a level kind's bits, the levels open at
 // most.
-#define UKL_B_BRACKET(b) ((uint32_t)json_t2_BRACKET[b])
+UKL_INLINE uint32_t json_t2_b_bracket(uint32_t b) { return b == 0x5bu ? 2u : b == 0x5du ? 1u : b == 0x7bu ? 4u : b == 0x7du ? 3u : 0u; }
+#define UKL_B_BRACKET(b) json_t2_b_bracket(b)
 #define UKL_B_KIND_BITS 1u
 #define UKL_B_DEPTH json_t2_DEPTH
 #include <ukl/brackets.h>

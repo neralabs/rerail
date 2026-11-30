@@ -1,9 +1,9 @@
 //! A grammar's tier 1, its token pass and its long pass on the device (decision 0726): the programs Bitlex generates
 //! (`bitlex_lex_rust`'s UKL), run from a file's bytes alone, in buffers kept from file to file.
 //!
-//! A run is eight launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
+//! A run is seven launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
 //! BASES), then the token pass and the long pass at once, with no barrier between them (`TOKENS_PHASE`), then tier 2's
-//! B, the brackets (`<ukl/brackets.h>`: COUNT, PUSH, CHECK; a thread a span). The host
+//! B, the brackets (`<ukl/brackets.h>`: COUNT, CHECK; a thread a span). The host
 //! waits for the run and reads its pool's header: a file past its records' room, or its long tokens', runs again with
 //! the room it says it needs (`Lex::done`). Every buffer a file uses is a part of one block (`Lexer::lay`); a batch's
 //! files share it, each its row in the batch's table of places.
@@ -128,7 +128,9 @@ impl Lexer {
         d1.extend(opts.defines.iter().map(|(k, v)| (*k, v.as_str())));
         let tier1 = crate::kernels::program_with(&format!("{}_tier1.uglykl", grammar.name), grammar.tier1, &d1)?;
         let by = if opts.by_type { "1" } else { "0" };
-        let tier2 = crate::kernels::program_with(&format!("{}_tier2.uglykl", grammar.name), grammar.tier2, &[("UKL_T1_SHAPE", shape.as_str()), ("UKL_T2_BY_TYPE", by)])?;
+        // B's stacks hold a span's bytes.
+        let span = format!("{}u", 64 * opts.span);
+        let tier2 = crate::kernels::program_with(&format!("{}_tier2.uglykl", grammar.name), grammar.tier2, &[("UKL_T1_SHAPE", shape.as_str()), ("UKL_T2_BY_TYPE", by), ("UKL_B_SPAN_MAX", span.as_str())])?;
         let n = grammar.name;
         let kernels = if opts.shape == 2 { [format!("{n}_t1_carry"), format!("{n}_t1_write_g"), format!("{n}_t1_bases")] } else { [format!("{n}_t1_carry"), format!("{n}_t1_count"), format!("{n}_t1_{}", opts.write)] };
         Ok(Lexer { grammar, opts, tier1, tier2, kernels })
@@ -554,20 +556,18 @@ impl Lex {
         self.chunks * sw
     }
     pub fn b_span(&self, s: usize) -> [u32; B_SW] {
-        let at = self.pool_words(32)[26] as u64 + 4 * (2 * self.chunks as u64 + 64) + (B_SW * s) as u64;
+        let at = self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.chunks as u64 + 64) + (B_SW * s) as u64;
         Lex::part(&self.pool, self.at[1] + 4 * at, B_SW).try_into().unwrap()
     }
 
-    /// The kinds B pushed: the anti-opens', the opens' (`anti` and `opens` of each).
-    pub fn b_kinds(&self, sw: usize, anti: usize, opens: usize) -> (Vec<u8>, Vec<u8>) {
+    /// The kinds B pushed, a byte a record (`records` of them): from each span's first record's place, its
+    /// anti-opens' kinds, then its opens'.
+    pub fn b_kinds(&self, sw: usize, records: usize) -> Vec<u8> {
         let spans = self.b_spans(sw) as u64;
-        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + 4 * (2 * self.chunks as u64 + 64) + B_SW as u64 * spans);
-        let bytes = |at: u64, n: usize| -> Vec<u8> {
-            assert!(at as usize + n <= self.pool.length() as usize);
-            // SAFETY: the buffer holds `n` bytes from `at`; no launch runs while the host reads them.
-            unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), n).to_vec() }
-        };
-        (bytes(at, anti), bytes(at + self.records.next_multiple_of(4) as u64, opens))
+        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.chunks as u64 + 64) + B_SW as u64 * spans);
+        assert!(records <= self.records && at as usize + records <= self.pool.length() as usize);
+        // SAFETY: the buffer holds `records` bytes from `at`; no launch runs while the host reads them.
+        unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), records).to_vec() }
     }
 
     /// The token pass's tokens' nodes, summed.
@@ -657,14 +657,15 @@ fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
     32 + tn + (k + 2) * sw * chunks + k * tn + 64
 }
 
-/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (4 words a node), each span's 6 words, the anti-opens' and
-/// the opens' kinds (a byte each, a record's room each).
+/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node), each span's `B_SW` words, the kinds
+/// pushed (a byte a record).
 fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
-    4 * (2 * chunks + 64) + B_SW * chunks * sw + 2 * records.div_ceil(4)
+    B_W * (2 * chunks + 64) + B_SW * chunks * sw + records.div_ceil(4)
 }
 
-/// A span's words in B's area (`<ukl/brackets.h>`'s `UKL_B_SW`).
-const B_SW: usize = 6;
+/// A node's words and a span's in B's area (`<ukl/brackets.h>`'s `UKL_B_W`, `UKL_B_SW`).
+const B_W: usize = 2;
+const B_SW: usize = 5;
 
 /// A span's bytes at most, for B's stacks (`<ukl/brackets.h>`'s `UKL_B_SPAN_MAX`).
 const B_SPAN_MAX: usize = 1024;
@@ -679,8 +680,8 @@ fn long_room(kept: &Kept, records: usize) -> usize {
     (records / 64).max(64).max(kept.longs)
 }
 
-/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's three.
-pub const PHASES: u32 = 8;
+/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's two.
+pub const PHASES: u32 = 7;
 /// B's first phase (`<ukl/brackets.h>`'s `UKL_B_PH_COUNT`).
 pub const B_PHASE: u32 = 5;
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).

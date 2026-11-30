@@ -446,7 +446,7 @@ fn json_tier1_batch_timings() {
     let mut kept = Kept::default();
     let Rounds { wall, up, gpu, phases, all, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
 
-    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG", "B COUNT", "B PUSH", "B CHECK"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG", "B COUNT", "B PUSH", "B CHECK"] };
+    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG", "B COUNT", "B CHECK"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG", "B COUNT", "B CHECK"] };
     eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", lx.opts.shape, (0..LEX_PHASES as usize).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
     // What WRITE writes: the records, their types' numbers, their tokens' none (4, 4 and 20 bytes each).
     let (rec, typed) = all.files.iter().fold((0usize, 0usize), |(r, t), l| {
@@ -613,7 +613,7 @@ fn json_tier1_pathological() {
         let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
         let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
         eprintln!(
-            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; B {:6.2} {:6.2} {:6.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
+            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; B {:6.2} {:6.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
             fs[0].len() as f64 / 1e6,
             1e3 * phases[0],
             1e3 * phases[1],
@@ -623,7 +623,6 @@ fn json_tier1_pathological() {
             1e3 * both,
             1e3 * phases[5],
             1e3 * phases[6],
-            1e3 * phases[7],
             1e3 * gpu,
             mbs(gpu),
             mbs(phases[3])
@@ -720,19 +719,19 @@ DEFINE_KERNEL2(tier2, json_t2_test_levels,
     UklB r;
     ukl_b_file(&r, blk, blk, files);
     UKL_GLOBAL uint32_t* x = q + 1u + 3u * j;
-    uint32_t at = ukl_b_find(&r, x[0], (int32_t)ukl_b_span(&r, x[0])[0], (int32_t)x[1]);
-    x[2] = at == UKL_B_NONE ? UKL_B_NONE : (uint32_t)ukl_b_opens(&r)[at];
+    uint32_t at = ukl_b_open(&r, x[0], (int32_t)ukl_b_span(&r, x[0])[0], (int32_t)x[1]);
+    x[2] = at == UKL_B_NONE ? UKL_B_NONE : (uint32_t)ukl_b_kinds(&r)[at];
 }
 "#;
 
 /// The serial bracket walk over a file's records (`starts`, `n` bytes), by the grammar's table (`BRACKET`): the stack
 /// of open levels' kinds at each of `spans` spans' starts (`first` the first span's byte, `size` a span's bytes), each
-/// span's own word's kinds (its anti-opens', then its opens': the closers it cannot match in itself, the opens it
-/// leaves open), and the first byte a bracket refuses the file at: a closer of another kind than the open it meets,
+/// span's first record and its own word's kinds (its anti-opens', then its opens': the closers it cannot match in
+/// itself, the opens it leaves open), and the first byte a bracket refuses the file at: a closer of another kind than the open it meets,
 /// one with none open, an open past `depth` levels, or the end with a level open.
-fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>, Option<u32>) {
+fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>) {
     let code = |r: usize| rerail_json_aot::BRACKET[src[starts[r] as usize] as usize];
-    let (mut stack, mut at, mut words, mut bad) = (Vec::new(), Vec::new(), vec![(Vec::new(), Vec::new()); spans], None);
+    let (mut stack, mut at, mut words, mut bad) = (Vec::new(), Vec::new(), vec![(0, Vec::new(), Vec::new()); spans], None);
     let mut r = 0;
     for s in 0..spans {
         let (lo, hi) = (first + s * size, first + (s + 1) * size);
@@ -740,6 +739,7 @@ fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usi
             r += 1;
         }
         at.push(stack.clone());
+        words[s].0 = r;
         let mut own: Vec<u8> = Vec::new();
         while r < starts.len() && (starts[r] as usize) < hi {
             let (c, pos) = (code(r), starts[r]);
@@ -762,10 +762,10 @@ fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usi
                 _ => {}
             }
             if own.pop().is_none() {
-                words[s].0.push(kind);
+                words[s].1.push(kind);
             }
         }
-        words[s].1 = own;
+        words[s].2 = own;
     }
     if !stack.is_empty() {
         bad = bad.or(Some(n as u32));
@@ -774,7 +774,7 @@ fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usi
 }
 
 /// B on the device (`<ukl/brackets.h>`): each span's start depth, every level open at its start (by the walk on B's
-/// tree, `ukl_b_find`) and the kinds every span pushed are the serial walk's, up to the file's first refusal; and the
+/// tree, `ukl_b_open`) and the kinds every span pushed are the serial walk's, up to the file's first refusal; and the
 /// refusal is the serial one's byte. Spans of 1, 3 and 16 blocks, the test files, nested files, mismatched, unclosed
 /// and over-closed brackets, nests past the levels' bound and across many spans.
 #[test]
@@ -816,12 +816,14 @@ fn json_tier2_brackets() {
             let (stacks, words, bad) = brackets_serial(&buf, &typed.lexed.starts[..typed.lexed.count], n, off, 64 * blocks, spans, depth);
             assert_eq!(lex.b_refusal(), bad, "{}", at("the refusal"));
             refused += usize::from(bad.is_some());
-            // The kinds pushed: each span's anti-opens', then its opens', one after another.
-            let anti: Vec<u8> = words.iter().flat_map(|w| w.0.clone()).collect();
-            let opens: Vec<u8> = words.iter().flat_map(|w| w.1.clone()).collect();
-            let (ga, go) = lex.b_kinds(sw, anti.len(), opens.len());
-            assert!(ga == anti, "{}", at("the anti-opens' kinds"));
-            assert!(go == opens, "{}", at("the opens' kinds"));
+            // The kinds pushed: from each span's first record's place, its anti-opens', then its opens'.
+            let kinds = lex.b_kinds(sw, typed.lexed.count);
+            for (s, (r0, anti, opens)) in words.iter().enumerate() {
+                if anti.len() + opens.len() > 0 {
+                    assert!(kinds[*r0..*r0 + anti.len()] == anti[..], "{}", at(&format!("span {s}'s anti-opens' kinds")));
+                    assert!(kinds[*r0 + anti.len()..*r0 + anti.len() + opens.len()] == opens[..], "{}", at(&format!("span {s}'s opens' kinds")));
+                }
+            }
             // Each span's start depth and its levels, up to the refusal.
             let mut qs = vec![0u32];
             let mut want = Vec::new();

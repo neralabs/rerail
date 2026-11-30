@@ -8,20 +8,21 @@
 //
 //     (a, o) . (a', o') = (a + a' - c, o + o' - c)    where c = min(o, a')
 //
-// and a span's start depth is its prefix's o (its a: closers below the file's root). Beside them the merge sums what
-// the spans push (their own a and o), the places of their pushes. A chunk's spans merge in its SIMD group by
-// shuffles; the chunks in a tree (`<ukl/lex_run.h>`'s form: a leaf stores its sum and arrives at its parent, the
-// second child to arrive merging the two). Three phases (`UKL_B_PH_*`), a launch each:
+// and a span's start depth is its prefix's o (its a: closers below the file's root). A chunk's spans merge in its SIMD
+// group by shuffles; the chunks in a tree (`<ukl/lex_run.h>`'s form: a leaf stores its sum and arrives at its parent,
+// the second child to arrive merging the two). Two phases (`UKL_B_PH_*`), a launch each:
 //
-//   COUNT  each span's word, walked with a stack of its opens' kinds: a closer meeting an open of another kind in the
-//          span refuses the file there. Its word stored; the chunk's a leaf of the tree.
-//   PUSH   each span's prefix: its chunk's from the tree, its group's spans' before it by a scan. Its start depth and
-//          its pushes' places stored; walked again, each anti-open's kind pushed, then each open's. A closer below the
-//          root, or an open past the levels' bound, refuses the file there; the last span's sum says whether a level
-//          is open at the end.
-//   CHECK  each span's anti-opens against the opens they meet: the level an anti-open closes was opened by the latest
-//          span before whose low point is below it (`ukl_b_find`: back over its chunk's spans, then a walk on the
-//          tree), at its place among that span's pushed opens. Another kind refuses the file there.
+//   COUNT  each span's records walked once, its opens' kinds on a stack: its word, the highest it goes above its start
+//          (its peak), and its word's kinds pushed at its records' places (tier 1's ranks: from the span's first
+//          record's, its anti-opens' kinds, then its opens'). A closer meeting an open of another kind in the span
+//          refuses the file there. The chunk's word a leaf of the tree.
+//   CHECK  each span's start depth from its prefix (its chunk's from the tree, its group's spans' before it by a
+//          scan), and its anti-opens against the opens they meet, read from the kinds pushed, its records not walked
+//          again: the level an anti-open closes was opened by the latest span before whose low point is below it
+//          (`ukl_b_find`: back over its chunk's spans, then a walk on the tree), at its place among that span's opens.
+//          Another kind, a closer below the root, an open past the levels' bound (its start depth and peak) refuse the
+//          file; the span is walked again then, to find the byte. The last span's sum says whether a level is open at
+//          the end.
 //
 // The file's refusal is the first byte a bracket refuses it at (a min): every walk before it is the serial one's.
 //
@@ -30,8 +31,8 @@
 // two, at most 8); `UKL_B_DEPTH`, the levels open at most.
 //
 // B's area in the pool (`<ukl/lex_pool.h>`'s `UKL_LEX_B`, the host's): the chunks' tree (`UKL_B_W` words a node, twice
-// the chunks and 64 nodes: the leaves, then each level's), each span's words (`UKL_B_SW`), the anti-opens' kinds and
-// the opens' kinds (a byte each, `UKL_LEX_B_ROOM` bytes each). The tree's arrivals after tier 1's two trees'.
+// the chunks and 64 nodes: the leaves, then each level's), each span's words (`UKL_B_SW`), the kinds pushed (a byte a
+// record, `UKL_LEX_B_ROOM` bytes). The tree's arrivals after tier 1's two trees'.
 
 #pragma once
 #include <ukl/backend.h>
@@ -39,20 +40,25 @@
 #include <ukl/token.h>
 
 #define UKL_B_PH_COUNT 0u
-#define UKL_B_PH_PUSH 1u
-#define UKL_B_PH_CHECK 2u
+#define UKL_B_PH_CHECK 1u
+// The walk again, to find a refusal's byte (CHECK's).
+#define UKL_B_PH_FIND 2u
 
-// A node's words: its word's anti-opens and opens (cancelled), and the anti-opens and opens its spans push (summed).
-#define UKL_B_W 4u
-// A span's words: its start depth, its first anti-open's and first open's places (PUSH's), its own anti-opens and
-// opens (COUNT's).
-#define UKL_B_SW 6u
-// A span's bytes at most (16 blocks): its stack's depth. The stack's top 128 bits are registers; below them, opens
-// spill to private memory (a nest deeper than 128 bits' kinds in one span).
+// A node's words: its word's anti-opens and opens.
+#define UKL_B_W 2u
+// A span's words: its start depth (CHECK's), its first record's place, its anti-opens and opens, its peak (COUNT's).
+#define UKL_B_SW 5u
+// A span's bytes at most (the host's, from its spans: 16 blocks at most): its stack's depth. The stack's top 128 bits
+// are registers; below them, opens spill to private memory (`UKL_B_STACK` words: a nest deeper than 128 bits' kinds
+// in one span).
+#ifndef UKL_B_SPAN_MAX
 #define UKL_B_SPAN_MAX 1024u
-#define UKL_B_STACK (UKL_B_SPAN_MAX * UKL_B_KIND_BITS / 32u)
+#endif
 #define UKL_B_REG (128u / UKL_B_KIND_BITS)
+#define UKL_B_STACK (UKL_B_SPAN_MAX * UKL_B_KIND_BITS > 128u ? (UKL_B_SPAN_MAX * UKL_B_KIND_BITS - 128u + 31u) / 32u : 1u)
 #define UKL_B_NONE 4294967295u
+// A span with no opens: its peak.
+#define UKL_B_NO_PEAK (-2147483647 - 1)
 
 typedef struct UklB {
     // The batch's block, and the file's pool in it (words), its source and its lane blocks' masks.
@@ -67,7 +73,10 @@ typedef struct UklB {
     uint32_t chunks, spans, b, tree, n, off, lb, slots, per, nw;
 } UklB;
 
-#define UKL_B_M(r) ((UklLexPool)((r)->blk + (r)->pool))
+// The pool's words as B reads them: plainly (what earlier launches wrote: the header, tier 1's words, COUNT's for
+// CHECK), but for the tree's nodes while COUNT merges them (`ukl_b_node_c`: another thread's, in this launch).
+typedef UKL_GLOBAL uint32_t* UklBWords;
+#define UKL_B_M(r) ((UklBWords)((r)->blk + (r)->pool))
 
 // File `at`'s B (its row of the table: its source in bytes, its pool, records, types, tokens in words; its arrivals in
 // `meet`, in words).
@@ -75,7 +84,7 @@ UKL_INLINE void ukl_b_file(UKL_PRIVATE UklB* r, UKL_GLOBAL uint32_t* blk, UKL_GL
 {
     r->blk = blk;
     r->pool = at[1];
-    UklLexPool m = UKL_B_M(r);
+    UklBWords m = UKL_B_M(r);
     r->src = (UKL_GLOBAL const uint8_t*)blk + at[0];
     r->mk = (UKL_GLOBAL const uint16_t*)(blk + at[2]);
     r->chunks = m[UKL_LEX_CHUNKS];
@@ -91,22 +100,32 @@ UKL_INLINE void ukl_b_file(UKL_PRIVATE UklB* r, UKL_GLOBAL uint32_t* blk, UKL_GL
     r->nw = r->n > r->off ? (r->n - r->off + r->lb - 1u) / r->lb : 0u;
 }
 
-// Node `x` of the tree, span `s`'s words, and the kinds pushed: the anti-opens', the opens'.
-UKL_INLINE UklLexPool ukl_b_node(UKL_PRIVATE const UklB* r, uint32_t x)
+// Node `x` of the tree, span `s`'s words, and the kinds pushed.
+UKL_INLINE UklBWords ukl_b_node(UKL_PRIVATE const UklB* r, uint32_t x)
 {
     return UKL_B_M(r) + r->b + UKL_B_W * x;
 }
-UKL_INLINE UklLexPool ukl_b_span(UKL_PRIVATE const UklB* r, uint32_t s)
+UKL_INLINE UklLexPool ukl_b_node_c(UKL_PRIVATE const UklB* r, uint32_t x)
+{
+    return (UklLexPool)(r->blk + r->pool + r->b + UKL_B_W * x);
+}
+UKL_INLINE UklBWords ukl_b_span(UKL_PRIVATE const UklB* r, uint32_t s)
 {
     return UKL_B_M(r) + r->b + UKL_B_W * r->tree + UKL_B_SW * s;
 }
-UKL_INLINE UKL_GLOBAL uint8_t* ukl_b_anti(UKL_PRIVATE const UklB* r)
+UKL_INLINE UKL_GLOBAL uint8_t* ukl_b_kinds(UKL_PRIVATE const UklB* r)
 {
     return (UKL_GLOBAL uint8_t*)(r->blk + r->pool + r->b + UKL_B_W * r->tree + UKL_B_SW * r->spans);
 }
-UKL_INLINE UKL_GLOBAL uint8_t* ukl_b_opens(UKL_PRIVATE const UklB* r)
+
+// Span `s`'s first record's place among the file's records (tier 1's: its chunk's first record, BASES's, and its first
+// lane block's rank in the chunk).
+UKL_INLINE uint32_t ukl_b_first(UKL_PRIVATE const UklB* r, uint32_t s)
 {
-    return ukl_b_anti(r) + ((UKL_B_M(r)[UKL_LEX_B_ROOM] + 3u) & ~3u);
+    UklBWords m = UKL_B_M(r);
+    uint32_t nt = (m[7] >> 16) & 255u, q = s * r->per;
+    uint32_t chunk = m[m[UKL_LEX_OS] + (s / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * m[6] + 2u];
+    return q < r->nw ? chunk + r->mk[r->slots * q + nt + 2u] : 0u;
 }
 
 // The file refused at byte `at` by a bracket (the first such byte, by a min).
@@ -125,22 +144,19 @@ UKL_INLINE bool ukl_b_meet(UKL_PRIVATE const UklB* r, uint32_t x)
     return last;
 }
 
-// `s` then `a` (four words each: the cancelled counts, the summed ones), into `s`.
-UKL_INLINE void ukl_b_then(UKL_PRIVATE uint32_t* s, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+// `s` then `(a0, a1)`, into `s`; `(a0, a1)` then `s`, into `s`.
+UKL_INLINE void ukl_b_then(UKL_PRIVATE uint32_t* s, uint32_t a0, uint32_t a1)
 {
     uint32_t c = s[1] < a0 ? s[1] : a0;
     s[0] = s[0] + a0 - c;
     s[1] = s[1] + a1 - c;
-    s[2] += a2;
-    s[3] += a3;
 }
-// `a` then `s`, into `s`.
-UKL_INLINE void ukl_b_after(UKL_PRIVATE uint32_t* s, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+UKL_INLINE void ukl_b_after(UKL_PRIVATE uint32_t* s, uint32_t a0, uint32_t a1)
 {
-    uint32_t t[4] = {a0, a1, a2, a3};
-    ukl_b_then(t, s[0], s[1], s[2], s[3]);
-    for (uint32_t k = 0u; k < 4u; k++)
-        s[k] = t[k];
+    uint32_t t[2] = {a0, a1};
+    ukl_b_then(t, s[0], s[1]);
+    s[0] = t[0];
+    s[1] = t[1];
 }
 
 // The SIMD group's words `s` scanned in lane order: each lane's merge of the lanes up to it, its own among them.
@@ -148,9 +164,8 @@ UKL_INLINE void ukl_b_scan(UKL_PRIVATE uint32_t* s, uint32_t sg __UKL_PARAMS)
 {
     for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1) {
         uint32_t u0 = ukl_sg_shuffle_up(s[0], d __UKL_ARGS), u1 = ukl_sg_shuffle_up(s[1], d __UKL_ARGS);
-        uint32_t u2 = ukl_sg_shuffle_up(s[2], d __UKL_ARGS), u3 = ukl_sg_shuffle_up(s[3], d __UKL_ARGS);
         if (sg >= d)
-            ukl_b_after(s, u0, u1, u2, u3);
+            ukl_b_after(s, u0, u1);
     }
 }
 
@@ -163,15 +178,15 @@ UKL_INLINE void ukl_b_up(UKL_PRIVATE const UklB* r, uint32_t i)
         bool two = 2u * p + 1u < lv;
         if (two && !ukl_b_meet(r, up + p))
             return;
-        UklLexPool to = ukl_b_node(r, up + p);
-        UklLexPool a = ukl_b_node(r, base + 2u * p);
-        uint32_t s[4] = {a[0], a[1], a[2], a[3]};
+        UklLexPool to = ukl_b_node_c(r, up + p);
+        UklLexPool a = ukl_b_node_c(r, base + 2u * p);
+        uint32_t s[2] = {a[0], a[1]};
         if (two) {
-            UklLexPool b = ukl_b_node(r, base + 2u * p + 1u);
-            ukl_b_then(s, b[0], b[1], b[2], b[3]);
+            UklLexPool b = ukl_b_node_c(r, base + 2u * p + 1u);
+            ukl_b_then(s, b[0], b[1]);
         }
-        for (uint32_t k = 0u; k < UKL_B_W; k++)
-            to[k] = s[k];
+        to[0] = s[0];
+        to[1] = s[1];
         base = up;
         lv = (lv + 1u) >> 1;
         i = p;
@@ -182,13 +197,13 @@ UKL_INLINE void ukl_b_up(UKL_PRIVATE const UklB* r, uint32_t i)
 // sibling's merged before what is gathered.
 UKL_INLINE void ukl_b_path(UKL_PRIVATE const UklB* r, uint32_t i, UKL_PRIVATE uint32_t* s)
 {
-    for (uint32_t k = 0u; k < 4u; k++)
-        s[k] = 0u;
+    s[0] = 0u;
+    s[1] = 0u;
     uint32_t lv = r->chunks, base = 0u;
     for (uint32_t level = 0u; level < 40u && lv > 1u; level++) {
         if ((i & 1u) != 0u) {
-            UklLexPool a = ukl_b_node(r, base + i - 1u);
-            ukl_b_after(s, a[0], a[1], a[2], a[3]);
+            UklBWords a = ukl_b_node(r, base + i - 1u);
+            ukl_b_after(s, a[0], a[1]);
         }
         base += lv;
         lv = (lv + 1u) >> 1;
@@ -196,37 +211,37 @@ UKL_INLINE void ukl_b_path(UKL_PRIVATE const UklB* r, uint32_t i, UKL_PRIVATE ui
     }
 }
 
-// Span `x` (its words `w`), its span ending at depth `end`: its low point (its start depth less its anti-opens).
-UKL_INLINE int32_t ukl_b_low(UklLexPool w, int32_t end)
+// A word's (anti-opens `a`, opens `o`) low point, its span ending at depth `end`: its start depth less its anti-opens.
+UKL_INLINE int32_t ukl_b_low(uint32_t a, uint32_t o, int32_t end)
 {
-    return end - ((int32_t)w[4] - (int32_t)w[3]) - (int32_t)w[3];
+    return end - ((int32_t)o - (int32_t)a) - (int32_t)a;
 }
 
-// The open of level `l` (1-based: the depth its open leaves) at span `c`'s start (its start depth `dc`): its place
-// among the opens pushed, or none. The span that opened it is the latest before `c` whose low point is below `l`:
+// The span that opened level `l` (1-based: the depth its open leaves) at span `c`'s start (its start depth `dc`), or
+// none; its low point into `low`. The span that opened it is the latest before `c` whose low point is below `l`:
 // back over `c`'s chunk's spans before it; then up the tree from its chunk while each left sibling stays at `l` or
 // above (the depth at its end known from `dc` and what is skipped), down to the rightmost chunk below it, and back
 // over that chunk's spans.
-UKL_INLINE uint32_t ukl_b_find(UKL_PRIVATE const UklB* r, uint32_t c, int32_t dc, int32_t l)
+UKL_INLINE uint32_t ukl_b_find(UKL_PRIVATE const UklB* r, uint32_t c, int32_t dc, int32_t l, UKL_PRIVATE int32_t* low)
 {
     int32_t end = dc;
     uint32_t first = c - c % UKL_SIMD_WIDTH;
     for (uint32_t x = c; x > first; x--) {
-        UklLexPool w = ukl_b_span(r, x - 1u);
-        if (ukl_b_low(w, end) < l)
-            return ukl_b_span(r, x - 1u)[2] + (uint32_t)(l - ukl_b_low(w, end) - 1);
-        end -= (int32_t)w[4] - (int32_t)w[3];
+        UklBWords w = ukl_b_span(r, x - 1u);
+        *low = ukl_b_low(w[2], w[3], end);
+        if (*low < l)
+            return x - 1u;
+        end -= (int32_t)w[3] - (int32_t)w[2];
     }
     uint32_t lv = r->chunks, base = 0u, i = c / UKL_SIMD_WIDTH, h = 0u;
     for (;; h++) {
         if ((i & 1u) != 0u) {
-            UklLexPool x = ukl_b_node(r, base + i - 1u);
-            int32_t d = (int32_t)x[1] - (int32_t)x[0];
-            if (end - d - (int32_t)x[0] < l) {
+            UklBWords x = ukl_b_node(r, base + i - 1u);
+            if (ukl_b_low(x[0], x[1], end) < l) {
                 i -= 1u;
                 break;
             }
-            end -= d;
+            end -= (int32_t)x[1] - (int32_t)x[0];
         }
         if (lv <= 1u || h >= 40u)
             return UKL_B_NONE;
@@ -242,22 +257,34 @@ UKL_INLINE uint32_t ukl_b_find(UKL_PRIVATE const UklB* r, uint32_t c, int32_t dc
         uint32_t right = 2u * i + 1u;
         i = 2u * i;
         if (right < size) {
-            UklLexPool x = ukl_b_node(r, base + right);
-            int32_t d = (int32_t)x[1] - (int32_t)x[0];
-            if (end - d - (int32_t)x[0] < l) {
+            UklBWords x = ukl_b_node(r, base + right);
+            if (ukl_b_low(x[0], x[1], end) < l) {
                 i = right;
                 continue;
             }
-            end -= d;
+            end -= (int32_t)x[1] - (int32_t)x[0];
         }
     }
     for (uint32_t x = (i + 1u) * UKL_SIMD_WIDTH; x > i * UKL_SIMD_WIDTH; x--) {
-        UklLexPool w = ukl_b_span(r, x - 1u);
-        if (ukl_b_low(w, end) < l)
-            return w[2] + (uint32_t)(l - ukl_b_low(w, end) - 1);
-        end -= (int32_t)w[4] - (int32_t)w[3];
+        UklBWords w = ukl_b_span(r, x - 1u);
+        *low = ukl_b_low(w[2], w[3], end);
+        if (*low < l)
+            return x - 1u;
+        end -= (int32_t)w[3] - (int32_t)w[2];
     }
     return UKL_B_NONE;
+}
+
+// The open of level `l` at span `c`'s start (its start depth `dc`): its place among the kinds pushed (its span's
+// opens follow its anti-opens from its first record's place), or none.
+UKL_INLINE uint32_t ukl_b_open(UKL_PRIVATE const UklB* r, uint32_t c, int32_t dc, int32_t l)
+{
+    int32_t low = 0;
+    uint32_t e = ukl_b_find(r, c, dc, l, &low);
+    if (e == UKL_B_NONE)
+        return UKL_B_NONE;
+    UklBWords w = ukl_b_span(r, e);
+    return w[1] + w[2] + (uint32_t)(l - low - 1);
 }
 
 // A span's stack of kinds (`UKL_B_KIND_BITS` each): its top `UKL_B_REG` in two registers (the top in `lo`'s low bits),
@@ -306,36 +333,79 @@ UKL_INLINE uint32_t ukl_b_at(UKL_PRIVATE const UklBStack* st, uint32_t k)
     return (uint32_t)w & ((1u << kb) - 1u);
 }
 
-// Span `s`'s walk in phase `ph`: its records' brackets in order, its opens' kinds on a stack, its anti-opens and
-// opens counted into `ao`. PUSH (its start depth `dc`, its pushes' places `sa`, `so`): each anti-open's kind and each
-// open's pushed, the closers below the root and the opens past the bound refused. CHECK: each anti-open's kind against
-// the open it meets (`ukl_b_find`). COUNT: a closer meeting another kind's open in the span refused.
-UKL_INLINE void ukl_b_walk(UKL_PRIVATE const UklB* r, uint32_t s, uint32_t ph, int32_t dc, uint32_t sa, uint32_t so, UKL_PRIVATE uint32_t* ao)
+// A span's kinds pushed, in order from its first record's place, gathered a word at a time: a word wholly the span's
+// a plain store; the words it shares with the spans beside it (its first and last) by atomics on its own bytes.
+typedef struct UklBOut {
+    UKL_GLOBAL uint32_t* kinds;
+    uint32_t word, v, set;
+} UklBOut;
+
+UKL_INLINE void ukl_b_flush(UKL_PRIVATE UklBOut* o)
+{
+    if (o->set == 0xffffffffu)
+        o->kinds[o->word] = o->v;
+    else if (o->set != 0u) {
+        ukl_atomic_and(&o->kinds[o->word], ~o->set);
+        ukl_atomic_or(&o->kinds[o->word], o->v);
+    }
+    o->set = 0u;
+    o->v = 0u;
+}
+UKL_INLINE void ukl_b_put(UKL_PRIVATE UklBOut* o, uint32_t place, uint32_t kind)
+{
+    if (place >> 2 != o->word) {
+        ukl_b_flush(o);
+        o->word = place >> 2;
+    }
+    o->v |= kind << (8u * (place & 3u));
+    o->set |= 255u << (8u * (place & 3u));
+}
+
+// Span `s`'s walk: its records' brackets in order, its opens' kinds on a stack. COUNT: its anti-opens, opens and peak
+// into `ao` (the peak: the most its depth goes above its start after an open), its kinds pushed from `first` (its
+// first record's place), a closer meeting another kind's open in the span refused. FIND (its start depth `dc`): its
+// anti-open `j` (none: `UKL_B_NONE`) and an open past the levels' bound refused.
+UKL_INLINE void ukl_b_walk(UKL_PRIVATE const UklB* r, uint32_t s, uint32_t ph, uint32_t first, int32_t dc, uint32_t j, UKL_PRIVATE uint32_t* ao)
 {
     UklBStack st;
     st.lo = 0u;
     st.hi = 0u;
     st.sp = 0u;
     uint32_t a = 0u, bad = UKL_B_NONE, room = UKL_B_M(r)[UKL_LEX_B_ROOM];
-    UKL_GLOBAL uint8_t* anti = ukl_b_anti(r);
-    UKL_GLOBAL uint8_t* opens = ukl_b_opens(r);
+    int32_t peak = UKL_B_NO_PEAK;
+    UklBOut out;
+    out.kinds = (UKL_GLOBAL uint32_t*)ukl_b_kinds(r);
+    out.word = first >> 2;
+    out.v = 0u;
+    out.set = 0u;
+    // The lane blocks' masks read two ahead, their bytes one ahead (16 of them, a block with records: read once, as the
+    // 5 aligned words that hold them), so a block's reads are in flight while the one before it is walked.
     uint32_t q0 = s * r->per, q1 = q0 + r->per < r->nw ? q0 + r->per : r->nw;
+    uint32_t mq = q0 < q1 ? r->mk[r->slots * q0] : 0u, mn = q0 + 1u < q1 ? r->mk[r->slots * (q0 + 1u)] : 0u;
+    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, n4 = 0u;
+#define UKL_B_WORDS(q, x0, x1, x2, x3, x4)                                                                          \
+    {                                                                                                              \
+        UKL_GLOBAL const uint8_t* b_ = r->src + r->off + r->lb * (q);                                              \
+        UKL_GLOBAL const uint32_t* lw_ = (UKL_GLOBAL const uint32_t*)(b_ - (uint32_t)((uint64_t)b_ & 3u));        \
+        x0 = lw_[0];                                                                                               \
+        x1 = lw_[1];                                                                                               \
+        x2 = lw_[2];                                                                                               \
+        x3 = lw_[3];                                                                                               \
+        x4 = lw_[4];                                                                                               \
+    }
+    if (r->lb == 16u && mq != 0u)
+        UKL_B_WORDS(q0, n0, n1, n2, n3, n4)
     for (uint32_t q = q0; q < q1; q++) {
-        uint32_t m = r->mk[r->slots * q];
+        uint32_t m = mq, w0 = n0, w1 = n1, w2 = n2, w3 = n3, w4 = n4;
+        mq = mn;
+        mn = q + 2u < q1 ? r->mk[r->slots * (q + 2u)] : 0u;
+        if (r->lb == 16u && mq != 0u)
+            UKL_B_WORDS(q + 1u, n0, n1, n2, n3, n4)
         if (m == 0u)
             continue;
-        // The lane block's bytes (16 of them: read once, as the 5 aligned words that hold them).
         uint32_t at = r->off + r->lb * q;
         UKL_GLOBAL const uint8_t* lb = r->src + at;
-        uint32_t o = (uint32_t)((uint64_t)lb & 3u), w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u, w4 = 0u;
-        if (r->lb == 16u) {
-            UKL_GLOBAL const uint32_t* lw = (UKL_GLOBAL const uint32_t*)(lb - o);
-            w0 = lw[0];
-            w1 = lw[1];
-            w2 = lw[2];
-            w3 = lw[3];
-            w4 = lw[4];
-        }
+        uint32_t o = (uint32_t)((uint64_t)lb & 3u);
         for (; m != 0u; m &= m - 1u) {
             uint32_t p = ukl_ctz32(m), pos = at + p;
             uint32_t code = UKL_B_BRACKET(r->lb == 16u ? ukl_w5_byte(w0, w1, w2, w3, w4, o + p) : (uint32_t)lb[p]);
@@ -343,35 +413,33 @@ UKL_INLINE void ukl_b_walk(UKL_PRIVATE const UklB* r, uint32_t s, uint32_t ph, i
                 continue;
             uint32_t kind = (code - 1u) >> 1;
             if (((code - 1u) & 1u) != 0u) {
-                if (ph == UKL_B_PH_PUSH && dc - (int32_t)a + (int32_t)st.sp + 1 > (int32_t)UKL_B_DEPTH)
-                    bad = bad < pos ? bad : pos;
                 ukl_b_push(&st, kind);
+                int32_t up = (int32_t)st.sp - (int32_t)a;
+                peak = up > peak ? up : peak;
+                if (ph == UKL_B_PH_FIND && dc + up > (int32_t)UKL_B_DEPTH)
+                    bad = bad < pos ? bad : pos;
             } else if (st.sp > 0u) {
                 if (ukl_b_pop(&st) != kind && ph == UKL_B_PH_COUNT)
                     bad = bad < pos ? bad : pos;
             } else {
-                // An anti-open: it closes the level `dc - a`.
-                int32_t l = dc - (int32_t)a;
-                if (ph == UKL_B_PH_PUSH) {
-                    if (l <= 0)
-                        bad = bad < pos ? bad : pos;
-                    if (sa + a < room)
-                        anti[sa + a] = (uint8_t)kind;
-                } else if (ph == UKL_B_PH_CHECK && l > 0) {
-                    uint32_t x = ukl_b_find(r, s, dc, l);
-                    if (x == UKL_B_NONE || x >= room || (uint32_t)opens[x] != kind)
-                        bad = bad < pos ? bad : pos;
-                }
+                if (ph == UKL_B_PH_COUNT && first + a < room)
+                    ukl_b_put(&out, first + a, kind);
+                if (ph == UKL_B_PH_FIND && a == j)
+                    bad = bad < pos ? bad : pos;
                 a++;
             }
         }
     }
-    if (ph == UKL_B_PH_PUSH)
+#undef UKL_B_WORDS
+    if (ph == UKL_B_PH_COUNT) {
         for (uint32_t k = 0u; k < st.sp; k++)
-            if (so + k < room)
-                opens[so + k] = (uint8_t)ukl_b_at(&st, k);
+            if (first + a + k < room)
+                ukl_b_put(&out, first + a + k, ukl_b_at(&st, k));
+        ukl_b_flush(&out);
+    }
     ao[0] = a;
     ao[1] = st.sp;
+    ao[2] = (uint32_t)peak;
     if (bad != UKL_B_NONE)
         ukl_b_refuse(r, bad);
 }
@@ -382,58 +450,82 @@ UKL_INLINE void ukl_b_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet
 {
     UklB r;
     ukl_b_file(&r, blk, meet, at);
-    UklLexPool m = UKL_B_M(&r);
+    UklBWords m = UKL_B_M(&r);
     if (j >= r.spans || m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u)
         return;
-    uint32_t c = j / UKL_SIMD_WIDTH, ao[2];
-    UklLexPool w = ukl_b_span(&r, j);
+    uint32_t c = j / UKL_SIMD_WIDTH;
+    UklBWords w = ukl_b_span(&r, j);
     if (ph == UKL_B_PH_COUNT) {
-        ukl_b_walk(&r, j, ph, 0, 0u, 0u, ao);
-        w[3] = ao[0];
-        w[4] = ao[1];
-        uint32_t s[4] = {ao[0], ao[1], ao[0], ao[1]};
+        uint32_t ao[3], first = ukl_b_first(&r, j);
+        ukl_b_walk(&r, j, ph, first, 0, UKL_B_NONE, ao);
+        w[1] = first;
+        w[2] = ao[0];
+        w[3] = ao[1];
+        w[4] = ao[2];
+        uint32_t s[2] = {ao[0], ao[1]};
         ukl_b_scan(s, sg __UKL_ARGS);
         if (sg == UKL_SIMD_WIDTH - 1u) {
-            UklLexPool leaf = ukl_b_node(&r, c);
-            for (uint32_t k = 0u; k < 4u; k++)
-                leaf[k] = s[k];
+            UklLexPool leaf = ukl_b_node_c(&r, c);
+            leaf[0] = s[0];
+            leaf[1] = s[1];
             ukl_b_up(&r, c);
         }
         return;
     }
-    // Past a refusal already found (COUNT's, at PUSH; any, at CHECK) a span has nothing to say: the first refusal is
-    // before it. (The last span says whether a level is open at the end.)
-    bool past = j + 1u != r.spans && m[UKL_LEX_B_BAD] < r.off + j * r.per * r.lb;
-    if (ph == UKL_B_PH_PUSH) {
-        // Its prefix: its chunk's (lane 0's walk of the tree, to every lane), then its group's spans' before it.
-        uint32_t p[4] = {0u, 0u, 0u, 0u};
-        if (sg == 0u)
-            ukl_b_path(&r, c, p);
-        uint32_t own0 = w[3], own1 = w[4];
-        uint32_t s[4] = {own0, own1, own0, own1};
-        ukl_b_scan(s, sg __UKL_ARGS);
-        uint32_t e[4];
-        for (uint32_t k = 0u; k < 4u; k++) {
-            p[k] = ukl_sg_shuffle(p[k], 0u __UKL_ARGS);
-            e[k] = ukl_sg_shuffle_up(s[k], 1u __UKL_ARGS);
-        }
-        if (sg != 0u)
-            ukl_b_then(p, e[0], e[1], e[2], e[3]);
-        // Its start depth (where a closer went below the root before it, that closer refused the file).
-        int32_t dc = (int32_t)p[1] - (int32_t)p[0];
-        w[0] = (uint32_t)dc;
-        w[1] = p[2];
-        w[2] = p[3];
-        if (!past)
-            ukl_b_walk(&r, j, ph, dc, p[2], p[3], ao);
-        // The last span: a level open at the end refuses the file there.
-        if (j + 1u == r.spans) {
-            ukl_b_then(p, own0, own1, own0, own1);
-            if (p[1] != 0u)
-                ukl_b_refuse(&r, r.n);
-        }
-        return;
+    // CHECK. Its prefix: its chunk's (lane 0's walk of the tree, to every lane), then its group's spans' before it.
+    uint32_t p[2] = {0u, 0u}, a = w[2], o = w[3];
+    if (sg == 0u)
+        ukl_b_path(&r, c, p);
+    uint32_t s[2] = {a, o};
+    ukl_b_scan(s, sg __UKL_ARGS);
+    uint32_t e0 = ukl_sg_shuffle_up(s[0], 1u __UKL_ARGS), e1 = ukl_sg_shuffle_up(s[1], 1u __UKL_ARGS);
+    p[0] = ukl_sg_shuffle(p[0], 0u __UKL_ARGS);
+    p[1] = ukl_sg_shuffle(p[1], 0u __UKL_ARGS);
+    if (sg != 0u)
+        ukl_b_then(p, e0, e1);
+    // Its start depth (where a closer went below the root before it, that closer refused the file).
+    int32_t dc = (int32_t)p[1] - (int32_t)p[0];
+    w[0] = (uint32_t)dc;
+    // The last span: a level open at the end refuses the file there.
+    if (j + 1u == r.spans) {
+        ukl_b_then(p, a, o);
+        if (p[1] != 0u)
+            ukl_b_refuse(&r, r.n);
     }
-    if (!past)
-        ukl_b_walk(&r, j, ph, (int32_t)w[0], w[1], w[2], ao);
+    // Past a refusal already found (COUNT's) a span has nothing to say: the first refusal is before it.
+    if (m[UKL_LEX_B_BAD] < r.off + j * r.per * r.lb)
+        return;
+    // Its anti-opens against the opens they meet (anti-open `k` closes level `dc - k`; from `dc` on, below the root),
+    // and its peak against the levels' bound. The levels a span opened, down to its low point, are its opens in order:
+    // a walk a span met, not a level.
+    UKL_GLOBAL const uint8_t* kinds = ukl_b_kinds(&r);
+    uint32_t first = w[1], room = m[UKL_LEX_B_ROOM], bad = UKL_B_NONE, x = UKL_B_NONE;
+    int32_t low = 0;
+    for (uint32_t k = 0u; k < a; k++) {
+        int32_t l = dc - (int32_t)k;
+        if (l <= 0) {
+            bad = k;
+            break;
+        }
+        if (x == UKL_B_NONE || l <= low) {
+            uint32_t e = ukl_b_find(&r, j, dc, l, &low);
+            if (e == UKL_B_NONE) {
+                bad = k;
+                break;
+            }
+            UklBWords we = ukl_b_span(&r, e);
+            x = we[1] + we[2] + (uint32_t)(l - low - 1);
+        } else
+            x--;
+        if (x >= room || first + k >= room || kinds[x] != kinds[first + k]) {
+            bad = k;
+            break;
+        }
+    }
+    int32_t peak = (int32_t)w[4];
+    bool deep = peak != UKL_B_NO_PEAK && dc + peak > (int32_t)UKL_B_DEPTH;
+    if (bad != UKL_B_NONE || deep) {
+        uint32_t ao[3];
+        ukl_b_walk(&r, j, UKL_B_PH_FIND, first, dc, bad, ao);
+    }
 }

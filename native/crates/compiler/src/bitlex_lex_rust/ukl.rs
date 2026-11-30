@@ -2398,12 +2398,28 @@ DEFINE_KERNEL2(tier2, {p}long,
         .iter()
         .find_map(|l| l.strip_prefix("pub const BRACKET_BITS: u32 = ").and_then(|r| r.strip_suffix(';')))
         .ok_or("as UKL: no BRACKET_BITS")?;
+    // A record's bracket by its first byte: where the grammar has few bracket bytes, compares on the byte (selects, no
+    // memory: a table's reads at different bytes in a SIMD group take turns); else the table.
+    let table: Vec<u32> = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("pub static BRACKET: [u8; 256] = [").and_then(|r| r.strip_suffix("];")))
+        .ok_or("as UKL: no BRACKET")?
+        .split(", ")
+        .map(|v| v.parse::<u32>().map_err(|e| format!("as UKL: BRACKET: {e}")))
+        .collect::<Result<_, _>>()?;
+    let brackets: Vec<(usize, u32)> = table.iter().copied().enumerate().filter(|&(_, c)| c != 0).collect();
+    let bracket = if brackets.len() <= 16 {
+        let chain: String = brackets.iter().map(|(b, c)| format!("b == {b:#04x}u ? {c}u : ")).collect();
+        format!("UKL_INLINE uint32_t {p}b_bracket(uint32_t b) {{ return {chain}0u; }}\n#define UKL_B_BRACKET(b) {p}b_bracket(b)")
+    } else {
+        format!("#define UKL_B_BRACKET(b) ((uint32_t){p}BRACKET[b])")
+    };
     let _ = write!(
         out,
         r#"
 // B, the brackets (`<ukl/brackets.h>`): a record's bracket by its first byte, a level kind's bits, the levels open at
 // most.
-#define UKL_B_BRACKET(b) ((uint32_t){p}BRACKET[b])
+{bracket}
 #define UKL_B_KIND_BITS {bits}u
 #define UKL_B_DEPTH {p}DEPTH
 #include <ukl/brackets.h>
