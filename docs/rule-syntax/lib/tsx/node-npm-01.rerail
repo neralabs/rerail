@@ -1,15 +1,14 @@
 // tsx/node-npm-01: what eslint-plugin-n's import rules read from the files on disk, written over the engine's
-// `file`, `dir_entry` and `file_line`: the file a module specifier resolves to, and which files npm publishes. For
-// n/no-missing-import, n/no-missing-require, n/no-unpublished-import, n/no-unpublished-require, n/no-unpublished-bin
-// and n/no-top-level-await. It was written while node-resolve.rerail's `spec_resolved` and node-package.rerail's
-// `npm_ignored` had no rows; they have them now (the phase node_resolve, ECMAScript's npm reader), and these rules
-// still read this library's own resolution, which their checks are of.
+// `file`, `dir_entry` and `file_line`: the file a relative or aliased module specifier resolves to, and which files
+// npm publishes. For n/no-unpublished-import, n/no-unpublished-require, n/no-unpublished-bin and n/no-top-level-await,
+// and the literal targets of n/no-missing-import and n/no-missing-require (npm01_lit). It was written while
+// node-resolve.rerail's `spec_resolved` and node-package.rerail's `npm_ignored` had no rows; they have them now (the
+// phase node_resolve, ECMAScript's npm reader). n/no-missing-* read node-resolve's spec_failed, the resolution the JSON
+// policies' importTarget reads; the others still read this library's own resolution, which their checks are of.
 //
 // What a rule gets from this library:
 //   npm01_resolved(n, file)     string n (node_target) resolves to file (from the root), as the plugin's resolver
 //                               finds it (below)
-//   npm01_failed(n)             resolution fails (the plugin's resolveError): no file, no installed package, not a
-//                               data: or http(s): import, and no Node built-in the resolver's fallback takes
 //   npm01_lit(n, x, style)      a number, boolean, null or regex literal is the first argument of require() or
 //                               import(), naming the module String() of it ("42"), which never resolves
 //   npm01_leaves_out(d, dir, rel)  npm leaves the file at rel (a path from dir) out of the package dir/package.json
@@ -18,8 +17,8 @@
 //   npm01_unpublished(n, style, msg)  the plugin's checkPublish (node-resolve's spec_unpublished, over the two above)
 //
 // Examples:
-//   n/no-missing-import       import "./util.js" in a .ts file:   resolves when util.ts exists (the .js -> .ts map)
-//   n/no-missing-require      require("./lib"):                   lib.js, lib.json, …, lib/package.json's main, lib/index.js
+//   npm01_resolved            import "./util.js" in a .ts file:   util.ts, where it exists (the .js -> .ts map)
+//   npm01_resolved            require("./lib"):                   lib.js, lib.json, …, lib/package.json's main, lib/index.js
 //   n/no-unpublished-require  package.json { "files": ["lib"] }:  src/a.js is not published; lib/a.js is
 //   n/no-unpublished-bin      .npmignore `bin/`:                  bin/cli.js is not published
 //   n/no-top-level-await      `await f()` in a file npm publishes
@@ -29,9 +28,7 @@
 // .node); for require() and package names, a folder's package.json `main`, then its `index`; in a TypeScript file the
 // tsconfig `paths` aliases and the extension map: `./a.js` is `./a.ts` only (with `jsx` react*: `./a.ts`, then
 // `./a.tsx`), `.cjs` `.cts`, `.mjs` `.mts`, `.jsx` `.tsx`; the file named with the JavaScript extension is not tried.
-// A package name resolves where `node_modules/<name>` is a folder in the importing file's folder or one above it, up
-// to the root; its subpath and `exports` are not read. A specifier that starts with `#` resolves where the nearest
-// package.json's `imports` maps it (under node, require or import, types, default) to a Node built-in or a file.
+// A package name and a `#name` are not resolved here: npm01_target names no file for them.
 // Not read: a tsconfig's `extends` for these two flags, a package's self-reference through `exports`, symlinks.
 //
 // What npm publishes is the plugin's getNpmignore: with a `files` list in package.json, the files it lists (entries as
@@ -81,13 +78,6 @@ npm01_ignore_line(d, "git", i, t) :- npm01_ignore_file(d, "git"), f = @join(d, "
 // npm01_tsc_line(d, t): a line of d/tsconfig.json.
 .decl npm01_tsc_line(d: symbol, t: symbol)
 npm01_tsc_line(d, t) :- npm01_dir(d), dir_entry(d, "tsconfig.json", 0), f = @join(d, "tsconfig.json"), file_line(f, _, t).
-
-// npm01_installed(d, m): d/node_modules has package m ("@scope/name" from its scope's folder).
-.decl npm01_installed(d: symbol, m: symbol)
-npm01_installed(d, m) :- npm01_dir(d), dir_entry(d, "node_modules", 1), x = @join(d, "node_modules"), dir_entry(x, m, _),
-    !prefix("@", m), !prefix(".", m).
-npm01_installed(d, cat(s, "/", m)) :- npm01_dir(d), dir_entry(d, "node_modules", 1), x = @join(d, "node_modules"),
-    dir_entry(x, s, 1), prefix("@", s), y = @join(x, s), dir_entry(y, m, _).
 
 // npm01_fdir(d): a folder on disk, one the walk enters. The walk takes every folder the repository walk (`file`)
 // does, so `file` adds nothing; read across files, it would carry each node into the cross-file part (decision 0677).
@@ -154,15 +144,12 @@ npm01_escapes(n) :- npm01_req(n, x, _, p), spec_kind(n, "relative"), d = @dir(p)
     (d = "", k = 0 ; d != "", k = strlen(d) - strlen(@replace_all(d, "/", "")) + 1),
     u = @replace_all(cat(x, "/"), "^(\\./)?((\\.\\./)*).*$", "${2}"), strlen(u) / 3 > k.
 // npm01_alias_rw(n, q, slash): in a TypeScript file, a `paths` key (its trailing `/*` trimmed) is n's name or the start
-// of it before a `/`: the name is that key's target, from the tsconfig's folder, and the rest. A matched alias is the
-// only way such a name resolves (npm01_alias_hit): node_modules is not tried.
+// of it before a `/`: the name is that key's target, from the tsconfig's folder, and the rest.
 .decl npm01_alias_rw(n: node, q: symbol, slash: number)
 npm01_alias_rw(n, q, s) :- npm01_req(n, x, _, p), !spec_kind(n, "relative"), npm01_ts(p), tsconfig_for(p, t),
     tsconfig_path(t, pat, to), k = @replace_all(pat, "[/\\\\*]+$", ""), k != "",
     (x = k, rest = "" ; prefix(cat(k, "/"), x), rest = substr(x, strlen(k), strlen(x) - strlen(k))),
     q = cat(@join(t, @replace_all(to, "[/\\\\*]+$", "")), rest), (suffix("/", x), s = 1 ; !suffix("/", x), s = 0).
-.decl npm01_alias_hit(n: node)
-npm01_alias_hit(n) :- npm01_alias_rw(n, _, _).
 
 // npm01_q(n, q, how): q is tried "fully" (an extension alias: q itself only), as a "file" (q, q with each try
 // extension, then as a folder) or as a "dir" (a folder only).
@@ -197,37 +184,8 @@ npm01_hit(n, f, r) :- npm01_cand(n, f, r), npm01_disk(f).
 .decl npm01_resolved(n: node, f: symbol)
 npm01_resolved(n, f) :- npm01_hit(n, f, r), r = min r2 : { npm01_hit(n, _, r2) }.
 
-// ---- what else counts as found ----------------------------------------------------------------------------------
-// npm01_anc(p, d): d is the folder of document p or one above it, up to the root "".
-.decl npm01_anc(p: symbol, d: symbol)
-npm01_anc(p, @dir(p)) :- npm01_req(_, _, _, p).
-npm01_anc(p, @dir(d)) :- npm01_anc(p, d), d != "".
-// An installed package: node_modules/<m> in a folder at or above the file. In a TypeScript file a subpath ending in
-// an aliased extension (`pkg/x.js`) is tried as `pkg/x.ts` only, which a published package does not ship.
-.decl npm01_installed_for(n: node)
-npm01_installed_for(n) :- npm01_req(n, _, _, p), spec_kind(n, "npm"), !npm01_alias_hit(n), spec_package(n, m),
-    npm01_anc(p, d), npm01_installed(d, m), !npm01_pkg_ext_stop(n).
-.decl npm01_pkg_ext_stop(n: node)
-npm01_pkg_ext_stop(n) :- npm01_req(n, x, _, p), spec_kind(n, "npm"), npm01_map(p, m), npm01_ext_alias(m, e, _, _), suffix(e, x).
-// `#name`: the nearest package.json's imports maps it to a built-in or to a file of the package.
-.decl npm01_imports_for(n: node)
-npm01_imports_for(n) :- npm01_imports_to(n, to, _), builtin_spec(to).
-npm01_imports_for(n) :- npm01_imports_to(n, to, pd), prefix("./", to), f = @join(pd, to), npm01_disk(f).
-// npm01_imports_to(n, to, pd): the imports map of pd/package.json, n's nearest, takes n's `#name` to `to`, under the
-// conditions of n's style (node and default always).
-.decl npm01_imports_to(n: node, to: symbol, pd: symbol)
-npm01_imports_to(n, to, pd) :- npm01_req(n, x, st, p), prefix("#", x), package_for(p, pd), package_field(pd, k, to),
-    (k = cat("imports/", x) ; (c = "node" ; c = "default" ; npm01_cond(st, c)), k = cat("imports/", x, "/", c)).
-.decl npm01_cond(style: symbol, c: symbol)
-npm01_cond("require", "require"). npm01_cond("import", "import"). npm01_cond("type", "import"). npm01_cond("type", "types").
-// The resolver's fallback: a Node built-in's name, or a path inside one (`fs/x`), resolves to nothing, not to an error.
-.decl npm01_builtin_path(n: node)
-npm01_builtin_path(n) :- npm01_req(n, x, _, _), match("(node:)?(?<b>[^/]+)/.*", x), node_builtin(b).
-
-.decl npm01_failed(n: node)
-npm01_failed(n) :- npm01_req(n, x, _, _), !npm01_resolved(n, _), !npm01_installed_for(n), !npm01_imports_for(n),
-    !builtin_spec(x), !npm01_builtin_path(n), !npm01_as_is(n).
-.decl npm01_as_is(n: node)  // a data: or http(s): import, whose name is its file
+// npm01_as_is(n): a data: or http(s): import, whose name is its file.
+.decl npm01_as_is(n: node)
 npm01_as_is(n) :- npm01_req(n, _, "import", _), (spec_kind(n, "data") ; spec_kind(n, "http")).
 
 // ---- what npm publishes -----------------------------------------------------------------------------------------

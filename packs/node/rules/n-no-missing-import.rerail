@@ -9,14 +9,15 @@
 //   import { a } from "nope"         reported when node_modules has no nope
 //   import fs from "node:fs"         not: a built-in
 // Options: allowModules (packages never reported), ignoreTypeImport (skip `import type`; `export type … from`
-// is still checked, as in the plugin). Resolution is node-npm-01.rerail's, over the files on disk (its header
-// says what it reads).
+// is still checked, as in the plugin). Resolution is native, as the JSON's importTarget is: node-resolve.rerail's
+// spec_failed, the plugin's resolver over the files on disk (a package's `exports`, `node_modules/x.js`, tsconfig
+// `extends` included).
 
-#include "tsx/node-npm-01.rerail"   // npm01_failed; node-resolve's node_target, builtin_spec, spec_allowed, spec_type_skipped
+#include "tsx/node-npm-01.rerail"   // npm01_lit; node-resolve's node_target, spec_failed, builtin_spec, spec_allowed, spec_type_skipped
 
 .violation missing_import(at: node) code "n/no-missing-import"
     "This module cannot be resolved: no installed package or file in the repository provides it."
     suppress eslint "n/no-missing-import"
-missing_import(n) :- node_target(n, x, st), st != "require", !builtin_spec(x), npm01_failed(n), !spec_allowed(n),
+missing_import(n) :- node_target(n, x, st), st != "require", !builtin_spec(x), spec_failed(n), !spec_allowed(n),
     !spec_type_skipped(n).
 missing_import(n) :- npm01_lit(n, x, "import"), !allow_module(x).
