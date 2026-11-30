@@ -296,9 +296,11 @@ fn a_subtrees_form_gives_every_root_whatever_its_ids_order() {
     assert_eq!(ruled.iter().filter(|r| r[1] == "type").count(), 10, "{ruled:?}");
 }
 
-/// `start(n, s)`, python/scopes' `wstart`, over its rules' own inputs: a name's nearest scope or comprehension, a
-/// parameter's default or annotation started outside its definition, a comprehension's first iterable outside it,
-/// and (standing in for a string annotation's names) each name in a call `g(...)` started at the module.
+/// `start(n, s)`, python/scopes' `wstart`, over its rules' own inputs: the tape's starts (`start_tape`, `wstart_tape`,
+/// the form's), a name's nearest scope or comprehension, a parameter's default or annotation started outside its
+/// definition, a comprehension's first iterable outside it; and beside them (standing in for a string annotation's
+/// names, a rule of `start`'s, as the library's is in a recursion a form is not) each name in a call `g(...)` started
+/// at the module.
 const STARTS: &str = r#"#include "core.rerail"
 .decl scope(kind: symbol)
 scope("module"). scope("function_definition"). scope("class_definition"). scope("lambda").
@@ -323,11 +325,14 @@ in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), comp_scope(k), kind
 hosted(n, c) :- kind(c, "call"), field(c, "function", g), text(g, "g"), within(n, c), kind(n, "identifier").
 .decl starts_at(h: node, s: node)
 starts_at(c, m) :- kind(c, "call"), field(c, "function", g), text(g, "g"), kind(m, "module"), docof(c, d), docof(m, d).
+.decl start_tape(n: node, s: node)
+.layout start_tape key(n)
+start_tape(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k), !def_outside(n, _).
+start_tape(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
+start_tape(n, s) :- def_outside(n, f), nearest(f, s, lscope).
+start_tape(n, s) :- in_first_iter(n, c), nearest(c, s, lscope).
 .decl start(n: node, s: node)
-start(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k), !def_outside(n, _).
-start(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
-start(n, s) :- def_outside(n, f), nearest(f, s, lscope).
-start(n, s) :- in_first_iter(n, c), nearest(c, s, lscope).
+start(n, s) :- start_tape(n, s).
 start(n, s) :- nameref(n, _), hosted(n, h), starts_at(h, s).
 .decl starts(b: number, x: symbol, sb: number, k: symbol)
 starts(b, x, sb, k) :- start(n, s), node(_, n, _, b, _), text(n, x), node(_, s, k, sb, _).
@@ -344,7 +349,7 @@ fn a_walk_starts_form_gives_its_rules_rows() {
         std::fs::write(dir.join("c.py"), text).unwrap();
         rows(program, &dir, "starts")
     };
-    let form = ".form start python.wstart reads nameref def_outside in_first_iter hosted starts_at args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression\n";
+    let form = ".form start_tape python.wstart reads nameref def_outside in_first_iter args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression\n";
     let formed = run(&format!("{STARTS}{form}"), "wstart");
     let ruled = run(STARTS, "wstart-rules");
     assert_eq!(formed, ruled);
@@ -370,9 +375,10 @@ clss(b, x) :- cls(n, x, _), node(_, n, _, b, _).
 .output walks, clss
 "#;
 
-/// A form's keyed relation read beside one driver by two readers is made by its form, never forked into its readers:
-/// the form's one rule only orders it, and forked, it held nothing (`pn_wstart`: `walk` and `cls_read` read none, and
-/// the Django pack's `py_names` asked nothing). Its readers' rows are its rules', and the rules alone are forked.
+/// A form's keyed relation read beside one driver is made by its form, never forked into its readers: the form's one
+/// rule only orders it, and forked, it held nothing (`pn_wstart`: `walk` and `cls_read` read none, and the Django
+/// pack's `py_names` asked nothing). Its readers' rows are its rules', and the rules alone are forked: `start`'s own
+/// (the form's rows and the annotations' stand-in) may be, and `start_tape` where rules make it.
 #[test]
 fn a_forms_keyed_relation_is_not_forked_into_its_readers() {
     let text = "class C:\n    y = [a for a in xs if a]\n    def m(self, k=d) -> R:\n        return w\nz = g(p)\n";
@@ -387,13 +393,13 @@ fn a_forms_keyed_relation_is_not_forked_into_its_readers() {
         crate::code_rule_dsl::logic::profile::set(false);
         (got, decided(&prof, "one pass a name"))
     };
-    let form = ".form start python.wstart reads nameref def_outside in_first_iter hosted starts_at args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression\n";
+    let form = ".form start_tape python.wstart reads nameref def_outside in_first_iter args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression\n";
     // `starts`, read beside `node`, would be a second driver: no fork of the rules' `start` either.
     let rules = STARTS.split_once(".decl starts(").expect("STARTS' output").0;
     let (formed, formed_forks) = run(&format!("{rules}{START_READERS}{form}"), "wstart-keyed");
     let (ruled, ruled_forks) = run(&format!("{rules}{START_READERS}"), "wstart-keyed-rules");
     assert!(ruled_forks.iter().any(|l| l.contains("start")), "the rules' start is forked: {ruled_forks:?}");
-    assert!(!formed_forks.iter().any(|l| l.contains("start")), "the form's start is not: {formed_forks:?}");
+    assert!(!formed_forks.iter().any(|l| l.contains("start_tape")), "the form's start_tape is not: {formed_forks:?}");
     assert_eq!(formed, ruled);
     assert!(formed.0.iter().any(|r| r[1] == "xs" && r[3] == "class_definition"), "{formed:?}");
     assert!(formed.1.iter().any(|r| r[1] == "y"), "{formed:?}");

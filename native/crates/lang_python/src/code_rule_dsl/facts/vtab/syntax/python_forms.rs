@@ -92,11 +92,12 @@ impl Form for InLiteral {
     }
 }
 
-/// `python.wstart SCOPE… / COMP… reads nameref def_outside in_first_iter host_node ann_start`: `r(n, s)`, where the
-/// lookup of name `n` starts (python/scopes' `wstart`): its nearest scope or comprehension (`lscope`, a strict
-/// ancestor of a SCOPE or COMP kind), except that a name `def_outside(n, f)` holds starts at f's, one
-/// `in_first_iter(n, c)` holds at c's, and a string annotation's name at its host's `ann_start`. Made whole: one pass
-/// down each tape, each node's nearest scope carried from its parent's (the pass's scratch).
+/// `python.wstart SCOPE… / COMP… reads nameref def_outside in_first_iter`: `r(n, s)`, where the lookup of name `n`
+/// starts on its tape (python/scopes' `wstart_tape`): its nearest scope or comprehension (`lscope`, a strict ancestor
+/// of a SCOPE or COMP kind), except that a name `def_outside(n, f)` holds starts at f's, and one `in_first_iter(n, c)`
+/// holds at c's. Made whole: one pass down each tape, each node's nearest scope carried from its parent's (the pass's
+/// scratch). A string annotation's names start at their host's `ann_start`, a rule of `wstart`'s beside the form's
+/// rows: which strings are annotations is read through names, a recursion a form, made once, is not in.
 pub struct WalkStart;
 
 impl Form for WalkStart {
@@ -104,7 +105,7 @@ impl Form for WalkStart {
         "python.wstart"
     }
     fn version(&self) -> u32 {
-        1
+        2
     }
     fn columns(&self) -> &'static [&'static str] {
         &["node", "node"]
@@ -116,8 +117,8 @@ impl Form for WalkStart {
         let Some(cut) = call.args.iter().position(|a| *a == "/") else {
             return Err("python.wstart takes the scopes' kinds, `/`, then the comprehensions'".into());
         };
-        let [nameref, def_outside, in_first_iter, host_node, ann_start] = call.reads else {
-            return Err("python.wstart reads nameref, def_outside, in_first_iter, host_node and ann_start".into());
+        let [nameref, def_outside, in_first_iter] = call.reads else {
+            return Err("python.wstart reads nameref, def_outside and in_first_iter".into());
         };
         let (mut scope, mut comp) = (KindSet::new(&call.args[..cut]), KindSet::new(&call.args[cut + 1..]));
         let pairs = |r: &std::sync::Arc<dyn crate::code_rule_dsl::facts::vtab::Source>| -> Vec<(i64, i64)> {
@@ -129,19 +130,11 @@ impl Form for WalkStart {
         let mut names: Vec<i64> = (0..nameref.len()).map(|i| nameref.value(i, 0)).collect();
         names.sort_unstable();
         names.dedup();
-        let (outside, first, hosts, starts) = (pairs(def_outside), pairs(in_first_iter), pairs(host_node), pairs(ann_start));
+        let (outside, first) = (pairs(def_outside), pairs(in_first_iter));
         let of = |v: &[(i64, i64)], n: i64| {
             let at = v.partition_point(|&(a, _)| a < n);
             v[at..].iter().take_while(move |&&(a, _)| a == n).map(|&(_, b)| b).collect::<Vec<i64>>()
         };
-        // A string annotation's name starts where its host's string does: no tape read.
-        for &n in &names {
-            for h in of(&hosts, n) {
-                for t in of(&starts, h) {
-                    out.push(&[n, t]);
-                }
-            }
-        }
         // Each document's rows of def_outside and in_first_iter, their second node's nearest scope asked.
         // Each document's run of the names (`doc_runs`: a node cell names its document by its base, decision 0724 §9).
         let mut runs: Vec<Option<std::ops::Range<usize>>> = vec![None; call.batch.docs.len()];
