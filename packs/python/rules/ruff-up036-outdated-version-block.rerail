@@ -11,7 +11,8 @@
 //   - v a tuple of ints, under <, <=, > or >=. It settles the test when it is below the minimum: a 2.x,
 //     a bare `(3,)`, or a lower minor (`(3, 9)`, `(3, 9, 5)`). At the minimum itself, `(3, 10)` or `(3, 10, 0)`,
 //     it settles only `<` (always false) and `>=` (always true): `> (3, 10)` holds on 3.10.1.
-//   A tuple with an element over 255, or an int over 255 under == or !=, is an invalid specifier instead.
+//   A tuple element over 255 that Ruff reads, or an int over 255 under == or !=, is an invalid specifier instead.
+//   Ruff reads the major, then, for a major 3, the minor and the micro: `(2, 1000)` is outdated, `(4, 1000)` nothing.
 // The minimum is the `python-minor-version` option (3.N), else the target version (python/upgrade).
 //   if sys.version_info >= (3, 9): ...       ← UP036 "outdated"
 //   if sys.version_info > (3, 10): ...       not reported
@@ -56,7 +57,8 @@ part(v, i, to_number(x)) :- kind(v, "tuple"), child(v, e, i), unparen(e, e1), ki
 int_tuple(v, k) :- kind(v, "tuple"), k = count : { child(v, e, _), !kind(e, "comment") }, k = count : { part(v, _, _) },
     k > 0.
 .decl invalid(v: node)
-invalid(v) :- int_tuple(v, _), part(v, _, n), n > 255.
+invalid(v) :- int_tuple(v, _), part(v, 0, n), n > 255.
+invalid(v) :- int_tuple(v, _), part(v, 0, 3), part(v, i, n), (i = 1 ; i = 2), n > 255.
 // settled(v, how): tuple v is "below" the minimum 3.m, or "at" it.
 .decl settled(v: node, how: symbol)
 settled(v, "below") :- int_tuple(v, _), part(v, 0, n), n < 3.

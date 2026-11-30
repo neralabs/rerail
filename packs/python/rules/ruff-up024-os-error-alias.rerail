@@ -17,6 +17,8 @@
 #include "python/upgrade-imports.rerail"
 //   exc_site(e, how), handler_tuple(t, e), up_qual(e, q)        (python/upgrade-imports)
 //   builtin_at(e, x)                                         (python/upgrade)
+#include "python/python-10.rerail"
+//   str_sym(e, q): a name in a string Ruff reads as a type (`-> "list[socket.error()]"`), which sym_at does not resolve
 
 .violation UP024(at: node) code "UP024"
     "Replace `{at}` with the builtin `OSError`; since Python 3.3 it is the same class. Leave it only if `OSError` is rebound to something else in this scope."
@@ -35,6 +37,7 @@ bare_tuple(t, e) :- kind(x, "except_clause"), count : { field(x, "value", _) } >
 .decl os_alias(e: node)
 os_alias(e) :- builtin_at(e, x), old_name(x).
 os_alias(e) :- up_qual(e, q), split_dot(q, m, "error"), error_module(m).
+os_alias(e) :- str_sym(e, q), split_dot(q, m, "error"), error_module(m).
 .decl old_name(x: symbol)
 // WindowsError is a builtin on Windows only; Ruff (and python/names) count it as one everywhere.
 old_name("EnvironmentError"). old_name("IOError"). old_name("WindowsError").

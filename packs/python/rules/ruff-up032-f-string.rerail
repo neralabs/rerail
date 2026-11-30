@@ -5,9 +5,10 @@
 .scope include "**/*"
 
 // Ruff UP032 (pyupgrade): `"…".format(…)` on a str literal that Ruff can rewrite as an f-string. Every field
-// must find its argument (`{}` the next positional one, `{0}` by index, `{x}` by keyword; unused ones may be
-// dropped), and there may be no nested field in a spec and no `{}` mixed with `{0}`. Ruff looks at every
-// argument, used or not, parentheses off: none may be `*args` or `**kwargs`, hold a quote character (it could
+// must find its argument (`{}` the next positional one, counting only `{}`s, `{0}` by index, `{x}` by keyword;
+// unused ones may be dropped), and there may be no nested field in a spec. `{}` mixed with `{0}` (a ValueError at
+// run time) is converted all the same, as Ruff does: `"{} {1}".format(a, b)` becomes `f"{a} {b}"`. Ruff looks at
+// every argument, used or not, parentheses off: none may be `*args` or `**kwargs`, hold a quote character (it could
 // not go inside `{…}` before Python 3.12) or span lines, and there must be at least one. One used by two fields
 // of the same piece of the literal (Ruff converts adjacent literals one by one) is evaluated once today, so it
 // must be free of effects (a call, await, yield, subscript, comprehension, or an
@@ -30,7 +31,7 @@
 .violation UP032(at: node) code "UP032"
     "Replace this `.format()` call with an f-string, putting each argument inside its `{{}}` placeholder; keep `.format()` when the string is passed to a translation function."
     suppress ruff "UP032"
-UP032(c) :- brace_ok(c), !brace_nested(c, _, _, _, _, _), !mixed(c), up_args_ok(c),
+UP032(c) :- brace_ok(c), !brace_nested(c, _, _, _, _, _), up_args_ok(c),
     count : { brace_name(c, k, _, _), !refers(c, k, _) } = 0, !split_field(c),
     count : { refers(c, k1, e), refers(c, k2, e), k1 != k2, same_piece(c, k1, k2), effect(e) } = 0,
     !translated(c).
@@ -59,8 +60,6 @@ refers(c, k, e) :- brace_arg(c, k, ""), r = count : { brace_arg(c, k2, ""), k2 <
     call_pos(c, r, e).
 refers(c, k, e) :- brace_arg(c, k, a), match("[0-9]+", a), call_pos(c, to_number(a), e).
 refers(c, k, e) :- brace_arg(c, k, x), x != "", !match("[0-9]+", x), call_kwarg(c, x, e).
-.decl mixed(c: node)  // `{}` and `{0}` together: a ValueError
-mixed(c) :- brace_arg(c, _, ""), brace_arg(c, _, a), match("[0-9]+", a).
 // split_field(c): a piece of c's adjacent literals has unbalanced braces (`'{' '0}'`): Ruff converts each piece
 // on its own, so a field across two pieces stops it.
 .decl split_field(c: node)

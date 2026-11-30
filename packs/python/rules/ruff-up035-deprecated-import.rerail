@@ -8,16 +8,29 @@
 // has it there: the ABCs from collections (and typing) to collections.abc, typing_extensions' backports to
 // typing, types, warnings or collections.abc, mypy_extensions to typing, typing.io and typing.re to typing and
 // re, pipes.quote to shlex, backports.strenum to enum. The table, one row per name, is generated from the JSON
-// (ruff-up035-deprecated-import.moves.rerail). The statement is reported, once.
+// (ruff-up035-deprecated-import.moves.rerail). As Ruff does, the statement is reported once per new home: the
+// clauses of one move that differ only in the version they start at (`typing-to-collections-abc` and its `-310`,
+// for Callable) are one finding. A deprecated alias whose message names it (`typing.List`) is reported once per
+// name, a name imported twice twice.
 //   from collections import Mapping                  ← UP035: collections.abc
 //   from typing_extensions import Literal            ← UP035 from 3.10 (typing has it)
 //   from typing_extensions import override           not reported below 3.12
+//   from typing import Callable, Sequence, List      ← UP035 twice: collections.abc, and `typing.List`
 #include "python/upgrade-imports.rerail"
 //   from_stmt(i, m), from_name(i, a, x, l)       (python/upgrade-imports); target_minor(t) (python/upgrade)
 #include "lib/ruff-up035-deprecated-import.moves.rerail"
 //   moved(m, x, clause), move_says(clause, lo, hi, msg)
 
-.violation UP035(at: node, msg: symbol) code "UP035" "{msg}"
+.violation UP035(at: node, key: node, msg: symbol) code "UP035" "{msg}"
     suppress ruff "UP035"
-UP035(i, msg) :- from_stmt(i, m), from_name(i, _, x, _), moved(m, x, c), move_says(c, lo, hi, s),
-    target_minor(t), lo <= t, t <= hi, msg = @replace_all(@replace_all(s, "\\$NAME", x), "\\$LOWER", @lower(x)).
+UP035(i, k, msg) :- up035_hit(i, a, x, c, g), move_says(c, _, _, s),
+    (contains("$NAME", s), k = a ; !contains("$NAME", s), k = i, !up035_later(i, c, g)),
+    msg = @replace_all(@replace_all(s, "\\$NAME", x), "\\$LOWER", @lower(x)).
+// up035_hit(i, a, x, c, g): statement i imports x (alias a) that clause c, of move g, reports at the target.
+.decl up035_hit(i: node, a: node, x: symbol, c: symbol, g: symbol)
+up035_hit(i, a, x, c, g) :- from_stmt(i, m), from_name(i, a, x, _), moved(m, x, c), move_says(c, lo, hi, _),
+    target_minor(t), lo <= t, t <= hi, match("(?<g>.*?)(?:-[0-9]+)?", c).
+// up035_later(i, c, g): another clause of move g in statement i starts at no version (its id is shorter): its
+// message speaks for the move.
+.decl up035_later(i: node, c: symbol, g: symbol)
+up035_later(i, c, g) :- up035_hit(i, _, _, c, g), up035_hit(i, _, _, c2, g), strlen(c2) < strlen(c).
