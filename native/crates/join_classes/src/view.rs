@@ -1,6 +1,6 @@
 //! A view's parts (`node`, `child`, `field` and the rest, read in place, and the `has` axis): a view's rows lie in its
-//! batch's documents, so its matches are found through the program's own reads (`StageReader`: its index, a parent's
-//! children, a node's own row, a walk of the tape) and its tests are the reader's. What a part adds is the chunked
+//! batch's documents, so its matches are found through its site's reader (`Site::View`: setfix's, its index, a
+//! parent's children, a node's own row, a walk of the tape) and its tests are the reader's. What a part adds is the chunked
 //! work after: each match's columns read once into a table, its row program a batch at a time, its rows out a column
 //! at a time (`parts::kept`, `parts::give`).
 
@@ -8,16 +8,6 @@ use crate::chunk::{CHUNK, Chunk, WORDS};
 use crate::parts::{Distinct, Flat, Lookups, Program, Site, Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
-use rerail_ukl_rust::join_program::{Stage, StageReader};
-
-/// A stage as the device bound it to what it reads: its record (its relation's descriptor, its `v_*` fields set) and
-/// the blocks its relation lies in.
-#[derive(Clone, Copy)]
-pub struct BoundStage<'a> {
-    pub stage: &'a Stage,
-    pub r: *const u8,
-    pub rf: *const u8,
-}
 
 /// A view's rows as a site reads them (a view part's reader, `Site::View`): a binding's matches of its keys, a scan's
 /// rows of constant keys, each match's columns. The reader checks every key and test: its matches are the view's.
@@ -48,26 +38,21 @@ pub trait ViewRead {
     unsafe fn exists(&self, kv: &[i64; 8]) -> bool;
 }
 
-impl ViewRead for StageReader<'_> {
-    #[inline(always)]
-    unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
-        // SAFETY: as this function's.
-        unsafe { StageReader::each(self, kv, f) }
+/// No view: a site that reads none (`Program`, a relation in its block).
+pub enum NoView {}
+
+impl ViewRead for NoView {
+    unsafe fn each(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
+        match *self {}
     }
-    #[inline(always)]
-    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
-        // SAFETY: as this function's.
-        unsafe { StageReader::scan(self, kv, f) }
+    unsafe fn scan(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
+        match *self {}
     }
-    #[inline(always)]
-    unsafe fn get(&self, r: u32, col: u32) -> i64 {
-        // SAFETY: as this function's.
-        unsafe { StageReader::get(self, r, col) }
+    unsafe fn get(&self, _: u32, _: u32) -> i64 {
+        match *self {}
     }
-    #[inline(always)]
-    unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
-        // SAFETY: as this function's.
-        unsafe { StageReader::exists(self, kv) }
+    unsafe fn exists(&self, _: &[i64; 8]) -> bool {
+        match *self {}
     }
 }
 
@@ -94,19 +79,6 @@ pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
     /// A scan's rows to read, in place of its reader's scan of them (`scan_rows`, a window of them): a run under a
     /// budget, a chunk of them at a time.
     pub rows: core::cell::RefCell<Option<Vec<u32>>>,
-}
-
-impl<'a, const S: usize> ViewSetup<'a, S, Program> {
-    /// A part of view `v`, its keys `keys` (in its record's order), the view's columns `cols` and its program `prog`
-    /// over them (its tests dropped: the reader's), its rows carrying `carry`.
-    ///
-    /// # Safety
-    ///
-    /// `v`'s view and blocks are live while it is (`StageReader::new`).
-    pub unsafe fn new(v: BoundStage<'a>, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize>) -> Self {
-        // SAFETY: as this function's.
-        ViewSetup::over(unsafe { StageReader::new(v.stage, v.r, v.rf) }, keys, cols, prog, carry)
-    }
 }
 
 impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
@@ -373,12 +345,10 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
 }
 
 /// A node's text whole (`row_text`'s op 4, function 10, of operand kind 4: `rr_node_text_any`'s), read where its
-/// document's source lies, nothing copied where the site lends it: through the stage's node view
-/// (`join_program::node_text`) or the site's own reader (`NodeSrc::Read`: setfix's node source, as its walk reads it).
-/// Each live row's node (slot `from`) its text's value in slot `to`: its place in the run's book (`Texts`), one value a
-/// content (decision 0659); or, `found`, the atom the text is, no row where none is (the walk's `PROBE_OUT`). A node
-/// the source does not hold is no row: counted `unheld` through a stage (its stratum is then the host's, as the
-/// program's flag makes it), dropped through a site's reader (the walk's function of no value).
+/// document's source lies, nothing copied where the site lends it, by the site's own reader (setfix's node source, as
+/// its walk reads it). Each live row's node (slot `from`) its text's value in slot `to`: its place in the run's book
+/// (`Texts`), one value a content (decision 0659); or, `found`, the atom the text is, no row where none is (the walk's
+/// `PROBE_OUT`). A node the source does not hold is no row (the walk's function of no value).
 pub struct NodeText;
 
 /// A node's text as its site reads it: lent from where it lies, or made (a source that has it only as a value).
@@ -387,16 +357,9 @@ pub enum NodeBytes<'a> {
     Made(Vec<u8>),
 }
 
-/// Where a `NodeText` reads its nodes' texts.
-pub enum NodeSrc<'a> {
-    /// The stage's node view, as the join program binds it.
-    Stage(&'a Stage),
-    /// The site's reader of a node's text.
-    Read(Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>),
-}
-
 pub struct NodeTextSetup<'a> {
-    src: NodeSrc<'a>,
+    /// The site's reader of a node's text.
+    read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>,
     from: usize,
     /// Its node a constant (a slot the walk presets), in place of slot `from`'s.
     node: Option<i64>,
@@ -406,18 +369,12 @@ pub struct NodeTextSetup<'a> {
     found: Option<(*const u8, fn(&[u8]) -> u64)>,
     /// Each node's value once found (none: no row).
     by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>>>,
-    pub unheld: core::cell::Cell<u64>,
 }
 
 impl<'a> NodeTextSetup<'a> {
-    /// A node's text of slot `from` into `to`, through view `v`'s record, its values in `book`.
-    pub fn new(v: BoundStage<'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { src: NodeSrc::Stage(v.stage), from, node: None, to, book, found: None, by_node: Default::default(), unheld: Default::default() }
-    }
-
     /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
     pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { src: NodeSrc::Read(read), from, node: None, to, book, found: None, by_node: Default::default(), unheld: Default::default() }
+        NodeTextSetup { read, from, node: None, to, book, found: None, by_node: Default::default() }
     }
 
     /// Its node constant `node`, not a slot's.
@@ -451,25 +408,18 @@ impl<'a> NodeTextSetup<'a> {
         })
     }
 
-    /// Its node's value; `Err` where the source does not hold the node.
-    fn value(&self, node: i64) -> Result<Option<i64>, ()> {
+    /// Its node's value: none where the source holds no text of it.
+    fn value(&self, node: i64) -> Option<i64> {
         if let Some(&v) = self.by_node.borrow().get(&node) {
-            return Ok(v);
+            return v;
         }
-        let v = match &self.src {
-            // SAFETY: the stage's node view is live while its run is (`BoundStage`), and the book is read no longer.
-            NodeSrc::Stage(stage) => match unsafe { rerail_ukl_rust::join_program::node_text(stage, node) } {
-                Some(b) => self.of_bytes(b, true),
-                None => return Err(()),
-            },
-            NodeSrc::Read(read) => match read(node) {
-                Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
-                Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
-                None => None,
-            },
+        let v = match (self.read)(node) {
+            Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
+            Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
+            None => None,
         };
         self.by_node.borrow_mut().insert(node, v);
-        Ok(v)
+        v
     }
 }
 
@@ -482,12 +432,8 @@ impl<const S: usize> Step<S> for NodeText {
         for &r in &at[..n] {
             let r = r as usize;
             match s.value(s.node.unwrap_or(c.cols[s.from][r])) {
-                Ok(Some(v)) => c.cols[s.to][r] = v,
-                Ok(None) => c.live[r / 64] &= !(1 << (r % 64)),
-                Err(()) => {
-                    s.unheld.set(s.unheld.get() + 1);
-                    c.live[r / 64] &= !(1 << (r % 64));
-                }
+                Some(v) => c.cols[s.to][r] = v,
+                None => c.live[r / 64] &= !(1 << (r % 64)),
             }
         }
         next(c);
@@ -520,24 +466,6 @@ pub struct WitnessSetup<'a, D: Site = Program> {
     reads: Vec<Val>,
     kvs: core::cell::RefCell<Vec<i64>>,
     distinct: core::cell::RefCell<Distinct>,
-}
-
-impl<'a> WitnessSetup<'a> {
-    /// A witness of `main` by `keys`, its probes each `(stage, keys, anti)`.
-    ///
-    /// # Safety
-    ///
-    /// Their records' relations and views are live while it is (`StageReader::new`).
-    pub unsafe fn new(main: BoundStage<'a>, keys: Vec<Val>, probes: Vec<(BoundStage<'a>, Vec<WKey>, bool)>) -> Self {
-        // SAFETY: as this function's.
-        unsafe {
-            WitnessSetup::over(
-                StageReader::new(main.stage, main.r, main.rf),
-                keys,
-                probes.into_iter().map(|(b, k, anti)| (StageReader::new(b.stage, b.r, b.rf), k, anti)).collect(),
-            )
-        }
-    }
 }
 
 impl<'a, D: Site> WitnessSetup<'a, D> {

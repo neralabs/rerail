@@ -526,7 +526,7 @@ impl Block {
     /// only when the block has outgrown it).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn device_buffer(&self, device: &rerail_device::device::Device) -> Result<rerail_device::device::Buffer, String> {
-        // The host's (a CPU device, `rerail_accel::gpu::shared::host_layer`): its whole reservation by its address,
+        // A CPU device's: its whole reservation by its address,
         // which it never outgrows, its used pages committed
         // (decision 0353: the block's own bytes, read in place).
         if device.is_cpu() && !self.backing.as_ref().and_then(|b| b.buffer()).is_some_and(|b| matches!(b, rerail_device::device::Buffer::Cpu(_))) {

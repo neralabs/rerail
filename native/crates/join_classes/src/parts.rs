@@ -649,7 +649,7 @@ impl Site for Program {
     type Rows<'a> = &'a Relation;
     type Probed<'a> = InPlace<'a>;
     type Sink<'a> = Out;
-    type View<'a> = rerail_ukl_rust::join_program::StageReader<'a>;
+    type View<'a> = crate::view::NoView;
 }
 
 /// A relation's hashed index read where it lies, as the program's stage reads it: a key's bucket by its hash

@@ -42,3 +42,15 @@ the CPU (8.7 s against 10.3 s process CPU).
 3. The GPU classes' design, as a page: the block layouts a kernel reads in place, the indexes it probes, where its
    rows go, launches per stratum.
 4. The GPU classes built; the Metal join program removed.
+
+## Progress
+
+- Step 1 (2026-11-30): setfix's classes are on by default at its site; the CPU binding never places a stratum on a
+  device program; whole-key probes of a key a column read the relation's sorted hash (`Form::Hashed`).
+- Step 2 (2026-11-30): `rerail_ukl_rust::join_program` is deleted, with its class items, the Metal class jobs
+  (`class_item`, `ClassRecord`, `PK_CLASS_*`), `join_classes::item`, the host layer (`shared::on_host`,
+  `host_layer`, the inline CPU queue, `host_program_with`) and the switches `RERAIL_CPU_JOINS`,
+  `RERAIL_CLASS_ITEM`, `RERAIL_JOIN_CLASSES`. The CPU device refuses the join program
+  (`metal_join::available` is false on it). The join lab keeps the Metal and scalar engines and the generator; the
+  program's record layout it reads is its own (`join_lab::layout`) until step 4.
+- Step 3 (2026-11-30): the GPU classes' design, as a page ("GPU Join Classes").

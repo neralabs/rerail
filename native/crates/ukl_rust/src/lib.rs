@@ -8,19 +8,12 @@
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
-pub mod join_program;
 pub mod lanes;
 mod sources;
 #[cfg(test)]
 mod sort_merge_spike;
 
 pub use sources::*;
-
-/// The digests of `join_stages.uglykl` as the join program (`JOIN_PROGRAM`, decisions 0603, 0674) for views of format
-/// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipe`): `join_run`, written by hand
-/// (`join_program`), which reads the views' format as the compiled reads do, so one Rust for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
-/// the source.
-pub const JOIN_PROGRAM: [u64; 3] = [0x8a1e957eb06a8f0f, 0x60b9e42a694ade7d, 0x9231ed8639031286];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.
@@ -64,9 +57,9 @@ pub fn digest(text: &str, defines: &[(&str, &str)]) -> u64 {
     h
 }
 
-/// The join program's kernel (decision 0674: its chain's driver): on the CPU it runs only as its SIMD Rust
-/// (`join_program::join_run`), never its UKL's build, until the user says otherwise. Every other kernel runs its Rust
-/// where it has it, else its UKL.
+/// The join program's kernel (decision 0674: its chain's driver), which never runs on the CPU: its Rust was deleted
+/// (decision 0724, setfix's classes are the CPU's joins), and its UKL's build never runs in its place. Every other
+/// kernel runs its Rust where it has it, else its UKL.
 pub const JOIN_KERNELS: [&str; 1] = ["join_run"];
 
 /// Whether `text`, specialized by `defines`, is the join program (`JOIN_PROGRAM` defined, its kernels compiled).
@@ -77,22 +70,16 @@ pub fn is_join_program(text: &str, defines: &[(&str, &str)]) -> bool {
 /// The kernels of the program `text` (specialized by `defines`) that run as Rust on this processor: each its name
 /// and Rust. None where no kernel here was written from that text and those defines.
 ///
-/// The join program whose text or defines are not the ones `join_program` was written from is an error: its UKL's build
-/// never runs in the Rust's place (it is orders of magnitude slower, and nothing would say so).
+/// The join program is an error here (decision 0724: it has no Rust, and its UKL's build never runs on the CPU).
 pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str, Kernel)>, String> {
-    let d = digest(text, defines);
+    if is_join_program(text, defines) {
+        return Err("the join program does not run on the CPU (decision 0724: setfix's classes are the CPU's joins)".to_owned());
+    }
+    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
     let mut out: Vec<(&'static str, Kernel)> = Vec::new();
     #[cfg(target_arch = "aarch64")]
-    if d == LABEL_PASSES_16 {
+    if digest(text, defines) == LABEL_PASSES_16 {
         out.push(("label_parents", label_parents_w8::label_parents_w8));
-    }
-    if JOIN_PROGRAM.contains(&d) {
-        out.push(("join_run", join_program::join_run));
-    } else if is_join_program(text, defines) {
-        return Err(format!(
-            "the join program's Rust (rerail_ukl_rust::join_program::join_run) was not written from this source (digest {d:#018x}): \
-             bring join_program to the source and JOIN_PROGRAM to its digests. Its UKL's build is not run in the Rust's place."
-        ));
     }
     Ok(out)
 }
@@ -108,14 +95,12 @@ mod tests {
         assert_ne!(super::digest(text, &[("UKL_CONSTANT_0", "15")]), super::digest(text, &[("UKL_CONSTANT_0", "16")]));
     }
 
-    /// Another text, or the same with another define, has no kernel here: its compiler's build runs.
-    /// A join program that is not the source `join_run` was written from is refused: its UKL's build does not run in
-    /// the Rust's place.
+    /// The join program is refused on the CPU (decision 0724): no Rust, and its UKL's build does not run.
     #[test]
-    fn a_changed_join_program_is_refused() {
+    fn the_join_program_is_refused() {
         let text = "#define JOIN_PROGRAM 1\nDEFINE_KERNEL2(join, join_run, ...)\n";
         let e = super::kernels(text, &[]).unwrap_err();
-        assert!(e.contains("join_run") && e.contains("not written from this source"), "{e}");
+        assert!(e.contains("does not run on the CPU"), "{e}");
         // The same source without `JOIN_PROGRAM` compiles none of those kernels.
         assert!(super::kernels("DEFINE_KERNEL2(join, join_run, ...)\n", &[]).unwrap().is_empty());
     }

@@ -1,6 +1,5 @@
 //! The text parts: a text a row makes, read where its atom's bytes lie, and the tests of it.
 
-use rerail_ukl_rust::join_program::ClassArena;
 use crate::chunk::{CHUNK, Chunk};
 use crate::parts::{Step, Val};
 
@@ -287,30 +286,19 @@ mod tests {
 
 /// A class run's made texts, one value a content (as the program's canonical arena keeps them, decision 0659): a
 /// text's value is its place here; its bytes where its source lies (a node's text, `lying`) or held here (`made`).
-/// Or a program's arena's (`in_arena`, a class job's): each text made into it as its stages' are, its value theirs.
 #[derive(Default)]
 pub struct Book {
     texts: Vec<(*const u8, usize)>,
     held: Vec<Box<[u8]>>,
     by_text: std::collections::HashMap<&'static [u8], i64, foldhash::fast::FixedState>,
-    arena: Option<ClassArena>,
     /// A site whose symbols are ids of its atoms, read as its walk reads them (`of_ids`).
     pub ids: bool,
 }
 
-/// The book a class's text parts share (`class::parts` makes one a run).
+/// The book a class's text parts share (its site makes one a run).
 pub type Texts = std::rc::Rc<core::cell::RefCell<Book>>;
 
 impl Book {
-    /// The book of a program's arena `ar` (`join_program::arena_text`): its texts made there, as its stages' are.
-    ///
-    /// # Safety
-    ///
-    /// `ar`'s arena (and its canonical table, where canonical) is live while the book is.
-    pub unsafe fn in_arena(ar: ClassArena) -> Texts {
-        std::rc::Rc::new(core::cell::RefCell::new(Book { arena: Some(ar), ..Default::default() }))
-    }
-
     /// The book of a site whose symbols are its atoms' ids, read as its walk reads them (setfix's `with_name`): a
     /// value no atom is reads as no text, where a text is made of it, and equals no text, where one is compared with
     /// it. Nothing is flagged `unheld`: no stratum goes elsewhere for it.
@@ -341,9 +329,6 @@ impl Book {
     ///
     /// `b`'s bytes are live, unchanged, while the book is (its run's views').
     pub unsafe fn lying(&mut self, b: &[u8]) -> i64 {
-        if self.arena.is_some() {
-            return self.made(b);
-        }
         // SAFETY: as this function's.
         let b: &'static [u8] = unsafe { core::slice::from_raw_parts(b.as_ptr(), b.len()) };
         match self.by_text.get(b) {
@@ -354,10 +339,6 @@ impl Book {
 
     /// The value of text `b`, its bytes held here where no text of them is yet.
     pub fn made(&mut self, b: &[u8]) -> i64 {
-        if let Some(ar) = &self.arena {
-            // SAFETY: the arena is live while the book is (`in_arena`'s).
-            return unsafe { rerail_ukl_rust::join_program::arena_text(ar, b) };
-        }
         if let Some(&v) = self.by_text.get(b) {
             return v;
         }
@@ -374,24 +355,18 @@ impl Book {
     ///
     /// The sources its texts lie in are live (`lying`'s).
     pub unsafe fn get<'a>(&self, v: i64) -> Option<&'a [u8]> {
-        if let Some(ar) = &self.arena {
-            // SAFETY: as `made`'s.
-            return unsafe { rerail_ukl_rust::join_program::arena_text_bytes(ar.a, v) };
-        }
         let &(p, n) = self.texts.get(usize::try_from(v).ok()?)?;
         // SAFETY: as this function's; a held text's are the book's own.
         Some(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })
     }
 }
 
-/// A made text's operand (`txt_of`'s kinds): a symbol (0), a cat of two, dotted (1) or not (2), a made text (3), or a
-/// node's text (4), read through its stage's node view (the stage's record, live while the class runs).
+/// A made text's operand (`txt_of`'s kinds): a symbol (0), a cat of two, dotted (1) or not (2), or a made text (3).
 #[derive(Clone, Copy, Debug)]
 pub enum Opnd {
     Sym(Val),
     Cat(Val, Val, bool),
     Made(Val),
-    Node(Val, *const rerail_ukl_rust::join_program::Stage),
 }
 
 /// How a made text is made of its X (`row_text`'s): a cat of X and Y, dotted where X is not empty (op 0) or not
@@ -402,8 +377,6 @@ pub enum Make {
     Cat { dot: bool, y: Opnd },
     Copy,
     Between { y: Opnd, z: Opnd },
-    /// `replace_all` of the replacer at `g` (the stage's automaton) in X by Y.
-    Replace { g: *const u8, y: Opnd },
     /// `sql_replace`: Y's every place in X (left to right, none overlapping) by Z.
     LitReplace { y: Opnd, z: Opnd },
     Digits { n: Val, width: Option<Val> },
@@ -419,8 +392,6 @@ pub struct MadeTextSetup {
     pub x: Opnd,
     pub make: Make,
     pub to: usize,
-    /// Kept in the store's rolling cache (`ROW_KEPT`): the cache, its functions' id and the source symbol (key 7).
-    pub kept: Option<(*const u8, u32, Val)>,
     /// Found among the atoms (decision 0666, the program's `ROW_FIND`): its value the atom the text is, found in the
     /// atoms' directory by the store's hash of it (this function), and no row where no atom is.
     pub found: Option<fn(&[u8]) -> u64>,
@@ -430,18 +401,12 @@ pub struct MadeTextSetup {
 
 impl MadeTextSetup {
     pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
-        MadeTextSetup { atoms, book, x, make, to, kept: None, found: None, unheld: Default::default(), buf: Default::default() }
+        MadeTextSetup { atoms, book, x, make, to, found: None, unheld: Default::default(), buf: Default::default() }
     }
 
     /// Its value the atom its text is, found by the store's hash `hash` (`found`), no row where none is.
     pub fn found(mut self, hash: fn(&[u8]) -> u64) -> Self {
         self.found = Some(hash);
-        self
-    }
-
-    /// Its texts kept as `kept` says (`MadeTextSetup::kept`'s).
-    pub fn kept(mut self, kept: Option<(*const u8, u32, Val)>) -> Self {
-        self.kept = kept;
         self
     }
 
@@ -478,14 +443,6 @@ fn opnd_bytes<const S: usize>(atoms: *const u8, book: &Texts, o: Opnd, c: &Chunk
                 }
                 true
             }
-            // SAFETY: the stage's node view is live while its run is (`Opnd::Node`'s).
-            Opnd::Node(v, st) => match unsafe { rerail_ukl_rust::join_program::node_text(&*st, val(v, c, r)) } {
-                Some(b) => {
-                    out.extend_from_slice(b);
-                    true
-                }
-                None => false,
-            },
         }
     }
 }
@@ -502,6 +459,23 @@ fn digits(n: i64, width: Option<i64>, out: &mut Vec<u8>) {
     out.extend_from_slice(s.as_bytes());
 }
 
+/// `sql_replace`'s literal replacement: each place of `y` in `x`, left to right and none overlapping, by `z`; an
+/// empty `y` replaces nothing.
+pub fn lit_replace(x: &[u8], y: &[u8], z: &[u8]) -> Vec<u8> {
+    if y.is_empty() {
+        return x.to_vec();
+    }
+    let mut out = Vec::with_capacity(x.len());
+    let mut pos = 0;
+    while let Some(m) = x[pos..].windows(y.len()).position(|w| w == y) {
+        out.extend_from_slice(&x[pos..pos + m]);
+        out.extend_from_slice(z);
+        pos += m + y.len();
+    }
+    out.extend_from_slice(&x[pos..]);
+    out
+}
+
 impl<const S: usize> Step<S> for MadeText {
     type Setup<'a> = MadeTextSetup;
     #[inline(always)]
@@ -514,13 +488,6 @@ impl<const S: usize> Step<S> for MadeText {
         let ids = s.book.borrow().ids;
         for &r in &at[..n] {
             let r = r as usize;
-            // A text kept by (functions, symbol): copied, not made (`row_text`'s `text_find`).
-            let ksym = s.kept.map(|(vc, fns, k)| (vc, fns, val(k, c, r))).filter(|k| (0..=u32::MAX as i64).contains(&k.2));
-            // SAFETY: the store's rolling cache, live while the class runs; the bytes copied before it is written.
-            if let Some(b) = ksym.and_then(|(vc, fns, sym)| unsafe { rerail_ukl_rust::join_program::kept_text(vc, fns, sym as u32) }) {
-                c.cols[s.to][r] = s.book.borrow_mut().made(b);
-                continue;
-            }
             buf.clear();
             let held_x = s.put(s.x, c, r, &mut buf);
             let mut held = held_x;
@@ -536,20 +503,12 @@ impl<const S: usize> Step<S> for MadeText {
                     buf.clear();
                     digits(val(n, c, r), width.map(|w| val(w, c, r)), &mut buf);
                 }
-                Make::Replace { g, y } => {
-                    yz.clear();
-                    held &= s.put(y, c, r, &mut yz);
-                    // SAFETY: the stage's replacer is live while its run is (`Desc::auto`).
-                    let made = unsafe { rerail_ukl_rust::join_program::rx_replace(g, &buf, &yz) };
-                    buf.clear();
-                    buf.extend_from_slice(&made);
-                }
                 Make::LitReplace { y, z } => {
                     yz.clear();
                     held &= s.put(y, c, r, &mut yz);
                     let ly = yz.len();
                     held &= s.put(z, c, r, &mut yz);
-                    let made = rerail_ukl_rust::join_program::lit_replace(&buf, &yz[..ly], &yz[ly..]);
+                    let made = lit_replace(&buf, &yz[..ly], &yz[ly..]);
                     buf.clear();
                     buf.extend_from_slice(&made);
                 }
@@ -571,10 +530,6 @@ impl<const S: usize> Step<S> for MadeText {
             }
             if !held && !ids {
                 s.unheld.set(s.unheld.get() + 1);
-            } else if let Some((vc, fns, sym)) = ksym {
-                // Made: kept for the next reader (`row_text`'s `text_open`), at most 4096 bytes.
-                // SAFETY: as the read's.
-                unsafe { rerail_ukl_rust::join_program::keep_text(vc, fns, sym as u32, &buf) };
             }
             if let Some(hash) = s.found {
                 // SAFETY: the run's atoms' directory, its blocks mapped while the class runs.
@@ -631,22 +586,18 @@ impl<const S: usize> Step<S> for TextCmp {
     }
 }
 
-/// Each live row kept where the stage's automaton's verdict of its X is `want` (`row_text`'s op 3, a text test of a
-/// symbol, a cat or a made text; op 5, `verdict`: a symbol's), by the program's own walk (`TextTest`), its rolling
-/// cache of verdicts (a memo) not read. A symbol no run holds is counted `unheld` (the program's flag: its stratum is
-/// then the host's), its verdict false, a test's row no row; a verdict's value past a symbol's is no symbol, its
-/// verdict false, unflagged, as the program's.
+/// Each live row kept where the verdict of `test` on its X is `want` (`row_text`'s op 3, a text test of a symbol, a
+/// cat or a made text; op 5, `verdict`: a symbol's). A symbol no run holds is counted `unheld`, its verdict false, a
+/// test's row no row; a verdict's value past a symbol's is no symbol, its verdict false, unflagged.
 pub struct TextTest;
 pub struct TextTestSetup {
     pub atoms: *const u8,
     pub book: Texts,
-    pub test: rerail_ukl_rust::join_program::TextTest,
+    /// The test of a text's bytes (its site's automaton).
+    pub test: Box<dyn Fn(&[u8]) -> bool>,
     pub x: Opnd,
     pub want: bool,
     pub verdict: bool,
-    /// A verdict's rolling cache and its test's id there (decision 0478 R3): its verdicts read there first and kept
-    /// there once made, as the program's.
-    pub kept: Option<(*const u8, u32)>,
     pub unheld: core::cell::Cell<u64>,
 }
 
@@ -660,32 +611,14 @@ impl<const S: usize> Step<S> for TextTest {
         for &r in &at[..n] {
             let r = r as usize;
             x.clear();
-            // An unheld symbol is not walked: a verdict of it is false, a test's row is no row (the program's).
+            // An unheld symbol is not walked: a verdict of it is false, a test's row is no row.
             let is = match s.x {
                 Opnd::Sym(v) if s.verdict && !(0..=u32::MAX as i64).contains(&val(v, c, r)) => Some(false),
-                // A verdict kept: read, not walked (`verdict_get`); one walked is kept (`verdict_put`).
-                Opnd::Sym(v) if s.verdict && s.kept.is_some() => {
-                    let ((vc, test), id) = (s.kept.expect("kept"), val(v, c, r) as u32);
-                    // SAFETY: the store's rolling cache, live while the class runs.
-                    match unsafe { rerail_ukl_rust::join_program::kept_verdict(vc, test, id) } {
-                        0 if !opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) => {
-                            s.unheld.set(s.unheld.get() + 1);
-                            Some(false)
-                        }
-                        0 => {
-                            let passes = s.test.accepts(&x);
-                            // SAFETY: as the read's.
-                            unsafe { rerail_ukl_rust::join_program::keep_verdict(vc, test, id, if passes { 2 } else { 1 }) };
-                            Some(passes)
-                        }
-                        got => Some(got == 2),
-                    }
-                }
                 o if !opnd_bytes(s.atoms, &s.book, o, c, r, &mut x) => {
                     s.unheld.set(s.unheld.get() + 1);
                     s.verdict.then_some(false)
                 }
-                _ => Some(s.test.accepts(&x)),
+                _ => Some((s.test)(&x)),
             };
             if is != Some(s.want) {
                 c.live[r / 64] &= !(1 << (r % 64));

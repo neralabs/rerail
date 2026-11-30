@@ -7528,6 +7528,7 @@ dependencies = [
  "rerail-php-lean",
  "rerail-prof",
  "rerail-python-lean",
+ "rerail-reads",
  "rerail-rr",
  "rerail-rr-syntax",
  "rerail-rust-lean",
@@ -7542,7 +7543,6 @@ dependencies = [
  "rerail-tests-lang",
  "rerail-transducer",
  "rerail-tree-watch",
- "rerail-ukl-rust",
  "rerail-vue-lean",
  "rerail-workspace",
  "roaring",
@@ -8827,10 +8827,8 @@ dependencies = [
 name = "rerail-ukl-rust"
 version = "0.1.0"
 dependencies = [
- "foldhash",
  "rerail-blocks",
  "rerail-clif",
- "rerail-reads",
  "rerail-simd",
 ]
 

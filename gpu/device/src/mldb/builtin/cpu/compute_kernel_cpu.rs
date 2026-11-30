@@ -568,8 +568,6 @@ struct Worker {
     helpers: Option<Helpers>,
     page: usize,
     sched: Vec<u64>,
-    /// Its work runs in its flush (`CpuQueueRoot::inline`): a host signal it waits for must have come.
-    inline: bool,
 }
 
 impl Worker {
@@ -589,22 +587,18 @@ impl Worker {
     }
 }
 
-/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order; or
-/// (`inline`) the flushing thread itself, its work done when the flush returns.
+/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order.
 #[derive(Clone)]
 pub struct CpuQueueRoot(Root);
 
 #[derive(Clone)]
 enum Root {
     Thread(Arc<Mutex<mpsc::Sender<Batch>>>),
-    /// The workers between flushes (a flush takes one, or makes one, and gives it back): each flush's on its own
-    /// thread, so the flushing threads' work runs side by side, as each one's caller's.
-    Inline(Arc<Mutex<Vec<Worker>>>),
 }
 
 impl Worker {
     fn new() -> Worker {
-        Worker { stacks: None, helpers: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8], inline: false }
+        Worker { stacks: None, helpers: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8] }
     }
 
     /// The ops of a batch in order, the first error stopping them, and the seconds they took.
@@ -621,13 +615,6 @@ impl Worker {
 }
 
 impl CpuQueueRoot {
-    /// A root whose work runs on the thread that flushes it, in the flush (the engine's CPU joins': each job's
-    /// launches on its own thread, beside the others' as the machine's pool runs them). Its work cannot wait for a
-    /// host signal that comes after its flush: such a wait fails.
-    pub fn inline(_device: CpuDevice) -> CpuQueueRoot {
-        CpuQueueRoot(Root::Inline(Arc::default()))
-    }
-
     pub fn new(_device: CpuDevice) -> CpuQueueRoot {
         let (tx, rx) = mpsc::channel::<Batch>();
         std::thread::Builder::new()
@@ -707,10 +694,7 @@ impl CpuComputeQueue {
     /// Holds the root's later work until the host signals `event` with `value` or more (Metal's `encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &CpuSharedEvent, value: u64) {
         let event = event.clone();
-        self.push(move |w| {
-            if w.inline && event.signaled_value() < value {
-                return Err(format!("a wait for a host signal ({value}) in work that runs as it is flushed, before it"));
-            }
+        self.push(move |_| {
             event.wait_for(value);
             Ok(())
         });
@@ -735,12 +719,6 @@ impl CpuComputeQueue {
         self.flushes.set(self.flushes.get() + 1);
         match &self.root.0 {
             Root::Thread(tx) => tx.lock().unwrap().send(Batch { ops, done: done.clone() }).expect("the CPU queue's thread is gone"),
-            Root::Inline(workers) => {
-                let mut w = workers.lock().unwrap().pop().unwrap_or_else(Worker::new);
-                w.inline = true;
-                *done.result.lock().unwrap() = Some(w.run(ops));
-                workers.lock().unwrap().push(w);
-            }
         }
         CpuComputeEvent { done }
     }
@@ -789,12 +767,6 @@ enum Grid {
 /// The groups a Rust launch has at least for the pool's threads to run them (`Run::Host`), and the groups a task of
 /// theirs takes at least.
 const POOL_GROUPS: u64 = 32;
-/// The groups from which an inline flush's launch (`CpuQueueRoot::inline`, the engine's CPU joins) is split across
-/// the engine's pool. Its thread is one of that pool's, beside the other strata's: a smaller launch handed to the pool
-/// wakes its idle threads, which spin before they sleep again, and gains no wall. The data layer's 57 rules over 50
-/// files, every inline launch of 32 groups or more split: 17.3-18.9 s user, 3.9-4.8 s sys; from 4096: 16.7 s, 2.6 s;
-/// none split: 16.3-16.7 s, 2.1 s; the wall the same (7.1-8.7 s against 7.2-7.5 s).
-const INLINE_POOL_GROUPS: u64 = 4096;
 const POOL_TASK_GROUPS: u64 = 4;
 
 /// Threads that run a Rust launch's groups beside its queue's thread (`Run::Host`, a root's thread's `Worker`):
@@ -1061,14 +1033,6 @@ impl CpuBindContext<'_> {
                         // groups (a recursive stratum's rounds are thousands of launches of a few groups each).
                         if groups < POOL_GROUPS {
                             (0..groups).for_each(one);
-                        } else if w.inline && groups < INLINE_POOL_GROUPS {
-                            // On the flushing thread, one of the engine's pool's: the cores are its strata's.
-                            (0..groups).for_each(one);
-                        } else if w.inline {
-                            // A launch of many groups on the flushing thread: the pool's other threads take its tasks
-                            // as they are free.
-                            use rayon::prelude::*;
-                            (0..groups as usize).into_par_iter().with_min_len(POOL_TASK_GROUPS as usize).for_each(|i| one(i as u64));
                         } else {
                             w.helpers().run(groups, &one);
                         }

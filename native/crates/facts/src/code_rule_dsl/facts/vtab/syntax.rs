@@ -586,8 +586,8 @@ impl Source for LongTexts {
             why("refused: the batch has no views' directory in place");
             return None;
         };
-        // The host reads every source where it lies; the device those in slabs.
-        if !device_chunk::ViewsInPlace::read_on_host() && !v.sources {
+        // The device reads the sources in slabs.
+        if !v.sources {
             crate::code_rule_dsl::prof::count("views.refused.not_on_device.node_texts", 1);
             why("refused: a document's source the device does not reach");
             return None;
@@ -5246,8 +5246,7 @@ impl Source for Viewed {
         // `Loc` views, every document's places), or not at all: nothing makes its rows (decision 0353 step 4).
         let loc = matches!(self.view, View::Loc(_));
         // The directory is of the process's device's addresses, which the stages read it by (decision 0440 step C):
-        // none where its buffers have none (`views_in_place`). Where the join programs run on the host
-        // (`rerail_accel::gpu::shared::on_host`, or no process device), of the host's (`ViewsInPlace::host`).
+        // none where its buffers have none (`views_in_place`), or there is no process device.
         let in_place = device_chunk::views_in_place(&self.batch)
             .filter(|v| {
                 let (lines, locs) = v.holds();

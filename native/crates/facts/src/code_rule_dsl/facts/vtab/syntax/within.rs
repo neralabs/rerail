@@ -1167,7 +1167,7 @@ impl Source for Within {
             return None;
         }
         let v = views_in_place(&self.batch)?;
-        // The node view as the join programs here read it: at the host's addresses where they run on the host.
+        // The node view as the device reads it.
         let view = v.read_of(VIEW_NODE, Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync>)?;
         Some(crate::code_rule_dsl::facts::vtab::HasWalk { nodes: self.batch.nodes().total(), view, kinds: Arc::clone(&self.kinds) })
     }

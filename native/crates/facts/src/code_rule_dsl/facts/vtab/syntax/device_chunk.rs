@@ -110,8 +110,8 @@ pub struct ViewsInPlace {
     /// 16z.
     /// Each batch's, a layered source's (`views_over`) one for each of its batches that has one.
     pub caches: Vec<crate::code_rule_dsl::facts::vtab::ZCache>,
-    /// The directory as the host's join programs read it (`rerail_accel::gpu::shared::on_host`), whether or not a
-    /// device reads it too.
+    /// The directory at its host addresses, as the host's readers take it (setfix's classes, `Source::host_view`),
+    /// whether or not a device reads it too.
     pub host: HostDir,
     /// The tape format of every document read off its tape (15, 16, `F16Z_FORMAT`), or 0 for a batch of several: the
     /// stages that read its views are compiled for it (decision 0576).
@@ -120,26 +120,14 @@ pub struct ViewsInPlace {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewsInPlace {
-    /// Whether the join programs that read a view here run on the host: bound to it (`on_host`), or with no process
-    /// device.
-    pub fn read_on_host() -> bool {
-        rerail_accel::gpu::shared::is_on_host() || rerail_accel::gpu::shared::layer().is_none()
-    }
-    /// Whether the directory here (`read_on_host`'s, or the device's) holds every document's lines, and every
-    /// document's `Loc` rows.
+    /// Whether the device's directory here holds every document's lines, and every document's `Loc` rows.
     pub fn holds(&self) -> (bool, bool) {
-        if Self::read_on_host() { (self.host.lines, self.host.locs) } else { (self.lines, self.locs) }
+        (self.lines, self.locs)
     }
-    /// View `view`'s read in place as the join programs here read it (`read_on_host`): on the host, the directory at
-    /// its host address with no buffer made resident (its cache's included); on the device, at the device's, with
-    /// its buffers. `None` where the device has no address for it.
+    /// View `view`'s read in place on the device: the directory at the device's address, with its buffers. `None`
+    /// where the device has no address for it (or there is no device: the host reads views through `host`).
     pub fn read_of(&self, view: u32, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
-        let (dir, buffers, fixed, caches) = if Self::read_on_host() {
-            (self.host.dir, Vec::new(), Vec::new(), self.caches.iter().map(|c| crate::code_rule_dsl::facts::vtab::ZCache { buffer: None, ..c.clone() }).collect())
-        } else {
-            (self.dir?, self.buffers.clone(), self.fixed.clone(), self.caches.clone())
-        };
-        let mut read = crate::code_rule_dsl::facts::vtab::ViewInPlace { dir, kind: read_kind(view), buffers, fixed, caches, failed: 0, format: self.format, keep };
+        let mut read = crate::code_rule_dsl::facts::vtab::ViewInPlace { dir: self.dir?, kind: read_kind(view), buffers: self.buffers.clone(), fixed: self.fixed.clone(), caches: self.caches.clone(), failed: 0, format: self.format, keep };
         read.failed = read.cache_failed();
         Some(read)
     }
@@ -183,8 +171,8 @@ pub(super) fn batch_cache(blocks: usize, entry: usize) -> rerail_tape_format::f1
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewsInPlace {
     /// Its `node` view as a stage reads it in place, `keep` keeping its directory's rows, and the view's rows in all
-    /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in), as the join programs here read
-    /// it (`read_of`): `None` where the device reads none of it (`dir`).
+    /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in), as the device reads it
+    /// (`read_of`): `None` where the device reads none of it (`dir`).
     pub fn node_view(&self, block: &rerail_blocks::Block, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<(crate::code_rule_dsl::facts::vtab::ViewInPlace, usize)> {
         let v = self.read_of(VIEW_NODE, keep)?;
         // SAFETY: the directory lies in `block` at `at` (`build_views`, `views_over`), its counts written.

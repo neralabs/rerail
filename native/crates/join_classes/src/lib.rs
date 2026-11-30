@@ -12,7 +12,6 @@
 pub mod chunk;
 pub mod class;
 mod classes;
-pub mod item;
 pub mod parts;
 pub mod rowprog;
 pub mod text;

@@ -25,7 +25,7 @@ fn mode(name: &str) -> Option<u32> {
 const NONE: u32 = u32::MAX;
 
 /// A catalogue stage's record, as far as the catalogue keeps it (no relation, no constant's value, no last bit).
-fn desc(s: &Stage) -> Result<Desc<'static>, String> {
+fn desc(s: &Stage) -> Result<Desc, String> {
     let form = match s.kind.as_str() {
         "pass" => Form::Pass,
         "map" => Form::Map,
@@ -42,13 +42,7 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
     let mut d = Desc {
         form,
         mode: m,
-        rel: None,
-        index: 0,
         viewed: input == "view",
-        view: None,
-        witness: Vec::new(),
-        auto: None,
-        cache_id: None,
         nkeys: 0,
         key_kind: [0; 8],
         key_slot: [0; 8],

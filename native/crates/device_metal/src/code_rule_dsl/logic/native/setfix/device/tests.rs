@@ -68,14 +68,6 @@ use rerail_blocks::vector::Vector;
         let mut got = Vec::new();
         for device in [false, true] {
             let _rooms = rooms.filter(|_| device).map(|n| crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ROOMS_MAPPED", n)]));
-            // The program's runs, whose heads it places in place (a class's run's head is read back: `run_classes`,
-            // held to the program by its own tests).
-            let _classes = device.then(|| {
-                use crate::code_rule_dsl::logic::profile;
-                let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                now.push(("RERAIL_JOIN_CLASSES".to_owned(), "off".to_owned()));
-                profile::bind(profile::Switches(std::sync::Arc::new(now)))
-            });
             db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
             if held {
                 // Rows the fourth rule derives again, and rows no rule derives.
@@ -212,14 +204,6 @@ use rerail_blocks::vector::Vector;
         ];
         let mut got = Vec::new();
         for device in [false, true] {
-            // The program's sort is what is tested: its runs' classes off (each class is held to the program by its
-            // own tests).
-            let _classes = device.then(|| {
-                use crate::code_rule_dsl::logic::profile;
-                let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                now.push(("RERAIL_JOIN_CLASSES".to_owned(), "off".to_owned()));
-                profile::bind(profile::Switches(std::sync::Arc::new(now)))
-            });
             let mut spec = vec!["name dev_wide".to_owned()];
             if device {
                 spec.push("device".into());
@@ -354,90 +338,6 @@ use rerail_blocks::vector::Vector;
         // room for both indexes, so neither is refused (decision 0353 step 6).
         assert!(r.sorts > 0, "every round's indexes in their relations' blocks: {r:?}");
         assert!(gpu_jobs() > jobs0, "the device's rounds are a job on the GPU lane's scoreboard");
-    }
-
-    /// A program of rounds' rules run by their shapes' classes inside the program (`class_item`): a closure whose
-    /// rules scan their head's delta, then probe a base relation (and keep the rows an anti-join passes), counted
-    /// then copied, and grown into their tables' room; the rows and each rule's counts those of its stages (items
-    /// off) and the CPU's.
-    #[test]
-    fn a_rounds_rules_run_by_their_class_items_are_the_cpus_fixpoint() {
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            return;
-        }
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        let mut x = 5u64;
-        let mut next = |m: i64| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((x >> 33) as i64).rem_euclid(m)
-        };
-        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
-        // Chains with jumps: the closure takes many rounds, each a delta's rows probing `e`.
-        for v in 0..300 {
-            db.execute("INSERT INTO e VALUES (?1, ?2)", [v, v + 1]).unwrap();
-            if next(4) == 0 {
-                db.execute("INSERT INTO e VALUES (?1, ?2)", [v, next(300)]).unwrap();
-            }
-        }
-        for k in 0..30i64 {
-            db.execute("INSERT INTO c VALUES (?1)", [k * 11]).unwrap();
-        }
-        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
-        let c = format!("t:x:{}:{}:i", hex("temp.c"), hex("c0"));
-        // h0(x, y) :- e(x, y).   h0(x, z) :- h0Δ(x, y), e(y, z), !c(z).   h0(x, z) :- h0Δ(x, y), e(y, z), z < x.
-        let seed = format!("pos {e} v0 v1\nhead v0 v1");
-        let anti = format!("pos d0 v0 v1\npos {e} v1 v2\nneg {c} v2\nhead v0 v2");
-        let back = format!("pos d0 v0 v1\npos {e} v1 v2\nlt v2 v0\nhead v0 v2");
-        let mut got = Vec::new();
-        for (device, items) in [(false, None), (true, Some("off")), (true, Some("count")), (true, Some("grow"))] {
-            let _switch = items.map(|m| {
-                use crate::code_rule_dsl::logic::profile;
-                let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                now.push(("RERAIL_CLASS_ITEM".to_owned(), m.to_owned()));
-                // Grown into its rows guessed, a round past them stops its program and its component runs again at
-                // its exact size: more than one launch, by design.
-                if m == "grow" {
-                    now.push(("RERAIL_ONE_LAUNCH_CHECK".to_owned(), "log".to_owned()));
-                }
-                profile::bind(profile::Switches(std::sync::Arc::new(now)))
-            });
-            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-            let mut spec = vec!["name dev_items".to_owned()];
-            if device {
-                spec.push("device".into());
-            }
-            spec.push("rel h0 ii empty".into());
-            spec.push(format!("seed 0 {}", hex(&seed)));
-            spec.push(format!("join 0 0 {}", hex(&anti)));
-            spec.push(format!("join 0 0 {}", hex(&back)));
-            super::super::open(&db, &spec.join("\n")).unwrap();
-            super::super::run(&db, "dev_items", 0).unwrap();
-            let report = super::take_report();
-            if device {
-                let r = report.as_ref().expect("a device report");
-                assert!(r.refused.is_none(), "items {items:?}: {r:?}");
-                assert!(r.rounds > 5, "items {items:?}: the closure takes rounds: {r:?}");
-                assert_eq!(r.class_items > 0, items != Some("off"), "items {items:?}: the rounds' rules by their class items: {r:?}");
-                // Counted then copied, its tables are placed by its counts: no round stops for room.
-                if items == Some("count") {
-                    assert_eq!(r.reruns, 0, "items {items:?}: {r:?}");
-                }
-            }
-            let counts = super::super::step_counts(&db, "dev_items").unwrap();
-            super::super::close(&db, "dev_items").unwrap();
-            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-            rows.sort_unstable();
-            got.push((rows, device.then_some(counts)));
-        }
-        assert!(got[0].0.len() > 1000, "{} rows", got[0].0.len());
-        for (k, (rows, counts)) in got.iter().enumerate().skip(1) {
-            assert_eq!(rows, &got[0].0, "mode {k}: the device's fixpoint is the CPU's");
-            assert_eq!(counts, &got[1].1, "mode {k}: each rule's counts its stages'");
-        }
     }
 
     /// Decision 0647's test: a sized scan whose first level's tiles are past those that add the sums before them
@@ -1089,18 +989,14 @@ use rerail_blocks::vector::Vector;
                 }
             }
         }
-        // The join lab's replay of each: its chain run through the join program's Rust apart from the engine, what it
-        // leaves what the engine's launch left.
+        // The join lab's load of each apart from the engine: its regions placed, its addresses bound again where they
+        // lie now, its stage records read in place.
         for w in rerail_join_lab::Wave::all(&dir).unwrap() {
             assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}", w.dir.display());
             assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}", w.dir.display());
-            let mut l = w.load().unwrap();
+            let l = w.load().unwrap();
             assert!(l.relocations > 0, "its addresses bound again");
-            let ran = l.run();
-            assert!(ran.dispatches > 0 && ran.groups > 0, "it ran: {ran:?}");
-            for d in l.compare(!w.exact_on(rerail_join_lab::Engine::Program)).unwrap() {
-                assert!(d.compared > 0 && d.differ == 0, "{}: the replay leaves what the launch left: {d:?}", w.dir.display());
-            }
+            assert!(!l.records().is_empty(), "its stage records read in place");
             // Its runs' stratum, and what that stratum made: q's 300 seed rows and the 300 its step adds.
             let strata = crate::code_rule_dsl::logic::native::setfix::replay::records(&std::fs::read_to_string(dir.join("strata.txt")).expect("the strata's records"));
             for label in &w.labels {
@@ -1126,158 +1022,6 @@ use rerail_blocks::vector::Vector;
         let got = got.get(&want.stratum).unwrap_or_else(|| panic!("the stratum known again by its identity {:016x}: {got:?}", want.stratum));
         assert_eq!(want.differs(got), None, "the scalar joins make the program's rows");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The parts' stratum (the join lab's design, step 6): rules whose stages are a scan, keyed joins, a semi-join, an
-    /// anti-join, filters, arithmetic, aggregates (by keys, by none, a value tested), run on the device with its
-    /// launches captured, each launch run again by the program and held to what it left.
-    #[test]
-    fn the_parts_stratum_replays_on_the_program_as_it_ran() {
-        let _one = capturing();
-        // A machine of its own: its captures hold its launches alone, none of another test's on the tests' machine.
-        let _run = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::on(&crate::code_rule_dsl::logic::profile::Machine::new()));
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            return;
-        }
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        let mut x = 11u64;
-        let mut next = |m: i64| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((x >> 33) as i64).rem_euclid(m)
-        };
-        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0); CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-        for _ in 0..1500 {
-            db.execute("INSERT INTO a VALUES (?1, ?2)", [((next(4) << 32) | next(500)), next(200)]).unwrap();
-        }
-        for _ in 0..2000 {
-            db.execute("INSERT INTO b VALUES (?1, ?2)", [next(200), ((next(4) << 32) | next(500))]).unwrap();
-        }
-        for _ in 0..300 {
-            db.execute("INSERT INTO c VALUES (?1)", [((next(4) << 32) | next(500))]).unwrap();
-        }
-        let src = |t: &str, cols: &str, types: &str| format!("t:x:{}:{}:{types}", hex(&format!("temp.{t}")), hex(cols));
-        let (a, b, c) = (src("a", "c0, c1", "ii"), src("b", "c0, c1", "ii"), src("c", "c0", "i"));
-        let rules = [
-            format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\ndeq v2 v0\nneg {c} v2\nhead v0 v2"),
-            format!("pos {a} v0 i:3\npos {c} v0\nhead v0 i:7"),
-            format!("pos {a} v0 v1\npos {c} v0\nne v1 i:5\neq v2 v1\ndocof v3 v0\nhead v1 v2"),
-            format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"),
-            format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:3\nfunc rr_div v4 v2 v3\nlt v4 v0\nhead v0 v4"),
-            format!("pos {c} v0\ncount {a} v0 _ v1\nhead v0 v1"),
-            format!("pos {c} v0\nsum {a} v0 _ 1 v1\nhead v0 v1"),
-            format!("pos {b} v0 v1\nmin {a} _ v0 0 v2\nhead v1 v2"),
-            format!("pos {a} v0 v1\nmax {a} v0 _ 1 v1\nhead v0 v1"),
-            format!("pos {c} v0\ncount {b} _ _ v1\nhead v0 v1"),
-            format!("pos {c} v0\nneg {a} v0 _\nhead v0 v0"),
-        ];
-        let dir = std::env::temp_dir().join(format!("rerail-join-parts-{}", std::process::id()));
-        crate::code_rule_dsl::transducer::packed::join_capture::capture_to(dir.clone());
-        let mut spec = vec!["name parts".to_owned(), "device".into(), "rel h0 ii empty".into()];
-        spec.extend(rules.iter().map(|r| format!("seed 0 {}", hex(r))));
-        super::super::open(&db, &spec.join("\n")).unwrap();
-        super::super::run(&db, "parts", 0).unwrap();
-        let r = super::take_report().expect("a device report");
-        assert!(r.refused.is_none(), "on the device: {r:?}");
-        super::super::close(&db, "parts").unwrap();
-        let waves = rerail_join_lab::Wave::all(&dir).unwrap();
-        assert!(!waves.is_empty(), "a launch captured");
-        for w in &waves {
-            let mut l = w.load().unwrap();
-            l.run();
-            for d in l.compare(true).unwrap() {
-                assert!(d.differ == 0, "{}: the program leaves what the launch left: {d:?}", w.dir.display());
-            }
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The design "Drop-in Join Classes"'s device equivalence: one stratum's launch captured twice, its runs encoded
-    /// by their stages and by their class jobs. Each replay leaves what its launch left (its tables, totals and
-    /// counters among its regions), and the two launches make the same head rows, each stage's counts and its ranged
-    /// counts: the class jobs drop in for the stages they replace.
-    #[test]
-    fn a_launch_by_class_jobs_replays_as_the_one_by_stages() {
-        let _one = capturing();
-        let _run = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::on(&crate::code_rule_dsl::logic::profile::Machine::new()));
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
-            return;
-        }
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        let mut x = 23u64;
-        let mut next = |m: i64| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((x >> 33) as i64).rem_euclid(m)
-        };
-        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
-        for _ in 0..1500 {
-            db.execute("INSERT INTO a VALUES (?1, ?2)", [next(500), next(200)]).unwrap();
-        }
-        for _ in 0..2000 {
-            db.execute("INSERT INTO b VALUES (?1, ?2)", [next(200), next(500)]).unwrap();
-        }
-        for _ in 0..300 {
-            db.execute("INSERT INTO c VALUES (?1)", [next(500)]).unwrap();
-        }
-        let src = |t: &str, cols: &str, types: &str| format!("t:x:{}:{}:{types}", hex(&format!("temp.{t}")), hex(cols));
-        let (a, b, c) = (src("a", "c0, c1", "ii"), src("b", "c0, c1", "ii"), src("c", "c0", "i"));
-        // Probes, an anti-join, comparisons, a semi-join, a scan by a constant, an aggregate.
-        let rules = [
-            format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"),
-            format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\nneg {c} v2\nhead v0 v2"),
-            format!("pos {c} v0\npos {a} v0 _\nhead v0 v0"),
-            format!("pos {c} v0\nneg {a} v0 _\nhead v0 v0"),
-            format!("pos {a} v0 i:3\npos {c} v0\nhead v0 i:7"),
-            format!("pos {c} v0\ncount {a} v0 _ v1\nhead v0 v1"),
-        ];
-        let mut got = Vec::new();
-        for classes in ["off", "on"] {
-            let _switch = {
-                use crate::code_rule_dsl::logic::profile;
-                let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                now.push(("RERAIL_JOIN_CLASSES".to_owned(), classes.to_owned()));
-                profile::bind(profile::Switches(std::sync::Arc::new(now)))
-            };
-            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-            let dir = std::env::temp_dir().join(format!("rerail-join-dropin-{classes}-{}", std::process::id()));
-            crate::code_rule_dsl::transducer::packed::join_capture::capture_to(dir.clone());
-            let mut spec = vec!["name dropin".to_owned(), "device".into(), "rel h0 ii empty".into()];
-            spec.extend(rules.iter().map(|r| format!("seed 0 {}", hex(r))));
-            super::super::open(&db, &spec.join("\n")).unwrap();
-            super::super::run(&db, "dropin", 0).unwrap();
-            let r = super::take_report().expect("a device report");
-            assert!(r.refused.is_none(), "classes {classes}: {r:?}");
-            assert_eq!(r.class_items > 0, classes == "on", "classes {classes}: its runs by their class jobs: {r:?}");
-            let counts = super::super::step_counts(&db, "dropin").unwrap();
-            let ranged = super::super::step_ranged(&db, "dropin").unwrap();
-            super::super::close(&db, "dropin").unwrap();
-            let waves = rerail_join_lab::Wave::all(&dir).unwrap();
-            assert!(!waves.is_empty(), "classes {classes}: a launch captured");
-            let items = waves.iter().flat_map(|w| &w.labels).filter(|l| l.rule.starts_with("rule item:")).count();
-            assert_eq!(items > 0, classes == "on", "classes {classes}: the launch's class jobs");
-            for w in &waves {
-                let mut l = w.load().unwrap();
-                l.run();
-                for d in l.compare(true).unwrap() {
-                    assert!(d.differ == 0, "classes {classes}, {}: the replay leaves what the launch left: {d:?}", w.dir.display());
-                }
-            }
-            let _ = std::fs::remove_dir_all(&dir);
-            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-            rows.sort_unstable();
-            got.push((rows, counts, ranged));
-        }
-        assert!(got[0].0.len() > 100, "{} rows", got[0].0.len());
-        assert_eq!(got[1].0, got[0].0, "the class jobs' head rows are the stages'");
-        assert_eq!(got[1].1, got[0].1, "the class jobs' counts are the stages'");
-        assert_eq!(got[1].2, got[0].2, "the class jobs' ranged counts are the stages'");
     }
 
     /// Decision 0603's test: a stratum is one launch and its budget's relaunches, whatever its rules and rounds. The
@@ -1569,16 +1313,8 @@ use rerail_blocks::vector::Vector;
             format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:500\ncat v3 v0 {}\nne v3 v1\ntest prefix v1 v0 1\nhead v3 v2", sym("ts")),
         ];
         let mut got = Vec::new();
-        // The device first (the texts it makes are new symbols): by its runs' classes where they fit (`on`), beside
-        // the program (`check`), by the program alone (`off`); then the CPU.
-        let mut tested_by_classes = 0;
-        for (device, classes) in [(true, Some("on")), (true, Some("check")), (true, Some("off")), (false, None)] {
-            let _switch = classes.filter(|&c| c != "on").map(|c| {
-                use crate::code_rule_dsl::logic::profile;
-                let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
-                profile::bind(profile::Switches(std::sync::Arc::new(now)))
-            });
+        // The device first (the texts it makes are new symbols), then the CPU.
+        for device in [true, false] {
             db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
             let mut spec = vec!["name dev_text".to_owned()];
             if device {
@@ -1590,12 +1326,8 @@ use rerail_blocks::vector::Vector;
             super::super::run(&db, "dev_text", 0).unwrap();
             let report = super::take_report();
             assert_eq!(report.as_ref().is_some_and(|r| r.refused.is_none()), device, "{report:?}");
-            if classes == Some("off") {
+            if device {
                 assert!(report.as_ref().is_some_and(|r| r.made > 1000), "texts made on the device: {report:?}");
-            }
-            if classes == Some("on") {
-                let r = report.as_ref().expect("a device report");
-                tested_by_classes += r.class_text_tests;
             }
             let counts = super::super::step_counts(&db, "dev_text").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_text").unwrap();
@@ -1604,19 +1336,16 @@ use rerail_blocks::vector::Vector;
             rows.sort_unstable();
             got.push((rows, counts, ranged));
         }
-        let cpu = &got[3];
+        let cpu = &got[1];
         assert!(cpu.0.len() > 500, "{} rows", cpu.0.len());
         let longest: i64 = db.query_row("SELECT max(length(CAST(c0 AS BLOB))) FROM temp.n", [], |r| r.get(0)).unwrap();
         assert!(longest > 64, "a name past two chunks: {longest} bytes");
-        for (who, g) in [("classes", &got[0]), ("checked", &got[1]), ("the program", &got[2])] {
-            assert_eq!(g.0, cpu.0, "{who}: the device's text tests are the CPU's");
-            // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
-            if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
-                panic!("{who}: the device's counts per step are the CPU's: {e}");
-            }
+        let g = &got[0];
+        assert_eq!(g.0, cpu.0, "the device's text tests are the CPU's");
+        // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
+        if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
+            panic!("the device's counts per step are the CPU's: {e}");
         }
-        assert_eq!(got[0].1, got[2].1, "the classes' counts per step are the program's");
-        assert!(tested_by_classes > 0, "texts tested by the classes' parts");
     }
 
     /// Decision 0478 R3: a text test on the device reads and keeps its verdicts in the store's one rolling cache, the
@@ -2219,20 +1948,12 @@ use rerail_blocks::vector::Vector;
             format!("pos {n} v0 v1\nfunc sql_lower v2 v0\npos {m} v2\nhead v2 v1"),
             format!("pos {n} v0 v1\nlt v1 i:900\nfunc rr_substr v2 v0 i:0 i:3\npos {m} v2\nhead v2 v1"),
         ];
-        // Each case on the device by its runs' classes where they fit (`on`), beside the program (`check`: the classes'
-        // texts held to the arena's by their bytes), by the program alone (`off`), then on the CPU. The device first: a
+        // Each case on the device, then on the CPU. The device first: a
         // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
         // first run is refused.
-        let (mut made_by_classes, mut views_by_classes, mut cmps_by_classes) = (0, 0, 0);
         for (case, rules, on_device) in [("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
-            for (device, classes) in [(true, Some("on")), (true, Some("check")), (true, Some("off")), (false, None)] {
-                let _switch = classes.filter(|&c| c != "on").map(|c| {
-                    use crate::code_rule_dsl::logic::profile;
-                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
-                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
-                });
+            for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name dev_fn".to_owned()];
                 if device {
@@ -2245,15 +1966,10 @@ use rerail_blocks::vector::Vector;
                 let report = super::take_report();
                 if device {
                     let r = report.as_ref().expect("a device report");
-                    if on_device || classes == Some("on") {
-                        assert_eq!(r.refused.is_none(), on_device, "{case} classes {classes:?}: {r:?}");
+                    if on_device {
+                        assert!(r.refused.is_none(), "{case}: {r:?}");
                     }
-                    if classes == Some("on") {
-                        made_by_classes += r.class_made_texts;
-                        views_by_classes += r.class_views;
-                        cmps_by_classes += r.class_text_cmps;
-                    }
-                    if case == "arena" && classes == Some("off") {
+                    if case == "arena" {
                         assert!(r.made > 2000 && r.arena_reruns == 0 && r.remaps >= 1, "{case}: texts made in an arena that grew in place: {r:?}");
                         // Symbols' texts read in place through the atoms directory (decision 0478 step 2e): no names
                         // uploaded, no per-symbol table made.
@@ -2273,219 +1989,13 @@ use rerail_blocks::vector::Vector;
                 rows.sort_unstable();
                 got.push((rows, counts, ranged));
             }
-            let cpu = &got[3];
+            let (cpu, g) = (&got[1], &got[0]);
             assert!(cpu.0.len() > 100, "{case}: {} rows", cpu.0.len());
-            for (who, g) in [("classes", &got[0]), ("checked", &got[1]), ("the program", &got[2])] {
-                assert_eq!(g.0, cpu.0, "{case}, {who}: the device's text functions are the CPU's");
-                // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
-                if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
-                    panic!("{case}, {who}: the device's counts per step are the CPU's: {e}");
-                }
+            assert_eq!(g.0, cpu.0, "{case}: the device's text functions are the CPU's");
+            // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
+            if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
+                panic!("{case}: the device's counts per step are the CPU's: {e}");
             }
-            if on_device {
-                assert_eq!(got[0].1, got[2].1, "{case}: the classes' counts per step are the program's");
-            }
-        }
-        assert!(made_by_classes > 0, "texts made by the classes' parts");
-        assert!(views_by_classes > 0, "a first atom keyed by a constant read by the program's reader");
-        assert!(cmps_by_classes > 0, "names ordered and found by the classes' parts");
-    }
-
-    /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by the class, not
-    /// the program's stages (`Run::class_inputs`, `run_classes`): its rows and its steps' counts are the CPU's, and the
-    /// program's (the classes off). The shape is `public_candidate`'s (s-3b1dfa1126dc106e): a scan, a name's length,
-    /// two joins, an anti-join, a join by a constant, an anti-join, and a name's first character tested.
-    #[test]
-    fn a_run_by_its_shapes_class_is_the_cpus_and_the_programs() {
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
-            return;
-        }
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        let mut x = 11u64;
-        let mut next = |m: u64| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (x >> 33) % m
-        };
-        let names = ["_init", "get", "set", "_x", "Foo", "bar", "αβ", "__eq", "run", "é", "a_b", "Bar"];
-        db.execute_batch("CREATE TEMP TABLE h (c0, c1, c2); CREATE TEMP TABLE d (c0, c1, c2, c3, c4); CREATE TEMP TABLE k (c0, c1); CREATE TEMP TABLE p (c0); CREATE TEMP TABLE e (c0);").unwrap();
-        let name = |i: u64| -> String { if i % 17 == 0 { format!("{}{}", names[(i % 12) as usize], names[((i / 12) % 12) as usize]) } else { names[(i % 12) as usize].to_owned() } };
-        for k in 0..600u64 {
-            db.execute("INSERT INTO h VALUES (?1, ?2, ?3)", rusqlite::params![k as i64, next(40) as i64, name(next(200))]).unwrap();
-        }
-        for k in 0..400u64 {
-            let kind = if next(3) == 0 { "field" } else { "method" };
-            db.execute("INSERT INTO d VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![(k % 120) as i64, next(13) as i64, name(next(200)), kind, next(4) as i64]).unwrap();
-        }
-        for k in 0..300u64 {
-            db.execute("INSERT INTO k VALUES (?1, ?2)", rusqlite::params![next(120) as i64, name(k)]).unwrap();
-        }
-        for k in 0..20i64 {
-            db.execute("INSERT INTO p VALUES (?1)", rusqlite::params![k * 5]).unwrap();
-        }
-        for n in ["run", "Foo"] {
-            db.execute("INSERT INTO e VALUES (?1)", rusqlite::params![n]).unwrap();
-        }
-        let h = format!("t:x:{}:{}:iis", hex("temp.h"), hex("c0, c1, c2"));
-        let d = format!("t:x:{}:{}:iissi", hex("temp.d"), hex("c0, c1, c2, c3, c4"));
-        let k = format!("t:x:{}:{}:is", hex("temp.k"), hex("c0, c1"));
-        let p = format!("t:x:{}:{}:i", hex("temp.p"), hex("c0"));
-        let e = format!("t:x:{}:{}:s", hex("temp.e"), hex("c0"));
-        let sym = |t: &str| format!("x:{}", hex(t));
-        let rule = format!(
-            "pos {h} v0 v1 v2\nfunc rr_strlen v3 v2\npos {d} v1 _ v4 _ v5\npos {k} v6 v4\nneg {p} v6\npos {d} v6 _ v7 {} v5\nneg {e} v7\nfunc rr_substr v8 v7 i:0 i:1\nne v8 {}\nhead v0 v7 v6 v3",
-            sym("method"),
-            sym("_")
-        );
-        let mut got = Vec::new();
-        for (device, classes) in [(false, None), (true, Some(true)), (true, Some(false))] {
-            // The classes off in this test's runs alone (its context's switch, `RERAIL_JOIN_CLASSES`).
-            let _off = (classes == Some(false)).then(|| {
-                use crate::code_rule_dsl::logic::profile;
-                let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                now.push(("RERAIL_JOIN_CLASSES".to_owned(), "off".to_owned()));
-                profile::bind(profile::Switches(std::sync::Arc::new(now)))
-            });
-            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1, c2, c3);").unwrap();
-            let mut spec = vec!["name dev_class".to_owned()];
-            if device {
-                spec.push("device".into());
-            }
-            spec.push("rel h0 isii empty".into());
-            spec.push(format!("seed 0 {}", hex(&rule)));
-            super::super::open(&db, &spec.join("\n")).unwrap();
-            super::super::run(&db, "dev_class", 0).unwrap();
-            let report = super::take_report();
-            if device {
-                let r = report.as_ref().expect("a device report");
-                assert!(r.refused.is_none(), "classes {classes:?}: {r:?}");
-                assert_eq!(r.classed > 0, classes == Some(true), "classes {classes:?}: the run by its class: {r:?}");
-            }
-            let counts = super::super::step_counts(&db, "dev_class").unwrap();
-            let ranged = super::super::step_ranged(&db, "dev_class").unwrap();
-            super::super::close(&db, "dev_class").unwrap();
-            let mut rows: Vec<(i64, String, i64, i64)> = db
-                .prepare("SELECT c0, sym_text(c1), c2, c3 FROM temp.h0")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            rows.sort_unstable();
-            got.push((rows, counts, ranged));
-        }
-        assert!(got[0].0.len() > 100, "{} rows", got[0].0.len());
-        assert!(got[0].0.iter().all(|r| !r.1.starts_with('_')), "a name's first character tested");
-        assert_eq!(got[1].0, got[0].0, "the class's rows are the CPU's");
-        assert_eq!(got[2].0, got[0].0, "the program's rows are the CPU's");
-        for (who, g) in [("the class's", &got[1]), ("the program's", &got[2])] {
-            if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
-                panic!("{who} counts per step are the CPU's: {e}");
-            }
-        }
-    }
-
-    /// The derived relations' parts (the join lab's design, §4): scans, probes and filters through their stages' row
-    /// programs (tests, compares with constants and slots, checked arithmetic bound, passed counts), semi- and
-    /// anti-joins. Each rule's rows and its steps' counts are the CPU's by its class, by the program, and with the two
-    /// run side by side and held to each other (`RERAIL_JOIN_CLASSES=check`).
-    #[test]
-    fn the_derived_parts_classes_are_the_cpus_and_the_programs() {
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
-            return;
-        }
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        let mut x = 0x0686_u64;
-        let mut next = |m: u64| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((x >> 33) % m) as i64
-        };
-        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
-        for k in 0..3000i64 {
-            db.execute("INSERT INTO a VALUES (?1, ?2)", rusqlite::params![k, next(60)]).unwrap();
-        }
-        for _ in 0..500 {
-            db.execute("INSERT INTO b VALUES (?1, ?2)", rusqlite::params![next(60), next(400)]).unwrap();
-        }
-        for k in 0..40i64 {
-            db.execute("INSERT INTO c VALUES (?1)", rusqlite::params![k * 7]).unwrap();
-        }
-        let a = format!("t:x:{}:{}:ii", hex("temp.a"), hex("c0, c1"));
-        let b = format!("t:x:{}:{}:ii", hex("temp.b"), hex("c0, c1"));
-        let c = format!("t:x:{}:{}:i", hex("temp.c"), hex("c0"));
-        let rules = [
-            // A join, a compare of two slots after it, an anti-join.
-            format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\nneg {c} v2\nhead v0 v2"),
-            // Arithmetic bound, compared, then a join.
-            format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:3\nlt v3 v0\npos {b} v1 v4\nhead v0 v2 v4"),
-            // A semi-join (the probed row's column unread), a compare of two slots after it.
-            format!("pos {a} v0 v1\npos {b} v1 _\nlt v1 v0\nhead v0 v1"),
-            // Aggregates by a key: a count bound, the least of a column bound (a key of no rows has none).
-            format!("pos {b} v0 v1\ncount {a} _ v0 v2\nhead v1 v2"),
-            format!("pos {b} v0 v1\nmin {a} _ v0 0 v2\nhead v1 v2"),
-        ];
-        for (q, rule) in rules.iter().enumerate() {
-            let mut got = Vec::new();
-            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
-                let _switch = classes.filter(|&c| c != "on").map(|c| {
-                    use crate::code_rule_dsl::logic::profile;
-                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
-                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
-                });
-                db.execute_batch(if q == 1 { "DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1, c2);" } else { "DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);" }).unwrap();
-                let mut spec = vec!["name dev_derived".to_owned()];
-                if device {
-                    spec.push("device".into());
-                }
-                spec.push(format!("rel h0 {} empty", if q == 1 { "iii" } else { "ii" }));
-                spec.push(format!("seed 0 {}", hex(rule)));
-                super::super::open(&db, &spec.join("\n")).unwrap();
-                super::super::run(&db, "dev_derived", 0).unwrap();
-                let report = super::take_report();
-                if device {
-                    let r = report.as_ref().expect("a device report");
-                    assert!(r.refused.is_none(), "rule {q} classes {classes:?}: {r:?}");
-                    assert_eq!(r.classed > 0, classes == Some("on"), "rule {q} classes {classes:?}: the run by its class: {r:?}");
-                    assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {q} classes {classes:?}: the class held to the program: {r:?}");
-                }
-                let counts = super::super::step_counts(&db, "dev_derived").unwrap();
-                let ranged = super::super::step_ranged(&db, "dev_derived").unwrap();
-                super::super::close(&db, "dev_derived").unwrap();
-                let mut rows: Vec<Vec<i64>> = db
-                    .prepare(if q == 1 { "SELECT c0, c1, c2 FROM temp.h0" } else { "SELECT c0, c1, 0 FROM temp.h0" })
-                    .unwrap()
-                    .query_map([], |r| Ok(vec![r.get(0)?, r.get(1)?, r.get(2)?]))
-                    .unwrap()
-                    .map(Result::unwrap)
-                    .collect();
-                rows.sort_unstable();
-                got.push((rows, counts, ranged));
-            }
-            assert!(got[0].0.len() > 20, "rule {q}: {} rows", got[0].0.len());
-            let mut wrong = Vec::new();
-            // The class's counts per step are the program's, exactly.
-            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2])] {
-                if g.1 != got[3].1 {
-                    wrong.push(format!("{who} counts per step {:?}, the program's {:?}", g.1, got[3].1));
-                }
-            }
-            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2]), ("the program's", &got[3])] {
-                if g.0 != got[0].0 {
-                    wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
-                }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
-                    wrong.push(format!("{who} counts per step: {e}"));
-                }
-            }
-            assert!(wrong.is_empty(), "rule {q}: not the CPU's: {wrong:#?}");
         }
     }
 
@@ -2656,18 +2166,10 @@ use rerail_blocks::vector::Vector;
             // h0(d) :- dm(d), a(d, n), !b(n, _): a negated atom.
             format!("pos {dm} v0\npos {a} v0 v1\nneg {b} v1 _\nhead v0"),
         ];
-        // Each on the CPU, then on the device by its class (`on`, its witness the class's `Witness` part, on the CPU
-        // device), beside the program (`check`) and by the program alone (`off`).
-        let cpu_device = rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu());
+        // Each on the CPU, then on the device.
         for (case, rule) in rules.iter().enumerate() {
             let mut got = Vec::new();
-            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
-                let _switch = classes.filter(|&c| c != "on").map(|c| {
-                    use crate::code_rule_dsl::logic::profile;
-                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
-                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
-                });
+            for device in [false, true] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0);").unwrap();
                 let mut spec = vec!["name dev_wit".to_owned()];
                 if device {
@@ -2683,10 +2185,6 @@ use rerail_blocks::vector::Vector;
                     assert!(r.refused.is_none(), "{case}: {r:?}");
                     // The documents scanned and those with a witness: never a binding per node (8,000 nodes).
                     assert!(r.bindings <= 400, "{case}: {} bindings, a witness per document", r.bindings);
-                    if cpu_device {
-                        assert_eq!(r.classed > 0, classes == Some("on"), "{case} classes {classes:?}: the run by its class: {r:?}");
-                        assert_eq!(r.class_checked > 0, classes == Some("check"), "{case} classes {classes:?}: the class held to the program: {r:?}");
-                    }
                 }
                 let counts = super::super::step_counts(&db, "dev_wit").unwrap();
                 super::super::close(&db, "dev_wit").unwrap();
@@ -2695,11 +2193,7 @@ use rerail_blocks::vector::Vector;
                 got.push((rows, counts));
             }
             assert!(!got[0].0.is_empty(), "{case}: rows");
-            for (who, g) in [("by its class", &got[1]), ("beside the program", &got[2]), ("by the program", &got[3])] {
-                assert_eq!(got[0].0, g.0, "{case}: the device's rows {who} are the CPU's");
-            }
-            assert_eq!(got[1].1, got[3].1, "{case}: the class's counts per step are the program's");
-            assert_eq!(got[2].1, got[3].1, "{case}: the check's counts per step are the program's");
+            assert_eq!(got[0].0, got[1].0, "{case}: the device's rows by the program are the CPU's");
         }
     }
 
@@ -3153,159 +2647,6 @@ use rerail_blocks::vector::Vector;
         let _ = std::fs::remove_file(&store_path);
     }
 
-    /// A node's text read where its source lies (`mj::OPND_NODE`: the long-text nodes' node view in place, its
-    /// document by key, its numbered node, its span of the source; `join_program::reads::node_span`) is the host's
-    /// (`@rr_node_text_any`, `LongTexts::text_any_ref`) for every node of the batch, nothing made; and a node of no
-    /// document of the batch's has none.
-    #[test]
-    fn a_nodes_text_read_in_place_is_the_hosts() {
-        use crate::code_rule_dsl::facts::core::{self, Built};
-        use crate::code_rule_dsl::facts::vtab::NodeRead;
-        use crate::code_rule_dsl::facts::vtab::syntax::{Document, LONG_TEXT_NODES, device_chunk::ViewsInPlace, sources};
-        use crate::code_rule_dsl::model::FileInput;
-        use rerail_clif::view_reads::{NO_DOC, ViewDir};
-        use rerail_ukl_rust::join_program::reads;
-        use std::sync::Arc;
-        // Bound to the CPU, as a run is: the directory at the host's addresses, the join program's there
-        // (`ViewsInPlace::read_on_host`), whatever the process's device.
-        let _host = rerail_accel::gpu::shared::on_host();
-        assert!(ViewsInPlace::read_on_host());
-        let texts = ["import os\nx = f(1, y=2)  # one\n", "class C(B):\n    def m(self, a, *b):\n        return [a for a in b if a]\n", "s = 'αβ' + \"é\"\n", "", "def f(a, b:\n    return [a for\n"];
-        let docs: Vec<Document> = texts.iter().enumerate().map(|(at, source)| {
-            let path = format!("d{at}.py");
-            let file = FileInput::new(path.clone(), "python".to_owned(), Arc::new((*source).to_owned().into()), None, None, "core").unwrap();
-            let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("{path}") };
-            Document { key: (5 + 4 * at) as u32, core: format!("/w#core:{path}"), digest: core::digest(&facts), path, facts, tape: None, guest: None, module: None, unpackaged: false }
-        }).collect();
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let store_path = std::env::temp_dir().join(format!("rerail-node-texts-{}-{nonce}.sqlite", std::process::id()));
-        let store = crate::content_store::ContentStore::open(&store_path).unwrap();
-        let all = sources(&store, docs).unwrap();
-        let source = |name: &str| Arc::clone(&all.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1);
-        let (long, node) = (source(LONG_TEXT_NODES), source("node"));
-        let view = long.node_texts_in_place().expect("the node view in place, at the host's addresses");
-        let d = view.dir as *const ViewDir;
-        let read = |id: i64| -> Option<String> {
-            // SAFETY: the directory is the batch's, at the host's addresses, held by `view`.
-            unsafe {
-                let m = ViewDir::doc_of_key(d, (id as u64 >> 32) as u32, NO_DOC);
-                if m == NO_DOC {
-                    return None;
-                }
-                let (p, n, _) = reads::node_span(d, m, id as u32)?;
-                Some(std::str::from_utf8(std::slice::from_raw_parts(p, n as usize)).unwrap().to_owned())
-            }
-        };
-        let mut seen = 0;
-        for r in 0..node.len() {
-            let id = node.value(r, 1);
-            let host = match long.node_read_ref("rr_node_text_any", id, &[]) {
-                Some(NodeRead::Text(t)) => t.to_owned(),
-                other => panic!("node {id:#x}: the host's text {:?}", other.is_some()),
-            };
-            assert_eq!(read(id).as_deref(), Some(host.as_str()), "node {id:#x}: its text read in place");
-            seen += 1;
-        }
-        assert!(seen > 40, "every node of the batch read: {seen}");
-        assert!(read(1000 << 32).is_none(), "a node of no document of the batch's has no text");
-        drop(view);
-        let _ = std::fs::remove_file(&store_path);
-    }
-
-    /// A chunk's layered binding of the long-text nodes (decision 0431 §8: the chunk's batch, then a tape value's
-    /// admitted after it) reads every node's text in place through the directory over both (`views_over`): the
-    /// value's nodes too, its document's source where it lies, as `node_read` finds them through the value's batch.
-    /// Read through the chunk's batch alone, 175 strata of the data layer were refused at run time.
-    #[test]
-    fn a_layered_nodes_text_read_in_place_is_the_hosts() {
-        use crate::code_rule_dsl::facts::core::{self, Built};
-        use crate::code_rule_dsl::facts::nearest::Binding;
-        use crate::code_rule_dsl::facts::vtab::Source;
-        use crate::code_rule_dsl::facts::vtab::syntax::values::{Layered, Values};
-        use crate::code_rule_dsl::facts::vtab::syntax::{Document, Grower, LONG_TEXT_NODES, Matchers, Projection, device_chunk::ViewsInPlace};
-        use crate::code_rule_dsl::model::FileInput;
-        use rerail_clif::view_reads::{NO_DOC, ViewDir};
-        use rerail_ukl_rust::join_program::reads;
-        use std::collections::HashMap;
-        use std::sync::Arc;
-        let _host = rerail_accel::gpu::shared::on_host();
-        assert!(ViewsInPlace::read_on_host());
-        crate::test_languages();
-        let doc = |key: u32, source: &str| {
-            let path = format!("d{key}.py");
-            let file = FileInput::new(path.clone(), "python".to_owned(), Arc::new(source.to_owned().into()), None, None, "core").unwrap();
-            let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("{path}") };
-            Document { key, core: format!("/w#core:{path}"), digest: core::digest(&facts), path, facts, tape: None, guest: None, module: None, unpackaged: false }
-        };
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let store_path = std::env::temp_dir().join(format!("rerail-layered-texts-{}-{nonce}.sqlite", std::process::id()));
-        let content = crate::content_store::ContentStore::open(&store_path).unwrap();
-        let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
-        let projection = Projection::core();
-        let chunk = vec![doc(20, "import os\nx = f(1, y=[2, g(3)])\n"), doc(23, "class C(B):\n    def m(self, a, *b):\n        return [a for a in b]\n")];
-        let (sources, mut grower) = Grower::start(&content, chunk, &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
-        let values = Arc::new(Values::default());
-        let admitted = grower.admit(&content, vec![doc(5, "def v(p, q='αβ'):\n    return h(p, *q)\n")], &[], &tests, Binding::Cpu, &projection).unwrap();
-        let value_node = Arc::clone(&admitted.iter().find(|(n, _)| n == "node").expect("the value's node view").1);
-        values.add(&[5], &[], admitted);
-        let find = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}")).1);
-        let long: Arc<dyn Source> = Arc::new(Layered::new(LONG_TEXT_NODES, find(LONG_TEXT_NODES), Arc::clone(&values)));
-        let view = long.node_texts_in_place().expect("the node view over the chunk and its value, in place");
-        let d = view.dir as *const ViewDir;
-        let read = |id: i64| -> Option<String> {
-            // SAFETY: the layered directory, at the host's addresses, held by `view`.
-            unsafe {
-                let m = ViewDir::doc_of_key(d, (id as u64 >> 32) as u32, NO_DOC);
-                if m == NO_DOC {
-                    return None;
-                }
-                let (p, n, _) = reads::node_span(d, m, id as u32)?;
-                Some(std::str::from_utf8(std::slice::from_raw_parts(p, n as usize)).unwrap().to_owned())
-            }
-        };
-        let (chunk_node, mut seen) = (find("node"), [0usize; 2]);
-        for (k, node) in [&chunk_node, &value_node].into_iter().enumerate() {
-            for r in 0..node.len() {
-                let id = node.value(r, 1);
-                let host = long.node_read("rr_node_text_any", id, &[]).unwrap_or_else(|| panic!("node {id:#x}: the host's text"));
-                let rusqlite::types::Value::Text(host) = host else { panic!("node {id:#x}: a text") };
-                assert_eq!(read(id).as_deref(), Some(host.as_str()), "node {id:#x}: its text read in place");
-                // Its preorder key (`@rr_node_order`, `ARITH_NODE_ORDER`) read through the same directory: the host's.
-                let host = match long.node_read("rr_node_order", id, &[]) {
-                    Some(rusqlite::types::Value::Integer(k)) => k,
-                    other => panic!("node {id:#x}: the host's order {other:?}"),
-                };
-                // SAFETY: as `read`.
-                let order = unsafe { reads::node_order(d, ViewDir::doc_of_key(d, (id as u64 >> 32) as u32, NO_DOC), id as u32) };
-                assert_eq!(order, Some(host as u64), "node {id:#x}: its order read in place");
-                seen[k] += 1;
-            }
-        }
-        assert!(seen[0] > 20 && seen[1] > 10, "the chunk's and the value's nodes read: {seen:?}");
-        drop(view);
-        // `doc` through the same layered binding: read in place where every batch's entries hold its atoms, a row a
-        // file (the value's too), its key, path and module the host's; a value whose entries hold none refuses it.
-        let doc_l: Arc<dyn Source> = Arc::new(Layered::new("doc", find("doc"), Arc::clone(&values)));
-        let n = doc_l.len();
-        assert!(n >= 3, "the chunk's files and the value's: {n} rows");
-        {
-            use crate::code_rule_dsl::transducer::packed::metal_join as mj;
-            let d = doc_l.device_view().expect("doc over the chunk and its value, read in place");
-            assert_eq!(d.rows, n);
-            let placed = mj::DevRel::view_in(d.home.clone(), 3, n, d.in_place.clone()).unwrap();
-            let out = mj::DevRel::empty(3, n).unwrap();
-            let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
-            let mut batch = mj::Batch::new().expect("the device");
-            batch.copy_rows(mj::Rows::Rel(&placed), n, &[mj::Col::From(0), mj::Col::From(1), mj::Col::From(2)], mj::Rows::Rel(&out), 0).unwrap();
-            batch.finish().unwrap();
-            for c in 0..3 {
-                let host: Vec<i64> = (0..n).map(|r| doc_l.value(r, c)).collect();
-                assert_eq!(out.column(c), &host[..], "doc, layered: column {c} read in place");
-            }
-        }
-        let _ = std::fs::remove_file(&store_path);
-    }
-
     /// Q203: a stage's table before it runs is the planner's estimate of its rows with a margin, not its input
     /// doubled: rr_token_req's tables were 730,304 rows for 7,453 made, and refused past the device's budget. The
     /// growth a stage was seen to have still sizes it first, a scan holds its relation's rows at most, and a rule the
@@ -3484,109 +2825,6 @@ use rerail_blocks::vector::Vector;
             assert_eq!(got[0].0, want, "{f}: the CPU's rows are the host's reads");
             assert_eq!(got[1].0, got[0].0, "{f}: the device's rows are the CPU's");
             assert_eq!(got[1].1, got[0].1, "{f}: the device's counts per step are the CPU's");
-        }
-    }
-
-    /// A node's text in the head (`rr_node_text_any`, made by `TEXTFN_COPY` of the node) runs by its class's node-text
-    /// part: its texts read where the sources lie, one value a content, stored as the CPU stores them; with the node
-    /// in the head and without it. By its class (`on`), beside the program (`check`: its texts held to the arena's by
-    /// their bytes) and by the program alone (`off`), the rows the CPU's and each step's counts the program's.
-    #[test]
-    fn a_node_texts_class_is_the_cpus_and_the_programs() {
-        use crate::code_rule_dsl::facts::core::{self, Built};
-        use crate::code_rule_dsl::facts::vtab::Source as _;
-        use crate::code_rule_dsl::facts::vtab::syntax::{Document, Projection, shaped};
-        use crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES;
-        use crate::code_rule_dsl::model::FileInput;
-        use std::sync::Arc;
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
-            return;
-        }
-        crate::test_languages();
-        // Names past ASCII, texts repeated across nodes (one value a content), an empty document.
-        let texts = ["import os\nx = f(1, y=[2, g(3)])  # note\nx = f(1, y=[2, g(3)])\n".to_owned(), String::new(), "class Ç(B):\r\n    def m(self, é):\r    return [é for é in self]".to_owned()];
-        let docs: Vec<Document> = texts.iter().enumerate().map(|(at, source)| {
-            let path = format!("d{at}.py");
-            let text = crate::code_rule_dsl::tape::placed::housed(Arc::new(source.clone().into()));
-            let file = FileInput::new(path.clone(), "python".to_owned(), text, None, None, "core").unwrap();
-            let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("{path}") };
-            Document { key: (7 + 3 * at) as u32, core: format!("/w#core:{path}"), digest: core::digest(&facts), path, facts, tape: None, guest: None, module: None, unpackaged: false }
-        }).collect();
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let content = crate::content_store::ContentStore::open(&std::env::temp_dir().join(format!("rerail-node-text-class-{}-{nonce}.sqlite", std::process::id()))).unwrap();
-        let all = shaped(&content, docs, &Projection::core()).unwrap();
-        let node = &all.iter().find(|(n, s)| *n == "node" && s.python_batch().is_some()).unwrap().1;
-        let nodes = Arc::clone(&all.iter().find(|(n, _)| *n == LONG_TEXT_NODES).expect("the long-text nodes").1);
-        assert!(nodes.node_view().is_some(), "the batch's sources are read in place");
-        let ids: Vec<i64> = (0..node.len()).map(|r| node.value(r, 1)).collect();
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        db.execute_batch("CREATE TEMP TABLE q (c0);").unwrap();
-        for &id in &ids {
-            db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
-        }
-        let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-        modules.bind(&db, LONG_TEXT_NODES, Arc::clone(&nodes)).unwrap();
-        let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
-        // The text with its node; the text alone (its rows one a content); the text of every node's parent's child.
-        let rules = [(format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 v0"), "si"), (format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 i:1"), "si")];
-        for (k, (rule, types)) in rules.iter().enumerate() {
-            let mut got = Vec::new();
-            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
-                let _switch = classes.filter(|&c| c != "on").map(|c| {
-                    use crate::code_rule_dsl::logic::profile;
-                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
-                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
-                });
-                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-                let mut spec = vec!["name node_text_class".to_owned()];
-                if device {
-                    spec.push("device".into());
-                }
-                spec.push(format!("rel h0 {types} empty"));
-                spec.push(format!("seed 0 {}", hex(rule)));
-                super::super::open(&db, &spec.join("\n")).unwrap();
-                super::super::run(&db, "node_text_class", 0).unwrap();
-                let report = super::take_report();
-                if device {
-                    let r = report.as_ref().expect("a device report");
-                    assert!(r.refused.is_none(), "rule {k} classes {classes:?}: {r:?}");
-                    assert_eq!(r.classed > 0, classes == Some("on"), "rule {k} classes {classes:?}: the run by its class: {r:?}");
-                    assert_eq!(r.class_node_texts > 0, classes == Some("on"), "rule {k} classes {classes:?}: its texts the class's: {r:?}");
-                    assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {k} classes {classes:?}: the class held to the program: {r:?}");
-                }
-                let counts = super::super::step_counts(&db, "node_text_class").unwrap();
-                let ranged = super::super::step_ranged(&db, "node_text_class").unwrap();
-                super::super::close(&db, "node_text_class").unwrap();
-                let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-                rows.sort_unstable();
-                got.push((rows, counts, ranged));
-            }
-            assert!(got[0].0.len() > 10, "rule {k}: {} rows", got[0].0.len());
-            if k == 1 {
-                let mut texts: Vec<&String> = got[0].0.iter().map(|r| &r.0).collect();
-                texts.dedup();
-                assert_eq!(texts.len(), got[0].0.len(), "rule {k}: one row a text");
-            }
-            let mut wrong = Vec::new();
-            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2])] {
-                if g.1 != got[3].1 {
-                    wrong.push(format!("{who} counts per step {:?}, the program's {:?}", g.1, got[3].1));
-                }
-            }
-            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2]), ("the program's", &got[3])] {
-                if g.0 != got[0].0 {
-                    wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
-                }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
-                    wrong.push(format!("{who} counts per step: {e}"));
-                }
-            }
-            assert!(wrong.is_empty(), "rule {k}: not the CPU's: {wrong:#?}");
         }
     }
 
@@ -3781,140 +3019,6 @@ use rerail_blocks::vector::Vector;
         }
     }
 
-    /// A view read in place runs by its class's view parts (`rerail_join_classes::view`): the `has` axis walked on the
-    /// tape by the node and by the ancestor, semi- and anti-joined, and a layered `child` (a tape value's rows past the
-    /// chunk's) walked by its parent; the rows the CPU's and each step's counts the program's, by its class (`on`),
-    /// beside the program (`check`) and by the program alone (`off`).
-    #[test]
-    fn a_views_class_is_the_cpus_and_the_programs() {
-        use crate::code_rule_dsl::facts::core::{self, Built};
-        use crate::code_rule_dsl::facts::nearest::Binding;
-        use crate::code_rule_dsl::facts::vtab::Source as _;
-        use crate::code_rule_dsl::facts::vtab::syntax::values::{Layered, Values};
-        use crate::code_rule_dsl::facts::vtab::syntax::within::{Axis, Within};
-        use crate::code_rule_dsl::facts::vtab::syntax::{Document, Grower, Matchers, Projection, sources};
-        use crate::code_rule_dsl::model::FileInput;
-        use std::collections::HashMap;
-        use std::sync::Arc;
-        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
-            return;
-        }
-        crate::test_languages();
-        let doc = |key: u32, source: &str| {
-            let path = format!("d{key}.py");
-            let file = FileInput::new(path.clone(), "python".to_owned(), Arc::new(source.to_owned().into()), None, None, "core").unwrap();
-            let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("{path}") };
-            Document { key, core: format!("/w#core:{path}"), digest: core::digest(&facts), path, facts, tape: None, guest: None, module: None, unpackaged: false }
-        };
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let content = crate::content_store::ContentStore::open(&std::env::temp_dir().join(format!("rerail-view-class-{}-{nonce}.sqlite", std::process::id()))).unwrap();
-        // The `has` axis of a batch, every other kind.
-        let texts = ["import os\nx = f(1, y=[2, g(3)])\n", "class C(B):\n    def m(self, a, *b):\n        return [a for a in b if a]\n", "", "@d\ndef g():\n    try:\n        h(1)\n    except E as e:\n        raise\n"];
-        let all = sources(&content, texts.iter().enumerate().map(|(at, t)| doc((7 + 3 * at) as u32, t)).collect()).unwrap();
-        let node = &all.iter().find(|(n, s)| *n == "node" && s.python_batch().is_some()).unwrap().1;
-        let batch = node.python_batch().expect("the batch");
-        let mut kinds: Vec<i64> = (0..node.len()).map(|r| node.value(r, 2)).collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        let kinds: Vec<i64> = kinds.into_iter().step_by(2).collect();
-        let has: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(Within::axis(Arc::clone(&batch), Axis::Has, &kinds, Binding::Cpu));
-        assert!(has.has_walk().is_some(), "the batch's axis is read in place");
-        let ids: Vec<i64> = (0..node.len()).map(|r| node.value(r, 1)).collect();
-        // A layered `child`: a chunk's, and a tape value's whose key is below the chunk's.
-        let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
-        let projection = Projection::core();
-        let chunk = vec![doc(20, "import os\nx = f(1, y=[2, g(3)])\n"), doc(23, "class C(B):\n    def m(self, a, *b):\n        return [a for a in b]\n")];
-        let (chunked, mut grower) = Grower::start(&content, chunk, &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
-        let values = Arc::new(Values::default());
-        let admitted = grower.admit(&content, vec![doc(5, "def v(p, q=[1, 2]):\n    return h(p, *q)\n")], &[], &tests, Binding::Cpu, &projection).unwrap();
-        values.add(&[5], &[], admitted);
-        let base = chunked.iter().find(|(n, _)| n == "child").expect("the chunk's child view").1.clone();
-        let child: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(Layered::new("child", base, Arc::clone(&values)));
-        assert!(child.device_view().is_some(), "the layered child is read in place");
-        let mut cids: Vec<i64> = (0..child.len()).flat_map(|r| [child.value(r, 0), child.value(r, 1)]).collect();
-        cids.sort_unstable();
-        cids.dedup();
-        let store = crate::code_rule_dsl::fixtures::temp();
-        drop(crate::content_store::ContentStore::open(&store).unwrap());
-        let db = Connection::open(&store).unwrap();
-        crate::code_rule_dsl::logic::native::register(&db).unwrap();
-        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
-        db.execute_batch("CREATE TEMP TABLE q (c0); CREATE TEMP TABLE p (c0);").unwrap();
-        for &id in &ids {
-            db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
-        }
-        for &id in &cids {
-            db.execute("INSERT INTO p VALUES (?1)", [id]).unwrap();
-        }
-        super::super::hold_source(&db, "has_t", Arc::clone(&has), b"ii".to_vec());
-        super::super::hold_source(&db, "child_t", Arc::clone(&child), b"iii".to_vec());
-        let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
-        let p = format!("t:x:{}:{}:i", hex("temp.p"), hex("c0"));
-        let (h, c) = (format!("r:{}", hex("has_t")), format!("r:{}", hex("child_t")));
-        let rules = [
-            // The axis by the node, and by the ancestor.
-            format!("pos {q} v0\npos {h} v0 v1\nhead v0 v1"),
-            format!("pos {q} v1\npos {h} v0 v1\nhead v0 v1"),
-            // A semi-join and an anti-join by the node: the nodes within one of the kinds, and those within none.
-            format!("pos {q} v0\npos {h} v0 _\nhead v0 v0"),
-            format!("pos {q} v0\nneg {h} v0 _\nhead v0 v0"),
-            // The layered child by its parent, and the ids with no children.
-            format!("pos {p} v0\npos {c} v0 v1 _\nhead v0 v1"),
-            format!("pos {p} v0\nneg {c} v0 _ _\nhead v0 v0"),
-        ];
-        for (k, rule) in rules.iter().enumerate() {
-            let mut got = Vec::new();
-            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
-                let _switch = classes.filter(|&c| c != "on").map(|c| {
-                    use crate::code_rule_dsl::logic::profile;
-                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
-                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
-                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
-                });
-                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-                let mut spec = vec!["name view_class".to_owned()];
-                if device {
-                    spec.push("device".into());
-                }
-                spec.push("rel h0 ii empty".into());
-                spec.push(format!("seed 0 {}", hex(rule)));
-                super::super::open(&db, &spec.join("\n")).unwrap();
-                super::super::run(&db, "view_class", 0).unwrap();
-                let report = super::take_report();
-                if device {
-                    let r = report.as_ref().expect("a device report");
-                    assert!(r.refused.is_none(), "rule {k} classes {classes:?}: {r:?}");
-                    assert_eq!(r.classed > 0, classes == Some("on"), "rule {k} classes {classes:?}: the run by its class: {r:?}");
-                    assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {k} classes {classes:?}: the class held to the program: {r:?}");
-                }
-                let counts = super::super::step_counts(&db, "view_class").unwrap();
-                let ranged = super::super::step_ranged(&db, "view_class").unwrap();
-                super::super::close(&db, "view_class").unwrap();
-                let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-                rows.sort_unstable();
-                got.push((rows, counts, ranged, report.map_or(0, |r| r.class_views)));
-            }
-            assert!(got[0].0.len() > 5, "rule {k}: {} rows", got[0].0.len());
-            // Its view read in place by a view part (rule 0's is a relation in its block, scanned).
-            assert!(got[1].3 > 0, "rule {k}: its view read by a view part");
-            let mut wrong = Vec::new();
-            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2])] {
-                if g.1 != got[3].1 {
-                    wrong.push(format!("{who} counts per step {:?}, the program's {:?}", g.1, got[3].1));
-                }
-            }
-            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2]), ("the program's", &got[3])] {
-                if g.0 != got[0].0 {
-                    wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
-                }
-                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
-                    wrong.push(format!("{who} counts per step: {e}"));
-                }
-            }
-            assert!(wrong.is_empty(), "rule {k}: not the CPU's: {wrong:#?}");
-        }
-    }
-
     #[test]
     fn a_stages_table_is_sized_by_the_plans_estimate_before_it_runs() {
         use super::{EST_MARGIN, table_rows};
@@ -4071,9 +3175,9 @@ use rerail_blocks::vector::Vector;
         }
     }
 
-    /// The same strata on the engine's CPU joins (scalar Rust) and on the device's join program, warm: wall and the
+    /// The same strata on the engine's CPU joins (scalar Rust) and on the device's join program (Metal), warm: wall and the
     /// process's CPU time of each, the best of three (a measure: `--ignored`). On the CPU device (`RERAIL_GPU=cpu`) the
-    /// program is `rerail_ukl_rust::join_program::join_run`, its SIMD Rust: the only code the CPU device runs.
+    /// no device is bound and the measure returns (decision 0724: setfix's classes are the CPU's joins).
     #[test]
     #[ignore]
     fn joins_timed_on_the_cpu_and_the_device() {
