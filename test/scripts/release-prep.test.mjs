@@ -1,9 +1,14 @@
 // scripts/release/prep/rules.mjs: the rules the release-prep run decides by (docs/release.md, "Release-prep pull
 // request"): the watermark in the prep PR's description, the merged pull requests since it, whether a run has work,
-// and the paths and package.json keys the agent may edit.
+// and the paths and package.json keys the agent may edit. scripts/release/prep/plan.mjs and push.mjs: the decisions the
+// plan and push steps make.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { planRun } from "../../scripts/release/prep/plan.mjs";
+import { commitMessage, conflictBody, prepBody, PUSH_REFSPEC, pushPlan, rejectedAsBehind, reviewerRemovalFields, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { mergedPullRequests, packageJsonRefusal, PREP_BRANCH, prepPathRefusal, prepTitle, readStableMark, readWatermark, RELEASE_BRANCH, runKind, withStableMark, withWatermark } from "../../scripts/release/prep/rules.mjs";
 
 describe("watermark", () => {
@@ -151,5 +156,123 @@ describe("planRun", () => {
 
   it("does not report a conflict for a run that skips", () => {
     expect(planRun({ ...base, log: "", heads: new Map(), conflicts: ["docs/release.md"] }).kind).toBe("skip");
+  });
+});
+
+describe("pushPlan", () => {
+  const same = () => "{}";
+  it("keeps allowed paths and restores the rest with a reason", () => {
+    const plan = pushPlan({ changed: ["docs/a.md", "src/b.ts"], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "OPEN" } });
+    expect(plan.keep).toEqual(["docs/a.md"]);
+    expect(plan.restore).toEqual([{ path: "src/b.ts", reason: expect.stringMatching(/release prep/) }]);
+  });
+  it("restores a package.json whose version changed", () => {
+    const plan = pushPlan({ changed: ["package.json"], readBefore: () => '{"version":"1.0.0"}', readAfter: () => '{"version":"1.0.1"}', startedFrom: { number: 7, state: "OPEN" } });
+    expect(plan.restore[0].path).toBe("package.json");
+  });
+  it("pushes nothing when the prep PR it started from merged", () => {
+    expect(pushPlan({ changed: ["docs/a.md"], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "MERGED" } }).action).toBe("superseded");
+  });
+  it("has nothing to push with no changes", () => {
+    expect(pushPlan({ changed: [], readBefore: same, readAfter: same, startedFrom: { number: null, state: null } }).action).toBe("nothing");
+  });
+
+  const input = { changed: ["docs/a.md"], readBefore: same, readAfter: same, startedFrom: { number: 7, state: "OPEN" }, base: "merge" };
+  it("pushes the kept paths", () => {
+    expect(pushPlan(input)).toEqual({ action: "push", keep: ["docs/a.md"], restore: [] });
+  });
+  it("pushes nothing when the prep PR it merged into was closed", () => {
+    expect(pushPlan({ ...input, startedFrom: { number: 7, state: "CLOSED" } })).toEqual({ action: "superseded", keep: [], restore: [] });
+  });
+  it("is not superseded by the merged prep PR a fresh branch was started after", () => {
+    expect(pushPlan({ ...input, base: "fresh", startedFrom: { number: 7, state: "MERGED" } }).action).toBe("push");
+  });
+  it("pushes to conclude a merge of main even when the run changed nothing", () => {
+    expect(pushPlan({ ...input, changed: [], merging: true }).action).toBe("push");
+  });
+  it("has nothing to push when every change is restored", () => {
+    expect(pushPlan({ ...input, changed: ["src/b.ts"] })).toMatchObject({ action: "nothing", keep: [] });
+  });
+  it("keeps a package.json whose keywords alone changed", () => {
+    const plan = pushPlan({ ...input, changed: ["packs/php/package.json"], readBefore: () => '{"keywords":[]}', readAfter: () => '{"keywords":["php"]}' });
+    expect(plan.keep).toEqual(["packs/php/package.json"]);
+  });
+  it("restores a package.json that is new, deleted or not JSON", () => {
+    const reason = (readBefore, readAfter) => pushPlan({ ...input, changed: ["packs/x/package.json"], readBefore, readAfter }).restore[0]?.reason;
+    expect(reason(() => null, () => "{}")).toMatch(/`packs\/x\/package.json` is new/);
+    expect(reason(() => "{}", () => null)).toMatch(/`packs\/x\/package.json` was deleted/);
+    expect(reason(() => "{}", () => "{")).toMatch(/JSON/);
+  });
+});
+
+it("pushes only the prep branch, never with force", () => {
+  expect(PUSH_REFSPEC).toBe("HEAD:refs/heads/release-prep/main");
+  const push = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/release/prep/push.mjs");
+  expect(readFileSync(push, "utf8")).not.toMatch(/--force|\+HEAD/);
+});
+
+it("names the commit after main's head", () => {
+  expect(commitMessage("0123456789abcdef0123456789abcdef01234567")).toBe("Release prep through 0123456789");
+});
+
+describe("withNeedsYou", () => {
+  it("adds the lines at the end of the section, before the next heading", () => {
+    const body = "## Summary\n\nx\n\n## Needs you\n\n- a\n\n## Changes this run\n\n- c\n";
+    expect(withNeedsYou(body, ["- b"])).toBe("## Summary\n\nx\n\n## Needs you\n\n- a\n- b\n\n## Changes this run\n\n- c\n");
+  });
+  it("adds the section before the markers when the body has none", () => {
+    const body = "## Summary\n\nx\n\n<!-- release-prep-through: abc -->";
+    expect(withNeedsYou(body, ["- b"])).toBe("## Summary\n\nx\n\n## Needs you\n\n- b\n\n<!-- release-prep-through: abc -->");
+  });
+  it("adds the section at the end of a body with no markers", () => {
+    expect(withNeedsYou("x\n", ["- b"])).toBe("x\n\n## Needs you\n\n- b\n");
+  });
+  it("adds a line the section already holds only once", () => {
+    const body = "## Needs you\n\n- b\n";
+    expect(withNeedsYou(body, ["- b"])).toBe(body);
+    expect(withNeedsYou("x", [])).toBe("x");
+  });
+});
+
+describe("prepBody", () => {
+  it("lists each restored path under Needs you and sets both markers", () => {
+    const body = prepBody({ body: "## Summary\n\nx\n", restore: [{ path: "src/b.ts", reason: "why" }], head: "a".repeat(40), stable: "0.2.1" });
+    expect(body).toContain("## Needs you\n\n- The run's edit to `src/b.ts` was dropped: why\n");
+    expect(body).toContain(`<!-- release-prep-through: ${"a".repeat(40)} -->`);
+    expect(body).toContain("<!-- release-prep-stable: 0.2.1 -->");
+  });
+});
+
+describe("conflictBody", () => {
+  const body = "## Needs you\n\n- a\n\n## Changes this run\n\n<!-- release-prep-through: abc -->\n\n<!-- release-prep-stable: 0.2.1 -->";
+  it("names the conflicting files under Needs you, leaving the markers as they were", () => {
+    const edited = conflictBody(body, ["docs/release.md", "CHANGELOG.md"]);
+    expect(edited).toContain("- main conflicts with this branch in: `docs/release.md`, `CHANGELOG.md`; merge main into release-prep/main by hand\n\n## Changes");
+    expect(edited.endsWith("<!-- release-prep-through: abc -->\n\n<!-- release-prep-stable: 0.2.1 -->")).toBe(true);
+  });
+  it("does not repeat the line on the next run", () => {
+    expect(conflictBody(conflictBody(body, ["a.md"]), ["a.md"])).toBe(conflictBody(body, ["a.md"]));
+  });
+});
+
+describe("reviewerRemovalFields", () => {
+  it("names each user by login and each team by its slug without the organization", () => {
+    const requests = [{ __typename: "User", login: "a" }, { __typename: "Team", name: "reviewer", slug: "neralabs/reviewer" }];
+    expect(reviewerRemovalFields(requests)).toEqual(["-f", "reviewers[]=a", "-f", "team_reviewers[]=reviewer"]);
+    expect(reviewerRemovalFields([])).toEqual([]);
+  });
+  it("sends an empty user list, which the API requires, when only teams were requested", () => {
+    expect(reviewerRemovalFields([{ __typename: "Team", name: "r", slug: "o/r" }])).toEqual(["-f", "reviewers[]", "-f", "team_reviewers[]=r"]);
+  });
+});
+
+describe("rejectedAsBehind", () => {
+  it("is true when the branch moved on the remote", () => {
+    expect(rejectedAsBehind(" ! [rejected]        HEAD -> release-prep/main (fetch first)\nerror: failed to push")).toBe(true);
+    expect(rejectedAsBehind(" ! [rejected]        HEAD -> release-prep/main (non-fast-forward)")).toBe(true);
+  });
+  it("is false when the remote refused the push for another reason", () => {
+    expect(rejectedAsBehind(" ! [remote rejected] HEAD -> release-prep/main (protected branch hook declined)")).toBe(false);
+    expect(rejectedAsBehind("fatal: could not read from remote repository")).toBe(false);
   });
 });
