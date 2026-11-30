@@ -66,6 +66,7 @@ mod ctl {
     pub const CTL_QLEN: usize = 2;
     pub const CTL_TMASK: usize = 51;
     pub const CTL_OVER: usize = 52;
+    pub const CTL_QBASE: usize = 53;
     pub const CTL_COUNT: usize = 18;
     pub const CTL_GRID: usize = 64;
     pub const CTL_WORDS: usize = 96;
@@ -302,96 +303,189 @@ pub struct Ran {
 /// The chain `chain`'s class run on the device: its parts' records `parts` (a part a name of `chain`, then the
 /// emit's), the blocks its relation-reading parts read (`reads_block`, in the chain's order), the head's relation
 /// `head` in `head_block`, whose rows it writes past those it has, distinct and none of those the head holds already
-/// (the relation in `held`, at the emit's record's `held`, by its `hindex`). Each launch is the chain of its phases;
-/// one whose queue or head ran past its room is launched again with that room grown (the head's rows reserved to what
-/// it claimed). The head's length is left at its rows and these; `Ran::rows` counts these.
+/// (the relation in `held`, at the emit's record's `held`, by its `hindex`). A stratum of the one rule
+/// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
-    if parts.len() != chain.len() + 1 {
-        return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
-    }
-    let reads = chain.iter().filter(|n| reads_block(n)).count();
-    if blocks.len() != reads {
-        return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
-    }
-    let phases = 2 + chain.iter().filter(|n| **n == "Probe").count();
-    if (parts[chain.len()].hindex == NONE) != held.is_none() {
-        return Err("an emit's rows held and the block they are in, given together or not at all".into());
-    }
-    let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
-    let source_rows = scanned(blocks[0], &parts[first]);
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0 }], &[HeadRun { block: head_block, rel: head, held }])?;
+    Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
+}
+
+/// A rule of a stratum as the device runs it (`run_stratum`): its chain, its parts' records (the emit's last), the
+/// blocks its relation-reading parts read (in the chain's order), and its head (its place in the stratum's heads).
+#[cfg(feature = "device")]
+pub struct RuleRun<'a> {
+    pub chain: &'a [&'a str],
+    pub parts: &'a [ClassPart],
+    pub blocks: Vec<&'a Block>,
+    pub head: usize,
+    /// Its queues' first room, guessed (the planner's estimate of a stage's rows): at least its scan's rows.
+    pub guess: usize,
+}
+
+/// A head of a stratum: its relation `rel` in `block`, whose rows its rules write past those it has, and the block of
+/// the rows it holds already (its rules' emits' `held`), if any.
+#[cfg(feature = "device")]
+pub struct HeadRun<'a> {
+    pub block: &'a Block,
+    pub rel: &'a Relation,
+    pub held: Option<&'a Block>,
+}
+
+/// What a stratum's run did: each head's rows written, each rule's parts' rows out (as `Ran::counts`), whether a sum
+/// ran past 64 bits, its launches and the device's seconds.
+#[derive(Debug, Default)]
+pub struct StratumRan {
+    pub rows: Vec<u32>,
+    pub over: bool,
+    pub counts: Vec<Vec<u32>>,
+    pub launches: u32,
+    pub seconds: f64,
+}
+
+/// A stratum's rules run on the device as one launch (decision 0603): each rule's class a chain of its phases, the
+/// rules' chains one after another in one pass (`Pass::chain_on`), with no host step between them. Each rule its own
+/// control words and queues (one buffer for the stratum's, a rule's from its `CTL_QBASE`); the rules of a head share
+/// its distinct table, which holds rows by their place in those queues: a head's rows are distinct across its rules,
+/// and none of those it holds (`HeadRun::held`). A launch whose queue or head ran past its room is launched again with
+/// that room grown, every head's rows from its own (its chunks reserved to what it claimed).
+#[cfg(feature = "device")]
+pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<StratumRan, String> {
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
-    let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    struct Prep {
+        phases: usize,
+        rows: usize,
+        records: Held,
+        pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
+    }
+    let mut preps = Vec::with_capacity(rules.len());
+    for r in rules {
+        let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
+        let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+        if parts.len() != chain.len() + 1 {
+            return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
+        }
+        let reads = chain.iter().filter(|n| reads_block(n)).count();
+        if blocks.len() != reads {
+            return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
+        }
+        let head = heads.get(r.head).ok_or("a rule of no head")?;
+        if (parts[chain.len()].hindex == NONE) != head.held.is_none() {
+            return Err("an emit's rows held and the block they are in, given together or not at all".into());
+        }
+        let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
+        let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+        // SAFETY: `ClassPart` is plain integers, `repr(C)`.
+        let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts)) };
+        preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), records: Held::of(bytes.iter().copied())?, pipe });
+    }
     let device = rerail_accel_gpu::gpu::join::device()?;
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
-    // SAFETY: `ClassPart` is plain integers, `repr(C)`.
-    let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts)) };
-    let records = Held::of(bytes.iter().copied())?;
-    let mut cap = source_rows.max(TG);
-    let mut ran = Ran::default();
-    // The rows the head has (an earlier run's, into the same relation): these go after them.
-    let base = head.rows.len.load(std::sync::atomic::Ordering::Acquire);
+    let mut caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
+    let mut ran = StratumRan::default();
+    // The rows each head has (an earlier run's): its rules' go after them.
+    let bases: Vec<u32> = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
     loop {
-        // The head's rows from its own; its chunks reserved for those the last launch claimed.
-        head.rows.len.store(base, std::sync::atomic::Ordering::Release);
-        head.rows.needed.store(0, std::sync::atomic::Ordering::Release);
-        let queues = Held::new(((phases - 1) * cap * ITEM * 8).max(8))?;
-        let slots = (2 * cap).next_power_of_two();
-        let table = Held::zeroed(slots * 4)?;
-        let ctl = Held::zeroed(CTL_WORDS * 4)?;
-        {
-            // SAFETY: the buffer holds `CTL_WORDS` words, and no launch reads it yet.
-            let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), CTL_WORDS) };
-            w[CTL_QCAP] = cap as u32;
-            w[CTL_TMASK] = (slots - 1) as u32;
-            w[CTL_GRID] = source_rows.div_ceil(TG) as u32;
-            w[CTL_GRID + 1] = 1;
-            w[CTL_GRID + 2] = 1;
+        // Each rule's blocks, its head's and the held rows' (its head's where none are held): bound each launch, a
+        // head's block grown since (`try_reserve`) bound as it is now.
+        let bufs: Vec<Vec<rerail_device::device::Buffer>> = rules.iter().map(|r| {
+            let h = &heads[r.head];
+            r.blocks.iter().chain([&h.block, &h.held.unwrap_or(h.block)]).map(|b| b.device_buffer(device)).collect::<Result<_, _>>()
+        }).collect::<Result<_, _>>()?;
+        for (h, &base) in heads.iter().zip(&bases) {
+            h.rel.rows.len.store(base, Release);
+            h.rel.rows.needed.store(0, Release);
         }
-        // The blocks the parts read, the head's, and the held rows' (the head's where none are held).
-        let bufs: Vec<rerail_device::device::Buffer> = blocks.iter().chain([&head_block, &held.unwrap_or(head_block)]).map(|b| b.device_buffer(device)).collect::<Result<_, _>>()?;
-        let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs.iter().map(|b| (b, 0)).collect();
-        bound.extend([(&records.buffer, 0), (&queues.buffer, 0), (&table.buffer, 0), (&ctl.buffer, 0)]);
+        // Each rule's queues after the rules' before it; each head's table after the heads' before it, its slots
+        // twice its rules' rows into their distinct phases.
+        let mut qbase = Vec::with_capacity(rules.len());
+        let mut items = 0usize;
+        for (p, &cap) in preps.iter().zip(&caps) {
+            qbase.push(items);
+            items += (p.phases - 1) * cap;
+        }
+        if items >= u32::MAX as usize {
+            return Err(format!("a stratum's queues of {items} items (a table holds their places in 32 bits)"));
+        }
+        let mut tbase = Vec::with_capacity(heads.len());
+        let mut tslots = Vec::with_capacity(heads.len());
+        let mut words = 0usize;
+        for h in 0..heads.len() {
+            let n: usize = rules.iter().zip(&caps).filter(|(r, _)| r.head == h).map(|(_, &c)| c).sum();
+            let slots = (2 * n.max(1)).next_power_of_two();
+            tbase.push(words);
+            tslots.push(slots);
+            words += slots;
+        }
+        let queues = Held::new((items * ITEM * 8).max(8))?;
+        let table = Held::zeroed(words.max(1) * 4)?;
+        let ctl = Held::zeroed(rules.len() * CTL_WORDS * 4)?;
+        {
+            // SAFETY: the buffer holds a rule's `CTL_WORDS` words each, and no launch reads it yet.
+            let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), rules.len() * CTL_WORDS) };
+            for (k, r) in rules.iter().enumerate() {
+                let w = &mut w[k * CTL_WORDS..(k + 1) * CTL_WORDS];
+                w[CTL_QCAP] = caps[k] as u32;
+                w[CTL_QBASE] = qbase[k] as u32;
+                w[CTL_TMASK] = (tslots[r.head] - 1) as u32;
+                w[CTL_GRID] = preps[k].rows.div_ceil(TG) as u32;
+                w[CTL_GRID + 1] = 1;
+                w[CTL_GRID + 2] = 1;
+            }
+        }
         let pass = Pass::new()?;
-        let offsets: Vec<u64> = (0..phases).map(|p| 4 * (CTL_GRID + 4 * p) as u64).collect();
-        pass.chain_at(&pipe, &bound, &[], &ctl.buffer, &offsets);
+        for (k, r) in rules.iter().enumerate() {
+            let at = (k * CTL_WORDS * 4) as u64;
+            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
+            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at)]);
+            let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
+            if k == 0 {
+                pass.chain_at(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
+            } else {
+                pass.chain_on(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
+            }
+        }
         ran.seconds += pass.commit_wait()?;
         ran.launches += 1;
-        // SAFETY: the launch is done; the buffer holds `CTL_WORDS` words.
-        let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), CTL_WORDS) };
-        let wanted = (1..phases).map(|k| w[CTL_QLEN + k] as usize).max().unwrap_or(0);
-        let claimed = head.rows.len.load(std::sync::atomic::Ordering::Acquire);
-        let short = claimed > head.rows.reserved();
-        if wanted <= cap && !short {
-            ran.rows = claimed - base;
-            ran.over = w[CTL_OVER] != 0;
-            ran.counts = w[CTL_COUNT..CTL_COUNT + chain.len() + 2].to_vec();
+        // SAFETY: the launch is done; the buffer holds a rule's `CTL_WORDS` words each.
+        let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), rules.len() * CTL_WORDS) };
+        let mut grow = false;
+        // Each head's rows into its distinct phases, at most its rows out: where a queue before ran past its room,
+        // scaled by how far (the items it took were that share of those it wanted).
+        let mut into = vec![0u64; heads.len()];
+        for (k, p) in preps.iter().enumerate() {
+            let w = &w[k * CTL_WORDS..(k + 1) * CTL_WORDS];
+            let wanted = (1..p.phases).map(|q| w[CTL_QLEN + q] as usize).max().unwrap_or(0);
+            let scale: f64 = (1..p.phases - 1).map(|q| (f64::from(w[CTL_QLEN + q]) / caps[k] as f64).max(1.0)).product();
+            into[rules[k].head] += (f64::from(w[CTL_QLEN + p.phases - 1]) * scale).ceil() as u64;
+            if wanted > caps[k] {
+                caps[k] = wanted.next_power_of_two();
+                grow = true;
+            }
+        }
+        let claimed: Vec<u32> = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
+        let short: Vec<bool> = heads.iter().zip(&claimed).map(|(h, &c)| c > h.rel.rows.reserved()).collect();
+        if !grow && !short.contains(&true) {
+            ran.rows = claimed.iter().zip(&bases).map(|(c, b)| c - b).collect();
+            ran.over = (0..rules.len()).any(|k| w[k * CTL_WORDS + CTL_OVER] != 0);
+            ran.counts = rules.iter().enumerate().map(|(k, r)| w[k * CTL_WORDS + CTL_COUNT..k * CTL_WORDS + CTL_COUNT + r.chain.len() + 2].to_vec()).collect();
             return Ok(ran);
         }
         if ran.launches > 8 {
-            return Err(format!("class_{i}: still past its room after {} launches", ran.launches));
+            return Err(format!("a stratum of {} rules still past its room after {} launches", rules.len(), ran.launches));
         }
-        cap = cap.max(wanted.next_power_of_two());
-        if short {
-            head.rows.len.store(base, std::sync::atomic::Ordering::Release);
-            if !head.rows.try_reserve(head_block, u64::from(claimed)) {
-                return Err(format!("class_{i}: the head's block cannot hold {claimed} rows"));
+        // Each head's chunks reserved for what it claimed, or for the rows its distinct phases took, the more.
+        for (((h, &c), &base), &n) in heads.iter().zip(&claimed).zip(&bases).zip(&into) {
+            let need = u64::from(c).max(u64::from(base) + n);
+            if need > u64::from(h.rel.rows.reserved()) {
+                h.rel.rows.len.store(base, Release);
+                if !h.rel.rows.try_reserve(h.block, need) {
+                    return Err(format!("a head's block cannot hold {need} rows"));
+                }
             }
         }
-        debug_assert!(w[CTL_PHASE] < phases as u32);
     }
-}
-
-/// The rows of relation `rel` (`k` columns, offset `at` in `block`) made distinct into `head` in `head_block`
-/// (`run`'s, after its rows): the class of a scan alone, each column into its slot. The union of the lots several
-/// rules wrote into one relation, each lot distinct but not of the others.
-#[cfg(feature = "device")]
-pub fn distinct(block: &Block, at: u64, k: usize, head_block: &Block, head: &Relation) -> Result<Ran, String> {
-    let all: Vec<usize> = (0..k).collect();
-    let prog = RowProg { binds: all.iter().map(|&c| (Bind::Read(Read { src: Src::Col(c), doc: false }), c)).collect(), ..RowProg::default() };
-    let parts = [ClassPart::scan(at, &all, &prog)?, ClassPart::emit(offset(head_block, head), &all)?];
-    run(&["Scan"], &parts, &[block], head_block, head, None)
 }
 
 /// The rows a first scan's grid covers: its relation's, or where it is keyed by constants (`scan_by`), their

@@ -2472,73 +2472,85 @@ fn held_index(held: &crate::code_rule_dsl::facts::rows::InBlock, k: usize) -> Re
     Ok(index)
 }
 
-/// The rules `classes` ran on the device, a head at a time: each rule's rows written into one relation of the head's
-/// own (`Part::for_writes`), after the rows its earlier rules wrote, distinct and none the head holds; where more than
-/// one rule wrote, their union made distinct into another (`join_classes::device::distinct`: each rule's rows are
-/// distinct, not of the others'). The lot `fresh` takes. Rows per rule.
+/// The rules `classes` ran on the device, the stratum one launch (`join_classes::device::run_stratum`): each head's
+/// rows written into one relation of its own (`Part::for_writes`), distinct across its rules and none the head holds
+/// (their every-column index found or built first), the lot `fresh` takes. Rows per head, at its first rule's place.
 fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
+    use rerail_join_classes::device::{HeadRun, RuleRun, run_stratum};
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes".into());
-    let mut out = rerail_blocks::vector![0; rules.len()];
-    let mut rep = Report { rules: rules.len() as u32, classes: cs.len() as u32, ..Report::default() };
     let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
-    let mut heads: Vec<usize> = cs.iter().map(|c| rules[c.0].2).collect();
-    heads.sort_unstable();
-    heads.dedup();
-    let mut cs: Vec<Option<_>> = cs.into_iter().map(Some).collect();
-    for h in heads {
-        let k = store.rels[h].k;
-        let part = Part::for_writes(k, 1024);
-        let hb = part.in_block(0);
-        let mut index = None;
-        let mut wrote = 0;
-        for slot in cs.iter_mut().filter(|c| c.as_ref().is_some_and(|c| rules[c.0].2 == h)) {
-            let (r, mut c, held) = slot.take().expect("a rule not run yet");
-            let emit = c.parts.last_mut().expect("an emit's record");
-            emit.rel = hb.at as u64;
-            if let Some(b) = &held {
-                let ix = match index {
-                    Some(ix) => ix,
-                    None => *index.insert(held_index(b, k)?),
+    let mut out = rerail_blocks::vector![0; rules.len()];
+    // The stratum's heads, each its relation of its own, the rows it holds and their index.
+    let mut heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)> = Vec::new();
+    // Each rule's rows out, guessed: a chain that does not fan out makes at most its scan's rows; one that does, the
+    // planner's estimate of its last stage (`EST_MARGIN` over), at least its scan's. A head's first room their sum,
+    // so its stratum is one launch where the guess holds (past it, the room grows and it is launched again).
+    let guess = |k: usize, c: &super::DeviceClass| {
+        let scanned = c.blocks.first().map_or(0, |b| b.rows as usize);
+        if !c.chain.contains(&"Probe") {
+            return scanned;
+        }
+        rules[k].0.est.iter().rev().flatten().next().map_or(scanned, |&e| ((e * EST_MARGIN).ceil() as usize).max(scanned))
+    };
+    let mut room: Vec<(usize, usize)> = Vec::new();
+    for (k, c, _) in &cs {
+        let h = rules[*k].2;
+        match room.iter_mut().find(|r| r.0 == h) {
+            Some(r) => r.1 += guess(*k, c),
+            None => room.push((h, guess(*k, c))),
+        }
+    }
+    let mut of = Vec::with_capacity(cs.len());
+    for (k, _, held) in &cs {
+        let h = rules[*k].2;
+        let at = match heads.iter().position(|x| x.0 == h) {
+            Some(at) => at,
+            None => {
+                let rows = room.iter().find(|r| r.0 == h).map_or(1, |r| r.1).max(1);
+                let part = Part::for_writes(store.rels[h].k, rows);
+                let hb = part.in_block(0);
+                let held = match held {
+                    Some(b) => Some((b.clone(), held_index(b, store.rels[h].k)?)),
+                    None => None,
                 };
-                *emit = emit.holding(b.at as u64, ix);
+                heads.push((h, part, hb, held));
+                heads.len() - 1
             }
-            let blocks: Vec<&rerail_blocks::block::Block> = c.blocks.iter().map(|b| &*b.facts.block).collect();
-            let ran = rerail_join_classes::device::run(&c.chain, &c.parts, &blocks, &hb.facts.block, hb.relation(), held.as_ref().map(|b| &*b.facts.block))?;
-            if ran.over {
-                return Err("a sum past 64 bits in a join class".into());
-            }
-            rep.gpu_seconds += ran.seconds;
-            rep.programs += ran.launches;
-            rep.rows += u64::from(ran.rows);
-            count("rules run as their classes", 1);
-            count("launches", u64::from(ran.launches));
-            count("head rows written", u64::from(ran.rows));
-            out[r] = u64::from(ran.rows);
-            wrote += 1;
+        };
+        of.push(at);
+    }
+    let mut cs = cs;
+    for ((_, c, _), &at) in cs.iter_mut().zip(&of) {
+        let (_, _, hb, held) = &heads[at];
+        let emit = c.parts.last_mut().expect("an emit's record");
+        emit.rel = hb.at as u64;
+        if let Some((b, index)) = held {
+            *emit = emit.holding(b.at as u64, *index);
         }
-        // The rows the runs claimed, the part's own (`written` takes them from none).
-        let n = hb.relation().rows.len.swap(0, std::sync::atomic::Ordering::AcqRel);
+    }
+    // A rule's queues' first room: the most rows the planner expects of a stage of it.
+    let most = |k: usize| rules[k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize;
+    let runs: Vec<RuleRun<'_>> = cs.iter().zip(&of).map(|((k, c, _), &at)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most(*k) }).collect();
+    let hruns: Vec<HeadRun<'_>> = heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
+    let ran = run_stratum(&runs, &hruns)?;
+    drop((runs, hruns));
+    if ran.over {
+        return Err("a sum past 64 bits in a join class".into());
+    }
+    let rep = Report { rules: rules.len() as u32, classes: cs.len() as u32, programs: ran.launches, gpu_seconds: ran.seconds, rows: ran.rows.iter().map(|&n| u64::from(n)).sum(), ..Report::default() };
+    count("rules run as their classes", cs.len() as u64);
+    count("launches", u64::from(ran.launches));
+    count("head rows written", rep.rows);
+    for ((h, part, hb, _), &n) in heads.into_iter().zip(&ran.rows) {
+        // The rows the run claimed, the part's own (`written` takes them from none).
+        hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
         drop(hb);
-        // SAFETY: the runs are done, and wrote every value of their `n` rows, within the rows reserved.
+        // SAFETY: the run is done, and wrote every value of its `n` rows, within the rows reserved.
         unsafe { part.written(n) };
-        if wrote == 1 {
-            fresh[h].place(super::Placed::Part(part), None);
-            continue;
-        }
-        // Several rules' rows: their union made distinct.
-        let union = Part::for_writes(k, (n as usize).max(1));
-        let ub = union.in_block(0);
-        let src = part.in_block(n);
-        let ran = rerail_join_classes::device::distinct(&src.facts.block, src.at as u64, k, &ub.facts.block, ub.relation())?;
-        rep.gpu_seconds += ran.seconds;
-        rep.programs += ran.launches;
-        count("heads of several rules made distinct", 1);
-        let m = ub.relation().rows.len.swap(0, std::sync::atomic::Ordering::AcqRel);
-        drop((ub, src, part));
-        // SAFETY: the run is done, and wrote every value of its `m` rows, within the rows reserved.
-        unsafe { union.written(m) };
-        fresh[h].place(super::Placed::Part(union), None);
+        fresh[h].place(super::Placed::Part(part), None);
+        let first = cs.iter().find(|c| rules[c.0].2 == h).map(|c| c.0).expect("a head's rule");
+        out[first] = u64::from(n);
     }
     LAST.with_borrow_mut(|l| *l = Some(rep));
     Ok(out)

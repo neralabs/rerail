@@ -38,6 +38,9 @@
 #define CTL_TMASK 51u
 // Set where a sum ran past 64 bits (the CPU's `AggSetup::over`: the stratum's rows are then the host's).
 #define CTL_OVER 52u
+// The run's first item in the stratum's queues (its rules' runs one after another in one buffer): the distinct
+// phase's table holds items by their place there, so a later rule of the same head finds an earlier one's rows.
+#define CTL_QBASE 53u
 #define CTL_GRID 64u
 #define CTL_WORDS 96u
 
@@ -182,6 +185,11 @@ UKL_INLINE void cp_count(UKL_GLOBAL uint32_t* ctl, uint32_t at, bool live, uint3
     if (lane == 0u && n != 0u) ukl_atomic_add(&ctl[CTL_COUNT + at], n);
 }
 
+// Queue `k`'s first item in the stratum's queues: the run's (`CTL_QBASE`), past its queues before (`CTL_QCAP` each).
+UKL_INLINE uint64_t cp_qat(UKL_GLOBAL uint32_t* ctl, uint32_t k) {
+    return (uint64_t)ctl[CTL_QBASE] + (uint64_t)(k - 1u) * ctl[CTL_QCAP];
+}
+
 // ---- The parts ----
 
 // The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words); with
@@ -292,7 +300,7 @@ UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t*
     ukl_tg_barrier();
     uint32_t first = *base + off;
     uint32_t cap = ctl[CTL_QCAP];
-    UKL_GLOBAL int64_t* items = q + (uint64_t)(k - 1u) * cap * CP_ITEM;
+    UKL_GLOBAL int64_t* items = q + cp_qat(ctl, k) * CP_ITEM;
     for (uint32_t j = 0u; j < n && first + j < cap; j++) {
         UKL_GLOBAL int64_t* it = items + (uint64_t)(first + j) * CP_ITEM;
         for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = s[c];
@@ -307,7 +315,7 @@ UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBA
     uint32_t cap = ctl[CTL_QCAP];
     uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
     if (t >= n || t >= cap) return false;
-    UKL_GLOBAL const int64_t* it = q + (uint64_t)(k - 1u) * cap * CP_ITEM + (uint64_t)t * CP_ITEM;
+    UKL_GLOBAL const int64_t* it = q + (cp_qat(ctl, k) + t) * CP_ITEM;
     for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = it[c];
     uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s);
     if (row == CP_NONE || !cp_tested(p, b, row) || !cp_kept(p, b, row, s)) return false;
@@ -326,7 +334,7 @@ UKL_INLINE void cp_rows_out(CPP p, bool live, UKL_PRIVATE const int64_t* s, UKL_
     uint32_t at = *base + off;
     uint32_t cap = ctl[CTL_QCAP];
     if (live && at < cap) {
-        UKL_GLOBAL int64_t* it = q + (uint64_t)(k - 1u) * cap * CP_ITEM + (uint64_t)at * CP_ITEM;
+        UKL_GLOBAL int64_t* it = q + (cp_qat(ctl, k) + at) * CP_ITEM;
         for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = cp_read(p, (CPB)0, 0u, s, p->slots[c]);
     }
     ukl_tg_barrier();
@@ -340,23 +348,24 @@ UKL_INLINE uint64_t cp_row_hash(CPP p, UKL_PRIVATE const int64_t* v) {
 }
 
 // The distinct phase's first part: item `t` of queue `k` (a head row, into `v`) is a row out where it is the first
-// of the rows equal to it to take a slot of the table `tab` (each slot an item's place plus one, taken by a compare
-// and swap from 0: no lock, no wait) and the relation the head holds already has none equal to it (its index of
+// of the rows equal to it to take a slot of the table `tab` (each slot an item's place in the stratum's queues plus
+// one, taken by a compare and swap from 0: no lock, no wait; the head's table, so an earlier rule's rows count) and the relation the head holds already has none equal to it (its index of
 // every column probed where it lies).
 UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v) {
     uint32_t cap = ctl[CTL_QCAP];
     uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
     if (t >= n || t >= cap) return false;
-    UKL_GLOBAL const int64_t* items = q + (uint64_t)(k - 1u) * cap * CP_ITEM;
+    // Its place in the stratum's queues: the table's slots hold places there, a rule's of the same head before it too.
+    uint64_t at_q = cp_qat(ctl, k) + t;
     uint32_t w = p->nslots < CP_SLOTS ? p->nslots : CP_SLOTS;
-    for (uint32_t c = 0u; c < w; c++) v[c] = items[(uint64_t)t * CP_ITEM + c];
+    for (uint32_t c = 0u; c < w; c++) v[c] = q[at_q * CP_ITEM + c];
     uint64_t h = cp_row_hash(p, v);
     uint32_t mask = ctl[CTL_TMASK];
     uint32_t slot = (uint32_t)h & mask;
     for (uint32_t tries = 0u; tries <= mask; tries++) {
-        uint32_t got = ukl_atomic_cas(&tab[slot], 0u, t + 1u);
+        uint32_t got = ukl_atomic_cas(&tab[slot], 0u, (uint32_t)at_q + 1u);
         if (got == 0u) break;
-        UKL_GLOBAL const int64_t* o = items + (uint64_t)(got - 1u) * CP_ITEM;
+        UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
         bool same = true;
         for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
         if (same) return false;

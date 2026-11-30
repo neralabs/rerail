@@ -605,6 +605,18 @@ impl Pass {
         }
     }
 
+    /// `chain_at` going on from the chain before it in this pass, in the same launch: its phases after that chain's
+    /// (a memory barrier before each), none charged. A stratum's rules' chains, one launch (decision 0603): no host
+    /// step between them, as between a chain's own phases.
+    pub fn chain_on(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
+        for &offset in offsets {
+            if self.error.borrow().is_none() {
+                self.queue.memory_barrier();
+            }
+            self.dispatch_at(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, Some(false));
+        }
+    }
+
     /// `launch_at`, or a chain's dispatch (`chained`: whether it is its chain's first, the one charged).
     fn dispatch_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>, chained: Option<bool>) {
         if self.error.borrow().is_some() {
