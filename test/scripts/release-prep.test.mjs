@@ -390,7 +390,7 @@ const REAL_LEAD = changelogLead(REAL_SECTION);
 const REAL_ENTRIES = REAL_SECTION.slice(REAL_SECTION.indexOf("### "));
 const REAL_BULLETS = REAL_ENTRIES.split("\n").filter((line) => line.startsWith("- "));
 const releaseCommit = (date, entries = REAL_ENTRIES) => `# Changelog\n\n## 0.2.2 (${date})\n\n${entries}\n\n## 0.2.1 (2026-11-24)\n\n- An older entry.\n`;
-const EDITED_BULLETS = [REAL_BULLETS[0].replace("Rule packs can give", "A rule pack can give"), `${REAL_BULLETS[6]} Edited.`];
+const EDITED_BULLETS = [`${REAL_BULLETS[0]} Reworded.`, `${REAL_BULLETS[6]} Edited.`];
 const withAgentEdits = (text, lead = `${REAL_LEAD}\n\n`) =>
   text
     .replace("## 0.2.2 (2026-11-25)\n\n", (heading) => `${heading}${lead}`)
