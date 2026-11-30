@@ -26,10 +26,10 @@ as it is until the person approves the copy, which turns the original off.
 - **The launcher.** Use the one your `/rerail-create` command named. Without one, use `~/.rerail/bin/rerail` if it exists, else
   `rerail`. Below it is written `rerail`. Paste it in full each time; it may start with an environment assignment, which does not
   survive being put in a shell variable.
-- **Drafts live outside the repo**, in a temporary directory. Never write rule files, instruction files (CLAUDE.md, AGENTS.md,
-  Cursor rules) or tests into the repository. Keep the draft file: it holds the cases, and `rules export` returns rules without
-  them. The one rule file you write in the repo is a rule the person keeps to this worktree, and only once they say yes
-  ([Write](#write), step 7).
+- **Drafts live outside the repo**, in a temporary directory: a code rule is `<tmp>/<short-kebab-name>.rerail`, the rule
+  and its tests in one file. Never write rule files, instruction files (CLAUDE.md, AGENTS.md, Cursor rules) or tests into
+  the repository. The one rule file you write in the repo is a rule the person keeps to this worktree, and only once they
+  say yes ([Write](#write), step 7).
 - **References.** Read each one when you reach the step that names it, not before:
 
 | File | Read it when |
@@ -82,7 +82,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 5. **Add the ones that pass, in Log.** First leave out a candidate that does the same as a rule in `rules export`, and say
    so under Left out. Then give each a new id if its id is taken, by a rule in `rules export` or a By Rerail rule
    (`rerail rules show <id>` prints one): `rules add` would change that rule, or save the draft as an edited copy of it.
-   For each: `rerail rules add <tmp>/draft.json`. A rule that is added but not approved runs in Log whatever its mode:
+   For each: `rerail rules add <tmp>/<name>.rerail`. A rule that is added but not approved runs in Log whatever its mode:
    Rerail records what it would catch and tells the agent nothing. It waits on the dashboard's Overview, under "Your coding
    agent added …", and the person approves it from its page there.
 6. **List them, in exactly this form.** One block per rule added, in the order added:
@@ -96,28 +96,27 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
         Where it runs    When I edit a file under <folder>
         Tells the agent  "<its message, quoted exactly>"
         Once approved    Steer: I'm told in the session and fix it | Log: Rerail keeps a record. I'm not told.
-        Tested           Would have caught <N> places in this repo (<path:line>, …)
+        Tested           <the Tested row, as Write step 6 says>
 
      2. …
 
    Left out: <candidate>: <why, in one line>
 
    Approve them on their pages: <the dashboard link rules add printed for each>. The dashboard's Overview also sends you
-   to them, in Created by you. Want one changed first, or to see one's JSON? Say which.
+   to them, in Created by you. Want one changed first, or to see one's rule file? Say which.
    ```
 
-   - Each block opens with the rule's `title` word for word, so the person approves the name they will find in Created by
-     you. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders in Tested
-     where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Once approved is
-     Log.
+   - Each block opens with the rule's `.description` word for word, so the person approves the name they will find in
+     Created by you. The rows follow Write step 6's card: name the excludes that matter in Where it runs. A row you are
+     unsure of reads `Not sure`, and that rule's Once approved is Log.
    - **Tells the agent** is every message the rule can steer with, quoted exactly: the person approves what it says. Put
      `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.
    - Leave out the Left out line when nothing was left out. Where `rules add` printed no link (the daemon is not running),
      write `rerail manage` opens the dashboard in its place. Pass on its line saying the repo was set up, if it printed one.
    - Never run `rerail rules approve <id>` for the person: it is refused from your session, and their approval on the
      rule's page is the point.
-7. **Answer what the person says.** To see a rule, print its JSON. To change one before they approve it, change it as
-   [Tune](#tune) does (raise `revision`, test again), add it again, and show its block alone. Any rule can be removed
+7. **Answer what the person says.** To see a rule, print its file. To change one before they approve it, change it as
+   [Tune](#tune) does (raise its revision, test again), add it again, and show its block alone. Any rule can be removed
    from its page on the dashboard.
 8. **Offer to show one working**, as Write step 8, once the person says they approved one set to Steer.
 
@@ -128,46 +127,54 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    names"), say "I can't check this reliably", offer a narrower version that can be checked, and add nothing. Check
    `rerail rules export --output <tmp>/rules.json` for a rule of the person's that already does this; offer to change that one
    instead.
-2. **Choose the kind.** A code rule checks files; read [references/code-rules.md](references/code-rules.md). A conversation rule
-   checks a command the agent runs; read [references/conversation-rules.md](references/conversation-rules.md). Conversation
+2. **Choose the kind.** A code rule checks files, and is written in `.rerail`; read
+   [references/code-rules.md](references/code-rules.md). Write it in JSON only for what `.rerail` cannot do yet
+   ([When to write JSON](references/code-rules.md#when-to-write-json)), and say why in the read-back. A conversation rule
+   checks a command the agent runs, and is JSON; read [references/conversation-rules.md](references/conversation-rules.md). Conversation
    rules are experimental and off unless `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1` is set; Rerail's latest release ships
    code rules only. Write one only when the person asks for a rule over a command, and only while `rerail rules test`
    accepts the draft: when it answers that conversation rules are experimental and off, tell the person in one line and
    offer a code rule if one would do.
-   - Give it the id `local:<short-kebab-name>` and `revision` 1.
-   - Set `title` to the rule in the person's own words, as they wrote or said it, cut down to the rule itself: the dashboard
-     lists the rule by it, and `rules add` refuses a rule without one. With no words of theirs (a rule from evidence), write
-     the sentence they would put in a list of house rules. [Writing the title](references/code-rules.md#writing-the-title)
-     says how.
-   - Set `mode`. Use `steer` when you are sure of the rule. Use `log` when the repo pass or the meaning leaves doubt. Never use
-     `block`.
-3. **Write the cases before the matcher.** You need at least two the rule must catch and at least two it must let through.
+   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`).
+   - Write its `.description` in the person's own words, as they wrote or said it, cut down to the rule itself: the
+     dashboard lists the rule by it, and `rules add` refuses a rule without one. With no words of theirs (a rule from
+     evidence), write the sentence they would put in a list of house rules.
+     [Writing the description](references/code-rules.md#writing-the-description) says how. A JSON rule carries the same
+     words as its `title`.
+   - Set its mode (`.mode`). Use `steer` when you are sure of the rule. Use `log` when the search for what it catches or the
+     meaning leaves doubt. Never use `block`.
+3. **Write the tests before the rule.** A code rule's cases are its `.test` blocks
+   ([Tests](references/code-rules.md#tests)); a JSON rule's are its `cases`. You need at least two places the rule must
+   report and at least two it must let through.
    - Include a near miss: code or a command that looks like a violation but is not.
    - Take them from this repo's own code where you can, and match its import style and aliases.
-   - When the rule came from evidence, the code or command the person corrected must be a caught case.
-   - Give each case its own `path` (`src/components/A.tsx`, `B.tsx`, …): the report names a case by its path only.
-   - A passed case outside the scope is fine, and shows the scope works, but it is not the near miss.
+   - When the rule came from evidence, the code or command the person corrected must be one it reports.
+   - Mark every test `exactly`, so a test of what it reports also shows what it lets through.
+   - A file outside the scope is fine as a passing fixture, and shows the scope works, but it is not the near miss.
+   - A rule over more than one file proves itself in one test that holds both a file with its pair and one without
+     ([Rules across files](references/code-rules.md#rules-across-files)).
 4. **Test, and fix the draft until it passes:**
 
    ```sh
-   rerail rules test <tmp>/draft.json --json
+   rerail rules test <tmp>/<name>.rerail
    ```
 
-   Then apply the gates in [references/rule-quality.md](references/rule-quality.md#gates):
-   - Every case comes out right. A case marked not checked (`notChecked`) is not right.
-   - Read every match in `repository.matches`, and decide whether each is a real violation. A match with no `line` is the
-     file's path.
-   - `repository.folders` are the folders the repo pass covered: where `rules add` would have the rule run (`""` is the
-     whole repo). A match outside them is not counted, since the added rule would not catch it.
-   - `refusal`, when the report has one, is why `rules add` would refuse the draft as it is. Fix the draft and test it
-     again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
-     say so on the card.
-   - `repository.leftOut` counts files and folders the repo pass did not read: hidden, secret-named, or ignored by Git.
-     Its matches say nothing about those. `repository.binary` counts files in scope it skipped as binary.
-   - A rule that matches hundreds of places fights the repo's convention.
+   It runs the file's tests and prints `pass` or `FAIL` for each, with what was reported where a test fails. It does not
+   run the rule over the repository. Then apply the gates in
+   [references/rule-quality.md](references/rule-quality.md#gates):
+   - Every test passes.
+   - **Search for what it would catch.** Search the repo, within the rule's scope, for the construct the rule reports (`git
+     grep -n` for the call, import or name), and read each hit: decide whether the rule would report it, and whether that
+     is a real violation. Add a hit it must not report as a near miss in a test. A search finds text, not what the rule
+     matches, so its count is an estimate: the card says so.
+   - A construct found in hundreds of places fights the repo's convention.
    - The message passes the harmful-steering check.
    - An architecture rule passes [Proving it against history](references/architecture-rules.md#check-it-against-history):
-     it catches the first draft the maintainers sent back, and stays quiet on the merge and on recent merged work.
+     it reports the first draft the maintainers sent back, and nothing in the merge or in recent merged work.
+
+   A JSON draft (`rerail rules test <tmp>/draft.json --json`) also runs over the repo: read every match in
+   `repository.matches`, and its `refusal`, `repository.folders`, `repository.leftOut` and `repository.unchecked` as
+   [the JSON gates](references/rule-quality.md#gates) say.
 
    After about five rounds without passing, stop and tell the person what does not work.
 5. **Get it reviewed.** If you can start a fresh subagent, give it the draft, the test report and
@@ -180,13 +187,13 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    ```text
    Here is the rule as I understand it.
 
-     Title            <the title, as the dashboard will list it>
+     Listed as        <the description, as the dashboard will list it>
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
      Applies to       All of <this repo's name> | This worktree only (<its folder name>)
      What happens     Steer: Rerail tells me as I work, and I fix it. I'm not stopped.
      How often        Every time | The first time only
-     Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
+     Tested           Its tests: reported <N> places, let <M> through. A search finds <K> places like it in this repo
 
    Add this rule?
      1. Yes, add it
@@ -195,16 +202,18 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      4. Cancel
    ```
 
-   - **Rows.** Title is the draft's `title` word for word, so the person sees the name they will find in the dashboard.
+   - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
+     they will find in the dashboard.
      Applies to is "All of <repo>" unless the person asked for this worktree, branch or experiment only; repo is the
      name `rules test` and `rules add` use (the checkout's folder name). Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)". How often is "Every time" for a code
-     rule; for a command rule it follows `repeat.mode` (`always`: Every time, `once`: The first time only). Tested names the
-     places: "Would have caught 2 places in this repo (src/api/refunds.ts:2, …)"; with none, "Matches nothing in this repo
-     today: the code already follows it". Where `repository.folders` is not `[""]`, the count covers only those folders, so
-     name them in place of "in this repo": "Would have caught 2 places under src/, web/ (…)". A command rule gets no repo
-     pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is no reason for
-     `Not sure`.
+     rule; for a command rule it follows `repeat.mode` (`always`: Every time, `once`: The first time only).
+   - **Tested.** First the tests: "Its tests: reported 3 places, let 4 through". Then the search, naming what you searched
+     for and the places: "A search for console.log finds 2 places like it in src/ (src/api/refunds.ts:2, …)"; with none,
+     "A search finds none in this repo today: the code already follows it". A rule across files names both sides: "3
+     modules in src/cli have no test in test/cli (…)". A JSON code rule's row gives its repo pass instead: "Would have
+     caught 2 places in this repo (…)", naming `repository.folders` where they are not `[""]`. A command rule gets no
+     repo pass: "Caught 4 of 4 cases, let 5 of 5 through". Tests alone are no reason for `Not sure`.
    - **Log rules.** The What happens row reads "Log: Rerail only records it, for you to review. I'm not told."
    - **Rows you are unsure of.** Mark the row `Not sure`. Below the card, show one line from this repo that the rule catches and
      one that it misses, and set the rule to Log.
@@ -215,14 +224,14 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      for Pi itself when Pi runs Rerail in process.`
    - **"Change something".** Offer Steer and Log, each with what it means; All of the repo or this worktree only (its rule
      runs nowhere else, not in the main checkout nor other worktrees); the title; and any other row the person names.
-   - **"Show me the rule".** Print the rule JSON, then ask again.
+   - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
 7. **Add it, only after the person says yes.** For all of the repo:
 
    ```sh
-   rerail rules add <tmp>/draft.json
+   rerail rules add <tmp>/<name>.rerail
    ```
 
-   It runs in Log until the person approves it on its page in the dashboard; `rerail rules approve` is refused from your
+   It runs the file's tests again, and refuses the rule if one fails. It runs in Log until the person approves it on its page in the dashboard; `rerail rules approve` is refused from your
    session. Reply in one line, `● <what it checks> is added, set to <Steer|Log>. It runs in Log until you approve it on its
    page: <the link the command printed>.` (the command prints the link when the Rerail daemon is running; without one, say
    `rerail manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
@@ -231,26 +240,29 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - Check it can run: `rerail state` must print `started` and `rerail state --set-up` must print `set-up`. Otherwise say the
      rule will not run until Rerail is started here and the repo set up (`/rerail-start` does both), and ask whether to write it
      anyway.
-   - Write the draft's `rule` object alone, without `kind` or `cases`, as JSON to
-     `<worktree top level>/.rerail/rules/<short-kebab-name>.json` (`git rev-parse --show-toplevel` gives the top level). Keep the
-     draft file in the temporary directory.
+   - Copy the rule file, tests and all, to `<worktree top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
+     --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
+     the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
    - Run `rerail packs list` there. The rule must be listed under "This worktree's own rules". A `left out:` line naming the
      file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
      here or the repo is not set up; pass it on as written.
-   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.json` fails, the file is not ignored: say that committing it puts
+   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` fails, the file is not ignored: say that committing it puts
      the rule in every checkout of the branch, and offer to add `.rerail/rules/` to `.git/info/exclude`. Change nothing in Git
      without a yes.
    - Reply in one line, `● <what it checks> is in this worktree only, set to <Steer|Log>. It runs in Log until you approve it
      on its page in the dashboard.` (`rerail manage` opens the dashboard.)
 8. **Offer to show it working (code rules only)**, once the person says they approved it. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
-   - On yes, write the file under the rule's scope. Show the `◆ Rerail` message that follows, then delete the file. This file is
-     the one exception to not writing in the repository, and it must be gone before you reply.
+   - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,
+     or your turn ends, and its `◆ Rerail` message reaches you at your next step after that: wait about 15 seconds without
+     writing, then check. Show the message, then delete the file. This file is the one exception to not writing in the
+     repository, and it must be gone before you reply.
    - If no message comes, say so. The repo may not be started; `/rerail-start` starts it.
    - Never run a command a command rule forbids to demonstrate it.
 
-A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `rerail rules test .rerail/rules/<name>.json
---json` validates it and runs the repo pass, with no cases. To prove or tune it, build a draft with cases around it.
+A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `rerail rules test
+.rerail/rules/<name>.rerail` runs its tests (it must have some), and `rerail rules test .rerail/rules/<name>.json --json`
+validates a JSON one and runs the repo pass, with no cases. To prove or tune a JSON one, build a draft with cases around it.
 
 ## Tune
 
@@ -260,17 +272,22 @@ A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `
 2. **Find out whose rule it is.**
    - A rule in this worktree's `.rerail/rules/` (`rerail packs list` lists them under "This worktree's own rules") is the
      person's. Change its file in place; the change applies at the next edit.
-   - A `local:` rule, or any rule in `rerail rules export`, is the person's. Change it here.
+   - A `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
+     written in `.rerail` as its file, tests included, which you save as `<tmp>/<name>.rerail` and change; a JSON rule as a
+     draft.
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
-     `rerail rules show <id>` prints it as a draft, and `rules add` of a draft that keeps its id stores the person's copy
-     where the original is; approving the copy turns the original off there. Offer that, or setting it to Log or off in
+     `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
+     it with its id kept stores the person's copy (`<id>-copy`) where the original is; approving the copy turns the
+     original off there. A pack's `.rerail` rule may read its tests' files from beside it in the pack (`from "…"`): its
+     tests then do not run from your copy, and `rules add` says so. Write the misfire's test inline, so it does. Offer that, or setting it to Log or off in
      this repo from the dashboard (`rerail manage --print` gives the link). If the person wants it changed for everyone,
      `/rerail-bug-report` reports it to the Rerail team in an issue.
 3. **Fix it** with the most targeted step on the fix ladder in
-   [references/rule-quality.md](references/rule-quality.md#the-fix-ladder). Add the misfire as a `passed` case, and show it was
-   wrong before: run it against the current rule and see it caught. Keep every earlier case: from the draft file, or, without it,
-   rebuilt from the rule's description and the repo. Raise `revision` by one. A rule from before titles has none: add one, as
-   Write step 2 says, and show it in the read-back.
+   [references/rule-quality.md](references/rule-quality.md#the-fix-ladder). Add the misfire to an `exactly` test as a file it
+   must let through (a `passed` case in a JSON draft), and show it was wrong before: run it against the current rule and see
+   it reported. Keep every earlier test; a JSON rule's cases come from its draft file or, without it, are rebuilt from the
+   rule's description and the repo. Raise the revision by one. A JSON rule from before titles has none: add one, as Write
+   step 2 says, and show it in the read-back.
 4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit waits for
    the person's approval on its page. An edit of an approved rule of theirs is saved as a copy (`<id>-copy`, which
    `rules add` names): the rule keeps running as it is until they approve the copy, which turns it off. In the read-back,
@@ -283,8 +300,9 @@ The person changes only where a rule applies. Change its `scope` and nothing els
 mode, its title and its id stay as they are. Write's review and quality gates are about those, so skip them; this takes a
 handful of commands, not a new rule. `rules show` gives a rule that ships with Rerail the title its pack lists.
 
-1. **Read the rule:** `rerail rules show <id>`. It prints the rule as a draft, as it runs in this repo; save it as
-   `<tmp>/draft.json`. A line on stderr says what saving does. Go on after the first two lines below, start again with
+1. **Read the rule:** `rerail rules show <id>`. It prints a rule written in `.rerail` as its file, which you save as
+   `<tmp>/<name>.rerail`, and a JSON rule as a draft, as it runs in this repo, which you save as `<tmp>/draft.json`. A line
+   on stderr says what saving does. Go on after the first two lines below, start again with
    the rule they name after the next two, and after the rest say what the line says, and stop:
    - "is yours, added to <repo>": saving changes the person's rule where it is. If the line says it is also added to
      other repositories, saving changes it there too: the card's Saved as row names them. When a second line says it "is
@@ -296,32 +314,33 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    - "is off in <repo>": a copy would run where the person has the rule off. Ask whether they want it on first.
    - A rule in this worktree's `.rerail/rules/` is not printed: read its file instead and change it in place.
 
-   A rule with no `scope` (one about commands, not files) has no paths to change: say so, and stop. A second line, "has no
+   A rule with no scope (one about commands, not files) has no paths to change: say so, and stop. A second line, "has no
    title", means a rule of the person's from before titles: `rules add` refuses it without one, so add a `title` as Write
    step 2 says, and show it in the card's diff as `title  + "<title>"`.
-2. **Change only `rule.scope`.** Turn the person's words into `include` and `exclude` globs (an exclude wins; `**/`
-   matches any folder). Name what this repo really has: one listing of its files shows, for example, where tests live
+2. **Change only the scope:** the `.scope include` and `.scope exclude` lines of a `.rerail` rule, or `rule.scope` of a
+   JSON one. Turn the person's words into include and exclude globs (an exclude wins; `**/` matches any folder). Name what this repo really has: one listing of its files shows, for example, where tests live
    (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `__tests__/`). If the words can be read two ways, ask
-   one question. If the scope already does what they ask, say so with the globs that do it, and stop. Raise `revision`
+   one question. If the scope already does what they ask, say so with the globs that do it, and stop. Raise the revision
    by one for the person's own rule; keep it for a rule that ships with Rerail.
-3. **Check the paths.** Add `cases` to the draft: for each path the change keeps or leaves out, one file at that path with
-   the same content, a line the rule catches (take it from the rule's description or one of its matches). A path
-   still in scope is `caught`; a path the change leaves out is `passed`. Run `rerail rules test <tmp>/draft.json --json`
-   once. Every case must come out right; a left-out path reads "(outside the files this rule covers)". Count
-   `repository.matches` for the card; do not review them. The repo pass covers only the folders the rule runs in
-   (`repository.folders`), so the count is what the saved rule will catch. Where they are not `[""]`, the Tested row
-   names them in place of "in this repo": "Would catch 2 places under src/, web/".
+3. **Check the paths.** For each path the change keeps or leaves out, one file at that path with the same content, a
+   line the rule catches (take it from the rule's description or its tests). In a `.rerail` rule, add one `exactly` test
+   holding them all, with an `.expect` for each path still in scope and none for a path left out; run `rerail rules test
+   <tmp>/<name>.rerail` once, and every test must pass. In a JSON draft, add them as `cases` (a path still in scope is
+   `caught`, a path left out `passed`) and run `rerail rules test <tmp>/draft.json --json` once: every case must come out
+   right, a left-out path reading "(outside the files this rule covers)", and `repository.matches` is the count for the
+   card (where `repository.folders` is not `[""]`, name them: "Would catch 2 places under src/, web/"). For a `.rerail`
+   rule, the Tested row is the test: "Its test: reported 2 paths, let 2 through".
 4. **Show the change, in this form, and ask once:**
 
    ```text
    Change where <id> applies?
 
-     scope.exclude  + "**/tests/**"
+     exclude        + "**/tests/**"
                     + "**/conftest.py"
 
      Still checked  src/app/models.py, scripts/sync.py
      Left out now   tests/test_api.py, conftest.py
-     Tested         Would catch <N> places in this repo | Would catch <N> places under <folder>/
+     Tested         Its test: reported <N> paths, let <M> through | Would catch <N> places in this repo
      Unchanged      What it checks, its message, <Steer|Log>
      Saved as       Your copy of <id>; the original turns off where the copy is added once you approve it
                     | <id>, revision <n>, here (and in <other repositories>)
@@ -332,10 +351,11 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    ```
 
    The diff lists only the globs added (`+`) and removed (`-`). If the person already said yes in this conversation to
-   exactly these globs, every case passed, and that earlier preview said what saving does (what the Saved as row says),
+   exactly these globs, every test or case passed, and that earlier preview said what saving does (what the Saved as row says),
    that yes stands: show the card without its question and save. Otherwise ask.
-5. **Save it, only after the person says yes.** `rerail rules add <tmp>/draft.json`. The change runs in Log until the
-   person approves it on its page in the dashboard, and a copy's approval turns the original off. A rule in
+5. **Save it, only after the person says yes.** `rerail rules add <tmp>/<name>.rerail`, or `<tmp>/draft.json` for a JSON
+   rule. The change runs in Log until the person approves it on its page in the dashboard, and a copy's approval turns
+   the original off. A rule in
    `.rerail/rules/` is saved by writing its file, and waits for approval the same way. Reply in one line:
    `● <id> applies to <the person's words> once you approve it on its page: <the link rules add printed>.`
 

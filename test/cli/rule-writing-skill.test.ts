@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseRuleDraft, runRuleDraftCommand, testRrFile, testRuleDraft } from "../../src/cli/rule-draft.js";
-import { LANGUAGE_REGISTRY } from "../../src/engine/index.js";
+import { CLAUSE_KINDS, LANGUAGE_REGISTRY } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /**
@@ -44,10 +44,10 @@ afterAll(async () => {
 });
 
 describe("rerail-create skill drafts", () => {
-  it("holds drafts of both kinds", () => {
-    const kinds = drafts.map(draft => (JSON.parse(draft.json) as { kind: string }).kind);
-    expect(kinds).toContain("code");
-    expect(kinds).toContain("conversation");
+  // Code rules are drafted in .rerail (the `rerail draft` blocks below); JSON is kept for what .rerail cannot do yet, such
+  // as a rule over the agent's commands.
+  it("holds a conversation rule's draft", () => {
+    expect(drafts.map(draft => (JSON.parse(draft.json) as { kind: string }).kind)).toContain("conversation");
   });
 
   it.each([...drafts, ...guideDrafts])("$name is valid and every case is right", async ({ json }) => {
@@ -70,8 +70,8 @@ describe("rerail-create skill", () => {
   it("asks before adding, with the read-back the command promises", () => {
     const skill = texts.get(join(SKILL, "SKILL.md"))!;
     expect(skill).toContain("rerail rules evidence --json");
-    expect(skill).toContain("rerail rules test <tmp>/draft.json --json");
-    expect(skill).toContain("rerail rules add <tmp>/draft.json");
+    expect(skill).toContain("rerail rules test <tmp>/<name>.rerail");
+    expect(skill).toContain("rerail rules add <tmp>/<name>.rerail");
     expect(skill).toContain("Add this rule?\n     1. Yes, add it\n     2. Change something\n     3. Show me the rule\n     4. Cancel");
   });
 
@@ -177,18 +177,35 @@ describe("rerail-create skill, the languages it names", () => {
   });
 
   it.each([
-    ["the ast row of the table", /^\| `ast` with `pattern` \| a call, an expression or a statement in ([^|]+?), or a node of an? ([^|]+?) file \|/mu],
+    ["the sentence of what a code pattern matches", /^A code pattern matches a call, an expression or a statement in ([^.]+?), or a node of an? ([^.]+?) file\./mu],
     ["the sentence of what Rerail parses", /^Rerail parses ([\s\S]*?)\.\s/mu],
   ])("names every language, and no other, in %s", (what, pattern) => {
     expect(listedIn(passage(pattern, what))).toEqual(ids(ruleLanguages));
   });
 
-  it("lists every language as an ast query's language value", () => {
-    const values = passage(/with `language` set to ([\s\S]*?)\.\n/u, "the ast query's language values");
+  it("lists every language as a value of a rule's language", () => {
+    const values = passage(/`language`\) is set to ([\s\S]*?)\.\n/u, "the language values a rule sets");
     expect([...values.matchAll(/`([^`]+)`/gu)].map(match => match[1]!).sort()).toEqual(ids(ruleLanguages));
   });
 
   it("names, as read by syntax only, exactly the languages with no semantic capability", () => {
-    expect(listedIn(passage(/For ([\s\S]*?) it reads syntax only/u, "the languages read by syntax only"))).toEqual(ids(syntaxOnly));
+    expect(listedIn(passage(/\.\s+For ([^.]+?) it reads syntax only/u, "the languages read by syntax only"))).toEqual(ids(syntaxOnly));
+  });
+});
+
+describe("rerail-create skill, what a rule can check", () => {
+  const codeRules = texts.get(join(SKILL, "references", "code-rules.md"))!;
+
+  // A JSON clause kind the engine adds, or drops, has to be named here, as the languages are: the skill once taught only
+  // `forbid`, and agents dropped rules the engine could check across files.
+  it("names exactly the engine's JSON clause kinds", () => {
+    const bullet = /^- \*\*Clause kinds\.\*\* ([\s\S]*?)\n(?=- |\n)/mu.exec(codeRules)?.[1];
+    if (bullet === undefined) throw new Error("references/code-rules.md no longer has its Clause kinds bullet: point this test at the text that names them now");
+    expect([...bullet.matchAll(/`([^`]+)`/gu)].map(match => match[1]!).sort()).toEqual([...CLAUSE_KINDS].sort());
+  });
+
+  it("drafts a .rerail rule that reads one file against another", () => {
+    const acrossFiles = rerailDrafts.filter(draft => /\bdoc\(/u.test(draft.text) && /(?:^|[\s,])!\w+\(|count : \{/mu.test(draft.text));
+    expect(acrossFiles.map(draft => draft.name)).not.toEqual([]);
   });
 });
