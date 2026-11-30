@@ -3,17 +3,20 @@
 .language python
 .mode steer
 .scope include "**/*"
-// Bandit's B610 (django_extra_used): any call named extra (Bandit does not check for a QuerySet) whose where
-// or tables argument is not a list of string literals, or whose select argument is not a dict of string
-// literals to string literals. Positional arguments are extra's: select, where, params, tables, ….
+// Bandit's B610 (django_extra_used): a call named extra whose where or tables argument is not a list of string
+// literals, or whose select argument is not a dict of string literals to string literals. Positional arguments
+// are extra's: select, where, params, tables, ….
 //   User.objects.extra(where=["id = %s"], params=[uid])       not reported
 //   User.objects.extra(where=["id = " + uid])                 B610
 //   qs.extra(select={"n": f"count({col})"})                   B610
 //   qs.extra(tables=table_names)                              B610: not a list literal
-//   anything.extra(None, ["a = b"])                           B610: a select of None is no dict
-// The JSON also required a QuerySet-looking receiver; Bandit does not (see NOTES-py-bandit.md).
+//   qs.extra(None, ["a = b"])                                 B610: a select of None is no dict
+// Divergence from Bandit, which reports a call of any function or method named extra: only a method call on a
+// receiver that looks like a Django QuerySet or Manager is reported (queryset_receiver below).
+//   parser.extra(data)  /  extra(where=w)  /  build(objects).extra(where=w)    not reported
+//   self.extra(where=w) in `class S(contextlib.AbstractContextManager)`        not reported
 
-#include "python/security.rerail"   // call_leaf, pos_arg, kwarg, literal
+#include "python/security.rerail"   // pos_arg, kwarg, literal
 
 .violation B610(at: node) code "B610"
     "Pass only literal strings to where, tables and select in this .extra() call, with values in params; dynamic SQL allows injection."
@@ -24,10 +27,34 @@ B610(c) :- extra_arg(c, "select", v), !string_pairs(v).
 // extra_arg(c, k, v): argument k of an extra() call is v: positional i is extra's i-th parameter, which wins
 // over a keyword of the same name.
 .decl extra_arg(c: node, k: symbol, v: node)
-extra_arg(c, k, v) :- call_leaf(c, "extra"), pos_arg(c, i, v), extra_param(i, k).
-extra_arg(c, k, v) :- call_leaf(c, "extra"), kwarg(c, k, v), !positional_param(c, k).
+extra_arg(c, k, v) :- extra_call(c), pos_arg(c, i, v), extra_param(i, k).
+extra_arg(c, k, v) :- extra_call(c), kwarg(c, k, v), !positional_param(c, k).
 .decl positional_param(c: node, k: symbol)
-positional_param(c, k) :- call_leaf(c, "extra"), pos_arg(c, i, _), extra_param(i, k).
+positional_param(c, k) :- extra_call(c), pos_arg(c, i, _), extra_param(i, k).
+// extra_call(c): `r.extra(…)` on a QuerySet-like receiver r.
+.decl extra_call(c: node)
+extra_call(c) :- kind(c, "call"), field(c, "function", f), kind(f, "attribute"), field(f, "attribute", a),
+    text(a, "extra"), field(f, "object", r), queryset_receiver(r).
+// queryset_receiver(r): a name or attribute named objects, qs, QS, queryset(s) or manager(s), alone or after an
+// underscore-joined prefix (`User.objects`, `self.queryset`, `base_qs`, `_default_manager`); a call of
+// get_queryset; a method call on such a receiver (`User.objects.filter(…)`); or `self` or `super()` inside a class
+// with a base whose name ends in QuerySet or is Manager, BaseManager or BaseUserManager, optionally dotted.
+.decl queryset_receiver(r: node)
+queryset_receiver(r) :- kind(r, "identifier"), qs_name(r).
+queryset_receiver(r) :- kind(r, "attribute"), field(r, "attribute", a), qs_name(a).
+queryset_receiver(r) :- kind(r, "call"), field(r, "function", f), kind(f, "attribute"), field(f, "object", o),
+    queryset_receiver(o).
+queryset_receiver(r) :- kind(r, "call"), field(r, "function", f), kind(f, "identifier"), text(f, "get_queryset").
+queryset_receiver(r) :- kind(r, "call"), field(r, "function", f), kind(f, "attribute"), field(f, "attribute", a),
+    text(a, "get_queryset").
+queryset_receiver(r) :- self_or_super(r), within(r, k), kind(k, "class_definition"), field(k, "superclasses", b),
+    text(b, s), match("(?:[\\s\\S]*[(,\\s])?(?:[A-Za-z_][A-Za-z0-9_]*\\.)*(?:[A-Za-z0-9_]*QuerySet|Manager|BaseManager|BaseUserManager)\\b[\\s\\S]*", s).
+.decl qs_name(n: node)  // identifier n is a QuerySet-like name
+qs_name(n) :- kind(n, "identifier"), text(n, s), match("(?:[A-Za-z0-9_]*_)?(?:qs|QS|querysets?|objects|managers?)", s).
+.decl self_or_super(r: node)
+self_or_super(r) :- kind(r, "identifier"), text(r, "self").
+self_or_super(r) :- kind(r, "call"), field(r, "function", f), kind(f, "identifier"), text(f, "super"),
+    field(r, "arguments", al), count : { child(al, x, _) } = 0.
 .decl extra_param(i: number, k: symbol)
 extra_param(0, "select"). extra_param(1, "where"). extra_param(2, "params"). extra_param(3, "tables").
 extra_param(4, "order_by"). extra_param(5, "select_params").
@@ -41,3 +68,60 @@ strings(l) :- kind(l, "list"), count : { child(l, e, _), !kind(e, "comment"), !s
 string_pairs(d) :- kind(d, "dictionary"), count : { child(d, p, _), !kind(p, "comment"), !plain_pair(p) } = 0.
 .decl plain_pair(p: node)
 plain_pair(p) :- kind(p, "pair"), field(p, "key", k), sql_text(k), field(p, "value", v), sql_text(v).
+
+.test a_queryset_like_receiver_is_reported exactly
+    .fixture "app/views.py" ```
+        User.objects.extra(where=[condition])
+        User.objects.filter(username='admin').extra(select=dict(a=1))
+        queryset = queryset.extra(select={'v': '%s' % col})
+        base_qs.extra(where=w)
+        self.get_queryset().filter(a=1).extra(where=w)
+        Model._default_manager.extra(where=w)
+        User.objects.extra(where=['a'])
+        qs.extra(None, ['a = b'])
+        ```
+    .expect B610 at "app/views.py":1
+    .expect B610 at "app/views.py":2
+    .expect B610 at "app/views.py":3
+    .expect B610 at "app/views.py":4
+    .expect B610 at "app/views.py":5
+    .expect B610 at "app/views.py":6
+    .expect B610 at "app/views.py":8
+.end
+
+.test self_and_super_in_a_queryset_or_manager_class exactly
+    .fixture "app/models.py" ```
+        class Q(models.QuerySet):
+            def f(self, w):
+                return self.extra(where=w)
+            def g(self, w):
+                return super().extra(where=w)
+        class M(BaseUserManager):
+            def f(self, w):
+                return self.extra(where=w)
+        class T(mptt.querysets.TreeQuerySet):
+            def f(self, w):
+                return super().extra(where=w)
+        ```
+    .expect B610 at "app/models.py":3
+    .expect B610 at "app/models.py":5
+    .expect B610 at "app/models.py":8
+    .expect B610 at "app/models.py":11
+.end
+
+.test other_receivers_are_not_reported exactly
+    .fixture "app/other.py" ```
+        parser.extra(data)
+        extra(where=w)
+        build(objects).extra(where=w)
+        class Options(Base):
+            def f(self, w):
+                return self.extra(where=w)
+        class S(contextlib.AbstractContextManager):
+            def f(self, w):
+                return self.extra(where=w)
+        class P(Base, PluginManager):
+            def f(self, w):
+                return self.extra(where=w)
+        ```
+.end

@@ -131,8 +131,8 @@ Each counterexample was run through Bandit 1.9.4.
   - There is one finding per statement: `import pickle, telnetlib` is B401 only.
   - The JSON had none of these, except for listed spellings.
 - **D7. B406.** Bandit reports `from xml.sax import saxutils` ("xml.sax.saxutils" starts with "xml.sax"). The
-  JSON exempted saxutils, and so did its description. I rewrote the description toward Bandit: "Avoid importing
-  xml.sax or anything under it, saxutils included; …".
+  JSON exempts a statement importing nothing but saxutils, a product decision (saxutils has no parser, and
+  defusedxml nothing to replace it with); the translation keeps that exemption and the JSON's description.
 - **D8. B502.**
   - Bandit reads the last name of a `method=` or `ssl_version=` keyword on any call, with no import:
     `anything(method=PROTOCOL_SSLv3)` is reported.
@@ -157,8 +157,10 @@ Each counterexample was run through Bandit 1.9.4.
     only from Python 3.14, where ast nodes got a readable repr.
   - The line is shell='s.
 - **D13. B610.**
-  - Any call named `extra` is checked. The JSON wanted a QuerySet-looking receiver; Bandit has no such test.
-  - A select that is no dict is insecure: `anything.extra(None, ["a = b"])` is reported.
+  - The JSON's QuerySet-looking receiver is kept (a product decision; Bandit checks any call named `extra`):
+    `parser.extra(data)`, a bare `extra(...)` and `self.extra(...)` outside a QuerySet or Manager class are not
+    reported.
+  - A select that is no dict is insecure: `qs.extra(None, ["a = b"])` is reported.
 - **D14. B612.** Only the keyword counts: `logging.config.listen(9999, check)` is reported. The JSON bound
   `verify` positionally.
 - **D15. B614.** Bandit requires `import torch` itself: `from torch import load; load(f)` is not reported.
