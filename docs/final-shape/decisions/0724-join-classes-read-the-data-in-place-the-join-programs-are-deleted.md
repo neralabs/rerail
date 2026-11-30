@@ -71,3 +71,21 @@ the CPU (8.7 s against 10.3 s process CPU).
 - Step 4, `Agg` (2026-11-30): the device's aggregate folds a binding's matches (a count, a sum, the least, the most)
   as the CPU's does, bound or tested; a sum past 64 bits sets the run's `over`. 128 of the catalogue's chains have a
   kernel. Test: each fold bound and a count tested, each the CPU class's rows.
+- Step 4, strata on the classes (2026-11-30): setfix's device run tries a stratum's rules as join classes first
+  (`setfix::device_class`, `device::classes`): a stratum whose every live rule has a device form runs on them, the
+  rest on the join program, why recorded (`Report::classes_refused`). A stratum is one launch
+  (`join_classes::device::run_stratum`): its rules' chains one after another in one pass (`Pass::chain_on`), each
+  rule its control words and queues (one buffer, `CTL_QBASE`), a head's rules sharing its distinct table, whose slots
+  hold rows by their place in those queues, so a head's rows are distinct across its rules. Each head's rows go into a
+  relation of its own (`Part::for_writes`), less the rows it holds (their every-column index found or built), the lot
+  the store takes. Forms beyond the first: a range only narrows (the class's filter applies the comparison); a probe
+  or aggregate of no keys reads every row; a first atom keyed by constants is the scan of their bucket; a head's
+  columns may be constants. Room: heads and queues start at the rules' guessed rows (a scan's where nothing fans out,
+  else the planner's estimates); a relaunch grows them. Test: `strata_the_join_classes_run_are_the_cpus_rows`, thirteen
+  rules of the first device test's kinds, alone and as one stratum, head empty and holding rows: each ran as its class
+  (`Report::classes`), rows the CPU's; one launch without fan-out, two with (one room retry).
+- Step 4, still to build: device forms of views (`ViewJoin`, `ViewSemi`, `ViewAnti`, a view's scan), texts
+  (`MadeText`, `TextIs`, `TextOp`, `NodeText`, text tests), `Func`, `Witness`; inputs of dead rows; recursive strata
+  (rounds in one launch over the heads' rows, their components' deltas and full rows); the levels' waves (three wave
+  tests lock the program's and are red while class strata run apart); the generator named from
+  `setfix::join_shape_parts`; the index builds (`ix_*`) out of `join_stages.uglykl`; then the program deleted.
