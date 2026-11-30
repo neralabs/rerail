@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { runRerailPolicies, type RrFinding, type RrToolCall } from "../../src/engine/rr/rr-runner.js";
+import { describeRerailPolicies, runRerailPolicies, type RrDescription, type RrFinding, type RrToolCall } from "../../src/engine/rr/rr-runner.js";
 import { repositoryPath } from "./oracles.js";
 import { removeFolderSync } from "./platform/remove-folder.js";
 
@@ -48,9 +48,39 @@ export function packRulePolicies(pack: string, ruleId: string): string[] {
   return [rule.document, ...(rule.parts ?? [])].map(path => repositoryPath("packs", pack, path));
 }
 
-/** Rule `ruleId` of pack `pack` run over `input`, each of its files given `input.config`. A run the engine does not complete throws, saying why. */
+/** What the engine states of each rule file a run here was given options for, described once a test file. */
+const descriptions = new Map<string, Promise<RrDescription>>();
+
+function described(path: string): Promise<RrDescription> {
+  const known = descriptions.get(path);
+  if (known !== undefined) return known;
+  const reading = describeRerailPolicies([path]).then(([row]) => row ?? { path, ok: false, error: "the engine described nothing" });
+  descriptions.set(path, reading);
+  return reading;
+}
+
+/**
+ * Throws where `config` names a value no file of the rule takes as an option, as the catalog refuses such a setting
+ * for a `.rerail` rule: a name none of `policies` reads, or a run's own setting.
+ */
+async function checkOptions(ruleId: string, policies: readonly string[], config: Readonly<Record<string, unknown>>): Promise<void> {
+  const rows = await Promise.all(policies.map(described));
+  const refused = rows.flatMap(row => (row.ok ? [] : [row.error]));
+  if (refused.length > 0) throw new Error(`${ruleId}: ${refused.join("; ")}`);
+  const read = rows.flatMap(row => (row.ok ? row.options : []));
+  const anyOption = rows.some(row => row.ok && row.anyOption);
+  const runSettings = rows.flatMap(row => (row.ok ? row.runSettings : []));
+  const unread = Object.keys(config).filter(name => runSettings.includes(name) || !(anyOption || read.includes(name)));
+  if (unread.length > 0) throw new Error(`${ruleId} takes no option ${unread.join(", ")}`);
+}
+
+/**
+ * Rule `ruleId` of pack `pack` run over `input`, each of its files given `input.config`, whose names must be options
+ * the rule reads. A run the engine does not complete throws, saying why.
+ */
 export async function runPackRule(pack: string, ruleId: string, { files = [], toolCalls, config }: PackRuleInput): Promise<PackRuleRun> {
   const policies = packRulePolicies(pack, ruleId);
+  if (config !== undefined) await checkOptions(ruleId, policies, config);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-pack-rule-")));
   try {
     for (const file of files) {

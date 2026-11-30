@@ -10,22 +10,11 @@
  * Each case is a whole file; the test asserts the reported lines (1-based) and which message each carries.
  */
 import { describe, expect, it } from "vitest";
-import { readRuleCatalog } from "../../../../../src/engine/catalog/rule-catalog.js";
-import { configureBundledCodeRule } from "../../../../../src/engine/catalog/rule-config.js";
 import type { RuleConfig } from "../../../../../src/engine/catalog/repository-model.js";
-import { repositoryPath } from "../../../../support/oracles.js";
 import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/pack-rerail-rule.js";
 
 const RULE_ID = "typescript-eslint-no-invalid-this";
 const CODE = "@typescript-eslint/no-invalid-this";
-const catalog = readRuleCatalog([repositoryPath("packs", "typescript")]);
-
-/** `config`, once the catalog takes it as a repository's setting for the rule. */
-function checked(config: RuleConfig): RuleConfig {
-  const configured = configureBundledCodeRule(catalog, RULE_ID, config);
-  if (!configured.ok) throw new Error(configured.reason);
-  return config;
-}
 
 type Steer = "callback" | "general";
 
@@ -34,8 +23,7 @@ type Steer = "callback" | "general";
  * (1-based) and which message, sorted by line.
  */
 async function reported(source: string, config?: RuleConfig): Promise<[number, Steer][]> {
-  const files = [{ path: "test/toolbox.test.ts", source }];
-  const findings = await packRuleFindings("typescript", RULE_ID, files, config === undefined ? undefined : checked(config));
+  const findings = await packRuleFindings("typescript", RULE_ID, [{ path: "test/toolbox.test.ts", source }], config);
   return findings
     .map(finding => {
       expect(finding.code).toBe(CODE);

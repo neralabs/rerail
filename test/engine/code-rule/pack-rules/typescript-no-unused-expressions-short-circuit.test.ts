@@ -9,27 +9,16 @@
  * Each case is one statement starting on line 1.
  */
 import { describe, expect, it } from "vitest";
-import { readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
-import { configureBundledCodeRule } from "../../../../src/engine/catalog/rule-config.js";
 import type { RuleConfig } from "../../../../src/engine/catalog/repository-model.js";
-import { repositoryPath } from "../../../support/oracles.js";
 import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/pack-rerail-rule.js";
 
-const catalog = readRuleCatalog([repositoryPath("packs", "typescript")]);
 const RULE_ID = "typescript-eslint-no-unused-expressions";
 const CODE = "@typescript-eslint/no-unused-expressions";
 const UPSTREAM = "Expected an assignment or function call and instead saw an expression.";
 
-/** `config`, once the catalog takes it as a repository's setting for the rule. */
-function checked(config: RuleConfig): RuleConfig {
-  const configured = configureBundledCodeRule(catalog, RULE_ID, config);
-  if (!configured.ok) throw new Error(configured.reason);
-  return config;
-}
-
 /** What the rule reports in `source` with option values `config` (none: its defaults): line (1-based), code and message. */
 async function reported(source: string, config?: RuleConfig): Promise<{ line: number; code: string; message: string }[]> {
-  const findings = await packRuleFindings("typescript", RULE_ID, [{ path: "src/timer.ts", source }], config === undefined ? undefined : checked(config));
+  const findings = await packRuleFindings("typescript", RULE_ID, [{ path: "src/timer.ts", source }], config);
   return findings
     .map(finding => ({ line: startOf(finding)[0], code: finding.code, message: finding.message }))
     .sort((a, b) => a.line - b.line);
