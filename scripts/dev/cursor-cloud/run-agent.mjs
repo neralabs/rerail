@@ -32,6 +32,8 @@ const DIAGNOSTICS = [
   "echo \"head: $(git rev-parse HEAD)\"",
   "cat ~/rerail-cloud-ci/times.txt",
   "cat ~/rerail-cloud-ci/failed 2>/dev/null && tail -n 40 ~/rerail-cloud-ci/start.log",
+  "echo \"node: $(command -v node) $(node -v 2>&1); npm: $(command -v npm) $(npm -v 2>&1); user: $(id -un); install log: $(ls ~/rerail-cloud-ci/install.log 2>&1)\"",
+  "log=$(ls -t ~/.npm/_logs/*debug*.log 2>/dev/null | head -1); [ -n \"$log\" ] && grep -E 'verbose (stack|cwd|argv|node|npm)|error' \"$log\" | tail -n 25",
   "if [ -f /tmp/cloud-ci-vm ]; then echo \"vm: the same as an earlier turn ($(cat /tmp/cloud-ci-vm))\"; else od -An -tx1 -N8 /dev/urandom | tr -d ' \\n' >/tmp/cloud-ci-vm; echo \"vm: new ($(cat /tmp/cloud-ci-vm))\"; fi",
   "grep -o '\"hook_event_name\":\"[A-Za-z]*\"' /tmp/cursor-hook-payloads.jsonl | sort | uniq -c",
   "~/.rerail/bin/rerail status",
