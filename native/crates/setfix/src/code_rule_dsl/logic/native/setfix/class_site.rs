@@ -1101,7 +1101,7 @@ impl rerail_join_classes::parts::Clock for Ticking {
 pub(super) struct Made {
     pub n: u64,
     pub counts: Vec<[u64; 2]>,
-    /// The steps it entered, as the walk counts them (`walk_work`).
+    /// What it did (`class_work`): its lookups and rows, as the walk's work is the steps it entered.
     pub work: u64,
     pub aside: Option<Vec<i64>>,
     pub ends: Vec<usize>,
@@ -1115,6 +1115,7 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
     let (j, collecting) = (a.j, a.collect.is_some());
     let made = run_into(plan, a, collecting, false, limit, drive)?;
     j.class_runs.add(1);
+    j.class_work.add(made.work);
     for (c, m) in j.counts.iter().zip(&made.counts) {
         c[0].add(m[0]);
         c[1].add(m[1]);
@@ -1461,11 +1462,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
-    // Decision 0206: the work is the steps entered, as the walk counts it (`arrive_at`): its first step once, and
-    // each binding a step passes on (to the head too). Under a budget the scan's rows go a chunk at a time, and the
+    // Decision 0206: the work is what the class did (`class_work`): its lookups and rows, as the walk's is the steps
+    // it entered (`arrive_at`). Under a budget the scan's rows go a chunk at a time, and the
     // run stops at the first chunk that took it past the budget; the rows after are left.
     let budget = limit.map_or(u64::MAX, |l| l.budget);
-    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| walk_work(&step_outs(parts, &kinds, &spans, counts, steps, runs, shift, lefts));
+    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| class_work(&step_outs(parts, &kinds, &spans, counts, steps, runs, shift, lefts), parts, &spans);
     // Profiled, each part's own time to its step's place (`StepClock`, as the walk's: the source and each part a
     // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
     // adds its own).
@@ -1573,7 +1574,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);
-    let work = walk_work(&out);
+    let work = class_work(&out, &parts, &spans);
     let st = &mut *heads.st.borrow_mut();
     match st.error.take() {
         Some(e) => Err(e),
@@ -1618,10 +1619,20 @@ fn step_outs(parts: &[Part<'_, SetfixSite>], kinds: &[Kind], spans: &[(usize, us
     out
 }
 
-/// The walk's work of its counts `out` (decision 0206, `arrive_at`): the steps it entered, its first once a binding
-/// and each the step before passed a binding on to (the head too).
-fn walk_work(out: &[[u64; 2]]) -> u64 {
-    out.first().map_or(0, |o| o[0]) + out.iter().map(|o| o[1]).sum::<u64>()
+/// A class's work (decision 0206's budget, spent): what it did, as the walk's is the steps it entered (`arrive_at`,
+/// factored). Its first step once a binding; a step it looks up for, its lookups (`Lookups::asks`: a chunk's distinct
+/// keys, once each, and the witness's probes once a candidate); any other, the rows into it (`out`, the step before's
+/// rows out); and the head its rows. Unlooked-up, it is the walk's counts' work unfactored.
+fn class_work(out: &[[u64; 2]], parts: &[Part<'_, SetfixSite>], spans: &[(usize, usize)]) -> u64 {
+    let mut entered: Vec<u64> = (0..out.len()).map(|s| if s == 0 { out[0][0] } else { out[s - 1][1] }).collect();
+    for (p, &(i, _)) in spans.iter().enumerate() {
+        for (q, l) in parts[p].lookups().into_iter().enumerate() {
+            if let Some(e) = entered.get_mut(i + q).filter(|_| i + q > 0) {
+                *e = l.asks.get();
+            }
+        }
+    }
+    entered.iter().sum::<u64>() + out.last().map_or(0, |o| o[1])
 }
 
 /// How rules whose shape has a class run (`RERAIL_SETFIX_CLASS`), the run's setting: by the walk (`off`, the
@@ -1706,10 +1717,10 @@ impl Check {
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks checked: {shape}"), 1);
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: rows checked"), n as usize);
-            // The walk's work is factored (a probe repeated is reused), its counts not: the class's steps entered, by
-            // its counts, against the walk's own (decision 0206's budget, where the two cut).
-            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: steps entered, checked: the class's"), class.work as usize);
-            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: steps entered, checked: the walk's"), work as usize);
+            // Each one's work as its budget spends it (decision 0206, where the two cut): the class's lookups and rows
+            // (`class_work`), the walk's steps entered, factored (a probe repeated is reused).
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: work, checked: the class's"), class.work as usize);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: work, checked: the walk's"), work as usize);
         }
     }
 }

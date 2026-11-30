@@ -826,6 +826,33 @@ fn every_executor_and_shape_has_an_oracle_case() {
     }
 }
 
+/// A class's work is what it did (decision 0206's budget, `class_site::class_work`), not the walk's counts: 10,000
+/// scanned rows of `p` probe `d` by `v1`, ten values, so each chunk of the scan's looks up its ten distinct keys once.
+/// The work: the first step once, its lookups, and the head's rows; the walk's counts would have it 10,000 lookups.
+#[test]
+fn a_setfix_classs_work_is_its_lookups_and_rows() {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let db = connection();
+    db.execute_batch(
+        "CREATE TABLE d(c0, c1); CREATE TABLE p(c0, c1, c2); CREATE TABLE r_work(c0, c1);
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO d SELECT i, i + 100 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO p SELECT i, i % 10, 0 FROM n;",
+    )
+    .unwrap();
+    let src = |t: &str, cols: &str, types: &str| format!("t:b:{}:{}:{types}", hex(t), hex(cols));
+    let join = format!("pos {} v0 v1 _\npos {} v1 v2\nhead v0 v2", src("p", "c0, c1, c2", "iii"), src("d", "c0, c1", "ii"));
+    super::setfix::open(&db, &format!("name work\nrel r_work ii empty\nseed 0 {}", hex(&join))).unwrap();
+    let report = super::setfix::with_join_classes(true, || super::setfix::run(&db, "work", 0).unwrap());
+    assert!(report.ends_with(" 1"), "{report}");
+    let work: u64 = super::setfix::class_work(&db, "work").unwrap().iter().sum();
+    super::setfix::close(&db, "work").unwrap();
+    let rows: i64 = db.query_row("SELECT count(*) FROM r_work", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 10_000);
+    // A chunk is 1,024 rows (`rerail_join_classes::CHUNK`).
+    let chunks = 10_000u64.div_ceil(1024);
+    assert_eq!(work, 1 + 10 * chunks + 10_000, "the first step once, ten lookups a chunk, the head's rows");
+}
+
 /// Setfix's join classes are drop-in replacements for its walk (the design "Drop-in Join Classes"): each shape below,
 /// run by its walk, by its class, and checked (both, their rows, rows made and counts asserted equal inside the run),
 /// makes the same rows with the same step counts, and its class ran where it was asked to. The shapes: a scan and

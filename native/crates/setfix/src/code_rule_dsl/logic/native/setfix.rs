@@ -4944,6 +4944,17 @@ pub fn class_runs(conn: &Connection, name: &str) -> Result<Vector<u64>> {
     }).collect())
 }
 
+/// Per probe, the work its join class's runs in place of its walk did since it was last asked
+/// (`JoinRule::class_work`): what a budget spends.
+pub fn class_work(conn: &Connection, name: &str) -> Result<Vector<u64>> {
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.class_work.replace(0),
+        Body::Sql(_) | Body::Unplanned => 0,
+    }).collect())
+}
+
 pub fn steps(conn: &Connection, name: &str) -> Result<String> {
     let comp = component(conn, name)?;
     let comp = comp.lock().unwrap();
@@ -8725,6 +8736,9 @@ pub struct JoinRule {
     pub passed_over: Count,
     /// Runs of its join class (`class_site`), in place of its walk or checked beside it: taken with `class_runs`.
     pub class_runs: Count,
+    /// The work its class's runs in place of its walk did (`class_site::class_work`, decision 0206's budget spent):
+    /// taken with `class_work`.
+    pub class_work: Count,
     /// Profiled: per step, and last the head's rows made, the CPU nanoseconds its walks spent there, the source's
     /// lookups included (`StepClock`); added as `counts` are, and taken with them.
     pub step_ns: Vector<Count>,
@@ -8762,6 +8776,7 @@ impl JoinRule {
             forms: (0..n).map(|_| table::StepForm::default()).collect(),
             passed_over: Default::default(),
             class_runs: Default::default(),
+            class_work: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
