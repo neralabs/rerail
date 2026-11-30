@@ -467,6 +467,11 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// Metal's default call depth and with the library whole or split, and the calls ran the program in at most the GPU
 /// time the inlined bodies took.
 ///
+/// But on an Apple G13 (the M1s) its rare reads (`UKL_COLD`: the views' cold reads, decision 0310, and `UKL_RARE`) are
+/// inlined, as 0641 made them: called, its back end read a view's column 0 at another row (`views_read_on_the_device_
+/// are_the_hosts_rows`, the M1 Max, 2026-11-30; the M3 reads right). Its large bodies (`UKL_LARGE`) stay calls there:
+/// inlining them changed nothing.
+///
 /// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
 /// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
 /// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
@@ -479,6 +484,10 @@ fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, S
                 "join_stages.uglykl (views of format {format}) is not the text rerail_ukl_rust::join_program was written from ({:#018x}, not of JOIN_PROGRAM): bring the program to it, then its digests",
                 rerail_ukl_rust::digest(&text, &[])
             );
+        }
+        #[cfg(target_os = "macos")]
+        if !host && rerail_accel::gpu::shared::get().is_some_and(|s| rerail_device::compute_kernel_metal::is_g13(&s.device)) {
+            return format!("#define UKL_COLD static inline\n{text}");
         }
         text
     })
