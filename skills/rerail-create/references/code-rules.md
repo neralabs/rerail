@@ -61,8 +61,8 @@ A `.test` block is one run of the rule over the files it names, read together as
   test of what the rule catches also shows what it lets through.
 
 You need at least two places the rule must report and at least two it must let through, one of them a near miss: code that
-looks like a violation but is not. A file that does not parse is withheld from the rule, so a broken fixture reads as one
-the rule let through: check that a passing test's fixtures parse.
+looks like a violation but is not. A file that does not parse has no syntax tree for the rule (its path is still there),
+so a pattern finds nothing in a broken fixture and it reads as let through: check that a passing test's fixtures parse.
 
 Because a test's fixtures are read together, a test proves a rule over more than one file: put the files that pair up and
 the file that lacks its pair in one test, as [the module without its test](#a-module-without-its-test-across-files) does.
@@ -118,6 +118,9 @@ A rule reads every file in its scope at once, so it can require something of one
 - **A count** ("one module creates the client"): count with `n = count : { r(_) }`, and report past the limit.
 - **A dependency** ("shared imports nothing above it") is a rule over one file's imports; it needs no other file.
 
+Put the finding on the file whose edit breaks the rule, on a line that edit writes: the agent is steered by findings in
+what it wrote. A new module without its test is reported on its first line, which the agent wrote.
+
 The scope must hold both sides: a pairing rule's scope names the modules and their tests. Its test must too: one test with
 both a module that has its pair and one that lacks it. That test proves the pairing works; the repo pass then shows where
 the repository lacks it.
@@ -127,14 +130,14 @@ the repository lacks it.
 The description is how people find the rule in the dashboard: it lists the rule by it, and leads the rule's panel with it.
 The agent never reads it.
 
-1. **The person's own words** when they gave the rule, as an imperative sentence: what they wrote or said, cut down to the
-   rule itself. Never turn it into advice for one edit.
+1. **The person's own words** when they gave the rule: what they wrote or said, cut down to the rule itself, kept as a
+   statement if they wrote one ("Every module in src/cli has its own test"). Never turn it into advice for one edit.
 2. **Without their words** (a rule from evidence, a standards file or the code), the sentence a developer here would write
    in a list of house rules.
 3. Readable at a glance, in plain English. No code or source material: no snippets, regexes, node kinds, globs or backticks.
    Naming the API, file or folder the rule is about is fine ("console.log", "src/db").
-4. One sentence that starts with a verb (Avoid, Use, Prefer, Keep, Add, Don't…) and ends with a period, optionally followed
-   by `; <short reason>`. A reason only when it isn't obvious.
+4. Without their words, one sentence that starts with a verb (Avoid, Use, Prefer, Keep, Add, Don't…). Either way it ends
+   with a period, optionally followed by `; <short reason>`. A reason only when it isn't obvious.
 5. At most 200 characters; under about 80 reads best in a list.
 6. Accurate: it matches what the rule and its scope catch, no more and no less. No origin: no linter or rule names, no
    versions, no rule id.
@@ -363,7 +366,7 @@ NoTest(r, name) :- module(d, name), !tested(name), kind(r, "program"), docof(r, 
     .fixture "test/cli/beta-cli.test.ts" ```
         import { beta } from '../../src/cli/beta-cli';
         ```
-    .fixture "test/cli/gamma.test.ts" ```
+    .fixture "test/cli/gamma-cli.test.ts" ```
         export {};
         ```
     .expect NoTest at "src/cli/alpha-cli.ts":1
@@ -380,8 +383,8 @@ NoTest(r, name) :- module(d, name), !tested(name), kind(r, "program"), docof(r, 
 ```
 
 The finding is on the module's first line (`kind(r, "program")` is the whole file). `beta` passes in the same test as
-`alpha` fails, which is what proves the pairing. `gamma.test.ts` is the near miss: a test with no module, outside the
-scope's test glob.
+`alpha` fails, which is what proves the pairing. `gamma-cli.test.ts` is the near miss: a test with no module, which the
+rule must not report.
 
 ### One per repository, across files
 

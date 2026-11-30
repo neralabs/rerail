@@ -136,7 +136,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    code rules only. Write one only when the person asks for a rule over a command, and only while `rerail rules test`
    accepts the draft: when it answers that conversation rules are experimental and off, tell the person in one line and
    offer a code rule if one would do.
-   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`).
+   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`). Check
+     the id is free: not in `rules export`, and `rerail rules show <id>` finds no rule.
    - Write its `.description` in the person's own words, as they wrote or said it, cut down to the rule itself: the
      dashboard lists the rule by it, and `rules add` refuses a rule without one. With no words of theirs (a rule from
      evidence), write the sentence they would put in a list of house rules.
@@ -210,7 +211,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      they will find in the dashboard.
      Applies to is "All of <repo>" unless the person asked for this worktree, branch or experiment only; repo is the
      name `rules test` and `rules add` use (the checkout's folder name). Where it runs names the
-     excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)". How often is "Every time" for a code
+     excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", and both sides of a rule across
+     files: "When I edit a module in src/cli/ or its test in test/cli/". How often is "Every time" for a code
      rule; for a command rule it follows `repeat.mode` (`always`: Every time, `once`: The first time only).
    - **Tested.** Names the places: "Would have caught 2 places in this repo (src/api/refunds.ts:2, …)"; with none,
      "Matches nothing in this repo today: the code already follows it". Where `repository.folders` is not `[""]`, the
