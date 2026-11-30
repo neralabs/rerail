@@ -106,6 +106,21 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
    `views.refused.offset_past_4g`; the layered directory, counted the same; the kind table and a placed directory,
    `None`). A batch's own directory is its block's first writing, made with the block, so it lies in its first pages
    (`made::directory` asserts it).
+14. **A rule of the engine's own refuses an address written where a device reads it**
+   (`docs/rule-syntax/packs/engine/engine-device-addresses.rerail`, the user, 2026-11-30: "built as rerail rules"),
+   run before each commit that changes the engine's Rust (`scripts/check/check_device_addresses.py`, the engine's
+   `run-policies` on the CPU). It finds an address (a buffer's `device_address`, or a pointer made a 64-bit word:
+   `contents`, `as_ptr`, `base_ptr`, `ptr::from_ref`, …) that reaches a field's assignment, a struct literal's field
+   (its shorthand too) or a raw write, by itself or through a local of the same function, and that is not made a
+   reference (`refer`), found (`of_address`, `find`), compared or tested on the way. Test code is left alone, and so
+   is the vector executor's own machine state (`ukl_vec`'s `exec.rs` and `run.rs`: a fiber's frames and arguments,
+   read as registers and stacks are). What is left is marked on the line before its statement,
+   `// address (0740): <why>`; the marks only go, as 0353's do. At this step 12, each read by no device as an
+   address: the join program's stage set (`metal_join.rs`) and the directories of `ViewsInPlace` and `Over`/`PlacedRel`
+   (`device_chunk.rs`, `places.rs`), which `Binds::refer_words` makes references before any launch; the host's
+   directories (`HostDir`, a placed directory read on the host); the table of bases itself (`ukl_aot`'s `Batch`); a
+   capture's note of a buffer's range (`join_capture.rs`); and a slab home's base (`placed::home_of`), which only
+   measures a cache's offset. The next step for the first group is that the encoder writes the reference itself.
 
 ## Steps
 
@@ -117,7 +132,7 @@ A GPU binds a few buffers per launch (about 31). So a launch binds one table, an
 | 4 | Placed directories and the atoms directory hold references | built |
 | 5 | Documents name their homes by descriptor, not addresses apart; the preprocessor's kernels take a table | built (the 16z cache is named per batch, §12) |
 | 6 | Offsets within blocks narrowed to 32 bits | built (§13) |
-| 7 | A pre-commit check refuses an address written where a device reads it | |
+| 7 | A pre-commit check refuses an address written where a device reads it | built (§14) |
 
 ## Measured
 
@@ -126,7 +141,7 @@ The join capture counts the addresses a program's encoding wrote into memory a l
 which the capture now lists by region (`unbound_in`): every one lies in two of the program's 16 KB holds, past
 the records written there (a lease's bytes from before, not zeroed), none in a directory. It is 0 when the steps are
 done and the capture reads a hold's written bytes alone. (That test, and `an_index_past_a_full_directory_goes_in_a_block_beside`, fail on the CPU device at
-0737 already.) After step 4 it is 0, and both pass on the CPU device: device-metal's tests 163 of 164 there and on
+0737 already.) After step 4 it is 0, and both passed on the CPU device: device-metal's tests 163 of 164 there and on
 the M3's Metal, the one failing (`cross_file_filters_keep_independent_node_positions_out_of_local_products`) failing
 at HEAD too.
 
@@ -140,3 +155,14 @@ After step 5's documents and preprocessor (M3 Max, Metal): device-metal's tests 
 the residency's slab tests and the tape conformance tests pass, `rerail-ukl-aot`'s 15, and the preprocessor's 50 on
 the CPU device inside their 1 s each (the first run after the kernels' change pays the CPU device's build of them,
 about 5.7 s a process, once).
+
+After the merge of the G13's `join_run` (a2cb01918a), on the CPU device, `a_launch_captured_names_its_shapes_and_regions`
+(unbound words again) and `an_index_past_a_full_directory_goes_in_a_block_beside` fail, as at 088d6999c0 (step 6,
+checked on that tree): the line above that both pass is stale from step 6 on. On the M1 Max no kernel is refused any
+more (the G13's 255), but 53 of device-metal's tests refuse in the scans' check ("record 0's word at 0 holds 0x15…, in
+no buffer the program binds"): a fault of this encoding the G13's refusal hid.
+
+Step 7's rule over the whole tree's `native/` runs in about 25 s on the M3 Max's CPU
+device, with three join programs' batches left undone and run on the CPU instead ("a join program left undone
+(decision 0603): its last phase 0 of 1 items"); on its Metal it stops past the launch budget (0601, a stratum past one
+launch). Both are faults of the join program, open.

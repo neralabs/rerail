@@ -296,6 +296,7 @@ fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer) 
         return;
     }
     let dev = b.device_address().map_or(base, |a| a as usize);
+    // address (0740): a capture's own note of the buffer's device range, to find a word's region; no device reads it
     regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true });
 }
 

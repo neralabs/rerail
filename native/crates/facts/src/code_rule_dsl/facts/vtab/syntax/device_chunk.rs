@@ -312,10 +312,12 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     }
     // The host's: the same directory at its host address, its homes by their descriptors through the host's table (decision 0740), and each 16z
     // view's cache found from the directory's (`ViewDir::cache`), not the device's offset in the row.
+    // address (0740): the host's own directory, read by the join programs on the host, never by a device
     let host = HostDir { dir: batch.block.base_ptr() as u64 + at as u64, lines, locs };
     let lines = lines && dev_lines && dir_on_device.is_some();
     let locs = locs && dev_locs && dir_on_device.is_some();
     let sources = sources && dir_on_device.is_some();
+    // address (0740): the directory's device address, made a reference by the encoder before any launch (`Binds::refer_words`)
     Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
 }
 
@@ -443,6 +445,7 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
         }
     }
     // The host's: the same directory at its host address, each batch's rows' homes by their descriptors, through the host's table (decision 0740).
+    // address (0740): the host's own directory, read by the join programs on the host, never by a device
     let host = HostDir { dir: b.base_ptr() as u64 + at as u64, lines: own.iter().all(|o| o.host.lines), locs: own.iter().all(|o| o.host.locs) };
     let lines = dir_on_device.is_some() && own.iter().all(|o| o.lines);
     let locs = dir_on_device.is_some() && own.iter().all(|o| o.locs);
@@ -450,5 +453,6 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     let caches = own.iter().flat_map(|o| o.caches.iter().cloned()).collect();
     // The batches' one format, else 0, which the stages read whatever the format (decision 0576).
     let format = own.iter().map(|o| o.format).reduce(|a, b| same_format(Some(a), b)).unwrap_or(0);
+    // address (0740): the directory's device address, made a reference by the encoder before any launch (`Binds::refer_words`)
     Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches, format })
 }

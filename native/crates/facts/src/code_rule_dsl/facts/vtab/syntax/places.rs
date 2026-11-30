@@ -98,8 +98,10 @@ impl Over {
     /// `v`, the view read through the other directory, made this placed relation's read.
     pub(super) fn apply(&self, v: &mut crate::code_rule_dsl::facts::vtab::ViewInPlace) -> Option<()> {
         match self {
+            // address (0740): a host address, read by the join programs on the host, never by a device
             Over::Host(on) => v.dir = std::ptr::from_ref::<PlacedDir>(&**on.dir) as u64,
             Over::Device(on) => {
+                // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
                 v.dir = on.dir.device_address()?;
                 v.buffers.push((*on.dir).clone());
                 v.buffers.push(on.tail.clone());
@@ -240,6 +242,7 @@ impl Source for Places {
         let view_dir = v.dir_ref()?;
         if super::device_chunk::ViewsInPlace::read_on_host() {
             let on = self.host.get_or_init(|| self.on_host(view_dir, self.first())).as_ref()?;
+            // address (0740): a host address, read by the join programs on the host, never by a device
             v.dir = std::ptr::from_ref::<PlacedDir>(&**on.dir) as u64;
             v.kind |= VIEW_PLACED;
             d.rows = self.len();
@@ -247,6 +250,7 @@ impl Source for Places {
             return Some(d);
         }
         let on = self.device.get_or_init(|| self.on_device(view_dir, self.first())).as_ref()?;
+        // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
         v.dir = on.dir.device_address()?;
         v.kind |= VIEW_PLACED;
         v.buffers.push((*on.dir).clone());

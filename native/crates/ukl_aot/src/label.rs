@@ -61,6 +61,7 @@ impl<'a> Batch<'a> {
             base += d.nodes().div_ceil(32) * 32;
             v
         }).collect();
+        // address (0740): the table of bases itself, which a launch is given to resolve references, in no record
         Batch { chunk: bases.as_ptr().cast(), _bases: bases, views, _docs: std::marker::PhantomData }
     }
 
