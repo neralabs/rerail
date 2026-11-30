@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runRuleApproveCommand } from "../../../src/cli/index.js";
-import { runRuleDraftCommand } from "../../../src/cli/rule-draft.js";
+import { runRuleDraftCommand, type RuleDraftReport } from "../../../src/cli/rule-draft.js";
 import {
   approve,
   CheckoutCatalogs,
@@ -53,7 +53,7 @@ function repository(files: Record<string, string> = {}): string {
   return root;
 }
 
-async function run(action: "show" | "add", args: string[]): Promise<{ exit: number; stdout: string; stderr: string }> {
+async function run(action: "show" | "add" | "test", args: string[]): Promise<{ exit: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
   const exit = await runRuleDraftCommand(action, args, () => "usage", {
@@ -369,6 +369,46 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     // The copy runs from its own files, the pack's lib/ among them, and reports under its own id.
     writeFileSync(join(repo, "main.py"), 'print("starting")\n');
     expect(await findingsOf(repo, "rr-sample-print-call-copy")).toEqual([{ policy: "rr-sample-print-call-copy", code: "P001", path: "main.py", line: 1 }]);
+  });
+
+  /** `rr-sample-print-call` as rules show prints it, edited by `edit` and saved where no lib/ is; with its repo set up with the pack. */
+  async function savedCopy(edit: (text: string) => string = text => text): Promise<{ repo: string; file: string }> {
+    installSample();
+    const repo = repository({ "main.py": 'print("starting")\n' });
+    setUpTestRepository(repo, { packs: ["rr-sample"] });
+    const file = join(folder("rerail-rr-edit-"), "print-call.rerail");
+    writeFileSync(file, edit((await run("show", ["rr-sample-print-call", "--repo", repo])).stdout.replace("Use logging instead of print.", "Log it instead.")));
+    return { repo, file };
+  }
+
+  it("is tested as rules add reads it, with the pack's lib/ though it is saved without it, in its tests and its repo pass", async () => {
+    const { repo, file } = await savedCopy();
+
+    const tested = await run("test", [file, "--repo", repo, "--json"]);
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+
+    expect(tested.exit).toBe(0);
+    expect(report).toMatchObject({ ok: true, valid: true, tests: [{ test: "print_is_reported", status: "pass" }] });
+    expect(report.repository?.matches).toEqual([{ path: "main.py", line: 1, column: 1, text: 'print("starting")' }]);
+  });
+
+  it("skips its tests where a fixture they read is not there, in rules test as rules add does, and still checks the repo", async () => {
+    // A test of the pack's own reads its fixture from cases/, which npm does not publish.
+    const fromCases = '.test from_cases\n    .fixture "app/main.py" from "../cases/shop/test.py"\n    .expect P001 at "app/main.py":1\n.end\n';
+    const { repo, file } = await savedCopy(text => `${text}\n${fromCases}`);
+
+    const tested = await run("test", [file, "--repo", repo, "--json"]);
+    const text = await run("test", [file, "--repo", repo]);
+    const added = await run("add", [file, "--repo", repo]);
+    const report = JSON.parse(tested.stdout) as RuleDraftReport;
+
+    const notRun = "they read fixture files that are not there (../cases/shop/test.py)";
+    expect(tested.exit).toBe(0);
+    expect(report).toMatchObject({ ok: true, valid: true, tests: [], testsNotRun: notRun });
+    expect(report.repository?.matches).toEqual([{ path: "main.py", line: 1, column: 1, text: 'print("starting")' }]);
+    expect(text.stdout).toContain(`● Its .test blocks were not run: ${notRun}. rules add would add it untested.`);
+    expect(added.exit).toBe(0);
+    expect(added.stdout).toContain(`Its .test blocks were not run: ${notRun}`);
   });
 
   it("starts from the pack's file, which rules show prints where the pack is added, with what saving an edit of it does", async () => {

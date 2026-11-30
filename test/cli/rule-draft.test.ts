@@ -876,9 +876,9 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
 
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, repository: null });
-    expect(report.error).toContain("nonexist.rerail: cannot read the file");
-    expect(text.stdout).toContain("● The rule is not valid: ");
-    expect(text.stdout).toContain("nonexist.rerail: cannot read the file");
+    // In the words rules add gives a file it cannot read.
+    expect(report.error).toContain(`${file} cannot be read: `);
+    expect(text.stdout).toContain(`● The rule is not valid: ${file} cannot be read: `);
   });
 
   it("reports a .rerail file that does not parse, though it holds no test, as no pass", async () => {
