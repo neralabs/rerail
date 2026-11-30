@@ -246,6 +246,26 @@ fn a_finding_in_a_string_annotation_spans_its_node_inside_the_string() {
     assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
 }
 
+/// A host node read through a relation that may hold a guest's nodes is not tested in the guest's grammar: `key(k)`
+/// reads `value`, whose requests also take the eslintDirective guests `item` reads, so the rule over it is cloned for
+/// those guests with its kinds named in their grammar. The clone held `!kind(k, "property_identifier")` (a kind that
+/// grammar lacks) for every host node, the property identifier `a` too; only the string key is not one.
+#[test]
+fn a_guest_clone_of_a_rule_tests_no_host_node_in_the_guests_grammar() {
+    let text = "var x = { a: b, ['a']: b };\n";
+    let keys = ".policy \"rr-host-guest-clone\" revision 1\n.language typescript\n.mode log\n#include \"core.rerail\"\n\
+        .violation NotIdentifier(at: node) \"not a property identifier\"\n.decl key(k: node)\n\
+        key(k) :- kind(k, \"property_identifier\").\nkey(k) :- kind(k, \"string\"), value(k, _).\n\
+        .decl item(r: node, x: symbol)\nitem(r, x) :- kind(c, \"comment\"), parsed(c, \"eslintDirective\", r), value(r, x).\n\
+        NotIdentifier(k) :- key(k), !kind(k, \"property_identifier\").\n.violation Item(at: node) \"an item\"\nItem(r) :- item(r, _).\n";
+    let root = folder("rr-host-guest-clone", &[("a.ts", text)]);
+    let rules = folder("rr-host-guest-clone-rules", &[("keys.rerail", keys)]);
+    let result = run_over(&root, &[rules.join("keys.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let at: Vec<i64> = result["findings"].as_array().unwrap().iter().map(|f| f["span"]["startByte"].as_i64().unwrap()).collect();
+    assert_eq!(at, [i64::try_from(text.find("'a'").unwrap()).unwrap()], "{result:#}");
+}
+
 /// Decision 0726: a finding at a `match` group's span (no node of the file's tree) spans its line's text from the column
 /// the run gave its `at`, not from the line's start: here the `except` keyword of a bare except, at the line's start and
 /// indented.
