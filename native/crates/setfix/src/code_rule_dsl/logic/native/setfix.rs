@@ -2111,7 +2111,7 @@ impl Fresh {
         runs::presorted::settled([1, u64::from(whole), rows_in as u64, order.len() as u64, one_by_one as u64, nheld as u64, settled as u64, src.len() as u64, runs as u64]);
         drop(order);
         let levels = (!self.levels.is_empty()).then_some(&mut self.levels);
-        rows::permute(self.end, &src, |q| data.row(q, k), |q, row| {
+        rows::permute(&src, |q| data.row(q, k), |q, row| {
             // SAFETY: its slots are this writer's, and it alone reads and writes them now.
             unsafe { data.put(q, row) }
         }, levels);

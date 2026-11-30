@@ -1405,17 +1405,23 @@ impl WaveRoom {
     }
 
     /// The wave's kept rows laid out at slots `0..src.len()`, slot `t` taking the row slot `src[t]` holds (`src`
-    /// distinct, below `slots()`), each moved once along its cycle, in place; the other slots hold the rest, in no
-    /// order. With them, a value per slot (`side`, a row's level) moved the same way.
+    /// distinct, below `slots()`), in place (`permute`): the work is the kept rows', not the slots claimed. A head's
+    /// room is its bound whole where mapping commits nothing (`setfix::device`'s `place_first`): 4 M slots for a few
+    /// rows, each wave (`dlp_import_alias`, 2026-11-30: 117 M slots walked for 652 rows, a ninth of the head's
+    /// instructions). The slots past them, which `finish` drops, are left as they are. With them, a value per slot
+    /// (`side`, a row's level) moved the same way.
     ///
     /// # Safety
     /// No writer writes the room meanwhile, and every slot `src` names was written.
     pub unsafe fn lay_out(&self, src: &[u32], side: Option<&mut Vector<u32>>) {
-        let n = self.slots();
-        let at: Vec<(u8, u32)> = (0..n).map(|g| self.slot(g)).collect();
-        permute(n as usize, src, |g| self.row(at[g as usize].0, at[g as usize].1), |g, row: &Row| {
+        debug_assert!(src.iter().all(|&g| g < self.slots()), "a row past the slots claimed");
+        permute(src, |g| {
+            let (r, row) = self.slot(g);
+            self.row(r, row)
+        }, |g, row: &Row| {
+            let (r, at) = self.slot(g);
             // SAFETY: the caller's: no writer meanwhile.
-            unsafe { self.put(at[g as usize].0, at[g as usize].1, row) }
+            unsafe { self.put(r, at, row) }
         }, side);
     }
 
@@ -1447,43 +1453,66 @@ impl WaveRoom {
     }
 }
 
-/// Lays rows out in place over slots `0..n`: slot `t` takes the row slot `src[t]` holds (`src` distinct, below `n`),
-/// the others the rest in no order; each row read once and written once along its cycle (one row held aside a
-/// cycle). `side`, a value per slot moved with its row.
-pub fn permute(n: usize, src: &[u32], read: impl Fn(u32) -> Row, write: impl Fn(u32, &Row), mut side: Option<&mut Vector<u32>>) {
+/// Lays rows out in place over slots `0..m` (`m` = `src.len()`): slot `t` takes the row slot `src[t]` holds (`src`
+/// distinct). Only the targets and their sources are read or written, each row once: the slots past `m` that no target
+/// reads are left as they are, and those it read hold no row known (its callers keep `0..m` alone: `Fresh::settle`,
+/// `WaveRoom::finish`). A chain starts at a target whose row no target reads and follows each target's source while
+/// that is a target too; what is left are cycles among the targets, each with one row held aside. `side`, a value per
+/// slot moved with its row.
+pub fn permute(src: &[u32], read: impl Fn(u32) -> Row, write: impl Fn(u32, &Row), mut side: Option<&mut Vector<u32>>) {
+    let m = src.len();
     if src.iter().enumerate().all(|(t, &s)| s as usize == t) {
         return;
     }
-    // The whole permutation: the slots no target takes after `src`'s, in order.
-    let mut used = vec![0u64; n.div_ceil(64)];
-    for &s in src {
-        used[s as usize / 64] |= 1 << (s % 64);
+    let bit = |b: &[u64], i: usize| b[i / 64] & (1 << (i % 64)) != 0;
+    let set = |b: &mut [u64], i: usize| b[i / 64] |= 1 << (i % 64);
+    // The targets whose row a target reads.
+    let mut read_by = vec![0u64; m.div_ceil(64)];
+    for &s in src.iter().filter(|&&s| (s as usize) < m) {
+        set(&mut read_by, s as usize);
     }
-    let mut perm: Vec<u32> = Vec::with_capacity(n);
-    perm.extend_from_slice(src);
-    perm.extend((0..n as u32).filter(|&s| used[s as usize / 64] & (1 << (s % 64)) == 0));
-    debug_assert_eq!(perm.len(), n, "distinct sources");
-    let mut done = vec![0u64; n.div_ceil(64)];
-    for t in 0..n as u32 {
-        if done[t as usize / 64] & (1 << (t % 64)) != 0 || perm[t as usize] == t {
+    let mut done = vec![0u64; m.div_ceil(64)];
+    let mut step = |cur: usize, s: usize, row: &Row| {
+        write(cur as u32, row);
+        if let Some(sv) = side.as_deref_mut() {
+            sv[cur] = sv[s];
+        }
+    };
+    for t in 0..m {
+        if bit(&read_by, t) {
             continue;
         }
-        let held = read(t);
-        let held_side = side.as_deref().map(|s| s[t as usize]);
         let mut cur = t;
         loop {
-            done[cur as usize / 64] |= 1 << (cur % 64);
-            let s = perm[cur as usize];
+            set(&mut done, cur);
+            let s = src[cur] as usize;
+            step(cur, s, &read(s as u32));
+            if s >= m {
+                break;
+            }
+            cur = s;
+        }
+    }
+    for t in 0..m {
+        if bit(&done, t) || src[t] as usize == t {
+            continue;
+        }
+        let held = read(t as u32);
+        let held_side = side.as_deref().map(|s| s[t]);
+        let mut cur = t;
+        loop {
+            set(&mut done, cur);
+            let s = src[cur] as usize;
             if s == t {
-                write(cur, &held);
+                write(cur as u32, &held);
                 if let (Some(sv), Some(v)) = (side.as_deref_mut(), held_side) {
-                    sv[cur as usize] = v;
+                    sv[cur] = v;
                 }
                 break;
             }
-            write(cur, &read(s));
+            write(cur as u32, &read(s as u32));
             if let Some(sv) = side.as_deref_mut() {
-                sv[cur as usize] = sv[s as usize];
+                sv[cur] = sv[s];
             }
             cur = s;
         }
@@ -3288,21 +3317,32 @@ mod tests {
         assert!(part.rel().rows.reserved() >= row + n);
     }
 
-    /// `permute`: slot `t` takes the row `src[t]` held; the rest keep the other rows; each moved along its cycle.
+    /// `permute`: slot `t` takes the row `src[t]` held, by chains and cycles alike, its side value with it; only the
+    /// targets and their sources are read or written, each once (a cycle's first row twice: held aside, then read
+    /// back), however many slots lie past them (a head's room of 4 M slots for a few rows).
     #[test]
     fn rows_are_laid_out_by_their_cycles() {
-        let n = 50u32;
-        let cells: Vec<std::cell::Cell<i64>> = (0..n).map(|i| std::cell::Cell::new(i64::from(i) * 10)).collect();
-        let mut side: Vector<u32> = (0..n).collect();
-        let src: Vec<u32> = (0..n).rev().step_by(3).collect();
-        permute(n as usize, &src, |q| Row::of(&[cells[q as usize].get()]), |q, row| cells[q as usize].set(row[0]), Some(&mut side));
-        for (t, &s) in src.iter().enumerate() {
-            assert_eq!((cells[t].get(), side[t]), (i64::from(s) * 10, s), "slot {t}");
+        let n = 1u32 << 16;
+        // Chains into the slots past the targets, a cycle among them, targets in place, and the slots past untouched.
+        for src in [(0..50u32).rev().step_by(3).collect::<Vec<u32>>(), vec![3, 0, 1, 2, 9000, 5, 60000, 4], vec![2, 1, 0], vec![0, 1, 2]] {
+            let cells: Vec<std::cell::Cell<i64>> = (0..n).map(|i| std::cell::Cell::new(i64::from(i) * 10)).collect();
+            let mut side: Vector<u32> = (0..n).collect();
+            let (reads, writes) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
+            permute(&src, |q| {
+                reads.set(reads.get() + 1);
+                Row::of(&[cells[q as usize].get()])
+            }, |q, row| {
+                writes.set(writes.get() + 1);
+                cells[q as usize].set(row[0]);
+            }, Some(&mut side));
+            for (t, &s) in src.iter().enumerate() {
+                assert_eq!((cells[t].get(), side[t]), (i64::from(s) * 10, s), "{src:?}: slot {t}");
+            }
+            let moved = src.iter().enumerate().filter(|&(t, &s)| s as usize != t).count();
+            assert!(writes.get() == moved && reads.get() <= 2 * moved, "{src:?}: {} reads, {} writes for {moved} rows moved", reads.get(), writes.get());
+            let past: Vec<u32> = (src.len() as u32..n).filter(|q| !src.contains(q)).collect();
+            assert!(past.iter().all(|&q| cells[q as usize].get() == i64::from(q) * 10), "{src:?}: the slots past the targets untouched");
         }
-        let mut rest: Vec<i64> = cells[src.len()..].iter().map(std::cell::Cell::get).collect();
-        rest.sort_unstable();
-        let want: Vec<i64> = (0..n).filter(|q| !src.contains(q)).map(|q| i64::from(q) * 10).collect();
-        assert_eq!(rest, want, "the other rows kept");
     }
 
     thread_local! {
