@@ -1151,6 +1151,18 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
     parse(&printed).unwrap();
 }
 
+/// A pattern's document binds a head's `doc` column (decision 0729 §2.1): `ast(d, n, {…})` reads `d` from a document
+/// as `docof` does, and a number does not.
+#[test]
+fn a_patterns_document_fills_a_doc_column() {
+    const FACTS: &str = ".decl node(d: doc, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n";
+    let good = format!("{FACTS}.decl named(n: node, d: doc, s: symbol)\nnamed(n, d, s) :- ast(d, n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), text(n, s).\n.output named\n");
+    parse(&good).unwrap();
+    let bad = format!("{FACTS}.decl at(d: doc, s: number)\nat(d, s) :- node(_, _, \"identifier\", s, _), d = s.\n.output at\n");
+    let err = parse(&bad).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("no `doc` column of the body binds it"), "{err}");
+}
+
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
 /// that no node is in their cross-file part (decision 0677). Their `.rdl` is T's still, and is translated, lowered and
 /// printed back as the others are.

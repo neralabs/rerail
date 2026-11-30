@@ -805,8 +805,11 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
         // read is fixed at. A read fixed at none, or inside an aggregate, or by a rule binding no node, keys its
         // readers' entries by every row.
         let read_name = |e: &str| if staging.staged.contains(e) { format!("{name}{}{e}", crate::code_rule_dsl::logic::plan::phased::SEP) } else { e.to_owned() };
-        // Every reader, file-local here or not: the prepared program's split decides which are (a probe it places nowhere,
-        // or finds cross-file, keys nothing, and its export is read whole, `memo::StageDigests`).
+        // Every per-file reader (decision 0729 rule 4: a probe keys a file's entry by the rows of the export it reads). A
+        // reader declared `cross_file` is the cross part's, where the export is an input read whole: probed, its body
+        // without the read joined what only the read ties (`rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x,
+        // _), …, rf_imported(m, x, q), rf_link(q, d)`'s probe was every reference's module and name by every name
+        // `rf_link` holds, 102 M rows on `all`).
         // Only a rule the outputs read, through rules, is probed: a probe is an output, and one of a rule no output reads
         // keys no entry and keeps alive all it reads (python/names' resolution, under a program of two of its
         // relations, where the outputs read none of it and the demand leaves it out).
@@ -829,7 +832,9 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
         // d), eager(g)`'s probe read `def_doc`, which the program no longer derives, and shared its probe's relation with
         // a reader's of a node, a document key in its node column (leg_083, 0677).
         let taken = |head: &str| staging.staged.contains(head) || stage_alone(head);
-        for r in v.rules().filter(|r| demanded.contains(v.rel_name(r.head().rel())) && !taken(v.rel_name(r.head().rel())) && r.reads().any(|a| probed(v.rel_name(a.rel())))) {
+        let fd = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
+        let cross = |head: &str| crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &fd).qualified(head, crate::code_rule_dsl::typing::file_local::CROSS_FILE);
+        for r in v.rules().filter(|r| demanded.contains(v.rel_name(r.head().rel())) && !taken(v.rel_name(r.head().rel())) && !cross(v.rel_name(r.head().rel())) && r.reads().any(|a| probed(v.rel_name(a.rel())))) {
             use crate::code_rule_dsl::logic::program_image::{Lit, TermRef, build::t_of};
             fn vars_of(t: TermRef<'_>, out: &mut Vec<crate::code_rule_dsl::logic::program_image::Slot>) {
                 match t {
