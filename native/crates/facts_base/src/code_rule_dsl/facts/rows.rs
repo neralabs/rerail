@@ -1177,6 +1177,10 @@ pub struct Held {
     ix_room: u8,
     /// The span it was made in, under `RERAIL_WIDTH_CENSUS` (`width_census::by_span`).
     made_in: Option<Box<str>>,
+    /// Whether an index of it names at most one live row a key, as measured (`InBlock::keys_one`): by its entry, the
+    /// rows and dead rows measured over, and the answer. Every holder's, so a relation probed again at each chunk's
+    /// open is measured once a key (dlp's 8,159 scans of 87 M rows for 1,717 keys, 2026-11-30).
+    keys_one: Mutex<Vec<(usize, u32, u32, bool)>>,
 }
 
 /// The span a part is made in, for the width census only.
@@ -1753,7 +1757,7 @@ impl Part {
                 }
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
                 let rel = std::ptr::from_ref(rel);
-                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in() }), cap: u32::MAX, skip: 0, end: u32::MAX });
+                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
@@ -2190,7 +2194,7 @@ impl Part {
         let rel = Relation::try_continue(&base.facts.block, &spec(k), base.rel(), base.reads())?;
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let held = Held { facts: base.facts.clone(), life: base.life, rel: std::ptr::from_ref(rel), cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2205,7 +2209,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let held = Held { facts: home, life: rows_of.life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2389,6 +2393,23 @@ pub struct InBlock {
 }
 
 impl InBlock {
+    /// Whether index `i` of its relation names at most one live row a key (`measure`, a scan of its buckets): measured
+    /// once for its rows `n` and dead rows `ndead`, and kept with the relation where it lies (`Held::keys_one`), so its
+    /// other holders read the answer. Rows added or killed since are measured again. One no `Part` holds is measured.
+    pub fn keys_one(&self, i: usize, n: u32, ndead: u32, measure: impl FnOnce() -> bool) -> bool {
+        let Some(part) = &self.part else { return measure() };
+        let kept = |k: &Vec<(usize, u32, u32, bool)>| k.iter().find(|e| (e.0, e.1, e.2) == (i, n, ndead)).map(|e| e.3);
+        if let Some(d) = kept(&part.held.keys_one.lock().unwrap_or_else(|e| e.into_inner())) {
+            return d;
+        }
+        let d = measure();
+        let mut k = part.held.keys_one.lock().unwrap_or_else(|e| e.into_inner());
+        if kept(&k).is_none() {
+            k.push((i, n, ndead, d));
+        }
+        d
+    }
+
     /// The relation it binds, where it lies.
     /// The block its relation's chain reaches past its own (a far base, `Part::link`), which a reader binds beside
     /// `facts`' (the kernels' `far`): none when it reads only its block.

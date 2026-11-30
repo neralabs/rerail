@@ -6498,15 +6498,17 @@ impl Csr {
                     live.len() <= BUCKET && live.iter().enumerate().all(|(x, &a)| live[..x].iter().all(|&b| self.cols.iter().any(|&c| rel.at(a as usize).at(c) != rel.at(b as usize).at(c))))
                 })
             };
+            // Measured once a key of the relation where it lies (`InBlock::keys_one`): each chunk's open probes it again.
+            let kept = |ib: &crate::code_rule_dsl::facts::rows::InBlock, i: usize| ib.keys_one(i, rel.n as u32, rel.ndead as u32, || distinct(ib, i));
             if let Some((ib, i)) = &self.block {
-                return distinct(ib, *i);
+                return kept(ib, *i);
             }
             // No order of it to read: a device-bound rule's probe (`join_rule_bound`, `index` false), its stage's
             // index the device's own. The index in the relation's block (`block_index`), found or built there as the
             // host's probe builds it (`InRel::index`), the one the device's stage then finds: whether its key is a
             // lookup is the relation's, not whether a build ahead reached its block first.
             let Some(index) = self.runs(rel) else {
-                return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| distinct(&ib, i));
+                return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| kept(&ib, i));
             };
             let m = index.cols.iter().take_while(|c| self.cols.contains(c)).count();
             if m == 0 {
