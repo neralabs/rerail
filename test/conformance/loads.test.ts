@@ -120,6 +120,13 @@ test("a .rerail port loads when the engine reads every document of it, each of i
   assert.deepEqual(checks.map((check) => [check.id, check.ok]), [["reads", true], ["identity", true], ["current-contract", true], ["in-scope", true]]);
 });
 
+test("a .rerail port in TypeScript reads a .tsx path: the tsx dialect is of TypeScript's ecma family", () => {
+  const engine = fakeEngine();
+  engine.describe = (paths) => [reading(paths[0]!, "r", { language: "typescript" })];
+  const checks = rerailLoadsGate(engine, "r", ["/p/rules/r.rerail"], ["src/example.ts", "src/example.tsx", "src/example.js"], PORT_OUT_OF_SCOPE);
+  assert.deepEqual(checks.find((check) => check.id === "in-scope"), { id: "in-scope", ok: true, detail: "applies to src/example.ts, src/example.tsx, src/example.js" });
+});
+
 test("a .rerail port fails loads on a document the engine refuses, another id, block mode, or a linted path its run does not read", () => {
   const engine = fakeEngine();
   engine.describe = (paths) => [{ path: paths[0]!, ok: false, error: "line 3: unknown relation" }];

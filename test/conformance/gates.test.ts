@@ -101,6 +101,19 @@ describe("a gated tool-pack's rules", () => {
     expect(verdict.checks[0]).toMatchObject({ id: "bundled-load", ok: true, detail: expect.stringContaining("all 2 shipped document(s)") });
   });
 
+  it("leave a pack's own rule written in .rerail out of the unmapped documents too", async () => {
+    rmSync(join(pack, "rules", "pass-statement.json"));
+    writeFileSync(join(pack, "rules", "pass-statement.rerail"), '.policy "pass-statement" revision 1\n.language python\n.mode steer\n.violation Pass(at: node) "No pass statements"\nPass(p) :- kind(p, "pass_statement").\n');
+    const packJson = join(pack, "pack.json");
+    const read = JSON.parse(readFileSync(packJson, "utf8")) as { rules: { id: string; document: string }[] };
+    writeFileSync(packJson, JSON.stringify({ ...read, rules: read.rules.map(rule => (rule.id === "pass-statement" ? { ...rule, document: "rules/pass-statement.rerail" } : rule)) }));
+    const path = join(pack, "conformance.json");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), own: ["pass-statement"] }));
+    const { verdict, summary } = await judge();
+    expect(verdict.unmapped).toEqual([]);
+    expect(summary.blocking.filter(row => row.stoppedAt === "Mapping")).toEqual([]);
+  });
+
   it("take on or off from gates.yaml's declared facts, and list a shipped rule whose pack.json on disagrees", async () => {
     setUnits({ "clean.py": { rules: ["EX101"] } });
     writeFileSync(join(pack, "upstream", "examplelint", "gates.yaml"), GATES("null"));

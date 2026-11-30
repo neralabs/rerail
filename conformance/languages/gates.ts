@@ -139,10 +139,13 @@ const packPath = (pack: string, document: string): string => `packs/${pack}/${do
  * prove a `.rerail` rule through the engine and the `.rerail` runner instead.
  */
 function ownRules(root: string, loaded: LoadedPack): Map<string, PackJsonRule> {
+  return new Map([...ownDocuments(root, loaded)].filter(([, rule]) => !rule.document.endsWith(".rerail")));
+}
+
+/** Every own rule pack.json ships, `.rerail` ones too, by its document's repository-relative path: none is unmapped. */
+function ownDocuments(root: string, loaded: LoadedPack): Map<string, PackJsonRule> {
   const own = new Set(loaded.pack.own);
-  return new Map(packJsonRules(root, loaded.pack.pack)
-    .filter((rule) => own.has(rule.id) && !rule.document.endsWith(".rerail"))
-    .map((rule) => [packPath(loaded.pack.pack, rule.document), rule]));
+  return new Map(packJsonRules(root, loaded.pack.pack).filter((rule) => own.has(rule.id)).map((rule) => [packPath(loaded.pack.pack, rule.document), rule]));
 }
 
 const failing = (checks: readonly Check[]) => checks.find((check) => !check.ok);
@@ -164,7 +167,7 @@ export interface DocumentGates {
 function toolDocuments(root: string, loaded: LoadedPack, tool: string) {
   const pack = loaded.pack.pack;
   const entries = new Map(loaded.pack.rules.map((rule) => [packPath(pack, rule.policy), rule]));
-  const own = new Set(ownRules(root, loaded).keys());
+  const own = new Set(ownDocuments(root, loaded).keys());
   const documents = packDocuments(root, pack);
   return { entries, documents, own, mine: documents.filter((document) => entries.get(document.path)?.upstream.tool === tool) };
 }

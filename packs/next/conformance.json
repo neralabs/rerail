@@ -303,5 +303,9 @@
       ],
       "match": "line+column"
     }
+  ],
+  "own": [
+    "next-practice-redirect-in-try",
+    "next-practice-revalidate-unknown-target"
   ]
 }
