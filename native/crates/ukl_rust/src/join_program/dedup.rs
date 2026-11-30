@@ -4,18 +4,19 @@
 //! encodes them: clear, claim or key, mark, scatter. Its mark and scatter are written once (`mark`, `scatter`), over
 //! the positions the `Within` orders its candidates in (a claim's: its rows; a sort's: its sorted keys).
 //!
-//! The combinations (`phase`, by the dedup's words):
+//! The combinations (`phase`, by the dedup's words: `sorted`'s method, its low 4 bits, and its map's codec, its bits
+//! 4 on, `dedup_lanes::SET_*`):
 //!
-//! | `sorted` | `seen` | combination                              |
+//! | method | `seen` | combination                                                  |
 //! |---|---|---|
-//! | 0 | 0      | `Dedup<Cols, Whole, Claim, NoHeld>`             |
-//! | 0 | 1 or 2 | `Dedup<Cols, Whole, Claim, Map>`                |
-//! | 1 | 0      | `Dedup<Packed, Whole, Sort, NoHeld>`            |
-//! | 1 | 1 or 2 | `Dedup<Packed, Whole, Sort, Bits>`              |
-//! | 2 | 0      | `Dedup<Cols, ByHash, Table, NoHeld>` (the CPU's) |
-//! | 2 | 1 or 2 | `Dedup<Cols, ByHash, Table, Map>` (the CPU's)    |
+//! | 0 | 0      | `Dedup<IdFp, Whole, Claim, NoHeld>`                               |
+//! | 0 | 1 or 2 | `Dedup<C, Whole, Claim, Map>`, `C` its codec: `IdFp`, `Packed32`, `Packed64` |
+//! | 1 | 0      | `Dedup<Bitmap, Whole, Sort, NoHeld>`                              |
+//! | 1 | 1 or 2 | `Dedup<Bitmap, Whole, Sort, Bits>`                                |
+//! | 2 | 0      | `Dedup<IdFp, ByHash, Table, NoHeld>` (the CPU's)                   |
+//! | 2 | 1 or 2 | `Dedup<C, ByHash, Table, Map>` (the CPU's)                        |
 
-use super::dedup_lanes::{self, Rows};
+use super::dedup_lanes::{self, Rows, SET_IDFP, SET_P32, SET_P64};
 use super::*;
 /// The dedup's words, as the program encodes them (`Dedup` there; here `Dedup` is the composition).
 use super::Dedup as Words;
@@ -41,7 +42,7 @@ pub(super) struct Cx<'a> {
     pub(super) rel: *const u8,
     /// Its relation's map or bitmap's block.
     pub(super) vc: *mut u8,
-    /// A sort's packed key (`HeadKeyP`); null for a claim.
+    /// Its key (`HeadKeyP`): a sort's, or a packed codec's map's; null for another claim.
     pub(super) key: *const u32,
     pub(super) eb: u32,
     /// Its statistics (`ST_*`, the host's `Words::stats`).
@@ -354,10 +355,18 @@ pub(super) trait Codec {
     unsafe fn emit(cx: &Cx, x: u32, a: u32, len: u32);
 }
 
-/// A row's columns, compared column by column: its positions are its rows in.
-pub(super) struct Cols;
+/// A row's columns, compared column by column, kept in its relation's map by codec `SLOT` (`dedup_lanes::SET_*`): its
+/// positions are its rows in. Its claim (`Claim`, `Table`) compares its rows' columns whatever its codec; its codec is
+/// its row hash (its columns', or its packed key's) and its map's places (`Map`).
+pub(super) struct RowKeys<const SLOT: u32>;
+/// A row id and its hash's high half a place (`SET_IDFP`): a row read where the halves are equal.
+pub(super) type IdFp = RowKeys<SET_IDFP>;
+/// A row packed into 31 bits by its columns' bounds (`SET_P32`): its key compared whole.
+pub(super) type Packed32 = RowKeys<SET_P32>;
+/// A row packed into 63 bits (`SET_P64`).
+pub(super) type Packed64 = RowKeys<SET_P64>;
 
-impl Codec for Cols {
+impl<const SLOT: u32> Codec for RowKeys<SLOT> {
     type Keys = Rows<N>;
     /// Its rows' columns, and their hashes as their claim kept them (`Whole`'s: a split's mark reads its own).
     #[inline(always)]
@@ -373,11 +382,11 @@ impl Codec for Cols {
     }
 }
 
-/// A row packed into one 64-bit key by its columns' bounds (`HeadKeyP`, `head_key`): its positions are its sorted
-/// keys'.
-pub(super) struct Packed;
+/// A row packed into one 64-bit key by its columns' bounds (`HeadKeyP`, `head_key`), sorted, and held in a bitmap at
+/// its index: its positions are its sorted keys'.
+pub(super) struct Bitmap;
 
-impl Codec for Packed {
+impl Codec for Bitmap {
     type Keys = Simd<u64, N>;
     #[inline(always)]
     unsafe fn keys(cx: &Cx, x: u32, n: u32) -> Simd<u64, N> {
@@ -411,11 +420,11 @@ pub(super) trait Within<C: Codec> {
 /// A table of places each row claims from its hash; an equal row there keeps the least (`dedup_claim_lanes`).
 pub(super) struct Claim;
 
-impl Within<Cols> for Claim {
+impl<const SLOT: u32> Within<RowKeys<SLOT>> for Claim {
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
         let n = cx.n();
         let (lo, hi) = S::hashes(cx);
-        dedup_lanes::dedup_claim_lanes::<S::Cells, N>(cx.t, cx.h, cx.d, dedup_mask(cx.totals, cx.d), lo, hi, x0.min(n), x1.min(n));
+        dedup_lanes::dedup_claim_lanes::<S::Cells, N>(cx.t, cx.h, cx.d, SLOT, cx.key, dedup_mask(cx.totals, cx.d), lo, hi, x0.min(n), x1.min(n));
         hash_stats(cx, lo, hi, x0.min(n), x1.min(n));
     }
     /// A row whose place (its claim's, past the places) holds it.
@@ -436,7 +445,7 @@ impl Within<Cols> for Claim {
 /// before it.
 pub(super) struct Sort;
 
-impl Within<Packed> for Sort {
+impl Within<Bitmap> for Sort {
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
         let (k, p) = (cx.keys(false), cx.head_key());
         for x in x0..x1.min(cx.n()) {
@@ -481,40 +490,23 @@ impl<C: Codec> Held<C> for NoHeld {
     unsafe fn place<S: Split>(_: &Cx, _: u32, _: u32, _: u32) {}
 }
 
-/// The relation's map (`Dedup::seen`): each row's place from its hash, its rows read to compare. Seen 1: the kept rows
-/// placed as written; 2: after its head's gate (code 7, `place_range`), from their hashes, which the dedup writes in
-/// its rows out's column past its columns (`Dedup::ncols`: a derived fact, written once where it is made).
+/// The relation's map (`Dedup::seen`), its places its codec's (`RowKeys`): each row's place from its hash, an IdFp's rows
+/// read to compare, a packed key compared whole. Seen 1: the kept rows placed as written; 2: after its head's gate
+/// (code 7, `place_range`), from their hashes (a packed codec's keys), which the dedup writes in its rows out's column
+/// past its columns (`Dedup::ncols`: a derived fact, written once where it is made).
 pub(super) struct Map;
 
-impl Map {
-    /// Row `id` placed in map `m` (`mask` its places less one) from place `a` on, a place of its own: its row in the
-    /// place's first word, its hash's halves (`dedup_lanes::row_hash`) in its second (the high, its fingerprint) and
-    /// third (the low, its place's: a growth places it again from there, no row read, code 8). They are written after
-    /// the claim, in the same phase; the map's readers read them in a later one.
-    #[inline(always)]
-    pub(super) unsafe fn put(m: *mut u32, mask: u32, mut a: u32, id: u32, hi: u32, lo: u32) {
-        for _ in 0..=mask {
-            if Shared::claim(m.add(3 * a as usize), id).is_ok() {
-                at(m.add(3 * a as usize + 1)).store(hi, Ordering::Relaxed);
-                at(m.add(3 * a as usize + 2)).store(lo, Ordering::Relaxed);
-                return;
-            }
-            a = (a + 1) & mask;
-        }
-    }
-}
-
-impl Held<Cols> for Map {
+impl<const SLOT: u32> Held<RowKeys<SLOT>> for Map {
     #[inline(always)]
     unsafe fn held(cx: &Cx, k: &Rows<N>, on: Lanes) -> Lanes {
-        k.held(cx.d, cx.rel, cx.vc, on)
+        k.held(cx.d, SLOT, cx.key, cx.rel, cx.vc, on)
     }
     unsafe fn place<S: Split>(cx: &Cx, x: u32, a: u32, len: u32) {
         let (lo, hi) = S::hashes(cx);
         match cx.d.seen {
             1 => {
                 let had = rows_len(cx.rel, cx.d.r_rows_at);
-                dedup_lanes::dedup_place_kept(lo, hi, cx.vc, cx.d, x, len, had + a);
+                dedup_lanes::dedup_place_kept(cx.t, cx.key, lo, hi, cx.vc, cx.d, SLOT, x, len, had + a);
                 if let Some((f, hw)) = held_filter(cx.st) {
                     for x in x as usize..(x + len) as usize {
                         if sampled(cx.st, *lo.add(x)) {
@@ -525,9 +517,21 @@ impl Held<Cols> for Map {
             }
             2 => {
                 let col = colp_mut(cx.o, cx.d.ncols, cx.d.ocap, a);
-                for i in 0..len as usize {
-                    let x = x as usize + i;
-                    *col.add(i) = (u64::from(*lo.add(x)) | u64::from(*hi.add(x)) << 32) as i64;
+                if SLOT == SET_IDFP {
+                    for i in 0..len as usize {
+                        let x = x as usize + i;
+                        *col.add(i) = (u64::from(*lo.add(x)) | u64::from(*hi.add(x)) << 32) as i64;
+                    }
+                } else {
+                    let mut i = 0;
+                    while i < len {
+                        let c = (len - i).min(N as u32);
+                        let k = Rows::<N>::of_cols(cx.d, cx.t, x + i, c).packed(cx.key).to_array();
+                        for j in 0..c as usize {
+                            *col.add(i as usize + j) = k[j] as i64;
+                        }
+                        i += c;
+                    }
                 }
             }
             _ => {}
@@ -538,7 +542,7 @@ impl Held<Cols> for Map {
 /// The relation's held bitmap (t58 increment A): a key's bit at its index (its key's low bits).
 pub(super) struct Bits;
 
-impl Held<Packed> for Bits {
+impl Held<Bitmap> for Bits {
     #[inline(always)]
     unsafe fn held(cx: &Cx, k: &Simd<u64, N>, on: Lanes) -> Lanes {
         let Some((bits, mask)) = held_bits(cx.d, cx.vc) else { return Mask::splat(false) };
@@ -585,7 +589,7 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     // the program's, no time).
     if prof {
         let now = crate::stage_prof::counts();
-        let read = cx.d.seen.min(3) | cx.d.sorted.min(1) << 2 | cx.d.ncols.min(15) << 4;
+        let read = cx.d.seen.min(3) | u32::from(cx.d.sorted & 15 == 1) << 2 | cx.d.ncols.min(15) << 4 | (cx.d.sorted >> 4).min(3) << 8;
         crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
         crate::stage_prof::add(PROF_HELD, read, now, held);
     }
@@ -680,7 +684,7 @@ impl Table {
     }
 }
 
-impl Within1<Cols> for Table {
+impl<const SLOT: u32> Within1<RowKeys<SLOT>> for Table {
     unsafe fn claim(cx: &Cx, rows: &[u32], table: *mut u32, mask: u32, lo: *const u32, hi: *const u32, slots: *mut u32) {
         for a in 0..=mask {
             *table.add(2 * a as usize) = NONE;
@@ -702,7 +706,7 @@ impl Within1<Cols> for Table {
     }
 }
 
-impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
+impl<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<SLOT>>> SetDedup for Dedup<RowKeys<SLOT>, ByHash, W, H> {
     unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
         let sp = SplitAt::of(cx);
         let n = cx.n();
@@ -718,7 +722,7 @@ impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
                 let x0 = x;
                 while x < end {
                     let m = (end - x).min(N as u32);
-                    let rows = Rows::<N>::of(cx.d, cx.t, x, m);
+                    let rows = Rows::<N>::of(cx.d, cx.t, x, m, SLOT, cx.key);
                     let (lo, hi) = (rows.lo().to_array(), rows.fp().to_array());
                     core::ptr::copy_nonoverlapping(lo.as_ptr(), sp.lo.add(x as usize), m as usize);
                     core::ptr::copy_nonoverlapping(hi.as_ptr(), sp.hi.add(x as usize), m as usize);
@@ -770,17 +774,17 @@ impl<W: Within1<Cols>, H: Held<Cols>> SetDedup for Dedup<Cols, ByHash, W, H> {
                     let table = sp.tables.add(2 * (4 * before[p as usize] + 16 * p) as usize);
                     let slots = sp.slots.add(before[p as usize] as usize);
                     W::claim(cx, rows, table, mask, sp.lo, sp.hi, slots);
-                    mark_part::<W, H>(cx, &sp, rows, table, slots);
+                    mark_part::<SLOT, W, H>(cx, &sp, rows, table, slots);
                 }
             }
-            PK_DEDUP_SCATTER => scatter::<Cols, ByHash, H>(cx, t0, t1),
+            PK_DEDUP_SCATTER => scatter::<RowKeys<SLOT>, ByHash, H>(cx, t0, t1),
             _ => unreachable!("a split dedup's phase"),
         }
     }
 }
 
 /// A part's firsts the relation holds not kept: `N` firsts at once, their rows gathered and their kept hashes read.
-unsafe fn mark_part<W: Within1<Cols>, H: Held<Cols>>(cx: &Cx, sp: &SplitAt, rows: &[u32], table: *const u32, slots: *const u32) {
+unsafe fn mark_part<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<SLOT>>>(cx: &Cx, sp: &SplitAt, rows: &[u32], table: *const u32, slots: *const u32) {
     let prof = crate::stage_prof::on();
     let (mut firsts, mut held) = (0u64, 0u64);
     let mut i = 0;
@@ -823,7 +827,7 @@ unsafe fn mark_part<W: Within1<Cols>, H: Held<Cols>>(cx: &Cx, sp: &SplitAt, rows
     count_held(cx, held);
     if prof && !rows.is_empty() {
         let now = crate::stage_prof::counts();
-        let read = cx.d.seen.min(3) | 8 | cx.d.ncols.min(15) << 4;
+        let read = cx.d.seen.min(3) | 8 | cx.d.ncols.min(15) << 4 | (cx.d.sorted >> 4).min(3) << 8;
         crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
         crate::stage_prof::add(PROF_HELD, read, now, held);
     }
@@ -832,13 +836,17 @@ unsafe fn mark_part<W: Within1<Cols>, H: Held<Cols>>(cx: &Cx, sp: &SplitAt, rows
 /// Phase `kind` of the dedup `cx` describes, for items `t0..t1`: its combination chosen by its words (the table in
 /// this module's comment), once a range.
 pub(super) unsafe fn phase(kind: u32, cx: &Cx, t0: u32, t1: u32) {
-    match (cx.d.sorted, cx.d.seen != 0) {
-        (0, false) => Dedup::<Cols, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
-        (0, true) => Dedup::<Cols, Whole, Claim, Map>::phase(kind, cx, t0, t1),
-        (1, false) => Dedup::<Packed, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
-        (1, true) => Dedup::<Packed, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
-        (_, false) => Dedup::<Cols, ByHash, Table, NoHeld>::phase(kind, cx, t0, t1),
-        (_, true) => Dedup::<Cols, ByHash, Table, Map>::phase(kind, cx, t0, t1),
+    match (cx.d.sorted & 15, cx.d.sorted >> 4, cx.d.seen != 0) {
+        (0, _, false) => Dedup::<IdFp, Whole, Claim, NoHeld>::phase(kind, cx, t0, t1),
+        (0, SET_P32, true) => Dedup::<Packed32, Whole, Claim, Map>::phase(kind, cx, t0, t1),
+        (0, SET_P64, true) => Dedup::<Packed64, Whole, Claim, Map>::phase(kind, cx, t0, t1),
+        (0, _, true) => Dedup::<IdFp, Whole, Claim, Map>::phase(kind, cx, t0, t1),
+        (1, _, false) => Dedup::<Bitmap, Whole, Sort, NoHeld>::phase(kind, cx, t0, t1),
+        (1, _, true) => Dedup::<Bitmap, Whole, Sort, Bits>::phase(kind, cx, t0, t1),
+        (_, _, false) => Dedup::<IdFp, ByHash, Table, NoHeld>::phase(kind, cx, t0, t1),
+        (_, SET_P32, true) => Dedup::<Packed32, ByHash, Table, Map>::phase(kind, cx, t0, t1),
+        (_, SET_P64, true) => Dedup::<Packed64, ByHash, Table, Map>::phase(kind, cx, t0, t1),
+        (_, _, true) => Dedup::<IdFp, ByHash, Table, Map>::phase(kind, cx, t0, t1),
     }
 }
 
@@ -867,8 +875,9 @@ pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb:
         let n = (*(ob.add(p.h0_at as usize) as *const u32)).min(p.n);
         let col = colp(t, p.top as u32, p.pmask, 0);
         for s in s0.min(n)..s1.min(n) {
-            let k = *col.add(s as usize) as u64;
-            Map::put(h, p.hmask, k as u32 & p.hmask, first + s, (k >> 32) as u32, k as u32);
+            let v = *col.add(s as usize) as u64;
+            let k = if p.level == SET_IDFP { v } else { super::bloom_hash(core::ptr::null(), 0, v) };
+            dedup_lanes::set_place_row(h, p.level, p.hmask, first + s, v, k as u32, (k >> 32) as u32);
             if let Some((f, hw)) = hf.filter(|_| sampled(st, k as u32)) {
                 filter_add(f, hw, k as u32, (k >> 32) as u32);
             }
@@ -883,29 +892,26 @@ pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb:
         // Lanes past the rows read the first one's: every read is of a row there is.
         let rows = first_lanes(m).select(Simd::splat(s) + iota(), Simd::splat(s));
         let row = ln::rel_at(rd, rows, r);
+        let mut v = [Simd::<i64, N>::splat(0); 8];
+        for (c, v) in v.iter_mut().enumerate().take(p.nkeys.min(8) as usize) {
+            *v = row.get(c as u32).cast::<i64>();
+        }
         if p.code == 6 {
-            let k = &*((p as *const LatP).add(1) as *const HeadKeyP);
-            let mut x = Simd::<u64, N>::splat(0);
-            for part in &k.part[..k.nparts.min(16) as usize] {
-                let w = part[1];
-                if w == 0 || w >= 64 {
-                    continue;
-                }
-                let least = Simd::splat(u64::from(part[2]) | u64::from(part[3]) << 32);
-                x = x << Simd::splat(u64::from(w)) | (row.get(part[0]) - least);
-            }
+            let x = dedup_lanes::pack(&v, &*((p as *const LatP).add(1) as *const HeadKeyP));
             for &x in x.to_array().iter().take(m as usize) {
                 at(h.add((x >> 5) as usize)).fetch_or(1 << (x & 31), Ordering::Relaxed);
             }
         } else {
-            let mut v = [Simd::<i64, N>::splat(0); 8];
-            for (c, v) in v.iter_mut().enumerate().take(p.nkeys.min(8) as usize) {
-                *v = row.get(c as u32).cast::<i64>();
-            }
-            let (lo, hi) = dedup_lanes::row_hash(&v, p.nkeys.min(8));
-            let (lo, hi, ids) = (lo.to_array(), hi.to_array(), rows.to_array());
+            // Its row hash: its columns' (IdFp), or its packed key's under the key past `p`.
+            let (k, (lo, hi)) = if p.level == SET_IDFP {
+                (Simd::<u64, N>::splat(0), dedup_lanes::row_hash(&v, p.nkeys.min(8)))
+            } else {
+                let k = dedup_lanes::pack(&v, &*((p as *const LatP).add(1) as *const HeadKeyP));
+                (k, ln::bloom_hash(k))
+            };
+            let (k, lo, hi, ids) = (k.to_array(), lo.to_array(), hi.to_array(), rows.to_array());
             for i in 0..m as usize {
-                Map::put(h, p.hmask, lo[i] & p.hmask, ids[i], hi[i], lo[i]);
+                dedup_lanes::set_place_row(h, p.level, p.hmask, ids[i], k[i], lo[i], hi[i]);
                 if let Some((f, hw)) = hf.filter(|_| sampled(st, lo[i])) {
                     filter_add(f, hw, lo[i], hi[i]);
                 }
@@ -934,14 +940,18 @@ pub(super) unsafe fn clear_held_filter(st: *mut u32, p: &LatP, i0: u32, i1: u32)
 }
 
 /// A set's map grown (code 8, the program's tail, `Batch::lattice_tail`): places `s0..s1` of the old map (at `h0_at`
-/// of `ob`, `omask` its places less one) each placed again in the new from the hash's low half it keeps (`Map::put`):
-/// no row read, none hashed again.
+/// of `ob`, `omask` its places less one, its codec `level`) each placed again in the new from its words (an IdFp's high
+/// half, a packed key's hash): no row read.
 pub(super) unsafe fn grow_range(ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
     let (old, h) = (ob.add(p.h0_at as usize) as *const u32, hb.add(p.h_at as usize) as *mut u32);
+    let (codec, sw) = (p.level, dedup_lanes::slot_words(p.level) as usize);
     for s in s0..s1.min(p.omask.saturating_add(1)) {
-        let o = old.add(3 * s as usize);
-        if *o != NONE {
-            Map::put(h, p.hmask, *o.add(2) & p.hmask, *o, *o.add(1), *o.add(2));
+        let o = old.add(sw * s as usize);
+        let (a, b) = (*o, if sw == 2 { *o.add(1) } else { 0 });
+        if (if codec == SET_P64 { b } else { a }) == 0 {
+            continue;
         }
+        let at = if codec == SET_IDFP { b } else { super::bloom_hash(core::ptr::null(), 0, dedup_lanes::packed_of(codec, a, b)) as u32 };
+        dedup_lanes::set_put(h, codec, p.hmask, at & p.hmask, a, b);
     }
 }

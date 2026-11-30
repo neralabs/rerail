@@ -683,6 +683,98 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// A recursive set head's map in a packed codec (decision 0747, step 3): two chains of 120 nodes, ids 16 apart (15
+    /// bits a column, its key 30: past a bitmap's 24), each node to the next two; its map's places its rows' packed keys
+    /// (`SET_P32`), compared whole. Its rows the closure's.
+    #[test]
+    fn a_set_heads_packed32_map_is_its_closure() {
+        set_codec_closure(16, None, super::mj::SET_P32, 120);
+    }
+
+    /// As `a_set_heads_packed32_map_is_its_closure`, ids 2^13 apart (48 bits): `SET_P64`.
+    #[test]
+    fn a_set_heads_packed64_map_is_its_closure() {
+        set_codec_closure(1 << 13, None, super::mj::SET_P64, 120);
+    }
+
+    /// As `a_set_heads_packed64_map_is_its_closure`, chains of 700 nodes: its map grown within its programs (its rows
+    /// placed again from their places' words, code 8), its rows the closure's, and its work its rows kept a row id and
+    /// fingerprint a place: as many rows made (a row its map lost would be kept again, and its rounds' rows grow).
+    #[test]
+    fn a_set_heads_packed64_map_grown_does_idfps_work() {
+        let idfp = set_codec_closure(1 << 13, Some("idfp"), super::mj::SET_IDFP, 700);
+        // SAFETY: this test's process alone (nextest runs each test in its own).
+        unsafe { std::env::remove_var("RERAIL_SET_CODEC") };
+        let p64 = set_codec_closure(1 << 13, None, super::mj::SET_P64, 700);
+        assert_eq!(p64, idfp, "its rows made and its rounds, as an IdFp map's");
+    }
+
+    /// A key a packed codec takes, kept a row id and fingerprint a place (`RERAIL_SET_CODEC=idfp`): its rows read to
+    /// compare.
+    #[test]
+    fn a_set_heads_idfp_map_of_a_packable_key_is_its_closure() {
+        set_codec_closure(16, Some("idfp"), super::mj::SET_IDFP, 120);
+    }
+
+    /// A 30-bit key in a 63-bit codec's places (`RERAIL_SET_CODEC=p64`): its high word's bits all its mark.
+    #[test]
+    fn a_set_heads_31_bit_key_in_a_packed64_map_is_its_closure() {
+        set_codec_closure(16, Some("p64"), super::mj::SET_P64, 120);
+    }
+
+    /// Its rows made and its rounds.
+    fn set_codec_closure(spread: i64, force: Option<&str>, codec: u32, nodes: i64) -> (u64, u32) {
+        if let Some(f) = force {
+            // SAFETY: this test's process alone (nextest runs each test in its own).
+            unsafe { std::env::set_var("RERAIL_SET_CODEC", f) };
+        }
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return (0, 0);
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE q (c0, c1);").unwrap();
+        let mut want = Vec::new();
+        for c in 0..2i64 {
+            let at = |v: i64| (c * 1000 + v) * spread + 7;
+            for v in 0..nodes - 1 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 1)]).unwrap();
+                if v + 2 < nodes {
+                    db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 2)]).unwrap();
+                }
+            }
+            for a in 0..nodes {
+                for b in a + 1..nodes {
+                    want.push((at(a), at(b)));
+                }
+            }
+        }
+        want.sort_unstable();
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let seed = format!("pos {e} v0 v1
+head v0 v1");
+        let step = format!("pos d0 v0 v1
+pos {e} v1 v2
+head v0 v2");
+        let spec = ["name codec".to_owned(), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(&step))];
+        super::super::open(&db, &spec.join("\n")).unwrap();
+        super::super::run(&db, "codec", 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        super::super::close(&db, "codec").unwrap();
+        let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        rows.sort_unstable();
+        let [d] = r.dedups.as_slice() else { panic!("one set head's statistics: {:?}", r.dedups) };
+        assert_eq!(d.codec, codec, "its map's codec: {d:?}");
+        assert!(d.held > 0, "its map held rows its rounds made again: {d:?}");
+        assert!(nodes < 500 || r.maps_grown > 0, "its map grown: {r:?}");
+        assert_eq!(rows.len(), want.len(), "the closure's rows, each once");
+        assert_eq!(rows, want, "the closure");
+        (r.rows, r.rounds)
+    }
+
     /// An own column of made texts (decision 0307) keyed by a constant and by a symbol, beside a node: probed by the
     /// node, the column compared with each as texts. Its rows are the CPU's.
     #[test]

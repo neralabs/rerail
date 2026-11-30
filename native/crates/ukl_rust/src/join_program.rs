@@ -2737,20 +2737,6 @@ unsafe fn head_key(t: *const i64, d: &Dedup, p: &HeadKeyP, x: u32) -> u64 {
     if p.rank_shift >= 64 { k } else { k | u64::from(p.rank) << p.rank_shift }
 }
 
-/// A row's index among every row its key's bounds allow (a held bitmap's, `HeldBits`): its parts less their least,
-/// end to end, no tag; `val(c)` its value in column `c` of the key's.
-#[inline(always)]
-unsafe fn held_index(p: &HeadKeyP, val: impl Fn(u32) -> u64) -> u64 {
-    let mut x = 0u64;
-    for part in &p.part[..p.nparts.min(16) as usize] {
-        let w = part[1];
-        if w == 0 || w >= 64 {
-            continue;
-        }
-        x = x << w | val(part[0]).wrapping_sub(u64::from(part[2]) | u64::from(part[3]) << 32);
-    }
-    x
-}
 
 /// A sorted dedup's held bitmap (`Dedup::seen`, its index bits in `hmask`, its first word at `h_at` of `vc`), and its
 /// keys' index mask: a key's low bits are its index (its tag and rank above them, `head_key`).
@@ -2908,6 +2894,12 @@ unsafe fn lat_hclear_range(hb: *mut u8, p: &LatP, i0: u32, i1: u32) {
     let h = hb.add(p.h_at as usize) as *mut u32;
     if p.code == 6 {
         fill_u32(h, i0, i1, 0);
+        return;
+    }
+    // A set's map (code 4 made, 8 grown): its places' words (`dedup_lanes::SET_*`, its codec `level`) all 0.
+    if p.code == 4 || p.code == 8 {
+        let w = dedup_lanes::slot_words(p.level);
+        fill_u32(h, w * i0, w * i1, 0);
         return;
     }
     let entry = [u32x4::from_array([NONE, 0, 0, NONE]), u32x4::from_array([0, 0, NONE, 0]), u32x4::from_array([0, NONE, 0, 0])];
@@ -3956,7 +3948,7 @@ impl Prog {
                 PK_DEDUP_SCATTER if it.group == 0 => u64::from(*j.totals.add(d.out_slot as usize)),
                 _ => 0,
             };
-            return (kind, d.seen.min(3) | u32::from(d.sorted == 1) << 2 | u32::from(d.sorted == 2) << 3 | d.ncols.min(15) << 4, rows);
+            return (kind, d.seen.min(3) | u32::from(d.sorted & 15 == 1) << 2 | u32::from(d.sorted & 15 == 2) << 3 | d.ncols.min(15) << 4 | (d.sorted >> 4).min(3) << 8, rows);
         }
         if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
             return (kind, 0, 0);

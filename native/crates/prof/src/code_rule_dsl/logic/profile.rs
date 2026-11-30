@@ -3445,6 +3445,9 @@ pub struct DedupStats {
     pub kept: u32,
     pub may_held: u32,
     pub rounds: u32,
+    /// Its map's codec (decision 0747, step 3; the device's `SET_*`): 0 a row id and fingerprint a place, 1 a row packed
+    /// into 31 bits, 2 into 63.
+    pub codec: u32,
     pub distinct: Option<usize>,
     pub held_keys: Option<f64>,
     pub overlap: Option<f64>,

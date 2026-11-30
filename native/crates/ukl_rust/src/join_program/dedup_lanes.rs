@@ -58,8 +58,89 @@ where
     Mask::from_bitmask(if n as usize >= N { u64::MAX } else { (1u64 << n) - 1 })
 }
 
-/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`): the low half, a
-/// place's, and the high, the fingerprint a map's place keeps beside its row.
+/// A set's map's codec (decision 0747, step 3; the kernels' `SET_*`, a dedup's `sorted` bits 4 on, a set job's
+/// `LatP::level`): how a row is kept in a place, `slot_words` words a place, an empty place all 0.
+/// - `SET_IDFP`: [its row + 1, its row hash's high half]: placed by its high half (a growth reads no other word), a row
+///   read where the halves are equal;
+/// - `SET_P32`: [its packed key | `SET_HIGH`] (`pack`, 31 bits at most);
+/// - `SET_P64`: [its packed key's low half, its high half | `SET_HIGH`] (63 bits at most).
+///
+/// A packed key holds its row whole: equal keys are equal rows, and no row is read. Its row hash is its key's
+/// (`bloom::key` of one value), placed by its low half. A place is taken by a compare-and-swap of the word never 0
+/// where it is held (an IdFp's first, a packed key's high one): a phase places distinct rows, so a place taken is
+/// passed by, and its other word is written before any reader's phase.
+pub(super) const SET_IDFP: u32 = 0;
+pub(super) const SET_P32: u32 = 1;
+pub(super) const SET_P64: u32 = 2;
+pub(super) const SET_HIGH: u32 = 0x8000_0000;
+
+/// Words a place of codec `codec`'s map.
+#[inline(always)]
+pub(super) const fn slot_words(codec: u32) -> u32 {
+    if codec == SET_P32 { 1 } else { 2 }
+}
+
+/// A row's packed key (`held_index`): each part of key `k` less its least, end to end, by its columns' values `v`.
+#[inline(always)]
+pub(super) fn pack<const N: usize>(v: &[I<N>], k: &HeadKeyP) -> U<N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let mut x = U::splat(0);
+    for part in &k.part[..k.nparts.min(16) as usize] {
+        let w = part[1];
+        if w == 0 || w >= 64 {
+            continue;
+        }
+        let least = U::splat(u64::from(part[2]) | u64::from(part[3]) << 32);
+        x = x << U::splat(u64::from(w)) | (v[part[0] as usize].cast::<u64>() - least);
+    }
+    x
+}
+
+/// A packed key's place words (`SET_P32`'s first alone; `SET_P64`'s two).
+#[inline(always)]
+pub(super) fn packed_words(codec: u32, k: u64) -> (u32, u32) {
+    (k as u32 | if codec == SET_P32 { SET_HIGH } else { 0 }, (k >> 32) as u32 | SET_HIGH)
+}
+
+/// The packed key a held place's words hold.
+#[inline(always)]
+pub(super) fn packed_of(codec: u32, a: u32, b: u32) -> u64 {
+    if codec == SET_P32 { u64::from(a & !SET_HIGH) } else { u64::from(a) | u64::from(b & !SET_HIGH) << 32 }
+}
+
+/// A place taken in map `m` (codec `codec`'s, `mask` its places less one) from place `a` on: its words `w0`, `w1`
+/// (`SET_P32`'s `w0` alone). Relaxed: the phases' barriers order its readers after it.
+#[inline(always)]
+pub(super) unsafe fn set_put(m: *mut u32, codec: u32, mask: u32, mut a: u32, w0: u32, w1: u32) {
+    let sw = slot_words(codec) as usize;
+    let claim = if codec == SET_P64 { 1 } else { 0 };
+    for _ in 0..=mask {
+        let at = m.add(sw * a as usize);
+        if super::at(at.add(claim)).compare_exchange(0, if claim == 1 { w1 } else { w0 }, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            if sw == 2 {
+                super::at(at.add(1 - claim)).store(if claim == 1 { w0 } else { w1 }, Ordering::Relaxed);
+            }
+            return;
+        }
+        a = (a + 1) & mask;
+    }
+}
+
+/// A row placed in map `m`: row `id` of row hash `(lo, hi)` (`SET_IDFP`), or packed key `k` of row hash `(lo, _)`.
+#[inline(always)]
+pub(super) unsafe fn set_place_row(m: *mut u32, codec: u32, mask: u32, id: u32, k: u64, lo: u32, hi: u32) {
+    if codec == SET_IDFP {
+        set_put(m, codec, mask, hi & mask, id + 1, hi);
+    } else {
+        let (a, b) = packed_words(codec, k);
+        set_put(m, codec, mask, lo & mask, a, b);
+    }
+}
+
+/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, or a packed codec's
+/// `pack`'s): the low half, a place's, and the high, the fingerprint an IdFp map's place keeps beside its row.
 pub(super) struct Rows<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
@@ -93,13 +174,29 @@ impl<const N: usize> Rows<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    pub(super) unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
+    /// Rows `x..x + n`, hashed by codec `codec` (`SET_*`; a packed one's by its key `key`).
+    pub(super) unsafe fn of(d: &Dedup, t: *const i64, x: u32, n: u32, codec: u32, key: *const u32) -> Self {
         let mut v = [I::splat(0); 16];
         for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
             *v = load(colp(t, d.cols[c], d.cap, x), n);
         }
-        let (h, fp) = row_hash(&v, d.ncols);
+        let (h, fp) = if codec == SET_IDFP { row_hash(&v, d.ncols) } else { ln::bloom_hash(pack(&v, &*(key as *const HeadKeyP))) };
         Rows { v, h, fp }
+    }
+
+    /// Rows `x..x + n`'s columns alone (no hash: a packing's).
+    pub(super) unsafe fn of_cols(d: &Dedup, t: *const i64, x: u32, n: u32) -> Self {
+        let mut v = [I::splat(0); 16];
+        for (c, v) in v.iter_mut().enumerate().take(d.ncols.min(16) as usize) {
+            *v = load(colp(t, d.cols[c], d.cap, x), n);
+        }
+        Rows { v, h: sr(0), fp: sr(0) }
+    }
+
+    /// Its packed keys (`pack`).
+    pub(super) fn packed(&self, key: *const u32) -> U<N> {
+        // SAFETY: a packed codec's dedup has its key (`HeadKeyP`).
+        pack(&self.v, unsafe { &*(key as *const HeadKeyP) })
     }
 
     /// Rows `x..x + n`, their hashes' halves as their claim kept them (`lo`, `hi`, by row): no hash again.
@@ -133,27 +230,51 @@ where
         Rows { v, h, fp }
     }
 
-    /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place, a row
-    /// read only where its place's fingerprint is the lane's.
-    pub(super) unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
+    /// The lanes whose row the relation holds (`dedup_held`), its map of codec `codec` (`SET_*`): each lane's walk of
+    /// the map from its place, until an empty one. An IdFp map's row read only where its place's fingerprint is the
+    /// lane's; a packed key compared whole (its key `key`).
+    pub(super) unsafe fn held(&self, d: &Dedup, codec: u32, key: *const u32, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
         let m = hb.add(d.h_at as usize) as *const u32;
+        if codec != SET_IDFP {
+            let k = self.packed(key);
+            let a = k.cast::<u32>() | sr(if codec == SET_P32 { SET_HIGH } else { 0 });
+            let b = (k >> U::splat(32)).cast::<u32>() | sr(SET_HIGH);
+            let (sw, claim) = (slot_words(codec), u32::from(codec == SET_P64));
+            let (mut at, mut go, mut held) = (self.h & sr(d.hmask), on, Mask::splat(false));
+            for _ in 0..=d.hmask {
+                if !go.any() {
+                    break;
+                }
+                // Each lane's place, walking or not, is one of the map's.
+                let w = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(sw) + sr(claim), 2), sr(0));
+                go &= w.simd_ne(sr(0));
+                let mut same = go & w.simd_eq(if codec == SET_P32 { a } else { b });
+                if codec == SET_P64 && same.any() {
+                    same &= ln::gather32_ix(m.cast::<u8>(), same.select(at * sr(2), sr(0)), 2).simd_eq(a);
+                }
+                held |= same;
+                go &= !same;
+                at = (at + sr(1)) & sr(d.hmask);
+            }
+            return held;
+        }
         let rd = rel.wrapping_add(d.r_at as usize);
-        let (mut at, mut go, mut held) = (self.h & sr(d.hmask), on, Mask::splat(false));
+        let (mut at, mut go, mut held) = (self.fp & sr(d.hmask), on, Mask::splat(false));
         for _ in 0..=d.hmask {
             if !go.any() {
                 break;
             }
             // Each lane's place, walking or not, is one of the map's.
-            let y = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(3), 2), sr(NONE));
-            go &= y.simd_ne(sr(NONE));
+            let y = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(2), 2), sr(0));
+            go &= y.simd_ne(sr(0));
             if !go.any() {
                 break;
             }
-            let fp = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(3) + sr(1), 2), !self.fp);
+            let fp = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(2) + sr(1), 2), !self.fp);
             let maybe = go & fp.simd_eq(self.fp);
             if let Some(f) = maybe.first_set() {
                 // A lane not compared reads the first compared lane's row: every read is of a row there is.
-                let y = maybe.select(y, sr(y[f]));
+                let y = maybe.select(y, sr(y[f])) - sr(1);
                 // The head relation in its own block: no far base.
                 let row = ln::rel_at(rd, y, rel);
                 let mut same = maybe;
@@ -172,14 +293,14 @@ where
 /// Rows `x0..x1` of a dedup (all below its rows) claim their places: each lane's claim (`M`'s) from its hash's place,
 /// as `dedup_claim_one`. Each row's hash kept, its halves at `lo` and `hi` (by row), for its mark and its placing.
 #[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn dedup_claim_lanes<M: super::dedup::Cells, const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, mask: u32, lo: *mut u32, hi: *mut u32, x0: u32, x1: u32)
+pub(super) unsafe fn dedup_claim_lanes<M: super::dedup::Cells, const N: usize>(t: *const i64, p: *mut u32, d: &Dedup, codec: u32, key: *const u32, mask: u32, lo: *mut u32, hi: *mut u32, x0: u32, x1: u32)
 where
     LaneCount<N>: SupportedLaneCount,
 {
     let mut x = x0;
     while x < x1 {
         let n = (x1 - x).min(N as u32);
-        let rows = Rows::<N>::of(d, t, x, n);
+        let rows = Rows::<N>::of(d, t, x, n, codec, key);
         let (h, fp) = (rows.h.to_array(), rows.fp.to_array());
         core::ptr::copy_nonoverlapping(h.as_ptr(), lo.add(x as usize), n as usize);
         core::ptr::copy_nonoverlapping(fp.as_ptr(), hi.add(x as usize), n as usize);
@@ -209,14 +330,21 @@ where
     }
 }
 
-/// Kept rows `x..x + n` of a dedup placed in its relation's map (`Dedup::seen`) as rows `id..id + n`, from their
-/// hashes as their claim kept them (`lo`, `hi`, by row): each one's compare-and-swap from its hash's place, as
-/// `dedup_place`.
-pub(super) unsafe fn dedup_place_kept(lo: *const u32, hi: *const u32, hb: *mut u8, d: &Dedup, x: u32, n: u32, id: u32) {
+/// Kept rows `x..x + n` of a dedup placed in its relation's map (`Dedup::seen`, codec `codec`) as rows `id..id + n`,
+/// from their hashes as their claim kept them (`lo`, `hi`, by row), and a packed codec's keys (`pack`, of their
+/// columns in `t`, its key `key`): each one's compare-and-swap from its place, as `dedup_place`.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn dedup_place_kept(t: *const i64, key: *const u32, lo: *const u32, hi: *const u32, hb: *mut u8, d: &Dedup, codec: u32, x: u32, n: u32, id: u32) {
     let m = hb.add(d.h_at as usize) as *mut u32;
-    for i in 0..n {
-        let (l, h) = (*lo.add((x + i) as usize), *hi.add((x + i) as usize));
-        super::dedup::Map::put(m, d.hmask, l & d.hmask, id + i, h, l);
+    let mut i = 0;
+    while i < n {
+        let c = (n - i).min(8);
+        let ks = if codec == SET_IDFP { [0u64; 8] } else { Rows::<8>::of_cols(d, t, x + i, c).packed(key).to_array() };
+        for j in 0..c {
+            let r = (x + i + j) as usize;
+            set_place_row(m, codec, d.hmask, id + i + j, ks[j as usize], *lo.add(r), *hi.add(r));
+        }
+        i += c;
     }
 }
 
