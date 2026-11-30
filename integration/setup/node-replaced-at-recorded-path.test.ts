@@ -236,7 +236,10 @@ describe("an older Node at the path set-up recorded", () => {
     const start = await inShell(shell, rerailLine(shell, p, "start"), p.repo, node24First);
     const daemonStart = await inShell(shell, rerailLine(shell, p, "daemon start --port 0"), p.repo, node24First);
     const daemonOwn = await run(p.recorded, [join(PACKAGE_ROOT, ENTRY_POINTS.daemon)], p.repo, older);
-    for (const refused of [status, start, daemonStart, daemonOwn]) {
+    // `rerail update` and `rerail packs add` are refused before they ask npm for anything.
+    const update = await inShell(shell, rerailLine(shell, p, "update"), p.repo, node24First);
+    const packsAdd = await inShell(shell, rerailLine(shell, p, "packs add typescript"), p.repo, node24First);
+    for (const refused of [status, start, daemonStart, daemonOwn, update, packsAdd]) {
       expect(refused.code, refused.stdout).toBe(1);
       expect(refused.stderr).toContain(refusal);
     }
@@ -247,7 +250,7 @@ describe("an older Node at the path set-up recorded", () => {
     expect(setup.code, setup.stderr).toBe(1);
     expect(setup.stdout).toContain(refusal);
     const step = stepBeforeAgain(status.stderr);
-    expect([start, daemonStart, daemonOwn].map(refused => stepBeforeAgain(refused.stderr))).toEqual([step, step, step]);
+    expect([start, daemonStart, daemonOwn, update, packsAdd].map(refused => stepBeforeAgain(refused.stderr))).toEqual([step, step, step, step, step]);
     expect(stepBeforeAgain(setup.stdout)).toBe(step);
 
     // The step as the message wrote it, then the same command again, as the message's last line says.
