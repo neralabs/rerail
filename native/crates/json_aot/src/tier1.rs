@@ -442,6 +442,11 @@ pub unsafe fn sum_unit(out: *mut Rec) {
 /// The records' types: the grammar's tokens, each a mask of its starts (decision 0726).
 pub const TYPES: usize = 3;
 pub const TYPE_NAMES: [&str; TYPES] = ["\"", "punctuation", "number"];
+/// Each type's: whether its records bear tokens (the masks' shape's tokens are theirs alone, dense, in record order).
+pub const BEARS: [bool; TYPES] = [true, false, true];
+/// The masks' shape: a lane block's 16-bit words (its records', each type's, its newlines', its first record's, first
+/// newline's and first token's ranks in its chunk).
+pub const SLOTS: usize = 8;
 
 /// Block bits `bits` from `base` as indexes at `si[*count..]`, one write a bit: no write past the chunk's records.
 ///
@@ -1627,6 +1632,7 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
                 unsafe { w::put_mask(si, qb as u32, 4, 8, kept as u64) };
                 unsafe { w::put_mask(si, qb as u32, 5, 8, first as u64) };
                 unsafe { w::put_mask(si, qb as u32, 6, 8, nl_first as u64) };
+                unsafe { w::put_mask(si, qb as u32, 7, 8, (tw_0 + tw_2) as u64) };
             }
             unsafe { w::put_exact(si, count, w::sum(k), first, (off + BYTES * qb) as u32, rec as u64, lane, qb as u32) };
             unsafe { w::put_numbers(types[0], tc_0, w::sum(k_0), tw_0, first, rec as u64, ty_0 as u64, lane, qb as u32, 0) };

@@ -320,7 +320,8 @@ typedef struct json_t2_TArgs {
 } json_t2_TArgs;
 UKL_REFLECT_STRUCT(json_t2_TArgs, n, count)
 
-// The token at the record starting at `s`, its first byte `b`, record `r`, written; its nodes. The tokens' room `room` is the pool's,
+// The token at the record starting at `s`, its first byte `b`, written as token `r` (its record's in the lists'
+// shape, its place among the tokens in the masks'); its nodes. The tokens' room `room` is the pool's,
 // read once a thread: through the pool (coherent, for tier 1's groups) every token waited on a system-scope load
 // (the GB10's token pass, ncu: 30% of its stall samples).
 UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t b, uint32_t r)
@@ -350,12 +351,17 @@ UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS 
 #define UKL_T2_BY_TYPE 1
 #endif
 #if UKL_T1_SHAPE == 2
-// The masks' shape's: lane block `q`'s records' tokens (each typed record's, the others none), written; their nodes.
-// Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its newlines', its first record's
-// rank in its chunk), its chunk's first record `base`, its bytes from `at` in the source.
-UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t base, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room)
+// The masks' shape's: lane block `q`'s tokens (its records' of the token-bearing types, `bears`' bits; no other record
+// has one), written; their nodes. Its masks are `slots` 16-bit words at `mk` (its records', each of `nt` types', its
+// newlines', its first record's, first newline's and first token's ranks in its chunk), its chunk's first token
+// `tbase`, its bytes from `at` in the source. The tokens are dense: a token's place is its chunk's first, its block's
+// rank, and the tokens before it in the block.
+UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint16_t* mk, uint32_t nt, uint32_t bears, uint32_t tbase, uint32_t at, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room)
 {
-    uint32_t rec = mk[0], typed = 0u, nodes = 0u, r0 = base + mk[nt + 2u];
+    uint32_t tok = 0u, nodes = 0u, k0 = tbase + mk[nt + 4u];
+    for (uint32_t t = 0u; t < nt; t++)
+        if (((bears >> t) & 1u) != 0u)
+            tok |= mk[1u + t];
     // The lane block's 16 bytes, read once as the 5 aligned words that hold them: each record's first byte from them,
     // not a load of its own at the head of its walk (the GB10's token pass, ncu: a record's chain of loads, its first
     // byte's the longest wait).
@@ -364,34 +370,23 @@ UKL_INLINE uint32_t json_t2_tokens_of(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL 
     UKL_GLOBAL const uint32_t* lw = (UKL_GLOBAL const uint32_t*)(lb - o);
     uint32_t w0 = lw[0], w1 = lw[1], w2 = lw[2], w3 = lw[3], w4 = lw[4];
     // A type at a time (`UKL_T2_BY_TYPE`, 1 where unset), so that a SIMD group's lanes walk the same type's tokens
-    // together; else each record in order.
+    // together; else each token in order.
 #if UKL_T2_BY_TYPE
     for (uint32_t t = 0u; t < nt; t++) {
-        typed |= mk[1u + t];
+        if (((bears >> t) & 1u) == 0u)
+            continue;
         for (uint32_t m = mk[1u + t]; m != 0u; m &= m - 1u) {
             uint32_t p = ukl_ctz32(m);
             uint32_t one[1] = {at + p};
-            nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), r0 + ukl_popcount32(rec & ((1u << p) - 1u)));
+            nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k0 + ukl_popcount32(tok & ((1u << p) - 1u)));
         }
-    }
-    for (uint32_t m = rec & ~typed; m != 0u; m &= m - 1u) {
-        uint32_t r = r0 + ukl_popcount32(rec & ((1u << ukl_ctz32(m)) - 1u));
-        tokens[2u * r] = 0u;
-        tokens[2u * r + 1u] = UKL_TOKEN_NONE;
     }
 #else
-    for (uint32_t t = 0u; t < nt; t++)
-        typed |= mk[1u + t];
-    uint32_t r = r0;
-    for (uint32_t m = rec; m != 0u; m &= m - 1u, r++) {
+    uint32_t k = k0;
+    for (uint32_t m = tok; m != 0u; m &= m - 1u, k++) {
         uint32_t p = ukl_ctz32(m);
-        if (((typed >> p) & 1u) != 0u) {
-            uint32_t one[1] = {at + p};
-            nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), r);
-        } else {
-            tokens[2u * r] = 0u;
-            tokens[2u * r + 1u] = UKL_TOKEN_NONE;
-        }
+        uint32_t one[1] = {at + p};
+        nodes += json_t2_token_of(src, one, 0u, at + p, lx, tokens, room, ukl_w5_byte(w0, w1, w2, w3, w4, o + p), k);
     }
 #endif
     return nodes;
@@ -451,14 +446,19 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
     // The masks' shape: a thread a lane block (`j`), its chunk's first record from its first span's words (the
     // header's layout: word 6 a span's words, word 7 the lane block's bytes, its 16-bit words and the types).
     UKL_GLOBAL const uint8_t* s8 = src + at[0];
-    uint32_t n = lx[UKL_LEX_LEN], lb = lx[7] & 255u, slots = (lx[7] >> 8) & 255u, nt = lx[7] >> 16;
+    uint32_t n = lx[UKL_LEX_LEN], lb = lx[7] & 255u, slots = (lx[7] >> 8) & 255u, nt = (lx[7] >> 16) & 255u, bears = lx[7] >> 24;
     uint32_t off = (s8[0] == 0xefu && s8[1] == 0xbbu && s8[2] == 0xbfu) ? 3u : 0u;
     bool mine = j < (n - off + lb - 1u) / lb && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
     uint32_t nodes = 0u;
     if (mine) {
+        // Its chunk's first token: the token-bearing types' firsts (BASES's, its first span's words from `w[3]`).
         uint32_t c = j / (UKL_SIMD_WIDTH * lx[UKL_LEX_BLOCKS] * (64u / lb));
-        uint32_t base = lx[lx[UKL_LEX_OS] + c * UKL_SIMD_WIDTH * lx[6] + 2u];
-        nodes = json_t2_tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, base, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM]);
+        UKL_GLOBAL const uint32_t* w = lx + lx[UKL_LEX_OS] + c * UKL_SIMD_WIDTH * lx[6];
+        uint32_t tbase = 0u;
+        for (uint32_t t = 0u; t < nt; t++)
+            if (((bears >> t) & 1u) != 0u)
+                tbase += w[3u + t];
+        nodes = json_t2_tokens_of(s8, (UKL_GLOBAL const uint16_t*)(starts + at[2]) + slots * j, nt, bears, tbase, off + lb * j, (UklLexPool)lx, tokens + at[4], lx[UKL_LEX_ROOM]);
     }
 #else
     bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;

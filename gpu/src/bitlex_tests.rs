@@ -83,15 +83,18 @@ fn json_tier1_as_ukl_is_its_rust() {
                 }
                 // A record's chunk: its lane block's (the chunks are `chunk` bytes of lane blocks from the source's start
                 // past a byte-order mark); a lane block's rank, its first record's among its chunk's.
-                let (mut chunk_first, mut was) = (0, usize::MAX);
+                // And its first token's (a record of a token-bearing type's, `BEARS`), from the chunk's first.
+                let (mut chunk_first, mut was, mut tok, mut chunk_tok) = (0, usize::MAX, 0usize, 0usize);
                 for (r, &s) in typed.lexed.starts[..count].iter().enumerate() {
                     let (q, p) = ((s as usize - off) / lb, (s as usize - off) % lb);
                     if q * lb / chunk != was {
-                        (chunk_first, was) = (r, q * lb / chunk);
+                        (chunk_first, was, chunk_tok) = (r, q * lb / chunk, tok);
                     }
                     if want[T1_SLOTS * q] == 0 {
                         want[T1_SLOTS * q + rerail_json_aot::TYPES + 2] = (r - chunk_first) as u16;
+                        want[T1_SLOTS * q + rerail_json_aot::TYPES + 4] = (tok - chunk_tok) as u16;
                     }
+                    tok += usize::from(ty[r] != usize::MAX && rerail_json_aot::BEARS[ty[r]]);
                     want[T1_SLOTS * q] |= 1 << p;
                     if ty[r] != usize::MAX {
                         want[T1_SLOTS * q + 1 + ty[r]] |= 1 << p;
@@ -122,6 +125,7 @@ fn json_tier1_as_ukl_is_its_rust() {
                     assert_eq!(g, w, "{}", at(&format!("lane block {q}'s masks")));
                     if want[T1_SLOTS * q] != 0 {
                         assert_eq!(got16[T1_SLOTS * q + rerail_json_aot::TYPES + 2], want[T1_SLOTS * q + rerail_json_aot::TYPES + 2], "{}", at(&format!("lane block {q}'s rank")));
+                        assert_eq!(got16[T1_SLOTS * q + rerail_json_aot::TYPES + 4], want[T1_SLOTS * q + rerail_json_aot::TYPES + 4], "{}", at(&format!("lane block {q}'s tokens' rank")));
                     }
                     if want[T1_SLOTS * q + nl] != 0 {
                         assert_eq!(got16[T1_SLOTS * q + nlr], want[T1_SLOTS * q + nlr], "{}", at(&format!("lane block {q}'s newlines' rank")));
@@ -134,7 +138,7 @@ fn json_tier1_as_ukl_is_its_rust() {
                 assert!(lists == typed.types.concat(), "{}", at("each type's records"));
             }
             let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
-            let got = lex.tokens(count, &typed.lexed.starts);
+            let got = lex.tokens(count, &typed.lexed.starts, &typed.types);
             longs += lex.pool_words(32)[24] as usize;
             for (r, w) in want.iter().enumerate() {
                 assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{}", at(&format!("record {r}'s token")));
@@ -153,7 +157,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     assert!(tight.bails.iter().any(|b| b.0 == "the long tokens"), "{}: a file past its long tokens' room ran again: {:?}", crate::device::backend(), tight.bails);
     let typed = rerail_json_aot::lex_typed(&buf, n, 16);
     let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
-    let got = lex.tokens(typed.lexed.count, &typed.lexed.starts);
+    let got = lex.tokens(typed.lexed.count, &typed.lexed.starts, &typed.types);
     assert!(want.iter().zip(&got).all(|(w, g)| *g == [w.end, w.kind, w.nodes, w.last, w.err]), "the long tokens' file's tokens");
     eprintln!("{}: tier 1 and the token pass from the bytes, {spans_run} spans of 1, 3 and 16 blocks ({refusals} runs refused); {records} records, their types and their tokens ({tokens_refused} refused) lex_typed's and tokens'", crate::device::backend());
 }
@@ -323,7 +327,12 @@ fn t1_shape() -> u32 {
 }
 /// The masks' shape's 16-bit words a lane block (`bitlex_lex_rust`'s `w::put_mask`): its records', each type's and
 /// its newlines' masks, its first record's and first newline's ranks in its chunk.
-const T1_SLOTS: usize = (rerail_json_aot::TYPES + 4).next_multiple_of(2);
+const T1_SLOTS: usize = rerail_json_aot::SLOTS;
+
+/// The token-bearing types (`BEARS`) as bits, for the pool's header (word 7's top byte).
+fn bears() -> usize {
+    rerail_json_aot::BEARS.iter().enumerate().filter(|(_, b)| **b).map(|(t, _)| 1 << t).sum()
+}
 
 /// The token pass's program, of tier 1's stored shape (`t1_shape`).
 fn tier2_program() -> Result<&'static crate::kernels::Program, String> {
@@ -1057,11 +1066,32 @@ impl Lex {
     }
     /// Its first `n` records' tokens, each record's start `starts[r]` (`rerail_simd8::token`'s two words, the long
     /// ones after the records' room).
-    fn tokens(&self, n: usize, starts: &[u32]) -> Vec<[u32; 5]> {
+    ///
+    /// The masks' shape's tokens are dense: a token a record of a token-bearing type (`BEARS`, `types` each type's
+    /// records), in record order; every other record's is none, as a token none unpacks.
+    fn tokens(&self, n: usize, starts: &[u32], types: &[Vec<u32>]) -> Vec<[u32; 5]> {
         let w = Lex::part(&self.tokens, self.at[4], 2 * n);
         let longs = self.pool_words(32)[24] as usize;
         let long = Lex::part(&self.tokens, self.at[4] + 8 * self.records as u64, 5 * longs);
-        (0..n).map(|r| rerail_simd8::token::unpack(starts[r], [w[2 * r], w[2 * r + 1]], &long)).collect()
+        if t1_shape() != 2 {
+            return (0..n).map(|r| rerail_simd8::token::unpack(starts[r], [w[2 * r], w[2 * r + 1]], &long)).collect();
+        }
+        let mut bears = vec![false; n];
+        for (_, list) in types.iter().enumerate().filter(|(t, _)| rerail_json_aot::BEARS[*t]) {
+            for &r in list {
+                bears[r as usize] = true;
+            }
+        }
+        let mut k = 0;
+        (0..n)
+            .map(|r| {
+                if !bears[r] {
+                    return rerail_simd8::token::unpack(starts[r], [0, rerail_simd8::token::NO_TOKEN], &long);
+                }
+                k += 1;
+                rerail_simd8::token::unpack(starts[r], [w[2 * (k - 1)], w[2 * (k - 1) + 1]], &long)
+            })
+            .collect()
     }
 
     /// After its run: `None` where its records fit (the averages updated), else the room it says it needs.
@@ -1169,7 +1199,7 @@ impl Lexes {
                 pool[6..32].fill(0);
                 // The token pass's reading of the masks' shape: a span's words, a lane block's bytes, its 16-bit words
                 // and the types.
-                (pool[6], pool[7]) = (span as u32, (lane_bytes() | T1_SLOTS << 8 | rerail_json_aot::TYPES << 16) as u32);
+                (pool[6], pool[7]) = (span as u32, (lane_bytes() | T1_SLOTS << 8 | rerail_json_aot::TYPES << 16 | bears() << 24) as u32);
                 (pool[21], pool[22]) = (epoch, records as u32);
                 pool[25] = long_room(kept, records) as u32;
             }
