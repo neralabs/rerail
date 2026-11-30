@@ -701,6 +701,14 @@ fn json_tier1_long_records() {
     all.push(format!("{{\"{}\": 12{}5, \"k\": [{}]}}", "k".repeat(3000), "0".repeat(5000), "7, ".repeat(900)).into_bytes());
     all.push(format!("[1{}, true{}]", " ".repeat(2000), "\n".repeat(5000)).into_bytes());
     all.push(format!("{}[\"{}\"]", '\u{feff}', "x".repeat(20000)).into_bytes());
+    // Records of more than a block of pieces (`<ukl/long.h>`'s `UKL_LONG_BLOCK`: the blocks merged in turn), well
+    // formed and refused far from their start: a bad escape, a number into a letter, a lone surrogate's half, a
+    // string and a number of 300 KB.
+    let digits: String = (0..300_000).map(|i| (b'0' + (i % 10) as u8) as char).collect();
+    all.push(format!("[\"{}\\q{}\"]", "a".repeat(300_000), "b".repeat(9000)).into_bytes());
+    all.push(format!("[-1.{digits}x5, 2]").into_bytes());
+    all.push(format!("[\"{}\\ud800{}\"]", "a".repeat(280_001), "c".repeat(30_000)).into_bytes());
+    all.push(format!("[\"{}\", {digits}e+7]", "\\n\\u00e9".repeat(30_000)).into_bytes());
     let (mut checked, mut longs) = (0, 0);
     for big in [16u32, 40, 600, rerail_json_aot::LONG, 4000] {
         T1_LONG.store(big, std::sync::atomic::Ordering::Relaxed);
@@ -1469,8 +1477,10 @@ impl Lexes {
         }
         let l = &self.files[0];
         if phase == 4 {
-            // The long pass (`<ukl/long.h>`): a file's threads claim its long records' pieces, the grid by the files.
-            let args = T2Args { n: LONG_THREADS as u32, count: LONG_THREADS as u32 };
+            // The long pass (`<ukl/long.h>`): a file's threads claim its long records' pieces, the grid by the files: a
+            // thread a chunk of the widest file (its pieces at most), at least `LONG_THREADS`.
+            let threads = self.files.iter().map(|f| f.chunks).max().unwrap_or(1).max(LONG_THREADS).next_multiple_of(64);
+            let args = T2Args { n: threads as u32, count: threads as u32 };
             launch(q, p2.function("json_t2_long").unwrap())
                 .value("args", &args)
                 .buffer("src", &l.src)
@@ -1478,7 +1488,7 @@ impl Lexes {
                 .buffer("lexed", &l.pool)
                 .buffer("tokens", &l.tokens)
                 .buffer("files", &self.table)
-                .run(&[(LONG_THREADS / 64) as u64, self.files.len() as u64], &[64, 1])
+                .run(&[(threads / 64) as u64, self.files.len() as u64], &[64, 1])
                 .unwrap();
             return;
         }
@@ -1532,7 +1542,7 @@ fn lane_bytes() -> usize {
 
 /// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass.
 const LEX_PHASES: u32 = 5;
-/// The long pass's threads a file.
+/// The long pass's threads a file, at least.
 const LONG_THREADS: usize = 1024;
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).
 const LEX_TOKENS: u32 = 3;

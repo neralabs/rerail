@@ -166,6 +166,9 @@ pub const NUMBER_FINAL: u32 = 0x45c;
 /// Its states.
 pub const NUMBER_STATES: u32 = 11;
 
+/// Its classes.
+pub const NUMBER_CLASSES: u32 = 7;
+
 /// Its state after byte `b` from state `q`, or 255 where the match ends before `b`.
 #[inline(always)]
 pub fn number_step(q: u32, b: u8) -> u32 {

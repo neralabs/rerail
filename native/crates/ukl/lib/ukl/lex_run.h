@@ -342,13 +342,16 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         if (sg == 0u) {
             ukl_lex_node(r, 0u, c)[0] = all;
             ukl_lex_up(r, 0u, c);
-            // The chunk's words of the long records' state: no record yet, the size, the state's place.
+            // The chunk's words of the long records' state: no record yet, the size, the state's place, the long pass's
+            // counts.
             uint32_t lg = ukl_lex_long_at(r), st = ukl_lex_long_st(r, c);
             if (lg != 0u) {
                 r->blk[st] = 0xffffffffu;
                 r->blk[st + 1u] = 0xffffffffu;
                 r->blk[st + 2u] = r->blk[lg + UKL_LONG_L];
                 r->blk[st + 3u] = lg;
+                r->blk[st + UKL_LONG_C_FIRST] = 0u;
+                r->blk[st + UKL_LONG_C_ON] = 0u;
             }
         }
         return;

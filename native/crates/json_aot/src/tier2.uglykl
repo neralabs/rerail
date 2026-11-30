@@ -592,7 +592,10 @@ DEFINE_KERNEL2(tier2, json_t2_tokens,
 #define UKL_LONG_CHECK_KIND 4u
 #define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) json_t2_string_piece(src, s, lo, hi, esc, a, out)
 #define UKL_LONG_STEP(q, b) json_t2_number_step(q, b)
+#define UKL_LONG_CLASS(b) ((b) == 0x2bu ? 1u : (b) == 0x2du ? 2u : (b) == 0x2eu ? 3u : (b) == 0x30u ? 4u : ((uint32_t)(b) - 0x31u) <= 8u ? 5u : (b) == 0x45u ? 6u : (b) == 0x65u ? 6u : 0u)
+#define UKL_LONG_NEXT(q, k) ((uint32_t)json_t2_NUMBER_NEXT[(q) * 7u + (k)])
 #define UKL_LONG_STATES 11u
+#define UKL_LONG_CLASSES 7u
 #define UKL_LONG_FINAL 0x45cu
 #define UKL_LONG_ENDS(b) json_t2_ends(b)
 #define UKL_LONG_SUM_WORDS 11u

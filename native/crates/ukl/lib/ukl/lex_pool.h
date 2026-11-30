@@ -66,6 +66,8 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
                                // entry lane (`UKL_LONG_C_LANE`: tier 1's state at its first byte, the long pass's)
 #define UKL_LONG_CHUNK_WORDS 8u
 #define UKL_LONG_C_LANE 4u
+#define UKL_LONG_C_FIRST 5u    // the long pass's count of a record's first block's pieces done (the record starting in it)
+#define UKL_LONG_C_ON 6u       // and of the block going on through it, of a record started before
 #define UKL_LONG_WORK_WORDS 4u // a long record's start, its next record's (its bound), its pieces claimed, and done
 
 // Long record `s` (its next record at `e`) into the long records' work of the state at `lg` (words in `blk`). Past

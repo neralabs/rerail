@@ -1952,6 +1952,39 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     Ok(())
 }
 
+/// A byte class table of `lines` (`static {name}: [u8; 256]`) as tests of its runs of one class (`b` the byte): its
+/// class without a read of memory (a table in constant memory read at 32 lanes' bytes is read a lane at a time). None
+/// where the table has more than 16 runs.
+fn class_ranges(lines: &[&str], name: &str) -> Option<String> {
+    let vals = lines.iter().find_map(|l| l.strip_prefix(&format!("pub static {name}: [u8; 256] = [")).and_then(|r| r.strip_suffix("];")))?;
+    let vals: Vec<u32> = vals.split(", ").map(|v| v.replace('_', "").parse().ok()).collect::<Option<_>>()?;
+    let mut runs = Vec::new();
+    let mut b = 0;
+    while b < vals.len() {
+        let mut e = b;
+        while e + 1 < vals.len() && vals[e + 1] == vals[b] {
+            e += 1;
+        }
+        if vals[b] != 0 {
+            runs.push((b, e, vals[b]));
+        }
+        b = e + 1;
+    }
+    if runs.len() > 16 {
+        return None;
+    }
+    let mut out = String::from("(");
+    for (lo, hi, v) in runs {
+        if lo == hi {
+            let _ = write!(out, "(b) == {lo:#x}u ? {v}u : ");
+        } else {
+            let _ = write!(out, "((uint32_t)(b) - {lo:#x}u) <= {}u ? {v}u : ", hi - lo);
+        }
+    }
+    out.push_str("0u)");
+    Some(out)
+}
+
 /// The tables of `lines` (`static X: [u8 | u32; N] = [...];`), each `UKL_TABLE`, its name prefixed.
 fn tables(lines: &[&str], p: &str, names: &mut HashMap<String, String>, out: &mut String) -> Result<(), String> {
     for l in lines {
@@ -2098,7 +2131,8 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
         fns = more;
         let up = check.to_uppercase();
         let konst = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("pub const {n}: ")).and_then(|r| r.split_once(" = ")).map(|(_, v)| v.trim_end_matches(';').to_string())).ok_or(format!("as UKL: no `{n}`"));
-        let (fin, states, words) = (konst(&format!("{up}_FINAL"))?, konst(&format!("{up}_STATES"))?, konst("LONG_SUM_WORDS")?);
+        let (fin, states, classes, words) = (konst(&format!("{up}_FINAL"))?, konst(&format!("{up}_STATES"))?, konst(&format!("{up}_CLASSES"))?, konst("LONG_SUM_WORDS")?);
+        let class = class_ranges(&lines, &format!("{up}_CLASS")).unwrap_or_else(|| format!("((uint32_t){p}{up}_CLASS[b])"));
         // The primitive's arms: a first byte's pattern (`0x22 =>`, `0x2d | 0x30..=0x39 =>`), the region's read or the
         // check's end after it; each one's first node's number (`n[k]`).
         let at = find_fn(&lines, prim)?;
@@ -2124,7 +2158,7 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
         let (Some((rt, rk)), Some((ct, ck))) = (region, checked) else { return Err("as UKL: the primitive's region and check arms".into()) };
         let _ = write!(
             long,
-            "// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),\n// its piece walker, its automaton.\n#define UKL_LONG_R {p}R\n#define UKL_LONG_ARM(b) (({rt}) ? 1u : ({ct}) ? 2u : 0u)\n#define UKL_LONG_REGION_KIND {rk}u\n#define UKL_LONG_CHECK_KIND {ck}u\n#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) {p}{piece}(src, s, lo, hi, esc, a, out)\n#define UKL_LONG_STEP(q, b) {p}{st}(q, b)\n#define UKL_LONG_STATES {states}u\n#define UKL_LONG_FINAL {fin}u\n#define UKL_LONG_ENDS(b) {p}ends(b)\n#define UKL_LONG_SUM_WORDS {words}u\n#define UKL_LONG_SHORT(src, s, b, t) {p}long_short(src, s, b, t)\n"
+            "// The long pass's grammar (`<ukl/long.h>`): the primitive's arms by a token's first byte (the region's, the check's),\n// its piece walker, its automaton.\n#define UKL_LONG_R {p}R\n#define UKL_LONG_ARM(b) (({rt}) ? 1u : ({ct}) ? 2u : 0u)\n#define UKL_LONG_REGION_KIND {rk}u\n#define UKL_LONG_CHECK_KIND {ck}u\n#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) {p}{piece}(src, s, lo, hi, esc, a, out)\n#define UKL_LONG_STEP(q, b) {p}{st}(q, b)\n#define UKL_LONG_CLASS(b) {class}\n#define UKL_LONG_NEXT(q, k) ((uint32_t){p}{up}_NEXT[(q) * {classes}u + (k)])\n#define UKL_LONG_STATES {states}u\n#define UKL_LONG_CLASSES {classes}u\n#define UKL_LONG_FINAL {fin}u\n#define UKL_LONG_ENDS(b) {p}ends(b)\n#define UKL_LONG_SUM_WORDS {words}u\n#define UKL_LONG_SHORT(src, s, b, t) {p}long_short(src, s, b, t)\n"
         );
     }
     out.push_str(&fns);
