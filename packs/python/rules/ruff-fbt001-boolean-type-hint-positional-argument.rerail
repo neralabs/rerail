@@ -23,9 +23,13 @@ FBT001(nm) :- trap_param(f, nm, a, _), !prop_setter(f), !class_bool_rebound(f), 
 class_bool_rebound(f) :- scope_node(f, c), kind(c, "class_definition"), binding(c, "bool", _, _).
 
 // bool_hint(t): annotation t (a `type` wrapper or a part of one) admits a bool, as Ruff's match_annotation_to_complex_bool.
+// tree-sitter writes `|` in an annotation as a binary operator, or, beside a subscript, as a union_type. `Union[…]`
+// with one argument admits a bool only when that argument is a tuple (`Union[(bool, int)]`, `Union[bool,]`): Ruff
+// reads `Union[bool]` and `Union[(bool)]` as no union.
 .decl hint_part(t: node)
 hint_part(a) :- trap_param(_, _, a, _), kind(a, _).   // a set annotation: `kind` places it in its file (0677)
 hint_part(x) :- hint_bare(t, m), kind(m, "binary_operator"), op(m, "|"), (field(m, "left", x) ; field(m, "right", x)).
+hint_part(x) :- hint_bare(t, m), kind(m, "union_type"), child(m, x, _).
 hint_part(x) :- hint_arg(t, _, _, x).
 .decl hint_bare(t: node, m: node)
 hint_bare(t, m) :- hint_part(t), kind(t, "type"), child(t, e, 0), unparen(e, m).
@@ -50,8 +54,15 @@ bool_hint(t) :- hint_bare(t, m), kind(m, "identifier"), ruff_qual(m, "builtins.b
 bool_hint(t) :- hint_bare(t, m), quoted_bool(m).
 bool_hint(t) :- hint_bare(t, m), kind(m, "binary_operator"), op(m, "|"), (field(m, "left", x) ; field(m, "right", x)),
     bool_hint(x).
+bool_hint(t) :- hint_bare(t, m), kind(m, "union_type"), child(m, x, _), bool_hint(x).
 bool_hint(t) :- hint_arg(t, h, _, x), typing_head(h, "Union"), hint_arg(t, _, 1, _), bool_hint(x).
-bool_hint(t) :- hint_arg(t, h, 0, x), typing_head(h, "Union"), !hint_arg(t, _, 1, _), nested_bool(x).
+bool_hint(t) :- hint_arg(t, h, 0, x), typing_head(h, "Union"), !hint_arg(t, _, 1, _), nested_bool(x),
+    (slice_tuple(x) ; trailing_comma(t)).
+.decl slice_tuple(x: node)  // x, parentheses and a `type` wrapper off, is a tuple
+slice_tuple(x) :- unparen(x, m), kind(m, "tuple").
+slice_tuple(x) :- unparen(x, m), kind(m, "type"), child(m, y, 0), slice_tuple(y).
+.decl trailing_comma(t: node)  // t's subscript ends `,]`: its slice is a tuple
+trailing_comma(t) :- hint_bare(t, m), text(m, s), match("[\\s\\S]*,\\s*\\]", s).
 bool_hint(t) :- hint_arg(t, h, 0, x), typing_head(h, "Optional"), !hint_arg(t, _, 1, _), bool_hint(x).
 .decl typing_head(h: node, x: symbol)
 typing_head(h, x) :- ruff_qual(h, q), (split_dot(q, "typing", x) ; split_dot(q, "typing_extensions", x)), docof(h, d),
