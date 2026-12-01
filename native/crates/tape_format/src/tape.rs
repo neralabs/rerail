@@ -783,6 +783,8 @@ pub fn nearest_child_all<T: Tape>(t: &T, set: &CodeSet, keep: impl Fn(usize) -> 
 pub enum AnyTape<'a> {
     F16(crate::f16::F16<'a>),
     F16Z(crate::f16::F16Z<'a>),
+    /// Format 17, read in place (AD-002 to AD-009).
+    F17(crate::f16::g17::F17<'a>),
 }
 
 /// `$body` with `$t` bound to the tape behind `$tape` as its own type: one dispatch a document, the reads inside
@@ -793,6 +795,7 @@ macro_rules! with_tape {
         match $tape {
             $crate::tape::AnyTape::F16($t) => $body,
             $crate::tape::AnyTape::F16Z($t) => $body,
+            $crate::tape::AnyTape::F17($t) => $body,
         }
     };
 }
@@ -870,6 +873,21 @@ impl Tape for AnyTape<'_> {
     fn each_child(&self, p: usize, f: impl FnMut(usize) -> bool) {
         with_tape!(self, |t| t.each_child(p, f))
     }
+    fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        with_tape!(self, |t| t.child_in(p, set))
+    }
+    #[inline]
+    fn held_place(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_place(i))
+    }
+    #[inline]
+    fn held_line(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_line(i))
+    }
+    #[inline]
+    fn held_end_line(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_end_line(i))
+    }
     fn each_span(&self, from: usize, to: usize, f: impl FnMut(usize, u64, u64)) {
         with_tape!(self, |t| t.each_span(from, to, f))
     }
@@ -884,6 +902,7 @@ impl AnyTape<'_> {
         match self {
             AnyTape::F16(_) => "16",
             AnyTape::F16Z(_) => "16z",
+            AnyTape::F17(_) => "17",
         }
     }
 }

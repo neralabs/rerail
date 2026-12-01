@@ -10,7 +10,7 @@
 
 use crate::tape::{NONE, f16, f16z::Z, f17};
 use crate::ids::{INDEX_BITS, Nodes, Numbering, SLOT_BITS, SPAN_SLOTS};
-use crate::view::{F16Z_FORMAT, TapeView};
+use crate::view::{F16_FORMAT, F16Z_FORMAT, F17_FORMAT, TapeView};
 use crate::views::{NO_ROW, NO_SPAN, PLACED_AT, PLACED_COPIED, PLACED_SEGMENTS, PLACED_TABLE, ViewDoc};
 
 /// A document's tape as the views read it: its bytes from its view's base, its view, in its format; a 16z tape with
@@ -29,7 +29,9 @@ impl<'a> Tape<'a> {
     pub fn new(t: &'a [u8], v: &'a TapeView, cache: *const u8) -> Tape<'a> {
         match v.format {
             F16Z_FORMAT => Tape::F16Z(Z { t, v, cache }),
-            _ => Tape::F16(t, v),
+            F17_FORMAT => Tape::F17(f17::S { t, v }),
+            F16_FORMAT => Tape::F16(t, v),
+            f => panic!("a tape view of format {f}: the formats are 16, 16z and 17"),
         }
     }
     /// The format 17 tape `t` of view `v` (its own, `Tape16Z::view`), read in place (`f17::S`, AD-003).

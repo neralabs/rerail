@@ -30,7 +30,7 @@ const CODES_AT: usize = 56;
 const PLACES_HELD: usize = 60;
 const LINE_GROUPS_AT: usize = 64;
 /// The view's format number.
-pub const FORMAT: u32 = 17;
+pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
 
 /// A home's bytes as 64-byte lines, so its groups lie at cache lines.
 #[repr(C, align(64))]

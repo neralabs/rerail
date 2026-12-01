@@ -3141,6 +3141,9 @@ mod tests {
                     let place = crate::aux_index::place(&r16, &index, x);
                     assert_eq!(sa.held_place(i), holds.places.then_some(place), "{tag}: place of {i}");
                     assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");
+                    let any = crate::tape::AnyTape::F17(sa);
+                    assert_eq!((any.code(i), any.subtree_end(i), any.span(i), any.parent(i)), (r16.code(i), r16.subtree_end(i), r16.span(i), r16.parent(i)), "{tag}: AnyTape's reads of {i}");
+                    assert_eq!((any.held_place(i), any.held_line(i)), (sa.held_place(i), sa.held_line(i)), "{tag}: AnyTape's held reads of {i}");
                 }
                 let mut prev = 0;
                 for i in 0..n {
