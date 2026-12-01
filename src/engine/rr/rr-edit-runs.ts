@@ -193,7 +193,7 @@ export class RerailEditRuns implements RrRunOwner {
 
   /**
    * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
-   * changed since the catalog read it is left out, with a failure, so the child never reads text nobody approved.
+   * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
    */
   claim(): RrClaim | undefined {
     if (this.#closed) return undefined;

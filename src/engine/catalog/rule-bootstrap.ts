@@ -1,11 +1,10 @@
 import { dirname, join, resolve } from "node:path";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { parseRuleDocument } from "./rule-documents.js";
 import { validateCodeRule } from "../rules.js";
 import { codeRuleValueSchema } from "../code-rule/code-rule-schema.js";
 import {
-  libraryRules,
   repositories,
   RULE_KINDS,
   ruleAttachments,
@@ -14,7 +13,6 @@ import {
 import type { RerailDatabase } from "../storage/database.js";
 import { normalizeFolder, RULE_SETTING_ORIGINS, RULE_SETTING_TARGET_KINDS, RULE_SOURCE_KINDS, RULE_SUPPRESSIONS, type RuleCatalog } from "./repository-model.js";
 import { aliasesAfter, readableRepositoryRows } from "./repository-registry.js";
-import { approve, isApproved, ruleSubject } from "./rule-approval.js";
 import { readSettings } from "./rule-configuration.js";
 import { listLibraryRules, quarantinedLibraryRules, validateLibraryDocument, writeLibraryRule } from "./rule-library.js";
 import { stderrRowLog } from "./rule-quarantine.js";
@@ -106,12 +104,6 @@ const rulesDumpSchema = z.object({
 export type RulesDump = z.infer<typeof rulesDumpSchema>;
 
 export interface RulesDumpImportOptions {
-  /**
-   * The dump is the person's own (`rerail rules import --approve`), so each library rule it writes is approved as it is
-   * written, as `rerail rules approve` would approve it. Without it, content not approved on this machine runs in Log
-   * until a person approves it.
-   */
-  readonly approve?: boolean;
   readonly now?: number;
 }
 
@@ -123,10 +115,6 @@ export interface RulesDumpImportReport {
    * target (`<rule id>`, or `pack <pack id>`). Block steers until block enforcement lands, so the importer says so.
    */
   readonly onBlock: readonly string[];
-  /** The library rules the import approved (`approve`): those whose imported content was not approved already. */
-  readonly approved: readonly string[];
-  /** The library rules whose imported content is not approved here, so they run in Log until a person approves them. */
-  readonly waiting: readonly string[];
 }
 
 /**
@@ -208,8 +196,7 @@ function dumpRerailDocument(db: RerailDatabase, entry: z.infer<typeof libraryEnt
  * are replaced and its set-up time kept, while this machine's start state is left alone; a repository this machine
  * knows under another key or an alias receives them, and keeps every key as an alias, unless its stored aliases hold
  * no JSON array (a damaged file or a hand edit): the import leaves that text as it is, so the dump's keys are not
- * stored for it. Approvals are this machine's (`rule-approval.ts`): an imported rule whose content was not approved
- * here runs in Log until a person approves it, or is approved by the import itself with `approve`.
+ * stored for it.
  */
 export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, value: unknown, options: RulesDumpImportOptions = {}): RulesDumpImportReport {
   const now = options.now ?? Date.now();
@@ -220,8 +207,6 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
   const dump = rulesDumpSchema.parse(value);
   const documents = dump.library.map((entry, index) => ({ document: dumpDocument(db, entry, index), entry }));
   assertDumpCompiles("rules dump", documents.map(({ document }) => document));
-  const approved: string[] = [];
-  const waiting: string[] = [];
   db.transaction(tx => {
     for (const { document, entry } of documents) {
       writeLibraryRule(tx, ruleCatalog, document, {
@@ -232,28 +217,15 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
         shadowBundled: true,
       });
     }
-    importRepositories(tx, db, dump.repositories, now);
-    // Approved last, as `rerail rules approve` would right after the import: an edited copy of a By Rerail rule approved
-    // the first time switches its original off where the imported configuration adds it.
-    const stored = documents.length === 0 ? [] : tx.select({ ruleId: libraryRules.ruleId, payloadHash: libraryRules.payloadHash }).from(libraryRules)
-      .where(inArray(libraryRules.ruleId, documents.map(({ document }) => document.rule.id))).orderBy(asc(libraryRules.ruleId)).all();
-    for (const { ruleId, payloadHash } of stored) {
-      const subject = ruleSubject(ruleId, payloadHash);
-      if (isApproved(tx, subject)) continue;
-      if (options.approve !== true) {
-        waiting.push(ruleId);
-        continue;
-      }
-      approve(tx, subject, now);
-      approved.push(ruleId);
-    }
+    const copiedFrom = new Map(documents.flatMap(({ document, entry }) => (entry.copiedFromRuleId === null ? [] : [[document.rule.id, entry.copiedFromRuleId] as const])));
+    importRepositories(tx, db, dump.repositories, copiedFrom, now);
   }, { behavior: "immediate" });
   const onBlock = new Set([
     ...documents.filter(({ document }) => document.rule.mode === "block").map(({ document }) => document.rule.id),
     ...dump.repositories.flatMap(repository => repository.settings.filter(setting => setting.mode === "block")
       .map(setting => (setting.targetKind === "pack" ? `pack ${setting.targetId}` : setting.targetId))),
   ]);
-  return { library: documents.length, repositories: dump.repositories.length, onBlock: [...onBlock], approved, waiting };
+  return { library: documents.length, repositories: dump.repositories.length, onBlock: [...onBlock] };
 }
 
 type DumpRepository = RulesDump["repositories"][number];
@@ -263,13 +235,22 @@ type RepositoryWriter = Pick<RerailDatabase, "insert" | "delete">;
  * The dump's repositories, each into the one this machine knows under its key or an alias, else a new one. The rows are
  * read as the export reads them, through `db`, whose file the line naming a damaged row names; `tx` runs on its connection.
  */
-function importRepositories(tx: RepositoryWriter, db: RerailDatabase, entries: readonly DumpRepository[], now: number): void {
+function importRepositories(
+  tx: RepositoryWriter, db: RerailDatabase, entries: readonly DumpRepository[], copiedFrom: ReadonlyMap<string, string>, now: number,
+): void {
   const known = readableRepositoryRows(db);
-  for (const repository of entries) importRepository(tx, known, repository, now);
+  for (const repository of entries) importRepository(tx, known, repository, copiedFrom, now);
 }
 
-/** One repository of a dump: its row written, its attachments and repository settings replaced. */
-function importRepository(tx: RepositoryWriter, known: ReturnType<typeof readableRepositoryRows>, repository: DumpRepository, now: number): void {
+/**
+ * One repository of a dump: its row written, its attachments and repository settings replaced. Where the dump adds a
+ * copy (`copiedFrom`, copy to original) and sets no `on` for its original at that folder, the original is switched off
+ * there, as making the copy does: a dump from before rule approval was removed holds no such setting for a copy that
+ * still waited for its first approval.
+ */
+function importRepository(
+  tx: RepositoryWriter, known: ReturnType<typeof readableRepositoryRows>, repository: DumpRepository, copiedFrom: ReadonlyMap<string, string>, now: number,
+): void {
   // A repository this machine knows under another key, or under one of its aliases, takes the dump's configuration.
   const names = [repository.repositoryKey, ...repository.aliases];
   const existing = known.find(row => names.includes(row.repositoryKey) || row.aliases.some(alias => names.includes(alias)));
@@ -299,5 +280,18 @@ function importRepository(tx: RepositoryWriter, known: ReturnType<typeof readabl
   for (const setting of repository.settings) {
     tx.insert(ruleSettings).values({ ownerKind: "repository", ownerId: key, ...setting, folder: normalizeFolder(setting.folder), updatedAt: now })
       .onConflictDoNothing().run();
+  }
+  for (const attachment of repository.attachments) {
+    const original = attachment.sourceKind === "library_rule" ? copiedFrom.get(attachment.sourceId) : undefined;
+    if (original === undefined) continue;
+    const folder = normalizeFolder(attachment.folder);
+    const set = repository.settings.find(setting => setting.targetKind === "rule" && setting.targetId === original && normalizeFolder(setting.folder) === folder);
+    if (set?.on != null) continue;
+    // A person's setting (no origin), so calibrating the repository's lint config never turns the original back on.
+    tx.insert(ruleSettings).values({ ownerKind: "repository", ownerId: key, folder, targetKind: "rule", targetId: original, on: false, mode: null, origin: null, updatedAt: now })
+      .onConflictDoUpdate({
+        target: [ruleSettings.ownerKind, ruleSettings.ownerId, ruleSettings.folder, ruleSettings.targetKind, ruleSettings.targetId],
+        set: { on: false, origin: null, updatedAt: now },
+      }).run();
   }
 }

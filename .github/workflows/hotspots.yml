@@ -1,0 +1,73 @@
+name: Hotspots
+
+# On each pull request, a check that says when it changes a refactor candidate: a code file that at least 10 bug fixes
+# changed on main in the last 21 days, when they were at least half of the pull requests that changed it
+# (scripts/hotspots/hotspots.mjs --branch, scripts/README.md). The check is neutral, never failed: its title names the
+# file and its count beside the pull request's other checks, its summary lists the file's latest fixes, and each such
+# file carries a notice in the pull request's files. For a pull request that changes no candidate no **Refactor
+# candidates** check is posted; this workflow's own job still shows among its checks.
+#
+# It runs the pull request's own copy of the script on GitHub's merge of the pull request into its base: the base's
+# history is the merge's first parent, and the pull request's files are the merge against it. The token can read the
+# repository and write checks, nothing else. Pull requests from forks and from Dependabot get a read-only token, so
+# they are left out.
+
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: hotspots-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  candidates:
+    name: Look for refactor candidates
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      # The merge commit and its two parents, without file contents: the script and what it imports are checked out,
+      # and the history it reads is commits and file names.
+      - name: Checkout the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/hotspots
+            scripts/check/check-structure
+            scripts/generate
+
+      # Four weeks, so the commit where the fetched history stops, which Git shows as adding every file, is older than
+      # the 21 days the script counts.
+      - name: Fetch the base branch's last four weeks
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: git fetch --no-tags --filter=blob:none --shallow-since="28 days ago" origin "$BASE_REF"
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Post the check when the pull request changes a refactor candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/hotspots.json"
+          node scripts/hotspots/hotspots.mjs --branch --ref HEAD^1 --head HEAD --json > "$output"
+          if [ ! -s "$output" ]; then
+            echo "This pull request changes no refactor candidate." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '"## \(.title)\n\n\(.summary)"' "$output" >> "$GITHUB_STEP_SUMMARY"
+          jq --arg sha "$HEAD_SHA" '{name: "Refactor candidates", head_sha: $sha, status: "completed", conclusion: "neutral", output: .}' "$output" \
+            | gh api "repos/$GITHUB_REPOSITORY/check-runs" --input - > /dev/null
