@@ -119,6 +119,9 @@ enum Data<'a> {
     /// A view of a stored table (`Stored`): each of its columns one array, read where it lies (a column not read
     /// reads 0).
     Stored(&'a View, &'a super::Stored),
+    /// The rows a node read that binds found for its chunk (`Form::Own`'s `rows`), its view's columns row-major
+    /// (`.1` a row): a place is a row of the batch, not the source's.
+    Batch(Rc<RefCell<Vec<i64>>>, usize),
 }
 
 /// A view's rows read through its batch's directory (`dir_reads::Rows`), and what keeps the directory.
@@ -209,6 +212,7 @@ impl<'a> Data<'a> {
             Data::Stored(v, t) => t.col(v.cols[c]).get(p as usize).copied().unwrap_or(0),
             Data::Held(v, h) => <super::held::Held as crate::code_rule_dsl::facts::vtab::Source>::value(h, p as usize, v.cols[c]),
             Data::View(v) => v.src.value(p as usize, v.cols[c]),
+            Data::Batch(rows, w) => rows.borrow()[p as usize * w + c],
         }
     }
     /// Column `c` of the rows at places `ps` into `out`: a relation's rows (`Data::Rows`) gathered where they lie
@@ -379,6 +383,7 @@ impl RelRows for Scanned<'_> {
                     *o = self.data.get(self.source_row(of, at + k as u32), c);
                 }
             }
+            (Data::Batch(..), _) => unreachable!("a node read's batch is a probe's, no scan's rows"),
             (Data::View(v), _) => {
                 let mut read = self.read.borrow_mut();
                 let (first, buf) = &mut *read;
@@ -479,8 +484,11 @@ enum Form<'a> {
     /// chunk's nodes read at once (`Source::read_own_batch`, the walk's node read, `kinds::OwnRead`), each other key
     /// checked against its column read (`checks`: each key's place among the probe's keys and its read's); a node the
     /// source leaves to a probe (`found` 2) tested as `Form::Tested`'s fallback. The source's cursor kept from chunk
-    /// to chunk.
-    Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>> },
+    /// to chunk. A read that binds (`rows`, decision 0706 E1: `field(p, f, n)` by `n`, the walk's lookup a chunk at
+    /// once) reads every column of the view, and each row that holds its keys is a row of `rows` (the view's columns,
+    /// its node's at its own), its place there (the probe's `Data::Batch`); a node left to a probe gives its key's rows
+    /// so too.
+    Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>>, rows: Option<Rc<RefCell<Vec<i64>>>> },
     /// An input's rows of its keyed column's value (`InRel::keyed_rows`), the key's `lead`th.
     Keyed(&'a InRel, usize),
     /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
@@ -735,7 +743,14 @@ impl Probed for Ordered<'_> {
                     self.push_range(j as u16, r.start, r.end, spans);
                 }
             }
-            &Form::Group(rel, i) => self.groups(rel, i, nkeys, kv, n, spans),
+            &Form::Group(rel, i) => {
+                // A derived input's block index asked by the chunk's keys' hashes at once (the walk's
+                // `cands::ask_derived_chunk`, counted as it is); a view's is its source's.
+                if matches!(self.data, Data::Rows(_)) {
+                    super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.groups(rel, i, nkeys, kv, n, spans)
+            }
             &Form::Places(rel, i, ids) => {
                 let from = spans.len();
                 self.groups(rel, i, nkeys, kv, n, spans);
@@ -785,7 +800,7 @@ impl Probed for Ordered<'_> {
                     }
                 }
             }
-            Form::Own { v, cols, lead, own, col, reads, checks, cursor, out } => {
+            Form::Own { v, cols, lead, own, col, reads, checks, cursor, out, rows } => {
                 let mut nodes = [0i64; CHUNK];
                 for (j, x) in nodes[..n].iter_mut().enumerate() {
                     *x = kv[own * CHUNK + j];
@@ -797,7 +812,54 @@ impl Probed for Ordered<'_> {
                 let mut found = [0u8; CHUNK];
                 let read = v.src.read_own_batch(*col, &nodes[..n], reads, &mut out, &mut found[..n], &mut cursor.borrow_mut());
                 debug_assert!(read, "a node read's source reads batches (checked when it was chosen)");
+                super::kinds::count_for_tests(n);
                 let mut key = [0i64; MAX_KEY];
+                if let Some(rows) = rows {
+                    // A read that binds: each holding row's view columns into the batch, its place there.
+                    super::run_counts().view_looks.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                    let (w, own_col) = (v.cols.len(), cols[*own]);
+                    let mut rows = rows.borrow_mut();
+                    rows.clear();
+                    for j in 0..n {
+                        match found[j] {
+                            0 => {}
+                            1 => {
+                                if checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]) {
+                                    let at = (rows.len() / w) as u32;
+                                    // `reads` are the view's columns but its own, in order (`own_form`).
+                                    let mut r = 0;
+                                    for c in 0..w {
+                                        if c == own_col {
+                                            rows.push(nodes[j]);
+                                        } else {
+                                            rows.push(out[j * k + r]);
+                                            r += 1;
+                                        }
+                                    }
+                                    spans.push((j as u16, at, at + 1));
+                                }
+                            }
+                            _ => {
+                                for (q, x) in key[..nkeys].iter_mut().enumerate() {
+                                    *x = kv[q * CHUNK + j];
+                                }
+                                let key = &key[..nkeys];
+                                let at = (rows.len() / w) as u32;
+                                v.each_keyed(cols, key, *lead, &mut |r| {
+                                    let val = |c: usize| v.src.value(r as usize, v.cols[c]);
+                                    if cols.iter().zip(key).all(|(&c, &x)| val(c) == x) {
+                                        rows.extend((0..w).map(val));
+                                    }
+                                });
+                                let to = (rows.len() / w) as u32;
+                                if to > at {
+                                    spans.push((j as u16, at, to));
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
                 for j in 0..n {
                     let held = match found[j] {
                         0 => false,
@@ -839,6 +901,8 @@ impl Probed for Ordered<'_> {
                 }
             }
             &Form::ByValue(rel, ix) => {
+                // The chunk's keys asked by value, a chunk at once (the walk's `cands::ask_chunk`, counted as it is).
+                super::run_counts().chunk_asks[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut hints = self.hints.borrow_mut();
                 for j in 0..n {
                     if let Some(ids) = ix.by_value(rel, kv[j], &mut hints[0]) {
@@ -863,6 +927,8 @@ impl Probed for Ordered<'_> {
             }
             Form::Hashed(hashed, at, cols) => {
                 counted(super::CLASS_HASHED);
+                // The chunk's keys asked by their hashes, a word at once (the walk's `cands::ask_derived_chunk`).
+                super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut hs = [0u64; 64];
                 let mut out = [(0u32, 0u32); 64];
                 for w in (0..n).step_by(64) {
@@ -2125,7 +2191,10 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 None if ix.walks_places(rel) => Form::None,
                 // The walk's branch (`cands::candidates`): a view's index read by its source, no sorted or composite read.
                 // A test keyed on the source's own ids (a node's): the walk's node read, a chunk at once.
-                _ if test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead) => f,
+                _ if test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, false) => f,
+                // A lookup that binds, keyed on the source's own ids: the walk's node read a chunk at once (decision 0706
+                // E1, `kinds::OwnRead`), its rows the batch's (`Data::Batch`).
+                _ if !test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, true) => f,
                 // A composite key's test (every key exact, nothing read): the source's own (`cands::candidates`'s).
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
@@ -2137,6 +2206,10 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
                 Form::Hashed(ix.hashed(rel), at, &ix.cols)
+            } else if !test && kcols.len() == 1 && ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
+                // A lookup by one column's value: its rows by the value-keyed index, as the walk's probe reads them first
+                // (`cands::candidates`, `cands::ask_chunk`'s lookup).
+                Form::ByValue(rel, ix)
             } else if let Some(index) = ix.runs(rel) {
                 let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
                 Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
@@ -2179,12 +2252,18 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Ranged(..) => true,
         _ => false,
     });
+    // A node read that binds reads its batch's rows (`Form::Own`'s `rows`), not the view's.
+    let data = match &form {
+        Form::Own { v, rows: Some(rows), .. } => Data::Batch(rows.clone(), v.cols.len()),
+        _ => data,
+    };
     Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range, cells: j.cells.as_deref() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
-/// one key on the column its source reads batches by, every other key a column read and checked.
-fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize) -> Option<Form<'a>> {
+/// one key on the column its source reads batches by, every other key a column read and checked. Where it `binds`,
+/// every column of the view but the node's is read, in order, and its rows are a batch's (`Form::Own`'s `rows`).
+fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Option<Form<'a>> {
     use crate::code_rule_dsl::facts::vtab::ProbeCursor;
     if v.ids.is_some() || !v.eqs().is_empty() {
         return None;
@@ -2205,7 +2284,14 @@ fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize) -> Option<Form<'a>>
         });
         checks.push((q, at));
     }
-    Some(Form::Own { v, cols, lead, own, col, reads, checks, cursor: RefCell::default(), out: RefCell::default() })
+    let rows = binds.then(|| {
+        // Every column but the node's, in the view's order: a key's check reads its column's place among them.
+        let own_col = cols[own];
+        reads = (0..v.cols.len()).filter(|&c| c != own_col).map(|c| v.cols[c]).collect();
+        checks = cols.iter().enumerate().filter(|&(q, _)| q != own).map(|(q, &c)| (q, c - usize::from(c > own_col))).collect();
+        Rc::new(RefCell::new(Vec::new()))
+    });
+    Some(Form::Own { v, cols, lead, own, col, reads, checks, cursor: RefCell::default(), out: RefCell::default(), rows })
 }
 
 /// Whether the probe's keys are the index's columns, in its order: a key's values read as the index's columns.
