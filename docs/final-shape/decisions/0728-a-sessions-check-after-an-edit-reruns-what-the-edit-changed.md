@@ -103,6 +103,10 @@ The Python pack runs as 29 programs where it ran as 109, so its run with nothing
 
 ## Gaps
 
+Decision 0729 traced them: an edit's `py_names` rows are its own, the phase with no memo hit was `dj_names` (it read
+every module's names), and each program read and lowered its phase programs again. After a one-file edit, Django
+3.4–4.0 s (1.17 s unchanged); Python still 13–17 s.
+
 - **The three TypeScript-tree packs together, 1.02–1.05 s, at a hook's second.** Each pack alone is inside it. Their
   check runs 12 programs (profiled, run by run): the three biggest packs' runs 0.22–0.32 s each, mostly the edited
   file's evaluation and phase 1; the JavaScript-only packs' 0.03–0.07 s each; and six complexity rules whose language

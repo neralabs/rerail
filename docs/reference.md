@@ -849,7 +849,7 @@ own that each checkout keeps while a session works in it.
   OMP and Pi up to 10) where the checkout's last check ended within that wait, and the check's findings steer in it:
   those in the lines the session wrote (`ai-output`) or in the whole written file (`touched-files`), and a finding the
   write caused in a file it did not write, which the run before it, of the same rules, did not have. Where the last
-  check took longer than the agent's wait (the Django pack's check on a medium application takes about 5 seconds, so
+  check took longer than the agent's wait (the Django pack's check on a medium application takes about 4 seconds, so
   a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the session's
   answers from waiting for the JSON checks. The turn's end waits for such a check instead, once the checkout's first
   run has ended: a hook's stop up to 15 seconds, the end of an OMP or Pi agent's run within its 10 seconds. A check
