@@ -1,0 +1,52 @@
+.policy "engine-no-opt-out-marks" revision 1
+.description "Write no mark that excuses code from a rule: no `// copy: …`, `// copy (0353 step N)`, `// host point: …` or `// zeroing: …` comment."
+.language rust
+.mode steer
+.scope include "native/**/*.rs" exclude "native/vendor/**"
+#include "rust/rerail-engine.rerail"
+// The user (2026-12-01): "remove the opt-outs from your rules and make any attempt at opt-outs for your rules a
+// violation" and "any // copy: mark must become an error". A rule names code by what the code is, never by a comment
+// beside it: a mark that excuses a line from a rule hides the finding instead of answering it. These rules take no
+// marks; a mark is a finding of its own, wherever it is, tests included. Answer the finding the mark sat on (change
+// the code, or change the rule when the rule is wrong), or leave it to be seen.
+//   // copy: not block data (the launch's slots)          OPT_OUT_MARK
+//   let ids = v.to_vec(); // copy: derived                OPT_OUT_MARK
+//   // copy (0353 step 4)                                 OPT_OUT_MARK
+//   // host point: the run's answer                       OPT_OUT_MARK
+//   // zeroing: fresh memory                              OPT_OUT_MARK
+//   // A copy: the bytes as they lie.                     not reported: prose, no mark's kind
+
+.violation OPT_OUT_MARK(at: node) code "OPT_OUT_MARK" "This comment is a mark that excuses code from a rule: remove it, and answer the finding it sat on (change the code, or the rule where the rule is wrong)."
+.decl opt_out_mark(re: symbol)
+opt_out_mark("(?s:.*)\\bcopy: (?:load|growth|derived|not block data|index|memory hierarchy)\\b(?s:.*)").
+opt_out_mark("(?s:.*)\\bcopy \\(0353 step [0-9]+\\)(?s:.*)").
+opt_out_mark("(?s:.*)\\bhost point:(?s:.*)").
+opt_out_mark("(?s:.*)\\bzeroing: fresh memory(?s:.*)").
+OPT_OUT_MARK(k) :- (kind(k, "line_comment") ; kind(k, "block_comment")), opt_out_mark(re), match(re, k).
+
+.test opt_out_marks exactly
+    .fixture "native/crates/delta_exec/src/op.rs" ```
+        fn launch(dir: &mut Directory, slots: &[BlockId]) -> Vec<BlockId> {
+            // copy: not block data (the launch's slots)
+            let ids = slots.to_vec(); // copy: derived
+            // copy (0353 step 4)
+            let l = dir.read("answer", &ids); // host point: the run's answer
+            /// A copy: the bytes as they lie, read where the block holds them.
+            ids
+        }
+        #[cfg(test)]
+        mod tests {
+            // zeroing: fresh memory (a test's too)
+            fn t() {}
+        }
+        ```
+    .fixture "native/crates/logic/src/plan.rs" ```
+        fn plan(v: &[i64]) -> Vec<i64> { v.to_vec() } // copy: not block data
+        ```
+    .expect OPT_OUT_MARK at "native/crates/delta_exec/src/op.rs":2
+    .expect OPT_OUT_MARK at "native/crates/delta_exec/src/op.rs":3
+    .expect OPT_OUT_MARK at "native/crates/delta_exec/src/op.rs":4
+    .expect OPT_OUT_MARK at "native/crates/delta_exec/src/op.rs":5
+    .expect OPT_OUT_MARK at "native/crates/delta_exec/src/op.rs":11
+    .expect OPT_OUT_MARK at "native/crates/logic/src/plan.rs":1
+.end
