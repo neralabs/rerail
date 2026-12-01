@@ -58,7 +58,8 @@ export function commandReach(command: string, shell: Shell, folder: string): Com
     if (runsIn !== undefined && (words.length > 0 || part.redirects.length > 0)) folders.push(runsIn);
     for (const target of [...part.redirects, ...writeTargets(name, words, runsIn)]) {
       if (target === "" || target.includes("$") || target.startsWith("/dev/")) continue;
-      if (isAbsolute(target)) targets.push(target);
+      // In the platform's form, as its folders are: a Windows path a POSIX shell names with forward slashes too.
+      if (isAbsolute(target)) targets.push(resolve(target));
       else if (runsIn !== undefined) targets.push(resolve(runsIn, target));
     }
   }

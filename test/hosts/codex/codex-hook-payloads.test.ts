@@ -17,9 +17,10 @@ const temporaryDirectory = temporaryDirectories("rerail-codex-payloads-");
 
 type Payload = Record<string, unknown>;
 
-/** The recorded payloads with `<cwd>` replaced by `cwd`. */
+/** The recorded payloads with `<cwd>` replaced by `cwd`, escaped as a JSON string's text (a Windows path's backslashes). */
 function payloads(cwd: string): Payload[] {
-  return JSON.parse(readFileSync(fixturesPath("host", "hook-payloads", RECORDING), "utf8").replaceAll("<cwd>", cwd)) as Payload[];
+  const text = readFileSync(fixturesPath("host", "hook-payloads", RECORDING), "utf8");
+  return JSON.parse(text.replaceAll("<cwd>", JSON.stringify(cwd).slice(1, -1))) as Payload[];
 }
 
 describe("Codex hook against payloads real sessions sent", () => {
