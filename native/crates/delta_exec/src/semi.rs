@@ -36,6 +36,12 @@ pub static CHANGE_ROWS: Signature = Signature::of(
 
 static REPLACE_PHASE: [Phase; 1] = [Phase { name: "replace", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::ByScan, bounds: &[] }];
 
+static ANTI_PHASE: [Phase; 1] = [Phase { name: "anti", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::ByScan, bounds: &[] }];
+
+/// `anti_rows` (AD-003 B4): read facts (the state's head) · read the keys given (a plan section) · write δ runs (the
+/// state's rows no key holds, gone).
+pub static ANTI_ROWS: Signature = Signature::of(&crate::op::interfaces::ANTI_ROWS, ParamsLayout::of::<ReplaceP>(), &ANTI_PHASE, Independence::Along("rows: a row's keep is its own"), replace_facts);
+
 /// `replace_rows`: read facts (the state's head; the layers below by reference) · read the rows given (a runs block)
 /// · write δ runs (the state's change).
 pub static REPLACE_ROWS: Signature = Signature::of(
@@ -79,6 +85,8 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     reg.register_reference(Version::twin(change, "change_rows twin", twin::CHANGE_ROWS, &CHANGE_PHASE))?;
     let replace = reg.declare(&REPLACE_ROWS)?;
     reg.register_reference(Version::twin(replace, "replace_rows twin", twin::REPLACE_ROWS, &REPLACE_PHASE))?;
+    let anti = reg.declare(&ANTI_ROWS)?;
+    reg.register_reference(Version::twin(anti, "anti_rows twin", twin::ANTI_ROWS, &ANTI_PHASE))?;
     Ok(())
 }
 
@@ -165,7 +173,7 @@ pub fn replace(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: 
 #[allow(clippy::too_many_arguments)]
 pub fn replace_given(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, key: usize, given: (BlockId, usize), whole: bool, runs: BlockId) -> Result<(), String> {
     let mut p = [0u8; ReplaceP::SIZE];
-    ReplaceP { head: head.map_or(NONE, |h| u64::from(h.0)), given_at: given.1 as u64, arity: arity as u32, key: key as u32, whole: u32::from(whole), pad: 0 }.write(&mut p);
+    ReplaceP { head: head.map_or(NONE, |h| u64::from(h.0)), given_at: given.1 as u64, arity: arity as u32, key: key as u32, whole: u32::from(whole), anti: 0 }.write(&mut p);
     // An empty state: its slot a facts block of nothing, which the launch reads as `NONE` and never reads.
     let empty = head.is_none().then(|| dir.make(rerail_blocks::block::kind::FACTS, 8));
     let ran = ops.run(dir, &REPLACE_ROWS, &[head.or(empty).expect("a state or an empty one"), given.0, runs], &p, Tiling::WHOLE);
@@ -173,6 +181,16 @@ pub fn replace_given(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, a
         dir.release(e);
     }
     ran
+}
+
+/// The anti step of the state at `head` against the keys given at `given` (one column, ascending; a block and where
+/// in it their runs region starts) on the state's column `col`: each row whose value there no key holds, gone, into the
+/// open runs block `runs` (AD-003 B4's `forget_dead`). One launch; nothing for an empty state.
+pub fn anti_given(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, col: usize, given: (BlockId, usize), runs: BlockId) -> Result<(), String> {
+    let Some(h) = head else { return Ok(()) };
+    let mut p = [0u8; ReplaceP::SIZE];
+    ReplaceP { head: u64::from(h.0), given_at: given.1 as u64, arity: arity as u32, key: 0, whole: 0, anti: col as u32 + 1 }.write(&mut p);
+    ops.run(dir, &ANTI_ROWS, &[h, given.0, runs], &p, Tiling::WHOLE)
 }
 
 #[cfg(test)]

@@ -223,7 +223,10 @@ crate::params! {
         /// 1: the given rows are the whole state (B6's want): a row the state holds and no given row is, goes too.
         /// Its key is then the whole row.
         pub whole: u32,
-        pub pad: u32,
+        /// An anti step (AD-003 B4's `forget_dead`): 1 + the state's column it keys on; 0, none. The given rows are then
+        /// keys (one column, ascending, as their writer listed them): each state row whose value there no given key
+        /// holds goes, and nothing comes.
+        pub anti: u32,
     }
 }
 
@@ -238,9 +241,32 @@ pub const R_RUNS: usize = 2;
 /// A change of `replaced`: its sign, the state's row it retracts (none: the given row it adds), and the given row.
 type Replaced<'f, 't> = dyn FnMut(i32, Option<(&View<'t>, RowId)>, usize) + 'f;
 
-fn replaced<'t>(s: Option<&View<'t>>, given: &Runs<'_>, arity: usize, key: usize, whole: bool, f: &mut Replaced<'_, 't>) {
+/// Whether the given keys (ascending in column 0) hold `v`: a binary search.
+fn keys_hold(given: &Runs<'_>, v: i64) -> bool {
+    let (mut lo, mut hi) = (0, given.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let g = given.get(mid, 0);
+        if g == v {
+            return given.diff(mid) > 0;
+        }
+        if g < v { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+fn replaced<'t>(s: Option<&View<'t>>, given: &Runs<'_>, arity: usize, key: usize, whole: bool, anti: usize, f: &mut Replaced<'_, 't>) {
     let cols: [ColumnIndex; MAX_COLS] = core::array::from_fn(|k| ColumnIndex::new(k as u16));
     let mut k = [0i64; MAX_COLS];
+    // An anti step: each row whose value in column `anti - 1` no given key holds, gone; nothing comes.
+    if anti != 0 {
+        if let Some(s) = s {
+            for id in s.live_ids().filter(|&id| !keys_hold(given, Read::get(s, id, cols[anti - 1]))) {
+                f(-1, Some((s, id)), usize::MAX);
+            }
+        }
+        return;
+    }
     // The whole state given: each row it holds that no given row is, gone (an anti step of the state against them).
     if let (true, Some(s)) = (whole, s) {
         for id in s.live_ids() {
@@ -282,17 +308,18 @@ fn replaced<'t>(s: Option<&View<'t>>, given: &Runs<'_>, arity: usize, key: usize
 /// `replace_rows`' one item: counted, claimed at once, then written in order.
 fn replace_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <ReplaceP as crate::Params>::read(c.params);
-    let (arity, key, whole) = (p.arity as usize, p.key as usize, p.whole != 0);
+    let (arity, key, whole, anti) = (p.arity as usize, p.key as usize, p.whole != 0, p.anti as usize);
+    assert!(anti <= arity, "an anti step keyed on one of the state's columns");
     assert!(arity <= MAX_COLS && key <= arity, "a row of at most {MAX_COLS} columns, its key among them");
     assert!(!whole || key == arity, "a whole state given is keyed on its whole row");
     let s = state(c.table, p.head, arity);
     let ([given], [runs]) = c.views([R_GIVEN], [R_RUNS]);
     let given = Runs::new(&given[p.given_at as usize..]);
     let mut n = 0u32;
-    replaced(s.as_ref(), &given, arity, key, whole, &mut |_, _, _| n += 1);
+    replaced(s.as_ref(), &given, arity, key, whole, anti, &mut |_, _, _| n += 1);
     let Some(mut at) = runs_claim_in(runs, n) else { return };
     let mut row = [0i64; MAX_COLS];
-    replaced(s.as_ref(), &given, arity, key, whole, &mut |sign, old, i| {
+    replaced(s.as_ref(), &given, arity, key, whole, anti, &mut |sign, old, i| {
         for (k, v) in row[..arity].iter_mut().enumerate() {
             *v = match old {
                 Some((s, id)) => Read::get(s, id, ColumnIndex::new(k as u16)),
@@ -306,3 +333,6 @@ fn replace_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
 
 /// `replace_rows`: one item.
 pub const REPLACE_ROWS: &[TwinPhase] = &[TwinPhase { name: "replace", items: |_| 1, run: replace_rows, again: None }];
+
+/// `anti_rows` (AD-003 B4): `replace_rows`' anti step (`ReplaceP::anti`), its runs the state's rows: one item.
+pub const ANTI_ROWS: &[TwinPhase] = &[TwinPhase { name: "anti", items: |_| 1, run: replace_rows, again: None }];

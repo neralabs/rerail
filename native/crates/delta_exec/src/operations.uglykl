@@ -129,6 +129,23 @@ DECLARE_KERNEL2(delta_exec, replace_rows,
     RUNS, runs, like, "given",
     ARGS, ReplaceP, p, )
 
+DECLARE_KERNEL2(delta_exec, anti_rows,
+    ROBUFFER, ukl_facts_block, state, "[block]",
+    ROBUFFER, ukl_scratch_block, given, "[block]",
+    WOBUFFER, ukl_scratch_block, runs, "[block]",
+    RUNS, runs, of, "head",
+    ARGS, ReplaceP, p, )
+
+// rerail_delta_exec::house
+DECLARE_KERNEL2(delta_exec, house,
+    ROBUFFER, ukl_scratch_block, plan, "[block]",
+    ROBUFFER, ukl_facts_block, rows, "[block]",
+    RWBUFFER, ukl_scratch_block, runs, "[block]",
+    WOBUFFER, ukl_control_block, names, "[block]",
+    RUNS, runs, shape, "blobs",
+    REFERS, names, id0, "16",
+    ARGS, HouseP, p, )
+
 // rerail_delta_exec::trace
 DECLARE_KERNEL2(delta_exec, consolidate,
     RWBUFFER, ukl_scratch_block, delta_runs, "[block]",
@@ -143,6 +160,7 @@ DECLARE_KERNEL2(delta_exec, merge,
     ROBUFFER, ukl_facts_block, newest, "[block]",
     WOBUFFER, ukl_facts_block, facts, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
+    RWBUFFER, ukl_control_block, control, "[block]",
     REFERS, facts, below, "1",
     ARGS, MergeP, p, )
 

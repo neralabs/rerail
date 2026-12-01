@@ -199,6 +199,78 @@ Rules: host reads 69 → 64, host writes 40 → 33, host compute 106 → 98.
 Verified: delta_exec 116, delta_twins, delta_core 35, delta_device 19 on Metal (the M5), the CPU program's Rust
 check under cargo; clippy clean.
 
+## B2: roll-ups decided by consolidate, gated on the device
+
+`consolidate` applies the geometric policy (`due_to_merge`) over the layers below the one it writes and puts the
+decision in its control: how many layers are due, and the layer below that range (`DUE_BELOW_AT`). A `merge` is
+queued after every geometric trace's `consolidate`, in the same batch, with nothing read between them. It gates
+itself on those words (`MergeP::gate`): with fewer than 2 due, every phase has no item (twin and kernel alike). It
+reads its count and the layer below from control, and writes its own reference to that layer, which its params
+cannot name. Its room is the most the merged rows can be: the new layer's room and the host's record of every
+layer's rows below it (`Trace::rows`; below a resumed head, the bytes the directory holds there).
+
+Each launch writes a head word into control (`HEAD_AT`). It says which layer the trace's state is at: the one below
+(an empty change, B1), the commit's own, or the merge's. The commit's layer is the head until that word is read,
+since it holds the same state. `Trace::take_answer` reads the word at the commit, when its launches are done there
+(host point: the run's answer): on the CPU, always. Merged, the merge's layer is held by its reference and becomes
+the head, and the chain drops the layers it merged. A commit whose launches are still queued keeps its own layer
+and lets the merge's go. Its answer is then not taken later (`Trace::settle`, at the next commit), because the
+commit's layer has been handed out by then as a head (a run's `from`, its pins), and letting it go would free a
+block its holder reads. `roll_up_run` is the same decision at a run's end:
+the run's layers merged (`merge` with its own control, which decides the range over the merged layer), then a gated
+merge queued after it.
+
+A run's δ that outgrew its runs block is `consolidate`'s refusal (`REFUSED_OUTGREW`). The twin's refusal is a
+fault (`Fault::Refused`), as the kernel's is. So the commit has no check: AD-002's `may_roll` bound, its
+`check_after` and its due and empty cells are gone. The refusal's message is read only on the error path.
+
+A registry case each for a gated merge that merges (two layers over the first) and one with none due.
+
+**Where the page does not hold.** The page says the P1 tests stay unchanged. But a commit is now two launches,
+`consolidate` and its gated merge, so the edit's read takes 6 launches, not 5 (`l1::tests`). The P1 comparison
+across sizes subtracts only a run end's roll-ups (`laws::merges`, the `rolled up` phase). A gated merge is launched
+at every size, whether or not it merges. A gated merge's rows taken in are not in the validation ledger's
+`rows in`: the host does not know them.
+
+On a device, a commit's launches are queued, so its answer is ready at the commit only when a host point flushed
+the batch first. So a device's trace mostly keeps each commit's layer, and the geometric policy merges only where
+the answer was ready. The page's roll-ups decided on the device then do not bound a device's chains yet. Bounding
+them needs the answer taken where no head of the trace is held outside it.
+
+## B4: house is an operation
+
+`house` names a run's new blobs and houses them in one launch, one item per blob. Their places, `(block, at, len)`
+rows, enter through the plan block (`Tag::Places`). `hash` gives each blob a lane, which computes the SHA-256 of
+its bytes where they lie: the twin's by hand (FIPS 180-4, checked against the NIST vectors) and the kernel's.
+`probe` is one threadgroup. An item adds a row when it is the first of its bytes in the launch, new to the rows'
+open runs (blobs housed earlier in the run) and new to the rows' state. It writes the rows into the open runs in
+the items' order (an exclusive scan per round), which the run commits with its other traces.
+
+The names block refers to the blobs' blocks (a `REFERS` row: 16 blocks at most per launch; past that, a launch
+more), so the launch reaches their bytes. The host reads the names once the launch is done (host point: the run's
+answer). They key the documents' rows and the store's objects.
+
+The host keeps its own record of the pairs claimed in a trace's open runs and of their room (`Trace::room_for`). An
+operation writing there gets room without a read.
+
+`forget_dead` is an anti step, `anti_rows`: the blob rows' state against the directory's live blocks on its block
+column. The live blocks enter through the plan block (`Tag::Live`), in id order as the directory lists them, so the
+step finds a block by binary search (nothing sorted). It shares `replace_rows`' twin and kernel (`ReplaceP::anti`),
+but is its own signature, because its runs are the state's rows, not the given keys'. It commits the open runs
+first, and its kills right after, so a blob re-housed after its slab went is new again. It runs only when the
+residency changed since the last look, as before.
+
+`BlobRows::len` is now a test's reading only.
+
+Registry cases cover blobs that are new, known, in the open runs, repeated, empty and on each side of a padding
+block, plus 300 blobs of up to 700 bytes. `anti_rows` has a case of 300 rows over two layers against live blocks with gaps.
+
+**Not yet as the page says.** The page asks for one `house` over all the run's blobs. An edit's read still houses
+twice: the parse answer's source and tape, then intern's symbols. The parse answer gives the tape's name, and intern
+is keyed by it, so housing all three in one launch after intern needs the answers to give places, not names. The
+edit's read is 8 launches (`l1::tests`). `BlobRows::get` (its `row`, a probe by `Trace::now`) is still a host read:
+the answers decide by it whether a document's blobs are resident.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on

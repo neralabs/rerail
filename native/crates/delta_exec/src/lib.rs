@@ -40,6 +40,7 @@ pub mod contract;
 pub mod dir;
 pub mod drop;
 pub mod files;
+pub mod house;
 pub mod intern;
 pub mod k0;
 pub mod l1;

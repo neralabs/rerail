@@ -56,6 +56,7 @@ const MODULES: &[(&str, &str)] = &[
     ("k0", include_str!("../ukl/k0.uglykl")),
     ("intern", include_str!("../ukl/intern.uglykl")),
     ("trace", include_str!("../ukl/trace.uglykl")),
+    ("house", include_str!("../ukl/house.uglykl")),
     // `refs`: no kernel but its header phase, generated (`header_kernels`) over `<ukl/delta/op.h>`.
     ("refs", "#include <ukl/delta/op.h>\n"),
 ];
@@ -69,14 +70,16 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case], shape: None },
     Ukl { sig: &CHANGE_ROWS, module: "semi", cases: &[change_rows_case, change_rows_large_case], shape: None },
     Ukl { sig: &REPLACE_ROWS, module: "semi", cases: &[replace_rows_case, replace_rows_large_case], shape: None },
+    Ukl { sig: &crate::semi::ANTI_ROWS, module: "semi", cases: &[replace_anti_case], shape: None },
     Ukl { sig: &DOCS_OF, module: "k0", cases: &[docs_of_case, docs_of_large_case], shape: None },
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_gated_case, merge_not_due_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
+    Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
 ];
 
 /// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
@@ -316,7 +319,22 @@ fn replace_rows_large_case(dir: &mut Directory) -> Case {
     }
     drop(pin);
     let runs = t.open(dir, 512);
-    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, pad: 0 }) }
+    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, anti: 0 }) }
+}
+
+/// `replace_rows`' anti step (AD-003 B4's `forget_dead`): a state of 300 rows over two layers (some killed), its
+/// third column a block id of 40, against the live ones (ascending, gaps among them, one at each end, one past them).
+fn replace_anti_case(dir: &mut Directory) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
+    push_layer(&cpu, dir, &mut t, &(0..300).map(|k| (vec![k, 10 * k, k % 40], 1)).collect::<Vec<_>>()).expect("a layer");
+    let head = push_layer(&cpu, dir, &mut t, &(0..300).step_by(7).map(|k| (vec![k, 10 * k, k % 40], -1)).collect::<Vec<_>>()).expect("a layer");
+    let live: Vec<(Vec<i64>, i32)> = (0..41).filter(|b| b % 3 != 1).map(|b| (vec![b], 1)).collect();
+    let shape = Shape::run(vec![ColType::I64], vec![0], None).encode().expect("a shape");
+    let plan = crate::plan::Plan::write(&cpu, dir, &[crate::plan::Section { tag: crate::plan::Tag::Live, shape, rows: &live }]).expect("a plan");
+    let (pb, at) = plan.at(crate::plan::Tag::Live).expect("its section");
+    let runs = t.open(dir, 512);
+    Case { slots: vec![head, pb, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: at as u64, arity: 3, key: 0, whole: 0, anti: 3 }) }
 }
 
 /// `semi_change`'s params: `A` and `B` each from their first layer's state to their last's.
@@ -367,7 +385,7 @@ fn replace_rows_case(dir: &mut Directory) -> Case {
     }
     drop(pin);
     let runs = t.open(dir, 8);
-    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, pad: 0 }) }
+    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, anti: 0 }) }
 }
 
 /// A document's rows for the K0 cases: its module, then its source's, tape's and symbols' blob names, four words
@@ -705,7 +723,105 @@ fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     dir.refer(out, crate::dir::BlockId(below), BODY_AT).expect("the layer below referred to");
     let scratch = crate::trace::scratch_slot(dir, rows);
-    Case { slots: vec![head, out, scratch], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below, below_at: BODY_AT as u32 }) }
+    let control = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
+    Case { slots: vec![head, out, scratch, control], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below, below_at: BODY_AT as u32, gate: 0 }) }
+}
+
+/// A commit's gated merge (AD-003 B2): the newest layer of three committed by `consolidate` over two, its control's
+/// due words the range it found (`due`), so the merge reads them where the commit left them.
+fn gated_launch(dir: &mut Directory, due: bool) -> Case {
+    // Geometric: each layer at most half the one below, then a layer big enough to be due over both (or not).
+    let first: Vec<(Vec<i64>, i32)> = (0..200).map(|i| (vec![i % 3, i], 1)).collect();
+    let second: Vec<(Vec<i64>, i32)> = (300..330).map(|i| (vec![i % 3, i], 1)).collect();
+    let n = if due { 60 } else { 4 };
+    let third: Vec<(Vec<i64>, i32)> = (300..310).map(|i| (vec![i % 3, i], -1)).chain((400..400 + n).map(|i| (vec![i % 3, i], 1))).collect();
+    let mut t = trace_of(dir, two_cols(), &[first, second]);
+    let ops = crate::op::Runner::new().expect("the engine's operations");
+    let below = t.head().expect("a head");
+    let runs = t.open(dir, third.len());
+    {
+        let pin = dir.runs_pin(runs, t.shape(), "case").expect("unused");
+        let w = rerail_blocks::layer::RunsW::new(&pin);
+        for (r, d) in &third {
+            w.push(r, *d).expect("room");
+        }
+    }
+    let made = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(third.len()), rerail_blocks::layer::layer_room(t.shape(), third.len())).expect("a layer's block");
+    dir.refer(made, below, BODY_AT).expect("the head referred to");
+    let control = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
+    let scratch = crate::trace::scratch_slot(dir, third.len());
+    let p = params(rerail_delta_twins::trace::ConsolidateP { below: below.0, below_at: BODY_AT as u32 });
+    ops.run(dir, &CONSOLIDATE, &[runs, made, control, scratch], &p, crate::op::Tiling::WHOLE).expect("the commit");
+    dir.freeze(made).expect("frozen");
+    let rows = 30 + third.len();
+    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
+    let scratch = crate::trace::scratch_slot(dir, rows);
+    t.clear(dir);
+    Case { slots: vec![made, out, scratch, control], params: params(rerail_delta_twins::trace::MergeP { head: made.0, count: 0, below: NONE, below_at: BODY_AT as u32, gate: 1 }) }
+}
+
+/// `house` over `texts` (each a blob, laid in one frozen block), the blobs' rows holding `known`'s already, and the
+/// rows' open runs holding `open`'s (housed earlier in the run).
+fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8]) -> Case {
+    use rerail_delta_twins::house as twin;
+    let mut body = Vec::new();
+    let mut places = Vec::new();
+    for t in texts.iter().map(Vec::as_slice).chain([known, open]) {
+        places.push((BODY_AT + body.len(), t.len()));
+        body.extend_from_slice(t);
+        body.resize(body.len().next_multiple_of(8), 0);
+    }
+    let b = dir.make(kind::TAPE, body.len().max(8));
+    {
+        let blk = dir.block(b).expect("just made");
+        let mut w = pin_block(&blk, "the blobs' bytes", true).expect("a write pin");
+        w.bytes_mut().expect("a write pin")[BODY_AT..BODY_AT + body.len()].copy_from_slice(&body);
+    }
+    dir.freeze(b).expect("frozen");
+    let row = |k: usize, bytes: &[u8]| -> Vec<i64> {
+        let w = twin::words(&twin::sha256(bytes));
+        vec![w[0], w[1], w[2], w[3], i64::from(b.0), places[k].0 as i64, places[k].1 as i64]
+    };
+    let n = texts.len();
+    let t = trace_of(dir, crate::files::blobs_shape(), &[vec![(row(n, known), 1)]]);
+    let head = t.head().expect("a head");
+    let runs = crate::trace::open_runs(dir, &crate::files::blobs_shape().encode().expect("a shape"), 2 * n + 2);
+    {
+        let pin = dir.runs_pin(runs, t.shape(), "the open runs").expect("unused");
+        rerail_blocks::layer::RunsW::new(&pin).push(&row(n + 1, open), 1).expect("room");
+    }
+    let ops = Runner::new().expect("the engine's operations");
+    let rows: Vec<(Vec<i64>, i32)> = (0..n).map(|k| (vec![i64::from(b.0), places[k].0 as i64, places[k].1 as i64], 1)).collect();
+    let plan = crate::plan::Plan::write(&ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Places, shape: crate::house::places_shape().encode().expect("a shape"), rows: &rows }]).expect("a plan");
+    let (pb, at) = plan.at(crate::plan::Tag::Places).expect("its section");
+    let names = dir.make(kind::CONTROL, twin::names_bytes(n));
+    let far = places[..n].iter().map(|p| p.0).max().unwrap_or(BODY_AT);
+    dir.refer(names, b, far).expect("the blobs' block");
+    let p = crate::house::HouseP::of(at as u64, head.0, &[(b.0, far as u32)]).expect("one block");
+    Case { slots: vec![pb, head, runs, names], params: p.to_vec() }
+}
+
+/// Blobs new, known (in the rows), housed earlier in the run (in the open runs), repeated in the launch, and empty;
+/// their lengths about a SHA-256 block's padding.
+fn house_case(dir: &mut Directory) -> Case {
+    let texts: Vec<Vec<u8>> = vec![b"abc".to_vec(), b"known".to_vec(), b"open".to_vec(), vec![b'a'; 55], vec![b'a'; 56], vec![b'a'; 64], b"abc".to_vec(), Vec::new()];
+    house_launch(dir, &texts, b"known", b"open")
+}
+
+/// Many blobs, some long (several blocks of SHA-256), some repeated: the probe's rounds over a group.
+fn house_large_case(dir: &mut Directory) -> Case {
+    let texts: Vec<Vec<u8>> = (0..300).map(|i: usize| (0..(i * 37) % 700).map(|k| (k * 31 + i % 50) as u8).collect()).collect();
+    house_launch(dir, &texts, &texts[7], &texts[11])
+}
+
+/// A gated merge with two layers below the commit's due: merged, its layer referring to the one below them.
+fn merge_gated_case(dir: &mut Directory) -> Case {
+    gated_launch(dir, true)
+}
+
+/// A gated merge with none due: no item runs.
+fn merge_not_due_case(dir: &mut Directory) -> Case {
+    gated_launch(dir, false)
 }
 
 /// A cache holding the sizes of documents 1 to 20, found by its index; 5 and 7 gone, 1 and 3 read: the room 5's and
@@ -858,6 +974,12 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("TRACE_REFUSED_SUM", rerail_delta_twins::trace::REFUSED_SUM as usize),
         ("TRACE_REFUSED_GONE", rerail_delta_twins::trace::REFUSED_GONE as usize),
         ("TRACE_REFUSED_ADDED", rerail_delta_twins::trace::REFUSED_ADDED as usize),
+        ("TRACE_REFUSED_OUTGREW", rerail_delta_twins::trace::REFUSED_OUTGREW as usize),
+        ("TRACE_DUE_BELOW_AT", rerail_delta_twins::trace::DUE_BELOW_AT),
+        ("TRACE_HEAD_AT", rerail_delta_twins::trace::HEAD_AT),
+        ("TRACE_HEAD_BELOW", rerail_delta_twins::trace::HEAD_BELOW as usize),
+        ("TRACE_HEAD_MADE", rerail_delta_twins::trace::HEAD_MADE as usize),
+        ("TRACE_HEAD_MERGED", rerail_delta_twins::trace::HEAD_MERGED as usize),
         ("SKETCH_FEW", kept_form::FEW),
         ("SKETCH_REGISTERS", kept_form::REGISTERS),
         ("SKETCH_BUCKETS", kept_form::BUCKETS),

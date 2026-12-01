@@ -555,7 +555,13 @@ impl Directory {
         self.entries.get(id.0 as usize).map_or(0, |e| e.noted.get())
     }
 
+    /// The blocks held now, in id order (the directory's own record, listed as it lies: nothing sorted).
+    pub fn alive_ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.entries.iter().enumerate().filter(|(_, e)| e.weak.strong_count() > 0).map(|(i, _)| BlockId(i as u32))
+    }
+
     /// Whether block `id` is still held by anything.
+
     pub fn alive(&self, id: BlockId) -> bool {
         self.entries.get(id.0 as usize).is_some_and(|e| e.weak.strong_count() > 0)
     }
@@ -666,6 +672,27 @@ impl Directory {
     fn puts_off(&self, ids: &[BlockId]) -> bool {
         let touched = self.batch.borrow().as_ref().is_some_and(|b| !b.queued.is_empty() && ids.iter().any(|id| b.touched.contains(id)));
         touched || ids.iter().any(|&id| self.later.iter().any(|l| l.names(id)))
+    }
+
+    /// Whether a read of `ids` now would wait for the open batch: a queued launch writes one of them.
+    pub fn waits(&self, ids: &[BlockId]) -> bool {
+        self.puts_off(ids)
+    }
+
+    /// The bytes block `id` and every block it holds, by reference, reach: the directory's own record of what it
+    /// made (a bound on the rows of a state at `id`, B2), nothing read from the blocks.
+    pub fn held_bytes(&self, id: BlockId) -> usize {
+        let (mut seen, mut todo, mut n) = (std::collections::HashSet::new(), vec![id], 0usize); // copy: not block data (the blocks reached)
+        while let Some(b) = todo.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            n += self.block(b).map_or(0, |x| x.used());
+            if let Some(e) = self.entries.get(b.0 as usize) {
+                todo.extend(e.held.iter().map(|(r, _)| *r));
+            }
+        }
+        n
     }
 
     /// The steps put off (AD-002) made, in order, once the batch is flushed: every one is made (a release among them),

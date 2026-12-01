@@ -276,28 +276,53 @@ UKL_INLINE uint32_t ungiven_one(CBlk t, uint32_t s, uint32_t id, CBlk g, uint32_
     return 1u;
 }
 
+// An anti step (B4): the state's row `id` goes (−1) when it is live and no given key (ascending, column 0) is its value
+// in column `col`, found by a binary search. Written at `at` of `r` when set; how many (0 or 1).
+UKL_INLINE uint32_t unheld_one(CBlk t, uint32_t s, uint32_t id, CBlk g, uint32_t arity, uint32_t col, Blk r, uint32_t at) {
+    if (!state_live(t, s, id)) return 0u;
+    int64_t v = state_get(t, s, id, col);
+    uint32_t lo = 0u, hi = runs_len(g);
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2u;
+        int64_t k = runs_get(g, mid, 0u);
+        if (k == v) {
+            if (runs_sign(g, mid) > 0) return 0u;
+            break;
+        }
+        if (k < v) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (r != (Blk)0) {
+        for (uint32_t c = 0u; c < arity; c++) runs_set(r, at, c, state_get(t, s, id, c));
+        runs_diff(r, at, -1);
+    }
+    return 1u;
+}
+
+// The state's row `id`'s anti step: by the given keys (`anti`, 1 + the column) or, with the whole state given, by
+// the given rows.
+UKL_INLINE uint32_t gone_one(CBlk t, uint32_t s, uint32_t id, CBlk g, uint32_t arity, uint32_t anti, Blk r, uint32_t at) {
+    return anti != 0u ? unheld_one(t, s, id, g, arity, anti - 1u, r, at) : ungiven_one(t, s, id, g, arity, r, at);
+}
+
 // One threadgroup: each given row's change counted (a lane a row), claimed at once, then written at its place; with
-// the whole state given, the state's rows no given row is, first.
-DELTA_COUNT(replace_rows_replace_items) { return 1u; }
-DELTA_GROUPS(replace_rows_replace)
-{
-    DELTA_GROUP_ITEM(one);
-    ReplaceP q = PARAMS(ReplaceP);
+// the whole state given, the state's rows no given row is, first; an anti step, the state's rows no given key holds,
+// alone.
+UKL_INLINE void replace_group(CBlk t, ReplaceP q, CBlk given, Blk r, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch,
+                              UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
     uint32_t s = (uint32_t)q.head;
-    CBlk given = SLOT(1) + q.given_at;
-    Blk r = SLOT(2);
-    uint32_t len = runs_len(given), n = 0u;
-    uint32_t end = q.whole != 0u && s != NONE ? state_end(t, s) : 0u;
-    for (uint32_t id = lid; id < end; id += lsz) n += ungiven_one(t, s, id, given, q.arity, (Blk)0, 0u);
+    uint32_t len = q.anti != 0u ? 0u : runs_len(given), n = 0u;
+    uint32_t end = (q.whole != 0u || q.anti != 0u) && s != NONE ? state_end(t, s) : 0u;
+    for (uint32_t id = lid; id < end; id += lsz) n += gone_one(t, s, id, given, q.arity, q.anti, (Blk)0, 0u);
     for (uint32_t k = lid; k < len; k += lsz) n += replaced_one(t, s, given, k, q.arity, q.key, (Blk)0, 0u);
     n = ukl_tg_sum(n, lid, lsz, scratch __UKL_ARGS);
     if (lid == 0u) sh[0] = runs_claim(r, n);
     ukl_tg_barrier();
     uint32_t at = sh[0], run = 0u;
     for (uint32_t base = 0u; base < end; base += lsz) {
-        uint32_t id = base + lid, m = id < end ? ungiven_one(t, s, id, given, q.arity, (Blk)0, 0u) : 0u;
+        uint32_t id = base + lid, m = id < end ? gone_one(t, s, id, given, q.arity, q.anti, (Blk)0, 0u) : 0u;
         UklScan e = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);
-        if (m != 0u && at != NONE) ungiven_one(t, s, id, given, q.arity, r, at + run + e.exclusive);
+        if (m != 0u && at != NONE) gone_one(t, s, id, given, q.arity, q.anti, r, at + run + e.exclusive);
         run += e.total;
     }
     for (uint32_t base = 0u; base < len; base += lsz) {
@@ -306,4 +331,21 @@ DELTA_GROUPS(replace_rows_replace)
         if (m != 0u && at != NONE) replaced_one(t, s, given, k, q.arity, q.key, r, at + run + e.exclusive);
         run += e.total;
     }
+}
+
+DELTA_COUNT(replace_rows_replace_items) { return 1u; }
+DELTA_GROUPS(replace_rows_replace)
+{
+    DELTA_GROUP_ITEM(one);
+    ReplaceP q = PARAMS(ReplaceP);
+    replace_group(t, q, SLOT(1) + q.given_at, SLOT(2), lid, lsz, scratch, sh __UKL_ARGS);
+}
+
+// `anti_rows` (B4): `replace_rows`' anti step, its runs begun like the state.
+DELTA_COUNT(anti_rows_anti_items) { return 1u; }
+DELTA_GROUPS(anti_rows_anti)
+{
+    DELTA_GROUP_ITEM(one);
+    ReplaceP q = PARAMS(ReplaceP);
+    replace_group(t, q, SLOT(1) + q.given_at, SLOT(2), lid, lsz, scratch, sh __UKL_ARGS);
 }

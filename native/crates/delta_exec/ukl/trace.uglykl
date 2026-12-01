@@ -50,8 +50,18 @@ UKL_INLINE Src src_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const
     s.below = q.below;
     s.shape = blk(t, q.head) + LAYER_SHAPE_AT;
     s.n = 0u;
+    // Gated (AD-003 B2): the commit's control says how many are due and the layer below them; under 2, nothing.
+    if (q.gate != 0u) {
+        CBlk c = SLOT(3u);
+        s.count = (uint32_t)U64(c, BODY_AT + 40u);
+        s.below = (uint32_t)U64(c, TRACE_DUE_BELOW_AT);
+        if (s.count < 2u) {
+            s.count = 0u;
+            return s;
+        }
+    }
     uint32_t k = q.head;
-    for (uint32_t j = 0u; j < q.count; j++) {
+    for (uint32_t j = 0u; j < s.count; j++) {
         Layer l = layer_of(t, k);
         s.n += l.end - l.start + layer_kills_n(l);
         k = l.below;
@@ -750,8 +760,22 @@ UKL_INLINE void phase_scan(Work w, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_
 
 // `seal` (one item): the header committed, its counts and digest (the partitions' summed, `dscan`'s) unless refused;
 // consolidate's control.
-UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl) {
+// The layer below the range due to merge: `below` walked past the `k - 1` layers merged with the new one.
+UKL_INLINE uint32_t due_below_of(CBlk t, uint32_t below, uint32_t k) {
+    uint32_t id = below;
+    for (uint32_t i = 1u; i < k; i++) id = layer_of(t, id).below;
+    return id;
+}
+
+UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl, bool cons, bool gated) {
     uint32_t why = U32(w.b, W_REFUSED), added = 0u, gone = 0u;
+    // A gated merge's layer refers to the layer below the range it merged, which its params could not name.
+    if (why == 0u && gated && s.below != NONE) {
+        U32(out, REFS_AT) = REFS_MAGIC;
+        U32(out, REFS_AT + 4u) = 1u;
+        U32(out, REFS_AT + 8u) = s.below;
+        U32(out, REFS_AT + 12u) = BODY_AT;
+    }
     if (why == 0u) {
         added = rel_own_len(out, rows_rel(out));
         gone = rel_own_len(out, gone_rel(out));
@@ -763,13 +787,18 @@ UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl) {
         U64(out, LAYER_STATE_DIGEST_AT) = U64(w.b, W_DIGEST) + (s.below != NONE ? U64(blk(s.t, s.below), LAYER_STATE_DIGEST_AT) : 0ull);
         U32(out, LAYER_STATE_AT) = LAYER_COMMITTED;
     }
-    if (ctl == 0) return;
+    // The roll-up decided here (AD-003 B2): the range due over the new layer, which a gated merge queued after reads;
+    // a gated merge decides nothing more. The head word: which layer the trace's state is at.
+    U64(ctl, TRACE_HEAD_AT) = why != 0u ? 0ull : !cons ? TRACE_HEAD_MERGED : added + gone == 0u ? TRACE_HEAD_BELOW : TRACE_HEAD_MADE;
+    if (gated) return;
+    uint32_t due = why == 0u ? due_to_merge(s.t, s.below, added + gone) : 0u;
     U64(ctl, BODY_AT) = TRACE_CONTROL_BYTES;
     U64(ctl, BODY_AT + 8u) = why;
     U64(ctl, BODY_AT + 16u) = n_out(w);
     U64(ctl, BODY_AT + 24u) = added;
     U64(ctl, BODY_AT + 32u) = gone;
-    U64(ctl, BODY_AT + 40u) = why == 0u ? due_to_merge(s.t, s.below, added + gone) : 0u;
+    U64(ctl, BODY_AT + 40u) = due;
+    U64(ctl, TRACE_DUE_BELOW_AT) = why == 0u ? due_below_of(s.t, s.below, due) : NONE;
 }
 
 // ---- the kernels, of each operation ---------------------------------------------------------------------------------
@@ -784,7 +813,7 @@ UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl) {
 #define TRX                                                                                                         \
     TR;                                                                                                             \
     Sw x = sw_of(SLOT(SCRATCH), s.n, keys_of(s).n * n_add(w))
-#define ITEMS(name) DELTA_COUNT(name##_items) {
+#define ITEMS(name) DELTA_COUNT(name##_items) { if (OFF) return 0u;
 #define GATE(n) (refused(w) ? 0u : (n))
 #define KC(w) kctx(w)
 
@@ -797,7 +826,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
     DELTA_LANES(op##_sort) { DELTA_ITEM(k); TR; W(w, pa, src_rank(s, s.n, k)) = k; }                                 \
     ITEMS(op##_passes) TR; return delta_sort_items(w.b, W_SORT, s.n); }                                             \
     DELTA_LANES(op##_passes) { DELTA_ITEM(k); TR; src_place_pass(s, w.b, W_SORT, w.b, w.pa, w.pb, s.n, k); }         \
-    DELTA_AGAIN(op##_passes) { TR; return delta_sort_again(w.b, W_SORT, s.n); }                                     \
+    DELTA_AGAIN(op##_passes) { if (OFF) return false; TR; return delta_sort_again(w.b, W_SORT, s.n); }                                     \
     ITEMS(op##_segments) TR; return s.n; }                                                                          \
     DELTA_LANES(op##_segments) { DELTA_ITEM(k); TR; phase_segments(s, w, k); }                                       \
     ITEMS(op##_count) TR; return w.ch; }                                                                            \
@@ -864,6 +893,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
         else ix_place_pass(xctx(x, ix_of(s, out)), w.b, W_XSORT, x.b, x.xa, x.xb, NX, k - kc);                      \
     }                                                                                                               \
     DELTA_AGAIN(op##_xpasses) {                                                                                     \
+        if (OFF) return false;                                                                                      \
         TR;                                                                                                         \
         if (refused(w)) return false;                                                                               \
         bool kills = delta_sort_again(w.b, W_KSORT, n_out(w)), ixs = delta_sort_again(w.b, W_XSORT, NX);            \
@@ -896,8 +926,9 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
     DELTA_LANES(op##_seal) {                                                                                        \
         DELTA_ITEM(k);                                                                                              \
         TR;                                                                                                         \
+        if (CONS && U32(s.runs, RUNS_NEEDED_AT) != 0u) refuse(w, TRACE_REFUSED_OUTGREW);                            \
         if (!refused(w)) phase_freeze(s, out);                                                                      \
-        phase_seal(s, w, out, CONTROL);                                                                             \
+        phase_seal(s, w, out, CONTROL, CONS, GATED);                                                                \
         if (!refused(w)) DELTA_SEAL(T_OUT, U64(out, LAYER_LEN_AT));                                                 \
         if (refused(w)) FAULT(DELTA_REFUSED | U32(w.b, W_REFUSED));                                                 \
     }
@@ -905,15 +936,23 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 #define CONS true
 #define SCRATCH 3u
 #define CONTROL SLOT(T_CTL)
+#define OFF false
+#define GATED false
 TRACE_KERNELS(consolidate)
 #undef CONS
 #undef SCRATCH
 #undef CONTROL
+#undef OFF
+#undef GATED
 
 #define CONS false
 #define SCRATCH 2u
-#define CONTROL ((Blk)0)
+#define CONTROL SLOT(3u)
+#define OFF (PARAMS(MergeP).gate != 0u && U64(SLOT(3u), BODY_AT + 40u) < 2ull)
+#define GATED (PARAMS(MergeP).gate != 0u)
 TRACE_KERNELS(merge)
 #undef CONS
 #undef SCRATCH
 #undef CONTROL
+#undef OFF
+#undef GATED

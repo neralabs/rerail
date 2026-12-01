@@ -28,6 +28,7 @@ use crate::contract::push_with;
 use crate::dir::{BlockId, Directory};
 use crate::answer::{Ask, READ_ANYWAY, answer_load, code, parse_sources};
 use crate::op::Runner;
+use crate::plan::{Plan, Section, Tag};
 use crate::trace::{Row, Trace};
 use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
 use rerail_blocks::relation::View;
@@ -109,19 +110,22 @@ impl BlobRows {
         if self.checked == Some(now) {
             return Ok(());
         }
-        let head = self.rows.head();
-        // Its rows whose block nothing holds, read where they lie: counted, then each pushed as a kill.
-        let is_dead = |dir: &Directory, s: &View<'_>, id: RowId| !dir.alive(BlockId(Read::get(s, id, ColumnIndex::new(4)) as u32));
-        let n = self.rows.reading(dir, head, |s| s.live_ids().filter(|&id| is_dead(dir, s, id)).count())?;
-        if n > 0 {
-            push_with(ops, dir, &mut self.rows, n, |dir, t, w| {
-                t.reading(dir, head, |s| {
-                    for id in s.live_ids().filter(|&id| is_dead(dir, s, id)) {
-                        w.push(&Row::of(s, id), -1).ok_or("room for the dead blobs' kills")?;
-                    }
-                    Ok(())
-                })?
-            })?;
+        // The rows housed this run and not yet committed, committed first: a dead one among them goes too.
+        self.commit(ops, dir)?;
+        // Its rows whose block nothing holds: the anti step of the rows against the directory's live blocks (AD-003
+        // B4), which enter through the plan block, into runs as large as the rows can be.
+        if let Some(head) = self.rows.head() {
+            let live: Vec<(Vec<i64>, i32)> = dir.alive_ids().map(|b| (vec![i64::from(b.0)], 1)).collect(); // copy: not block data (the directory's own record)
+            let shape = Shape::run(vec![ColType::I64], vec![0], None).encode()?;
+            let plan = Plan::write(ops, dir, &[Section { tag: Tag::Live, shape, rows: &live }])?;
+            let at = plan.at(Tag::Live).expect("its section");
+            let room = self.rows.bound(dir);
+            let runs = self.rows.room_for(ops, dir, room.max(1))?;
+            let ran = crate::semi::anti_given(ops, dir, Some(head), self.rows.shape().arity(), 4, at, runs);
+            plan.release(dir);
+            ran?;
+            // Committed now: a blob housed next probes the rows without the dead ones.
+            self.commit(ops, dir)?;
         }
         self.checked = Some(now);
         Ok(())
@@ -138,32 +142,44 @@ impl BlobRows {
         Ok(self.rows.now(dir, &id.words())?.map(|r| Placed { block: BlockId(r[4] as u32), at: r[5] as usize, len: r[6] as usize }))
     }
 
-    /// Houses the bytes at `p` where they lie, named by their sha256 (`house(bytes: Placed) -> BlobId`): the name,
-    /// and whether they are new (a row added). A second of the same bytes is the first; its place is not kept.
-    pub fn house(&mut self, ops: &Runner, dir: &mut Directory, p: Placed) -> Result<(BlobId, bool), String> {
-        if !dir.is_fixed(p.block, p.at + p.len) {
-            return Err(format!("a blob's bytes in {}, not fixed: a block not frozen, or a slab's room not sealed (a blob is never versioned)", p.block));
+    /// Houses the bytes at each of `places` where they lie, named by their SHA-256 (AD-003 B4): one launch of `house`
+    /// over them all (a launch more for each `MAX_BLOCKS` blocks they lie in), which names them where they lie and adds
+    /// a row for each new name to the rows' open runs, committed with the run's other traces. A second of the same
+    /// bytes is the first; its place is not kept. Their names, in order (the run's answer).
+    pub fn house_all(&mut self, ops: &Runner, dir: &mut Directory, places: &[Placed]) -> Result<Vec<BlobId>, String> {
+        for p in places {
+            if !dir.is_fixed(p.block, p.at + p.len) {
+                return Err(format!("a blob's bytes in {}, not fixed: a block not frozen, or a slab's room not sealed (a blob is never versioned)", p.block));
+            }
         }
-        let id = {
-            let l = dir.read("house", &[p.block])?;
-            BlobId::of(&l.block(0)[p.at..p.at + p.len])
-        };
-        let was = self.row(dir, &id)?;
-        if was.is_some_and(|w| dir.alive(w.block)) {
-            return Ok((id, false));
+        // A row whose block went names bytes no longer there: gone before a blob of the same bytes comes.
+        self.forget_dead(ops, dir)?;
+        let mut names = Vec::with_capacity(places.len()); // copy: not block data (the run's answer of the names)
+        let mut rest = places;
+        while !rest.is_empty() {
+            // As many places as lie in `MAX_BLOCKS` blocks.
+            let mut blocks: Vec<BlockId> = Vec::new(); // copy: not block data (the blocks seen)
+            let mut k = 0;
+            while k < rest.len() && (blocks.contains(&rest[k].block) || blocks.len() < rerail_delta_twins::house::MAX_BLOCKS) {
+                if !blocks.contains(&rest[k].block) {
+                    blocks.push(rest[k].block);
+                }
+                k += 1;
+            }
+            let runs = self.rows.room_for(ops, dir, k)?;
+            names.extend(crate::house::launch(ops, dir, &rest[..k], self.rows.head(), runs)?);
+            rest = &rest[k..];
         }
-        let w = id.words();
-        let row = |p: Placed| -> [i64; 7] { [w[0], w[1], w[2], w[3], i64::from(p.block.0), p.at as i64, p.len as i64] };
-        // A blob whose slab went, resident again: its row moves to where it lies now. The change written into the
-        // rows' open runs as it is made, committed with the run's other traces.
-        match was {
-            Some(w) => self.rows.write(ops, dir, &[(row(w), -1), (row(p), 1)])?,
-            None => self.rows.write(ops, dir, &[(row(p), 1)])?,
-        }
-        Ok((id, true))
+        Ok(names)
     }
 
-    /// How many it holds, the ones housed since the last commit among them.
+    /// `house_all` of one place.
+    pub fn house(&mut self, ops: &Runner, dir: &mut Directory, p: Placed) -> Result<BlobId, String> {
+        Ok(self.house_all(ops, dir, &[p])?[0])
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// How many it holds, the ones housed since the last commit among them (a test's reading).
     pub fn len(&self, dir: &Directory) -> Result<usize, String> {
         let n = self.rows.reading(dir, self.rows.head(), |s| s.live_ids().count())?;
         Ok((n as i64 + self.rows.written_diff(dir)?) as usize)
@@ -610,11 +626,10 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn parsed(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, slab: BlockId, g: BlobId, src: Placed, tape: crate::answer::Parsed) -> Result<DocIds, String> {
         let t = parsed_tape(dir, slab, src, tape)?;
-        let (source, _) = blobs.house(ops, dir, src)?;
+        let [source, tape] = blobs.house_all(ops, dir, &[src, t])?[..] else { unreachable!("two names") };
         if source != g {
             return Err(format!("its bytes are {source:?}, the observer's digest {g:?}"));
         }
-        let (tape, _) = blobs.house(ops, dir, t)?;
         let ids = DocIds { source, tape };
         self.put_object(ops, dir, blobs, ids)?;
         Ok(ids)
@@ -656,8 +671,7 @@ impl World {
         let (s, t) = (put(src)?, put(tape)?);
         drop(b);
         dir.seal(block)?;
-        let (source, _) = blobs.house(ops, dir, s)?;
-        let (tape, _) = blobs.house(ops, dir, t)?;
+        let [source, tape] = blobs.house_all(ops, dir, &[s, t])?[..] else { unreachable!("two names") };
         self.asked.loads += 1;
         Ok(DocIds { source, tape })
     }
@@ -778,8 +792,7 @@ pub fn doc_of(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, src: &str
     let tape = parse_sources(ops, dir, block, &[(at, src.len())])?.pop().expect("one");
     dir.seal(block)?;
     let t = parsed_tape(dir, block, s, tape)?;
-    let (source, _) = blobs.house(ops, dir, s)?;
-    let (tape, _) = blobs.house(ops, dir, t)?;
+    let [source, tape] = blobs.house_all(ops, dir, &[s, t])?[..] else { unreachable!("two names") };
     blobs.commit(ops, dir)?;
     Ok(DocIds { source, tape })
 }
@@ -851,7 +864,9 @@ impl rerail_blocks::blob::Blobs for BlobRows {
     }
 
     fn house(&mut self, ops: &Runner, dir: &mut Directory, bytes: Placed) -> Result<(BlobId, bool), String> {
-        BlobRows::house(self, ops, dir, bytes)
+        let id = BlobRows::house(self, ops, dir, bytes)?;
+        // New when its row names these bytes' place (bytes housed before keep their row).
+        Ok((id, BlobRows::get(self, dir, &id)?.is_some_and(|p| p == bytes)))
     }
 }
 

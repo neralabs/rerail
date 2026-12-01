@@ -21,6 +21,10 @@ pub enum Tag {
     Leaves,
     /// A trace's keyed rows the host gives a run (`Trace::give`): their change is `replace_rows`'.
     Given,
+    /// The blobs a run houses, where they lie: `(block, at, len)` rows (`house`, B4).
+    Places,
+    /// The directory's live blocks, in id order: `(block)` rows (`forget_dead`'s anti step, B4).
+    Live,
 }
 
 /// One relation of a plan: its shape and its rows, each with its sign.

@@ -88,7 +88,10 @@ pub fn intern_at(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms:
         dir.flush_for("house", &[id])?;
         dir.freeze(id)?;
         let len = dir.sealed_len(id).ok_or("intern's symbols block: its operation said no length")?;
-        blobs.house(ops, dir, Placed { block: id, at: BODY_AT, len })
+        let s = blobs.house(ops, dir, Placed { block: id, at: BODY_AT, len })?;
+        // New when its row names this block (a symbols block of the same bytes before it keeps its row).
+        let new = blobs.get(dir, &s)?.is_some_and(|p| p.block == id);
+        Ok::<_, String>((s, new))
     })();
     match made {
         Ok((s, new)) => {

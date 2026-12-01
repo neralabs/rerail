@@ -31,13 +31,14 @@
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
 // A check's reading of facts allocates its rows (`trace::facts_of`): with `facts` only, never in a kernel's code.
-#[cfg(feature = "facts")]
+#[cfg(any(test, feature = "facts"))]
 extern crate alloc;
 use rerail_blocks::gens::Table;
 use rerail_blocks::block::Block;
 use rerail_blocks::region::BlockPin;
 
 pub mod cache;
+pub mod house;
 pub mod drop;
 pub mod intern;
 pub mod k0;

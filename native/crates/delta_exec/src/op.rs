@@ -401,11 +401,12 @@ pub(crate) fn like_slot(sig: &Signature, slot: &str) -> Option<(usize, &'static 
 }
 
 /// A shape an operation fixes for a runs slot, by its name in a `RUNS` row: `kform K`, the K-form relation `K`'s
-/// (`kform::shape`); `asks`, an operator's asks' (`contract::asks_shape`).
+/// (`kform::shape`); `asks`, an operator's asks' (`contract::asks_shape`); `blobs`, the blobs' rows' (`files::blobs_shape`).
 pub fn fixed_shape(name: &str) -> Option<rerail_blocks::layer::ShapeW> {
     let shape = match name.split_once(' ') {
         Some(("kform", k)) => crate::kform::shape(k.parse().ok()?),
         None if name == "asks" => crate::contract::asks_shape(),
+        None if name == "blobs" => crate::files::blobs_shape(),
         _ => return None,
     };
     shape.encode().ok()
@@ -949,6 +950,7 @@ impl Runner {
         crate::k0::register(&mut reg)?;
         crate::drop::register(&mut reg)?;
         crate::semi::register(&mut reg)?;
+        crate::house::register(&mut reg)?;
         crate::refs::register(&mut reg)?;
         Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
     }

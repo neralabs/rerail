@@ -17,11 +17,11 @@ use crate::op::Case;
 use rerail_blocks::bistate::{Bistate, ColumnIndex, Read, RowId};
 use rerail_blocks::layer::MAX_COLS;
 use rerail_blocks::block::kind;
-use rerail_blocks::gens::{BODY_AT, Table, word};
+use rerail_blocks::gens::{BODY_AT, Table};
 use rerail_blocks::layer::{Layer, NONE, Runs, Shape, ShapeW, layer_room, runs_bytes};
 use rerail_blocks::relation::View;
 use rerail_delta_twins::Params;
-use rerail_delta_twins::trace::{CONTROL_BYTES, ConsolidateP, MergeP, due, out_bytes, refused, scratch_bytes};
+use rerail_delta_twins::trace::{CONTROL_BYTES, ConsolidateP, HEAD_BELOW, HEAD_MADE, HEAD_MERGED, MergeP, due, due_below, head_word, out_bytes, refused, scratch_bytes};
 
 const fn ph(name: &'static str, found: Found, unit: Unit, inside: Inside, across: Across, output: Output, bounds: &'static [Bound]) -> Phase {
     Phase { name, found, unit, inside, across, output, bounds }
@@ -124,13 +124,14 @@ pub static CONSOLIDATE: Signature = Signature::of(
     facts_of,
 );
 
-/// `merge`: read facts (the newest layer merged; older ones by reference) · write facts · scratch.
+/// `merge`: read facts (the newest layer merged; older ones by reference) · write facts · scratch · rw control
+/// (gated: the commit's, its due words read, its head word written; else its own, the range due over the merged layer).
 pub static MERGE: Signature = Signature::of(
     &crate::op::interfaces::MERGE,
     ParamsLayout::of::<MergeP>(),
     &PIPELINE,
     ALONG,
-    facts_of,
+    rerail_delta_twins::trace::merge_facts_of,
 );
 
 /// A layer's facts by meaning (F1): the twins crate's (AD-003 C2), beside the operations that write them.
@@ -143,6 +144,7 @@ fn refusal_of(code: u64) -> &'static str {
         2 => "a row gone is not live in the trace",
         3 => "a row added is already live in the trace",
         4 => "a key is live at two levels (0364: a rewrite kills the old level's row)",
+        5 => "the run's δ outgrew its runs block: rerun at the room its writers needed",
         _ => "an unknown refusal",
     }
 }
@@ -200,16 +202,29 @@ pub struct Trace {
     /// state's row of its key (`None`: taken out), by the key's leading columns: their change is `replace_rows`', at
     /// the commit (`given_runs`).
     given: Vec<(Vec<i64>, Option<Row>)>,
-    /// The layer a commit made whose check found its change empty (B1: a commit of nothing), once its launch is done.
-    empty: std::rc::Rc<std::cell::Cell<Option<BlockId>>>,
     /// The row each key was last given and committed (`give`): a key given the same row again gives nothing (the
     /// host's own record of its own rows). Cleared by any commit of rows not given.
     gave: std::collections::HashMap<Vec<i64>, Option<Row>>,
     /// Whether the runs being committed are given rows' (`given_runs`).
     from_given: Option<Vec<(Vec<i64>, Option<Row>)>>,
-    /// The newest layers due to merge after a commit (`due_to_merge`), with the layer it made: the commit's check's,
-    /// once its launch is done (AD-002).
-    due: std::rc::Rc<std::cell::Cell<Option<(BlockId, u64)>>>,
+    /// The pairs claimed in its open runs at most (`write`'s and `room_for`'s), and their room: the host's own
+    /// record, no read.
+    claimed: usize,
+    cap: usize,
+    /// Each chain layer's rows' bound, as the host made it (its runs' room; a merge's, the merged ones').
+    rows: Vec<usize>,
+    /// The last commit, until its answer is taken (`settle`).
+    pending: Option<Pending>,
+}
+
+/// A commit whose layer is the head until its answer is read (AD-003 B2): the head before it (held: an empty change
+/// leaves the state there), the layer it made, its control (the head word its launches wrote) and the gated merge
+/// queued after it.
+struct Pending {
+    was: Option<BlockId>,
+    made: BlockId,
+    control: BlockId,
+    merged: Option<BlockId>,
 }
 
 /// The room a trace's open runs first have (`Trace::write`); past it, what is open is committed and the next runs
@@ -219,7 +234,7 @@ const FIRST_WRITTEN: usize = 64;
 impl Trace {
     /// An empty trace of `shape`; refused when the shape cannot be stored (P§11.2's grouping, what is not built).
     pub fn new(shape: &Shape) -> Result<Trace, String> {
-        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, given: Vec::new(), empty: Default::default(), gave: Default::default(), from_given: None, due: Default::default() })
+        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), gave: Default::default(), from_given: None, rows: Vec::new(), pending: None })
     }
 
     /// A kept trace (`Placement::KeptFile`) opened from its blocks' folder (`Directory::open_kept`): its head the
@@ -231,7 +246,7 @@ impl Trace {
         }
         match dir.unreferred()[..] {
             [] => {}
-            [h] => (t.head, t.chain, t.from_empty) = (Some(h), vec![h], false),
+            [h] => (t.head, t.chain, t.rows, t.from_empty) = (Some(h), vec![h], vec![0], false),
             ref many => return Err(format!("a kept folder of one trace has one head, not {many:?}")),
         }
         Ok(t)
@@ -241,7 +256,7 @@ impl Trace {
     /// resumed at the committed state `head` a kept run left (`None`: empty): a constructor, as `open_kept` is.
     pub fn resumed(mut self, place: u32, head: Option<BlockId>) -> Trace {
         self.shape.placement = place;
-        Trace { head, chain: head.into_iter().collect(), from_empty: head.is_none(), gave: Default::default(), from_given: None, ..self }
+        Trace { head, chain: head.into_iter().collect(), rows: head.map(|_| 0).into_iter().collect(), from_empty: head.is_none(), gave: Default::default(), from_given: None, pending: None, ..self }
     }
 
     /// The trace with roll-up policy `roll`.
@@ -294,9 +309,14 @@ impl Trace {
     }
 
     /// Commits each trace's runs as its new layer (`commit`), every one's `consolidate` in one launch (`run_wide`), the
-    /// traces' layers independent; then each one's roll-up. Refused, every head as it was, when a runs block
-    /// overflowed or `consolidate` refused a change; every runs block is let go.
+    /// traces' layers independent; then, for each geometric trace, a `merge` queued after it, gated on the range its
+    /// `consolidate` found due (AD-003 B2: the roll-up is decided on the device, and nothing waits for it). The new
+    /// layer is the head until the commit's answer says which layer the state is at (`settle`). Refused, every head as
+    /// it was, when a runs block overflowed or `consolidate` refused a change; every runs block is let go.
     pub fn commit_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<(), String> {
+        for (t, _) in items.iter_mut() {
+            t.settle(dir)?;
+        }
         // A runs block nothing began holds no pair (AD-003 A4: its first writer begins it; the directory's record, no
         // read): its trace's commit is the identity, and nothing is launched for it.
         let mut live: Vec<(&mut Trace, BlockId)> = Vec::with_capacity(items.len()); // copy: not block data (the traces committed)
@@ -312,19 +332,8 @@ impl Trace {
         }
         let items = &mut live[..];
         // Each runs block's room, its pairs' bound, as its maker noted it (`open_runs`): the new layer is made from it,
-        // and nothing is read (AD-002). A runs block that outgrew its room is the commit's check's to refuse.
+        // and nothing is read (AD-002). A runs block that outgrew its room is `consolidate`'s to refuse.
         let sizes: Vec<usize> = items.iter().map(|(_, r)| dir.noted(*r)).collect(); // copy: not block data (each runs block's room)
-        // Whether a roll-up may be due after the commit (`due_to_merge`: twice the new layer's rows past the rows of
-        // the layer below it). The new layer's rows are at most its runs' room, and a frozen head's rows are its own
-        // header's, read with no wait: under that bound no roll-up is due, and the commit's check waits for the batch.
-        // Past it, the check runs once the launch is done (a host point), and the roll-up follows, as on the CPU.
-        let may_roll = items.iter().zip(&sizes).any(|((t, _), &n)| {
-            t.roll == RollUp::Geometric
-                && t.head.is_some_and(|h| {
-                    let rows = dir.is_frozen(h).then(|| dir.block(h)).flatten().and_then(|b| Layer::new(b.bytes(0, b.used())).ok().map(|l| u64::from(l.head.added) + u64::from(l.head.ngone)));
-                    rows.is_none_or(|rows| 2 * n as u64 > rows)
-                })
-        });
         // Each trace's launch: its runs, the new layer's block over its head, control, and the scratch slot.
         let mut slots: Vec<[BlockId; 4]> = Vec::with_capacity(items.len()); // copy: not block data (the launches' slots)
         let mut params: Vec<[u8; ConsolidateP::SIZE]> = Vec::with_capacity(items.len()); // copy: not block data (the launches' params)
@@ -354,96 +363,151 @@ impl Trace {
             }
             dir.account("consolidate", "rows in", false, n as u64, 0);
         }
-        // Each launch's check, once it is done (AD-002): its runs' overflow, its refusal, and its roll-up due, which the
-        // trace takes at its next commit. A launch the device refused (`DELTA_REFUSED`) says why in its control too.
-        let mut checked = Ok(());
-        for ((t, _), s) in items.iter().zip(&slots) {
-            let (runs, control, out) = (s[0], s[2], s[1]);
-            let held = [dir.block(runs), dir.block(control)];
-            let due_cell = std::rc::Rc::clone(&t.due);
-            let empty_cell = std::rc::Rc::clone(&t.empty);
-            let check: crate::dir::Check = Box::new(move |dir: &Directory| {
-                let _held = held;
-                let (n, needed) = {
-                    let l = dir.read("commit", &[runs])?;
-                    let r = Runs::new(l.block(0));
-                    (r.len(), r.needed())
-                };
-                if needed > 0 {
-                    return Err(format!("the run's δ outgrew its runs block by {needed} pairs: rerun at {}", n + needed));
-                }
-                let l = dir.read("commit", &[control])?;
-                match refused(l.block(0)) {
-                    0 => {
-                        due_cell.set(Some((out, due(l.block(0)))));
-                        // An empty change is a commit of nothing (B1): its control's counts, added and gone, say so.
-                        let (added, gone) = (word::<u64>(l.block(0), BODY_AT + 24), word::<u64>(l.block(0), BODY_AT + 32));
-                        if added + gone == 0 {
-                            empty_cell.set(Some(out));
-                        }
-                        Ok(())
-                    }
-                    code => Err(format!("consolidate refused the run's change: {}", refusal_of(code))),
-                }
-            });
-            checked = match &run {
-                Ok(()) if may_roll => check(dir),
-                Ok(()) => dir.check_after(check),
-                // Refused on the device: its control's reason, if it wrote one.
-                Err(e) => match check(dir) {
-                    Err(why) if why.starts_with("consolidate refused") || why.contains("outgrew") => Err(why),
-                    _ => Err(e.clone()),
-                },
-            };
-            if checked.is_err() {
-                break;
+        // Each geometric trace's merge, queued after its commit and gated on its control's due words: its room the
+        // most the merged rows can be, the new layer's and every layer's below it (the host's own record).
+        let mut merges: Vec<Option<[BlockId; 4]>> = vec![None; slots.len()]; // copy: not block data (the merges' slots)
+        let merged = run.and_then(|()| {
+            for s in &slots {
+                dir.freeze(s[1])?;
             }
-        }
+            let mut mparams: Vec<[u8; MergeP::SIZE]> = Vec::new(); // copy: not block data (the merges' params)
+            for (i, ((t, _), s)) in items.iter().zip(&slots).enumerate() {
+                if t.roll != RollUp::Geometric || t.head.is_none() {
+                    continue;
+                }
+                let rows = sizes[i] + t.rows_below(dir);
+                let out = dir.make_placed(t.shape.placement, kind::FACTS, out_bytes(rows), layer_room(&t.shape, rows))?;
+                merges[i] = Some([s[1], out, scratch_slot(dir, rows), s[2]]);
+                let mut p = [0u8; MergeP::SIZE];
+                MergeP { head: s[1].0, count: 0, below: NONE, below_at: BODY_AT as u32, gate: 1 }.write(&mut p);
+                mparams.push(p);
+            }
+            let wide: Vec<(&[BlockId], &[u8])> = merges.iter().flatten().zip(&mparams).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+            if wide.is_empty() {
+                return Ok(());
+            }
+            ops.run_wide(dir, &MERGE, &wide, tiling)
+        });
+        // Refused: its control's reason, where the launch wrote one (the error's own read: its runs' overflow).
+        let why = merged.as_ref().err().and_then(|_| {
+            slots.iter().find_map(|s| {
+                let code = refused(dir.read("a refused commit's control", &[s[2]]).ok()?.block(0));
+                if code == rerail_delta_twins::trace::REFUSED_OUTGREW {
+                    let l = dir.read("a refused commit's runs", &[s[0]]).ok()?;
+                    let r = Runs::new(l.block(0));
+                    return Some(format!("the run's δ outgrew its runs block by {} pairs: rerun at {}", r.needed(), r.len() + r.needed()));
+                }
+                (code != 0).then(|| format!("consolidate refused the run's change: {}", refusal_of(code)))
+            })
+        });
         for s in &slots {
-            for &b in &[s[0], s[2], s[3]] {
+            for &b in &[s[0], s[3]] {
                 dir.release(b);
             }
+        }
+        for m in merges.iter().flatten() {
+            dir.release(m[2]);
         }
         // A runs block whose launch was never made.
         for (_, r) in items.iter().skip(slots.len()) {
             dir.release(*r);
         }
-        if let Err(e) = run.and(checked) {
-            slots.iter().for_each(|s| dir.release(s[1]));
-            return Err(e);
+        if let Err(e) = merged {
+            for s in &slots {
+                dir.release(s[1]);
+                dir.release(s[2]);
+            }
+            merges.iter().flatten().for_each(|m| dir.release(m[1]));
+            return Err(why.unwrap_or(e));
         }
-        for ((t, _), s) in items.iter_mut().zip(&slots) {
-            let out = s[1];
+        for (((t, _), s), (m, &n)) in items.iter_mut().zip(&slots).zip(merges.iter().zip(&sizes)) {
             // Its record of the rows given: those committed now (whether they changed it or not); any other commit
             // changes rows the host did not give, and the record goes.
             match t.from_given.take() {
                 Some(g) => t.gave.extend(g),
                 None => t.gave.clear(),
             }
-            // Its check found the change empty: the trace stays where it was, and the layer goes.
-            if t.empty.get() == Some(out) {
-                t.empty.set(None);
-                t.due.set(None);
-                dir.release(out);
-                continue;
-            }
-            dir.freeze(out)?;
-            if let Some(h) = t.head {
-                dir.release(h);
-            }
-            t.head = Some(out);
-            t.chain.push(out);
-            // Its check run (no batch open, or a roll-up may be due) found its roll-up due: made at once.
-            if let Some((made, due)) = t.due.get()
-                && made == out
-                && t.roll == RollUp::Geometric
-            {
-                t.due.set(None);
-                if due >= 2 {
-                    t.roll_up(ops, dir, due as u32, tiling)?;
-                }
+            // The new layer is the head (the state after the commit, whichever layer the answer names); the head
+            // before is held until then (an empty change leaves the state there).
+            t.pending = Some(Pending { was: t.head, made: s[1], control: s[2], merged: m.map(|m| m[1]) });
+            t.head = Some(s[1]);
+            t.chain.push(s[1]);
+            t.rows.push(n);
+            // Its launches done (no batch open: the CPU's), its answer is taken now.
+            if !dir.waits(&[s[2]]) {
+                t.take_answer(dir)?;
             }
         }
+        Ok(())
+    }
+
+    /// The bound on the rows its state holds: `rows_below`'s.
+    pub fn bound(&self, dir: &Directory) -> usize {
+        self.rows_below(dir)
+    }
+
+    /// The bound on the rows of every layer below the head: the host's record of each it made, and the bytes the
+    /// directory holds below a resumed head (a row is at least 4 of them).
+    pub(crate) fn rows_below(&self, dir: &Directory) -> usize {
+        let below = match (self.from_empty, self.chain.first()) {
+            (false, Some(&b)) => dir.held_bytes(b) / 4,
+            _ => 0,
+        };
+        self.rows.iter().sum::<usize>() + below
+    }
+
+    /// The last commit's answer, taken after the commit's head was handed out (a run's `from`, its pins): the commit's
+    /// layer kept whatever the answer (it is the same state; a handed-out head is never let go under its holder), the
+    /// layer below and the merge's let go.
+    fn settle(&mut self, dir: &mut Directory) -> Result<(), String> {
+        if let Some(p) = self.pending.take() {
+            [p.was, p.merged, Some(p.control)].into_iter().flatten().for_each(|b| dir.release(b));
+        }
+        Ok(())
+    }
+
+    /// Takes the last commit's answer (AD-003 B2): its control's head word, which layer the trace's state is at: the
+    /// one below it (an empty change: the trace stays where it was, B1), the commit's own, or the merge's, which then
+    /// refers to the layer below the range it merged and is the head. Read once its launches are done (host point:
+    /// the run's answer), at the commit, before the head is handed out; while they are queued the commit's layer is
+    /// kept (the same state) and the merge's let go.
+    fn take_answer(&mut self, dir: &mut Directory) -> Result<(), String> {
+        let Some(p) = self.pending.take() else { return Ok(()) };
+        let release = |dir: &mut Directory, ids: &[Option<BlockId>]| ids.iter().flatten().for_each(|&b| dir.release(b));
+        if dir.waits(&[p.control]) {
+            release(dir, &[p.was, p.merged, Some(p.control)]);
+            return Ok(());
+        }
+        let (which, count, below) = {
+            let l = dir.read("the commit's answer", &[p.control])?; // host point: the run's answer (AD-003 B2)
+            (head_word(l.block(0)), due(l.block(0)) as usize, due_below(l.block(0)))
+        };
+        match which {
+            HEAD_BELOW => {
+                self.head = p.was;
+                self.chain.pop();
+                self.rows.pop();
+                release(dir, &[Some(p.made), p.merged]);
+            }
+            HEAD_MADE => release(dir, &[p.was, p.merged]),
+            HEAD_MERGED => {
+                let m = p.merged.ok_or("the commit's answer names a merge that was not queued")?;
+                if below != NONE {
+                    dir.refer(m, BlockId(below), BODY_AT)?;
+                }
+                dir.freeze(m)?;
+                release(dir, &[p.was, Some(p.made)]);
+                self.head = Some(m);
+                let keep = self.chain.len().saturating_sub(count);
+                let rows = self.rows[keep.min(self.rows.len())..].iter().sum();
+                self.chain.truncate(keep);
+                self.rows.truncate(keep);
+                self.chain.push(m);
+                self.rows.push(rows);
+            }
+            w => return Err(format!("the commit's answer: head word {w}")),
+        }
+        dir.release(p.control);
         Ok(())
     }
 
@@ -458,18 +522,21 @@ impl Trace {
                     (runs.len(), runs.head.cap as usize)
                 };
                 if len + pairs.len() <= cap {
+                    self.claimed = self.claimed.max(len) + pairs.len();
                     r
                 } else {
                     self.written = None;
                     self.commit(ops, dir, r, Tiling::WHOLE)?;
-                    let r = self.open(dir, (2 * cap).max(pairs.len()));
-                    self.written = Some(r);
+                    let cap = (2 * cap).max(pairs.len());
+                    let r = self.open(dir, cap);
+                    (self.written, self.claimed, self.cap) = (Some(r), pairs.len(), cap);
                     r
                 }
             }
             None => {
-                let r = self.open(dir, FIRST_WRITTEN.max(pairs.len()));
-                self.written = Some(r);
+                let cap = FIRST_WRITTEN.max(pairs.len());
+                let r = self.open(dir, cap);
+                (self.written, self.claimed, self.cap) = (Some(r), pairs.len(), cap);
                 r
             }
         };
@@ -580,7 +647,7 @@ impl Trace {
             let (_, section) = plan.section(k);
             let key = t.from_given.as_ref().expect("just given")[0].0.len();
             let mut p = [0u8; rerail_delta_twins::semi::ReplaceP::SIZE];
-            rerail_delta_twins::semi::ReplaceP { head: t.head.map_or(rerail_delta_twins::semi::NONE, |h| u64::from(h.0)), given_at: section as u64, arity: t.shape.arity() as u32, key: key as u32, whole: 0, pad: 0 }.write(&mut p);
+            rerail_delta_twins::semi::ReplaceP { head: t.head.map_or(rerail_delta_twins::semi::NONE, |h| u64::from(h.0)), given_at: section as u64, arity: t.shape.arity() as u32, key: key as u32, whole: 0, anti: 0 }.write(&mut p);
             slots.push([head, plan.block, runs]);
             params.push(p);
         }
@@ -598,7 +665,32 @@ impl Trace {
     /// Its open runs, taken (`None`: nothing written since the last commit): the caller commits them
     /// (`commit_wide`) or lets them go.
     pub fn take_written(&mut self) -> Option<BlockId> {
+        self.claimed = 0;
         self.written.take()
+    }
+
+    /// Its open runs with room for `n` more pairs an operation writes there (`house`, B4): by the host's bound of what
+    /// was claimed in them, nothing read. Past their room, what is open is committed and runs of twice the room
+    /// opened.
+    pub fn room_for(&mut self, ops: &Runner, dir: &mut Directory, n: usize) -> Result<BlockId, String> {
+        if let Some(r) = self.written {
+            let room = self.cap;
+            if self.claimed + n <= room {
+                self.claimed += n;
+                return Ok(r);
+            }
+            self.written = None;
+            self.claimed = 0;
+            self.commit(ops, dir, r, Tiling::WHOLE)?;
+            let cap = (2 * room).max(n);
+            let r = self.open(dir, cap);
+            (self.written, self.claimed, self.cap) = (Some(r), n, cap);
+            return Ok(r);
+        }
+        let cap = FIRST_WRITTEN.max(n);
+        let r = self.open(dir, cap);
+        (self.written, self.claimed, self.cap) = (Some(r), n, cap);
+        Ok(r)
     }
 
     /// The sum of the diffs its open runs hold: how many rows the run's writes add, net.
@@ -661,67 +753,91 @@ impl Trace {
     }
 
     /// Rolls the newest `count` layers up into one (`merge`), over the layer below them; the merged generations are let
-    /// go, and live on only while a reader holds them.
+    /// go, and live on only while a reader holds them. Its room is the host's record of the merged layers' rows, and
+    /// the layer below them its record of its chain (a resumed head's layers below it are not listed: refused).
     pub fn roll_up(&mut self, ops: &Runner, dir: &mut Directory, count: u32, tiling: Tiling) -> Result<BlockId, String> {
+        self.merge_newest(ops, dir, count, tiling).map(|(out, control)| {
+            dir.release(control);
+            out
+        })
+    }
+
+    /// `roll_up`, its control kept: the range due to merge over the merged layer, which a gated merge reads.
+    fn merge_newest(&mut self, ops: &Runner, dir: &mut Directory, count: u32, tiling: Tiling) -> Result<(BlockId, BlockId), String> {
+        self.settle(dir)?;
         let head = self.head.ok_or("a roll-up of an empty trace")?;
-        let (rows, below) = {
-            let l = dir.read("roll-up", &[head])?;
-            let table = l.table();
-            let (mut rows, mut id) = (0usize, Some(head.0));
-            for _ in 0..count {
-                let layer = Layer::new(table.block(id.ok_or("fewer layers than merged")?).expect("reached"))?;
-                rows += layer.n() + layer.kills().len();
-                id = layer.below().map(|(b, _)| b);
-            }
-            (rows, id)
+        let k = count as usize;
+        let keep = self.chain.len().checked_sub(k).ok_or_else(|| format!("a roll-up of {count} layers, of a chain of {} as the host made it", self.chain.len()))?;
+        let below = if keep > 0 {
+            Some(self.chain[keep - 1])
+        } else if self.from_empty {
+            None
+        } else {
+            return Err("a roll-up past a resumed head: its layers below are not the host's record".into());
         };
+        let rows: usize = self.rows[keep..].iter().sum();
         let out = dir.make_placed(self.shape.placement, kind::FACTS, out_bytes(rows), layer_room(&self.shape, rows))?;
         if let Some(b) = below {
-            dir.refer(out, BlockId(b), BODY_AT)?;
+            dir.refer(out, b, BODY_AT)?;
         }
         let scratch = scratch_slot(dir, rows);
+        let control = dir.make(kind::CONTROL, CONTROL_BYTES);
         let mut params = [0u8; MergeP::SIZE];
-        MergeP { head: head.0, count, below: below.unwrap_or(NONE), below_at: BODY_AT as u32 }.write(&mut params);
-        let run = ops.run(dir, &MERGE, &[head, out, scratch], &params, tiling);
+        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, gate: 0 }.write(&mut params);
+        let run = ops.run(dir, &MERGE, &[head, out, scratch, control], &params, tiling);
         // The validation mode: the rows and kills the merge took in (its phases' items count segments, not rows).
         if dir.validating() {
             dir.account("merge", "rows in", false, rows as u64, 0);
+            dir.account("merge", "rolled up", true, 1, 0);
         }
         dir.release(scratch);
         if let Err(e) = run {
             dir.release(out);
+            dir.release(control);
             return Err(e);
         }
         dir.freeze(out)?;
         dir.release(head);
         self.head = Some(out);
-        let keep = self.chain.len().saturating_sub(count as usize);
         self.chain.truncate(keep);
+        self.rows.truncate(keep);
         self.chain.push(out);
-        Ok(out)
+        self.rows.push(rows);
+        Ok((out, control))
     }
 
     /// A run's end, for a trace a run reads as a chain (`RollUp::Never` while it runs: the run's before, `since`, a
-    /// layer of it until its delta is read): the layers committed since `since` rolled up into one, then the geometric
-    /// policy (`due_to_merge`) over the layers below, as a commit under `RollUp::Geometric` does. The head.
+    /// layer of it until its delta is read): the layers committed since `since` rolled up into one, which decides the
+    /// geometric policy over the layers below as a commit's `consolidate` does, and a gated merge queued after it
+    /// (AD-003 B2: decided on the device, the head the answer's). The head.
     pub fn roll_up_run(&mut self, ops: &Runner, dir: &mut Directory, since: Option<BlockId>, tiling: Tiling) -> Result<Option<BlockId>, String> {
+        self.settle(dir)?;
         if self.head.is_none() {
             return Ok(None);
         }
         let count = self.layers_since(since)?;
-        if count >= 2 {
-            self.roll_up(ops, dir, count, tiling)?;
+        if count < 2 {
+            return Ok(self.head);
         }
-        let head = self.head.expect("rolled up");
-        let due = {
-            let l = dir.read("a run's roll-up", &[head])?;
-            let table = l.table();
-            let layer = Layer::new(table.block(head.0).expect("reached"))?;
-            let size = layer.n() as u64 + layer.kills().len() as u64;
-            rerail_delta_twins::trace::due_to_merge(&table, layer.below().map_or(NONE, |(b, _)| b), size)
-        };
-        if due >= 2 {
-            self.roll_up(ops, dir, due as u32, tiling)?;
+        let (made, control) = self.merge_newest(ops, dir, count, tiling)?;
+        let rows = self.rows_below(dir);
+        let out = dir.make_placed(self.shape.placement, kind::FACTS, out_bytes(rows), layer_room(&self.shape, rows))?;
+        let scratch = scratch_slot(dir, rows);
+        let mut params = [0u8; MergeP::SIZE];
+        MergeP { head: made.0, count: 0, below: NONE, below_at: BODY_AT as u32, gate: 1 }.write(&mut params);
+        let run = ops.run(dir, &MERGE, &[made, out, scratch, control], &params, tiling);
+        if dir.validating() {
+            dir.account("merge", "rolled up", true, 0, 0);
+        }
+        dir.release(scratch);
+        if let Err(e) = run {
+            dir.release(out);
+            dir.release(control);
+            return Err(e);
+        }
+        self.pending = Some(Pending { was: None, made, control, merged: Some(out) });
+        if !dir.waits(&[control]) {
+            self.take_answer(dir)?;
         }
         Ok(self.head)
     }
@@ -729,10 +845,14 @@ impl Trace {
     /// The trace emptied: its head let go (a cold run's outputs start from ∅, B§8). A trace has two states, the
     /// committed one and the run's open layer on it: this drops the committed one.
     pub fn clear(&mut self, dir: &mut Directory) {
+        if let Some(p) = self.pending.take() {
+            [p.was, p.merged, Some(p.control)].into_iter().flatten().for_each(|b| dir.release(b));
+        }
         if let Some(h) = self.head.take() {
             dir.release(h);
         }
         self.chain.clear();
+        self.rows.clear();
         self.from_empty = true;
         self.gave.clear();
     }
@@ -886,8 +1006,8 @@ pub fn merge_case<'r>(shape: &'r Shape, runs: &'r [Vec<(Vec<i64>, i32)>], count:
         }
         let scratch = scratch_slot(dir, total);
         let mut params = vec![0u8; MergeP::SIZE];
-        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
-        Case { slots: vec![head, out, scratch], params }
+        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, gate: 0 }.write(&mut params);
+        Case { slots: vec![head, out, scratch, dir.make(kind::CONTROL, CONTROL_BYTES)], params }
     }
 }
 
