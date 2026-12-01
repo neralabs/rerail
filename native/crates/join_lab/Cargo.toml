@@ -3,11 +3,11 @@ name = "rerail-join-lab"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The join lab (2026-11-27): a launch of the join program the engine captured (`join_capture`: its blocks, its own buffers' written pages, its addresses as two-part references), replayed apart from the engine through the join program's Rust (`rerail_ukl_rust::join_program::join_run`), timed and compared with what the engine's launch left."
+description = "The join lab (2026-11-27): a launch of the join program the engine captured (`join_capture`: its blocks, its own buffers' written pages, its addresses as two-part references), replayed apart from the engine on the device (`metal`), timed and compared with what the engine's launch left; its stage records named as parts and the classes generated from them."
 
 [features]
 # The tests' variant of the blocks it maps (one compile of each workspace crate: `check_dev_features`).
-test-hooks = ["rerail-blocks/test-hooks", "rerail-join-classes/test-hooks", "rerail-tape-format/test-hooks", "rerail-context/test-hooks", "rerail-device-metal?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-setfix?/test-hooks", "rerail-engine?/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-classes/test-hooks", "rerail-tape-format/test-hooks", "rerail-context/test-hooks", "rerail-device-metal?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-setfix?/test-hooks", "rerail-engine?/test-hooks", "rerail-ukl-rust/test-hooks"]
 # The `metal` engine (`src/metal.rs`): the program's kernel on the device, as the engine's launch chains it. Built on
 # a Mac with Metal (a farm host), as it links the engine's device code.
 metal = ["dep:rerail-device-metal", "dep:rerail-accel-gpu", "dep:rerail-device"]
@@ -16,7 +16,7 @@ metal = ["dep:rerail-device-metal", "dep:rerail-accel-gpu", "dep:rerail-device"]
 scalar = ["dep:rerail-engine", "dep:rerail-setfix"]
 
 [dependencies]
-# The join program's Rust, run as the CPU device runs it.
+# The relations' sealed chunks' read (`lanes::col_sealed`), which `sealed` times.
 rerail-ukl-rust = { path = "../ukl_rust" }
 # A capture's blocks mapped back (`Block::map_file`), and reservations for its own buffers (`mem`).
 rerail-blocks = { path = "../blocks" }
@@ -30,7 +30,7 @@ rerail-reads = { path = "../reads" }
 rustc-hash = "=2.1.3"
 # The shapes' parts and their classes (`parts`), which `list` and the page name.
 rerail-join-shapes = { path = "../join_shapes" }
-# The classes (the design's §4 parts), set up from a capture's stage records and held to the program (`class`).
+# The classes' parts, named from a capture's stage records (`class::form_names`), which `generate` writes.
 rerail-join-classes = { path = "../join_classes" }
 # The run the binary holds, on a machine of its own (decision 0442): what the engine's parts it calls read their
 # shared values from (the `metal` engine's pipelines).

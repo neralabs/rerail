@@ -3972,6 +3972,8 @@ impl Lowerer {
         let located = given.iter().any(|(t, _)| matches!(self.tv(t), T::Var(v) if v == LOCATED));
         let mut given: Vec<(At, &str)> = given.to_vec();
         let mut every_chunk_doc = false;
+        // The node whose document locates the request (`docof`), where its context locates it by a node.
+        let mut node_doc: Option<String> = None;
         if located {
             // A value's demand reads only what its inputs are joined to: a demand may ask for more than the rule
             // reads, never less, and one connected context is one document's.
@@ -3997,15 +3999,24 @@ impl Lowerer {
                 L::Atom { rel, args, neg: false } => {
                     let decl = self.prog.columns_of(rel.as_str());
                     let doc = crate::code_rule_dsl::logic::front::document_column(&rel);
+                    // A document's key, or a node (`true`), whose document the request is keyed by (below).
                     args.iter().enumerate().find_map(|(c, a)| match self.tv(a) {
-                        T::Var(v) if Some(c) == doc || decl.as_ref().and_then(|d| d.get(c)).is_some_and(|(_, t)| t == "node") => Some(v),
+                        T::Var(v) if Some(c) == doc => Some((v, false)),
+                        T::Var(v) if decl.as_ref().and_then(|d| d.get(c)).is_some_and(|(_, t)| t == "node") => Some((v, true)),
                         _ => None,
                     })
                 }
                 _ => None,
             });
             match loc {
-                Some(v) => given[0] = (At::Var(v), "int"),
+                // A node's document, not the node: a node is numbered in its chunk and located only where a column
+                // says `node` (decision 0724 §9), so the request's file was read off a chunk-local number, another
+                // document's, and the chunk's rows went unattributed (`value_documents_are_memoised_…`).
+                Some((v, true)) => {
+                    given[0] = (At::Var(v.clone()), "int");
+                    node_doc = Some(v);
+                }
+                Some((v, false)) => given[0] = (At::Var(v), "int"),
                 None => {
                     given[0] = (At::Var("rr_demand_doc".into()), "int");
                     every_chunk_doc = true;
@@ -4039,7 +4050,7 @@ impl Lowerer {
         let ctx = ctx.transpose()?;
         self.uses.insert(req.to_owned());
         self.prog.declare_cols(req, given.iter().enumerate().map(|(i, (_, ty))| (format!("c{i}"), (*ty).to_owned())));
-        let args: Vec<Tm> = given
+        let mut args: Vec<Tm> = given
             .iter()
             .map(|(t, _)| match self.tv(t) {
                 T::Var(v) => self.var_tm(&v),
@@ -4047,9 +4058,16 @@ impl Lowerer {
                 _ => unreachable!("checked above"),
             })
             .collect();
+        if node_doc.is_some() {
+            args[0] = self.var_tm("rr_demand_at_doc");
+        }
         self.fixed_rule_with(req, &args, true, |me| {
             if let Some((rel, args)) = ctx {
                 me.emit_atom(&rel, args, false, false)?;
+            }
+            if let Some(n) = &node_doc {
+                let of = vec![me.var_tm(n), me.var_tm("rr_demand_at_doc")];
+                me.emit_atom("docof", of, false, false)?;
             }
             if every_chunk {
                 let doc = vec![me.var_tm("rr_demand_doc"), Tm::Wild, Tm::Wild];
@@ -6601,6 +6619,12 @@ pub const ENGINE_ANSWERS: [(&str, &str); 8] = [
 /// Every answer of a file and its request: the file system's (`FILE_SYSTEM`), the engine's others (`ENGINE_ANSWERS`),
 /// then each language's (`answerers`), one row an answer's relation. A request of several relations has a row for each.
 pub static WORLD: World = World;
+
+/// Whether `rel` is a request of `WORLD`'s (`load`'s, a lowering's `rr_file_req`, a language's), under a policy's prefix
+/// too: asked in the cross part's fixpoint (decision 0065 §2a), as core declares `load` `cross_file`.
+pub fn is_request(rel: &str) -> bool {
+    WORLD.iter().any(|&(_, q)| rel == q || rel.strip_suffix(q).is_some_and(|p| p.ends_with('_')))
+}
 
 /// `WORLD`'s rows. Made once the languages are installed, and not before: a process whose languages install after
 /// its first program is lowered (a test runner with no load hook, where the first store opened installs them) kept

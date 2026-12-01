@@ -153,6 +153,11 @@ pub unsafe extern "C" fn switch(from: *mut Ctx, to: *const Ctx) {
     )
 }
 
+/// Saves the running fiber's registers in `from` and runs the one `to` holds.
+///
+/// # Safety
+///
+/// `to` holds a fiber prepared (`prepare`) or switched away from, whose stack is live.
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 pub unsafe extern "C" fn switch(from: *mut Ctx, to: *const Ctx) {

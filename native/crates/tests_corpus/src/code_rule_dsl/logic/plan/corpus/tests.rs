@@ -861,11 +861,11 @@ fn a_header_edit_asks_again_only_for_the_units_that_read_it() {
     std::fs::write(&rule, r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys", "angle").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl entered(t: symbol, p: symbol) cross_file
 entered(t, p) :- c_pp_included(t, _, _, _, p, _).
 .decl uses(t: symbol, name: symbol, at: symbol) cross_file
@@ -1722,7 +1722,7 @@ fn modules_are_named_from_their_package_roots_and_relative_imports_of_any_depth_
         &rule,
         ".language python\n.scope include \"**/*.py\"\n#include \"python/names.rerail\"\n\
          .decl mods(p: symbol, m: symbol)\nmods(p, m) :- doc(_, p, m).\n\
-         .decl subs(q: symbol)\nsubs(q) :- subclass(q, \"shop.base.Base\").\n\
+         .decl subs(q: symbol)\nsubs(q) :- subclass(_, q, \"shop.base.Base\").\n\
          .decl syms(q: symbol)\nsyms(q) :- kind(k, \"call\"), field(k, \"function\", c), sym_of(c, q).\n\
          .decl open_names(x: symbol)\nopen_names(x) :- rotgt(_, x).\n\
          .output mods, subs, syms, open_names\n",
@@ -2692,10 +2692,11 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
 const STAGED_COUNT: &str = r#"
 .decl def(f: node, x: symbol)
 def(f, x) :- kind(f, "class_definition"), field(f, "name", i), text(i, x).
-.decl named(x: symbol, p: symbol)
-named(x, p) :- def(f, x), docof(f, d), doc(d, p, _).
+.decl named(d: doc, x: symbol, p: symbol)
+named(d, x, p) :- def(f, x), docof(f, d), doc(d, p, _).
+// Counted over every file, and read by each file's `known_at`: declared so (decision 0729 rule 4).
 .decl known(x: symbol) cross_file staged
-known(x) :- named(x, _), n = count : { named(x, _) }, n = 1.
+known(x) :- named(_, x, _), n = count : { named(_, x, _) }, n = 1.
 .decl known_at(i: node, x: symbol)
 known_at(i, x) :- def(f, x), field(f, "name", i), known(x).
 .output known_at
@@ -2744,6 +2745,65 @@ fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
     }
     assert_eq!(rows, first, "the rows of a run of memo hits are a full run's");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A staged program whose stage reads W's reference graph (`python/references.rerail`, W's Rust by default), with
+/// `call_of` below the stage and read by the program too.
+const STAGED_W: &str = r##".language python
+.scope include "**/*.py"
+#include "python/references.rerail"
+.decl call_of(c: node, d: doc, name: symbol)
+call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol) cross_file staged
+called(x) :- call_of(_, _, x), w_reference_edge(_, _, _).
+.decl site(c: node, x: symbol)
+site(c, x) :- call_of(c, _, x), called(x).
+.output site
+"##;
+
+/// `STAGED_W`'s run over a small package, with `env` set: its report and `site`'s rows.
+fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in idc_package() {
+        std::fs::create_dir_all(dir.join("ws").join(&path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join("ws").join(&path), text).unwrap();
+    }
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, STAGED_W).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    for (k, v) in env {
+        unsafe { std::env::set_var(k, v) };
+    }
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    for (k, _) in env {
+        unsafe { std::env::remove_var(k) };
+    }
+    let report = report.unwrap_or_else(|e| panic!("{e}"));
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("site").map(|r| r.shown()).unwrap_or_default();
+    rows.sort();
+    let _ = std::fs::remove_dir_all(&dir);
+    (report, rows)
+}
+
+/// Decision 0734 with W's reference graph in the stage: a run reading W's graph reads no memo hit (the graph needs
+/// every file's tape) but still writes its files' entries, so the program takes `call_of` from them, and the rows are
+/// those of the program deriving it again (`RERAIL_STAGE_SHARED=off`). Before, the stage wrote none, and the program
+/// derived every relation below the stage and built every document again (the dead-code program on `all`: 3 relations,
+/// 2,692 documents). A stage's relation the program does not take now fails the run.
+#[test]
+fn a_stage_reading_ws_graph_hands_its_relations_to_the_program() {
+    let (shared, rows) = staged_w_run("staged-w-shared", &[]);
+    assert!(shared.phase_runs.iter().any(|r| r.name.starts_with("staged_")), "the run is staged: {:?}", shared.phase_runs.iter().map(|r| &r.name).collect::<Vec<_>>());
+    assert_eq!(shared.stage_shared, 1, "the program takes call_of from the stage's entries");
+    assert!(!rows.is_empty(), "the program ran: {rows:?}");
+    let (apart, want) = staged_w_run("staged-w-apart", &[("RERAIL_STAGE_SHARED", "off")]);
+    assert_eq!(apart.stage_shared, 0);
+    assert_eq!(rows, want, "the same rows, call_of taken or derived again");
 }
 
 /// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the
@@ -2974,10 +3034,10 @@ fn a_files_entry_is_kept_under_its_own_imports_resolution() {
 fn a_files_entry_is_kept_under_the_stages_rows_it_reads() {
     // `defined` is the route of `used`'s cross-file read, declared (decision 0729 rule 4).
     const PROGRAM: &str = r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defined(d: doc, x: symbol) cross_file staged
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl used(n: node, p: symbol, x: symbol)
-used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d), doc(d, p, _).
+used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(_, x), docof(n, d), doc(d, p, _).
 .output used
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "g()\n"), ("c.py", "h()\n"), ("d.py", "def h():\n    pass\n")];
@@ -3022,20 +3082,20 @@ used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x
 #[test]
 fn a_probe_of_other_exports_alone_is_not_their_product() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
-.decl calls(y: symbol) cross_file staged
-calls(y) :- kind(n, "call"), field(n, "function", f), text(f, y).
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl calls(d: doc, y: symbol) cross_file staged
+calls(d, y) :- kind(n, "call"), field(n, "function", f), text(f, y), docof(n, d).
 .decl both(x: symbol, y: symbol) cross_file staged
-both(x, y) :- defs(x), calls(y), x != y.
+both(x, y) :- defs(_, x), calls(_, y), x != y.
 .decl used(n: node, x: symbol)
-used(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defs(x).
+used(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defs(_, x).
 .decl defined_called(n: node, y: symbol)
-defined_called(n, y) :- kind(n, "function_definition"), field(n, "name", i), text(i, y), calls(y).
+defined_called(n, y) :- kind(n, "function_definition"), field(n, "name", i), text(i, y), calls(_, y).
 .decl paired(n: node, x: symbol)
 paired(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), both(x, _).
 .decl pairs(x: symbol, y: symbol) cross_file
-pairs(x, y) :- defs(x), calls(y), both(x, y).
+pairs(x, y) :- defs(_, x), calls(_, y), both(x, y).
 .output used
 .output defined_called
 .output paired
@@ -3069,12 +3129,12 @@ pairs(x, y) :- defs(x), calls(y), both(x, y).
 #[test]
 fn a_probe_reads_no_cross_file_relation_its_files_rows_do_not_join() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl sup(x: symbol, y: symbol) cross_file staged
-sup(x, y) :- defs(x), defs(y), x != y.
+sup(x, y) :- defs(_, x), defs(_, y), x != y.
 .decl hit(n: node, c: symbol)
-hit(n, c) :- kind(n, "call"), sup(_, c), defs(c).
+hit(n, c) :- kind(n, "call"), sup(_, c), defs(_, c).
 .output hit
 "#;
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-cross");
@@ -3103,12 +3163,12 @@ hit(n, c) :- kind(n, "call"), sup(_, c), defs(c).
 #[test]
 fn a_probe_is_not_keyed_by_a_relation_of_constants() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl hook(x: symbol)
 hook("a"). hook("c").
 .decl hooked(n: node, x: symbol)
-hooked(n, x) :- kind(n, "call"), hook(x), defs(x).
+hooked(n, x) :- kind(n, "call"), hook(x), defs(_, x).
 .output hooked
 "#;
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-constants");
@@ -3137,12 +3197,12 @@ hooked(n, x) :- kind(n, "call"), hook(x), defs(x).
 #[test]
 fn a_probe_is_keyed_by_the_columns_its_files_rows_fix() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defs(d: doc, x: symbol)
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl link(x: symbol, y: symbol) cross_file staged
-link(x, y) :- defs(x), defs(y), x != y.
+link(x, y) :- defs(_, x), defs(_, y), x != y.
 .decl both(x: symbol, y: symbol) cross_file staged
-both(x, y) :- defs(x), defs(y).
+both(x, y) :- defs(_, x), defs(_, y).
 .decl hit(n: node, y: symbol)
 hit(n, y) :- kind(n, "call"), field(n, "function", f), text(f, x), link(x, y), both(x, y).
 .output hit
@@ -3175,10 +3235,10 @@ fn an_existence_read_is_staged_as_a_relation_of_names() {
     const PROGRAM: &str = r#"
 .decl def(n: node, x: symbol)
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
-.decl def_named(x: symbol) cross_file staged
-def_named(x) :- def(_, x).
+.decl def_named(d: doc, x: symbol) cross_file staged
+def_named(d, x) :- def(n, x), docof(n, d).
 .decl called(n: node, p: symbol, x: symbol)
-called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_named(x), docof(n, d), doc(d, p, _).
+called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_named(_, x), docof(n, d), doc(d, p, _).
 .output called
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "g()\n"), ("c.py", "h()\n"), ("d.py", "def h():\n    pass\n")];
@@ -3218,7 +3278,7 @@ called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_nam
 }
 
 /// Decision 0729 rule 4 in a stage: a relation declared `cross_file staged` whose rule reads one document's facts and
-/// no cross-file relation (`reported(p, x) :- site(d, x), doc(d, p, _)`, eager-resolve's `er_reported_payload`) runs
+/// no cross-file relation (`reported(d, p, x) :- site(d, x), doc(d, p, _)`, eager-resolve's `er_reported_payload`) runs
 /// per document in its stage, as a `staged` one's rule does (`rr::document_rules`), its export every file's rows. Its
 /// stage keeping the declaration put the rule in the stage's cross part, refused for its read of `doc` (0727).
 #[test]
@@ -3226,10 +3286,10 @@ fn a_cross_file_staged_relation_over_one_documents_facts_runs_per_document_in_it
     const PROGRAM: &str = r#"
 .decl site(d: doc, x: symbol)
 site(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d).
-.decl reported(p: symbol, x: symbol) cross_file staged
-reported(p, x) :- site(d, x), doc(d, p, _).
+.decl reported(d: doc, p: symbol, x: symbol) cross_file staged
+reported(d, p, x) :- site(d, x), doc(d, p, _).
 .decl unreported(n: node, p: symbol, x: symbol)
-unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !reported(_, x), docof(n, d), doc(d, p, _).
+unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !reported(_, _, x), docof(n, d), doc(d, p, _).
 .output unreported
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "f()\n"), ("c.py", "def g():\n    pass\n")];
@@ -3245,14 +3305,14 @@ unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text
 #[test]
 fn a_staged_relation_over_a_files_reads_of_another_is_made_by_a_later_stage() {
     const PROGRAM: &str = r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defined(d: doc, x: symbol) cross_file staged
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl call_of(d: doc, x: symbol)
-call_of(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d).
-.decl called(x: symbol) cross_file staged
-called(x) :- call_of(_, x).
+call_of(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(_, x), docof(n, d).
+.decl called(d: doc, x: symbol) cross_file staged
+called(d, x) :- call_of(d, x).
 .decl dead(n: node, p: symbol, x: symbol)
-dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !called(x), docof(n, d), doc(d, p, _).
+dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !called(_, x), docof(n, d), doc(d, p, _).
 .output dead
 "#;
     let files = [("a.py", "def f():\n    pass\n\ndef g():\n    pass\n"), ("b.py", "f()\nh()\n")];
@@ -3686,12 +3746,12 @@ const PY_CLASSES_OLD: &str = r#"
 .decl old_anc(p: symbol, q: symbol, b: symbol) cross_file
 .decl class_at(d: doc, p: symbol, q: symbol)
 class_at(d, p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
-.decl class_name(q: symbol) staged
-class_name(q) :- class_def(_, q).
-old_anc(p, q, b) :- class_at(_, p, q), subclass(q, b).
+.decl class_name(d: doc, q: symbol) staged
+class_name(d, q) :- class_def(c, q), docof(c, d).
+old_anc(p, q, b) :- class_at(_, p, q), subclass(_, q, b).
 .output old_anc
 .decl old_lib(p: symbol, q: symbol, b: symbol) cross_file
-old_lib(p, q, b) :- class_at(_, p, q), subclass(q, b), !class_name(b).
+old_lib(p, q, b) :- class_at(_, p, q), subclass(_, q, b), !class_name(_, b).
 .output old_lib
 "#;
 
@@ -4060,14 +4120,14 @@ def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 def_at(x, d) :- def(n, x), docof(n, d).
 // An option's item that names a definition of any file (by its name: no node crosses, decision 0677), read by a
 // per-file rule: a relation of names, staged (decision 0729 rule 4).
-.decl dec_named(o: symbol) cross_file staged
-dec_named(o) :- option_item(o, _, q), def_at(q, _).
+.decl dec_named(d: doc, o: symbol) cross_file staged
+dec_named(d, o) :- option_item(o, _, q), def_at(q, d).
 .decl ver(v: symbol)
 ver(v) :- env("demo.version", v).
 ver(v) :- !env("demo.version", _), env("demo.venv", e), f = cat(e, "/demo.cfg"), file_line(f, _, v).
 ver("3.13") :- !env("demo.version", _), !env("demo.venv", _).
 .decl shown(p: symbol, x: symbol)
-shown(p, x) :- def(n, x), !dec_named("ignore"), ver("3.13"), docof(n, d), doc(d, p, _).
+shown(p, x) :- def(n, x), !dec_named(_, "ignore"), ver("3.13"), docof(n, d), doc(d, p, _).
 .output shown
 .decl flagged(n: node)
 flagged(n) :- def(n, x), option(cat(x, "-on"), _).
@@ -4152,14 +4212,14 @@ root(n) :- kind(n, "function_definition"), package_field(".", "type", "module").
 none(n) :- kind(n, "function_definition").
 .output none
 .decl tsx_names__target_at(p: symbol, s: symbol, t: symbol)
-.decl tsx_names__module(m: symbol)
+.decl tsx_names__module(m: symbol, d: doc)
 .decl tgt(d: number, s: symbol, t: symbol)
 tgt(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
 .decl resolved(n: node, t: symbol)
-resolved(n, t) :- kind(n, "identifier"), text(n, s), docof(n, d), tgt(d, s, t), tsx_names__module(t).
+resolved(n, t) :- kind(n, "identifier"), text(n, s), docof(n, d), tgt(d, s, t), tsx_names__module(t, _).
 .output resolved
 .decl other(n: node, t: symbol)
-other(n, t) :- kind(n, "identifier"), text(n, t), tsx_names__module(t).
+other(n, t) :- kind(n, "identifier"), text(n, t), tsx_names__module(t, _).
 .output other
 "#).unwrap();
     let v = crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap();
@@ -4217,11 +4277,11 @@ fn a_files_programs_are_kept_with_its_tape() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A place relation read where a chunk's tape values are admitted, on the CPU (the host's join programs): `line` is
+/// A place relation read where a chunk's tape values are admitted, on the CPU (setfix): `line` is
 /// the `Loc` view's rows then `Extra`'s spans' (a match's, `places::Places`), and a string annotation's tree is a value
 /// whose rows the chunk layers over it (`values::Layered`). The layered view kept the placed view's kind with the
-/// values' directory, which the program read as a `PlacedDir`: its directory pointer was the directory's offset in its
-/// block, and the run faulted (the 57 data-layer rules over 50 files, every cold run). The lines of the annotation's
+/// values' directory, which the host's join program read as a `PlacedDir`: its directory pointer was the directory's
+/// offset in its block, and the run faulted (the 57 data-layer rules over 50 files, every cold run). The lines of the annotation's
 /// tree's nodes, the host file's names and the match are each read.
 #[test]
 fn a_place_relation_with_spans_and_tape_values_is_read_on_the_cpu() {
@@ -4631,12 +4691,12 @@ fn a_host_reading_a_contexts_export_runs_on_every_reading_path() {
 fn a_staged_relation_over_a_guests_code_asks_for_the_guest() {
     let program = "\
 .language python
-.decl quoted_root(r: node)
-quoted_root(r) :- string_annotation(s), parsed(s, \"annotation\", r).
-.decl inner(x: symbol) cross_file staged
-inner(x) :- quoted_root(r), within(n, r), kind(n, \"identifier\"), place_text(n, x).
+.decl quoted_root(s: node, r: node)
+quoted_root(s, r) :- string_annotation(s), parsed(s, \"annotation\", r).
+.decl inner(d: doc, x: symbol) cross_file staged
+inner(d, x) :- quoted_root(s, r), within(n, r), kind(n, \"identifier\"), place_text(n, x), docof(s, d).
 .decl named(n: node, x: symbol)
-named(n, x) :- kind(n, \"string\"), inner(x).
+named(n, x) :- kind(n, \"string\"), inner(_, x).
 .output named
 ";
     let rows = printed_run("staged-guest", ("a.py", "x: \"List[int]\" = []\n"), program, "named");
@@ -4652,10 +4712,10 @@ fn a_staged_relation_over_a_contexts_export_asks_for_the_guest() {
     let program = "\
 .language python
 #include \"python/ast.rerail\"
-.decl inner(x: symbol) cross_file staged
-inner(x) :- ann_dotted(_, x).
+.decl inner(d: doc, x: symbol) cross_file staged
+inner(d, x) :- ann_dotted(s, x), docof(s, d).
 .decl named(n: node, x: symbol)
-named(n, x) :- kind(n, \"string\"), inner(x).
+named(n, x) :- kind(n, \"string\"), inner(_, x).
 .output named
 ";
     let rows = printed_run("staged-context", ("a.py", "x: \"List[int]\" = []\n"), program, "named");
@@ -5498,6 +5558,169 @@ fn idc_resolves_each_base_of_a_class_on_its_own() {
     pairs.sort();
     assert_eq!(pairs, [("impl.a::Sub".to_owned(), "impl.a::_Mixin".to_owned()), ("impl.a::Sub".to_owned(), "impl.base::Imported".to_owned())], "{got:?}");
     assert_ne!(got[0][2], got[1][2], "each base at its own ordinal: {got:?}");
+}
+
+/// The join rows a run's components made, from the frames file (`RERAIL_JOIN_FRAMES`, `forms::account`): each
+/// `rows <form> <component> made R walked W generic G` line's rows made and its generic joins' rows. A count of the
+/// run's join work that the machine's load and the build do not move.
+fn join_rows_of(frames: &std::path::Path) -> u64 {
+    std::fs::read_to_string(frames).unwrap_or_default().lines().filter(|l| l.starts_with("rows ")).map(join_rows_of_line).sum()
+}
+
+/// One `rows` line's rows made and generic joins' rows (`join_rows_of`).
+fn join_rows_of_line(l: &str) -> u64 {
+    let w: Vec<&str> = l.split(' ').collect();
+    let at = |k: &str| w.iter().position(|x| *x == k).and_then(|i| w.get(i + 1)).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    at("made") + at("generic")
+}
+
+/// `program` over `files` in a fresh store, its join rows counted (`join_rows_of`), with `env` set for the run; the
+/// outputs `shown`.
+fn counted_run(name: &str, files: &[(String, String)], program: &str, env: &[(&str, &str)], shown: &[&str]) -> (u64, Vec<Vec<Vec<String>>>) {
+    let (rows, got, _) = counted_run_report(name, files, program, env, shown);
+    (rows, got)
+}
+
+/// Each run's documents built from a kept tape and built by a parse (`Report::file_tapes`): the program's, then each
+/// phase's run (`sources`, the stage's, `phase_runs`) by name.
+fn documents_of(r: &super::Report) -> Vec<(String, usize, usize)> {
+    let one = |name: &str, r: &super::Report| (name.to_owned(), r.file_tapes.0, r.file_tapes.1);
+    std::iter::once(one("program", r)).chain(r.phase_runs.iter().map(|p| one(&p.name, &p.report))).collect()
+}
+
+/// `counted_run`, with the run's documents (`documents_of`).
+fn counted_run_report(name: &str, files: &[(String, String)], program: &str, env: &[(&str, &str)], shown: &[&str]) -> (u64, Vec<Vec<Vec<String>>>, Vec<(String, usize, usize)>) {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    let frames = dir.with_extension("frames");
+    let _ = std::fs::remove_file(&frames);
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    unsafe { std::env::set_var("RERAIL_JOIN_FRAMES", &frames) };
+    for (k, v) in env {
+        unsafe { std::env::set_var(k, v) };
+    }
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let out = dir.join("out");
+    let ran = super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 20);
+    let got = shown.iter().map(|rel| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default()).collect();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    for (k, _) in env {
+        unsafe { std::env::remove_var(k) };
+    }
+    let rows = join_rows_of(&frames);
+    // RERAIL_TEST_FRAMES_TOP=1: the run's largest join components, to find what a failed budget spent.
+    if std::env::var_os("RERAIL_TEST_FRAMES_TOP").is_some() {
+        let text = std::fs::read_to_string(&frames).unwrap_or_default();
+        let mut lines: Vec<&str> = text.lines().filter(|l| l.starts_with("rows ")).collect();
+        lines.sort_by_key(|l| std::cmp::Reverse(join_rows_of_line(l)));
+        eprintln!("FRAMES {name}:\n{}", lines.iter().take(12).copied().collect::<Vec<_>>().join("\n"));
+        let mut by: std::collections::BTreeMap<&str, u64> = Default::default();
+        for l in &lines { *by.entry(l.split(' ').nth(2).unwrap_or("")).or_default() += join_rows_of_line(l); }
+        eprintln!("COMPONENTS {name}: {by:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&frames);
+    let ran = ran.unwrap_or_else(|e| panic!("{e}"));
+    (rows, got, documents_of(&ran))
+}
+
+/// A small package for internal_dead_code: modules that import each other, classes with bases and methods, functions
+/// called across files and some called by none. Fixed, so its join rows are a fixed number.
+fn idc_package() -> Vec<(String, String)> {
+    let mut files = vec![("impl/__init__.py".to_owned(), String::new())];
+    for i in 0..6 {
+        let next = (i + 1) % 6;
+        let text = format!(
+            "from impl.m{next} import C{next}, f{next}\n\n\nclass _Mixin{i}:\n    def helper(self):\n        return 1\n\n\nclass C{i}(_Mixin{i}):\n    def run(self):\n        return f{next}() + self.helper()\n\n    def _unused(self):\n        pass\n\n\ndef f{i}():\n    return C{next}().run()\n\n\ndef _dead{i}():\n    return 0\n"
+        );
+        files.push((format!("impl/m{i}.py"), text));
+    }
+    files
+}
+
+/// The internal_dead_code program, on its prelude, as `idc_resolves_each_base_of_a_class_on_its_own` runs it.
+fn idc_program() -> String {
+    let programs = crate::source_tree::native().join("src/code_rule_dsl/logic/programs/data_layer");
+    let read = |name: &str| std::fs::read_to_string(programs.join(name)).unwrap();
+    let prelude = read("prelude.rerail")
+        .replace(".decl reference_edge(src: symbol, dst: symbol, via: symbol)\n", ".decl reference_edge(src: symbol, dst: symbol, via: symbol) cross_file\n")
+        .replace(".input reference_def, reference_edge\n", "reference_def(n, s) :- kind(n, \"\\u0000\"), text(n, s).\nreference_edge(s, s, s) :- reference_at(_, _, s).\n");
+    format!("{prelude}\n{}\n", read("internal_dead_code.rerail"))
+}
+
+/// The dead-code program's join work over a fixed package is held under a budget: a change that makes it derive more
+/// fails here, not on a cost run. The budget is the work measured when it was set (2026-11-30, 9485fdfaf6), and a
+/// change that lowers the work lowers it. What it caught, measured on this package before it was set: the per-name
+/// fork's `pn_path_module` (a row a node for each document's module, 812 G of 591 G on `all`) and the push of
+/// `flow0`'s join of `dead_traits` with itself into a run constant (20 M rows on `all`).
+#[test]
+fn the_dead_code_programs_join_work_is_within_its_budget() {
+    let budget_file = crate::source_tree::native().join("crates/tests_corpus/budgets/dead_code_join_rows.txt");
+    let text = std::fs::read_to_string(&budget_file).unwrap();
+    let budget: u64 = text.lines().find(|l| !l.starts_with('#') && !l.trim().is_empty()).and_then(|l| l.trim().parse().ok()).expect("a budget");
+    // The process loads its rule files once (phase 0, `bootstrap.rerail`): a first run pays it, the run measured not.
+    let _ = counted_run("idc-budget-warm", &idc_package(), &idc_program(), &[], &[]);
+    let (rows, got) = counted_run("idc-budget", &idc_package(), &idc_program(), &[], &["finding"]);
+    let dead: Vec<String> = got[0].iter().map(|r| r[1].trim_matches('"').to_owned()).collect();
+    assert!(dead.iter().any(|x| x == "impl.m0::_dead0"), "the program ran: {dead:?}");
+    eprintln!("JOIN_ROWS {rows}");
+    assert!(rows <= budget, "{rows} join rows over the budget of {budget} (tests_corpus/budgets/dead_code_join_rows.txt)");
+}
+
+/// A program with one staged relation, `called`, read by a per-file rule (`unused`, each file's functions no file
+/// calls): the stage derives `called` before the program (decisions 0709, 0727).
+const STAGED_PROGRAM: &str = r##"
+.decl fn_def(f: node, d: doc, name: symbol)
+fn_def(f, d, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
+.decl call_of(c: node, d: doc, name: symbol)
+call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
+.decl called(name: symbol) cross_file staged
+called(x) :- call_of(_, _, x).
+.decl unused(f: node)
+unused(f) :- fn_def(f, _, x), !called(x).
+.output unused
+"##;
+
+/// A staged run parses each file once (`sources`) and builds each document at most twice: in the stage, and in the
+/// program after it (`Report::file_tapes`, the program's and each phase's). The program's second build is the gap still
+/// open: its own per-file relations (`fn_def` here), which no staged relation reads, are not the stage's (decision 0734
+/// hands the program only those below the stage), so it builds every document again to derive them. On `all` the hub's
+/// dead-code program built 109 G of documents in its stage and 6.7 G in the program; here, every document twice. When
+/// the stage derives them too, the bound is one build a file.
+#[test]
+fn a_staged_run_parses_each_file_once_and_builds_it_at_most_twice() {
+    let program = STAGED_PROGRAM;
+    let files = idc_package();
+    let (_, got, docs) = counted_run_report("built-at-most-twice", &files, program, &[], &["unused"]);
+    assert!(docs.iter().any(|(n, _, _)| n.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE)), "the run is staged: {docs:?}");
+    assert!(!got[0].is_empty(), "the program ran: {got:?}");
+    let py = files.iter().filter(|(p, _)| p.ends_with(".py")).count();
+    let (taped, parsed) = docs.iter().fold((0, 0), |(b, p), (_, x, y)| (b + x, p + y));
+    assert!(parsed <= py, "{parsed} files parsed for {py} files: {docs:?}");
+    assert!(taped <= 2 * py, "{taped} documents built from tapes for {py} files: {docs:?}");
+    let program = docs.iter().find(|(n, _, _)| n == "program").map_or(0, |(_, x, y)| x + y);
+    assert!(program <= py, "the program built {program} documents for {py} files: {docs:?}");
+}
+
+/// The stage's relations handed to the program (decision 0734) add no join work: the run makes no more join rows than
+/// with the program deriving them again (`RERAIL_STAGE_SHARED=off`), and the same rows. (Unstaged, `RERAIL_STAGE=off`,
+/// the program is refused: its per-file `unused` reads the cross-file `called`, decision 0677.) Each run's rule files
+/// are loaded first (phase 0, `bootstrap.rerail`, once a process), so the runs measured count their own work alone.
+#[test]
+fn a_staged_relation_adds_no_join_work() {
+    let program = STAGED_PROGRAM;
+    let files = idc_package();
+    // The process loads its rule files once (phase 0, `bootstrap.rerail`): a first run pays it, the runs measured not.
+    let _ = counted_run("staged-work-warm", &files, program, &[], &[]);
+    let (staged, got) = counted_run("staged-work", &files, program, &[], &["unused"]);
+    let (apart, want) = counted_run("unshared-work", &files, program, &[("RERAIL_STAGE_SHARED", "off")], &["unused"]);
+    assert_eq!(got, want, "the same rows, the stage's relations shared or not");
+    assert!(!got[0].is_empty(), "{got:?}");
+    assert!(staged <= apart, "shared: {staged} join rows; the program deriving them again: {apart}");
 }
 
 /// An `ast` atom's capture naming a group of a regex on the root node binds the group's text, as the data layer's

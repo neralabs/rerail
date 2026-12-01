@@ -11,7 +11,7 @@
 //   target_at(p, spec, t)  specifier spec in the file at path p names t: a workspace document's module, or a package
 //   asked_at(p, k)         the file at path p asks for k = t#x: name x of its target t, a workspace module
 //   resolved(k, q)         asked k is symbol q, followed through re-exports
-//   module(m)              m is a workspace document's module (a target that is none is a package)
+//   module(m, d)           m is workspace document d's module (a target that is none is a package)
 // tsx/names.rerail reads them as `tsx_names__target_at`, `tsx_names__asked_at`, `tsx_names__resolved` and
 // `tsx_names__module`.
 
@@ -34,10 +34,10 @@
 .decl target(d: doc, spec: symbol, t: symbol)
 // Relative: `import "../c"` from src/a/b.ts joins to src/c, then tries src/c.ts, src/c.tsx, src/c/index.ts, ….
 target(d, s, t) :- docof(i, d), import_spec(i, s), prefix(".", s), doc(d, p, _),
-    base = @join(@dir(p), s), resolve_base(base, t).
+    base = @join(@dir(p), s), resolve_base(_, base, t).
 // tsconfig paths: find the tsconfig governing the file, substitute the `*` of a matching pattern into its target.
 target(d, s, t) :- docof(i, d), import_spec(i, s), doc(d, p, _), tsconfig_for(p, dir),
-    tsconfig_path(dir, pat, to), sub = @glob_sub(pat, to, s), sub != "", resolve_base(@join(dir, sub), t).
+    tsconfig_path(dir, pat, to), sub = @glob_sub(pat, to, s), sub != "", resolve_base(_, @join(dir, sub), t).
 // Bare package: neither relative nor matched by a paths pattern. The package is opaque (no node_modules reading),
 // so symbols from it are just "react#useState" and rules match on those names.
 target(d, s, @package_of(s)) :- docof(i, d), import_spec(i, s), !prefix(".", s), !path_mapped(d, s).
@@ -48,9 +48,9 @@ path_mapped(d, s) :- docof(i, d), import_spec(i, s), doc(d, p, _), tsconfig_for(
     tsconfig_path(dir, pat, to), @glob_sub(pat, to, s) != "".
 // resolve_base(base, module): the first existing file among base's candidate names, as a module name.
 // TypeScript lets imports omit the extension and lets a directory stand for its index file.
-.decl resolve_base(base: symbol, t: symbol) staged // base, base.ts, base.tsx, …, base/index.*
+.decl resolve_base(d: doc, base: symbol, t: symbol) staged // base, base.ts, base.tsx, …, base/index.*
 // Read backwards from the files that exist: b is a file's path with one candidate ending removed.
-resolve_base(b, m) :- doc(d, f, _), ts_module(d, m), ts_ext(ext), k = strlen(f) - strlen(ext), k >= 0,
+resolve_base(d, b, m) :- doc(d, f, _), ts_module(d, m), ts_ext(ext), k = strlen(f) - strlen(ext), k >= 0,
     b = substr(f, 0, k), f = cat(b, ext).
 .decl ts_ext(e: symbol)
 ts_ext(""). ts_ext(".ts"). ts_ext(".tsx"). ts_ext(".js"). ts_ext(".jsx"). ts_ext(".mts").
@@ -58,7 +58,7 @@ ts_ext("/index.ts"). ts_ext("/index.tsx"). ts_ext("/index.js").
 // TypeScript's ESM resolution (`node16`, `nodenext`, `bundler`): a specifier spells the file's output, so "./a.js"
 // names a.ts (or a.tsx, a.d.ts), "./a.jsx" a.tsx, "./a.mjs" a.mts, "./a.cjs" a.cts. Read backwards as above: b is the
 // file's path with its TypeScript ending replaced by the JavaScript one.
-resolve_base(b, m) :- doc(d, f, _), ts_module(d, m), js_spelled(js, ts), k = strlen(f) - strlen(ts), k >= 0,
+resolve_base(d, b, m) :- doc(d, f, _), ts_module(d, m), js_spelled(js, ts), k = strlen(f) - strlen(ts), k >= 0,
     stem = substr(f, 0, k), f = cat(stem, ts), b = cat(stem, js).
 .decl js_spelled(js: symbol, ts: symbol)
 js_spelled(".js", ".ts"). js_spelled(".js", ".tsx"). js_spelled(".js", ".d.ts"). js_spelled(".jsx", ".tsx").
@@ -74,21 +74,21 @@ tx_ask(d, t, x) :- import_binding(ns, l, s, "*"), docof(ns, d), target(d, s, t),
 // asks_at(p, k): the file at p asks for k = t#x of a workspace module t. A package is asked of no file (tsx/names
 // names a package's symbol by its target alone), so its names are no ask.
 .decl asks_at(p: symbol, k: symbol) cross_file
-asks_at(p, @qname(t, x)) :- tx_ask(d, t, x), module(t), ts_doc_path(d, p).
+asks_at(p, @qname(t, x)) :- tx_ask(d, t, x), module(t, _), ts_doc_path(d, p).
 // asked(m, x): workspace module m is asked for x, by a file or through a re-export of a module asked. A package is
 // asked of no file: tsx/names names its exports by the package.
 .decl asked(m: symbol, x: symbol) cross_file
-asked(t, x) :- tx_ask(_, t, x), module(t).
-asked(t, y) :- asked(m, x), fwd(m, x, t, y), module(t).
+asked(t, x) :- tx_ask(_, t, x), module(t, _).
+asked(t, y) :- asked(m, x), fwd(_, m, x, t, y), module(t, _).
 // `export *` never re-exports `default` (ECMAScript rule).
-asked(t, x) :- asked(m, x), star_of(m, t), x != "default", module(t).
+asked(t, x) :- asked(m, x), star_of(_, m, t), x != "default", module(t, _).
 // ask_in(p, x): the file at path p, module m's, is asked for x. The rounds hand it back as tsx_names__ask_in.
 .decl ask_in(p: symbol, x: symbol) cross_file
-ask_in(p, x) :- asked(m, x), ts_module_path(p, m).
+ask_in(p, x) :- asked(m, x), ts_module_path(_, p, m).
 // ts_module_path(p, m): the file at path p is module m: its own rows, read in its own part (the cross part reads no
 // base relation, decision 0727).
-.decl ts_module_path(p: symbol, m: symbol) staged
-ts_module_path(p, m) :- ts_module(d, m), doc(d, p, _).
+.decl ts_module_path(d: doc, p: symbol, m: symbol) staged
+ts_module_path(d, p, m) :- ts_module(d, m), doc(d, p, _).
 // ts_doc_path(d, p): document d's path, its own row (decision 0727): what a cross-file relation keyed by document
 // (`target`, `tx_ask`) is named by its path through.
 .decl ts_doc_path(d: doc, p: symbol)
@@ -96,14 +96,14 @@ ts_doc_path(d, p) :- doc(d, p, _).
 .decl tsx_names__ask_in(p: symbol, x: symbol)
 // fwd(m, x, t, y): module m re-exports its target t's y as x (`export { y as x } from "s"`); star_of(m, t): m has
 // `export * from "s"`, which names t. Each file's own, made whatever is asked.
-.decl fwd(m: symbol, x: symbol, t: symbol, y: symbol) staged
-fwd(m, x, t, y) :- kind(e, "export_statement"), docof(e, d), ts_module(d, m), export_from(e, s, y, x), target(d, s, t).
-.decl star_of(m: symbol, t: symbol) staged
-star_of(m, t) :- kind(e, "export_statement"), docof(e, d), ts_module(d, m), star_export(e, s), target(d, s, t).
+.decl fwd(d: doc, m: symbol, x: symbol, t: symbol, y: symbol) staged
+fwd(d, m, x, t, y) :- kind(e, "export_statement"), docof(e, d), ts_module(d, m), export_from(e, s, y, x), target(d, s, t).
+.decl star_of(d: doc, m: symbol, t: symbol) staged
+star_of(d, m, t) :- kind(e, "export_statement"), docof(e, d), ts_module(d, m), star_export(e, s), target(d, s, t).
 // ans_def(m, x): module m's file, asked for x, exports a declaration of its own named x (`export function x`,
 // `export const x`, `export default`, `export { x }`): symbol m#x.
-.decl ans_def(m: symbol, x: symbol) staged
-ans_def(m, x) :- doc(d, p, _), tsx_names__ask_in(p, x), ts_module(d, m), kind(e, "export_statement"), docof(e, d),
+.decl ans_def(d: doc, m: symbol, x: symbol) staged
+ans_def(d, m, x) :- doc(d, p, _), tsx_names__ask_in(p, x), ts_module(d, m), kind(e, "export_statement"), docof(e, d),
     exported_decl(e, x).
 // exports(m, x, q): asked module m exports x, which is symbol q. Three ways a name gets exported, one rule each:
 //   export function f() {} / export const x = 1 / export default …  -> q is m's own symbol "m#f"
@@ -112,15 +112,15 @@ ans_def(m, x) :- doc(d, p, _), tsx_names__ask_in(p, x), ts_module(d, m), kind(e,
 // The last two recurse through exports, so a chain of barrel files (index.ts re-exporting index.ts …) resolves to
 // the module that really defines the name.
 .decl exports(m: symbol, x: symbol, q: symbol) cross_file
-exports(m, x, @qname(m, x)) :- ans_def(m, x).
-exports(m, x, q) :- asked(m, x), fwd(m, x, t, y), exports(t, y, q).
-exports(m, x, @qname(t, y)) :- asked(m, x), fwd(m, x, t, y), !module(t).
-exports(m, x, q) :- asked(m, x), star_of(m, t), exports(t, x, q), x != "default".
+exports(m, x, @qname(m, x)) :- ans_def(_, m, x).
+exports(m, x, q) :- asked(m, x), fwd(_, m, x, t, y), exports(t, y, q).
+exports(m, x, @qname(t, y)) :- asked(m, x), fwd(_, m, x, t, y), !module(t, _).
+exports(m, x, q) :- asked(m, x), star_of(_, m, t), exports(t, x, q), x != "default".
 // resolved(k, q): what each ask k = t#x denotes.
 .decl resolved(k: symbol, q: symbol) cross_file
 resolved(@qname(t, x), q) :- exports(t, x, q).
 
 .decl target_at(p: symbol, spec: symbol, t: symbol) cross_file
 target_at(p, s, t) :- target(d, s, t), ts_doc_path(d, p).
-.decl module(m: symbol) staged
-module(m) :- ts_module(_, m).
+.decl module(m: symbol, d: doc) staged
+module(m, d) :- ts_module(d, m).

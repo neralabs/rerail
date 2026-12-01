@@ -104,7 +104,7 @@ file of the run's own is a program's text and no module (§2), and `Graph::of` l
 not composed: the library's graphs hold the `core` variant alone, so its run derives its graph (the typing programs).
 
 **Its cost.** A cold run of `bootstrap.rerail` over the Python pack's 537 texts (63 modules planned): 49 ms against 36
-ms without the plan's rules; over the library's 64 files, 36 ms against 25 ms (spark2, one thread). A reused run's
+ms without the plan's rules; over the library's 64 files, 36 ms against 25 ms (the GB10, one thread). A reused run's
 check is 3–8 ms either way.
 
 **The link order is canonical:** by rank, then by name. It depends on a module's files and what they reach, never on
@@ -464,7 +464,7 @@ Each tail step is one of four kinds, and each kind has its place:
 ### 6a. The tail by module, spiked (E12–E16)
 
 The tail is a list of named steps (`rr::TailStep`; `rr::TAIL` is its order, `rr::downward_steps()` the downward steps,
-`rr::tail_steps` runs any list), so its parts run apart. Spike `spike_0639_tail_by_module` (ignored), on spark2, over
+`rr::tail_steps` runs any list), so its parts run apart. Spike `spike_0639_tail_by_module` (ignored), on the GB10, over
 all 17 packs' libraries and the phase programs, and up to 6 programs a pack (96 programs):
 
 | | Question | Result |
@@ -534,7 +534,7 @@ scope, so two files that need each other's rules stop being one module.
 ## Spike (2026-11-23)
 
 `spike_0639_programs_linked_from_modules` (`tests_rr`, ignored: `RERAIL_SPIKE_PACKS`, `RERAIL_SPIKE_N`), run on
-spark2, `RERAIL_THREADS=1`, over every pack and the engine's phase programs.
+the GB10, `RERAIL_THREADS=1`, over every pack and the engine's phase programs.
 
 | | Question | Result |
 |---|---|---|
@@ -697,7 +697,7 @@ silently. Each place a digest stands for content, what can collide, and what is 
      (blade's 20-rule programs) the steps run whole. `Delta::of` reads an overlay's fields off its own layer, and
      `state_fields_as` compares each part by its hash: the prior's delta was 0.15 ms a step, now 0.008 ms. T13 holds
      that each local step ran over the edit (`Ran::Delta`). The program's steps over the link, whole against onto
-     it with its checks narrowed (E15, spark2, one thread, ms a program over 6): django 40.6 against 23.3, python
+     it with its checks narrowed (E15, the GB10, one thread, ms a program over 6): django 40.6 against 23.3, python
      15.2 against 9.8, react 21.8 against 18.0, phases 10.1 against 7.6.
    - `KindSets` takes sets out by rules (decision 0701 §5.1): `rr/kind-sets.rerail`, lowered once a process, run by
      the native engine (`run_atoms_native_over`, the corpus run's evaluator without its documents) over the image's
@@ -705,7 +705,7 @@ silently. Each place a digest stands for content, what can collide, and what is 
      `Version::rule_places`). Its Rust fixed point is gone. The membership of each set and the axes over derived sets
      stay Rust (generators). T15: the view states each pack library's rules, literals, declarations, facts and kind
      sets as the image's reads give them. T16: through the Pipeline, on every pack's library, the rules take out the
-     sets, undeclarations and facts the fixed point took out. Per run (spark2, ms, the rules against the fixed point):
+     sets, undeclarations and facts the fixed point took out. Per run (the GB10, ms, the rules against the fixed point):
      python 7.0 against 10.7, django 4.5 against 3.9, phases 4.7 against 3.6, typescript 3.9 against 3.3, react 3.2
      against 1.5, sql (42 rules) 0.8 against 0.01. The engine's run holds about 0.7 ms however small the program
      (planning each rule fresh moves no time), and the inputs' statistics a fifth of the rest.
@@ -721,7 +721,7 @@ silently. Each place a digest stands for content, what can collide, and what is 
      (`python/references.rerail` derives `reference_edge`), which the module path's per-file check refused.
 
 7. §5 checked by T4 on the template, and the template's fill time measured.
-8. The cold run measured by span before and after (`tmp/cold2.sh`, spark2), and recorded here.
+8. The cold run measured by span before and after (`tmp/cold2.sh`, the GB10), and recorded here.
 
 ## Amended (2026-11-24, user): every composition's modules derived in one run
 

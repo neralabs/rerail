@@ -163,7 +163,7 @@ fn a_relation_over_nodes_no_document_names_is_located_through_docof() {
     assert!(!parts.local.contains("aware") && parts.local.contains("aware_at") && parts.local.contains("owner") && !parts.local.contains("found"), "{:?}", parts.local);
     assert_eq!(parts.causes["aware"], "read back from its located form (`locate`)");
     refused_for(Arc::clone(&v), &["owner"]);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -190,9 +190,9 @@ fn a_rule_joining_a_phase_export_or_an_option_is_file_local() {
 fn a_rule_resolving_through_a_phases_names_stays_per_file() {
     let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl docof(n: node, d: number)\n.input docof\n\
                 .decl import_ref(n: node, s: symbol)\n.input import_ref\n\
-                .decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)\n.decl tsx_names__module(m: symbol)\n\
+                .decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)\n.decl tsx_names__module(m: symbol, d: doc)\n\
                 .decl target(d: number, spec: symbol, t: symbol)\ntarget(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).\n\
-                .decl sym(n: node, q: symbol)\nsym(n, q) :- import_ref(n, s), docof(n, d), target(d, s, q), tsx_names__module(q).\n.output sym\n\
+                .decl sym(n: node, q: symbol)\nsym(n, q) :- import_ref(n, s), docof(n, d), target(d, s, q), tsx_names__module(q, _).\n.output sym\n\
                 .decl near(d: number, s: symbol, t: symbol)\nnear(d, s, m) :- docof(n, d), import_ref(n, s), doc(_, s, m).\n.output near\n";
     let split = split_of(&read(text));
     for rel in ["target", "sym"] {
@@ -261,7 +261,7 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     let split = split_of(&v);
     assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
     assert_eq!(split.locations["bad"], [0], "the default, tested set, is a location: {:?}", split.locations);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -296,7 +296,8 @@ bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
 /// `d`'s tree), as the tape's reads it is lowered to do. Staging decides on the program before that lowering: where the
 /// split counted a pattern cross-file, every relation above one was too, no per-file rule read a relation of names
 /// over them, and nothing was staged (internal_dead_code's `finding`, reading which definitions are dead by id). Here
-/// `called` is every file's names, staged, and `unused` is per-file.
+/// `called` is every file's names, declared `cross_file staged` (decision 0729: placement is declared, staging infers
+/// nothing), and `unused` is per-file.
 #[test]
 fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
     let text = r##"
@@ -306,7 +307,7 @@ fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
 fn_def(f, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
 .decl call_of(c: node, name: symbol)
 call_of(c, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol)
+.decl called(name: symbol) cross_file staged
 called(x) :- call_of(_, x).
 .decl unused(f: node)
 unused(f) :- fn_def(f, x), !called(x).
@@ -415,7 +416,8 @@ fn a_declared_crossing_keeps_a_constants_staging() {
 .decl base(n: node, b: symbol)
 .decl vt(n: node, w: symbol)
 .decl file_line(path: symbol, i: number, text: symbol)
-.input env, kind, scope, term, owner, call_target, method, cls, base, vt, file_line
+.decl docof(n: node, d: doc)
+.input env, kind, scope, term, owner, call_target, method, cls, base, vt, file_line, docof
 .decl ext(c: symbol, b: symbol)
 ext(c, b) :- cls(n, c), base(n, b).
 .decl vtext(v: symbol)
@@ -428,14 +430,15 @@ ver("3") :- !vtext(_).
 live(f) :- kind(f, "function_definition"), vt(f, w), ver(w).
 .decl sym(f: node, q: symbol)
 sym(f, q) :- live(f), scope(f, q).
-.decl msym(c: symbol, x: symbol, q: symbol) staged
-msym(c, x, q) :- method(c, x, f), sym(f, q).
+// A method's symbols, made per document: its document named (decision 0729, RR326), and read at `_` for every file's.
+.decl msym(c: symbol, x: symbol, q: symbol, d: doc) staged
+msym(c, x, q, d) :- method(c, x, f), sym(f, q), docof(f, d).
 .decl sub(c: symbol, b: symbol) staged
 sub(c, b) :- ext(c, b).
 sub(c, b) :- sub(c, m), sub(m, b).
 .decl mro(c: symbol, x: symbol, q: symbol) staged
-mro(c, x, q) :- msym(c, x, q).
-mro(c, x, q) :- sub(c, b), !msym(c, x, _), msym(b, x, q).
+mro(c, x, q) :- msym(c, x, q, _).
+mro(c, x, q) :- sub(c, b), !msym(c, x, _, _), msym(b, x, q, _).
 // A per-file reader of the stage's rows, as python/calls' resolution of `cq().x` at its call.
 .decl resolved(f: node)
 resolved(f) :- sym(f, q), mro(_, _, q).
@@ -565,7 +568,7 @@ named(c, k) :- node(_, c, "#k20", _, _), braced(c, v), farg(v, k, _).
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     programs_of(v.clone()).unwrap();
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -609,7 +612,7 @@ id_value(n, x) :- id_kind(n), text(n, s), contains("\\", s), unescape(s, x), !co
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     programs_of(v.clone()).unwrap();
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -707,7 +710,7 @@ scoped(c, k, e) :- call_str(c, v), s0 = @doc(c), !scope_not(s0), brace_arg(v, k,
     for rel in ["brace_value", "brace_rest", "brace_field", "spec_rest", "brace_nested", "brace_name", "brace_arg", "brace_bad", "brace_ok", "brace_auto", "brace_keyword", "brace_index", "f521", "f522", "autos", "indexed", "refers", "want", "wanted", "scoped"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -896,6 +899,31 @@ defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
     assert!(!pass.made.iter().any(|m| rules_of(&v, m).iter().any(|r| reads(&v, *r).iter().any(|x| x == "option"))), "no helper over `option` is left");
     // Each push: a round with the helper, and one with it a level less, whatever its readers; the pass pushes twice.
     assert!(pass.rounds <= 2 * 2, "{} rounds for {} readers", pass.rounds, kinds.len());
+}
+
+/// A join that reads no document (here the run's options; an earlier phase's exports the same) stays in its
+/// cross-file rule: pushed, it is a constant of the run, its every row made before the first chunk, though the rule's
+/// other reads bind it to a few. `flow0`'s join of `dead_traits` with itself by a name, pushed once 0729 staged
+/// `dead_traits`, was 20 M rows for the 2.5 M the cross part's `flowd` binds.
+#[test]
+fn a_join_that_reads_no_document_stays_in_its_cross_file_rule() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl option(k: symbol, v: symbol)
+.input node, text, option
+// Any file's names: no location column, so cross-file.
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl pair(a: symbol, b: symbol)
+.output pair
+pair(a, b) :- defined(x), option(x, a), option(a, b).
+"#;
+    let v = crossing(read(text), &["defined"]);
+    let (v, made) = pushed(v);
+    assert!(!made.iter().any(|m| rules_of(&v, m).iter().any(|r| reads(&v, *r).iter().any(|x| x == "option"))), "no helper over `option`: {made:?}");
+    let pair = rules_of(&v, "pair");
+    assert_eq!(reads(&v, pair[0]), ["defined", "option", "option"], "{}", v.show_rule(pair[0]));
 }
 
 /// A push's round after the first is written as an edit of the last round's program, which differs from it by the

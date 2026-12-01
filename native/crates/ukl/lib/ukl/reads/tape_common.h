@@ -71,11 +71,18 @@
 #define CLIF_T_C_MISSES 36u
 #define CLIF_T_C_PROMOTED 40u
 #define CLIF_T_C_ROTATED 44u
-#define CLIF_T_C_STATS 48u
+// Its statistics (decision 0749, step 3'd): sampled lookups, hits and carried hits (a lookup whose slot hash has
+// SAMPLE's bits zero); exact waits, duplicates and the misses' bytes (a u64, its low word first); the batch's first
+// epoch.
+#define CLIF_T_C_LOOKUPS 48u
 #define CLIF_T_C_HITS 52u
 #define CLIF_T_C_WAITED 56u
 #define CLIF_T_C_DUPLICATES 60u
-#define CLIF_T_C_HEAD 64u
+#define CLIF_T_C_CARRIED 64u
+#define CLIF_T_C_BYTES 68u
+#define CLIF_T_C_FIRST 76u
+#define CLIF_T_C_SAMPLE 15u
+#define CLIF_T_C_HEAD 128u
 // A generation's words, then its index (u32 slots) and its entries' offsets (u32s) from INDEX.
 #define CLIF_T_G_STAMP 0u
 #define CLIF_T_G_USED 4u
@@ -103,7 +110,10 @@
 #define CLIF_T_C_FOUND 1u
 #define CLIF_T_C_PENDING 2u
 
-#define CLIF_T_ARGS UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v
+// A tape's reads take its first byte, its view, and its batch's 16z cache's first byte (`zc`, decision 0749: the cache
+// is the batch's, never named by the view; a reader of format 16 alone passes its tape's first byte, which no read
+// reaches).
+#define CLIF_T_ARGS UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v, UKL_GLOBAL const uint8_t* zc
 
 // ---- the one load of the tape in place ------------------------------------------------------------------------------
 

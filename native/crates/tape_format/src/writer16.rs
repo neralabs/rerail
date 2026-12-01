@@ -2315,7 +2315,8 @@ pub struct Cursor<X: CellWidths, const MID: bool = false> {
 impl<X: CellWidths> Cursor<X, true> {
     /// A cursor from the middle on the writer's state `desc`: its next node `n`, the start of node `n - 1`
     /// (`prev_start`), and the frames of the nodes open there (outermost first: each node, its children so far, its
-    /// last child or `NONE`, its start), kept in `buf`.
+    /// last child or `NONE`, its start), kept in `buf`. It keeps no record of its nodes, and writes the walk's own
+    /// numbers (the device's tapes', `ENTRIES`').
     ///
     /// # Safety
     /// `desc` is a writer's state whose blocks are made for the tape (`State::make_blocks`), of widths `X`; `buf` has

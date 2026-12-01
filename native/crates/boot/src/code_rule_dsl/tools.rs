@@ -1999,7 +1999,6 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
             out += &format!("device   {} ({})\n", device().unwrap_or_else(|| "none".to_owned()), rerail_gpu::device::backend());
             out += &format!("fixed    {} kernels\n", kernels_ahead().len());
             if let Some(s) = rerail_gpu::shared::get() {
-                out += &format!("addresses {}\n", s.device.allocations_have_addresses());
                 if let rerail_gpu::device::Device::OpenCl(d) = &s.device {
                     let (ext, synced) = d.describe();
                     out += &format!("opencl   synced {synced}; extensions:\n");

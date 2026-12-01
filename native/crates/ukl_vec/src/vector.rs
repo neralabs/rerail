@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::k::{Builder, Builtin, CHECK, EFFECT, GSYNC, Kind, Level, M, NO_SLOT, Op, SYNC, Tape, View};
+use crate::k::{Builder, Builtin, CHECK, EFFECT, GSYNC, Kind, Level, M, NO_SLOT, ONE, Op, SYNC, Tape, View};
 use crate::lower::Program;
 
 /// A kernel's vector tape: its root a `Func` (`[id, frame, shared, return type, parameters, (offset, type)...]`), its
@@ -101,6 +101,12 @@ impl Kernel {
 
 /// The vector tape of kernel `kernel` of `p`.
 pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
+    vectorize_joining(p, kernel, JOIN_NODES)
+}
+
+/// `vectorize`, a function of more than `join_nodes` nodes written once for its calls (`joins`): the Rust of
+/// the kernels of groups (`group_rust_joined`), whose functions' instances its kernels share, `GROUP_JOIN_NODES`.
+pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kernel> {
     let f = &p.funcs[kernel as usize];
     let node = f.node.ok_or_else(|| Error(format!("{} has no body", f.name)))?;
     let kv = View::new(&p.tape);
@@ -141,7 +147,7 @@ pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
             // reaches a sync point: a context is what shows a group's lanes reach one together, and a callee's
             // result of one value (its context's) what keeps its caller's control so.
             let syncs = a.sync[call] || caller(call).is_none_or(|b| a.sync[b]);
-            if !c.is_empty() && (syncs || !joins(p, &kv, callees[&call])) {
+            if !c.is_empty() && (syncs || !joins(p, &kv, callees[&call], join_nodes)) {
                 known.entry(at[&call].clone()).or_default().insert(c);
             }
         }
@@ -163,12 +169,17 @@ pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
 /// The nodes past which a function is written once for its calls (`joins`).
 pub const JOIN_NODES: usize = 400;
 
+/// The nodes past which a function of the kernels of groups' Rust is written once for its calls (`vectorize_joining`,
+/// `rs::Em::joins`): of more, its instances' text outweighs what knowing an argument one value saves. At 400, the delta
+/// operations' kernels' Rust was 1,168 instances of 523 functions.
+pub const GROUP_JOIN_NODES: usize = 0;
+
 /// Whether function `id` of `p` is written once for its calls: its fallback body alone (no context's, where it
 /// reaches no sync point), its arguments' shapes joined in its Rust (rs.rs). A function the source declares a call (`Func::called`), or one of
 /// more than `JOIN_NODES` nodes, whose bodies' code would outweigh what knowing an argument one value saves.
-pub fn joins(p: &Program, kv: &View, id: u32) -> bool {
+pub fn joins(p: &Program, kv: &View, id: u32, join_nodes: usize) -> bool {
     let f = &p.funcs[id as usize];
-    f.called || f.node.is_some_and(|n| kv.size(n) > JOIN_NODES)
+    f.called || f.node.is_some_and(|n| kv.size(n) > join_nodes)
 }
 
 /// The context a function is called in: each argument's level (an aggregate's, its most varying byte's). A body's
@@ -620,6 +631,9 @@ struct Analysis {
     /// lane reaches). A read or write through them is one of those variables'.
     pts: HashMap<u32, Vec<Target>>,
     changed: bool,
+    /// Each variable's writes' most varying level: their bytes', joined with the control, the address and the returns
+    /// they are under (`ONE`).
+    written: HashMap<u32, Level>,
     /// The worklist (`run`): the instances to walk again (the kernel's 0, a body's its number plus 1), because what
     /// their walk reads changed; the instances that read each variable of another's (its levels or its pointers),
     /// and the callers of each body (which read its effects and writes).
@@ -770,7 +784,7 @@ impl Analysis {
             wanted: HashMap::new(),
             returns: Vec::new(),
             lev: vec![Level::Uniform; n],
-            vars: HashMap::new(), pts: HashMap::new(), changed: false, dirty: Default::default(), readers: HashMap::new(), reads: Default::default(), callers: HashMap::new(), regions: vec![(0, Level::Uniform)], sync, gsync, effect, bodies, called: HashMap::new(), pending: HashMap::new(), contexts: HashMap::new() }
+            vars: HashMap::new(), pts: HashMap::new(), changed: false, written: HashMap::new(), dirty: Default::default(), readers: HashMap::new(), reads: Default::default(), callers: HashMap::new(), regions: vec![(0, Level::Uniform)], sync, gsync, effect, bodies, called: HashMap::new(), pending: HashMap::new(), contexts: HashMap::new() }
     }
 
     /// The level of bytes `at` (`off..end`) of variable `v`, or of all of it: its body's state's, where the walk is,
@@ -1140,6 +1154,9 @@ impl Analysis {
         let ret = self.regions.last().map_or(Level::Uniform, |r| r.1);
         for (v, off, o) in ps {
             let r = if v >> 20 == self.cur { Level::Uniform } else { ret };
+            let w = most.join(o).join(ctl).join(r);
+            let e = self.written.entry(v).or_insert(Level::Uniform);
+            *e = e.join(w);
             if trace_var() == Some(v) {
                 eprintln!("write {v:#x} at {a} in {} under {ctl:?}: address {o:?}, returns {r:?}, one place {one}, off {off:?}, cells {:?}", self.cur, cells.iter().map(|c| c.l).collect::<Vec<_>>());
             }
@@ -1658,6 +1675,9 @@ impl Analysis {
         let mut fields = vec![0u16; n];
         for (i, f) in fields.iter_mut().enumerate() {
             *f = self.lev[i] as u16 | if self.sync[i] { SYNC } else { 0 } | if self.gsync[i] { GSYNC } else { 0 } | if self.effect[i] { EFFECT } else { 0 };
+            if kind(b, i) == Kind::Local && self.written.get(&b.word(i, 3)).is_none_or(|&l| l <= Level::Agreed) {
+                *f |= ONE;
+            }
         }
         for i in checks {
             fields[i] |= CHECK;
@@ -1695,7 +1715,7 @@ impl Checker<'_> {
         let w = match kind(self.b, n) {
             Kind::Builtin => self.b.word(n, 3),
             Kind::Return => self.b.word(n, 1),
-            Kind::If | Kind::While | Kind::For | Kind::Do | Kind::Break | Kind::Continue | Kind::Switch => self.b.word(n, 0),
+            Kind::If | Kind::While | Kind::For | Kind::Do | Kind::Break | Kind::Continue | Kind::Switch | Kind::Expr => self.b.word(n, 0),
             Kind::Cond => return "a ?: expression".into(),
             Kind::Call => return format!("the call of {}", self.p.funcs[self.b.word(n, 0) as usize].name),
             Kind::Logic => return "a && or || expression".into(),

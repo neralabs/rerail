@@ -41,8 +41,6 @@ metal-tests = ["rerail-facts/metal-tests", "rerail-lang/metal-tests", "rerail-ru
 test-hooks = ["rerail-join-classes/test-hooks", "rerail-sql-profile/test-hooks", "rerail-logic-core/test-hooks", "rerail-blocks/test-hooks", "rerail-program-image/test-hooks", "rerail-facts/test-hooks", "rerail-lang/test-hooks", "dep:tempfile", "rerail-compiler/test-hooks", "rerail-prof/test-hooks", "rerail-rr-syntax/test-hooks", "rerail-observe/test-hooks", "rerail-atoms/test-hooks", "rerail-run/test-hooks", "rerail-context/test-hooks"]
 
 [dependencies]
-# A join's class in place of the walk (the "Drop-in Join Classes" design): the parts, generic over their site.
-rerail-join-classes = { path = "../join_classes" }
 # The SQL profiler and admission ledger (`sql_profile`, `sql_admission`).
 rerail-sql-profile = { path = "../sql_profile" }
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
@@ -115,6 +113,7 @@ rerail-accel = { path = "../../../accel" }
 # Blocks (decision 0266): the outputs file's images are frozen blocks (0295 step 3); setfix's relations are measured
 # against blocks' (`setfix::blocks_compare_tests`).
 rerail-blocks = { path = "../blocks" }
+rerail-reads = { path = "../reads" }
 # The planner's and the facts' keyed tables and records (`rerail_section`, decision 0628 §1).
 rerail-section = { path = "../section" }
 rerail-compiler = { path = "../compiler" }
@@ -123,6 +122,9 @@ rerail-compiler = { path = "../compiler" }
 rerail-ukl-rust = { path = "../ukl_rust" }
 # The machine's pool (`on_cores`, decision 0442 step 5): the indexes, orders and summaries built ahead (0706).
 rerail-context = { path = "../context" }
+# Join classes (the design "Drop-in Join Classes"): a rule whose shape has one runs it in place of its walk, over
+# setfix's own rows and orders (`setfix::class_site`).
+rerail-join-classes = { path = "../join_classes" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = { version = "=0.125.4", features = ["selinux-fix"] }

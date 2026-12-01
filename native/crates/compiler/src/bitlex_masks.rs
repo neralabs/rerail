@@ -1549,8 +1549,12 @@ impl Lowering {
     /// kinds open is the first's, as the walk takes it), `f_K = fill(o_K, C)`, and the hidden
     /// bytes after them by `prev`s at `D`. An `else`'s "a closer after the byte" is the closer's
     /// `back_fill` at `D - 1`: the same bits, a byte on.
+    ///
+    /// A kind that nests itself (`Region::nests`, decision 0625) is a fixed point alone: with a
+    /// level, its levels are carries of the group (`nesting`) and the group no walk; without one,
+    /// the regions' body (`nested_regions`).
     pub fn regions(&mut self, regions: &::bitlex::syntax::Regions) -> Result<(), String> {
-        if regions.nest.is_some() || regions.kinds.iter().any(|r| r.nests.is_some()) {
+        if regions.level.is_none() && regions.kinds.iter().any(|r| r.nests.is_some()) {
             return self.nested_regions(regions);
         }
         self.region_kinds.extend(regions.kinds.iter().cloned());
@@ -1639,6 +1643,8 @@ impl Lowering {
             None => Vec::new(),
         };
         let mut ended: Vec<u16> = Vec::new();
+        // A kind that nests itself: its levels' carries and their next values (`nesting`).
+        let mut nest_pairs: Vec<(u16, u16)> = Vec::new();
         let code = self.op(BlockOp::AndNot(w, hidden));
         let mut hide: Vec<u16> = Vec::new();
         let mut kinds = Vec::new();
@@ -1725,7 +1731,17 @@ impl Lowering {
                 let p = self.op(BlockOp::Prev(open, k));
                 past = self.op(BlockOp::AndNot(past, p));
             }
-            let fill = self.op(BlockOp::Fill(open, past));
+            let fill = match r.nests {
+                Some((levels, ref e)) => {
+                    let (fill, deep, none, more) = self.nesting(open, (opener, closer), past, levels)?;
+                    named(self, e.clone(), deep);
+                    // No level open before the byte, as the regions' body names it: a reader's closer.
+                    named(self, format!("{}_in0", r.kind), none);
+                    nest_pairs.extend(more);
+                    fill
+                }
+                None => self.op(BlockOp::Fill(open, past)),
+            };
             if r.outside {
                 let p = self.op(BlockOp::Prev(fill, 1));
                 hide.push(self.op(BlockOp::AndNot(p, closer)));
@@ -1924,15 +1940,60 @@ impl Lowering {
             let x = self.op(BlockOp::Prev(x, 1));
             pairs.push((e, x));
         }
+        // A kind that nests itself: no walk, the group's rounds on every backend, as without a
+        // level (`nested_regions`).
+        let walked = nest_pairs.is_empty();
+        pairs.extend(nest_pairs);
         self.program.rounds.push(pairs);
-        self.program.walks.push(crate::block::Walk { group: (self.program.rounds.len() - 1) as u16, hidden, kinds, level });
+        if walked {
+            self.program.walks.push(crate::block::Walk { group: (self.program.rounds.len() - 1) as u16, hidden, kinds, level });
+        }
         Ok(())
     }
 
-    /// Regions with a nest (`::bitlex::syntax::RegionNest`, decision 0621), or a kind that nests
-    /// itself (`Region::nests`): their rounds as any
-    /// `rounds until settled` (`Regions::body`), every backend's form, with no walk: the stack's
-    /// levels are carried as the hidden places are. Each kind's fill is a mode, as `regions`
+    /// A kind that nests itself (`Region::nests`, decision 0625) in a group with a level: its
+    /// fill from its taken openers `open` to its closers past their bytes (`past`) with no level
+    /// open, as the regions' body makes it (`Regions::body`). Its levels are carries `lv_j`
+    /// (`j` from 1 to `levels`), "level `j` is open at the byte": an opener in the fill (its
+    /// first byte not a closer, `opener & ~closer`) opens one at the byte after, a closer closes
+    /// the innermost. Gives the fill, its `else` (an opener past `levels`), the carries with
+    /// their next values, and the bytes with none open before them (`K_in0`).
+    fn nesting(&mut self, open: u16, (opener, closer): (u16, u16), past: u16, levels: u8) -> Result<(u16, u16, u16, Vec<(u16, u16)>), String> {
+        let zero = self.op(BlockOp::Const(0));
+        let lv: Vec<u16> = (0..levels)
+            .map(|_| {
+                self.program.ops.push(BlockOp::Carry(zero));
+                (self.program.ops.len() - 1) as u16
+            })
+            .collect();
+        let before: Vec<u16> = lv.iter().map(|&c| self.op(BlockOp::Prev(c, 1))).collect();
+        // The innermost level open before each byte: `inside[j]`, none (0) to `levels`.
+        let mut inside = vec![self.op(BlockOp::Not(before[0]))];
+        for j in 1..=usize::from(levels) {
+            inside.push(if j < usize::from(levels) { self.op(BlockOp::AndNot(before[j - 1], before[j])) } else { before[j - 1] });
+        }
+        let ends = self.op(BlockOp::And(past, inside[0]));
+        let fill = self.op(BlockOp::Fill(open, ends));
+        // An opener in it, not at a closer (the lean lexer's closer comes first): its level opens
+        // at the byte after its first, which is never a closer, so a `prev` of the fill is on
+        // the way from every carry.
+        let io = self.op(BlockOp::AndNot(opener, closer));
+        let io = self.op(BlockOp::Prev(io, 1));
+        let was = self.op(BlockOp::Prev(fill, 2));
+        let inner = self.op(BlockOp::And(io, was));
+        let mut pairs = Vec::new();
+        for j in 1..=usize::from(levels) {
+            let push = self.op(BlockOp::And(inner, inside[j - 1]));
+            let pop = self.op(BlockOp::And(past, inside[j]));
+            pairs.push((lv[j - 1], self.op(BlockOp::Fill(push, pop))));
+        }
+        let deep = self.op(BlockOp::And(inner, inside[usize::from(levels)]));
+        Ok((fill, deep, inside[0], pairs))
+    }
+
+    /// Regions with no level and a kind that nests itself (`Region::nests`, decision 0625): their
+    /// rounds as any `rounds until settled` (`Regions::body`), every backend's form, with no walk:
+    /// the levels are carried as the hidden places are. Each kind's fill is a mode, as `regions`
     /// makes it.
     fn nested_regions(&mut self, regions: &::bitlex::syntax::Regions) -> Result<(), String> {
         if regions.kinds.iter().any(|r| r.empty.is_some()) {
@@ -2188,7 +2249,7 @@ impl Lowering {
             // each its text, and its answer and the budget it took where it was proved (none,
             // where it is known).
             type Asked = Vec<(Vec<u8>, Option<(bool, bitlex_prove::Budget)>)>;
-            let ahead: Vec<Vec<Asked>> = items
+            let ahead: Vec<Vec<Asked>> = rerail_context::on_cores(|| items
                 .par_iter()
                 .map(|xs| {
                     let mut values = Vec::new();
@@ -2220,7 +2281,7 @@ impl Lowering {
                     }
                     values
                 })
-                .collect();
+                .collect());
             for (k, (xs, values)) in items.iter().zip(ahead).enumerate() {
                 // Kept as the walk keeps them; a question the walk asks that was not proved ahead
                 // (an answer known since, that differs), proved here as the walk proves it.
@@ -2286,7 +2347,7 @@ impl Lowering {
         let tables = &self.program.tables;
         let texts: Vec<Vec<u8>> = xs.iter().map(|x| bitlex_prove::question(&ops, tables, &self.program.rounds, x.v, x.d, "plain first")).collect();
         let budgets: Vec<Option<bitlex_prove::Budget>> = texts.iter().map(|t| (!self.proofs.known.contains_key(&bitlex_prove::key_of(t))).then(|| self.proofs.work.child())).collect();
-        let found: Vec<Option<ByteSet>> = xs.par_iter().zip(&budgets).map(|(x, work)| work.as_ref().map(|w| if w.left() == 0 { [!0; 4] } else { bitlex_prove::first_bytes_in(w, &ops, tables, x.v, x.d) })).collect();
+        let found: Vec<Option<ByteSet>> = rerail_context::on_cores(|| xs.par_iter().zip(&budgets).map(|(x, work)| work.as_ref().map(|w| if w.left() == 0 { [!0; 4] } else { bitlex_prove::first_bytes_in(w, &ops, tables, x.v, x.d) })).collect());
         let mut out = Vec::with_capacity(xs.len());
         for ((text, found), work) in texts.into_iter().zip(found).zip(&budgets) {
             if let Some(w) = work {
@@ -2338,11 +2399,11 @@ impl Lowering {
         let tables = &self.program.tables;
         let mut out: Vec<Option<bool>> = vec![None; xs.len()];
         // The questions to prove: each its text, value and places in `xs`. The texts and keys
-        // made on the threads (decision 0670), each value's in its place.
+        // made on the threads (decision 0712), each value's in its place.
         let asker = prover.asker("either never");
         let rounds = &self.program.rounds;
         let apart = &self.apart;
-        let texts: Vec<Option<(Vec<u8>, bitlex_prove::Key)>> = xs
+        let texts: Vec<Option<(Vec<u8>, bitlex_prove::Key)>> = rerail_context::on_cores(|| xs
             .par_iter()
             .map(|x| {
                 (!bitlex_prove::never_by_shape(&ops, apart, x.v)).then(|| {
@@ -2351,7 +2412,7 @@ impl Lowering {
                     (text, key)
                 })
             })
-            .collect();
+            .collect());
         let mut asked: Vec<(Vec<u8>, Val, Vec<usize>)> = Vec::new();
         let mut by_key: HashMap<bitlex_prove::Key, usize> = HashMap::default();
         for ((i, &x), made) in xs.iter().enumerate().zip(texts) {
@@ -2391,7 +2452,7 @@ impl Lowering {
         let xs: Vec<Val> = asked.iter().map(|a| a.1).collect();
         let (t1, c1) = (std::time::Instant::now(), process_cpu());
         let longest = std::sync::atomic::AtomicU64::new(0);
-        let (answers, found): (Vec<bool>, Vec<Vec<Vec<u8>>>) = {
+        let (answers, found): (Vec<bool>, Vec<Vec<Vec<u8>>>) = rerail_context::on_cores(|| {
             xs.par_iter()
                 .zip(&budgets)
                 .map(|(x, work)| {
@@ -2413,7 +2474,7 @@ impl Lowering {
                     (a, p.found().to_vec())
                 })
                 .unzip()
-        };
+        });
         if trace {
             let (w1, w2) = (t1.duration_since(t0).as_secs_f64(), t1.elapsed().as_secs_f64());
             let c2 = process_cpu();
@@ -5375,7 +5436,8 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                         if !worded.contains(kind_of(r)) {
                             pairs.entry(kind_of(r)).or_default().insert(kind_of(q));
                         } else if worded.contains(kind_of(q)) {
-                            return Err(format!("`{}` and `{}`: two kinds with keywords share a first byte", kind_of(r), kind_of(q)));
+                            let b = (0..256).find(|&b| starts(r, b) && starts(q, b)).unwrap_or(0);
+                            return Err(format!("`{}` and `{}`: two kinds with keywords share a first byte ({:?})", kind_of(r), kind_of(q), char::from(b as u8)));
                         }
                     }
                 }

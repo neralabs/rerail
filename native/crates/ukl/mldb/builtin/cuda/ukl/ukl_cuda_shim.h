@@ -438,7 +438,7 @@ __device__ __forceinline__ bool __ukl_tail_launch(const __UklEnqueue* __restrict
 #define PASS_INNER_ARG_TAIL(Type, Name) Name
 #define __UKL_TAIL_ROW , TAIL, __UklEnqueue, __ukl_tail,
 #define __UKL_ENQUEUE(Name, ...) \
-    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, __UKL_TAIL_ROW) ); \
+    extern "C" __global__ void UKL_KERNEL_ATTR Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, __UKL_TAIL_ROW) ); \
     extern "C" __global__ void Name ## __ukl_enqueue(const __UklEnqueue __ukl_e) { __ukl_enqueue_launch((void*)&Name, __ukl_e, (const uint32_t*)__ukl_e.counts); } \
     extern "C" __global__ void Name ## __ukl_fn(unsigned long long* __ukl_out) { *__ukl_out = (unsigned long long)(void*)&Name; }
 #else

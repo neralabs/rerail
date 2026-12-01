@@ -1998,12 +1998,13 @@ u(x) :- e0(_, x, _), x = 60.
 .decl roots(r: number, k: number)
 .layout roots key(r)
 roots(r, k) :- e0(r, _, _), (r = 40, k = 1 ; r = 10, k = 2 ; r = 50, k = 3).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
-.decl hu(r: number, h: number, f: number)
+.decl hu(r: number, h: number, f: number) cross_file
 hu(r, h, f) :- dfs_first_memo(r, h, f, e, u, roots).
 .output hm, hu
 "#;
+    // `hm` and `hu` read no document: the run's, declared `cross_file` (decision 0729 rule 3).
     let (got, native) = run_both("held_operators_keyed_roots", program, &["hm", "hu"]);
     assert!(native > 0, "the native set engine solved a component");
     let declined = {
@@ -2102,6 +2103,65 @@ seen(q, "c") :- c(_, _, q).
     let stored = corpus_outputs("per-name-call-off", &src, program, &["seen"]);
     unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
     assert_eq!(got, stored, "the start stored");
+}
+
+/// S1's pass a name forks a chain only where each reader enumerates from its driver atom. A reader that only looks the
+/// driver up (another atom binds the driver's variables beyond the key: `fd(f, x), dof(f, d), pm(d, m)`, as
+/// `inventory`'s `raw_function(f, name), docof(f, d), path_module(d, m)`) reads the driver's rows for those values
+/// alone, where the fork made the chain's relation for every driver row: `pn_path_module`, a row a node, 11.35 M on
+/// `all` for 3,089 documents' rows, 812 G of the dead-code program's run against 591 G without it. `st`, read beside
+/// the driver it enumerates (`nm(n, x)`), is still forked; both give the rows they give stored.
+#[test]
+fn a_chain_read_beside_a_looked_up_driver_is_not_forked() {
+    let program = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.input node
+.layout node key(n)
+.decl nm(n: node, x: number)
+nm(n, x) :- node(_, n, "identifier", x, _).
+.decl near(n: node, s: node)
+near(n, s) :- node(d, n, "identifier", _, _), node(d, s, "module", _, _).
+.decl st(n: node, s: node)
+.layout st key(n)
+st(n, s) :- nm(n, _), near(n, s).
+.decl a(n: node, x: number, s: node)
+a(n, x, s) :- nm(n, x), st(n, s).
+.decl b(n: node, x: number, s: node)
+b(n, x, s) :- st(n, s), nm(n, x), x > 10.
+.decl fd(f: node, x: number)
+fd(f, x) :- node(_, f, "function_definition", x, _).
+.decl cd(c: node, x: number)
+cd(c, x) :- node(_, c, "class_definition", x, _).
+.decl dof(n: node, d: number)
+dof(n, d) :- node(d, n, _, _, _).
+.decl pm(d: number, m: number)
+.layout pm key(d)
+pm(d, m) :- node(d, _, "module", m, _).
+.decl fm(f: node, x: number, m: number)
+fm(f, x, m) :- fd(f, x), dof(f, d), pm(d, m).
+.decl cm(c: node, x: number, m: number)
+cm(c, x, m) :- cd(c, x), dof(c, d), pm(d, m).
+.decl seen(x: number, w: symbol)
+seen(x, "a") :- a(_, x, _).
+seen(x, "b") :- b(_, x, _).
+seen(x, "f") :- fm(_, x, _).
+seen(x, "c") :- cm(_, x, _).
+.output seen
+"#;
+    let placed = body::Placed::whole(parse(program).unwrap());
+    let forked = crate::code_rule_dsl::logic::plan::keeps::fork::fork(&placed).unwrap().map(|(done, _)| done).unwrap_or_default();
+    assert!(forked.iter().any(|x| x == "st"), "the chain read beside the driver it enumerates is forked: {forked:?}");
+    assert!(!forked.iter().any(|x| x == "pm"), "the chain read beside a looked-up driver is not: {forked:?}");
+    let src = [("a.py", "class C:\n    pass\ndef f():\n    pass\ng = f\nprint(g, f)\n")];
+    let got = corpus_outputs("per-name-lookup", &src, program, &["seen"]);
+    for w in ["a", "f", "c"] {
+        assert!(got[0].iter().any(|r| r[1] == w), "{w}: {got:?}");
+    }
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let stored = corpus_outputs("per-name-lookup-off", &src, program, &["seen"]);
+    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
+    assert_eq!(got, stored, "the chains stored");
 }
 
 /// A variable named `top` is a variable where an atom binds it, not the lattice's top: `child(p, top, _)` joins as
@@ -3556,6 +3616,42 @@ fn a_probe_on_columns_bound_by_unjoined_atoms_is_not_floored_at_a_combination() 
     assert!(cross_work > 10.0 * work, "the cross product prices over the joined order: {cross_work} against {work}");
 }
 
+/// Decision 0742 §1, postings by value: a probe of a column by values that each come once (a key's column) draws each
+/// value once, and reads the mean rows a value, not the most common values' rows. W's `reach_edges` probed
+/// `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each: priced at 24 classes a
+/// protocol by the common values' rows, it was read last (2.7 M rows priced, about 60 M read). By values that repeat,
+/// the probes meet the common values as their rows do, and the price goes back toward the fan-out.
+#[test]
+fn a_probe_by_values_drawn_once_reads_the_mean_rows_a_value() {
+    let p = parse_version(".decl sp(c: number)\n.decl cid(m: number, c: number)\n.decl h(m: number)\nh(m) :- sp(c), cid(m, c).\n.output h\n").unwrap();
+    let priced = |sp_rows: f64| {
+        let mut model = bare_model(&p);
+        for (rel, rows, cols) in [("sp", sp_rows, vec![(750.0, sp_rows / 750.0)]), ("cid", 37_500.0, vec![(37_500.0, 1.0), (1_500.0, 2_000.0)])] {
+            model.stats.card.insert(rel, rows);
+            for (c, (ndv, fan)) in cols.into_iter().enumerate() {
+                model.ndv.insert((rel, c), ndv);
+                model.stats.fan.insert((rel, c), fan);
+            }
+        }
+        model.stats.nodes = 70_000.0;
+        let placed = body::Placed::whole(p.clone());
+        let pf = placed.fields().unwrap();
+        let b = body::nth(&p, 0);
+        let order: Vec<Step> = (0..2).map(|at| Step { at, mode: None }).collect();
+        let explain = explaining(true);
+        let x = model.explain_order(pf, &b, None, &order).expect("the order is priced");
+        drop(explain);
+        (x.steps[1].rows, x.steps[1].basis.clone())
+    };
+    // 750 values, once each: 25 rows a value (37,500 over 1,500), 18,750 in all.
+    let (rows, basis) = priced(750.0);
+    assert!(basis.contains("postings by value"), "{basis}");
+    assert!((rows - 750.0 * 25.0).abs() < 1.0, "rows {rows} ({basis})");
+    // Each value 100 times: past 99% of the way to the fan-out.
+    let (rows, _) = priced(75_000.0);
+    assert!(rows > 75_000.0 * (25.0 + 0.99 * (2_000.0 - 25.0)) * 0.99, "rows {rows}");
+}
+
 /// Decision 0299's combination floor is for columns one reached from another: two columns bound by a cross
 /// product's atoms are independent pairs, and most are none of the relation's. `open_tuple(t) :- kind(t, tuple),
 /// child(t, c, _), unparen(c, m), …` was planned `kind`, a scan of `unparen`, then `child` by (t, c), priced a row a
@@ -4253,7 +4349,7 @@ fn a_fan_out_the_rows_break_leaves_its_relation_to_the_statistics() {
     assert!(model.stats.shapes.facts("child2").is_some());
     // 200 a parent over 100 parents: past 8 times 16.
     assert!(model.layout_broken(&b, &order, &[(0, 100), (100, 20_000), (20_000, 20_000)]));
-    let broken = shapes::run_broken().facts();
+    let broken = shapes::broken_facts();
     assert_eq!(broken.len(), 1, "{broken:?}");
     assert!(broken["child2"].contains("fanout"), "{broken:?}");
     assert!(!model.stats.shapes.facts("child2").is_some() && model.stats.shapes.left_out("child2"));
@@ -4272,7 +4368,7 @@ fn a_fan_out_the_rows_break_leaves_its_relation_to_the_statistics() {
     assert_eq!(taken(), before, "searched, not taken as prepared");
     // Left out, it is not checked again: noted once.
     assert!(!model.layout_broken(&b, &order, &[(0, 100), (100, 20_000), (20_000, 20_000)]));
-    assert_eq!(shapes::run_broken().facts().len(), 1);
+    assert_eq!(shapes::broken_facts().len(), 1);
 }
 
 /// The prepared plans as an image stores them (decision 0333 §4): read back the same.
@@ -4362,9 +4458,9 @@ fn a_run_finds_a_fanout_its_rows_break_and_finds_the_same() {
     // The test's run holds the policy run (it joins it), so the facts counted broken are this run's alone.
     let run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &root.join("out"), &serde_json::Value::Null).unwrap();
-    let broken = shapes::run_broken().facts().len();
+    let broken = shapes::broken_facts().len();
     // The probes checked against a fact: none means no line priced by it was counted.
-    let checked = shapes::run_broken().1.load(std::sync::atomic::Ordering::Relaxed);
+    let checked = shapes::broken_checks().0.load(std::sync::atomic::Ordering::Relaxed);
     drop(run);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&policy);
@@ -4404,7 +4500,7 @@ fn a_run_finds_a_key_its_rows_break_where_they_are_written() {
     // The test's run holds the policy run (it joins it), so the facts counted broken are this run's alone.
     let run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &root.join("out"), &serde_json::Value::Null).unwrap();
-    let broken = shapes::run_broken().facts().len();
+    let broken = shapes::broken_facts().len();
     drop(run);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&policy);

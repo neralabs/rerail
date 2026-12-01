@@ -542,7 +542,7 @@ mod tests {
             at: u32,
             n: u32,
         }
-        unsafe impl rerail_gpu::Pod for FillP {}
+        rerail_gpu::pod_struct!(FillP { at, n });
         const SRC: &str = r#"
 #include <ukl/backend.h>
 typedef struct FillP { uint32_t at; uint32_t n; } FillP;

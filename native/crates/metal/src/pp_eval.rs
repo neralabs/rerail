@@ -30,10 +30,10 @@ pub struct Unit {
     pub documents: Vec<Arc<Resident>>,
     /// Every slab its documents (tapes and sources) lie in, which its passes make resident (`Enc::over`).
     pub slabs: Vec<Arc<crate::slabs::Slab>>,
-    /// Its table of bases (decision 0740, `slabs::bases_of`), which the kernels bind (`data`): each view names its
-    /// tape and source by reference, resolved through it. `None` for no documents. A lease of the pool (0487), held
-    /// by the passes that bind it and back in the pool once the unit and they are done.
-    pub bases: Option<rerail_accel::gpu::shared::Pooled>,
+    /// Its documents' blocks (decision 0749, `slabs::blocks_of`), which the kernels bind (`UKL_BLOCKS`): each view
+    /// names its tape and source by reference, resolved against them. `None` for no documents. Their row is a lease
+    /// of the pool (0487), held by the passes that bind it and back in the pool once the unit and they are done.
+    pub blocks: Option<crate::slabs::DocBlocks>,
     /// Their views, in the unit's file order (`PpFile` in the UKL): placed in each run's arena
     /// (`Front::files`).
     pub views: Vec<DocView>,
@@ -137,12 +137,12 @@ impl Unit {
                 slabs.push(Arc::clone(slab));
             }
         }
-        let bases = crate::slabs::bases_of(&documents).ok_or_else(|| crate::pp_arena::capacity(concat!(file!(), ":", line!())))?.map(|(b, _)| b);
+        let blocks = crate::slabs::blocks_of(&documents).ok_or_else(|| crate::pp_arena::capacity(concat!(file!(), ":", line!())))?;
         let views: Vec<DocView> = documents.iter().map(|d| d.view).collect();
         let file_nodes: Vec<u32> = views.iter().map(|v| v.nodes).collect();
         let node_bound = file_nodes.iter().map(|&n| n as usize).sum::<usize>().max(1);
         let dir_bound = file_nodes.iter().map(|&n| n as usize / 2).sum::<usize>().max(1);
-        Ok(Unit { views, documents, slabs, bases, node_bound, dir_bound, file_nodes })
+        Ok(Unit { views, documents, slabs, blocks, node_bound, dir_bound, file_nodes })
     }
 
     /// The batch of `units`: their files in order, each read where it lies (as `of`). `None` where
@@ -160,9 +160,16 @@ impl Unit {
         self.views.is_empty()
     }
 
-    /// Its table of bases, as the kernels bind it (their `data`; `None`: no documents).
-    pub fn data(&self) -> Option<&Buffer> {
-        self.bases.as_ref().map(|b| b.device_buffer())
+    /// Its blocks as the kernels bind them (`UKL_BLOCKS`: `blk0` ... `blk19`, then `blkd`, decision 0749), `stand_in`
+    /// in each where it has no documents (no pass reads them then).
+    pub fn data<'a>(&'a self, stand_in: &'a dyn crate::pp_arena::Bound) -> Result<Vec<&'a dyn crate::pp_arena::Bound>, Error> {
+        match &self.blocks {
+            Some(b) => Ok(b.bind(crate::slabs::BLOCK_SLOTS).map_err(|e| {
+                eprintln!("rerail: the preprocessor's unit: {e}");
+                crate::pp_arena::capacity(concat!(file!(), ":", line!()))
+            })?.into_iter().map(|b| b as &dyn crate::pp_arena::Bound).collect()),
+            None => Ok(vec![stand_in; crate::slabs::BLOCK_SLOTS + 1]),
+        }
     }
 }
 
@@ -350,13 +357,10 @@ impl Front {
         }
     }
 
-    /// The slab of the unit's documents, as a pass binds it (the views' store where the unit
-    /// has none: no pass reads it then).
-    pub fn data<'a>(&'a self, unit: &'a Unit) -> &'a dyn Bound {
-        match unit.data() {
-            Some(b) => b,
-            None => &self.files,
-        }
+    /// The unit's documents' blocks, as a pass binds them (the views' store where the unit has none: no pass reads
+    /// it then).
+    pub fn data<'a>(&'a self, unit: &'a Unit) -> Result<Vec<&'a dyn Bound>, Error> {
+        unit.data(&self.files)
     }
 
     /// The unit's nodes in all (after a run).
@@ -532,17 +536,20 @@ const COMMANDS: usize = 1 << 12;
 
 /// One unit's program over the arena laid out as `l` (`on_program`, its front's queue).
 pub fn on_unit(arena: &Arena, unit: &Unit, front: &Front, l: &Lay) -> Result<(usize, f64), Error> {
-    on_program(arena, &front.queue, &[(front, l)], front.data(unit), &unit.slabs)
+    on_program(arena, &front.queue, &[(front, l)], &front.data(unit)?, &unit.slabs)
 }
 
 /// A batch's units' programs over the arena (decision 0653): each unit's stores laid out as its `Lay` (written into its
 /// front's slots), its setup to the stage its layout names (the text pass is inside its P1 iterations, decision
 /// 0485), on one queue (`queue`, for at least these units), in commands of `PP_LAUNCHES` launches of `pp_run`, a
-/// `pp_rebase` after each, while a program has tiles queued. `data` is the slab the units' views count from,
-/// `resident` their other slabs. The launches of a command, and the commands' GPU time in seconds. R9 of decision
+/// `pp_rebase` after each, while a program has tiles queued. `data` is the units' documents' blocks and their row
+/// (`UKL_BLOCKS`, decision 0749), `resident` the slabs they lie in. The launches of a command, and the commands' GPU time in seconds. R9 of decision
 /// 0448 holds in each command. A program that did not end (its tiles past the ring's room, or the commands') is
 /// refused `X_QUEUE` where it runs to the whole setup, else a failure.
-pub fn on_program<'a>(arena: &'a Arena, queue: &'a Queue, units: &[(&Front, &Lay)], data: &'a dyn crate::pp_arena::Bound, resident: &'a [Arc<crate::slabs::Slab>]) -> Result<(usize, f64), Error> {
+pub fn on_program<'a>(arena: &'a Arena, queue: &'a Queue, units: &[(&Front, &Lay)], data: &[&'a dyn crate::pp_arena::Bound], resident: &'a [Arc<crate::slabs::Slab>]) -> Result<(usize, f64), Error> {
+    let mut rows: Vec<(&str, &dyn crate::pp_arena::Bound)> = vec![("arena", arena)];
+    rows.extend(BLOCK_ROWS.iter().copied().zip(data.iter().copied()));
+    rows.push(("queue", &queue.buf));
     let mut lays = Vec::with_capacity(units.len());
     for (front, l) in units {
         l.write(&front.lay);
@@ -555,7 +562,7 @@ pub fn on_program<'a>(arena: &'a Arena, queue: &'a Queue, units: &[(&Front, &Lay
         commands += 1;
         let ran = run_timed_over(resident, |enc| {
             for _ in 0..crate::pp_arena::PP_LAUNCHES {
-                enc.run("pp_run", &[("arena", arena), ("data", data), ("queue", &queue.buf)], None, workers);
+                enc.run("pp_run", &rows, None, workers);
                 enc.run("pp_rebase", &[("queue", &queue.buf)], None, 1);
             }
             Ok(())
@@ -680,3 +687,9 @@ pub fn phase2(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
     std::borrow::Cow::Owned(out)
 }
+
+/// `pp_run`'s rows of its blocks (`UKL_BLOCKS`, decision 0749): the slots, then their row.
+const BLOCK_ROWS: [&str; crate::slabs::BLOCK_SLOTS + 1] = [
+    "blk0", "blk1", "blk2", "blk3", "blk4", "blk5", "blk6", "blk7", "blk8", "blk9", "blk10", "blk11", "blk12", "blk13", "blk14", "blk15", "blk16", "blk17",
+    "blk18", "blk19", "blkd",
+];

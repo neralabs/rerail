@@ -144,7 +144,7 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
                 let t = Tape16Z::from_bytes(bytes).unwrap();
                 let cache = cache_for(&t);
                 let tb: &[u8] = t.home();
-                let v = cache.view_for(&t.view(lang).unwrap(), tb.as_ptr());
+                let v = cache.view_for(&t.view(lang).unwrap());
                 let n = t.len() as u32;
                 let random: Vec<u32> = (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % u64::from(n.max(1))) as u32 }).collect();
                 let c = VCtx { t: rerail_reads::view_reads::Tape::new(tb, &v, cache.at()), n, random: &random };

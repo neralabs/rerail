@@ -20,7 +20,7 @@ pub use tier2::{ENTRIES, WIDTHS};
 pub use tier2::{FIELD_NAMES, KIND_NAMES};
 /// The number's check and its automaton (`bitlex_check_rust`), and the string's piece: the long pass walks a long
 /// token's pieces by them.
-pub use tier2::{LONG_SUM_WORDS, NUMBER_FINAL, check_number, number_step, string_piece};
+pub use tier2::{BRACKET, BRACKET_BITS, LONG_SUM_WORDS, NUMBER_FINAL, check_number, number_step, string_piece};
 /// Tier 1's passes as UKL, printed from its Rust (decision 0726; `bitlex_lex_rust::ukl`, held by `json_rust_is_current`):
 /// kernels `json_t1_sum` and `json_t1_write`, its two phases (`<ukl/lex_run.h>`).
 pub const TIER1_UKL: &str = include_str!("tier1.uglykl");

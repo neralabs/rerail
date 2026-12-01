@@ -21,9 +21,16 @@ pub fn ready() -> Result<(), String> {
     library().map(drop)
 }
 
-/// A scan's threads a threadgroup, and its values a threadgroup (`UKL_SCAN_ITEMS` a thread).
-pub const SCAN_THREADS: u32 = 256;
-pub const SCAN_TILE: u32 = SCAN_THREADS * 4;
+/// A scan's threads a threadgroup (`UKL_SCAN_THREADS`: the device's barrier width, `UKL_MAX_BARRIER_WIDTH`), and its
+/// values a threadgroup, whatever its threads (`UKL_SCAN_ITEMS` a thread).
+pub fn scan_threads() -> u32 {
+    crate::device::max_barrier_width()
+}
+pub const SCAN_TILE: u32 = 1024;
+/// A radix kernel's threads a threadgroup (`UKL_RADIX_LSZ`): the tile's 256, or the device's barrier width where narrower.
+fn radix_threads() -> u64 {
+    u64::from(crate::device::max_barrier_width().min(256))
+}
 /// A sized scan's levels at most, and its sizes' words (`UKL_SCAN_LEVELS`, `UKL_SCAN_SIZES`).
 pub const SCAN_LEVELS: usize = 8;
 pub const SCAN_SIZES: usize = 36;
@@ -38,7 +45,7 @@ struct ScanArgs {
     popcount: u32,
     level: u32,
 }
-unsafe impl Pod for ScanArgs {}
+crate::pod_struct!(ScanArgs { n, has_offsets, popcount, level });
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -48,14 +55,14 @@ struct ScanSizeArgs {
     levels: u32,
     threads: u32,
 }
-unsafe impl Pod for ScanSizeArgs {}
+crate::pod_struct!(ScanSizeArgs { slot, cap, levels, threads });
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct CompactArgs {
     n: u32,
 }
-unsafe impl Pod for CompactArgs {}
+crate::pod_struct!(CompactArgs { n });
 
 /// A scan's temporaries, for scans of up to `most` values: past one tile, a buffer a level of the tiles' sums
 /// (`tiles + 1` words), each scanned in place into its tiles' offsets. Made once and kept, a scan allocates nothing.
@@ -152,7 +159,7 @@ fn scan(queue: &ComputeQueue, input: &BufferRef, output: &BufferRef, n: u32, pop
 
 /// A scan's launch on `tiles` threadgroups, or, sized past one tile, on its level's grid in `sizes`.
 fn on_grid<B: GridBindContext>(l: Launch<'_, B>, sized: Option<(&BufferRef, u32)>, tiles: u32) -> Result<(), String> {
-    let block = [SCAN_THREADS as u64];
+    let block = [u64::from(scan_threads())];
     match sized {
         Some((s, k)) if tiles > 1 => l.run_indirect(s, 4 * (8 + 3 * k as u64), &[tiles as u64], &block),
         _ => l.run(&[tiles as u64], &block),
@@ -177,7 +184,7 @@ pub fn compact_u32(queue: &ComputeQueue, values: &BufferRef, flags: &BufferRef, 
 struct HistogramArgs {
     width: u32,
 }
-unsafe impl Pod for HistogramArgs {}
+crate::pod_struct!(HistogramArgs { width });
 
 /// A code type the histogram counts.
 pub trait Code: Pod {
@@ -209,7 +216,7 @@ struct RadixArgs {
     shift: u32,
     tiles: u32,
 }
-unsafe impl Pod for RadixArgs {}
+crate::pod_struct!(RadixArgs { n, shift, tiles });
 
 /// A key type the radix sort sorts.
 pub trait RadixKey: Pod {
@@ -290,7 +297,7 @@ pub fn radix_sort_pairs_in<K: RadixKey>(queue: &ComputeQueue, pair: [&BufferRef;
     let mut made = 0;
     for pass in 0..passes {
         let args = RadixArgs { n, shift: pass * 8, tiles };
-        launch(queue, hist_kernel).value("args", &args).buffer("keys", from[0]).buffer("hist", hist).run(&[tiles as u64], &[256])?;
+        launch(queue, hist_kernel).value("args", &args).buffer("keys", from[0]).buffer("hist", hist).run(&[tiles as u64], &[radix_threads()])?;
         made += 2 + scan_exclusive_u32_in(queue, hist, hist, 256 * tiles, false, &space.scan)?;
         launch(queue, scatter_kernel)
             .value("args", &args)
@@ -299,7 +306,7 @@ pub fn radix_sort_pairs_in<K: RadixKey>(queue: &ComputeQueue, pair: [&BufferRef;
             .buffer("offsets", hist)
             .buffer("outKeys", to[0])
             .buffer("outValues", to[1])
-            .run(&[tiles as u64], &[256])?;
+            .run(&[tiles as u64], &[radix_threads()])?;
         std::mem::swap(&mut from, &mut to);
     }
     Ok((if passes.is_multiple_of(2) { Sorted::InPlace } else { Sorted::InTemp }, made))
@@ -311,7 +318,7 @@ struct HashArgs {
     n: u32,
     mask: u32,
 }
-unsafe impl Pod for HashArgs {}
+crate::pod_struct!(HashArgs { n, mask });
 
 /// A hash table of 32-bit keys on the device (`ukl/hash.h`): per key, its first row and its rows' count.
 pub struct HashTable {

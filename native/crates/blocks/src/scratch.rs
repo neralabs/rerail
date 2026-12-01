@@ -4,7 +4,8 @@
 //! - **A region** is a 16-byte header (the previous header's offset, a state word) and its bytes, bumped from the
 //!   top. Its going sets the state free, one atomic store, from any thread. The owning thread pops freed headers off
 //!   the top (`settle`) at its next take, or at the going itself when it is the owner's, and moves the top back. No
-//!   region or take is zeroed (`Room`): its holder writes each byte before it reads it.
+//!   region or take is zeroed (`Room`): its holder writes each byte before it reads it (`zeroed` where a use needs
+//!   it).
 //! - **A use** (`with`) takes slices tagged with the use; its end frees them, and it may nest. A slice is a region:
 //!   a freeze's temporaries and the room's structures are one memory.
 //! - **The room** (`StackRoom`) gives a structure a region of the calling thread's stack. Where a region lies is a
@@ -23,6 +24,7 @@
 
 use crate::Pod;
 use crate::block::Block;
+use rerail_delta_core::flat::{Arena, Bucket, Full, Region};
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -363,24 +365,80 @@ impl crate::maps::Room for StackRoom {
     }
 }
 
-/// A use of a thread's stack (`with`): slices taken there, freed at its end.
+/// A use of scratch: of a thread's stack (`with`), its slices freed at its end; or of the bytes an operation's
+/// scratch slot lends a phase's call (`lend`), a phase arena whose takes are one add of its top.
 pub struct Scratch {
-    stack: Arc<Stack>,
-    tag: u64,
-    taken: Cell<usize>,
-    bytes: Cell<usize>,
+    from: From,
+}
+
+enum From {
+    /// `taken`: its takes; `bytes`: their bytes, stranded at its end until a settle passes them (`Stack::stranded`).
+    Stack { stack: Arc<Stack>, tag: u64, taken: Cell<usize>, bytes: Cell<usize> },
+    /// The phase bucket's arena (*Flat Views and Lifecycles* §2), its top in the slot's bytes, so a kernel over the
+    /// same slot claims room as the twin does. `'static` only inside: the scratch never leaves `lend`, and `arena`
+    /// gives it out for the borrow of the scratch. `lead`: the slot's bytes before its header (to its first 64-byte
+    /// boundary).
+    Lent { arena: Arena<'static>, lead: usize },
 }
 
 impl Scratch {
+    /// `f` with a scratch over `bytes` (an operation's scratch slot's, where its block lies), for the call alone: a
+    /// phase arena (`Arena`, its header at their first 64-byte boundary), its takes one atomic add of its top. Nothing
+    /// is allocated, mapped, kept or given back: what a phase's call takes is its slot's bytes, as on a device.
+    pub fn lend<R>(bytes: &mut [u8], f: impl FnOnce(&Scratch) -> R) -> R {
+        let skip = bytes.as_ptr().align_offset(64).min(bytes.len());
+        let bytes = &mut bytes[skip..];
+        let (base, len) = (bytes.as_mut_ptr(), bytes.len());
+        // SAFETY: the bytes are borrowed for this call, and the scratch (with its arena) is dropped before it returns.
+        let arena = Arena::init(unsafe { Region::from_raw(base, len) }, Bucket::Phase).expect("a scratch slot of at least an arena's header");
+        f(&Scratch { from: From::Lent { arena, lead: skip } })
+    }
+
+    /// A lent scratch's arena, for structures in flat memory (`rerail_delta_core::flat`): their views live as long as
+    /// this borrow of the scratch. None for a use of a thread's stack.
+    pub fn arena(&self) -> Option<&Arena<'_>> {
+        match &self.from {
+            From::Lent { arena, .. } => Some(arena),
+            From::Stack { .. } => None,
+        }
+    }
+
+    /// The bytes of the slot a lent scratch is over that the work which ran out (`f`, its arena's) needs: what the
+    /// slot's capacity is grown to before the phase runs again (`Ctx::reach`).
+    pub fn slot_need(&self, f: &Full) -> usize {
+        let lead = match &self.from {
+            From::Lent { lead, .. } => *lead,
+            From::Stack { .. } => 0,
+        };
+        lead + rerail_delta_core::flat::arena::HEAD + f.wanted as usize
+    }
+
+    /// `n` values of `T`, or the room that ran out (`Full`, naming `part`): a lent scratch's claim of its arena; a
+    /// stack's take never fails.
+    #[allow(clippy::mut_from_ref)]
+    pub fn try_take<T: Pod + Copy>(&self, part: u32, n: usize) -> Result<&mut [T], Full> {
+        match &self.from {
+            From::Stack { stack, tag, taken, bytes } => {
+                let (_, at) = stack.push(n * size_of::<T>(), align_of::<T>().max(64), *tag);
+                taken.set(taken.get() + 1);
+                bytes.set(bytes.get() + n * size_of::<T>());
+                // SAFETY: the stack's bytes past the header just pushed, this use's alone until it ends (which
+                // outlives the borrow of `self`); every bit pattern is a value of a `Pod` type.
+                Ok(unsafe { std::slice::from_raw_parts_mut(stack.base.add(at).cast::<T>(), n) })
+            }
+            From::Lent { arena, .. } => {
+                let at = arena.claim_at(part, n.saturating_mul(size_of::<T>()), align_of::<T>().max(64))?;
+                // SAFETY: the arena's claim, in its region and aligned, which no other claim overlaps while the
+                // scratch lives; every bit pattern is a value of a `Pod` type.
+                Ok(unsafe { std::slice::from_raw_parts_mut(arena.region().ptr(at).cast::<T>(), n) })
+            }
+        }
+    }
+
     /// `n` values of `T`, their contents whatever was there.
     #[allow(clippy::mut_from_ref)]
     pub fn take<T: Pod + Copy>(&self, n: usize) -> &mut [T] {
-        let (_, at) = self.stack.push(n * size_of::<T>(), align_of::<T>().max(64), self.tag);
-        self.taken.set(self.taken.get() + 1);
-        self.bytes.set(self.bytes.get() + n * size_of::<T>());
-        // SAFETY: the stack's bytes past the header just pushed, this use's alone until it ends (which outlives the
-        // borrow of `self`); every bit pattern is a value of a `Pod` type.
-        unsafe { std::slice::from_raw_parts_mut(self.stack.base.add(at).cast::<T>(), n) }
+        self.try_take(0, n).unwrap_or_else(|f| panic!("scratch full: {} bytes wanted", f.wanted))
     }
 
     /// `n` zero values of `T`.
@@ -392,28 +450,33 @@ impl Scratch {
         s
     }
 
-    /// The stack it takes from.
-    pub fn stack(&self) -> &Arc<Stack> {
-        &self.stack
+    /// The stack a use of one takes from; None for a lent scratch.
+    pub fn stack(&self) -> Option<&Arc<Stack>> {
+        match &self.from {
+            From::Stack { stack, .. } => Some(stack),
+            From::Lent { .. } => None,
+        }
     }
 }
 
 impl Drop for Scratch {
-    /// Its slices go: each found down the chain (they are all on it, live), freed, then popped.
+    /// A stack use's slices go: each found down the chain (they are all on it, live), freed, then popped. A lent
+    /// scratch's bytes are their owner's: nothing to let go.
     fn drop(&mut self) {
-        let mut left = self.taken.get();
-        self.stack.stranded.fetch_add(self.bytes.get(), Relaxed);
-        let mut at = self.stack.last.load(Relaxed);
+        let From::Stack { stack, tag, taken, bytes } = &self.from else { return };
+        let mut left = taken.get();
+        stack.stranded.fetch_add(bytes.get(), Relaxed);
+        let mut at = stack.last.load(Relaxed);
         while left > 0 && at != 0 {
-            let h = self.stack.head(at);
-            if h.state.load(Relaxed) == self.tag {
+            let h = stack.head(at);
+            if h.state.load(Relaxed) == *tag {
                 h.state.store(FREE, Release);
                 left -= 1;
             }
             at = (h.prev.load(Relaxed) & ((1 << PREV_BITS) - 1)) as usize;
         }
-        if self.stack.owner != 0 && self.stack.owner == thread_id() {
-            self.stack.settle();
+        if stack.owner != 0 && stack.owner == thread_id() {
+            stack.settle();
         }
     }
 }
@@ -422,8 +485,7 @@ impl Drop for Scratch {
 pub fn with<R>(f: impl FnOnce(&Scratch) -> R) -> R {
     let stack = mine(0);
     let tag = (stack.uses.fetch_add(1, Relaxed) + 1) << 1;
-    let s = Scratch { stack, tag, taken: Cell::new(0), bytes: Cell::new(0) };
-    f(&s)
+    f(&Scratch { from: From::Stack { stack, tag, taken: Cell::new(0), bytes: Cell::new(0) } })
 }
 
 #[cfg(test)]
@@ -431,6 +493,48 @@ mod tests {
     use super::*;
     use crate::ledger::Fence;
     use crate::maps::Room;
+
+    /// A lent scratch takes from the bytes it is lent, from their first 64-byte boundary, and lets nothing of them go:
+    /// the owner's bytes hold what the use wrote after it.
+    #[test]
+    fn a_lent_scratch_takes_from_the_bytes_it_is_lent() {
+        let mut bytes = [0u8; 4096];
+        let (lo, hi) = (bytes.as_ptr() as usize, bytes.as_ptr() as usize + bytes.len());
+        let at = Scratch::lend(&mut bytes, |s| {
+            let a = s.take::<u32>(16);
+            let b = s.take::<u64>(8);
+            a.fill(7);
+            b.fill(9);
+            for p in [a.as_ptr() as usize, b.as_ptr() as usize] {
+                assert!(p % 64 == 0 && p >= lo && p + 64 <= hi, "a take of the lent bytes, aligned");
+            }
+            a.as_ptr() as usize - lo
+        });
+        assert_eq!(&bytes[at..at + 4], &7u32.to_ne_bytes(), "the use's writes stay in the owner's bytes");
+        let full = std::panic::catch_unwind(|| Scratch::lend(&mut [0u8; 256], |s| s.take::<u64>(64).len()));
+        assert!(full.is_err(), "a take past the lent bytes fails");
+    }
+
+    /// A lent scratch is the phase bucket's arena: its header in the slot's bytes, its takes and a flat structure's
+    /// claims one top, and a take past the room a value (`Full`) naming the part, never a write past the slot.
+    #[test]
+    fn a_lent_scratch_is_a_phase_arena_in_its_slot() {
+        let mut bytes = vec![0u8; 8192];
+        let (lo, hi) = (bytes.as_ptr() as usize, bytes.as_ptr() as usize + bytes.len());
+        Scratch::lend(&mut bytes, |s| {
+            let a = s.arena().expect("a lent scratch's arena");
+            assert_eq!(a.bucket(), Bucket::Phase);
+            assert!(a.region().addr() >= lo && a.region().addr() + a.region().len() <= hi);
+            let t = s.take::<u64>(8).as_ptr() as usize;
+            let c = a.claim_at(1, 16, 8).unwrap() + a.region().addr();
+            assert!(c >= t + 64, "the take and the claim share one top");
+            let Err(f) = s.try_take::<u64>(7, 10_000) else { panic!("a take past the slot") };
+            assert_eq!(f.part, 7);
+            assert_eq!(a.failure().map(|f| f.part), Some(7));
+            assert!(a.wanted() > a.cap());
+        });
+        assert!(with(|u| u.arena().is_none()), "a use of the stack has no arena");
+    }
 
     fn stack() -> Arc<Stack> {
         mine(0)

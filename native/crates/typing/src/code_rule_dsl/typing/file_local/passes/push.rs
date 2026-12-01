@@ -445,6 +445,15 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
                 if node_groups(v, f, rule, &atoms, &equal, &split.same_doc).len() > 1 {
                     continue;
                 }
+                // A join that reads no document (the run's options, the settings, an earlier phase's exports, the
+                // split's constants) is no chunk's work: pushed, it is a constant of the run, its every row made
+                // before the first chunk; left, the cross part joins it from what the rest of the rule binds. Since
+                // decision 0729 staged `dead_traits`, `flow0`'s `dead_traits(p, _, pn, …), dead_traits(m, _, pn, _,
+                // cm, …)` was pushed so: 20 M rows of every method paired with each of its name, 17.9 s of idc_0729
+                // on `all` before any chunk ran, for the 2.5 M the cross part's `flowd` binds.
+                if !must && atoms.iter().all(|a| (base(rel(a)) && super::super::placeless_input(rel(a))) || split.constants.contains(rel(a)) || stated(rel(a))) {
+                    continue;
+                }
                 // Each file relation's atom of a join names where it is (a node, a document): two joined by a value
                 // alone (`key(q) :- imp(_, q), defined(_, q)`) are of any two files, and a chunk would find only its own
                 // file's pairs. Placement is declared (decision 0729): no split after the push finds the crossing.

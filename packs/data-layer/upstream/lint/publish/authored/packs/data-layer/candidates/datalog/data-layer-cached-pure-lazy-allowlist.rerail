@@ -24,7 +24,7 @@
 .decl cached_dunder(m: symbol)
 .decl cached_eff(n: node, fq: symbol, bh: symbol, sh: symbol)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl cached_effn(fq: symbol) cross_file staged
+.decl cached_effn(d: doc, fq: symbol) cross_file staged
 .decl cached_el(v: node, el: node, s: number)
 .decl cached_elpos(v: node, s: number, i: number)
 .decl cached_err(n: node, e: symbol)
@@ -145,7 +145,7 @@
 .decl memo_default(i: symbol, r: symbol, v: symbol)
 .decl memo_eff(n: node, kv: node, fq: symbol, bh: symbol, sh: symbol, m: symbol)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl memo_effn(fq: symbol) cross_file staged
+.decl memo_effn(d: doc, fq: symbol) cross_file staged
 .decl memo_err(n: node, e: symbol)
 .decl memo_gate(d: number)
 .decl memo_gate_re(re: symbol)
@@ -188,11 +188,11 @@
 .decl runtime_gate(d: number, p: symbol)
 .decl runtime_has_kw(c: node)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl runtime_has_meta(x: symbol) cross_file staged
+.decl runtime_has_meta(d: doc, x: symbol) cross_file staged
 .decl runtime_hash(h: symbol)
 .decl runtime_issue(s: symbol)
 .decl runtime_message(m: symbol)
-.decl runtime_meta(x: symbol, lj: symbol)
+.decl runtime_meta(d: doc, x: symbol, lj: symbol)
 .decl runtime_meta_name(x: symbol)
 .decl runtime_node(label: symbol, x: symbol, n: node)
 .decl runtime_on(x: number)
@@ -201,12 +201,12 @@
 .decl runtime_render(x: symbol, out: symbol)
 .decl runtime_symbol_missing(lj: symbol)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl runtime_symbols_ok(x: number) cross_file staged
+.decl runtime_symbols_ok(d: doc, x: number) cross_file staged
 .decl runtime_symjson(s: symbol)
 .decl runtime_text(lj: symbol, s: symbol)
 .decl runtime_top(n: node)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl runtime_valid(x: number) cross_file staged
+.decl runtime_valid(d: doc, x: number) cross_file staged
 .decl runtime_value(v: symbol, k: number)
 .decl runtime_value_q(v: symbol, k: number, q: symbol)
 .decl signature_sha256(f: node, h: symbol)
@@ -625,7 +625,7 @@ cached_rec(d, n, fq, h, h, s) :- cached_pseudo(d, n, fq, _), dump_sha256(n, h), 
 cached_newer(n) :- cached_rec(d, n, fq, _, _, _), cached_rec(d2, _, fq, _, _, _), doc(d, p, _), doc(d2, p2, _), p2 > p.
 cached_newer(n) :- cached_rec(d, n, fq, _, _, s), cached_rec(d, _, fq, _, _, s2), s2 > s.
 cached_eff(n, fq, bh, sh) :- cached_rec(_, n, fq, bh, sh, _), !cached_newer(n).
-cached_effn(fq) :- cached_eff(_, fq, _, _).
+cached_effn(d, fq) :- cached_eff(n_d, fq, _, _), docof(n_d, d).
 cached_leaf(i, r, v) :- option_value("entryPoint", "policy_violations"), option_json("policyEntries", p, v), match("/[0-9]+/(?s:.*)", p), i = @rx_replace(p, "^/([0-9]+)/(?s:.*)$", "${1}"), r = @rx_replace(p, "^/[0-9]+/", "").
 cached_leaf(i, r, v) :- option_value("entryPoint", "all"), cached_default(i, r, v).
 cached_pfn(i, fq) :- cached_leaf(i, "function", fq).
@@ -659,7 +659,7 @@ cached_badmode(fq, m, q) :- cached_pmo(fq, _, m), !cached_okmode(m), m != "null"
 cached_issue(s) :- cached_rec(_, n1, fq, _, _, _), cached_rec(_, n2, fq, _, _, _), n1 != n2, s = @concat("duplicate decorator entry: ", fq).
 cached_issue(s) :- cached_pfn(i, fq), cached_pfn(j, fq), i != j, s = @concat("duplicate policy entry: ", fq).
 cached_issue(s) :- cached_eff(_, fq, _, _), !cached_pe(fq, _), s = @concat("unsigned cached pure-lazy function: ", fq).
-cached_issue(s) :- cached_pe(fq, _), !cached_effn(fq), s = @concat("stale cached pure-lazy policy entry: ", fq).
+cached_issue(s) :- cached_pe(fq, _), !cached_effn(_, fq), s = @concat("stale cached pure-lazy policy entry: ", fq).
 cached_issue(s) :- cached_signed(n, fq), cached_err(n, e), s = @concat(@concat(fq, ": "), e).
 cached_issue(s) :- cached_signed(n, fq), cached_aarg(n, j, x), !cached_pa(fq, j, x), s = @concat(fq, ": decorator cache arguments changed").
 cached_issue(s) :- cached_signed(n, fq), cached_pa(fq, j, x), !cached_aarg(n, j, x), s = @concat(fq, ": decorator cache arguments changed").
@@ -707,7 +707,7 @@ memo_newer(n, kv) :- memo_row(d, n, kv, fq, _, _, _), memo_row(d2, _, _, fq, _, 
 memo_newer(n, kv) :- memo_row(d, n, kv, fq, _, _, _), memo_row(d, n2, _, fq, _, _, _), node(_, n, _, s, _), node(_, n2, _, s2, _), s2 > s.
 memo_newer(n, kv) :- memo_row(_, n, kv, fq, _, _, _), memo_row(_, n, kv2, fq, _, _, _), node(_, kv, _, s, _), node(_, kv2, _, s2, _), s2 > s.
 memo_eff(n, kv, fq, bh, sh, m) :- memo_row(_, n, kv, fq, bh, sh, m), !memo_newer(n, kv).
-memo_effn(fq) :- memo_eff(_, _, fq, _, _, _).
+memo_effn(d, fq) :- memo_eff(n_d, _, fq, _, _, _), docof(n_d, d).
 memo_leaf(i, r, v) :- option_value("entryPoint", "memoized_policy_violations"), option_json("policyEntries", p, v), match("/[0-9]+/(?s:.*)", p), i = @rx_replace(p, "^/([0-9]+)/(?s:.*)$", "${1}"), r = @rx_replace(p, "^/[0-9]+/", "").
 memo_leaf(i, r, v) :- option_value("entryPoint", "all"), memo_default(i, r, v).
 memo_pfn(i, fq) :- memo_leaf(i, "function", fq).
@@ -721,7 +721,7 @@ memo_issue(s) :- memo_row(_, n, k1, fq, _, _, _), memo_row(_, n, k2, fq, _, _, _
 memo_issue(s) :- memo_pfn(i, fq), memo_pfn(j, fq), i != j, s = @concat("duplicate memoized policy entry: ", fq).
 memo_issue(s) :- memo_row(_, n, _, fq, _, _, _), memo_err(n, e), s = @concat(@concat(fq, ": "), e).
 memo_issue(s) :- memo_eff(_, _, fq, _, _, _), !memo_pe(fq, _), s = @concat("unsigned memoized pure-lazy function: ", fq).
-memo_issue(s) :- memo_pe(fq, _), !memo_effn(fq), s = @concat("stale memoized pure-lazy policy entry: ", fq).
+memo_issue(s) :- memo_pe(fq, _), !memo_effn(_, fq), s = @concat("stale memoized pure-lazy policy entry: ", fq).
 memo_issue(s) :- memo_signed(_, _, fq, "NULL"), memo_pv(fq, "max_entries", v), v != "null", s = @concat(fq, ": memoization bound changed").
 memo_issue(s) :- memo_signed(_, _, fq, m), m != "NULL", !memo_pv(fq, "max_entries", m), s = @concat(fq, ": memoization bound changed").
 memo_issue(s) :- memo_signed(_, _, fq, _), !memo_pv(fq, "cache_lifetime", "process"), s = @concat(fq, ": cache lifetime is not approved").
@@ -741,12 +741,12 @@ runtime_node(lb, x, n) :- runtime_protected(lb, p, x), runtime_gate(d, p), node(
 runtime_dump(x, n, v) :- runtime_node(lb, x, n), s = @ast_dump(n), v = @concat(@concat(@concat(@concat(lb, ":"), x), ":"), s).
 runtime_hash(h) :- runtime_dump(_, _, _), j = join v by (x, n) sep "|" : { runtime_dump(x, n, v) }, h = @sha256(j).
 runtime_policy_doc(d) :- runtime_gate(d, "l2055_lazy_result/cached_pure_lazy_policy.py").
-runtime_meta(x, lj) :- runtime_policy_doc(d), node(d, a, "assignment", _, _), field(a, "left", l), node_text(l, x), runtime_meta_name(x), field(a, "right", r), literal_json(r, lj).
-runtime_text(lj, s) :- runtime_meta(_, lj), match("\"[^\"\\\\]*\"", lj), s = @substr(lj, 1, @sub(@strlen(lj), 2)).
-runtime_render(x, lj) :- runtime_meta(x, lj), runtime_text(lj, _).
-runtime_render(x, lj) :- runtime_meta(x, lj), match("-?[0-9]+", lj).
-runtime_render(x, "null") :- runtime_meta_name(x), !runtime_has_meta(x).
-runtime_has_meta(x) :- runtime_meta(x, _).
+runtime_meta(d, x, lj) :- runtime_policy_doc(d), node(d, a, "assignment", _, _), field(a, "left", l), node_text(l, x), runtime_meta_name(x), field(a, "right", r), literal_json(r, lj).
+runtime_text(lj, s) :- runtime_meta(_, _, lj), match("\"[^\"\\\\]*\"", lj), s = @substr(lj, 1, @sub(@strlen(lj), 2)).
+runtime_render(x, lj) :- runtime_meta(_, x, lj), runtime_text(lj, _).
+runtime_render(x, lj) :- runtime_meta(_, x, lj), match("-?[0-9]+", lj).
+runtime_render(x, "null") :- runtime_meta_name(x), !runtime_has_meta(_, x).
+runtime_has_meta(d, x) :- runtime_meta(d, x, _).
 runtime_entries_span(d, s, e) :- runtime_policy_doc(d), node(d, a, "assignment", _, _), field(a, "left", l), node_text(l, x), runtime_entries_name(x), field(a, "right", r), node(_, r, _, s, e).
 runtime_entry_call(c, cs) :- runtime_entries_span(d, s, e), node(d, c, "call", cs, ce), cs >= s, ce <= e, field(c, "function", f), node(_, f, "identifier", _, _), node_text(f, x), runtime_ctor(x).
 runtime_entry_call(c, cs) :- runtime_entries_span(d, s, e), node(d, c, "call", cs, ce), cs >= s, ce <= e, field(c, "function", f), node(_, f, "attribute", _, _), field(f, "attribute", i), node_text(i, x), runtime_ctor(x).
@@ -754,18 +754,18 @@ runtime_entry_kw(c, x, lj) :- runtime_entry_call(c, _), field(c, "arguments", al
 runtime_has_kw(c) :- runtime_entry_kw(c, _, _).
 runtime_entry_pair(c, x, lj, p) :- runtime_entry_kw(c, x, lj), p = @concat(@concat(@json_str(x), ":"), lj).
 runtime_value(o, s) :- runtime_entry_call(c, s), runtime_has_kw(c), j = join p by (x, lj) sep "," : { runtime_entry_pair(c, x, lj, p) }, o = @concat(@concat("{", j), "}").
-runtime_symjson(lj) :- runtime_meta("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", lj).
-runtime_symjson("null") :- runtime_meta_name("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES"), !runtime_has_meta("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES").
+runtime_symjson(lj) :- runtime_meta(_, "CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", lj).
+runtime_symjson("null") :- runtime_meta_name("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES"), !runtime_has_meta(_, "CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES").
 runtime_value(v, -1) :- runtime_render("CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", h), runtime_symjson(sj), v = @concat(@concat(@concat(@concat("{\"runtime_source_hash\":", h), ",\"runtime_symbols\":"), sj), "}").
 runtime_value_q(v, k, q) :- runtime_value(v, k), q = @json_str(v).
 runtime_message(m) :- runtime_render("ALLOWLIST_NAME", ln), runtime_render("ALLOWLIST_VERSION", vn), a = join q by (v, k) sep "," : { runtime_value_q(v, k, q) }, m = @concat(@concat(@concat(@concat(@concat(@concat("{\"allowlist\":[", a), "],\"linter\":"), ln), ",\"version\":"), vn), "}").
-runtime_valid(0) :- runtime_message(m), runtime_meta("ALLOWLIST_SIGNATURE", lj), runtime_text(lj, sig), @ed25519_ok("7e9776d87292ab633115bd6c07892a4bf56450fffb2dfcf13b3eba1866b9fbb6", m, sig) = 1.
-runtime_symbols_ok(0) :- runtime_meta("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", lj), match("\\[(?:\"[^\"\\\\]*\"(?:,\"[^\"\\\\]*\")*)?\\]", lj), k = count : { runtime_protected(_, _, _) }, @count_matches("\"[^\"]*\"", lj) = k, !runtime_symbol_missing(lj).
-runtime_symbol_missing(lj) :- runtime_meta("CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", lj), runtime_protected(_, _, x), !contains(@concat(@concat("\"", x), "\""), lj).
-runtime_issue("cached pure-lazy runtime symbol metadata changed") :- runtime_on(_), !runtime_symbols_ok(_).
-runtime_issue(s) :- runtime_hash(h), runtime_meta("CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", lj), runtime_text(lj, v), h != v, s = @concat(@concat(@concat("cached pure-lazy runtime source hash changed: actual=", h), " policy="), v).
-runtime_issue(s) :- runtime_hash(h), runtime_meta("CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", lj), match("-?[0-9]+", lj), s = @concat(@concat(@concat("cached pure-lazy runtime source hash changed: actual=", h), " policy="), lj).
-runtime_issue("cached pure-lazy policy signature is invalid") :- runtime_on(_), !runtime_valid(_).
+runtime_valid(d, 0) :- runtime_message(m), runtime_meta(d, "ALLOWLIST_SIGNATURE", lj), runtime_text(lj, sig), @ed25519_ok("7e9776d87292ab633115bd6c07892a4bf56450fffb2dfcf13b3eba1866b9fbb6", m, sig) = 1.
+runtime_symbols_ok(d, 0) :- runtime_meta(d, "CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", lj), match("\\[(?:\"[^\"\\\\]*\"(?:,\"[^\"\\\\]*\")*)?\\]", lj), k = count : { runtime_protected(_, _, _) }, @count_matches("\"[^\"]*\"", lj) = k, !runtime_symbol_missing(lj).
+runtime_symbol_missing(lj) :- runtime_meta(_, "CACHED_PURE_LAZY_RUNTIME_SYMBOL_NAMES", lj), runtime_protected(_, _, x), !contains(@concat(@concat("\"", x), "\""), lj).
+runtime_issue("cached pure-lazy runtime symbol metadata changed") :- runtime_on(_), !runtime_symbols_ok(_, _).
+runtime_issue(s) :- runtime_hash(h), runtime_meta(_, "CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", lj), runtime_text(lj, v), h != v, s = @concat(@concat(@concat("cached pure-lazy runtime source hash changed: actual=", h), " policy="), v).
+runtime_issue(s) :- runtime_hash(h), runtime_meta(_, "CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", lj), match("-?[0-9]+", lj), s = @concat(@concat(@concat("cached pure-lazy runtime source hash changed: actual=", h), " policy="), lj).
+runtime_issue("cached pure-lazy policy signature is invalid") :- runtime_on(_), !runtime_valid(_, _).
 violation("data-layer-cached-pure-lazy-allowlist", "cached-runtime-contract", s, "l2055_lazy_result/cached_pure_lazy_policy.py", 1) :- runtime_on(_), runtime_issue(s).
 rr_demand_agg_rr_agg2(s, v) :- cached_el(v, _, s).
 rr_demand_agg_rr_agg4(p) :- cached_sel(_, f, _), cpl_params(f, ps, _, _), cpl_kid(ps, p), node(_, p, k, s, _), cached_param_k(k), cpl_kid(p, c), node(_, c, "identifier", cs, _), cpl_txt(c, x).

@@ -1670,18 +1670,13 @@ struct Gen<'a> {
     /// The regions (`regions H { … }`) and the name of their hidden bytes.
     kinds: Vec<Region>,
     hidden: String,
-    /// The regions' nest (`RegionNest`, decision 0621): its opener's and closer's masks, its
-    /// levels, and the name of its `else`.
+    /// The level's frames (decision 0713): its opener's and closer's masks, its bound (`max`), and the name of
+    /// its `else`.
     nest: Option<(String, String, u8, String)>,
     /// The counts the token loop keeps (`token_scans`) that a template's close counts too (a region term `X &
     /// prev(f_K | …)`, `X` the `or` of each `K`: an interpolation's `{`): each count's name, its kinds' indexes, up
     /// (else down) and its bound.
     scan_templates: Vec<(String, Vec<usize>, bool, u32)>,
-    /// A level's brackets (`regions … level`, decision 0698): its opens' and closes' masks, and how
-    /// many templates nest. The token loop counts them in a template's code: a tail opens at level 0.
-    level: Option<(String, String, u8)>,
-    /// The walk's escape mask with a level (`else D`): where it holds is the walk's alone, in no region's parts.
-    deep: Option<String>,
     /// The fills the token loop keeps.
     spans: Vec<Span>,
     /// The bytes the loop skips between tokens: no token starts at one.
@@ -5176,8 +5171,6 @@ impl Gen<'_> {
             return self.inside_shift(f, args, kk, part, ctx, memo);
         }
         Some(match e {
-            // The walk's escape with a level: at brackets and closers the walk counts, told of no region's part.
-            Expr::Name(n) if self.deep.as_ref() == Some(n) => return None,
             // Assumed at a region token's last byte: none outside one, nor before its closer.
             Expr::Name(n) if matches!(shape, Shape::Name(m) if self.is_end_id(m, n)) => {
                 if k.is_none() || !is_closer(part) {
@@ -5783,9 +5776,7 @@ impl Gen<'_> {
                     continue;
                 }
                 let at = if exact(k) { "true".to_owned() } else { format!("bit(&{local}, s)") };
-                // With a level, a tail opens only at level 0 of the template's code (`flat`).
-                let flat = if self.level.is_some() { " && flat" } else { "" };
-                let cond = if after.is_empty() { at } else { format!("({}){flat} && {at}", after.iter().map(|a| format!("template == {a}")).collect::<Vec<_>>().join(" || ")).replace(" && true", "") };
+                let cond = if after.is_empty() { at } else { format!("({}) && {at}", after.iter().map(|a| format!("template == {a}")).collect::<Vec<_>>().join(" || ")).replace(" && true", "") };
                 chain.push((cond, k.to_string()));
             }
             // The regions a token here may open: those tested, to the first that is no test, or none.
@@ -7085,7 +7076,7 @@ impl Gen<'_> {
         // A sigil's string (`sclose`): an escape over its whole body that holds only at a stop byte (`sstop`) is a test
         // at each stop, all of them in one walk from stop to stop, as the lean parser's `string_literal` tells each at
         // its byte.
-        let stop = match (self.sigil_bytes, self.sigil_ends.contains_key(kind) && self.deep.is_none()) {
+        let stop = match (self.sigil_bytes, self.sigil_ends.contains_key(kind)) {
             (Some([q, e, d, _]), true) => Some(Bytes::of(&std::array::from_fn(|i| i == usize::from(q) || i == usize::from(e) || i == usize::from(d)))),
             _ => None,
         };
@@ -7478,15 +7469,20 @@ impl Gen<'_> {
                 None => None,
             });
         }
-        // A level: its brackets, counted in a template's code (`block::Walk`'s level).
-        let level = match &rg.level {
-            Some(l) => {
-                let (o, c) = (self.val(&l.opens)?, self.val(&l.closes)?);
-                let nest = l.nest.as_ref().map_or(1, |x| x.0);
-                self.level = Some((o.clone(), c.clone(), nest));
-                Some((o, c, nest, l.max, format!("m_{}", ident(&l.deep)), l.deep.clone()))
+        // A level (decision 0713): the walk keeps its frames, each a template's kind or a bracket's, innermost last
+        // (`nest`, `depth`): a template's frame opens at its `{`, a bracket's at a level's opener inside one, and the
+        // innermost closes at a level's closer. Past `max` frames, its `else`. The templates' bound (`nest M`) is the
+        // frames' or above: a template is a frame, so `max` bounds them too. A reader with arms (Python's) lowers its
+        // level itself (`reader_level`, `reader.rs`).
+        let stack = match &rg.level {
+            Some(l) if self.readers.is_empty() => {
+                let templates = l.nest.as_ref().map_or(1, |x| x.0);
+                if templates < l.max {
+                    return Err(format!("tier 1 as Rust: a level whose templates' bound ({templates}) is below its frames' ({}) is not written", l.max));
+                }
+                Some((self.val(&l.opens)?, self.val(&l.closes)?, l.max, l.deep.clone()))
             }
-            None => None,
+            _ => None,
         };
         if ks.iter().all(|r| r.empty.is_none()) {
             let mut v = Vec::new();
@@ -7529,9 +7525,6 @@ impl Gen<'_> {
         let hidden = format!("m_{}", ident(&rg.hidden));
         let _ = writeln!(self.body, "    // regions {} {{ … }}: the first opener not hidden opens its region, to its closer.", rg.hidden);
         let _ = writeln!(self.body, "    let mut {hidden} = vec![0u64; nw];");
-        if let Some((_, _, _, _, deep, name)) = &level {
-            let _ = writeln!(self.body, "    // `{name}`: a frame past the level's bound, a template past its nest, or a close with a template's frame on top.\n    let mut {deep} = vec![0u64; nw];");
-        }
         for r in ks {
             let _ = writeln!(self.body, "    let mut m_o_{0} = vec![0u64; nw];\n    let mut m_f_{0} = vec![0u64; nw];", ident(&r.kind));
             if let Some((e, _)) = &r.empty {
@@ -7543,19 +7536,14 @@ impl Gen<'_> {
         }
         // The kind of string a template is in: kept only where a region can set it or read it (a second closer, an
         // `after`, a string resumed, the nest).
-        let reads_template = rg.nest.is_some() || ks.iter().any(|r| r.or.is_some() || !r.after.is_empty() || r.resumes);
+        let reads_template = stack.is_some() || ks.iter().any(|r| r.or.is_some() || !r.after.is_empty() || r.resumes);
         let template = if reads_template { "\n        // The kind of string the template is in: the region closed last at its second closer (a template's `$`), of the kinds with no `after`.\n        let mut template = usize::MAX;" } else { "" };
-        let frames = match &level {
-            Some((_, _, nest, _, _, _)) => format!("\n        // The brackets open in the template's code, and every template's frames (its own and its brackets'), which `max` bounds.\n        let (mut level, mut total) = (0u8, 0u8);\n        // The templates around the one open: each its kind and level.\n        let mut around = [(usize::MAX, 0u8); {nest}];\n        let mut depth = 0usize;"),
-            None => String::new(),
-        };
-        let _ = writeln!(self.body, "    {{\n        let mut at = 0usize;{template}{frames}\n        // Each kind's next opener, at or after where it was looked for (`n`: none).");
-        if let Some(n) = &rg.nest {
-            let (o, c) = (self.val(&n.opener)?, self.val(&n.closer)?);
-            let deep = format!("m_{}", ident(&n.deep));
-            let _ = writeln!(self.body, "        // The nest (decision 0621): its levels, each a template's kind or a bracket's `usize::MAX`, innermost last; the place of the last template's `{{`.\n        let mut nest = [usize::MAX; {}];\n        let mut depth = 0usize;\n        let mut tb = usize::MAX;", n.depth);
+        let _ = writeln!(self.body, "    {{\n        let mut at = 0usize;{template}\n        // Each kind's next opener, at or after where it was looked for (`n`: none).");
+        if let Some((o, c, max, deep_name)) = &stack {
+            let deep = format!("m_{}", ident(deep_name));
+            let _ = writeln!(self.body, "        // The level's frames (decision 0713): each a template's kind or a bracket's `usize::MAX`, innermost last; the place of the last template's `{{`.\n        let mut nest = [usize::MAX; {}];\n        let mut depth = 0usize;\n        let mut tb = usize::MAX;", max);
             self.body = self.body.replacen("    {\n        let mut at = 0usize;", &format!("    let mut {deep} = vec![0u64; nw];\n    {{\n        let mut at = 0usize;"), 1);
-            self.nest = Some((o, c, n.depth, n.deep.clone()));
+            self.nest = Some((o.clone(), c.clone(), *max, deep_name.clone()));
         }
         let firsts: Vec<String> = opens.iter().map(|o| format!("first_bit(&{o}, 0).unwrap_or(n)")).collect();
         let _ = writeln!(self.body, "        let mut nx = [{}];", firsts.join(", "));
@@ -7566,16 +7554,13 @@ impl Gen<'_> {
                 let _ = write!(self.body, "            // `{}`\n{look}", r.kind);
             } else {
                 let after: Vec<String> = r.after.iter().map(|a| ks.iter().position(|q| q.kind == *a).map(|q| format!("template == {q}")).ok_or_else(|| format!("tier 1 as Rust: region `{}` after no region `{a}`", r.kind))).collect::<Result<_, _>>()?;
-                let when = if level.is_some() { format!("({}) && level == 0", after.join(" || ")) } else { after.join(" || ") };
+                let when = after.join(" || ");
                 let _ = write!(self.body, "            // `{}`, after {}\n            if {when} {{\n{}            }}\n", r.kind, r.after.join(" "), indent(&look, "    "));
             }
         }
         if let Some((o, c, d, deep)) = &self.nest {
             let deep = format!("m_{}", ident(deep));
             let _ = writeln!(self.body, "            // The nest: a bracket's `{{` (not a template's) or a level's closer before the next opener, where a level is open.\n            if depth > 0 {{\n                let b = match first_bit(&{o}, at) {{\n                    Some(x) if x == tb => first_bit(&{o}, x + 1).unwrap_or(n),\n                    x => x.unwrap_or(n),\n                }};\n                let c = first_bit(&{c}, at).unwrap_or(n);\n                if b < p && b < c {{\n                    if depth == {d} {{\n                        set(&mut {deep}, b, b + 1);\n                    }} else {{\n                        nest[depth] = usize::MAX;\n                        depth += 1;\n                    }}\n                    template = usize::MAX;\n                    at = b + 1;\n                    continue;\n                }}\n                if c < p {{\n                    depth -= 1;\n                    template = if depth > 0 {{ nest[depth - 1] }} else {{ usize::MAX }};\n                    at = c + 1;\n                    continue;\n                }}\n            }}");
-        }
-        if let Some((o, c, _, max, deep, _)) = &level {
-            let _ = write!(self.body, "            // A bracket in a template's code before the opener: the level, then on past it.\n            if template != usize::MAX {{\n                let x = first_bit(&{o}, at).unwrap_or(n).min(first_bit(&{c}, at).unwrap_or(n));\n                if x < p {{\n                    if bit(&{o}, x) {{\n                        if total == {max} {{\n                            set(&mut {deep}, x, x + 1);\n                        }} else {{\n                            level += 1;\n                            total += 1;\n                        }}\n                    }} else if level == 0 {{\n                        set(&mut {deep}, x, x + 1);\n                    }} else {{\n                        level -= 1;\n                        total -= 1;\n                    }}\n                    at = x + 1;\n                    continue;\n                }}\n            }}\n");
         }
         let _ = writeln!(self.body, "            match k {{");
         for (k, r) in ks.iter().enumerate() {
@@ -7601,15 +7586,9 @@ impl Gen<'_> {
                 let resumed = r.after.first().and_then(|a| ks.iter().position(|q| q.kind == *a)).unwrap_or(usize::MAX);
                 // A plain kind's close at its second closer: a template opens in it.
                 let last = match &ors[k] {
-                    Some((c2, _)) if r.after.is_empty() => match &level {
-                        // A template in a template's code: the outer one waits, to `nest` deep.
-                        Some((_, _, nest, max, deep, _)) => format!("{{\n                                if bit(&{c2}, c) {{\n                                    if template != usize::MAX {{\n                                        if depth + 1 < {nest} {{\n                                            around[depth] = (template, level);\n                                            depth += 1;\n                                        }} else {{\n                                            set(&mut {deep}, c, c + 1);\n                                        }}\n                                    }}\n                                    if total == {max} {{\n                                        set(&mut {deep}, c, c + 1);\n                                    }} else {{\n                                        total += 1;\n                                    }}\n                                    (template, level) = ({k}, 0);\n                                }}\n                                {last}\n                            }}"),
-                        None => format!("{{\n                                if bit(&{c2}, c) {{\n                                    {}\n                                }}\n                                {last}\n                            }}", push(k)),
-                    },
+                    Some((c2, _)) if r.after.is_empty() => format!("{{\n                                if bit(&{c2}, c) {{\n                                    {}\n                                }}\n                                {last}\n                            }}", push(k)),
                     // With a nest, a resuming kind's close at its second closer: its string's template.
                     Some((c2, _)) if r.resumes && self.nest.is_some() => format!("{{\n                                if bit(&{c2}, c) {{\n                                    {}\n                                }}\n                                {last}\n                            }}", push(resumed)),
-                    // A resuming kind's close at its own closer: the string ended, and the template around it goes on (none: none open).
-                    Some((c2, _)) if r.resumes && level.is_some() => format!("{{\n                                if !bit(&{c2}, c) {{\n                                    (template, level) = if depth > 0 {{\n                                        depth -= 1;\n                                        around[depth]\n                                    }} else {{\n                                        (usize::MAX, 0)\n                                    }};\n                                    total = total.saturating_sub(1);\n                                }}\n                                {last}\n                            }}"),
                     // A resuming kind's close at its own closer: the string ended, no template open.
                     Some((c2, _)) if r.resumes => format!("{{\n                                if !bit(&{c2}, c) {{\n                                    template = usize::MAX;\n                                }}\n                                {last}\n                            }}"),
                     _ => last,
@@ -7631,17 +7610,9 @@ impl Gen<'_> {
         self.names.insert(rg.hidden.clone(), hidden);
         self.regional.insert(rg.hidden.clone());
         self.forget_name(&rg.hidden);
-        // The nest's `else`: no mask of the loop's (it refuses where it would push past its levels).
-        if let Some(n) = &rg.nest {
-            self.names.insert(n.deep.clone(), format!("m_{}", ident(&n.deep)));
-        }
-        if let Some((_, _, _, _, deep, name)) = &level {
-            self.names.insert(name.clone(), deep.clone());
-            self.forget_name(name);
-            self.regional.insert(name.clone());
-            // What `in_region_of` read has changed.
-            self.region_values.get_mut().clear();
-            self.deep = Some(name.clone());
+        // The level's `else`: no mask of the loop's (it refuses where it would push past its frames).
+        if let Some((.., deep)) = &stack {
+            self.names.insert(deep.clone(), format!("m_{}", ident(deep)));
         }
         for r in ks {
             self.names.insert(format!("o_{}", r.kind), format!("m_o_{}", ident(&r.kind)));
@@ -7803,13 +7774,6 @@ impl Gen<'_> {
         // Resumed (decision 0600): this token's record, the next pushed, stays open, over any
         // open already (a template in a template's code, decision 0621) as deep as the nest.
         let resumed = self.kinds.iter().any(|q| q.resumes && q.after.iter().any(|a| a == kind));
-        // The template's record, pushed on the open records (`held`, the first `opened`, innermost last). With a level
-        // (Python's), the template around it waits first, to `nest` deep (one past it: the walk's `deep` refuses the
-        // file); with a nest (Kotlin's), its level is pushed.
-        let wait = match (resumed, &self.level) {
-            (true, Some((_, _, nest))) => format!("\n                        if template != usize::MAX && depth < {nest} {{\n                            frames[depth] = (template, level);\n                            depth += 1;\n                        }}\n                        level = 0;"),
-            _ => String::new(),
-        };
         let open = if resumed { "\n                        if opened == held.len() {\n                            refused = true;\n                            break;\n                        }\n                        held[opened] = len;\n                        opened += 1;" } else { "" };
         let push = match &self.nest {
             Some((_, _, d, _)) => format!("\n                        if depth == {d} {{\n                            refused = true;\n                            break;\n                        }}\n                        nest[depth] = {k};\n                        depth += 1;"),
@@ -7827,7 +7791,7 @@ impl Gen<'_> {
                 }
             }
         }
-        Ok(format!("{{\n                    if {at_template} {{{wait}\n                        template = {k};{push}{open}{counts}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
+        Ok(format!("{{\n                    if {at_template} {{\n                        template = {k};{push}{open}{counts}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
     }
 
     fn closer_last(&mut self, r: &Region, closes: &[(String, Expr, u8)]) -> Result<String, String> {
@@ -9301,8 +9265,6 @@ impl Gen<'_> {
                 Some(TokenRule::ReadParts(rs, _)) if rs.iter().all(|r| r.resumes) && reader_row.is_none() => {
                     let again = match rs.first().and_then(|r| r.or.clone()) {
                         // Closed at its quote: the string ended, and no template is open (`template`).
-                        // With a level, the string ended: its record off the open ones, and the template around it goes on.
-                        Some((c2, _)) if self.level.is_some() => format!("if !bit(&{}, close) {{\n                        opened -= 1;\n                        (template, level) = if depth > 0 {{\n                            depth -= 1;\n                            frames[depth]\n                        }} else {{\n                            (usize::MAX, 0)\n                        }};\n                    }}", self.val(&c2)?),
                         // The row's own region's string (`tail | rtail`: one a row).
                         Some((c2, _)) => match (self.nest.clone(), Self::row_region(start, rs).and_then(|r| r.after.first()).and_then(|a| self.kinds.iter().position(|q| q.kind == *a))) {
                             // With a nest the `}` closed its template's level (before the row); a
@@ -9660,12 +9622,6 @@ impl Gen<'_> {
             } else {
                 tests_of(&mut token_code, &mut token_read, &mut unread, test, *bit);
             }
-        }
-        if let Some((o, c, _)) = &self.level
-            && reader_code.is_none()
-        {
-            // The level before the token (a tail opens at 0), then the token's own bracket: the walk's, whose `deep` refuses a file it cannot count.
-            let _ = write!(open_code, "        // The level of the template's code before the token: a tail opens only at 0.\n        let flat = level == 0;\n        if template != usize::MAX {{\n            if bit(&{o}, s) {{\n                level = level.saturating_add(1);\n            }} else if !flat && bit(&{c}, s) {{\n                level -= 1;\n            }}\n        }}\n");
         }
         open_code.push_str(GROUP_LINE);
         if self.opens.is_some() && !picks.fused && reader_code.is_none() {
@@ -10268,20 +10224,16 @@ fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
             out.push_str(&self.lex_head());
         }
         let open_decl = if self.kinds.iter().any(|q| q.resumes) {
-            let d = self.nest.as_ref().map(|n| n.2).or(self.level.as_ref().map(|l| l.2)).unwrap_or(1);
+            let d = self.nest.as_ref().map_or(1, |n| n.2);
             format!("    // The strings' records templates left open (decisions 0600 and 0621), over their templates' code: the first `opened`, innermost last.\n    let mut held = [0usize; {d}];\n    let mut opened = 0usize;\n")
         } else {
             String::new()
         };
         let nest_decl = match &self.nest {
-            Some((_, _, d, _)) => format!("    // The nest (decision 0621): its levels, each a template's kind or a bracket's `usize::MAX`, innermost last, as the lean lexer's `interpolation_end` counts a template's braces.\n    let mut nest = [usize::MAX; {d}];\n    let mut depth = 0usize;\n"),
+            Some((_, _, d, _)) => format!("    // The level's frames (decision 0713): each a template's kind or a bracket's `usize::MAX`, innermost last, as the lean lexer's `interpolation_end` counts a template's braces.\n    let mut nest = [usize::MAX; {d}];\n    let mut depth = 0usize;\n"),
             None => String::new(),
         };
-        let level_decl = match &self.level {
-            Some((_, _, nest)) => format!("    // The brackets open in the template's code; the templates around it, each its kind and level.\n    let mut level = 0u8;\n    let mut frames = [(usize::MAX, 0u8); {nest}];\n    let mut depth = 0usize;\n"),
-            None => String::new(),
-        };
-        let span_decl = format!("{open_decl}{nest_decl}{level_decl}{span_decl}");
+        let span_decl = format!("{open_decl}{nest_decl}{span_decl}");
         let plain_decl_text = format!("{}{span_decl}", if self.opens.is_some() { "    // The kind of string the template is in, as the lean lexer's string reader keeps it over the template's code: the region read last that closed at its second closer (a template's `$`), of the kinds with no `after`.\n    let mut template = usize::MAX;\n" } else { "" });
         let kept: Vec<String> = self.nodes.iter().filter(|n| n.kept).map(|n| n.name.clone()).chain(self.nodes.iter().flat_map(|n| &n.also).map(|a| format!("mut {a}"))).collect();
         if !fused {
@@ -12127,7 +12079,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
     let chunk_reader = std::cell::RefCell::new(None);
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fold_pick: false, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), bears: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t)).map(|t| picks_tidied(&t)).and_then(|t| layout::with_layout(strata::with_strata(t, x), x))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fold_pick: false, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), bears: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t)).map(|t| picks_tidied(&t)).and_then(|t| layout::with_layout(strata::with_strata(t, x), x))
 }
 
 /// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides

@@ -58,7 +58,14 @@ impl Source {
     pub fn place(&self, at: u32) -> String {
         match self.expanded.origin(at) {
             Some((o, off)) if o.exp == 0 => self.at(o.file, off),
-            Some((o, _)) => format!("{} (in an expansion)", self.at(o.file, o.off)),
+            // An expansion's text has no place of its own: the file's text just before it (its macro's use).
+            Some((o, _)) => {
+                let k = self.expanded.origins.partition_point(|x| x.at <= at);
+                match self.expanded.origins[..k].iter().rev().find(|x| x.exp == 0 && x.at < o.at) {
+                    Some(b) => format!("{} (in an expansion)", self.at(b.file, b.off + (o.at - b.at).saturating_sub(1))),
+                    None => "an expansion".to_string(),
+                }
+            }
             None => format!("byte {at}"),
         }
     }
@@ -76,9 +83,18 @@ impl Source {
     }
 }
 
-/// The preprocessing of this path (`rerail_ukl::Preprocess::vector`): the `Vec` backend's, its SIMD groups 32 lanes.
+/// The preprocessing of this path: the `Vec` backend's, its SIMD groups the program's (`UKL_SIMD_WIDTH`, which a
+/// program may define before its includes: a delta program for the CPU's groups of 8, rerail-delta-device's
+/// `program_text`), else the shim's 32 lanes.
 pub fn preprocess() -> rerail_ukl::Preprocess {
-    rerail_ukl::Preprocess::vector()
+    rerail_ukl::Preprocess::vector_program()
+}
+
+/// `preprocess` for SIMD groups of `w` lanes (`UKL_SIMD_WIDTH`): a kernel the CPU runs a group of one SIMD group of
+/// its natural width (`rs::kernel_group`). A program that defines the width defines this one.
+pub fn preprocess_at(w: u32) -> rerail_ukl::Preprocess {
+    let width = format!("{w}u");
+    preprocess().define("UKL_SIMD_WIDTH", Some(width.as_str()))
 }
 
 /// The kernel `text` at `path` preprocessed for this path (`preprocess`), with `dirs` searched for its own includes.
@@ -116,6 +132,167 @@ pub fn program(p: &rerail_ukl::Preprocess, main: &str) -> Result<lower::Program,
     let s = source_of(p, main)?;
     let tape = c_tape(&s)?;
     lower::lower(&s, &tape)
+}
+
+/// Each kernel of the program `text` (at `path`, preprocessed as the CPU device's vector path does: `rerail-gpu`'s
+/// `vec::library`) as Rust of groups of one SIMD group of `w` lanes (`rs::kernel_group`): its name and its module's
+/// text, in the program's order. A kernel it cannot write is the error, named.
+pub fn group_rust(path: &str, text: &str, w: u32) -> Result<Vec<(String, String)>, Error> {
+    let p = program(&preprocess_at(w).file(path, text), path)?;
+    let mut out = Vec::new();
+    for (k, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
+        let vk = vector::vectorize(&p, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?;
+        out.push((f.name.clone(), rs::kernel_group(&p, &vk, w).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?));
+    }
+    Ok(out)
+}
+
+/// `group_rust` of several programs (each its path and text) at once: each function that is written once for its
+/// calls (`rs::Joins`) of one shape in all their kernels, its calls' shapes in every kernel joined, so the kernels'
+/// instances of a function the programs share are one (`rs::share`). Rounds until the shapes settle. The 64-bit lane
+/// operations their Rust has (`rs::wide_ops`) are added to `wide`. For target `t` (`rs::Target`).
+pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, wide: &mut std::collections::BTreeSet<String>) -> Result<Vec<Vec<(String, String)>>, Error> {
+    let progs: Vec<_> = programs.iter().map(|(path, text)| program(&preprocess_at(w).file(path.as_str(), text.as_str()), path)).collect::<Result<_, _>>()?;
+    let mut kernels = Vec::new();
+    for p in &progs {
+        let mut ks = Vec::new();
+        for (k, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
+            // A kernel whose barriers need its callees' bodies of each context (one value where a body of all its
+            // calls would make it each lane's, a sync point under control that varies): `vectorize`'s.
+            let vk = match vector::vectorize_joining(p, k as u32, vector::GROUP_JOIN_NODES) {
+                Ok(vk) => vk,
+                Err(_) => vector::vectorize(p, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?,
+            };
+            ks.push((f.name.clone(), vk));
+        }
+        kernels.push(ks);
+    }
+    // A function whose instance of the shapes joined across the kernels is refused (an offset of a thread's array
+    // made each lane's) is joined in each kernel alone, as `group_rust` writes it.
+    let mut alone: Vec<String> = Vec::new();
+    let mut seed = rs::Joins::default();
+    'rounds: for _ in 0..64 {
+        // A round's operations are its Rust's: the last round's stand.
+        wide.clear();
+        let mut next = seed.clone();
+        let mut out = Vec::new();
+        for (p, ks) in progs.iter().zip(&kernels) {
+            let mut o = Vec::new();
+            for (name, vk) in ks {
+                let mut failed = None;
+                let (rust, mut joins, ops) = match rs::kernel_group_joined(p, vk, w, t, &seed, &mut failed) {
+                    Ok(x) => x,
+                    Err(_) => match failed {
+                        Some(f) if seed.remove(&f) => {
+                            alone.push(f);
+                            continue 'rounds;
+                        }
+                        // Of a function the shapes reach through its callers: the kernel's own joins alone, and none
+                        // of its shapes given to the others.
+                        _ => match rs::kernel_group_joined(p, vk, w, t, &rs::Joins::default(), &mut None) {
+                            Ok((rust, _, ops)) => {
+                                wide.extend(ops);
+                                o.push((name.clone(), rust));
+                                continue;
+                            }
+                            Err(e) => return Err(Error(format!("{name}: {}", e.0))),
+                        },
+                    },
+                };
+                for f in &alone {
+                    joins.remove(f);
+                }
+                next.join(&joins);
+                wide.extend(ops);
+                o.push((name.clone(), rust));
+            }
+            out.push(o);
+        }
+        if next == seed {
+            return Ok(out);
+        }
+        seed = next;
+    }
+    Err(Error("the kernels' joined shapes did not settle in 64 rounds".into()))
+}
+
+/// The bytes of each module of the delta kernels' shared instances (`rs::share_parts`): a codegen unit each.
+const SHARED_PART_BYTES: usize = 120_000;
+
+/// A delta program's digest, by which the CPU device finds its kernels' Rust (`rerail_ukl_rust::digest` of its text
+/// and no defines: FNV-1a; rerail-delta-device's test holds the two to one).
+pub fn delta_digest(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Files, each its name and text.
+pub type Files = Vec<(String, String)>;
+
+/// A delta program's group on the CPU, from its text (`#define DELTA_TG {n}u`, rerail-delta-device's `program_text`):
+/// one SIMD group, so its SIMD groups' width too. `None` for a text of the GPU's groups (no define).
+pub fn delta_group(text: &str) -> Option<u32> {
+    text.lines().next()?.strip_prefix("#define DELTA_TG ")?.trim().strip_suffix('u')?.parse().ok()
+}
+
+/// The files of rerail-ukl-rust's `delta` (the CPU device's Rust of the delta operations' programs, each its module's
+/// name and text as rerail-delta-device's `program_text` makes it for the CPU's groups, `delta_group`, one width for
+/// all): each kernel's module, what they share (`rs::share`), and `mod.rs`, the programs by digest (`delta_digest`).
+/// With them, the compiler's warnings: each 64-bit operation of each lane the kernels' Rust makes (`rs::wide_ops`),
+/// `site: function: operation`, once. For target `t`: NEON (`rerail_ukl_rust::delta`), AVX2 or AVX-512 (`delta_avx2`,
+/// `delta_avx512`, decision 0747), each file's text as the target compiles it (`rs::for_target`).
+pub fn delta_files(programs: &[(String, String)], t: rs::Target) -> Result<(Files, Vec<String>), Error> {
+    let widths: std::collections::BTreeSet<Option<u32>> = programs.iter().map(|(_, text)| delta_group(text)).collect();
+    let w = match widths.into_iter().collect::<Vec<_>>()[..] {
+        [Some(w)] if matches!(w, 4 | 8 | 16 | 32) => w,
+        ref ws => return Err(Error(format!("the delta programs' groups on the CPU: {ws:?}, not one width of 4, 8, 16 or 32 lanes"))),
+    };
+    let mut files: Vec<(String, String)> = Vec::new();
+    let (mut mods, mut index, mut arms) = (String::new(), String::new(), String::new());
+    // Every program's kernels at once, so a function the programs share is one instance of its calls' shapes joined.
+    let texts: Vec<(String, String)> = programs.iter().map(|(module, text)| (format!("/<kernels>/delta_{module}.uglykl"), text.clone())).collect();
+    let mut wide = std::collections::BTreeSet::new();
+    let all = group_rust_joined(&texts, w, t, &mut wide)?;
+    for ((module, text), kernels) in programs.iter().zip(all) {
+        let d = delta_digest(text);
+        index.push_str(&format!("    {d:#018x}, // {module}\n"));
+        arms.push_str(&format!("        {d:#018x} => vec![\n"));
+        for (name, rust) in kernels {
+            let m = format!("{module}_{name}");
+            mods.push_str(&format!("mod {m};\n"));
+            arms.push_str(&format!("            (\"{name}\", {m}::{name}_w{w} as Kernel),\n"));
+            // Written by rerail-delta-device's test, not this crate's: its own command in the file's header.
+            let rust = rust.replacen("`UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes", "`UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes", 1);
+            files.push((m, rust));
+        }
+        arms.push_str("        ],\n");
+    }
+    // What the kernels share, compiled once (`share`): their prelude and their functions' instances.
+    let doc = "//! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,\n\
+               //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;\n\
+               //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.\n";
+    let (shared, kernels) = rs::share_parts(&files, "shared", doc, SHARED_PART_BYTES).map_err(|e| Error(e.0))?;
+    let mut files: Vec<(String, String)> = kernels.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)).collect();
+    let mods = format!("{}{mods}", shared.iter().map(|(m, _)| format!("mod {m};\n")).collect::<String>());
+    files.extend(shared.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)));
+    let n = index.lines().count();
+    let index = format!(
+        "//! The delta operations' programs (decision 0736) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of\n\
+         //! one SIMD group a group (`group_rust`), of its module's source as rerail-delta-device's `program_text` makes it\n\
+         //! for groups of {w}. Written by rerail-delta-device's tests: do not edit;\n\
+         //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes them again.\n\
+         \n\
+         use crate::Kernel;\n\
+         \n\
+         {mods}\n\
+         /// Each program's digest (`crate::digest` of its text, no defines).\n\
+         pub const PROGRAMS: [u64; {n}] = [\n{index}];\n\
+         \n\
+         /// The kernels of the program of digest `d`, each its name and Rust; none for another.\n\
+         pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {{\n    match d {{\n{arms}        _ => Vec::new(),\n    }}\n}}\n"
+    );
+    files.push(("mod.rs".into(), index));
+    let files = files.into_iter().map(|(f, text)| (f, rs::for_target(&text, t))).collect();
+    Ok((files, wide.into_iter().collect()))
 }
 
 /// The C tape of `source` (tree-sitter-c's, from its tokens), or where the parser refused it.

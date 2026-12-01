@@ -303,7 +303,7 @@ fn win_clear(v: &mut u64, p: usize, a: usize, b: usize) {
 // The end of tier 2's reads of the region tokens.
 
 /// Each byte's record kind, as a token's first byte.
-const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 24, 20, 21, 22, 23, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
+const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 19, 20, 21, 22, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
 
 /// `punct`'s last byte from its first, `s`: its next where the two are a pair, and the one after where the three are a triple, as the lean lexer reads an operator.
 fn pair_155(src: &[u8], s: usize) -> usize {
@@ -3485,7 +3485,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
             // The kind of string the template is in: the region closed last at its second closer (a template's `$`), of the kinds with no `after`.
             let mut template = usize::MAX;
             // Each kind's next opener, at or after where it was looked for (`n`: none).
-            // The nest (decision 0621): its levels, each a template's kind or a bracket's `usize::MAX`, innermost last; the place of the last template's `{`.
+            // The level's frames (decision 0713): each a template's kind or a bracket's `usize::MAX`, innermost last; the place of the last template's `{`.
             let mut nest = [usize::MAX; 4];
             let mut depth = 0usize;
             let mut tb = usize::MAX;
@@ -4301,7 +4301,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
     // The strings' records templates left open (decisions 0600 and 0621), over their templates' code: the first `opened`, innermost last.
     let mut held = [0usize; 4];
     let mut opened = 0usize;
-    // The nest (decision 0621): its levels, each a template's kind or a bracket's `usize::MAX`, innermost last, as the lean lexer's `interpolation_end` counts a template's braces.
+    // The level's frames (decision 0713): each a template's kind or a bracket's `usize::MAX`, innermost last, as the lean lexer's `interpolation_end` counts a template's braces.
     let mut nest = [usize::MAX; 4];
     let mut depth = 0usize;
     // Whether a gap mask (`lf & code`) held since the grammar token before, and since the record before.
@@ -4391,11 +4391,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.
         #[allow(unused_assignments)]
         let mut end_last = 0u32;
-        #[allow(unused_assignments)]
-        let mut end_seen = 0u32;
-        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.
-        #[allow(unused_assignments)]
-        let mut end_fills = 0u32;
         let mut firsts = !unsafe { w_m_ws(src, n, (b * 64) as isize, &mut 0) } & (!0u64 << at.saturating_sub(base));
         while firsts != 0 {
         let s = base + firsts.trailing_zeros() as usize;
@@ -4707,8 +4702,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // Term 0: a run of `decd`.
         q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
         last = 1 << 0;
@@ -4742,8 +4735,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
             last = 1 << 7;
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -4790,8 +4781,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // Term 2.
         q += 1;
         // Term 3: a run of `decd`.
@@ -4820,8 +4809,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
             last = 1 << 7;
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -4863,8 +4850,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
         // Term 0.
@@ -4873,8 +4858,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_hexd(src, n, p) })).unwrap_or(n);
         last = 1 << 1;
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -4911,8 +4894,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
         // Term 0.
@@ -4921,8 +4902,6 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_bind(src, n, p) })).unwrap_or(n);
         last = 1 << 1;
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -7590,11 +7569,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.
         #[allow(unused_assignments)]
         let mut end_last = 0u32;
-        #[allow(unused_assignments)]
-        let mut end_seen = 0u32;
-        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.
-        #[allow(unused_assignments)]
-        let mut end_fills = 0u32;
         let mut firsts = !unsafe { w_m_ws(src, n, (b * 64) as isize, &mut 0) } & (!0u64 << at.saturating_sub(base));
         while firsts != 0 || force.is_some() {
         let s = match force {
@@ -7904,8 +7878,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // Term 0: a run of `decd`.
         q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
         last = 1 << 0;
@@ -7939,8 +7911,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             last = 1 << 7;
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -7983,8 +7953,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // Term 2.
         q += 1;
         // Term 3: a run of `decd`.
@@ -8013,8 +7981,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             last = 1 << 7;
         }
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -8052,8 +8018,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
         // Term 0.
@@ -8062,8 +8026,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_hexd(src, n, p) })).unwrap_or(n);
         last = 1 << 1;
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.
@@ -8096,8 +8058,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let mut q = s;
         #[allow(unused_assignments)]
         let mut last: u32;
-        let mut seen = 0u32;
-        let mut fills = 0u32;
         // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
         // Term 0.
@@ -8106,8 +8066,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_bind(src, n, p) })).unwrap_or(n);
         last = 1 << 1;
         end_last = last;
-        end_seen = seen;
-        end_fills = fills;
         q.saturating_sub(1)
     };
                     // Not proved: a test build checks it against the rule over the file.

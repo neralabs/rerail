@@ -42,10 +42,73 @@ macro_rules! pod {
 }
 pod!(u8, i8, u16, i16, u32, i32, u64, i64, f32, f64);
 
-// Pairs of floats (a row's weights to false and true, in the forest).
-unsafe impl Pod for [f32; 2] {}
-// Four words (a launch's parameters, a block program's segment).
-unsafe impl Pod for [u32; 4] {}
+// Arrays of plain values (a row's weights to false and true, in the forest; a launch's four words).
+unsafe impl<T: Pod, const N: usize> Pod for [T; N] {}
+unsafe impl<T: ?Sized + 'static> Pod for std::marker::PhantomData<T> {}
+
+/// `Pod` for a struct, checked (decision 0749): every field named, the struct destructured by them, so a field left out
+/// does not compile, and each field `Pod`, so a pointer, a reference or a device address in it does not compile. A
+/// struct is `Pod` only through this macro (`rerail-no-address-as-integer` refuses a hand-written `unsafe impl Pod`).
+///
+/// `pod_struct!(Name { a, b })`, `pod_struct!(Name(0, 1))` for a tuple struct, and
+/// `pod_struct!(Name<T> where [T: Bound] { a, b })` for a generic one, and `pod_struct!(enum Name { A(x), B(y, z) })`
+/// for an enum (`pod_struct!(enum Name { A, B })` for a fieldless one), every variant matched.
+#[macro_export]
+macro_rules! pod_struct {
+    ($t:ident { $($f:ident),* $(,)? }) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$t) {
+                let $t { $($f: _),* } = v;
+                $($crate::pod_field(&v.$f);)*
+            }
+        };
+        unsafe impl $crate::Pod for $t {}
+    };
+    ($t:ident ( $($i:tt),* $(,)? )) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$t) {
+                let $t($($crate::pod_underscore!($i)),*) = v;
+                $($crate::pod_field(&v.$i);)*
+            }
+        };
+        unsafe impl $crate::Pod for $t {}
+    };
+    ($t:ident < $($g:ident),* > where [$($w:tt)*] { $($f:ident),* $(,)? }) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields<$($g),*>(v: &$t<$($g),*>) where $($w)* {
+                let $t { $($f: _),* } = v;
+                $($crate::pod_field(&v.$f);)*
+            }
+        };
+        unsafe impl<$($g),*> $crate::Pod for $t<$($g),*> where $($w)* {}
+    };
+    (enum $t:ident { $($v:ident $(( $($x:ident),* ))?),* $(,)? }) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$t) {
+                match v {
+                    $($t::$v $(($($x),*))? => { $($($crate::pod_field($x);)*)? })*
+                }
+            }
+        };
+        unsafe impl $crate::Pod for $t {}
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! pod_underscore {
+    ($i:tt) => {
+        _
+    };
+}
+
+/// `pod_struct!`'s check of one field.
+#[doc(hidden)]
+pub fn pod_field<T: Pod>(_: &T) {}
 
 /// The process's one device and command queue. They are made here, in the lowest crate that uses the device, so
 /// that the forest's training and prediction and the engine's every submission (`rerail_accel::gpu::shared`, which
@@ -119,20 +182,6 @@ pub mod shared {
                 }
             })
             .as_ref()
-    }
-
-    /// The host as a device, beside the process's (`get`): the CPU's, its kernels their Rust where they have it and
-    /// the vector path's interpreter's otherwise (`CpuDevice::host`, no compiler), its queues inline
-    /// (`CpuQueueRoot::inline`): a flush runs its work on the flushing thread. What a run bound to the CPU runs the
-    /// device's programs on (the engine's CPU joins), whatever device the process has. The machine's, as the
-    /// process's device is.
-    pub fn host() -> &'static Shared {
-        static HOST: OnceLock<Shared> = OnceLock::new();
-        HOST.get_or_init(|| {
-            use crate::compute_kernel_cpu::{CpuDevice, CpuQueueRoot};
-            let d = CpuDevice::host();
-            Shared { device: Device::Cpu(d), queue: QueueRoot::Cpu(CpuQueueRoot::inline(d)), waiting: QueueRoot::Cpu(CpuQueueRoot::inline(d)), statics: Default::default() }
-        })
     }
 
     /// The OpenCL GPU, or none (why, on stderr: a process that asked for OpenCL says why it has no device).

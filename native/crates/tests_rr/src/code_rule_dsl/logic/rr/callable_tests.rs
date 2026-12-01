@@ -95,8 +95,23 @@ unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), qf = cat(to_strin
 .output unsafe_pair
 "#;
 
+/// `program` with each `(from, to)` written in, each found: a callable made whole (`whole_qsame`).
+fn rewritten(program: &str, edits: &[(&str, &str)]) -> String {
+    edits.iter().fold(program.to_owned(), |p, (from, to)| {
+        assert!(p.contains(from), "{from:?} not in the program");
+        p.replace(from, to)
+    })
+}
+
 /// `qsame` made whole: a relation of names each file's rows make, which the cross part reads (decision 0729, staged).
-const WHOLE_QSAME: &str = ".decl qsame(f: symbol, g: symbol, v: symbol) staged\n";
+/// Made per document, it names its document (RR326), and its reader reads every file's rows (`_`).
+fn whole_qsame(program: &str) -> String {
+    rewritten(program, &[
+        (".decl qsame(f: symbol, g: symbol, v: symbol)\n.callable qsame bbf by qhome\n", ".decl qsame(f: symbol, g: symbol, v: symbol, d: doc) staged\n"),
+        ("qsame(f, g, v) :- qtouch(d, f, v)", "qsame(f, g, v, d) :- qtouch(d, f, v)"),
+        ("qsame(qf, qg, v).", "qsame(qf, qg, v, _)."),
+    ])
+}
 
 /// The program with `same_globals` made whole, as it was before it was callable.
 fn whole() -> String {
@@ -159,7 +174,7 @@ fn a_call_routed_by_its_key_is_answered_in_the_file_the_key_names() {
     // The asks reached the calls, each in the file its key names (a router made in each file routes none).
     let calls = decided(&prof, &["callable relations' calls"]);
     assert!(calls.iter().any(|l| !l.contains("batches, 0 requests") && l.contains("(0 requests of no file)")), "{calls:?}");
-    let made = findings(&ROUTED.replace(".decl qsame(f: symbol, g: symbol, v: symbol)\n.callable qsame bbf by qhome\n", WHOLE_QSAME), &corpus("callable-routed-whole", &files));
+    let made = findings(&whole_qsame(ROUTED), &corpus("callable-routed-whole", &files));
     assert_eq!(called, made);
     assert_eq!(called, [["run", "f0", "f2", "x"], ["run", "f2", "f0", "x"]]);
 }
@@ -188,8 +203,12 @@ fn a_call_routed_by_an_index_of_its_keys_files_reaches_every_file_that_holds_the
     let called = findings(&program, &dir);
     let calls = decided(&prof, &["callable relations' calls"]);
     assert!(calls.iter().any(|l| !l.contains("batches, 0 requests") && l.contains("(0 requests of no file)")), "{calls:?}");
-    // Made whole, `nsame` is a relation of names every file's rows make, which the cross part reads (0729, staged).
-    let made = findings(&program.replace(".decl nsame(f: symbol, g: symbol, v: symbol)\n.callable nsame bbf by nidx\n", ".decl nsame(f: symbol, g: symbol, v: symbol) staged\n"), &corpus("callable-indexed-whole", &files));
+    let whole = rewritten(&program, &[
+        (".decl nsame(f: symbol, g: symbol, v: symbol)\n.callable nsame bbf by nidx\n", ".decl nsame(f: symbol, g: symbol, v: symbol, d: doc) staged\n"),
+        ("nsame(f, g, v) :- touches(d, f, v)", "nsame(f, g, v, d) :- touches(d, f, v)"),
+        ("nsame(f, g, v).", "nsame(f, g, v, _)."),
+    ]);
+    let made = findings(&whole, &corpus("callable-indexed-whole", &files));
     assert_eq!(called, made);
     assert!(called.iter().any(|r| r[..] == ["call", "f0", "f2", "x"]), "{called:?}");
 }
@@ -210,7 +229,11 @@ fn two_callables_asked_together_are_answered_in_one_call() {
     let touched = crate::code_rule_dsl::logic::plan::output::shown(&dir.join("out"), "touch_any").unwrap();
     let calls = decided(&prof, &["callable relations' calls"]);
     assert!(calls.iter().any(|l| l.contains(": 1 batches") && !l.contains("batches, 0 requests")), "{calls:?}");
-    let whole = program.replace(".decl qsame(f: symbol, g: symbol, v: symbol)\n.callable qsame bbf by qhome\n", WHOLE_QSAME).replace(".decl qtouched(q: symbol, v: symbol)\n.callable qtouched bf by qhome\n", ".decl qtouched(q: symbol, v: symbol) staged\n");
+    let whole = rewritten(&whole_qsame(&program), &[
+        (".decl qtouched(q: symbol, v: symbol)\n.callable qtouched bf by qhome\n", ".decl qtouched(q: symbol, v: symbol, d: doc) staged\n"),
+        ("qtouched(q, v) :- qtouch(_, q, v).", "qtouched(q, v, d) :- qtouch(d, q, v)."),
+        ("qtouched(qf, v).", "qtouched(qf, v, _)."),
+    ]);
     let made_dir = corpus("callable-together-whole", &files);
     assert_eq!(called, findings(&whole, &made_dir));
     assert_eq!(touched, crate::code_rule_dsl::logic::plan::output::shown(&made_dir.join("out"), "touch_any").unwrap());
@@ -284,7 +307,12 @@ fn a_callable_keeps_a_column_no_reader_reads() {
     findings(&program, &dir);
     let called = crate::code_rule_dsl::logic::plan::output::shown(&dir.join("out"), "touch3").unwrap();
     let made_dir = corpus("callable-unread-column-whole", &files);
-    findings(&program.replace(".decl qtouched3(q: symbol, v: symbol, d: number)\n.callable qtouched3 bff by qhome\n", ".decl qtouched3(q: symbol, v: symbol, d: number) staged\n"), &made_dir);
+    let whole = rewritten(&program, &[
+        (".decl qtouched3(q: symbol, v: symbol, d: number)\n.callable qtouched3 bff by qhome\n", ".decl qtouched3(q: symbol, v: symbol, d: number, e: doc) staged\n"),
+        ("qtouched3(q, v, d) :- qtouch(d, q, v).", "qtouched3(q, v, d, d) :- qtouch(d, q, v)."),
+        ("qtouched3(qf, v, _).", "qtouched3(qf, v, _, _)."),
+    ]);
+    findings(&whole, &made_dir);
     assert_eq!(called, crate::code_rule_dsl::logic::plan::output::shown(&made_dir.join("out"), "touch3").unwrap());
     assert!(!called.is_empty());
 }
@@ -339,7 +367,7 @@ fn a_router_over_the_files_table_is_not_staged_and_routes_its_asks() {
     assert!(program.contains("fdoc(d, x)"), "{program}");
     let files = [("a.py", A), ("b.py", B), ("c.py", C)];
     let called = findings(&program, &corpus("callable-routed-table", &files));
-    let made = findings(&program.replace(".decl qsame(f: symbol, g: symbol, v: symbol)\n.callable qsame bbf by qhome\n", WHOLE_QSAME), &corpus("callable-routed-table-whole", &files));
+    let made = findings(&whole_qsame(&program), &corpus("callable-routed-table-whole", &files));
     assert_eq!(called, made);
     assert_eq!(called, [["run", "f0", "f2", "x"], ["run", "f2", "f0", "x"]]);
 }

@@ -3,7 +3,7 @@
 //! fold of what it read (the same in every format) and how many units it read (nodes, or calls).
 
 use rerail_tape_format::doc_index::DocIndex;
-use rerail_tape_format::f16::{F16, F16Z, Z, g17::F17};
+use rerail_tape_format::f16::{F16, F16Z, g17::F17};
 use rerail_reads::ids::{Numbering, Run, ITEMS, NONE as NUM_NONE, SAMPLE, WORDS};
 use rerail_tape_format::tape::Tape;
 

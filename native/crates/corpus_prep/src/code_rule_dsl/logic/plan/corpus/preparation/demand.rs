@@ -210,8 +210,11 @@ impl ProgramPass for ReachForm {
             }
             Ok((at, edge))
         };
+        // A relation left with no rule (one no output of this program reads, its rules dropped: a constants run's
+        // program, whose outputs are its folded relations alone) is no reach here, asked or not.
+        let ruled = |rel: &str| !heads(rel).is_empty();
         for rel in &candidates {
-            if !auto && !asked.contains(rel) {
+            if (!auto && !asked.contains(rel)) || !ruled(rel) {
                 continue;
             }
             match shape(rel, &model) {
@@ -234,7 +237,7 @@ impl ProgramPass for ReachForm {
         }
         let mut throughs: BTreeMap<String, (String, String)> = BTreeMap::new();
         for rel in &candidates {
-            if model.natives.contains_key(rel) || (!auto && !asked.contains(rel)) {
+            if model.natives.contains_key(rel) || (!auto && !asked.contains(rel)) || !ruled(rel) {
                 continue;
             }
             // The reach and the map `rel` is made through, or why it is not.

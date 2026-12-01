@@ -9,13 +9,13 @@ use crate::lane::{self, Buffer};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-/// A store's alignment in its arena at the least: every binding offset and every type's. A device that binds a
-/// region only at a coarser alignment (OpenCL's sub-buffers: 512 on NVIDIA's) has its own (`Device::bind_align`).
+/// A store's alignment in its arena: every binding offset and every type's. Every device binds a buffer at any offset
+/// (OpenCL's as the block's buffer and the offset, decision 0749).
 const ALIGN: usize = 256;
 
 /// A store's alignment in an arena on the process's device.
 fn store_align() -> usize {
-    lane::device().map_or(ALIGN, |d| (d.bind_align() as usize).max(ALIGN).next_power_of_two())
+    ALIGN
 }
 
 /// An evaluation's arena (decision 0468 §3): one `rerail_blocks::Block`, leased from the GPU pool
@@ -125,7 +125,7 @@ impl Arena {
         let (base, fresh) = block.try_alloc_fresh(bytes, align).ok_or_else(|| capacity(concat!(file!(), ":", line!())))?;
         for (at, len) in self.0.clear.borrow_mut().drain(..) {
             // SAFETY: the store's range lies inside the block's allocation `base..base + bytes`, the arena's alone.
-            unsafe { block.clear_where_used(base + at, len, fresh) };
+            unsafe { block.zero_where_used(base + at, len, fresh) };
         }
         let buffer = block.device_buffer(device).map_err(|_| Error::BackendFailure)?;
         let host = block.base_ptr();
@@ -292,7 +292,7 @@ pub fn runs(arena: &Arena, tiles: u32) -> Result<Buf, Error> {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ProbeArgs(pub [u32; 4]);
-unsafe impl lane::Pod for ProbeArgs {}
+lane::pod_struct!(ProbeArgs(0));
 
 /// The launches of one command, on the process's device (`lane::Command`).
 pub struct Enc<'a> {

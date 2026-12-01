@@ -462,12 +462,12 @@ er_exempt(f, s, "transitive:*.result()") :- er_sym(f, s), er_nonlazy_result(s).
 er_exempt(f, s, cat("transitive:", h, "()")) :- er_sym(f, s), er_wrapper(f, h).
 .decl er_io_does(s: symbol, c: symbol)
 er_io_does(s, c) :- er_sym(f, s), er_dec_base(f, x), er_io_dec(x), er_tr(f, k), c = cat("transitive:", k),
-    er_io_pattern(c).
+    er_io_pattern(_, c).
 .decl er_io_exempt(s: symbol, c: symbol)
 er_io_exempt(s, c) :- er_io_does(s, c), er_io_symbol(s).
-// er_io_pattern(c): what a signed external-I/O boundary may do.
-.decl er_io_pattern(c: symbol) staged
-er_io_pattern(c) :- er_tr(_, k), c = cat("transitive:", k), (prefix("non-lazy-call:", k) ; k = "*.resolve()" ;
+// er_io_pattern(d, c): what a signed external-I/O boundary may do, by the document that does it (RR326).
+.decl er_io_pattern(d: doc, c: symbol) staged
+er_io_pattern(d, c) :- er_tr(f, k), docof(f, d), c = cat("transitive:", k), (prefix("non-lazy-call:", k) ; k = "*.resolve()" ;
     k = "*.resolve_async()" ; k = "*.result()").
 // A dirty symbol is reported at its def (the last def of that name, as the linter's map keeps it).
 er_site(d, l, c, s) :- er_dirty(_, s, c), er_last_def(s, f), docof(f, d), node_line_number(f, l), !er_ignored(d, c, s).
@@ -489,7 +489,7 @@ er_ignored(d, "transitive:*._ref_id", s) :- er_dirty(_, s, "transitive:*._ref_id
     prefix("l2070_batching.step.StepRef.", s).
 er_ignored(d, c, s) :- er_dirty(_, s, c), er_doc(d, _), !er_serverplan(d),
     (contains("__dict__", c) ; contains("getattr_static(", c) ; prefix("transitive:peek_", c)).
-er_ignored(d, c, s) :- er_dirty(_, s, c), er_doc(d, _), er_io_symbol(s), er_io_pattern(c).
+er_ignored(d, c, s) :- er_dirty(_, s, c), er_doc(d, _), er_io_symbol(s), er_io_pattern(_, c).
 .decl er_text_ignored(d: doc, c: symbol, s: symbol, t: symbol)
 er_text_ignored(d, c, s, t) :- er_hit(d, l, c), er_line_sym(d, l, s), document_line(d, sp), line_number(sp, l), line_text(sp, t),
     ( er_facade_site(d, s) ;
@@ -554,15 +554,15 @@ ER(@place("scripts/allowlists/lint_eager_resolve_external_io_boundaries.txt", n)
 // either signature not verifying.
 .violation EAGER_ALLOWLIST(at: match, m: symbol) cross_file code "EAGER-ALLOWLIST" "{m}"
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1), cat("spurious allowlist entry: ", e)) :-
-    er_grand(e, p, c, s), !er_reported_payload(p, c, s).
+    er_grand(e, p, c, s), !er_reported_payload(_, p, c, s).
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1), cat(g, ":", to_string(n), ": ", m)) :-
     er_grand_bad(g, n, m).
 EAGER_ALLOWLIST(@place("scripts/allowlists/architecture_grandfathered/eager_resolve", 1),
     cat("duplicate entry appears ", to_string(k), " times: ", e)) :-
     er_grand(e, _, _, _), k = count : { er_grand_fields(g2, n2, e, _, _, _), !er_grand_bad(g2, n2, _) }, k > 1.
 // A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl er_reported_payload(p: symbol, c: symbol, s: symbol) cross_file staged
-er_reported_payload(p, c, s) :- er_site(d, _, c, s), doc(d, p, _).
+.decl er_reported_payload(d: doc, p: symbol, c: symbol, s: symbol) cross_file staged  // by its document (RR326)
+er_reported_payload(d, p, c, s) :- er_site(d, _, c, s), doc(d, p, _).
 .input er_ceiling_line(IO=lines, filename="scripts/allowlists/architecture_burn_down_ceilings/eager_resolve.txt")
 .decl er_ceiling_line(n: number, t: symbol)
 allow_entry("eager_ceiling", e) :- er_ceiling_line(_, t), match("\\s*(?<e>[^\\t]+\\t[^\\t]+?)\\s*", t).

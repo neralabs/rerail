@@ -19,7 +19,7 @@ use std::any::TypeId;
 use std::sync::{Arc, Weak};
 
 /// A plain value a region can be viewed as (`rerail_gpu::Pod`, where the device's buffers use it too).
-pub use rerail_gpu::Pod;
+pub use rerail_gpu::{Pod, pod_struct};
 
 /// Handle to a memory pool, which is a set of memory attached by some kind of a bus to one or more devices.
 #[derive(Clone, Copy, Debug, Default)]

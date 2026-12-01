@@ -73,23 +73,23 @@ decimal(n) :- raw_number(n, r), !match("0[xbo].*", r), !match("0[0-7]+", r).
 // sci(s, f, c, m): ESLint's convertNumberToScientificNotation. The mantissa (before `e`) loses its leading zeros;
 //   an integer also loses its trailing zeros:  "12300" → c 123, m 4;   "0.00120" (a float) → c 120, m -3
 //   "123.45e2" → c 12345, m 4.   The exponent adds to m.
-.decl sci_in(s: symbol, f: number) staged  // the numerals asked about: each literal's raw text, and toPrecision's output
-sci_in(r, 0) :- decimal(n), raw_number(n, r), !contains(".", r).
-sci_in(r, 1) :- decimal(n), raw_number(n, r), contains(".", r).
-sci_in(p, 1) :- stored(_, p).
+.decl sci_in(d: doc, s: symbol, f: number) staged  // the numerals asked about: each literal's raw text, and toPrecision's output
+sci_in(d, r, 0) :- decimal(n), raw_number(n, r), !contains(".", r), docof(n, d).
+sci_in(d, r, 1) :- decimal(n), raw_number(n, r), contains(".", r), docof(n, d).
+sci_in(d, p, 1) :- stored(n_d, p), docof(n_d, d).
 .decl sci(s: symbol, f: number, c: symbol, m: number) staged
-sci(s, f, c, m + x) :- sci_in(s, f), split_e(s, t, x), norm(t, f, c, m).
+sci(s, f, c, m + x) :- sci_in(_, s, f), split_e(s, t, x), norm(t, f, c, m).
 .decl split_e(s: symbol, mant: symbol, x: number) staged  // "1.5e-3" → "1.5", -3; "+" is dropped first
-split_e(s, s, 0) :- sci_in(s, _), !contains("e", s).
+split_e(s, s, 0) :- sci_in(_, s, _), !contains("e", s).
 // The "0" in front keeps to_number total: Soufflé may evaluate it on a row the match then rejects.
-split_e(s, M, to_number(cat("0", X))) :- sci_in(s, _), match("(?<M>[^e]*)e\\+?(?<X>[0-9]+)", s).
-split_e(s, M, -to_number(cat("0", X))) :- sci_in(s, _), match("(?<M>[^e]*)e-(?<X>[0-9]+)", s).
+split_e(s, M, to_number(cat("0", X))) :- sci_in(_, s, _), match("(?<M>[^e]*)e\\+?(?<X>[0-9]+)", s).
+split_e(s, M, -to_number(cat("0", X))) :- sci_in(_, s, _), match("(?<M>[^e]*)e-(?<X>[0-9]+)", s).
 .decl norm(t: symbol, f: number, c: symbol, m: number) staged
-norm(t, 0, @replace_all(u, "0+$", ""), strlen(u) - 1) :- split_e(s, t, _), sci_in(s, 0), u = @replace_all(t, "^0+", "").
-norm(t, 1, u, strlen(u) - 1) :- split_e(s, t, _), sci_in(s, 1), !contains(".", t), u = @replace_all(t, "^0+", "").
-norm(t, 1, cat(A, B), strlen(A) - 1) :- split_e(s, t, _), sci_in(s, 1), u = @replace_all(t, "^0+", ""),
+norm(t, 0, @replace_all(u, "0+$", ""), strlen(u) - 1) :- split_e(s, t, _), sci_in(_, s, 0), u = @replace_all(t, "^0+", "").
+norm(t, 1, u, strlen(u) - 1) :- split_e(s, t, _), sci_in(_, s, 1), !contains(".", t), u = @replace_all(t, "^0+", "").
+norm(t, 1, cat(A, B), strlen(A) - 1) :- split_e(s, t, _), sci_in(_, s, 1), u = @replace_all(t, "^0+", ""),
     match("(?<A>[0-9]+)\\.(?<B>[0-9]*)", u).
-norm(t, 1, g, strlen(g) - strlen(u)) :- split_e(s, t, _), sci_in(s, 1), u = @replace_all(t, "^0+", ""),
+norm(t, 1, g, strlen(g) - strlen(u)) :- split_e(s, t, _), sci_in(_, s, 1), u = @replace_all(t, "^0+", ""),
     match("\\.(?<B>[0-9]*)", u), g = @replace_all(B, "^0+", "").
 // stored(n, p): the literal's value printed with as many significant digits as the literal has.
 .decl stored(n: node, p: symbol)

@@ -167,6 +167,7 @@ impl Held {
 }
 
 impl Source for Held {
+    fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
     fn columns(&self) -> Vec<String> { self.columns.clone() }
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> { self.bounds.get(column).copied() }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {

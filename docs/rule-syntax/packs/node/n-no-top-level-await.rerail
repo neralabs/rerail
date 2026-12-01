@@ -15,9 +15,9 @@
 #include "tsx/statements.rerail"     // var_decl
 #include "tsx/eslint-a-common.rerail"   // function_node
 
-.decl published(d: number) staged
+.decl published(d: doc) staged
 published(d) :- pkg_file(d, _, _), doc(d, f, _), !npm_ignored(f), !skip_bin(d).
-.decl skip_bin(d: number) staged
+.decl skip_bin(d: doc) staged
 skip_bin(d) :- option("ignoreBin", "true"), (src_env_shebang(d) ; pkg_bin_file(d)).
 
 .decl awaits(n: node)

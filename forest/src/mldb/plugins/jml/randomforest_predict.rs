@@ -21,7 +21,6 @@ use crate::jml::committee::Committee;
 use crate::jml::decision_tree::DecisionTree;
 use crate::jml::split::Op;
 use crate::jml::tree::{Ptr, Tree};
-use crate::memory_region::Pod;
 use crate::randomforest_kernels_metal::kernel;
 use crate::randomforest_procedure::Forest;
 
@@ -116,7 +115,7 @@ pub struct PredictNode {
     pub child_true: i32,
     pub child_false: i32,
 }
-unsafe impl Pod for PredictNode {}
+crate::memory_region::pod_struct!(PredictNode { feature, bucket_bits, ordinal, split_bucket, child_true, child_false });
 
 /// A forest flattened for the device: every tree's nodes in one array, each tree's root, the trees' weights and
 /// the leaves' distributions (two per leaf).

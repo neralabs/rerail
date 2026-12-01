@@ -22,6 +22,17 @@ fn held() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, BTreeMap<String, 
     rerail_context::local::<Stages>().0.lock_arc()
 }
 
+/// Adds `d` of CPU, and a call, to stage `stage` (a time measured elsewhere: a join's step's, `StepClock`).
+pub fn add_time(stage: String, d: Duration) {
+    if !stages_on() {
+        return;
+    }
+    let mut stages = held();
+    let entry = stages.entry(stage).or_default();
+    entry.0 += d;
+    entry.1 += 1;
+}
+
 pub fn time<T>(stage: &str, f: impl FnOnce() -> T) -> T {
     if !stages_on() {
         return f();

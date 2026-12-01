@@ -238,7 +238,7 @@ pub struct Moments {
     regs: [u8; 1 << HLL_P],
 }
 // SAFETY: `repr(C)`, integers only, no padding (the counters' bytes, then the registers', a multiple of 8).
-unsafe impl rerail_blocks::Pod for Moments {}
+rerail_blocks::pod_struct!(Moments { ams, regs });
 
 impl Default for Moments {
     fn default() -> Self {

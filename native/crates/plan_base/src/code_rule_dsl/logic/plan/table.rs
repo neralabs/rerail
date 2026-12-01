@@ -798,7 +798,7 @@ pub const KEPT: usize = 2 * HEAVY;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeavyVal(pub i64, pub f64);
 // SAFETY: `repr(C)`, two 8-byte numbers, no padding.
-unsafe impl rerail_blocks::Pod for HeavyVal {}
+rerail_blocks::pod_struct!(HeavyVal(0, 1));
 
 /// A column's heavy values: its most common values with their exact rows, and what is left (the tail), made over
 /// `rows` rows (decision 0209 §4).

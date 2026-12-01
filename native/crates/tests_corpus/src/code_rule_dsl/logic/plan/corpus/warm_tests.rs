@@ -273,7 +273,7 @@ fn a_warm_edits_own_batch_makes_the_changed_document_alone() {
 /// that `d.js` defines, at its line. `defines` is the names any file defines, declared `cross_file staged` and so
 /// staged before the program (decisions 0709, 0729 rule 4), and `named` and `finding` read it in the calling file: no node crosses, a finding's place neither
 /// (decision 0727).
-const HOSTED: &str = ".language javascript\n.embedded on\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"identifier\"), text(c, x).\n.decl defined(x: symbol, f: number)\ndefined(x, f) :- kind(d, \"function_declaration\"), field(d, \"name\", n), text(n, x), docof(d, f).\n.decl defines(x: symbol) cross_file staged\ndefines(x) :- defined(x, _).\n.decl named(x: symbol, l: number)\nnamed(x, l) :- called(c, x), defines(x), node_line_number(c, l).\n.decl finding(category: symbol, q: symbol, n: node)\nfinding(\"used\", x, c) :- called(c, x), defines(x).\n.output named, finding\n";
+const HOSTED: &str = ".language javascript\n.embedded on\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"identifier\"), text(c, x).\n.decl defined(x: symbol, f: doc)\ndefined(x, f) :- kind(d, \"function_declaration\"), field(d, \"name\", n), text(n, x), docof(d, f).\n.decl defines(d: doc, x: symbol) cross_file staged\ndefines(f, x) :- defined(x, f).\n.decl named(x: symbol, l: number)\nnamed(x, l) :- called(c, x), defines(_, x), node_line_number(c, l).\n.decl finding(category: symbol, q: symbol, n: node)\nfinding(\"used\", x, c) :- called(c, x), defines(_, x).\n.output named, finding\n";
 
 /// The host files, HTML files whose scripts call `foo`, and the script of the run's own grammar that defines it.
 const HOSTS: &[(&str, &str)] = &[

@@ -78,6 +78,7 @@ macro_rules! id {
         #[repr(transparent)]
         pub struct $name(pub u32);
         rerail_section::plain_archive!($name);
+        rerail_blocks::pod_struct!($name(0));
         impl $name {
             pub fn index(self) -> usize {
                 self.0 as usize
@@ -241,7 +242,7 @@ unsafe impl Sync for Image {}
 #[derive(Clone, Copy)]
 pub struct Line([u64; 2]);
 // SAFETY: `repr(C)`, two integers, no padding.
-unsafe impl rerail_blocks::Pod for Line {}
+rerail_blocks::pod_struct!(Line(0));
 
 /// Bytes an image is read in place from, at a stable address for as long as they are held: a store's segment,
 /// mapped (decision 0394).
@@ -736,7 +737,7 @@ pub enum Cell {
 }
 
 // SAFETY: a plain value (an integer, an atom id or a branded atom), with no drop.
-unsafe impl rerail_blocks::Pod for Cell {}
+rerail_blocks::pod_struct!(enum Cell { Int(i), Str(a), Branded(b) });
 
 /// A branded atom's class as a node's flags (`kind::BRANDED`) and a cell's kind (2 and up), and back.
 pub fn brand_code(class: crate::code_rule_dsl::logic::front::ast::Class) -> u8 {

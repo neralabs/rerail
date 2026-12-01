@@ -471,11 +471,7 @@ pub struct Regions {
     /// The hidden bytes' name: the carry.
     pub hidden: String,
     pub kinds: Vec<Region>,
-    /// `nests O .. C depth D else E`: the templates' code nests (`RegionNest`).
-    pub nest: Option<RegionNest>,
-    /// `level O to C max N else D` (after `H`): the bracket level in a template's code (Python's,
-    /// decision 0698). A grammar has a nest or a level, not both: two designs of a template's code, to
-    /// be made one (0621 against 0698).
+    /// `level O to C max N else D` (after `H`): the bracket level in a template's code.
     pub level: Option<RegionLevel>,
     /// `read R { … }`: the strings read as the lean lexer reads them, which make the kinds above (`StringReader`).
     pub readers: Vec<StringReader>,
@@ -603,26 +599,6 @@ pub enum RefuseAt {
     Deep,
 }
 
-/// `regions H nests O .. C depth D else E { … }`: a template's code holds brackets and templates of
-/// its own, as the lean lexer's `interpolation_end` counts a template's braces and reads its
-/// strings' templates (decision 0621). A stack of `D` levels, each a template or a bracket:
-/// - a template's level opens at the byte after a close at a second closer (`or`, its `$`: the
-///   template's `{`), of a plain kind or of a kind that `resumes` one (its kind's template);
-/// - a bracket's opens at an `O` neither hidden nor a template's, where a level is open;
-/// - the innermost level closes at a `C` not hidden. A kind with `after` opens only at such a
-///   `C` that closes a template of a kind it names, as the lean lexer's string reader goes back
-///   to its string at the template's `}`.
-///
-/// Past `D` levels, `E` holds (a refusal). With a nest, `after` reads the stack, not the last
-/// template, and a kind that `resumes` names one kind.
-#[derive(Clone, Debug)]
-pub struct RegionNest {
-    pub opener: Expr,
-    pub closer: Expr,
-    pub depth: u8,
-    pub deep: String,
-}
-
 /// `regions H level O to C max N else D { … }`: from where a plain kind's region closes at its
 /// `or` (a template opens) to where a kind that `resumes` closes at its own closer (its string
 /// ends), each byte of `O` outside the regions adds one to the level and each of `C` takes one
@@ -730,37 +706,10 @@ impl Regions {
         }
         out.push(Stmt::Carry(self.hidden.clone(), Expr::Empty));
         let ended = format!("{}_ended", self.hidden);
-        // With a nest the stack says where a template is open: no `ended`.
-        let resumes = self.nest.is_none() && self.kinds.iter().any(|r| r.resumes);
+        let resumes = self.kinds.iter().any(|r| r.resumes);
         if resumes {
             out.push(Stmt::Carry(ended.clone(), Expr::Empty));
         }
-        // The nest's levels from the round before (`RegionNest`): each level open, and open as a
-        // template of each kind a kind with `after` names; at each byte, the innermost level open
-        // before it (`in_j`), and the closer there that closes it (`pop_j`).
-        let strings: Vec<String> = self.kinds.iter().filter(|r| r.after.is_empty() && r.or.is_some() && self.kinds.iter().any(|q| q.after.contains(&r.kind))).map(|r| r.kind.clone()).collect();
-        let lv = |j: u8| format!("{}_lv{j}", self.hidden);
-        let lvk = |j: u8, k: &str| format!("{}_lv{j}_{k}", self.hidden);
-        let inner = |j: u8| format!("{}_in{j}", self.hidden);
-        let pop = |j: u8| format!("{}_pop{j}", self.hidden);
-        if let Some(n) = &self.nest {
-            for j in 1..=n.depth {
-                out.push(Stmt::Carry(lv(j), Expr::Empty));
-                for k in &strings {
-                    out.push(Stmt::Carry(lvk(j, k), Expr::Empty));
-                }
-            }
-            out.push(Stmt::Mask(inner(0), not(prev(&lv(1), 1))));
-            for j in 1..=n.depth {
-                let open = prev(&lv(j), 1);
-                let e = if j < n.depth { and(open, not(prev(&lv(j + 1), 1))) } else { open };
-                out.push(Stmt::Mask(inner(j), e));
-                out.push(Stmt::Mask(pop(j), and(and(n.closer.clone(), not(name(&self.hidden))), name(&inner(j)))));
-            }
-        }
-        // The closes at a template's `$` of each kind that resumes one (with a nest): its kind's
-        // template opens there.
-        let mut resumed: Vec<(String, Expr)> = Vec::new();
         let mut ends: Option<Expr> = None;
         let mut hide: Option<Expr> = None;
         let mut or = |e: Expr| hide = Some(match hide.take() {
@@ -783,19 +732,7 @@ impl Regions {
         });
         for r in &self.kinds {
             let mut open = and(r.opener.clone(), not(name(&self.hidden)));
-            if let (false, Some(n)) = (r.after.is_empty(), &self.nest) {
-                // At a closer that closes a template of a kind it names.
-                let mut at: Option<Expr> = None;
-                for j in 1..=n.depth {
-                    let named = r.after.iter().map(|k| prev(&lvk(j, k), 1)).reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("verified: a kind named");
-                    let x = and(name(&pop(j)), named);
-                    at = Some(match at {
-                        Some(a) => Expr::Or(Box::new(a), Box::new(x)),
-                        None => x,
-                    });
-                }
-                open = and(open, at.expect("a level"));
-            } else if !r.after.is_empty() {
+            if !r.after.is_empty() {
                 let named = any(plain.iter().copied().filter(|k| r.after.contains(&k.kind)).collect(), &templates).expect("verified: a kind named");
                 let others = any(plain.iter().copied().filter(|k| !r.after.contains(&k.kind)).collect(), &templates).unwrap_or(Expr::Empty);
                 let others = if resumes { Expr::Or(Box::new(others), Box::new(name(&ended))) } else { others };
@@ -864,14 +801,8 @@ impl Regions {
                 let pk = |e: Expr, k: u8| call("prev", vec![Arg::E(e), Arg::N(u64::from(k))]);
                 let c = and(prev(&f, 1), not(name(&f)));
                 let (l, l2) = (and(c.clone(), not(c2.clone())), and(c, c2.clone()));
-                // The template's closer's last byte (`or C2 bytes M`): its code opens after it.
-                let last2 = if *m > 1 { pk(l2.clone(), *m - 1) } else { l2.clone() };
                 if r.after.is_empty() {
                     templates.push((r.kind.clone(), l2.clone()));
-                    template_lasts.push((r.kind.clone(), last2.clone()));
-                }
-                if r.resumes && self.nest.is_some() {
-                    resumed.push((r.after[0].clone(), last2));
                 }
                 if r.resumes {
                     ends = Some(match ends.take() {
@@ -892,58 +823,9 @@ impl Regions {
                 }
             }
         }
-        let hide = hide.unwrap_or(Expr::Empty);
-        // With a nest, the levels read this round's hidden places (a `prev` on their way): the
-        // carry's, at the fixed point.
-        let now = format!("{}_now", self.hidden);
-        if self.nest.is_some() {
-            out.push(Stmt::Mask(now.clone(), hide.clone()));
-        }
-        out.push(Stmt::Next(self.hidden.clone(), hide));
+        out.push(Stmt::Next(self.hidden.clone(), hide.unwrap_or(Expr::Empty)));
         if resumes {
             out.push(Stmt::Next(ended, call("prev", vec![Arg::E(ends.unwrap_or(Expr::Empty))])));
-        }
-        if let Some(n) = &self.nest {
-            let or2 = |a: Option<Expr>, b: Expr| Some(match a {
-                Some(a) => Expr::Or(Box::new(a), Box::new(b)),
-                None => b,
-            });
-            // Each string kind's template's `{`: the byte after a close at its `$`, past its last (`or C2 bytes M`).
-            let mut all: Option<Expr> = None;
-            for k in &strings {
-                let mut c: Option<Expr> = template_lasts.iter().find(|t| t.0 == *k).map(|t| t.1.clone());
-                for (q, e) in &resumed {
-                    if q == k {
-                        c = or2(c, e.clone());
-                    }
-                }
-                let t = call("prev", vec![Arg::E(c.expect("a plain kind's template"))]);
-                out.push(Stmt::Mask(format!("{}_t_{k}", self.hidden), t));
-                all = or2(all, name(&format!("{}_t_{k}", self.hidden)));
-            }
-            let all = all.unwrap_or(Expr::Empty);
-            out.push(Stmt::Mask(format!("{}_t", self.hidden), all));
-            let t = name(&format!("{}_t", self.hidden));
-            let bracket = and(and(n.opener.clone(), not(name(&now))), not(t.clone()));
-            out.push(Stmt::Mask(format!("{}_b", self.hidden), bracket));
-            let pushes = Expr::Or(Box::new(t.clone()), Box::new(name(&format!("{}_b", self.hidden))));
-            for j in 1..=n.depth {
-                let close = format!("{}_close{j}", self.hidden);
-                out.push(Stmt::Mask(close.clone(), and(and(n.closer.clone(), not(name(&now))), name(&inner(j)))));
-            }
-            let pop = |j: u8| format!("{}_close{j}", self.hidden);
-            for j in 1..=n.depth {
-                // A template opens a level anywhere; a bracket only inside one.
-                let at = if j == 1 { and(t.clone(), name(&inner(0))) } else { and(pushes.clone(), name(&inner(j - 1))) };
-                let push = format!("{}_push{j}", self.hidden);
-                out.push(Stmt::Mask(push.clone(), at));
-                out.push(Stmt::Next(lv(j), call("fill", vec![Arg::E(name(&push)), Arg::E(name(&pop(j)))])));
-                for k in &strings {
-                    let tk = and(name(&push), name(&format!("{}_t_{k}", self.hidden)));
-                    out.push(Stmt::Next(lvk(j, k), call("fill", vec![Arg::E(tk), Arg::E(name(&pop(j)))])));
-                }
-            }
-            out.push(Stmt::Mask(n.deep.clone(), and(pushes, name(&inner(n.depth)))));
         }
         out.extend(deep);
         out
@@ -2209,27 +2091,11 @@ impl P {
     }
 
     // --- statements ---
-    /// `regions H [nests O .. C depth D else E | level O to C max N else D [nest M depth A B]] { K = O [bytes N] ..
-    /// C [bytes N] [outside] [else E bytes M] [nests D else E] [open K] … }` (`Regions`): a nest (Kotlin's, 0621) or a
-    /// level (Python's, 0698), not both.
+    /// `regions H [level O to C max N else D] { K = O .. C [bytes N] [outside] [else E bytes M]
+    /// [open K] … }` (`Regions`).
     fn regions(&mut self) -> R<Regions> {
         let hidden = self.ident()?;
-        let nest = if self.eat_kw("nests") {
-            let opener = self.expr()?;
-            self.want_p("..")?;
-            let closer = self.expr()?;
-            self.want_kw("depth")?;
-            let depth = self.int()?;
-            self.want_kw("else")?;
-            let deep = self.ident()?;
-            if !(1..=15).contains(&depth) {
-                return self.err("a nest of 1 to 15 levels");
-            }
-            Some(RegionNest { opener, closer, depth: depth as u8, deep })
-        } else {
-            None
-        };
-        let mut level = if nest.is_none() { self.level_clause()? } else { None };
+        let mut level = self.level_clause()?;
         self.want_p("{")?;
         self.nls();
         let mut kinds = Vec::new();
@@ -2239,8 +2105,8 @@ impl P {
         while !self.eat_p("}") {
             if self.eat_kw("read") {
                 let (ks, lv, rd, made) = self.string_reader(&hidden)?;
-                if lv.is_some() && (level.is_some() || nest.is_some()) {
-                    return self.err("one `level`: the regions' or a reader's, and no nest beside it");
+                if lv.is_some() && level.is_some() {
+                    return self.err("one `level`: the regions' or a reader's");
                 }
                 level = level.or(lv);
                 kinds.extend(ks);
@@ -2266,11 +2132,11 @@ impl P {
             let at = self.i;
             self.t.splice(at..at, written);
         }
-        if readers.iter().any(|r| r.sigil.is_some()) && level.is_none() && nest.is_none() {
-            return self.err("a sigil's reader in regions with a nest, or with an interpolation's `level`");
+        if readers.iter().any(|r| r.sigil.is_some()) && level.is_none() {
+            return self.err("a sigil's reader in regions with an interpolation's `level`");
         }
         self.readers.extend(readers.iter().cloned());
-        self.regions_checked(hidden, kinds, nest, level, readers)
+        self.regions_checked(hidden, kinds, level, readers)
     }
 
     /// `level O to C max N [nest M depth A B] else D`, if any.
@@ -2357,7 +2223,7 @@ impl P {
     }
 
     /// The regions' checks, once their kinds are read.
-    fn regions_checked(&mut self, hidden: String, kinds: Vec<Region>, nest: Option<RegionNest>, level: Option<RegionLevel>, readers: Vec<StringReader>) -> R<Regions> {
+    fn regions_checked(&mut self, hidden: String, kinds: Vec<Region>, level: Option<RegionLevel>, readers: Vec<StringReader>) -> R<Regions> {
         // `after` names kinds of these regions with no `after` of their own and with an `or` (a
         // template's closer).
         for r in &kinds {
@@ -2375,13 +2241,12 @@ impl P {
         if kinds.len() > 32 {
             return Err("regions: at most 32 kinds".into());
         }
-        if nest.is_some() && kinds.iter().any(|r| r.resumes && r.after.len() != 1) {
-            return Err("regions with a nest: a kind that resumes names one kind, its template's".into());
+        // A level orders what opens in a template's code: a kind with `after` (at level zero), or a tail that
+        // `resumes` its string (at the `}` that closes its template), as Kotlin's (decision 0713).
+        if level.is_some() && !kinds.iter().any(|r| !r.after.is_empty() || r.resumes) {
+            return self.err("a `level` on regions with a kind with `after` or one that `resumes`");
         }
-        if level.is_some() && !kinds.iter().any(|r| !r.after.is_empty()) {
-            return self.err("a `level` on regions with a kind with `after`");
-        }
-        Ok(Regions { hidden, kinds, nest, level, readers })
+        Ok(Regions { hidden, kinds, level, readers })
     }
 
     /// `read R { … }` in `regions` (`StringReader`): its kinds, its level, and the reader. The masks its kinds read
@@ -2500,8 +2365,8 @@ impl P {
                 self.want_p("=")?;
                 let close = self.ident()?;
                 level = self.level_clause()?;
-                // A sigil's templates nest by the regions' nest (decision 0621), or by a level of their own.
-                if level.is_none() && sigil.is_none() {
+                // Its templates nest by its level (decision 0713).
+                if level.is_none() {
                     return self.err("an interpolation's `level`");
                 }
                 interpolation = Some(Interpolation { flag, open, open_kind, close, close_kind, conversion: None, spec: None });
@@ -2865,8 +2730,8 @@ impl P {
     /// ```
     ///
     /// After the regions, the walk's masks of its pieces (`body`, its `D`s, its names, a triple's quotes) and its tokens
-    /// (`sigil_tokens`). Its refusals are the grammar's escapes, of these masks. Its templates nest by the regions' nest
-    /// (`nests O .. C`), else by its interpolation's level. Its kinds are regions as any other: a string one record
+    /// (`sigil_tokens`). Its refusals are the grammar's escapes, of these masks. Its templates nest by its interpolation's level
+    /// (decision 0713). Its kinds are regions as any other: a string one record
     /// from its opener to its last closer, each tail its string's (decisions 0600, 0621), as the lean lexer reads a
     /// string one token; its pieces tier 2's.
     #[allow(clippy::too_many_arguments)]
