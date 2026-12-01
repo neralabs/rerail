@@ -323,7 +323,7 @@ if (rows.length === 0) {
     if (!core.notes) {
       lines.push("", "> [!WARNING]", `> No changelog entry is pending in \`.changelog/\` and \`CHANGELOG.md\` has no unreleased notes, so ${core.version}'s says it has no changelog entries. To add notes, add entries in \`.changelog/\` on \`main\`: this pull request picks them up.`);
     } else if (changelogLead(changelogSection(readText("CHANGELOG.md"), core.version)) === "") {
-      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead: CI fails this pull request until a paragraph saying what the release gives the people who upgrade is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes"). This pull request picks it up.`);
+      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead yet: CI fails this pull request until the release-prep workflow writes one in its commit on top, or until one is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes").`);
     }
   }
   if (coreRanges.raised.length > 0) {
