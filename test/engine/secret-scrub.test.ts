@@ -143,6 +143,18 @@ describe("scrubSecrets", () => {
     ] as const) expect(scrubSecrets(text), text).toBe(expected);
   });
 
+  it("redacts a value in escaped quotes, as JSON text holds a command or a JSON file, and keeps the text JSON", () => {
+    // A tool call's input kept as text, and a JSON file read as text, escape each double quote they hold.
+    for (const [value, expected] of [
+      [
+        { command: 'PGPASSWORD="Zk9xQ2mP7vLw8s" psql -h localhost -c "select 1"' },
+        { command: 'PGPASSWORD="[redacted:password]" psql -h localhost -c "select 1"' },
+      ],
+      [{ content: '{"password": "Zk9xQ2mP7vLw8s"}' }, { content: '{"password": "[redacted:password]"}' }],
+      [{ command: 'PGPASSWORD="hunter2" psql; TOKEN="${GH_TOKEN}" gh' }, { command: 'PGPASSWORD="hunter2" psql; TOKEN="${GH_TOKEN}" gh' }],
+    ] as const) expect(scrubSecrets(JSON.stringify(value)), JSON.stringify(value)).toBe(JSON.stringify(expected));
+  });
+
   it("never redacts hashes, UUIDs, integrity strings or data URIs, even under a secret-like key", () => {
     for (const text of [
       'token = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"',
@@ -216,6 +228,7 @@ describe("scrubSecrets", () => {
     "eyJ-", ".eyJ", `eyJ${"a".repeat(10)}.`, ` eyJ${"a".repeat(5000)}`, "sk-", ` sk-${"a".repeat(300)}`, "AIza-",
     `-sk_live_${"a".repeat(300)}_`, "glpat-", "xoxb-", "pypi-", "a.a.a.a.a.a.a.a.a.a://u:", `a://${"a".repeat(255)}:${"a".repeat(255)} `,
     "Bearer ", "token=", "aws_secret_access_key=", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----!",
+    `token=\\"${"a".repeat(600)} `, '\\"token\\":\\"',
   ].map(unit => ({ unit, shown: JSON.stringify(unit.length > 24 ? `${unit.slice(0, 24)}...` : unit) })))("scrubs a megabyte of $shown repeated in linear time", ({ unit }) => {
     const text = (size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
     const quarter = text(256 * 1024);

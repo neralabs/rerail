@@ -1,0 +1,1 @@
+A password or token in escaped quotes after a secret-like key, as JSON text holds `PGPASSWORD=\"...\"`, is now redacted. Before, it stayed in the session ledger's copy of a tool call, in stored events of JSON files an agent read and in `daemon.log`, also after `rerail scrub`.

@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
  *   JWTs, the password of a URL, an `Authorization` credential). Each becomes `[redacted:<kind>:<hash>]`, `<hash>`
  *   the first 6 hex digits of the secret's SHA-256, so two mentions of the same secret stay recognizably equal.
  * - The keyed rule: a value assigned to a secret-like key (`password`, `token`, `api_key`, `client_secret`, ... in
- *   `key = value`, `key: value`, `"key": "value"`, env and YAML forms) of at least {@link KEYED_MIN_LENGTH} characters
+ *   `key = value`, `key: value`, `"key": "value"`, env and YAML forms, and each in JSON text, where its double quotes
+ *   are escaped: `KEY=\"value\"`, `\"key\": \"value\"`) of at least {@link KEYED_MIN_LENGTH} characters
  *   and {@link KEYED_MIN_ENTROPY} bits of Shannon entropy per character, unless it is a placeholder (`changeme`,
  *   `xxx`, `${VAR}`, `<...>`, `***`) or a filesystem path (`PWD=/Users/...`). A bare value is also kept when it is
  *   code: a call, a member path such as `process.env.TOKEN`, an interpolation such as `$TOKEN` or `$(cat file)`, or an
@@ -160,13 +161,16 @@ const PATTERN_RULES: readonly PatternRule[] = [
 ];
 
 /**
- * A key ending in a secret-like term, its separator (with the key's closing quote) and its value: double-quoted,
- * single-quoted or bare up to white space or punctuation that ends a value.
+ * A key ending in a secret-like term, its separator (with the key's closing quote, plain or escaped as `\"`) and its
+ * value: double-quoted, in escaped double quotes, single-quoted or bare up to white space or punctuation that ends a
+ * value. Escaped quotes are how JSON text holds a quoted value (`{"command":"PGPASSWORD=\"...\" psql"}`), as a tool
+ * call's input kept as text and a JSON file read as text do; that branch comes before the bare one, which would take
+ * the backslash alone.
  */
 const KEYED = new RegExp(
   `(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{0,64}?(?:${KEY_TERMS})(?:[_-]?key)?)`
-    + `(["']?[ \\t]{0,8}(?:=>|:=|=|:)[ \\t]{0,8})`
-    + `(?:"([^"\\\\\\r\\n]{1,512})"|'([^'\\\\\\r\\n]{1,512})'|([^\\s"'\`,;)\\]}]{1,512}))`,
+    + `((?:\\\\?["'])?[ \\t]{0,8}(?:=>|:=|=|:)[ \\t]{0,8})`
+    + `(?:"([^"\\\\\\r\\n]{1,512})"|\\\\"([^"\\\\\\r\\n]{1,512})\\\\"|'([^'\\\\\\r\\n]{1,512})'|([^\\s"'\`,;)\\]}]{1,512}))`,
   "gi",
 );
 
@@ -294,11 +298,11 @@ function keyedSecret(value: string, quoted: boolean): boolean {
   return shannonEntropy(value) >= KEYED_MIN_ENTROPY;
 }
 
-const keyedReplacer: Replacer = (match, key = "", separator = "", double, single, bare) => {
-  const value = double ?? single ?? bare ?? "";
+const keyedReplacer: Replacer = (match, key = "", separator = "", double, escaped, single, bare) => {
+  const value = double ?? escaped ?? single ?? bare ?? "";
   if (!keyedSecret(value, bare === undefined)) return match;
   const redacted = `${MARKER}${keyKind(key)}]`;
-  const quote = double !== undefined ? "\"" : single !== undefined ? "'" : "";
+  const quote = double !== undefined ? "\"" : escaped !== undefined ? "\\\"" : single !== undefined ? "'" : "";
   return `${key}${separator}${quote}${redacted}${quote}`;
 };
 

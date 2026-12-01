@@ -219,6 +219,34 @@ describe("rerail scrub", () => {
     expect(await runScrubCommand([], () => "usage")).toBe(0);
     expect(readFileSync(outside, "utf8")).toBe(line);
   });
+
+  it("redacts a password in escaped quotes where JSON text holds it: a ledger's sample, a stored JSON file and daemon.log", async () => {
+    const { home, ledger, live } = await scrubFixture();
+    const password = "Zk9xQ2mP7vLw8s";
+    try {
+      // A tool call's sample is its input as JSON text, and a Read of a JSON file stores the file's text.
+      const input = { command: `PGPASSWORD="${password}" psql -h localhost -c "select 1"`, description: "Query the database" };
+      writeFileSync(ledger, sampleLine(JSON.stringify(input)));
+      const packageJson = JSON.stringify({ scripts: { db: `export DB_PASSWORD="${password}" && npm test` } }, null, 2);
+      live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES ('s1', 'e2', 'result', 1, ?)")
+        .run(JSON.stringify({ kind: "result", toolName: "Read", output: packageJson }));
+      writeFileSync(join(home, "daemon.log"), `rerail: hook input ${JSON.stringify({ command: `export DB_PASSWORD="${password}" && npm test` })}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const ledgerText = readFileSync(ledger, "utf8");
+      expect(ledgerText).not.toContain(password);
+      const sample = JSON.parse(ledgerText) as { item: { text: string } };
+      expect(JSON.parse(sample.item.text)).toEqual({ ...input, command: 'PGPASSWORD="[redacted:password]" psql -h localhost -c "select 1"' });
+      const stored = live.$client.prepare("SELECT payload_json FROM events WHERE event_id = 'e2'").pluck().get() as string;
+      expect(stored).not.toContain(password);
+      const file = JSON.parse((JSON.parse(stored) as { output: string }).output) as unknown;
+      expect(file).toEqual({ scripts: { db: 'export DB_PASSWORD="[redacted:password]" && npm test' } });
+      expect(readFileSync(join(home, "daemon.log"), "utf8")).not.toContain(password);
+    } finally {
+      live.$client.close();
+    }
+  });
 });
 
 /** A Rerail home recording one checkout, with an event that holds a token earlier builds stored. */
