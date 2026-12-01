@@ -277,3 +277,5 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    Tests: the join program's, the node texts' and the views read in place (19) on the CPU device; on the M3's
    Metal with the slab batches, the pools' and the fused joins'.
 6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.
+   The GB10 (after step 5): the join program's, the node texts', the views read in place and the fused joins' (28)
+   pass. Not yet: Apple's OpenCL under 10 processes, the Radeon, a discrete CUDA device.
