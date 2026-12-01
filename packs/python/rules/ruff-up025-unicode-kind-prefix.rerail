@@ -1,5 +1,5 @@
 .policy "ruff-up025-unicode-kind-prefix" revision 2
-.description "Remove the u prefix from string literals; every Python 3 string is already Unicode."
+.description "Remove the u prefix from string literals; all Python 3 strings are already Unicode."
 .language python
 .mode steer
 .scope include "**/*"

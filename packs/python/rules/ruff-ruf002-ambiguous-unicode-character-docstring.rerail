@@ -1,5 +1,5 @@
 .policy "ruff-ruf002-ambiguous-unicode-character-docstring" revision 1
-.description "Replace look-alike Unicode characters in docstrings with the ASCII characters they imitate; they make text read differently from what it is."
+.description "Avoid look-alike Unicode characters in docstrings; they read like ASCII letters or punctuation but are different characters."
 .language python
 .mode steer
 .scope include "**/*"

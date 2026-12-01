@@ -1,5 +1,5 @@
 .policy "ruff-up030-format-literals" revision 2
-.description "Use automatic {} fields instead of explicit positional indices such as {0} and {1} in str.format() calls."
+.description "Use automatic field numbering in str.format() strings instead of explicit positional indices."
 .language python
 .mode steer
 .scope include "**/*"

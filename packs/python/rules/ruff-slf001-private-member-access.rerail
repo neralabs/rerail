@@ -1,5 +1,5 @@
 .policy "ruff-slf001-private-member-access" revision 2
-.description "Avoid reading or writing underscore-prefixed members of other objects; they are internal to their class and may change without notice."
+.description "Avoid accessing underscore-prefixed members of other objects; use the class's public interface, since private members can change without notice."
 .language python
 .mode steer
 .scope include "**/*"

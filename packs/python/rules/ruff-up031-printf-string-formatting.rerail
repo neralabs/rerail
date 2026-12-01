@@ -1,5 +1,5 @@
 .policy "ruff-up031-printf-string-formatting" revision 2
-.description "Use f-strings or str.format() instead of printf-style % formatting of string literals."
+.description "Prefer an f-string or str.format() over printf-style percent formatting; it is more readable and avoids tuple-versus-value surprises."
 .language python
 .mode steer
 .scope include "**/*"

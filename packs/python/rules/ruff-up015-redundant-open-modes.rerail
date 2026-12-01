@@ -1,5 +1,5 @@
 .policy "ruff-up015-redundant-open-modes" revision 3
-.description "Remove redundant open() mode flags such as r, t and U; they are already the defaults."
+.description "Drop redundant flags from the mode passed to open(); text reading is the default, so t, U and a bare r add nothing."
 .language python
 .mode steer
 .scope include "**/*"

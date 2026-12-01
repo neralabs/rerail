@@ -1,5 +1,5 @@
 .policy "ruff-up021-replace-universal-newlines" revision 3
-.description "Use the text keyword instead of universal_newlines in subprocess.run(); text is the current name for the same option."
+.description "Pass text instead of universal_newlines to subprocess.run; universal_newlines is the legacy name for the same option."
 .language python
 .mode steer
 .scope include "**/*"

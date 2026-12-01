@@ -1,5 +1,5 @@
 .policy "ruff-ruf001-ambiguous-unicode-character-string" revision 2
-.description "Replace look-alike Unicode characters in strings with the ASCII characters they imitate; they make text read differently from what it is."
+.description "Avoid look-alike Unicode characters in string literals; they read like ASCII letters or punctuation but are different characters."
 .language python
 .mode steer
 .scope include "**/*"

@@ -1,5 +1,5 @@
 .policy "ruff-up032-f-string" revision 2
-.description "Use f-strings instead of str.format() calls on string literals."
+.description "Prefer an f-string over a str.format() call on a string literal; it keeps each value next to its placeholder."
 .language python
 .mode steer
 .scope include "**/*"
