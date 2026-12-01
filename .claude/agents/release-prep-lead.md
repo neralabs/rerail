@@ -28,16 +28,18 @@ checks through.
 
 ## The lead
 
-- One paragraph a person can glance at and understand what is coming. It opens with the version, as 0.2.1's and
-  0.2.2's do.
-- A theme first, without listing: what the release gives and why to take it. Detail belongs in the entries; pick
-  the two or three changes that matter most and say them in plain words, one concrete figure at most.
-- About 100 words or fewer, as 0.1.4's lead (about 80 words) is, then a `Before you update:` sentence only when the
-  upgrader must act (a step to take, a large download, packs to update, something that stops working until they
-  act). Count the words of the whole paragraph, every word: over 110, cut and count again until it is 110 or fewer.
-  The orchestrator's notes check counts them too, and sends a longer lead back.
-- It describes the change from `stable`, so it covers every release candidate above `stable` too: a 0.2.3 lead
-  written while `latest` is 0.2.1 covers 0.2.2's entries.
+A high-level summary of the release, never a list of its changes:
+
+- One paragraph a person can glance at and understand what is coming. It opens with the version and the release's
+  one main idea.
+- Then one or two sentences on what that means for a user. Specific numbers, per-pack facts and implementation
+  trade-offs stay in the entries.
+- 110 words or fewer, and shorter is better. Count the words of the whole paragraph, every word: over 110, cut and
+  count again. The orchestrator's notes check counts them too, and sends a longer lead back. A `Before you update:`
+  sentence comes last, only when the upgrader must act (a step to take, a large download, packs to update, something
+  that stops working until they act); earlier leads (`## 0.2.1`, `## 0.1.5`) show it.
+- Every claim comes from an entry. It describes the change from `stable`, so it covers every release candidate above
+  `stable` too: a 0.2.3 lead written while `latest` is 0.2.1 covers 0.2.2's entries.
 - Only what is in the release. No internal events (an incident, a failed run, a retried publish), no ticket id, PR
   number or commit hash. One exception, which `docs/release.md` asks for ("Manual runs and put-back", "A publish that
   stops between packages"): when a version since `stable` was never published (npm refused it, or its publish could
@@ -46,10 +48,12 @@ checks through.
   commits or the pull requests since `stable` say was never published.
 - Command names, flags and variables in backticks, as the entries write them.
 
-The shape to match is 0.2.2's lead: the paragraph under `## 0.2.2 (2026-11-25)` in the work tree's `CHANGELOG.md`. A
-theme sentence, what the upgrader gains with one concrete figure, a trade-off said plainly, then what updating does.
-It runs to about 200 words: match its shape and voice, not its length, which 0.1.4's shows. Earlier leads
-(`## 0.2.1`, `## 0.1.5`) show the `Before you update:` sentence.
+The shape to match, 0.2.3's approved lead (69 words):
+
+> 0.2.3 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural,
+> higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations and TanStack Query packs
+> show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with
+> no pack needed. Checks after an edit answer sooner, and `rerail update` brings your packs along.
 
 ## Stability
 

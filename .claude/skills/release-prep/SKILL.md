@@ -171,12 +171,13 @@ same item, evidence "not applied: <why>", to `<out>/findings/<name>-not-applied.
 
 ## 5. Lead
 
-Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current
-lead, when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a
-`{ lead }`, when `stableMoved` is true, or on a full pass or an entries run. Give it the baseline path, its two answer
-files, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the
-new lead to its edits file when it rewrites it, and no edit when it keeps it: apply that file as in step 4. Step 6's
-notes check counts its words.
+Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current lead,
+when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a `{ lead }`,
+when `stableMoved` is true, or on a full pass or an entries run. Give it the baseline path, its two answer files, the
+current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the new lead (a
+high-level summary: the release's one main idea and what it means for a user, never a list of its changes) to its edits
+file when it rewrites it, and no edit when it keeps it: apply that file as in step 4. Step 6's notes check counts its
+words.
 
 When the `promote` input in `plan.json` names a version, also start one `release-prep-lead`, `lead-promote`, in mode
 `promote <version>` with that version's dated lead (the paragraph under `## <version> (`), and apply its edits the same
