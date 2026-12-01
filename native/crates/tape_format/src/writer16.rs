@@ -98,6 +98,8 @@ pub mod fail {
     pub const UNCLOSED: u32 = 6;
     pub const NUMBER: u32 = 7;
     pub const PASSED: u32 = 8;
+    /// A walk whose arrays' widths are constants (a generated parser's) on a state with others.
+    pub const WIDTHS: u32 = 9;
     /// A part with no room: `FULL + its number`.
     pub const FULL: u32 = 0x100;
 }

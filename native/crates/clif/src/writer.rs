@@ -59,6 +59,8 @@ pub mod fail {
     pub const NUMBER: u32 = 7;
     /// An edit of a node tier 2 already passed to the ops (R17): a commit point that was not final.
     pub const PASSED: u32 = 8;
+    /// A walk whose arrays' widths are constants (a generated parser's) on a state with others.
+    pub const WIDTHS: u32 = 9;
     /// A part with no room: `FULL + its number`.
     pub const FULL: u32 = 0x100;
 }
@@ -3412,6 +3414,7 @@ mod ukl_header {
             ("NOT_OPEN", fail::NOT_OPEN.into()),
             ("NO_OPEN", fail::NO_OPEN.into()),
             ("UNCLOSED", fail::UNCLOSED.into()),
+            ("WIDTHS", fail::WIDTHS.into()),
             ("FULL", fail::FULL.into()),
             ("PART_KINDS", part::KINDS.into()),
             ("PART_OPEN", part::OPEN.into()),

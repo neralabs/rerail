@@ -57,6 +57,8 @@
 #define CLIF_W_NOT_OPEN 4u
 #define CLIF_W_NO_OPEN 5u
 #define CLIF_W_UNCLOSED 6u
+// A walk whose arrays' widths are constants (`UKL_WMID_W0`, a generated parser's) on a state with others.
+#define CLIF_W_WIDTHS 9u
 #define CLIF_W_FULL 256u
 
 // The parts, in their order in the state.

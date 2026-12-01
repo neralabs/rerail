@@ -856,6 +856,36 @@ Part 2b is unchanged by this. Its costs are the next three changes: the frame wa
 level, per lane), its code (each string's escape walk inlined at every place a string is read), and its stores (a
 lane's rows about 33 rows from its neighbour's).
 
+### 25. Part 2b's code: the writer's widths constants, the escape walk out of line (2026-12-01)
+
+Part 2b was 141 K instructions on the GB10, and instruction fetch was half its stalls. Attributed by line (NVRTC's
+`-lineinfo`, `nvdisasm -g`), 63 K of the 104 K left after the first change below were the writer's cell store: the
+writer from the middle (`<ukl/writer_mid.h>`) read the arrays' widths from the state, so each put inlined in the walk
+carried a store of every width and a byte loop. The Rust tier 2 writes through `Fixed<1, 1, 1>` (each cell one store
+of its width at a constant offset); the UKL did not.
+
+- **The arrays' widths are the language's, constants.** The printer (`bitlex_lex_rust/ukl.rs`) reads the Rust's
+  `WIDTHS` and defines `UKL_WMID_W0..2`; the writer's escapes and column offsets are `Fixed`'s, from them
+  (`UKL_WMID_ESC`, `UKL_WMID_AT`). A state with other widths fails at Part 2c (`CLIF_W_WIDTHS`, a new failure in
+  the four copies of the writer's constants). The checkpoints' width is the source's (the state's): a byte loop.
+- **A string's escape walk is out of line.** A walk that writes the token pass's answer for a token of one or two nodes
+  (`short`: a string without escapes) is printed as that answer inline, beside `known`, and the rest (a string with
+  escapes) as a function of its own (`UKL_RARE_WALK`), called on copies of the cursor and the records so no address of
+  the caller's state is taken.
+
+| GPU | Part 2b before | escape walk out | + widths | the tape |
+|---|---|---|---|---|
+| M5 | 67.9 ms | 59.4 | 47.4 | 74.5 ms |
+| M3 | 92.2 | — | 72.2 | 112.2 |
+| GB10 | 141.3 | 150.7 | 102.7 | 150.8 |
+| M1 Max | 534.6 | — | 446.7 | 574.8 |
+| mini | 2156.6 | — | 1761.5 | 2198.6 |
+
+(The escape walk out of line alone: on the GB10 104 K instructions, but no faster; its calls copy the cursor.)
+
+Part 2b's code on the GB10: 141 K instructions, 104 K, 58.7 K (the writer 63 K of the middle one). What is left is
+Part 1's cursor (18 K) and B's lookups (14 K): the next change.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

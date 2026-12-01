@@ -13,6 +13,12 @@
 #ifndef UKL_KNOWN_WALK
 #define UKL_KNOWN_WALK UKL_ONCE
 #endif
+// A token's walk past the token pass's answer of one or two nodes (`short`): a string with escapes. Out of line on every
+// back end, called on copies of the walk's state (the printer's), so a kernel that inlines its walks keeps their state
+// in registers.
+#ifndef UKL_RARE_WALK
+#define UKL_RARE_WALK UKL_ONCE
+#endif
 // A walk's step (`run_step`) run from a kernel's loop: a function of its own, compiled once and called. Its exits are
 // many (a return a place's refusal): inlined into the kernel, Part 1's had 287 loop exits, past the 255 the Apple G13
 // back end numbers (decision 0672).

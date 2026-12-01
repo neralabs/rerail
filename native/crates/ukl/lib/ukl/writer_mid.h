@@ -47,18 +47,15 @@ typedef struct UklWMid {
     UKL_WMID_F uint32_t* f;
     uint32_t open_len;
     UKL_GLOBAL uint32_t* kept;
-    // The rooms' first byte, the table's; each array's escape and width, each column's offset in a room; the code
-    // byte's cutoff and the numbers a prefix byte covers; the checkpoints' width.
+    // The rooms' first byte, the table's; the code byte's cutoff and the numbers a prefix byte covers; the checkpoints'
+    // width (the arrays' are constants, `UKL_WMID_W*`).
     uint64_t rooms, table;
-    uint64_t esc0, esc1, esc2;
-    uint32_t w0, w1, w2;
-    uint32_t at1, at2, at3, at4;
     uint32_t cut, per, cw;
 } UklWMid;
 
 // `v`'s low `w` bytes at `a`: one store where `a` is aligned to a width of 1, 2, 4 or 8 (every column is: its rows `w`
 // apart from a multiple of 8), else a byte at a time. Never a word with the bytes past it kept: cursors write next to
-// each other in one block.
+// each other in one block. Its width a constant at every call (the arrays' `UKL_WMID_W*`): one store.
 UKL_INLINE void ukl_wmid_store(UKL_GLOBAL uint8_t* o, uint64_t a, uint32_t w, uint64_t v)
 {
     if (w == 1u) {
@@ -105,12 +102,25 @@ UKL_INLINE void ukl_wmid_entry(UKL_PRIVATE UklWMid* d, uint32_t b, uint32_t q, u
     ukl_wmid_entry_at(d->kept, b, q, j, v);
 }
 
+// The arrays' widths, slots, gaps and lengths, the language's (a generated parser's `WIDTHS`, as its Rust's `Fixed`):
+// each cell one store of its width at a constant offset in its room. Each put inlined with the state's widths was every
+// width's store and a byte loop (63 K of Part 2b's 104 K instructions on the GB10). Part 2c fails a state with other
+// widths (`CLIF_W_WIDTHS`).
+#ifndef UKL_WMID_W0
+#error "<ukl/writer_mid.h> needs the arrays' widths: UKL_WMID_W0, UKL_WMID_W1, UKL_WMID_W2 (the language's WIDTHS)"
+#endif
+#define UKL_WMID_WA(a) ((a) == 0u ? (uint32_t)(UKL_WMID_W0) : (a) == 1u ? (uint32_t)(UKL_WMID_W1) : (uint32_t)(UKL_WMID_W2))
+#define UKL_WMID_ESC(a) (UKL_WMID_WA(a) >= 8u ? ~(uint64_t)0 : ((uint64_t)1 << (8u * UKL_WMID_WA(a))) - 1u)
+// Column `r`'s offset in a room (1 slots, 2 gaps, 3 lengths, 4 checkpoints): `Fixed::AT`.
+#define UKL_WMID_AT(r) (CLIF_W_Z * ((r) == 1u ? 1u : (r) == 2u ? 1u + UKL_WMID_WA(0u) : (r) == 3u ? 1u + UKL_WMID_WA(0u) + UKL_WMID_WA(1u) \
+                                                    : 1u + UKL_WMID_WA(0u) + UKL_WMID_WA(1u) + UKL_WMID_WA(2u)))
+
 // Row `j`'s value `v` in array `a` (a constant at each call) of block `b` at `room` (`State::mid_put_x`).
 UKL_INLINE void ukl_wmid_put_in(UKL_PRIVATE UklWMid* d, uint64_t room, uint32_t b, uint32_t a, uint32_t j, uint64_t v)
 {
-    uint64_t esc = a == 0u ? d->esc0 : a == 1u ? d->esc1 : d->esc2;
-    uint32_t w = a == 0u ? d->w0 : a == 1u ? d->w1 : d->w2;
-    uint32_t at = a == 0u ? d->at1 : a == 1u ? d->at2 : d->at3;
+    uint64_t esc = UKL_WMID_ESC(a);
+    uint32_t w = UKL_WMID_WA(a);
+    uint32_t at = UKL_WMID_AT(a + 1u);
     if (v >= esc) {
         ukl_wmid_entry(d, b, a + 1u, j, v);
         v = esc;
@@ -134,10 +144,13 @@ UKL_INLINE void ukl_wmid_code(UKL_PRIVATE UklWMid* d, uint32_t j, uint32_t numbe
     ukl_wmid_entry(d, d->hb, 0u, j, past % d->per);
 }
 
-// Row `j`'s checkpoint `start` in the held block.
+// Row `j`'s checkpoint `start` in the held block: at the checkpoints' width, the source's (the state's), a byte at a
+// time (a store a width at every place a checkpoint is written was each width's code there).
 UKL_INLINE void ukl_wmid_checkpoint(UKL_PRIVATE UklWMid* d, uint32_t j, uint64_t start)
 {
-    ukl_wmid_store(d->o, d->room + d->at4 + (uint64_t)(j / CLIF_W_K) * d->cw, d->cw, start);
+    uint64_t a = d->room + UKL_WMID_AT(4u) + (uint64_t)(j / CLIF_W_K) * d->cw;
+    for (uint32_t k = 0u; k < d->cw; k++)
+        d->o[a + k] = (uint8_t)(start >> (8u * k));
 }
 
 // A frame pushed: node `i`, no children, none last, its start.
@@ -163,16 +176,6 @@ UKL_INLINE UklWMid ukl_wmid_resume(UKL_W_T, uint64_t s, uint32_t n, uint64_t pre
     d.s = s;
     d.rooms = ukl_w_rooms(t, s);
     d.table = ukl_w_part(t, s, CLIF_W_PART_TABLE);
-    d.esc0 = ukl_w_esc(t, s, 0u);
-    d.esc1 = ukl_w_esc(t, s, 1u);
-    d.esc2 = ukl_w_esc(t, s, 2u);
-    d.w0 = (uint32_t)ukl_w_width(t, s, 0u);
-    d.w1 = (uint32_t)ukl_w_width(t, s, 1u);
-    d.w2 = (uint32_t)ukl_w_width(t, s, 2u);
-    d.at1 = (uint32_t)ukl_w_col(t, s, 1u);
-    d.at2 = (uint32_t)ukl_w_col(t, s, 2u);
-    d.at3 = (uint32_t)ukl_w_col(t, s, 3u);
-    d.at4 = (uint32_t)ukl_w_col(t, s, 4u);
     d.cut = ukl_w_get32(t, s, CLIF_W_AT_CUT);
     d.per = ukl_w_get32(t, s, CLIF_W_AT_PER);
     d.cw = ukl_w_get32(t, s, CLIF_W_AT_CW);
@@ -341,6 +344,17 @@ UKL_INLINE uint32_t ukl_wmid_made(UKL_W_T, uint64_t s, uint32_t nb)
 // room set. A scratch past its room fails the run (`CLIF_W_FULL`): the next is given room for its count.
 UKL_INLINE void ukl_wmid_size(UKL_W_T, uint64_t s, UKL_GLOBAL uint32_t* kept, uint32_t b)
 {
+    if (b == 0u) {
+        bool same = true;
+        for (uint32_t a = 0u; a < 3u; a++)
+            same = same && ukl_w_width(t, s, a) == UKL_WMID_WA(a) && ukl_w_esc(t, s, a) == UKL_WMID_ESC(a);
+        for (uint32_t r = 1u; r <= 4u; r++)
+            same = same && ukl_w_col(t, s, r) == UKL_WMID_AT(r);
+        if (!same) {
+            clif_w_fail(t, s, CLIF_W_WIDTHS, 0u);
+            return;
+        }
+    }
     if (kept[UKL_WMID_K_COUNT] > kept[UKL_WMID_K_ROOM]) {
         if (b == 0u)
             clif_w_fail(t, s, CLIF_W_FULL + CLIF_W_PART_SIDES, 0u);

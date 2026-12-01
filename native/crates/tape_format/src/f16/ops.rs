@@ -1359,6 +1359,7 @@ mod layout {
             (u64::from(d::fail::UNCLOSED), u64::from(c::fail::UNCLOSED)),
             (u64::from(d::fail::NUMBER), u64::from(c::fail::NUMBER)),
             (u64::from(d::fail::PASSED), u64::from(c::fail::PASSED)),
+            (u64::from(d::fail::WIDTHS), u64::from(c::fail::WIDTHS)),
             (u64::from(d::fail::FULL), u64::from(c::fail::FULL)),
         ];
         for (k, (a, b)) in consts.into_iter().enumerate() {

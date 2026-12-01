@@ -2020,6 +2020,30 @@ fn print_fn_via(lines: &[&str], f: &str, name: &str, out_c: &str, via: Option<(&
     let head = "{\nuint32_t kv_ = 0u, kk_ = ";
     if let (true, Some(end)) = (fx.known && text.starts_with(head), text.find("\n}\n")) {
         let (ask, rest) = text.split_at(end + 3);
+        // A walk that writes the token pass's answer of a token of one or two nodes first (`short`: a string without
+        // escapes, however long) is past it only for the rest (a string with escapes): that answer inlined beside
+        // `known`, the walk called past it, out of line, on copies of the cursor and the records (their addresses
+        // taken by no call, they stay in registers). Each string's escape walk inlined at each place it is read was
+        // most of Part 2b's code (141 K instructions on the GB10, instruction fetch half its stalls).
+        if let Some(short) = short_prefix(rest) {
+            let mut call = String::from("{\n");
+            let mut back = String::new();
+            let mut cargs = Vec::new();
+            for (n, t) in &params {
+                let c = t.c(p);
+                match c.strip_prefix("UKL_PRIVATE ").and_then(|b| b.strip_suffix('*')).filter(|b| !b.contains("const")) {
+                    Some(base) => {
+                        let _ = writeln!(call, "{} {n}_c = *{n};", base.trim());
+                        let _ = writeln!(back, "*{n} = {n}_c;");
+                        cargs.push(format!("&{n}_c"));
+                    }
+                    None => cargs.push(n.clone()),
+                }
+            }
+            let _ = write!(call, "{cret} r_ = {name}_walk({});\n{back}return r_;\n}}\n", cargs.join(", "));
+            let _ = writeln!(out, "UKL_RARE_WALK {cret} {name}_walk({plist})\n{{\n{rest}}}\n\nUKL_INLINE {cret} {name}({plist})\n{{\n{ask}{{\n{short}}}\n{call}}}\n");
+            return Ok(());
+        }
         let _ = writeln!(out, "UKL_KNOWN_WALK {cret} {name}_walk({plist})\n{{\n{rest}}}\n\nUKL_INLINE {cret} {name}({plist})\n{{\n{ask}return {name}_walk({args});\n}}\n");
         return Ok(());
     }
@@ -2027,6 +2051,29 @@ fn print_fn_via(lines: &[&str], f: &str, name: &str, out_c: &str, via: Option<(&
     let attr = if via.is_some() && kind == "stop" { "UKL_STEP_FN" } else { "UKL_INLINE" };
     let _ = writeln!(out, "{attr} {cret} {name}({plist})\n{{\n{text}}}\n");
     Ok(())
+}
+
+/// A walk's text up to and through its `short` answer (the token pass's answer of a token of one or two nodes, which
+/// returns from the walk where it holds; `one_loop`'s string read prints it after the token's first record): the
+/// statements before it and its `if`, whole. None where the walk has none.
+fn short_prefix(rest: &str) -> Option<&str> {
+    let mark = rest.find("// The token pass's answer, where the writer keeps it and the token is the node alone")?;
+    let at = mark + rest[mark..].find("\nif (")? + 1;
+    let mut depth = 0i32;
+    for (k, ch) in rest[at..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let end = at + k + 1;
+                    return Some(&rest[..end + rest[end..].find('\n').map_or(0, |e| e + 1)]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A byte class table of `lines` (`static {name}: [u8; 256]`) as tests of its runs of one class (`b` the byte): its
@@ -2101,6 +2148,17 @@ pub fn tier2(rust: &str, p: &str) -> Result<String, String> {
         .ok_or("as UKL: no DEPTH")?;
     names.insert("DEPTH".into(), format!("{p}DEPTH"));
     let _ = writeln!(out, "#define {p}DEPTH {depth}u");
+    // The language's cell widths (the Rust's `WIDTHS`, its `Fixed` cells): the writer from the middle's arrays at
+    // constant widths (`<ukl/writer_mid.h>`), each cell one store.
+    let widths: Vec<&str> = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("pub const WIDTHS: [usize; 3] = [").and_then(|r| r.strip_suffix("];")))
+        .ok_or("as UKL: no WIDTHS")?
+        .split(", ")
+        .collect();
+    for (a, w) in widths.iter().enumerate() {
+        let _ = writeln!(out, "#define UKL_WMID_W{a} {w}u");
+    }
     // The primitive: its name and its numbers' count; the tokens' first bytes.
     let prim = lines
         .iter()
