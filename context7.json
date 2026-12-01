@@ -37,7 +37,7 @@
     "Install with `npx @neralabs/rerail setup` in the repository. A coding agent runs `npx @neralabs/rerail setup --relay` and asks the person each question it prints, as written.",
     "Rerail is off in a repository until it is started there: `/rerail-start`, or `rerail start` in a terminal.",
     "Codex invokes Rerail commands as `$rerail-…`; every other coding agent as `/rerail-…`. `/rerail` lists them all.",
-    "Rules belong to one repository. Create one with `/rerail-create`: test the draft with `rerail rules test <draft.json>`, then `rerail rules add <draft.json>`; a rule the person asked for is added only after they confirm the read-back.",
+    "Rules belong to one repository. Create one with `/rerail-create`: test the draft with `rerail rules test`, then `rerail rules add` it; a rule the person asked for is added only after they confirm the read-back.",
     "To change only where a rule applies, `rerail rules show <id>` prints it as a draft, or as its `.rerail` file when the rule is written in `.rerail`: change its `scope` alone and test it with `rerail rules test`.",
     "After the person confirms a draft `rerail rules show <id>` printed, run `rerail rules add` on it; it runs as set at once. A pack rule's edit is saved as a copy that turns the original off; an edit of the person's own rule changes it.",
     "A pack's `.rerail` rule, such as the Django pack's, can be copied to change its scope: `rerail rules show <id>` prints its file, and `rerail rules add <file>.rerail` saves it as your copy. Or turn the original on, off or to another mode in the dashboard.",
