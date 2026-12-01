@@ -1,0 +1,15 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "rerail",
+  "differences": {
+    "messages": {
+      "rerail-ui-color-tokens": {
+        "right": "translation",
+        "reason": "The original's raw-hex clause captures the colour as the regex group `(?P<colour>…)` and its message says `for $colour.`, but the JSON engine leaves `$colour` unrendered for that capture: at the pack example ui/css/base.css:2:14 the original's message reads `… for $colour. Leave it …`, a placeholder the coding agent cannot act on. The translation renders the captured text (`for #D4700A.`), the message the original's author wrote; the text is otherwise the original's, word for word.",
+        "observed": {
+          "examples": 1
+        }
+      }
+    }
+  }
+}
