@@ -70,7 +70,7 @@ Set `RERAIL_EXPERIMENTAL_MISSED_STEER_DIGEST=1`; for Cursor's follow-up, also in
 <summary>Edge cases</summary>
 
 - Files edited again meanwhile drop out. Findings that arrive after a yield wait for the next one.
-- In Cursor, the digest is a `stop` follow-up, which Cursor submits as the next message, at most three times in a row.
+- In Cursor, the digest is a `stop` follow-up, which Cursor submits as the next message, at most three times in a row, and never after a run the person aborted or that failed.
 - The digest has no size limit.
 
 </details>
