@@ -2762,6 +2762,11 @@ site(c, x) :- call_of(c, _, x), called(x).
 
 /// `STAGED_W`'s run over a small package, with `env` set: its report and `site`'s rows.
 fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
+    staged_w_run_of(STAGED_W, "site", name, env)
+}
+
+/// `program`'s run over `STAGED_W`'s package, with `env` set: its report and `output`'s rows.
+fn staged_w_run_of(program: &str, output: &str, name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
     crate::install_store_functions();
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2770,7 +2775,7 @@ fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<Str
         std::fs::write(dir.join("ws").join(&path), text).unwrap();
     }
     let rule = dir.join("program.rerail");
-    std::fs::write(&rule, STAGED_W).unwrap();
+    std::fs::write(&rule, program).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
     for (k, v) in env {
@@ -2783,7 +2788,7 @@ fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<Str
         unsafe { std::env::remove_var(k) };
     }
     let report = report.unwrap_or_else(|e| panic!("{e}"));
-    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("site").map(|r| r.shown()).unwrap_or_default();
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get(output).map(|r| r.shown()).unwrap_or_default();
     rows.sort();
     let _ = std::fs::remove_dir_all(&dir);
     (report, rows)
@@ -2803,6 +2808,29 @@ fn a_stage_reading_ws_graph_hands_its_relations_to_the_program() {
     let (apart, want) = staged_w_run("staged-w-apart", &[("RERAIL_STAGE_SHARED", "off")]);
     assert_eq!(apart.stage_shared, 0);
     assert_eq!(rows, want, "the same rows, call_of taken or derived again");
+}
+
+/// A file's scope table is built once: W's reference graph builds it to summarize the file (`calls::summarize`) and
+/// keeps it, and a `binds` fact on the file's tape takes it rather than building it again (`BuiltTables`). The rows are
+/// those of a run without W's graph, where the fact builds the table itself. The dead-code program on `all` built
+/// each file's table twice: 4.5 K samples of the fact's `ScopeTable::build_with_names` beside W's 16.3 G.
+#[test]
+fn a_binds_fact_takes_the_table_ws_graph_built_for_its_file() {
+    let bare = |w: bool| {
+        format!(
+            "{}.decl bare(w: node, x: symbol)\nbare(w, x) :- ast(d, w, {{\"language\": \"python\", \"rule\": {{\"all\": [{{\"kind\": \"identifier\"}}, {{\"not\": {{\"binds\": {{\"form\": [\"parameter\"]}}}}}}]}}}}){}, text(w, x).\n.output bare\n",
+            if w { STAGED_W.replace(".output site\n", "") } else { ".language python\n.scope include \"**/*.py\"\n".to_owned() },
+            if w { ", called(x)" } else { "" },
+        )
+    };
+    let before = crate::code_rule_dsl::matcher::resolve::BuiltTables::taken();
+    let (_, rows) = staged_w_run_of(&bare(true), "bare", "binds-w-table", &[]);
+    assert!(crate::code_rule_dsl::matcher::resolve::BuiltTables::taken() > before, "the fact took W's tables");
+    assert!(!rows.is_empty(), "the program ran");
+    let (_, alone) = staged_w_run_of(&bare(false), "bare", "binds-own-table", &[]);
+    let called: std::collections::BTreeSet<_> = rows.iter().map(|r| r[1].clone()).collect();
+    let alone: Vec<_> = alone.into_iter().filter(|r| called.contains(&r[1])).collect();
+    assert_eq!(rows, alone, "the same rows as the fact's own tables give");
 }
 
 /// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the

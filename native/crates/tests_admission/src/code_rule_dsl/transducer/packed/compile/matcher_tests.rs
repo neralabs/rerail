@@ -336,6 +336,12 @@ fn seeded_clauses() -> (crate::code_rule_dsl::CompiledCodeRuleDsl, TapeDoc) {
             "fstring",
             r#"{"kind": "string", "has": {"kind": "string_start", "regex": "^[fF]", "stopBy": "neighbor"}, "not": {"has": {"kind": "interpolation", "stopBy": "neighbor"}}}"#,
         ),
+        // A label of an `all` with no kind of its own that tests a neighbor (the dead-code program's
+        // `all[$X, not any[…], inside k by neighbor]`): it starts within the neighbor's set, not at every node.
+        clause(
+            "unpassed",
+            r#"{"not": {"all": [{"pattern": "$X"}, {"not": {"kind": "keyword_argument"}}, {"inside": {"kind": "argument_list", "stopBy": "neighbor"}}]}}"#,
+        ),
     ];
     let policy = format!(
         r#"{{"format": "rerail.policy/v1", "id": "seeded", "revision": 1, "mode": "steer", "description": "t45's lowerings.",
@@ -372,12 +378,13 @@ fn seeded_and_copied_labels_find_ws_roots() {
             "named" => assert_eq!(patterns, 0, "named: `$X` is a node test, not a pattern pass"),
             "in-function" => assert!(program.label_copy().is_some(), "in-function: its roots copy the descendant label"),
             "top" => assert!(within, "top: the `not has` label starts within the module's children"),
+            "unpassed" => assert!(within, "unpassed: the `all` label starts within the argument lists' children"),
             "named-function" | "function-name" | "lone" | "fstring" => {}
             other => panic!("an unexpected clause {other}"),
         }
         seen.insert(clause.to_owned());
     }
-    assert_eq!(seen.len(), 7);
+    assert_eq!(seen.len(), 8);
 }
 
 /// The same clauses on Metal: a label-domain pass starts only at the label's members, read from its row on the
