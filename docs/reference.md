@@ -840,29 +840,36 @@ own that each checkout keeps while a session works in it.
 
 | When | What runs | Recorded as |
 | --- | --- | --- |
-| A checkout's rules open | Every active `.rerail` rule over the whole checkout, in the checkout's engine session: its first run. | Nothing; its findings go to no one. |
+| A checkout's rules open in a session | Every active `.rerail` rule over the whole checkout, in the checkout's engine session: its first run. `rerail scan` makes no edits and starts no engine session. | Nothing; its findings go to no one. |
 | A session writes a file in the scope of a `.rerail` rule | The session's run after the write, which reads again only the files changed since its last run and reruns only the cross-file work they reach. | An audit of its own (`ongoing`), separate from the edit's JSON audit. |
 | `rerail scan`, an audit request, the first repository audit | Every active `.rerail` rule, beside the JSON rules. | The same audit as the JSON rules; it finishes when both have. |
 | A session's tool call, where conversation rules run | The session's `.rerail` rules that read tool calls (`.scope tool_calls`), over that call alone, before the call's answer. | A delivery at the call, as a JSON tool-call rule's match is; no audit. |
 
 - **Steering.** An edit's answer waits for its `.rerail` check as it waits for its JSON check (a hook up to 1 second,
-  OMP and Pi up to 10), and the check's findings steer in it: those in the lines the session wrote (`ai-output`) or
-  in the whole written file (`touched-files`), and a finding the write caused in a file it did not write, which the
-  run before it did not have. A check that takes longer steers at the session's next boundary, as a late steer does;
-  where a checkout's last check took more than 10 seconds (the Python pack on a medium application takes about 15 on
-  2 threads), answers stop waiting for its checks, so a slow check never keeps them from waiting for the JSON checks.
-  Findings of a rule in `log` mode are recorded only.
+  OMP and Pi up to 10) where the checkout's last check ended within that wait, and the check's findings steer in it:
+  those in the lines the session wrote (`ai-output`) or in the whole written file (`touched-files`), and a finding the
+  write caused in a file it did not write, which the run before it, of the same rules, did not have. Where the last
+  check took longer than the agent's wait (the Django pack's check on a medium application takes about 5 seconds, so
+  a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the session's
+  answers from waiting for the JSON checks. The turn's end waits for such a check instead: a hook's stop for as long
+  as the hook waits for its answer, the end of an OMP or Pi agent's run within its 10 seconds. A check that ends
+  later steers at the session's next boundary, as a late steer does. Findings of a rule in `log` mode are recorded
+  only.
 - **The first run.** A checkout's rules wait to open for the session's first run for at most 5 seconds; on a larger
   checkout it goes on after they open, and edits made meanwhile are checked once it ends, their steers late. After a
   change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated) the session runs the new rules
-  in the background. One run at a time per checkout: writes made while one goes on share the next.
+  in the background, and the first check of them reports no finding in another file as the edit's. One run at a time
+  per checkout: writes made while one goes on share the next.
 - **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
   it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
-  do every write's files when the checkout's session is lost (stopped at a budget, or its process ended), for as
-  long as a session works in the checkout. Such a run's findings steer at the session's next boundary.
-- **Budgets.** The session's first run may take the `.rerail` runner's default deadline, a run after a write 5
-  minutes, and a run over the whole checkout after edits 5 minutes. A session past its deadline or its memory is
-  stopped and lost. A scan's run takes the runner's default deadline, since no agent waits for it.
+  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, or a run of it
+  failed), for as long as a session works in the checkout. Such a run's findings steer at the session's next
+  boundary. A session lost to a failed run starts again the next time the checkout's rules load: when they change,
+  or when another session opens in the checkout.
+- **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
+  runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
+  session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
+  no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. Runs are also bounded by memory (`RERAIL_RR_MEMORY_MB`, each
   checkout's session on its own) and threads (`RERAIL_RR_THREADS`). `RERAIL_RR_QUIET_MS` replaces the 10-second quiet
   period. A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to

@@ -72,7 +72,8 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
 2. **The first run when the checkout's rules load.** The enforcer's `openWorkspace` starts it (`CheckoutRerailRuns.open`)
    and waits for it at most 5 s (`OPEN_WAIT_MS`): on a small checkout the rules open warm, so the first edit after they
    open is checked warm; on a larger one opening goes on, the first run in the background. A reopened session's
-   boundary already waits up to 20 s for its rules to open (`REOPENED_RULES_WAIT_MS`), inside a hook's 30 s.
+   boundary already waits up to 20 s for its rules to open (`REOPENED_RULES_WAIT_MS`), inside a hook's 30 s. A session
+   whose edits no boundary waits for (a headless `rerail scan`, which makes none: no `editCheckWaitMs`) opens none.
 3. **An edit reaches the session inside its hook.** `auditGeneratedEdits` hands the batch's files that some `.rerail`
    rule takes to `RerailEditChecks.check`, whose promise the enforcer tracks as a generated edit's audit: the
    boundary's wait for the edit's checks (`settleGeneratedEdits`) waits for it, as for a JSON check. The check asks the
@@ -83,26 +84,35 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    rules at their placement's mode (`rrViolations`), and the edit's own are chosen as before (`editViolations`: the
    lines written since the file's oldest unreported edit in `ai-output` scope, the whole file in `touched-files`), with
    each check an audit of its own (`ongoing`). As the native workspace reports a source an edit gave other facts, a
-   check also reports the findings its run has in files it did not write that the run before it read and did not
-   have, where such a file was not written since that run started: a cross-file rule's finding the edit caused
-   elsewhere (a model field turned numeric, a function marked deprecated). A session's run lists the files it read
+   check also reports the findings its run has in files it did not write that the run before it, of the same rules,
+   read and did not have, where such a file was not written since that run started: a cross-file rule's finding the
+   edit caused elsewhere (a model field turned numeric, a function marked deprecated). After the rules changed, the
+   run before carried another program, whose findings say nothing of the edit's: a check then reports none elsewhere
+   (`CheckoutRrSession`'s last run keeps its rule set). A session's run lists the files it read
    (`paths`, `rr_host::run_kept`), so a file that only now came into the checkout's listing (one another program held
    from every read) is no finding of the edit's. A file the session could not read is recorded as a failure to read
    it, as the native check records one. Its steer goes out as `deliverSteer`'s background steer at the check's
    revision: in the edit's answer when the run ends within the wait, else at the session's next boundary. A change no
    session made (owner `repository`) is checked and recorded as the repository's, in Log, steering no one.
 5. **Past the budget, the late steer.** A check whose run ends after the boundary's wait still steers, at the next
-   boundary, as any late steer does. A boundary waits for a check only where the session is quick
-   (`CheckoutRrSession.quick`): it has made its first run, and its last run after that ended within 10 s, the longest
-   any boundary waits (`NATIVE_EDIT_CHECK_MS`). Otherwise (the first run still going, or a pack whose checks take
-   longer, Django's below) the check goes on unwaited: a boundary would stop waiting for it anyway, and a check left
-   going past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check, JSON
-   ones included, until it ends (`waitsBehind`).
+   boundary, as any late steer does. A boundary waits for a check only where the session ends one within the host's
+   own wait (`CheckoutRrSession.quickWithin`, given the host's `editCheckWaitMs`: 1 s for a hook, 10 s for OMP and Pi):
+   it has made its first run, and its last run after one of the same rules ended within that wait. Otherwise (the
+   first run still going, or a pack whose checks take longer, Django's in a hook) the check goes on unwaited: a
+   boundary would stop waiting for it anyway, and a check left going past a boundary's wait makes the session's later
+   boundaries answer without waiting for any edit's check, JSON ones included, until it ends (`waitsBehind`). The
+   turn's end waits for such a check of the session's edits (`settleUnwaitedChecks`, never overdue): a hook's stop for
+   as long as its answer is waited for, the end of an OMP or Pi agent's run within its 10 s; its findings ride that
+   answer, as a JSON check's do, or, past it, steer at the next boundary.
 6. **The whole-checkout runs after edits are the fallback only** (`rr-edit-runs.ts`): for a session's files whose text
    on disk is not what the edit wrote (another writer changed it, before or after the run), and for every file of a
-   session's edits once the checkout's session is lost (killed at a budget, or its process ended) or could not start.
-   A lost session is not started again while sessions hold it; the next session to open in the checkout after the
-   last one closes starts a new one.
+   session's edits once the checkout's session is lost (killed at a budget, its process ended, or a run of it failed)
+   or could not start. A session lost to a run that failed (the engine's error, or a panic it contained) may hold
+   part of that run in its store: its child is killed, and the next load of the checkout's rules (a change, or another
+   session's open) starts a new one. Any other lost session is not started again while sessions hold it; the next
+   session to open in the checkout after the last one closes starts a new one. Each run writes its outputs into an
+   emptied directory: the engine reads every outputs directory below the one it is given, and one an earlier run of
+   other rules left there placed a run's findings and fixes by files as they were.
 7. **What invalidates the session.** Nothing is invalidated by hand: every run reads the checkout from disk, and the
    session keys a file's rows by its content, so a change outside the session (a `git checkout`, another tool) is
    simply what the next run reads, parsed and evaluated again. A change to the checkout's `.rerail` rules (a pack

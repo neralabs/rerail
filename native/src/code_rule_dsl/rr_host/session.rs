@@ -1,7 +1,8 @@
 //! `RrSession`: a long-lived engine session over one checkout's `.rerail` rules (decision 0727). The product keeps one
-//! in a resident child process per checkout (`src/engine/rr/rr-session-child.ts`): its first run reads every file, and
-//! each run after an edit is a run of the same session (decision 0063), which neither parses nor evaluates an
-//! unchanged file again and reruns only the cross-file strata the edit's deltas reach (decisions 0077, 0101).
+//! in a resident child process per checkout (`src/engine/rr/rr-child.ts --session`, driven by `rr-session.ts`): its
+//! first run reads every file, and each run after an edit is a run of the same session (decision 0063), which neither
+//! parses nor evaluates an unchanged file again and reruns only the cross-file strata the edit's deltas reach
+//! (decisions 0077, 0101).
 
 use super::run;
 use crate::code_rule_dsl::json::invalid;
