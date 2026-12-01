@@ -176,10 +176,12 @@ jobs:
       # Permissions: dontAsk denies what no allow rule covers. The allow rules name the run's files to write and the
       # three scripts; Read, Glob and Grep need none in the working directories, and the block settings refuse them
       # outside. The trusted copy is a working directory only so a command naming its scripts is not refused as outside
-      # them: the guard lets nothing read or write there. The guard hook (tool-guard-hook.mjs) runs first on every call and
-      # fails closed: a refusal or a guard that cannot start exits 2, and a guard that fails or times out (onFailure,
-      # Claude Code 2.1.295 and later; base-action installs 2.1.332) blocks the call too. Settings sources stay the default: the skill and its agents load through the project source, and the
-      # repository has no .claude/settings.json or .mcp.json (test/scripts/release-workflows.test.mjs).
+      # them: the guard lets nothing read or write there. The guard hook (tool-guard-hook.mjs) runs first on every call,
+      # the subagents' included, and fails closed: a refusal or a guard that cannot start exits 2, and a guard that fails
+      # or times out (onFailure, Claude Code 2.1.295 and later; base-action installs 2.1.332) blocks the call too.
+      # Settings sources stay the default: base-action writes `settings` to the runner's user settings, so
+      # `--setting-sources project` would drop the guard; the skill and its agents load through the project source, and
+      # the repository has no .claude/settings.json or .mcp.json (test/scripts/release-workflows.test.mjs).
       - name: Check and edit the Release pull request's notes
         if: steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'full'
         uses: anthropics/claude-code-action/base-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290

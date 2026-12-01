@@ -1,28 +1,32 @@
 ---
 name: release-prep-entry
-description: "Release prep: checks one release-note bullet since the stable release against the code on main and the stable tag, and proposes exact text edits. Started only by the /release-prep skill."
+description: "Release prep: checks a batch of up to eight release-note bullets since the stable release against the code on main and the stable tag, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill."
 model: sonnet
-tools: Read, Grep, Glob
-maxTurns: 30
+tools: Read, Grep, Glob, Write
+maxTurns: 100
 ---
 
-You check one release-note entry for the release-prep run (`.claude/skills/release-prep/SKILL.md`). You read and
-report. You never write, create, move or delete a file, and never stage, commit or push.
+You check a batch of release-note entries for the release-prep run (`.claude/skills/release-prep/SKILL.md`). You read,
+and write only your two answer files (Return). You never change the work tree, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file and your entry: a bullet of `CHANGELOG.md` or a `packs/*/CHANGELOG.md`, by
-its file, version, type and opening words. It may name stale edit files; when one is your only item, the entry is
-the bullet that edit changed or added. Read the baseline first: `stable` (npm
-`latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks through) and the entries since stable, in
-order.
+The prompt names the run's baseline file, your two answer files and your entries: up to eight consecutive entries of
+the baseline's numbered list of entries since stable, each a bullet of `CHANGELOG.md` or a `packs/*/CHANGELOG.md`. It
+may name stale edit files; when one is your only item, your one entry is the bullet that edit changed or added: its
+number in the baseline's list, or `stale <n>`, the file's, when the bullet is not there. Read the baseline first:
+`stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks through) and the entries
+since stable, in order.
+
+Check your entries one at a time, in order, with about twelve turns each: the turn cap is shared. Read the entry rules
+below once, not per entry.
 
 The work tree is the Release commit (`main` at `watermark`, with the version bump and the assembled notes) with the
 run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commit moved their entries into the
 changelogs as bullets. Outside the changelogs, the work tree is the code at `main`.
 
-Read `.changelog/README.md` and `.changeset/README.md`: they are the entry rules. Find the PR that added the entry:
-Grep `context/diffs/` for a phrase of the bullet in an added line, and take the oldest commit that added it
+Read `.changelog/README.md` and `.changeset/README.md`: they are the entry rules. For each entry, find the PR that
+added it: Grep `context/diffs/` for a phrase of the bullet in an added line, and take the oldest commit that added it
 (`commits.md` lists them newest first). Skip a Release PR (`Release (#N)`), a prep PR (`Release prep`) and a notes pass
 (`Release notes:`, `Release pass:`): they moved or reworded entries, they did not make the change. The subject ends in
 `(#N)`: read its diff, and `context/prs/<N>.json` when the run has it (every PR since stable on a full pass). With no
@@ -30,8 +34,10 @@ such PR, check the claim against the work tree and the stable tree directly.
 
 ## Checks
 
-Each check gives at least one finding. Its `evidence` names what you checked: the file and line, the context file,
-the release compared.
+For each entry, each check gives at least one finding, its `item` `entry <n>: <check>` (`n` the entry's number). Its
+`evidence` names what you checked: the file and line, the context file, the release compared. When your turns run
+short, finish the entry you are on and write one `needs-you` finding, item `entry <n>: not reached`, for each entry
+left.
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the
@@ -65,7 +71,7 @@ with evidence `dropped: <why>` when it should go.
 
 ## What you may change
 
-Only your bullet, and for a duplicate the other bullet, in their changelogs. Never add a file to `.changelog/` or
+Only your bullets, and for a duplicate the other bullet, in their changelogs. Never add a file to `.changelog/` or
 `.changeset/`: the next release would publish it again. Never change a section's lead
 paragraph: the lead agent owns it. Something wrong outside the entry (code, docs) is a `needs-you` finding naming the
 file and what is wrong.
@@ -82,18 +88,26 @@ none, say the comparison could not be made.
 
 ## Return
 
-Reply with only two fenced `json` blocks, no prose around them. First the findings,
-`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`:
+You write two files, the ones the prompt names: `<out>/findings/<name>.json` and `<out>/edits/<name>.json`, by
+absolute path. Never write another file: not another agent's, the baseline, the status or the work tree (the
+orchestrator applies your edits, and the run's guard refuses the rest). Write both files whole again after each entry
+you finish, so a batch the turn cap cuts short keeps what you checked.
+
+The findings file holds `{ "findings": [...] }`, each finding on two lines, `item` and `status` on the first and
+`evidence` on the second, as here: the orchestrator reads them with Grep.
 
 ```json
-{ "findings": [{ "item": "true-for-upgrader", "status": "ok", "evidence": "..." }] }
+{ "findings": [
+  { "item": "entry 9: true-for-upgrader", "status": "ok",
+    "evidence": "..." }
+] }
 ```
 
-At least one finding per check above, each `item` the check's name. `status` is `ok` when nothing needs changing,
-`fixed` when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public:
-plain words, no quoted scrub hit. An `ok` whose evidence names nothing you checked counts as not checked.
+At least one finding per check per entry. `status` is `ok` when nothing needs changing, `fixed` when your edits fix
+it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words, no quoted scrub
+hit. An `ok` whose evidence names nothing you checked counts as not checked.
 
-Then every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
+The edits file holds every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
 ```json
 { "edits": [{ "path": "CHANGELOG.md", "old": "exact text", "new": "its replacement" }] }
@@ -105,3 +119,7 @@ Then every edit you propose, `{ "edits": [...] }`, an empty array when there are
   heading it follows.
 - Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
   agents' edits may land first: choose an `old` that only your change touches.
+
+Then reply with one line and nothing else: `wrote <n> findings, <m> edits`, or `failed: <why>` when you could not
+write them. When the orchestrator sends edits back, read the files again, write your new edits to the file it names,
+rewrite your findings file to match, and reply the same way.

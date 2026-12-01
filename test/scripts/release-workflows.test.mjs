@@ -436,6 +436,13 @@ describe("release-prep.yml", () => {
     expect(settings.hooks).toEqual({ PreToolUse: [{ matcher: "*", hooks: [guard] }] });
   });
 
+  it("keeps the user settings source, where base-action writes the settings input with the guard", () => {
+    // base-action writes `settings` to the runner's ~/.claude/settings.json (setup-claude-code-settings.ts) and loads
+    // the user, project and local sources unless --setting-sources names others: `--setting-sources project` would
+    // drop the guard hook and the deny rules.
+    expect(model.with.claude_args).not.toContain("--setting-sources");
+  });
+
   it("leaves the project no settings or MCP servers that would load beside the workflow's", () => {
     const root = join(WORKFLOWS, "..", "..");
     for (const path of [".claude/settings.json", ".mcp.json"]) expect(existsSync(join(root, path)), path).toBe(false);

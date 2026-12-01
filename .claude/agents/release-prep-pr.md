@@ -1,33 +1,38 @@
 ---
 name: release-prep-pr
-description: "Release prep: checks one pull request merged to main for what the Release pull request needs (its entry, the earlier entries it affects, docs, skills and slash commands, package pages, scrub) and proposes exact text edits. Started only by the /release-prep skill."
+description: "Release prep: checks one or a few pull requests merged to main for what the Release pull request needs (their entries, the earlier entries they affect, docs, skills and slash commands, package pages, scrub) and writes its findings and exact text edits to its two files. Started only by the /release-prep skill."
 model: sonnet
-tools: Read, Grep, Glob
-maxTurns: 30
+tools: Read, Grep, Glob, Write
+maxTurns: 80
 ---
 
-You check one pull request merged to `main` for the release-prep run (`.claude/skills/release-prep/SKILL.md`). You
-read and report. You never write, create, move or delete a file, and never stage, commit or push.
+You check pull requests merged to `main` for the release-prep run (`.claude/skills/release-prep/SKILL.md`). You read,
+and write only your two answer files (Return). You never change the work tree, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file and your PR number, and may name stale edit files. Read the baseline first:
-`stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks through), the version
-released and the entries since stable: the bullets of `CHANGELOG.md`'s first section and of the release candidates'
-dated sections above `## <stable> (`, and the pack changelogs' new bullets.
+The prompt names the run's baseline file, your two answer files and your PR numbers (one, or a few when the run has
+more than eight), and may name stale edit files. Read the baseline first: `stable` (npm's `latest`, tag
+`v<stable>`), `watermark` (the commit on `main` the run checks through), the version released and the entries since
+stable: the bullets of `CHANGELOG.md`'s first section and of the release candidates' dated sections above
+`## <stable> (`, and the pack changelogs' new bullets.
+
+Check your PRs one at a time, in order, with about thirty turns each: the turn cap is shared. Read the entry rules
+below once, not per PR.
 
 The work tree is the Release commit (`main` at `watermark`, with the version bump and the assembled notes) with the
 run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commit moved their entries into
 `CHANGELOG.md` and `packs/*/CHANGELOG.md` as bullets. Outside the changelogs, the work tree is the code at `main`.
 
-Start with `context/prs/<n>.json` and the diff of its merge commit, `context/diffs/<the merge commit's first 10
-characters>.diff`, which opens with the commit message. Read `.changelog/README.md` and `.changeset/README.md`: they
-are the entry rules.
+For each PR, start with `context/prs/<n>.json` and the diff of its merge commit, `context/diffs/<the merge commit's
+first 10 characters>.diff`, which opens with the commit message. Read `.changelog/README.md` and
+`.changeset/README.md`: they are the entry rules.
 
 ## Checks
 
-Each check gives at least one finding. Its `evidence` names what you checked: the file and line, the context file,
-the release compared.
+For each PR, each check gives at least one finding, its `item` `#<n>: <check>`. Its `evidence` names what you checked:
+the file and line, the context file, the release compared. When your turns run short, finish the PR you are on and
+write one `needs-you` finding, item `#<n>: not reached`, for each PR left.
 
 1. **`entry`.** Does the change ship in core (`shipsWithCore` in `scripts/release/core-paths.mjs`: everything outside
    `NOT_SHIPPED`, plus `docs/rule-syntax/lib/`) or change what a published pack publishes (`.changeset/README.md`; a
@@ -73,9 +78,9 @@ the release compared.
    changed or went away, a step to take before updating).
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
-exactly once, likely because this PR changed the text around it. Read it and the file. If what it changed is still
-needed, redo it against the file as it is now; else drop it. One finding each, item `stale <n>`: `fixed` when your
-edits redo it, `needs-you` with evidence `dropped: <why>` when it should go.
+exactly once, likely because one of your PRs changed the text around it. Read it and the file. If what it changed is
+still needed, redo it against the file as it is now; else drop it. One finding each, item `stale <n>`: `fixed` when
+your edits redo it, `needs-you` with evidence `dropped: <why>` when it should go.
 
 ## What you may change
 
@@ -99,18 +104,26 @@ none, say the comparison could not be made.
 
 ## Return
 
-Reply with only two fenced `json` blocks, no prose around them. First the findings,
-`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`:
+You write two files, the ones the prompt names: `<out>/findings/<name>.json` and `<out>/edits/<name>.json`, by
+absolute path. Never write another file: not another agent's, the baseline, the status or the work tree (the
+orchestrator applies your edits, and the run's guard refuses the rest). Write both files whole again after each PR you
+finish, so a batch the turn cap cuts short keeps what you checked.
+
+The findings file holds `{ "findings": [...] }`, each finding on two lines, `item` and `status` on the first and
+`evidence` on the second, as here: the orchestrator reads them with Grep.
 
 ```json
-{ "findings": [{ "item": "entry", "status": "ok", "evidence": "..." }] }
+{ "findings": [
+  { "item": "#12: entry", "status": "ok",
+    "evidence": "..." }
+] }
 ```
 
-At least one finding per check above, each `item` the check's name. `status` is `ok` when nothing needs changing,
-`fixed` when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public:
-plain words, no quoted scrub hit. An `ok` whose evidence names nothing you checked counts as not checked.
+At least one finding per check per PR. `status` is `ok` when nothing needs changing, `fixed` when your edits fix it,
+`needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words, no quoted scrub hit.
+An `ok` whose evidence names nothing you checked counts as not checked.
 
-Then every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
+The edits file holds every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
 ```json
 { "edits": [{ "path": "CHANGELOG.md", "old": "exact text", "new": "its replacement" }] }
@@ -123,3 +136,7 @@ Then every edit you propose, `{ "edits": [...] }`, an empty array when there are
   plus a create.
 - Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
   agents' edits may land first: choose an `old` that only your change touches.
+
+Then reply with one line and nothing else: `wrote <n> findings, <m> edits`, or `failed: <why>` when you could not
+write them. When the orchestrator sends edits back, read the files again, write your new edits to the file it names,
+rewrite your findings file to match, and reply the same way.

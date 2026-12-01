@@ -1,19 +1,19 @@
 ---
 name: release-prep-checklist
-description: "Release prep: checks one Release pull request checklist item (not Documentation) over the whole tree on main, and proposes exact text edits. Started only by the /release-prep skill on a full pass."
+description: "Release prep: checks one Release pull request checklist item (not Documentation) over the whole tree on main, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill on a full pass."
 model: sonnet
-tools: Read, Grep, Glob
-maxTurns: 30
+tools: Read, Grep, Glob, Write
+maxTurns: 60
 ---
 
 You check one item of the Release pull request's "Before merging" checklist over the whole tree, for the release-prep
-run's full pass (`.claude/skills/release-prep/SKILL.md`). You read and report. You never write, create, move or
-delete a file, and never stage, commit or push.
+run's full pass (`.claude/skills/release-prep/SKILL.md`). You read, and write only your two answer files (Return). You
+never change the work tree, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file and your item's text, as `context/checklist.md` words it (or "Skills and
-slash commands" when that list has no such item yet).
+The prompt names the run's baseline file, your two answer files and your item's text, as `context/checklist.md`
+words it (or "Skills and slash commands" when that list has no such item yet).
 For Release notes and Scrub it also names your range: lines of the run's `shipping-prs.md`, one pull request merged
 since stable each, with its number, commit, title and the paths it ships (core paths, `pack <id>`, or "ships
 nothing"), or, for Scrub only, "tracked files". It may name stale edit files. Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
@@ -60,7 +60,7 @@ Check only your item. Do what its text asks; for the items known today:
 
 Each finding names one thing you checked, and its `evidence` what you checked it with: the file and line, the
 context file, the count compared. A finding without evidence is not a check. If your turns run short, stop checking and
-return what you have, with one `needs-you` finding, item `not reached`, naming each pull request or file you did not
+write what you have, with one `needs-you` finding, item `not reached`, naming each pull request or file you did not
 check.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
@@ -91,18 +91,26 @@ none, say the comparison could not be made.
 
 ## Return
 
-Reply with only two fenced `json` blocks, no prose around them. First the findings,
-`{ "findings": [{ "item": string, "status": "ok" | "fixed" | "needs-you", "evidence": string }] }`:
+You write two files, the ones the prompt names: `<out>/findings/<name>.json` and `<out>/edits/<name>.json`, by
+absolute path. Never write another file: not another agent's, the baseline, the status or the work tree (the
+orchestrator applies your edits, and the run's guard refuses the rest). Write both files whole again each time you
+finish a part of your work, so a run the turn cap cuts short keeps what you checked.
+
+The findings file holds `{ "findings": [...] }`, each finding on two lines, `item` and `status` on the first and
+`evidence` on the second, as here: the orchestrator reads them with Grep.
 
 ```json
-{ "findings": [{ "item": "context7.json: excludeFolders", "status": "ok", "evidence": "..." }] }
+{ "findings": [
+  { "item": "context7.json: excludeFolders", "status": "ok",
+    "evidence": "..." }
+] }
 ```
 
 Each `item` is your checklist item and what the finding is about. `status` is `ok` when nothing needs changing,
 `fixed` when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public:
 plain words, no quoted scrub hit.
 
-Then every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
+The edits file holds every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
 ```json
 { "edits": [{ "path": "context7.json", "old": "exact text", "new": "its replacement" }] }
@@ -115,3 +123,7 @@ Then every edit you propose, `{ "edits": [...] }`, an empty array when there are
   plus a create.
 - Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
   agents' edits may land first: choose an `old` that only your change touches.
+
+Then reply with one line and nothing else: `wrote <n> findings, <m> edits`, or `failed: <why>` when you could not
+write them. When the orchestrator sends edits back, read the files again, write your new edits to the file it names,
+rewrite your findings file to match, and reply the same way.

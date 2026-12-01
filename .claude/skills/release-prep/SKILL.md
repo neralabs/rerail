@@ -6,15 +6,16 @@ description: "Keeps the Release pull request ready: on its assembled notes, chec
 # Release prep
 
 You are the orchestrator of a release-prep run on the Release pull request (`changeset-release/main`). Subagents
-check; you are the only writer, and you change the work tree only through `apply.mjs` (step 4). Everything else you
-write goes in the run's folder. After you stop, the workflow derives the run's edit set from the work tree, and the
-push step commits it on the Release commit, pushes, and writes the status comment with its hand-edit note, its own
-"Needs you (push step)" section and its markers. Work in order.
+check and write their findings and proposed edits to their own files in the run's folder; you change the work tree,
+only through `apply.mjs` (step 4). Everything else you write goes in the run's folder. After you stop, the workflow
+derives the run's edit set from the work tree, and the push step commits it on the Release commit, pushes, and writes
+the status comment with its hand-edit note, its own "Needs you (push step)" section and its markers. Work in order.
 
 You have no shell and no network. You read with Read, Grep and Glob; you write files with Write and Edit in the run's
 folder only; and you run exactly three commands, each in the form this skill gives (steps 4 and 6). Everything else
-you need from history, GitHub and npm's registry the plan step already wrote to the run's `context/` folder. Keep subagent
-answers in files, not in memory: a full pass does not fit in your context.
+you need from history, GitHub and npm's registry the plan step already wrote to the run's `context/` folder. The run's
+guard checks your subagents' tool calls as it checks yours, so they too write only in the run's folder. Never copy a
+subagent's answer into a file, and read their files with Grep, not whole: a full pass does not fit in your context.
 
 ## 1. Plan
 
@@ -63,10 +64,10 @@ Write `<out>/baseline.md`, which every subagent reads:
   instead"), and `<out>/context/` with the list above.
 - The **release candidates rolled in**: each dated section of `CHANGELOG.md` below the first and above
   `## <stable> (`.
-- The **entries since stable**, one per line, in order: each bullet of `CHANGELOG.md`'s first section and of the
-  release candidates' sections, as `CHANGELOG.md <version> <type>: <opening words>`. Then, for each pack changelog
-  `release-changes.md` lists, each bullet of its sections above the version npm's `latest` has for that pack
-  (`npm.json`, the name from its `package.json`), the same way with its path.
+- The **entries since stable**, one per line, in order, numbered from 1: each bullet of `CHANGELOG.md`'s first section
+  and of the release candidates' sections, as `<n>. CHANGELOG.md <version> <type>: <opening words>`. Then, for each
+  pack changelog `release-changes.md` lists, each bullet of its sections above the version npm's `latest` has for that
+  pack (`npm.json`, the name from its `package.json`), the same way with its path, the numbers running on.
 
 Also note, for yourself:
 
@@ -81,25 +82,29 @@ Also note, for yourself:
 
 ## 3. Fan out
 
-Start subagents with the Agent tool, several per message, at most eight running at once. Each prompt is the baseline
-path, the agent's one item and what this step names for it, nothing else. Name each `<agent>-<item>`, the item as a
-file-name slug.
+Start subagents with the Agent tool, several per message, at most eight running at once. Give each a name (below) and
+a prompt of the baseline path, its two answer files, `<out>/findings/<name>.json` and `<out>/edits/<name>.json`, its
+items and what this step names for it, nothing else.
 
-- **Every run:** one `release-prep-pr` per number in `prs`. Its `earlier-entries` check covers the entries since
-  stable the PR made false.
-- **Full pass** (`kind` is `full`): one `release-prep-entry` per entry since stable; one `release-prep-docs` for the
-  Documentation item; one `release-prep-checklist` per other checklist item, with its text, except Release notes and
-  Scrub, which take one agent per range of pull requests. Cut `<out>/context/shipping-prs.md` into ranges of about 25
-  lines. For each range, start one Release notes agent and one Scrub agent, naming that file and the range's first
-  and last line. Start one more Scrub agent, its range "tracked files", for the tracked files and the work tree's
-  changelogs.
+- **Every run:** split `prs`, in order, over at most eight `release-prep-pr` agents: one PR each while there are eight
+  or fewer, else runs of consecutive PRs as even as possible (20 PRs: four of three, four of two). Name each
+  `pr-<first>-<last>`, its first and last PR numbers. Their `earlier-entries` check covers the entries since stable a
+  PR made false.
+- **Full pass** (`kind` is `full`): the entries since stable in batches of up to eight consecutive ones, one
+  `release-prep-entry` each, named `entry-<first>-<last>` by their numbers in the baseline; one `release-prep-docs`,
+  `docs`, for the Documentation item; one `release-prep-checklist` per other checklist item, with its text, named
+  `checklist-<label as a file-name slug>`, except Release notes and Scrub, which take one agent per range of pull
+  requests. Cut `<out>/context/shipping-prs.md` into ranges of about 25 lines. For each range, start one Release notes
+  agent and one Scrub agent, naming that file and the range's first and last line
+  (`checklist-release-notes-<first>-<last>`, `checklist-scrub-<first>-<last>`). Start one more Scrub agent,
+  `checklist-scrub-tracked-files`, its range "tracked files", for the tracked files and the work tree's changelogs.
 - **Stale edits:** write each edit in `stale` to `<out>/stale/<n>.json` (`n` from 1) and name that file in the prompt
   of one agent, which redoes the edit or says why to drop it:
   - `{ "lead": ... }`: the lead agent runs (step 5); it needs no file.
-  - An edit to `CHANGELOG.md` or a `packs/*/CHANGELOG.md`: the `release-prep-entry` of the bullet it changed or
-    added (find it by the edit's text). On a full pass, name the file in that bullet's prompt; otherwise, or when the
-    bullet is not in the tree, start one with the file as its item.
-  - Any other path: the `release-prep-pr` of the PR in `prs` whose commit in `commits.md` merged since the last run and
+  - An edit to `CHANGELOG.md` or a `packs/*/CHANGELOG.md`: on a full pass, the entry batch that holds the bullet it
+    changed or added (find it by the edit's text). Otherwise, or when the bullet is not in the tree, start one
+    `release-prep-entry`, `entry-stale-<n>`, with the file as its only item.
+  - Any other path: the PR batch holding the PR in `prs` whose commit in `commits.md` merged since the last run and
     lists the path. With none, re-anchor it yourself only when the text it changes (its `old` less the lines `new`
     keeps) is still in the file verbatim, exactly once: only its anchor moved. Write the same change against that
     text to `<out>/edits/stale-<n>.json` and apply it as in step 4. Otherwise, on a full pass, name the file in the
@@ -111,45 +116,45 @@ file-name slug.
 
 ## 4. Collect and apply
 
-As each agent answers (two fenced `json` blocks: findings, then edits), write the findings block to
-`<out>/findings/<agent>-<item>.json` and the edits block to `<out>/edits/<agent>-<item>.json`. An answer that is
-missing or does not parse, or that lacks a check its agent file names (`lead-impact` excepted), counts as not
-checked: write a finding saying so (status `needs-you`, evidence "not checked: <why>") to its findings file. Then
-apply its edits, one agent's file at a time, in the order they arrive:
+Each agent answers in one line, `wrote <n> findings, <m> edits` or `failed: <why>`, after writing its two files. As
+each answers:
 
-```text
-node <trusted>/scripts/release/prep/apply.mjs <out>/edits/<agent>-<item>.json <out>/undo/<agent>-<item>.json
-```
+1. Grep `"item"` in its findings file. It counts as not checked when it failed or that file is missing, and so does
+   each of its entries or PRs with neither a finding for every check its agent file names (`lead-impact` excepted)
+   nor a `not reached` one: write a finding saying so (status `needs-you`,
+   evidence "not checked: <why>") to `<out>/findings/<name>-not-checked.json`.
+2. Apply its edits, one agent's file at a time, in the order they arrive:
+
+   ```text
+   node <trusted>/scripts/release/prep/apply.mjs <out>/edits/<name>.json <out>/undo/<name>.json
+   ```
 
 It writes all of the set or none, and prints `{ "applied", "stale", "refused" }`. `stale` holds each edit whose `old`
 no longer occurs exactly once (another agent's edit may have landed first); `refused` holds each path release prep
-does not edit, each `package.json` key it may not change, and each edit of no known shape, with the reason. A set
-that applied leaves in `undo/` the set that turns its text back (step 6).
+does not edit, each `package.json` key it may not change, and each edit of no known shape, with the reason. A file
+that is missing or not a set is refused as "not a JSON object": its edits count as not checked, as in 1, and are not
+sent back. A set that applied leaves in `undo/` the set that turns its text back (step 6).
 
-When `stale` or `refused` is not empty, send the answer back once to the agent that made it (`SendMessage` to its id;
-when you cannot, start the same agent again with its prompt): quote each stale edit's `old` and each refusal's
-reason, and tell it to read the file again and return new edits, dropping each refused path and keeping the rest.
-Never paste the file. Apply its new edits the same way, as `<agent>-<item>-retry`. Each refused path goes under
+When `stale` or `refused` holds an edit, send it back once to the agent that made it (`SendMessage` to its id; when
+you cannot, start the same agent again with its prompt): quote each stale edit's `old` and each refusal's reason, and
+tell it to read the file again and write new edits to `<out>/edits/<name>-retry.json`, dropping each refused path and
+keeping the rest. Never paste the file. Apply them the same way, as `<name>-retry`. Each refused path goes under
 "Needs you" with what the agent found there. When the second set fails too, put the file and what the edit was to
-fix under "Needs you", and rewrite every `fixed` finding of that agent's findings file as `needs-you` with evidence
-"not applied: <why>".
+fix under "Needs you", and write a `needs-you` finding, evidence "not applied: <why>", for each of that agent's
+`fixed` findings (Grep them) to `<out>/findings/<name>-not-applied.json`.
 
 ## 5. Lead
 
-Start one `release-prep-lead` (mode `release`, for the version released) when there is no current lead, when a
-findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a `{ lead }`, when
-`stableMoved` is true, or on a full pass. Give it the baseline path, the current lead verbatim, and every `upgrader:`
-line (Grep `upgrader:` in `<out>/findings/`).
+Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current
+lead, when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a
+`{ lead }`, when `stableMoved` is true, or on a full pass. Give it the baseline path, its two answer files, the current
+lead verbatim, and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the new lead to its edits
+file when it rewrites it, and no edit when it keeps it: apply that file as in step 4. Step 6's notes check counts its
+words.
 
-- `unchanged`: change nothing.
-- `rewrite`: write `<out>/edits/lead-release.json` as `{ "edits": [{ "lead": "<the new paragraph>" }] }` and apply it
-  as in step 4: it sets the first section's lead whatever its heading's date. Write the reason as a `fixed` finding to
-  `<out>/findings/lead-release.json`. Step 6's notes check counts its words.
-
-When the `promote` input in `plan.json` names a version, also start one `release-prep-lead` in mode
-`promote <version>` with that version's dated lead (the paragraph under `## <version> (`). Apply a rewrite as
-`{ "path": "CHANGELOG.md", "old": "<that lead>", "new": "<the new one>" }` (`edits/lead-promote.json`,
-`findings/lead-promote.json`). With no such section, say so under "Needs you".
+When the `promote` input in `plan.json` names a version, also start one `release-prep-lead`, `lead-promote`, in mode
+`promote <version>` with that version's dated lead (the paragraph under `## <version> (`), and apply its edits the same
+way. With no such section, say so under "Needs you".
 
 ## 6. Check
 
@@ -162,19 +167,23 @@ The first fails while the first section has no lead, or when the lead names a ti
 second prints `{ "ok", "refusals", "lead", "changed" }`: each bullet the run wrote that a release note may not say, by
 file and line, and a lead over `lead.limit` words; and `changed`, the files the work tree differs from the Release
 commit in. Send a failure back once to the agent whose edit wrote that text (for a lead over the limit, the lead
-agent, with the count), apply its new edits, and run the checks again. When the failure stays, revert that agent's
-sets, `undo/<agent>-<item>-retry.json` first, then `undo/<agent>-<item>.json`, each with
-`node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Rewrite its `fixed` findings
-as `needs-you` and put the failure under "Needs you"; when a revert is stale, say the text could not be reverted. A
-check that cannot run is not a pass: say under "Needs you" that it did not run, and why. Never quote a scrub hit from
-check output: say the file "names an internal ticket id".
+agent, with the count), naming `<out>/edits/<name>-check.json` for its new edits; apply them as in step 4, as
+`<name>-check`, and run the checks again. When the failure stays, revert that agent's sets, newest first
+(`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that exists), each with
+`node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write its `fixed` findings
+again as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure under "Needs you"; when a revert
+is stale, say the text could not be reverted. A check that cannot run is not a pass: say under "Needs you" that it
+did not run, and why. Never quote a scrub hit from check output: say the file "names an internal ticket id".
 
 ## 7. Status
 
 Write `<out>/status.md` from `baseline.md`, the files in `findings/`, the last notes check and the previous status,
-not from memory: the sections `## Checklist status`, `## Needs you` and `## Changes this run`, in that order, each a
-list, and nothing else. Plain Markdown: no title, no hand-edit note, no `<!--` marker, no HTML, and no "Needs you (push
-step)" heading; the push step writes those. It is public: no quoted scrub hit; keep it under 50,000 characters.
+not from memory. Read the findings with Grep: `"status":\s*"(needs-you|fixed)"` with the line after it (the
+evidence), `not reached` and `upgrader:`; for a checklist line's evidence, the findings of the checks that cover it.
+A `not-checked` or `not-applied` finding outweighs the finding it names. Write the sections `## Checklist status`,
+`## Needs you` and `## Changes this run`, in that order, each a list, and nothing else. Plain Markdown: no title, no
+hand-edit note, no `<!--` marker, no HTML, and no "Needs you (push step)" heading; the push step writes those. It is
+public: no quoted scrub hit; keep it under 50,000 characters.
 
 With a previous status that holds these sections, start from them and change only the lines this run's findings, edits
 and checks affect, so the status comment stays the same where nothing changed. A previous status with none of them

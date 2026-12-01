@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The applier of the release-prep skill (.claude/skills/release-prep/SKILL.md): the orchestrator writes the work tree
-// only through it, one subagent's edit set at a time. It reads <edits.json>, a subagent's `{ "edits": [...] }` block,
+// only through it, one subagent's edit set at a time. It reads <edits.json>, a subagent's `{ "edits": [...] }` file,
 // applies the edits to the files in the current directory (the Release commit's tree with the run's edits so far) and
 // prints `{ applied, stale, refused }` as JSON. The set applies whole or not at all: an edit of no known shape, a path
 // release prep does not edit or that is not a regular file, a package.json change beyond its keywords and repository
@@ -40,7 +40,7 @@ function readSet(text) {
 }
 
 /**
- * What applying a subagent's edit set, the `text` of its `{ "edits": [...] }` block, does to the files `read` gives
+ * What applying a subagent's edit set, the `text` of its `{ "edits": [...] }` file, does to the files `read` gives
  * (null where absent), whose types `typeAt` gives ("blob" for a regular file, "tree" for a directory, null where
  * absent, anything else refused): `files` to write (path to text, null: delete) and `applied`, the number of edits
  * applied, only when nothing is `stale` (`applyEdits`) or `refused` (`{ path, reason }`, or `{ edit, reason }` with the

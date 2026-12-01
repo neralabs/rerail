@@ -3,11 +3,12 @@
 // tool call of the session passes first.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
@@ -257,6 +258,31 @@ describe("withDroppedPrevious", () => {
   it("leaves the status as it is with nothing dropped, and ignores an entry with no reason", () => {
     expect(withDroppedPrevious("s\n", [])).toBe("s\n");
     expect(withDroppedPrevious("s\n", [{ path: "x" }, null])).toBe("s\n");
+  });
+});
+
+describe("release-prep subagents", () => {
+  const agents = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".claude", "agents");
+  /** The frontmatter of `.claude/agents/<name>.md`. */
+  const frontmatter = (name) => parse(/^---\n([\s\S]*?)\n---\n/u.exec(readFileSync(join(agents, `${name}.md`), "utf8"))[1]);
+
+  it("runs the lead and the docs agent on Opus and the per-item agents on Sonnet, with turn caps sized to their batches", () => {
+    const expected = {
+      "release-prep-lead": { model: "opus", maxTurns: 40 },
+      "release-prep-docs": { model: "opus", maxTurns: 80 },
+      "release-prep-entry": { model: "sonnet", maxTurns: 100 },
+      "release-prep-pr": { model: "sonnet", maxTurns: 80 },
+      "release-prep-checklist": { model: "sonnet", maxTurns: 60 },
+    };
+    for (const [name, { model, maxTurns }] of Object.entries(expected)) {
+      expect(frontmatter(name), name).toMatchObject({ name, model, maxTurns });
+    }
+  });
+
+  it("lets each subagent write its own findings and edits files, and nothing that runs a command or reaches the network", () => {
+    for (const name of ["release-prep-lead", "release-prep-docs", "release-prep-entry", "release-prep-pr", "release-prep-checklist"]) {
+      expect(frontmatter(name).tools.split(", "), name).toEqual(["Read", "Grep", "Glob", "Write"]);
+    }
   });
 });
 
