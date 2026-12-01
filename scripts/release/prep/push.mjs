@@ -190,7 +190,8 @@ function refuseFileAndDirectory(files, refused) {
     const parent = ancestors(path).find((ancestor) => written.has(ancestor));
     if (parent === undefined) continue;
     if (!refused.has(parent)) refused.set(parent, `\`${shown(parent)}\` is written as a file while the edit set also writes \`${shown(path)}\` under it`);
-    if (!refused.has(path)) refused.set(path, `\`${shown(path)}\` is under \`${shown(parent)}\`, which the edit set also writes as a file`);
+    // `parent` is `path`'s shortest written ancestor, so `path` was never one itself: no reason is set for it yet.
+    refused.set(path, `\`${shown(path)}\` is under \`${shown(parent)}\`, which the edit set also writes as a file`);
   }
 }
 
