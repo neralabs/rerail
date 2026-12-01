@@ -3301,6 +3301,36 @@ struct ClassStratum {
     /// The indexes its launch builds (`ClassIndexes`), and each rule's builds (`RuleRun::indexes`).
     indexes: ClassIndexes,
     builds: Vec<Vec<rerail_join_classes::device::IndexBuild>>,
+    /// Each rule's views read in place (`view_binds`).
+    views: Vec<Option<rerail_join_classes::device::ViewBinds>>,
+}
+
+/// What `c`'s views read in place reach (`DeviceClass::views`), bound among its run's slots, its kernel compiled for
+/// their tape format as the program's stages are (`metal_join::view_source`); its `has` axes' sets made. None where it
+/// reads none.
+fn view_binds(c: &super::DeviceClass) -> Result<Option<rerail_join_classes::device::ViewBinds>, String> {
+    let Some(first) = c.views.first() else { return Ok(None) };
+    let mut b = rerail_join_classes::device::ViewBinds::default();
+    b.format = if c.views.iter().all(|v| v.1.format == first.1.format) { first.1.format } else { 0 };
+    if b.format != 0 {
+        let at = std::mem::offset_of!(rerail_clif::view::TapeView, format);
+        b.prelude = format!("#define clif_view(v,a) (((a)=={at}u)?{}u:(v)[(a)/4u])\n", b.format);
+    }
+    for (part, v, has) in &c.views {
+        b.reads.extend(v.buffers.iter().cloned());
+        b.fixed.extend(v.fixed.iter().cloned());
+        b.caches.extend(v.caches.iter().filter_map(|z| z.buffer.clone()));
+        if let Some(kinds) = has {
+            b.has_set(*part, kinds)?;
+        }
+    }
+    Ok(Some(b))
+}
+
+/// Whether a read of `c`'s views found no room in its batch's 16z cache (decision 0353 step 4b): it read the dead
+/// entry, and its stratum's rows are the CPU's, as the program's stage refuses them (`Run::refused`).
+fn view_misread(c: &super::DeviceClass) -> bool {
+    c.views.iter().any(|v| v.1.cache_failed() > v.1.failed)
 }
 
 /// A head's `n` rows said sorted by its launch (`HeadRun::sort`), checked to lie strictly ascending in `order` (its
@@ -3451,13 +3481,14 @@ impl ClassStratum {
             let made = cs.iter().any(|(k, c, _)| rules[*k].2 == *h && !c.made.is_empty());
             (whole && !made && !rel.folds() && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
         }).collect();
-        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms), sorts, indexes, builds })
+        let views = cs.iter().map(|(_, c, _)| view_binds(c)).collect::<Result<_, String>>()?;
+        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms), sorts, indexes, builds, views })
     }
 
     /// Its rules and heads as the device runs them.
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
-        let runs = self.cs.iter().zip(&self.of).zip(&self.most).zip(&self.builds).map(|((((_, c, _), &at), &most), builds)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: None }).collect();
+        let runs = self.cs.iter().zip(&self.of).zip(&self.most).zip(&self.builds).zip(&self.views).map(|(((((_, c, _), &at), &most), builds), views)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: views.as_ref() }).collect();
         let hruns = self.heads.iter().zip(&self.sorts).map(|((_, _, hb, held), sort)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0, sort: sort.as_deref(), lat: None }).collect();
         (runs, hruns)
     }
@@ -3470,6 +3501,9 @@ impl ClassStratum {
         let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
         if ran.over {
             return Err("a sum past 64 bits in a join class".into());
+        }
+        if self.cs.iter().any(|(_, c, _)| view_misread(c)) {
+            return Err("a 16z block found no room in its batch's cache".into());
         }
         let ClassStratum { cs, heads, store_atoms, sorts, of: self_of, .. } = self;
         #[cfg(feature = "test-hooks")]
@@ -5542,7 +5576,8 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     let atoms = class_atoms(cs.iter().any(|c| c.2.texts), names)?;
     let automata = cs.iter().any(|c| c.2.automata).then(crate::code_rule_dsl::text::automata::automata);
     let kept = names.atoms.kept();
-    let runs = |seed: bool| cs.iter().zip(&builds).filter(|(c, _)| c.1 == seed).map(|((_, _, c, i), builds)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: None }).collect::<Vec<_>>();
+    let views = cs.iter().map(|(_, _, c, _)| view_binds(c)).collect::<Result<Vec<_>, String>>()?;
+    let runs = |seed: bool| cs.iter().zip(&builds).zip(&views).filter(|((c, _), _)| c.1 == seed).map(|(((_, _, c, i), builds), views)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: views.as_ref() }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
     // Each head's rows as measured before its run (decision 0747 step 5, `set_rows_before`): its room made at once.
     // Each round's rows sorted into its first order on the device where it is a set's of every column's order (no
@@ -5574,6 +5609,9 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         Ok(named as u64)
     };
     let ran = run_rounds(&sr, &dr, &hruns, &maps, if narrow > 0 { 1 } else { 0 }, &mut go_on, texts.then_some(&mut name as &mut dyn FnMut(&rerail_join_classes::device::Arena, &[u32]) -> Result<u64, String>))?;
+    if cs.iter().any(|(_, _, c, _)| view_misread(c)) {
+        return Err("a 16z block found no room in its batch's cache".into());
+    }
     drop((sr, dr, hruns));
     let class_indexes = indexes.built();
     if ran.over {

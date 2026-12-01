@@ -3706,6 +3706,9 @@ head v0 v2");
                     assert_eq!(r.refused.is_none(), col.is_some() || mode != Mode::Axis(Axis::Has), "{mode:?} by column {col:?}: refused only has, whole: {r:?}");
                     if col.is_some() {
                         assert_eq!(r.sorts, 0, "{mode:?} by column {col:?}: no index of the axis: {r:?}");
+                        // As its class (views in place): the axis walked by the classes' parts as the program's stages
+                        // walk it.
+                        assert!(r.classes == 1 && r.classes_refused.is_none(), "{mode:?} by column {col:?}: its class: {r:?}");
                     }
                 }
                 // Walked, containment needs no solve of the batch (`resident`, before its rows in a block).
@@ -4714,6 +4717,9 @@ head v0 v2");
                     let r = report.as_ref().expect("a device run");
                     assert!(r.refused.is_none(), "{name}: on the device: {r:?}");
                     assert_eq!(r.sorts, 0, "{name}: no index of the view built: {r:?}");
+                    // As its class (views in place, decision 0353 step 4d): `field` walked by its parent, or its one row
+                    // by its own id.
+                    assert!(r.classes == 1 && r.classes_refused.is_none(), "{name}: its class: {r:?}");
                 }
                 let mut got: Vec<(i64, i64, i64)> = db.prepare("SELECT c0, c1, c2 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
                 got.sort_unstable();

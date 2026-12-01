@@ -3042,6 +3042,18 @@ pub struct DeviceClass {
     /// each its part, its relation's place in `blocks`, and its key's columns. Its part's index is the caller's to
     /// set: found built, taken from another's build, or built in the classes' own launch (`ClassPart::index`).
     pub wants: Vec<(usize, usize, Vec<u16>)>,
+    /// The views its parts read in place (`ClassPart::viewed`, decision 0353 step 4d): each its part's place in the chain,
+    /// what its reads reach (bound among the run's slots, `rerail_join_classes::device::ViewBinds`), and a `has` axis's
+    /// set's kind atoms.
+    pub views: Vec<(usize, crate::code_rule_dsl::facts::vtab::ViewInPlace, Option<std::sync::Arc<[i64]>>)>,
+}
+
+/// Whether `step` is an atom over a view the device reads in place (`device_read`'s `viewed`: a walked axis, a view
+/// filtered by constants, a whole view), which a part of its class reads as the program's stage does.
+fn in_place(j: &JoinRule, step: &Step) -> bool {
+    let Step::Atom { src: Src::In(rel, ix), keys, .. } = step else { return false };
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed()
 }
 
 /// A probe's part `part` of `src` keyed by its first `nk` columns of `cols` (the relation's own), screened as the
@@ -3129,7 +3141,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new() };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new(), views: Vec::new() };
     // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
     // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
     let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
@@ -3138,8 +3150,92 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         let fused = plan.fused[q].as_ref();
         let step = &j.steps[i];
         // A first atom keyed by constants alone over a relation in its block is the device's scan of their bucket.
-        c.chain.push(if kind == Kind::ViewScan { "Scan" } else { kind.name() });
+        c.chain.push(match kind {
+            Kind::ViewScan => "Scan",
+            Kind::ViewJoin => "Probe",
+            Kind::ViewSemi => "Semi",
+            Kind::ViewAnti => "Anti",
+            _ => kind.name(),
+        });
         let part = match kind {
+            // A view read in place (decision 0353 step 4d), as the program's stage reads it (`resident`): each column at
+            // the view's place, its constants keys of the part, a binding's candidates found by the walk the program's
+            // batch would choose (`Batch::by_has`, `by_parent`, `by_own`, `by_unit`, `by_kind`), each row read where the
+            // view lies. A view probed by no walk is indexed by the program, which the classes have no form of.
+            Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti if in_place(j, step) => {
+                use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE, VIEW_UNIT, read_kind};
+                use rerail_join_classes::device::{CPW_HAS_DOWN, CPW_HAS_UP, CPW_KIND, CPW_OWN, CPW_PARENT, CPW_ROWS, CPW_UNIT, HAS_AXIS};
+                let Step::Atom { src: Src::In(name, ix), keys, binds, tests, .. } = step else { unreachable!("`in_place`'s atom") };
+                let rel = j.src_in(name, ix).0;
+                let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                let read = super::device_read(rel, &kcols, true, super::STAGE_KEYS);
+                let view = rel.view.as_ref().ok_or("a view read in place of no view")?;
+                // Each of its columns' place in the view (the program's `place`), its constants (a filtered view's), its
+                // reads, its rows, and a walked axis's set and axis.
+                let whole = |c: usize| Some(super::owner_col(rel, c)).filter(|&o| o != u32::MAX as usize);
+                let (place, consts, at, rows, has): (Vec<Option<usize>>, Vec<(usize, i64)>, _, usize, Option<(std::sync::Arc<[i64]>, u32)>) = match read {
+                    super::DeviceRead::Axis => {
+                        let w = view.src.has_walk().ok_or("a walked axis of no walk")?;
+                        let place = (0..rel.k).map(|c| whole(c).filter(|&o| o < 2)).collect();
+                        (place, Vec::new(), w.view, w.nodes, Some((w.kinds, w.axis)))
+                    }
+                    super::DeviceRead::FilteredView => {
+                        let d = view.src.device_view().ok_or("a filtered view the device reads in no place")?;
+                        ((0..rel.k).map(|c| view.column_read(c)).collect(), view.eqs().to_vec(), d.in_place, d.rows, None)
+                    }
+                    _ => {
+                        let d = view.src.device_view().ok_or("a whole view the device reads in no place")?;
+                        ((0..rel.k).map(whole).collect(), Vec::new(), d.in_place, rel.len() - rel.ndead, None)
+                    }
+                };
+                // Its keys, binds and tests over the view's columns; its constants keys after its own.
+                let col = |c: usize| place.get(c).copied().flatten().unwrap_or(usize::MAX);
+                let mut vkeys: Vec<(usize, Key)> = keys.iter().map(|&(c, k)| (col(c), k)).collect();
+                vkeys.extend(consts.iter().map(|&(c, v)| (c, Key::Const(v))));
+                let vbinds: Vec<(usize, usize)> = binds.iter().map(|&(c, s)| (col(c), s)).collect();
+                let vtests: Vec<(usize, usize)> = tests.iter().map(|&(a, b)| (col(a), col(b))).collect();
+                let (mut cols, mut prog) = prog_of(&vkeys, if fused.is_some() { &[] } else { &vbinds }, &vtests);
+                if let Some(f) = fused {
+                    let none = |_: usize| None;
+                    fuse_into(&mut cols, &mut prog, f, &col, &val, matches!(kind, Kind::Scan | Kind::ViewScan).then_some(&none as &dyn Fn(usize) -> Option<usize>));
+                }
+                if cols.contains(&usize::MAX) {
+                    return Err("a view's column it reads none of");
+                }
+                let (nk, by) = (vkeys.len(), &cols[..keys.len()]);
+                let keyed = &cols[..nk];
+                let dir = at.dir_ref().ok_or("a view's directory in no block")?;
+                let k = at.kind;
+                let own = if (1 + VIEW_LOC_LINE..=1 + VIEW_LOC_DOCOF).contains(&k) || k == read_kind(VIEW_UNIT) { 0 } else if k == 1 + VIEW_FIELD { 2 } else { 1 };
+                let owns = k == 1 + VIEW_NODE || k == 1 + VIEW_CHILD || k == 1 + VIEW_FIELD || own == 0;
+                let table = view.src.kind_table().filter(|t| at.dir != 0 && t.dirs.contains(&at.dir));
+                let (walk, vset, nset) = match &has {
+                    Some((kinds, axis)) => {
+                        if !tests.is_empty() || kinds.len() >= 1 << HAS_AXIS || *axis > 3 {
+                            return Err("a walked axis tested on its columns, or its set past a part's bits");
+                        }
+                        let walk = match by {
+                            [0] | [0, 1] | [1, 0] => CPW_HAS_UP,
+                            [1] => CPW_HAS_DOWN,
+                            _ => return Err("a has axis probed by none of its columns"),
+                        };
+                        (walk, 0, kinds.len() as u32 | axis << HAS_AXIS)
+                    }
+                    None if (k == 1 + VIEW_CHILD || k == 1 + VIEW_FIELD) && by.first() == Some(&0) && !by.contains(&own) => (CPW_PARENT, 0, 0),
+                    None if owns && by.contains(&own) => (CPW_OWN, 0, 0),
+                    None if k == read_kind(VIEW_UNIT) && by == [1] => (CPW_UNIT, 0, 0),
+                    None if k == 1 + VIEW_NODE && keyed.contains(&2) && !keyed.contains(&1) && let Some(t) = table => (CPW_KIND, dir - t.dir_at + t.at, 0),
+                    None if keys.is_empty() => (CPW_ROWS, 0, 0),
+                    None => return Err("a view probed by no walk of it (its index is the program's)"),
+                };
+                let kv: Vec<(Val, usize)> = vkeys.iter().zip(keyed).map(|(&(_, k), &c)| (val(k), c)).collect();
+                if matches!(kind, Kind::Scan | Kind::ViewScan) && kv.iter().any(|(v, _)| matches!(v, Val::Slot(_))) {
+                    return Err("a first atom keyed by a slot");
+                }
+                let part = ClassPart::probe(0, 0, &kv, &cols[nk..], &prog)?.viewed(dir, k, rows as u32, walk, vset, nset);
+                c.views.push((c.parts.len(), at, has.map(|h| h.0)));
+                part
+            }
             Kind::Filter if fused.is_none() => {
                 let (Some(op), Step::Func { args, out, .. }) = (arith_of(step), step) else { return Err("a filter of no program the device has") };
                 let mut prog = RowProg::default();

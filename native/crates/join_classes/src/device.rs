@@ -854,13 +854,27 @@ pub struct RuleRun<'a> {
 /// which their reads write; each bound among its slots (`Slots`). Its kernel is compiled for their tape format, with
 /// `prelude` before it (the program's `view_source`: 0, several, each view telling its own).
 #[cfg(feature = "device")]
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct ViewBinds {
     pub format: u32,
     pub prelude: String,
     pub reads: Vec<rerail_device::device::Buffer>,
     pub fixed: Vec<rerail_device::device::Buffer>,
     pub caches: Vec<rerail_device::device::Buffer>,
+    /// Its `has` axes' sets (`ClassPart::vset`): each its part's place in the chain and its kind atoms' words, named in
+    /// its record by reference (`named_blocks`) and bound among its slots.
+    pub sets: Vec<(usize, rerail_accel_gpu::gpu::join::Held)>,
+}
+
+#[cfg(feature = "device")]
+impl ViewBinds {
+    /// Part `part`'s `has` axis's set of kind atoms `kinds`, ascending (the program's `DevRel::has`): each a pair of
+    /// words, low first, read by `<ukl/view_walks.h>`'s `vw_has_member`.
+    pub fn has_set(&mut self, part: usize, kinds: &[i64]) -> Result<(), String> {
+        let words = if kinds.is_empty() { vec![0i64] } else { kinds.to_vec() };
+        self.sets.push((part, rerail_accel_gpu::gpu::join::Held::of(words.into_iter())?));
+        Ok(())
+    }
 }
 
 /// A hashed index the classes build in their launch, in room reserved in a block a rule reads
@@ -1177,6 +1191,13 @@ fn named_blocks(parts: &mut [ClassPart], r: &RuleRun<'_>, head: &Block, held: &B
     emit.atoms_ref = r.atoms.map_or(0, |a| a.root);
     emit.autos_ref = r.automata.map(|b| ref_of(b, 0)).transpose()?.unwrap_or(0);
     emit.kept_ref = r.kept.map(|(b, at)| ref_of(b, at)).transpose()?.unwrap_or(0);
+    // Its `has` axes' sets, by reference (`ViewBinds::has_set`).
+    if let Some(v) = r.views {
+        for (j, set) in &v.sets {
+            let p = parts.get_mut(*j).ok_or("a has set of no part")?;
+            p.vset = rerail_blocks::descriptor::of_address(set.buffer.contents() as usize).ok_or("a has set of no block (decision 0740)")?;
+        }
+    }
     Ok(())
 }
 
@@ -1206,6 +1227,7 @@ fn slots_of(rules: &[&RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_g
                 }
             }
             all.extend(v.reads.iter().chain(&v.fixed).chain(&v.caches).cloned());
+            all.extend(v.sets.iter().map(|(_, s)| s.buffer.clone()));
             pass.use_read_fixed(&v.fixed.iter().collect::<Vec<_>>());
             for c in &v.caches {
                 pass.use_read_write(c);
