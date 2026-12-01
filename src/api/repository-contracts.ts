@@ -12,7 +12,7 @@ import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { conversationRuleSchema } from "../engine/catalog/rule-schema.js";
 import { engineRegexIssues, type RegexIssue } from "../engine/catalog/rule-regexes.js";
 import { EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
-import { RULE_APPROVAL_SUBJECTS, RULE_KINDS } from "../engine/storage/schema.js";
+import { RULE_KINDS } from "../engine/storage/schema.js";
 import { conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
 import type { RerailRule, RerailRuleDocument } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
@@ -76,16 +76,7 @@ export const deciderSchema = z.discriminatedUnion("by", [
   z.object({ by: z.literal("repository"), folder: z.string(), target: z.enum(RULE_SETTING_TARGET_KINDS) }).strict(),
   z.object({ by: z.literal("pack-start"), packId: z.string() }).strict(),
   z.object({ by: z.literal("rule-default") }).strict(),
-  z.object({ by: z.literal("awaiting-approval") }).strict()
-    .describe("The rule's content waits for a person's approval, so it runs in Log whatever its settings say."),
 ]);
-
-/** What a person approves, the rule by its id or its pack by package name, at the digest of its content. */
-export const approvalSubjectSchema = z.object({
-  kind: z.enum(RULE_APPROVAL_SUBJECTS).describe("rule: the rule's own content; pack: everything its pack ships, at its version."),
-  id: z.string().describe("The rule's id, or the pack's package name."),
-  digest: z.string().describe("The digest of the content: approval holds for this content only, and an edit waits again."),
-}).strict();
 
 /**
  * The code of a conversation rule kept while this daemon runs without conversation rules: listed, never checked, as
@@ -197,9 +188,7 @@ const effectiveRuleBase = {
     .describe("Epoch milliseconds the attachment that brings the rule in (its pack, or the rule itself) was added at this folder."),
   updatedAt: z.number().int().nullable().describe("Epoch milliseconds a rule created by you was last edited; null for rules by Rerail."),
   copiedFromRuleId: z.string().nullable()
-    .describe("The rule a rule created by you is an edited copy of (a By Rerail rule, or your approved rule a coding agent edited); approving the copy turns that rule off where the copy is added. Null for any other rule."),
-  approval: z.object({ subject: approvalSubjectSchema, approved: z.boolean() }).strict().optional()
-    .describe("Present for a rule Rerail did not publish (created by you, in a worktree's .rerail/rules, or in a third party's or a folder's pack): until a person approves its content it runs in Log."),
+    .describe("The By Rerail rule a rule created by you is an edited copy of; making the copy turned that rule off where the copy is added. Null for any other rule."),
 };
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
@@ -277,7 +266,7 @@ export const attachmentRecordSchema = z.object({
 const libraryRuleBase = {
   revision: z.number().int().positive(),
   payloadHash: z.string(),
-  copiedFromRuleId: z.string().nullable().describe("The rule this rule is an edited copy of: a By Rerail rule, or your approved rule a coding agent edited."),
+  copiedFromRuleId: z.string().nullable().describe("The By Rerail rule this rule is an edited copy of."),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 };
@@ -334,7 +323,7 @@ export const libraryUpsertResultSchema = z.object({
   rule: libraryRuleRecordSchema,
   copiedFromRuleId: z.string().nullable().describe("Set when the write edited a By Rerail rule and stored a copy instead."),
   attached: z.object({ repositoryKey: z.string(), folders: z.array(z.string()) }).strict().nullable()
-    .describe("Where the rule (or the copy) was added; a copy switches the original off there once it is approved."),
+    .describe("Where the rule (or the copy) was added; a copy switches the original off there."),
   ...blockNoteShape,
 }).strict();
 

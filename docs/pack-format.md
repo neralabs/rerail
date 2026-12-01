@@ -335,8 +335,7 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   outside `rules/` (`cases/<id>/…`) that `files` does not publish. A rule that ports no tool needs at least one; a port
   is proven by its port entry, against its tool's findings, as a JSON port is (check 2).
 - **Digest.** A rule's digest covers its text and the bytes of every file it includes, core's library among them, so
-  an edit to any of them, or a core update that changes the library, asks for the pack's approval again where it
-  needs one and checks the pack with the engine again.
+  an edit to any of them, or a core update that changes the library, checks the pack with the engine again.
 - **A pack the engine refuses.** A file the engine cannot read or check leaves the whole pack out, with the engine's
   words, as a JSON rule that does not compile does.
 - **When it runs.** At each of a session's writes, in the checkout's engine session, which reads again only what the

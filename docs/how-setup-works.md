@@ -479,8 +479,6 @@ rerail update check      # is a newer version on the channel?
 rerail update            # install it
 rerail reset             # delete this repository's session history, across all worktrees; rules stay
 rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log)
-rerail rules approve     # list the rules and packs that run in Log, waiting for your approval
-rerail rules approve ID  # print a waiting rule's content and approve it so it steers
 rerail rules export      # dump your rules and every repository's configuration to ~/.rerail/rules.json
 rerail support-bundle    # write a file of diagnostics to attach to an issue, to ~/rerail-support-bundle.json
 rerail install --remove  # take Rerail out of every coding agent, stop the daemon, back up the database, delete the install
