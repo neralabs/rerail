@@ -162,6 +162,14 @@ use rerail_blocks::vector::Vector;
                 }
                 println!("    {label:<5} {best:>9.1} ms thread CPU, {best_p:>9.1} ms process CPU, best of {repeat} ({}): rows as the run's {same:?}, as the walk's", each.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(", "));
             }
+            // `RERAIL_CLASS_CAPTURE`: the stratum checked once (each class aside, then its walk), its joins' runs written
+            // as class captures for the class lab (`class_site::capture`).
+            if std::env::var_os("RERAIL_CLASS_CAPTURE").is_some() {
+                load(&db, true);
+                super::super::open(&db, &spec).unwrap();
+                super::super::checking_join_classes(|| super::super::run(&db, &name, 0)).unwrap();
+                super::super::close(&db, &name).unwrap();
+            }
             // Profiled (`step_profile`): the stratum by its walks, by its classes, and by its classes counting the keys
             // they look up (apart, as counting them takes time); each join's class parts, walk against class.
             let profiled = |class: bool, keys: bool| {

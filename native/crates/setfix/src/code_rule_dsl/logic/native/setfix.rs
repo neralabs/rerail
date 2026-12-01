@@ -10124,13 +10124,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms }, limit.as_ref(), limited, drive);
         }
         if each.is_some() {
-            check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())) }));
+            check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())), class_ns: 0, walk_t0: thread_cpu() }));
         } else {
             // Checked, the class runs aside over the rows the walk reads (a cut's left, `only`), its budget unspent:
             // a walk that cuts makes some of them, and is not compared.
             let only = limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| &o.1);
+            let t0 = thread_cpu();
             let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired, syms: &mut *syms }, collect.is_some(), only, class_site::Drive::Once)?;
-            check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None }));
+            let t1 = thread_cpu();
+            check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None, class_ns: ((t1 - t0) * 1e9) as u64, walk_t0: t1 }));
         }
     } else if mode != class_site::Mode::Off && (mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on()) {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
@@ -11896,6 +11898,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let plan = j.class.get().and_then(|p| p.as_ref().ok()).expect("a checked walk's plan");
             let ys = each_ys.expect("a walk for each value's slots");
             c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None, syms: &mut *cx.syms }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
+        }
+        // A class capture (`RERAIL_CLASS_CAPTURE`) of a walk run once, not for each value.
+        if c.each.is_none() && let Some(Ok(plan)) = j.class.get() {
+            let walk_ns = ((thread_cpu() - c.walk_t0) * 1e9) as u64;
+            class_site::capture(plan, j, preset, &cx.syms.atoms, &c.walked, walk_ns, c.class_ns);
         }
         c.compare(j, cx.n, &counts, cx.work);
     }

@@ -2833,6 +2833,69 @@ pub(super) struct Check {
     pub class: Option<Made>,
     pub walked: Vec<i64>,
     pub each: Option<(Vec<i64>, u64, Vec<usize>)>,
+    /// The class's run aside, its thread CPU (ns), and the thread's CPU as the walk began (s): a capture's
+    /// (`capture`).
+    pub class_ns: u64,
+    pub walk_t0: f64,
+}
+
+/// `RERAIL_CLASS_CAPTURE=<dir>`, under `RERAIL_SETFIX_CLASS=check`: each checked join run that took at least
+/// `RERAIL_CLASS_CAPTURE_MIN_US` of the walk's CPU (default 200), at most `RERAIL_CLASS_CAPTURE_EACH` of a rule's
+/// (default 2), written as a class capture (`join_classes::capture`): its device form (`device_class`), its blocks,
+/// the atoms, the walk's rows and the two's CPU. The class lab (`class-lab`) runs it again. Why one is not written
+/// (no device form, a far block) is counted on stderr once a reason.
+pub(super) fn capture(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], atoms: &crate::content_store::atoms::Atoms, walked: &[i64], walk_ns: u64, class_ns: u64) {
+    use rerail_join_classes::capture::{HeadCol, Record, write};
+    use std::sync::Mutex;
+    static TAKEN: Mutex<Option<(std::path::PathBuf, u64, usize, std::collections::HashMap<String, usize>, std::collections::HashSet<&'static str>)>> = Mutex::new(None);
+    let mut g = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        let Some(dir) = std::env::var_os("RERAIL_CLASS_CAPTURE") else { return };
+        let num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        *g = Some((dir.into(), num("RERAIL_CLASS_CAPTURE_MIN_US", 200) * 1000, num("RERAIL_CLASS_CAPTURE_EACH", 2) as usize, Default::default(), Default::default()));
+    }
+    let Some((dir, min_ns, each, taken, why)) = g.as_mut() else { return };
+    if walk_ns < *min_ns {
+        return;
+    }
+    let rule = shape_key(j);
+    let k = taken.entry(rule.clone()).or_insert(0);
+    if *k >= *each {
+        return;
+    }
+    let mut refuse = |w: &'static str| {
+        if why.insert(w) {
+            eprintln!("class capture: not written: {w} ({rule})");
+        }
+    };
+    let c = match device_class(plan, j, preset, &Inputs, atoms) {
+        Ok(c) => c,
+        Err(w) => return refuse(w),
+    };
+    if c.blocks.iter().any(|b| b.far().is_some()) {
+        return refuse("a relation whose rows reach a far block");
+    }
+    let mut ins = c.blocks.iter();
+    // Each part's block, the chain's in order (its emit, past the chain, none: the replay collects its rows).
+    let mut part_block: Vec<Option<&rerail_blocks::block::Block>> = c.chain.iter().map(|name| rerail_join_classes::device::reads_block(name).then(|| ins.next().map(|b| &*b.facts.block)).flatten()).collect();
+    part_block.resize(c.parts.len(), None);
+    let head: Vec<HeadCol> = j.out.iter().enumerate().map(|(col, t)| match *t {
+        Term::Slot(s) => HeadCol::Slot(s),
+        Term::Const(v) => HeadCol::Const(v),
+        Term::Cat(..) => HeadCol::Slot(plan.cat_head.iter().find(|&&(c, _)| c == col).map_or(usize::MAX, |&(_, s)| s)),
+    }).collect();
+    let runs = atoms.runs();
+    let runs: Vec<(rerail_blocks::atoms::Run, &rerail_blocks::block::Block)> = runs.iter().map(|(r, b)| (*r, &**b)).collect();
+    let chain: Vec<&str> = c.chain.clone();
+    let rec = Record { rule: &rule, chain: &chain, head: &head, made: &plan.made_head, walk_ns, class_ns, parts: &c.parts, part_block: &part_block, runs: &runs, walked };
+    let name = format!("{:016x}-{}", {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(&rule)
+    }, *k);
+    match write(dir, &name, &rec) {
+        Ok(_) => *k += 1,
+        Err(e) => eprintln!("class capture: {name}: {e}"),
+    }
 }
 
 impl Check {

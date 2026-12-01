@@ -108,9 +108,9 @@ pub const RX_WORDS: u32 = 768;
 
 /// A function's form on the device (`parts.uglykl`'s `CPF_*`): a text test by its table, a text function, a function
 /// of texts to a number.
-const CPF_TEST: u32 = 1;
-const CPF_TEXT: u32 = 2;
-const CPF_NUM: u32 = 3;
+pub(crate) const CPF_TEST: u32 = 1;
+pub(crate) const CPF_TEXT: u32 = 2;
+pub(crate) const CPF_NUM: u32 = 3;
 
 /// A text function's form on the device (`parts.uglykl`'s `cp_fn_text`, the join program's `TEXTFN_*` numbering).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,25 +143,25 @@ pub enum NumFn {
 }
 
 /// How a made text is made (`parts.uglykl`'s `CPT_*`, `text::Make`'s).
-const CPT_COPY: u32 = 0;
-const CPT_CAT: u32 = 1;
-const CPT_DOT: u32 = 2;
-const CPT_BETWEEN: u32 = 3;
-const CPT_REPLACE: u32 = 4;
-const CPT_DIGITS: u32 = 5;
+pub(crate) const CPT_COPY: u32 = 0;
+pub(crate) const CPT_CAT: u32 = 1;
+pub(crate) const CPT_DOT: u32 = 2;
+pub(crate) const CPT_BETWEEN: u32 = 3;
+pub(crate) const CPT_REPLACE: u32 = 4;
+pub(crate) const CPT_DIGITS: u32 = 5;
 /// A text operand's kind (`CPO_*`, `text::Opnd`'s): a symbol, a cat (not dotted, dotted), a made text, none.
-const CPO_SYM: u32 = 0;
-const CPO_CAT: u32 = 1;
-const CPO_DOT: u32 = 2;
-const CPO_MADE: u32 = 3;
-const CPO_NONE: u32 = 4;
+pub(crate) const CPO_SYM: u32 = 0;
+pub(crate) const CPO_CAT: u32 = 1;
+pub(crate) const CPO_DOT: u32 = 2;
+pub(crate) const CPO_MADE: u32 = 3;
+pub(crate) const CPO_NONE: u32 = 4;
 
-const NONE: u32 = u32::MAX;
-const COL: u32 = 0;
-const SLOT: u32 = 1;
-const CONST: u32 = 2;
-const ARITH: u32 = 3;
-const DOC: u32 = 1 << 29;
+pub(crate) const NONE: u32 = u32::MAX;
+pub(crate) const COL: u32 = 0;
+pub(crate) const SLOT: u32 = 1;
+pub(crate) const CONST: u32 = 2;
+pub(crate) const ARITH: u32 = 3;
+pub(crate) const DOC: u32 = 1 << 29;
 
 /// The control words (`parts.uglykl`'s `CTL_*`).
 #[cfg(feature = "device")]

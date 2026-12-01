@@ -1,0 +1,4 @@
+# The chains the lab builds a class of (`class-lab chains <dir>` adds its captures').
+Scan,Probe
+Scan,Anti
+Scan,Map,Probe,Semi,Probe,Pass,MadeText,MadeText,MadeText,MadeText,MadeText
