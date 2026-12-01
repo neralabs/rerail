@@ -470,9 +470,12 @@ function mySide(pass: Pass, file: string, ours: readonly RefHunk[]): Promise<Sid
   return side;
 }
 
-/** Why a conflict in a file named like one that holds secrets shows none of its lines: a sentence of its evidence. */
+/**
+ * Why a conflict in a secret-like file shows none of its lines, one more sentence of its evidence: true of a file the
+ * boundary judges by its name and of one it judges by where it links.
+ */
 function secretFileEvidence(file: string): string {
-  return `Rerail shows no lines of ${file}: its name marks it as a file that holds secrets, so Rerail keeps its text out of what it stores and shows, as it does when a tool reads that file.`;
+  return `Rerail shows no lines of ${file}: it is named like a file that holds secrets, or links to one, so Rerail keeps its text out of what it stores and shows, as when a tool reads it.`;
 }
 
 /**

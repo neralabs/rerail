@@ -310,7 +310,7 @@ describe("a coding agent's read of a conflict in a file named like one that hold
             title: basename(file), summary: `${peer} (Alex Kim) is changing ${file}`, mine: { hunk: null }, theirs: { hunk: null },
           });
           expect(conflict.evidence.at(-1), `${tool} ${file}`).toBe(
-            `Rerail shows no lines of ${file}: its name marks it as a file that holds secrets, so Rerail keeps its text out of what it stores and shows, as it does when a tool reads that file.`,
+            `Rerail shows no lines of ${file}: it is named like a file that holds secrets, or links to one, so Rerail keeps its text out of what it stores and shows, as when a tool reads it.`,
           );
           expect(JSON.stringify(conflict), `${tool} ${file}`).not.toMatch(FILE_TEXT);
         }
