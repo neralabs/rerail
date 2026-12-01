@@ -13,23 +13,16 @@ import type { Sandbox } from "./sandbox.js";
 
 /**
  * Opens the dashboard at `page` on the daemon (its root by default; a path with a query and a hash, such as
- * `/?repository=…#overview`, opens that view). The page draws before its data arrives, an empty catalog and no rules, so
- * a journey that asserts what the page shows gives the API paths it reads (`reads`); the call returns once each has
- * answered 200 to a GET, and the page has the data its next draw shows.
+ * `/?repository=…#overview`, opens that view).
  */
-export async function openDashboard(sandbox: Sandbox, page = "/", options: { reads?: string[] } = {}): Promise<{ page: Page; close(): Promise<void> }> {
+export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<{ page: Page; close(): Promise<void> }> {
   const { chromium } = await import("@playwright/test");
   const state = readDaemonFile(sandbox);
   const browser = await chromium.launch({ env: sandbox.env("person") });
   const context = await browser.newContext();
   await context.tracing.start({ screenshots: true, snapshots: true });
   const opened = await context.newPage();
-  // Registered before the page loads, so no answer is missed.
-  const answered = (options.reads ?? []).map((path) => opened.waitForResponse((response) => response.request().method() === "GET" && response.status() === 200 && new URL(response.url()).pathname === path));
   await opened.goto(accessLink(state, new URL(page, state.url).href));
-  // Each answer is read to its end and the page given two frames to draw it, so an assertion reads loaded data.
-  await Promise.all((await Promise.all(answered)).map((response) => response.finished()));
-  await opened.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   return {
     page: opened,
     close: async () => {

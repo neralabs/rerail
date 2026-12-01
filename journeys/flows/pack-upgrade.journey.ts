@@ -12,7 +12,7 @@ import { execFile } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect as expectPage } from "@playwright/test";
+import { expect as expectPage, type Page } from "@playwright/test";
 import { gt, lt, prerelease, satisfies } from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
@@ -28,6 +28,11 @@ const PACK_PREFIX = "@neralabs/rerail-pack-";
 /** npx downloads core and its engine package; the pack downloads on add. */
 const SETUP_TIMEOUT_MS = 1_200_000;
 const STEP_TIMEOUT_MS = 600_000;
+/**
+ * How long the Rule packs page has to draw what the daemon holds: its first read, or the read the change stream asks for
+ * after a pack changes (the stream's 5 s beat, then at most the 5 s read pace), with room to spare.
+ */
+const REDRAW_TIMEOUT_MS = 30_000;
 
 const run = promisify(execFile);
 
@@ -118,57 +123,74 @@ describe("a published pack, added at an earlier version, updated and removed", (
   };
 
   /**
-   * What every surface says about the pack now: `version`, or that it is gone (`null`). `packs list` and
-   * `GET /api/rule-packs` name the version; the repository's rules are the installed `pack.json`'s, or none; the
-   * dashboard's Rule packs page shows the version as installed and added, or neither.
+   * What the command line and the daemon say about the pack now: `version`, or that it is gone (`null`). `packs list`
+   * and `GET /api/rule-packs` name the version; the repository's rules are the installed `pack.json`'s, or none.
    */
   async function expectPackAt(version: string | null): Promise<void> {
-    const rerail = installed();
-    const api = daemonClient(rerail);
-
     const list = await packs("list");
     const listed = new RegExp(`^\\s+${pack.id}@(\\S+)`, "mu").exec(list)?.[1];
     expect(listed ?? null, "the version `packs list` shows").toBe(version);
-    const { packs: loaded } = await api.get<{ packs: Array<{ id: string; version: string }> }>("/api/rule-packs");
+    const { packs: loaded } = await daemonClient(installed()).get<{ packs: Array<{ id: string; version: string }> }>("/api/rule-packs");
     expect(loaded.find((each) => each.id === pack.id)?.version ?? null, "the version GET /api/rule-packs shows").toBe(version);
 
     // Retried: the daemon picks a pack change up without a restart, a moment after the command returns.
     const wanted = version === null ? [] : (JSON.parse(readFileSync(join(packFolder(), "pack.json"), "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id).sort();
     await expect.poll(async () => (await ownRules()).map((rule) => rule.rule.id).sort(), { message: `the pack's rules in /api/repository/rules at ${version ?? "none"}` }).toEqual(wanted);
+  }
 
-    const dashboard = await openDashboard(rerail, `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout())}#packs`, { reads: ["/api/rule-packs", "/api/repository/rules"] });
+  /** The dashboard's Rule packs page for the repository, opened fresh. */
+  const openPacksPage = (): ReturnType<typeof openDashboard> =>
+    openDashboard(installed(), `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout())}#packs`);
+  const addedCount = (page: Page) => page.locator("#content .ghead h2 .n2").first();
+  const packRow = (page: Page) => page.locator(`[data-act="viewpack"][data-i="${pack.id}"]`).first();
+
+  /**
+   * The Rule packs page shows the pack installed at `version` and added. Only a page that drew loaded data can: it
+   * draws "0 of 0 added" before its first read answers, so the count waits for the page's data.
+   */
+  async function expectPageShowsAdded(page: Page, version: string): Promise<void> {
+    await expectPage(addedCount(page)).toHaveText("1 of 1 added", { timeout: REDRAW_TIMEOUT_MS });
+    await expectPage(packRow(page).locator(`[title$="on this computer"]`)).toHaveText(`v${version}`);
+    await expectPage(packRow(page).locator(".added")).toHaveCount(1);
+  }
+
+  async function expectFreshPageShowsAdded(version: string): Promise<void> {
+    const dashboard = await openPacksPage();
     try {
-      const row = dashboard.page.locator(`[data-act="viewpack"][data-i="${pack.id}"]`).first();
-      await expectPage(dashboard.page.locator("#content .ghead h2").first()).toContainText("Rule packs");
-      if (version === null) {
-        // The page has read the packs and the repository's rules (`reads`), so what follows is its loaded data.
-        // Gone from this computer: the page's own count of the packs it lists reads "0 of 0 added", which also shows it drew
-        // its data, and no installed row of the pack is left. (The sandbox's page does not list published packs.)
-        await expectPage(dashboard.page.locator("#content .ghead h2 .n2").first()).toHaveText("0 of 0 added");
-        await expectPage(row).toHaveCount(0);
-      } else {
-        await expectPage(dashboard.page.locator("#content .ghead h2 .n2").first()).toHaveText("1 of 1 added");
-        await expectPage(row.locator(`[title$="on this computer"]`)).toHaveText(`v${version}`);
-        await expectPage(row.locator(".added")).toHaveCount(1);
-      }
+      await expectPageShowsAdded(dashboard.page, version);
     } finally {
       await dashboard.close();
     }
   }
 
   it("is added at the earlier version, with its rules in the repository", async () => {
+    // No page is asked here: a page with no pack draws what a page that has not read yet draws.
     await expectPackAt(null);
     await addPack(installed(), { args: [`${pack.id}@${pack.earlier}`], packId: pack.id, repositoryKey });
     await expectPackAt(pack.earlier);
+    await expectFreshPageShowsAdded(pack.earlier);
   }, STEP_TIMEOUT_MS);
 
   it("is updated to the candidate's version, keeping its rules in the repository", async () => {
     await packs("update");
     await expectPackAt(pack.latest);
+    await expectFreshPageShowsAdded(pack.latest);
   }, STEP_TIMEOUT_MS);
 
   it("is removed, and its rules leave the repository", async () => {
-    await packs("remove", pack.id);
-    await expectPackAt(null);
+    // The page is opened before the removal and seen to draw the pack added, so the empty state it then reaches can only
+    // come from a later read of the daemon's: the page's first draw, before any data, is the same empty state.
+    const dashboard = await openPacksPage();
+    try {
+      await expectPageShowsAdded(dashboard.page, pack.latest);
+      await packs("remove", pack.id);
+      await expectPackAt(null);
+      // The page reads again when the daemon's change stream says the installed packs changed (at most every 5 s), and
+      // only that read sets the listed packs to none. The sandbox's page lists no published packs, so none is left.
+      await expectPage(addedCount(dashboard.page)).toHaveText("0 of 0 added", { timeout: REDRAW_TIMEOUT_MS });
+      await expectPage(packRow(dashboard.page)).toHaveCount(0);
+    } finally {
+      await dashboard.close();
+    }
   }, STEP_TIMEOUT_MS);
 });
