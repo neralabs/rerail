@@ -460,7 +460,11 @@ describe("release-prep.yml", () => {
     expect(agent.outputs["entries-complete"]).toBe("${{ steps.export.outputs.entries-complete }}");
     expect(exported.if).toBe(["reproduce", "incremental", "entries", "full"].map((kind) => `steps.plan.outputs.kind == '${kind}'`).join(" || "));
     expect(exported.run).toBe('node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"');
-    expect(exported.env).toEqual({ RELEASE_PREP_KIND: "${{ steps.plan.outputs.kind }}", RELEASE_PREP_RELEASE: "${{ steps.plan.outputs.release }}" });
+    expect(exported.env).toEqual({
+      RELEASE_PREP_KIND: "${{ steps.plan.outputs.kind }}",
+      RELEASE_PREP_RELEASE: "${{ steps.plan.outputs.release }}",
+      RELEASE_PREP_ENTRIES_TOTAL: "${{ steps.plan.outputs.entries-total }}",
+    });
     expect(agent.steps.indexOf(exported)).toBeGreaterThan(agent.steps.indexOf(model));
     const [upload] = uploads(agent);
     expect(upload.if).toBe(exported.if);

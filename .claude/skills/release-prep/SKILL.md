@@ -75,9 +75,11 @@ Write `<out>/baseline.md`, which every subagent reads:
 - The **entries since stable**, one per line, in order, numbered from 1: each bullet of `CHANGELOG.md`'s first section
   and of the release candidates' sections, as `<n>. CHANGELOG.md <version> <type>: <opening words>`. Then, for each
   pack changelog `release-changes.md` lists, each bullet of its sections above the version npm's `latest` has for that
-  pack (`npm.json`, the name from its `package.json`), the same way with its path, the numbers running on. On a full
-  pass or an entries run, the export step reads this list and the entry agents' findings to tell whether every entry
-  was checked: keep each line in this form.
+  pack (`npm.json`, the name from its `package.json`), the same way with its path, the numbers running on. A bullet is
+  each `- ` line with the indented lines under it, under a `### ` heading or above the first one. This is the plan
+  step's list, in its order: plan.json's `entriesTotal` is how many it counted, and the list has exactly that many.
+  When yours differs, count again; the export step takes that count, not yours, and on a full pass or an entries run
+  calls every entry checked only when each of 1 to `entriesTotal` has its entry agent's findings.
 
 Also note, for yourself:
 

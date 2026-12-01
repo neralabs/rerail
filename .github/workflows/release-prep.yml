@@ -244,6 +244,7 @@ jobs:
         env:
           RELEASE_PREP_KIND: ${{ steps.plan.outputs.kind }}
           RELEASE_PREP_RELEASE: ${{ steps.plan.outputs.release }}
+          RELEASE_PREP_ENTRIES_TOTAL: ${{ steps.plan.outputs.entries-total }}
         run: node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"
 
       - name: Keep the edit set for the push job

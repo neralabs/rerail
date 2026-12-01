@@ -15,7 +15,8 @@
 //
 // On a full pass or an entries run it also writes the GitHub output `entries-complete` (entriesComplete): "true" when
 // the findings show every entry since the stable release checked, else "false"; the push step advances the
-// entries-checked marker only on "true". It is empty on any other run.
+// entries-checked marker only on "true". How many entries there are is the plan step's count (its `entries-total`
+// output, in RELEASE_PREP_ENTRIES_TOTAL), never the model's baseline. It is empty on any other run.
 //
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -35,11 +36,16 @@ const EXPORTED = ["reproduce", "incremental", "entries", "full"];
  * edit set to export, and the Release commit's full sha, which reaches git as an argument.
  */
 export function exportInputs(env) {
-  const { RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release } = env;
+  const { RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total } = env;
   if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
   if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
-  return { kind, release };
+  if (!ENTRY_PASSES.includes(kind)) return { kind, release, total: null };
+  if (!/^[1-9]\d{0,6}$/u.test(total ?? "")) throw new Error(`RELEASE_PREP_ENTRIES_TOTAL is not a count of entries: ${JSON.stringify(total)}`);
+  return { kind, release, total: Number(total) };
 }
+
+/** The kinds of run that check every entry since the stable release. */
+const ENTRY_PASSES = ["full", "entries"];
 
 /** The checks a `release-prep-entry` agent gives each entry a finding for (.claude/agents/release-prep-entry.md). */
 const ENTRY_CHECKS = ["true-for-upgrader", "shipped-before", "type", "duplicate", "internal-testing", "wording", "scrub"];
@@ -58,22 +64,16 @@ function findingsIn(text) {
 const ENTRY_BATCH = /^entry-\d+-\d+(?:-not-checked)?\.json$/u;
 
 /**
- * Whether a full pass or an entries run checked every entry since the stable release, from the `baseline` the skill
- * wrote (null: none) and its `findings` files (`{ name, text }` each): the baseline numbers its entries 1, 2, ... in
- * order, at least one; every entry has a finding for each check, item `entry <n>: <check>`; and no entry batch's file,
- * the orchestrator's `-not-checked` included, fails to read or holds a finding that an entry was not reached or not
- * checked. The push step advances the entries-checked marker only when it holds, so anything less carries it.
+ * Whether a full pass or an entries run checked every entry since the stable release, from `total`, how many the plan
+ * step counted (entriesTotal; never the model's baseline, which could list fewer), and the run's `findings` files (`{
+ * name, text }` each): every entry 1 to `total` has a finding for each check, item `entry <n>: <check>`; and no entry
+ * batch's file, the orchestrator's `-not-checked` included, fails to read or holds a finding that an entry was not
+ * reached or not checked. The push step advances the entries-checked marker only when it holds, so anything less
+ * carries it.
  */
-export function entriesComplete({ baseline, findings }) {
-  const numbers = entryNumbers(baseline ?? "");
+export function entriesComplete({ total, findings }) {
   const items = entryItems(findings);
-  return numbers.length > 0 && items !== null && numbers.every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
-}
-
-/** The numbers of the entries `baseline` lists (`<n>. <changelog> ...`), or none unless they run 1, 2, ... in order. */
-function entryNumbers(baseline) {
-  const numbers = [...baseline.matchAll(/^(\d+)\. (?:packs\/[^/\s]+\/)?CHANGELOG\.md /gmu)].map((match) => Number(match[1]));
-  return numbers.every((number, index) => number === index + 1) ? numbers : [];
+  return items !== null && Array.from({ length: total }, (_, index) => index + 1).every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
 }
 
 /** Whether a finding says an entry was not reached or not checked. */
@@ -179,21 +179,21 @@ function findingFiles(outDir) {
     .map(({ name }) => ({ name, text: readable(join(folder, name)) ?? "" }));
 }
 
-/** The output `entries-complete` of a run of `kind`: "true" or "false" on a full pass or an entries run, else empty. */
-function writeComplete(outDir, kind) {
-  const complete = ["full", "entries"].includes(kind) ? String(entriesComplete({ baseline: readable(join(outDir, "baseline.md")), findings: findingFiles(outDir) })) : "";
+/** The output `entries-complete` of a run of `kind` with `total` entries: "true" or "false" on a full pass or an entries run, else empty. */
+function writeComplete(outDir, kind, total) {
+  const complete = total === null ? "" : String(entriesComplete({ total, findings: findingFiles(outDir) }));
   const line = `entries-complete=${complete}\n`;
   if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(line);
   else appendFileSync(process.env.GITHUB_OUTPUT, line);
 }
 
 function main(outDir) {
-  const { kind, release } = exportInputs(process.env);
+  const { kind, release, total } = exportInputs(process.env);
   process.chdir(output(["rev-parse", "--show-toplevel"]).trim());
   const edits = deriveEdits(textIn(release), workTreeText, changedPaths(release));
   writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(edits, null, 2)}\n`);
   leaveStatus(outDir, kind);
-  writeComplete(outDir, kind);
+  writeComplete(outDir, kind, total);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

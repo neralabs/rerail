@@ -160,6 +160,13 @@ export function noteKey(bullet) {
 /** The parts of `text` split before each line that opens with `marker` (`## `, `### `). */
 const headed = (text, marker) => text.split(new RegExp(`^(?=${marker})`, "mu"));
 
+/**
+ * How many entries since the stable release the `changelogs` (sinceStable's, in its order) hold: the work tree's
+ * bullets (`edited`, as the skill's baseline reads them) in each one's sections above its `until`, changelogBullets'.
+ * The release-prep skill numbers the baseline's entries in this same order, so this many, 1 to N, is every entry.
+ */
+export const entriesTotal = (changelogs) => changelogs.reduce((total, changelog) => total + changelogBullets({ ...changelog, text: changelog.edited }).length, 0);
+
 /** The heading a part of `headed` opens with, less its `marker`, or null when it opens with none. */
 const heading = (part, marker) => (part.startsWith(marker) ? part.split("\n", 1)[0].slice(marker.length).trim() : null);
 

@@ -12,7 +12,7 @@ import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { entriesComplete, exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, changelogBullets, commitList, entryHistory, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { capped, changelogBullets, commitList, entriesTotal, entryHistory, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
@@ -506,41 +506,58 @@ describe("outsideRunFolder", () => {
   });
 });
 
+describe("entriesTotal", () => {
+  it("counts the work tree's bullets since stable in each changelog, as the baseline numbers them", () => {
+    const core = "# Changelog\n\n## 0.3.0 (2026-12-01)\n\nThe lead.\n\n- Under no heading.\n\n### Fixed\n\n- One.\n  Two.\n\n## 0.3.0-next.1 (2026-11-20)\n\n### Added\n\n- RC.\n\n## 0.2.1 (2026-11-01)\n\n- Old.\n";
+    const pack = "# @neralabs/php\n\n## 0.2.0 (2026-12-01)\n\n- New.\n\n## 0.1.0 (2026-01-01)\n\n- Old.\n";
+    const changelogs = [
+      { path: "CHANGELOG.md", pack: null, until: "0.2.1", text: core.replace("- RC.\n", ""), edited: core },
+      { path: "packs/php/CHANGELOG.md", pack: "@neralabs/php", until: "0.1.0", text: pack, edited: pack },
+    ];
+    // The work tree's text, which the baseline reads: a previous run's added bullet counts.
+    expect(entriesTotal(changelogs)).toBe(4);
+    expect(entriesTotal([])).toBe(0);
+  });
+});
+
 describe("entriesComplete", () => {
   const CHECKS = ["true-for-upgrader", "shipped-before", "type", "duplicate", "internal-testing", "wording", "scrub"];
-  const baseline = "# Baseline\n\n## Entries since stable\n\n1. CHANGELOG.md 0.3.0 Fixed: Walks\n2. CHANGELOG.md 0.3.0 Added: Rules\n3. packs/php/CHANGELOG.md 0.2.0 Added: x\n";
   const finding = (item, status = "ok", evidence = "checked") => ({ item, status, evidence });
   const file = (name, findings) => ({ name, text: JSON.stringify({ findings }) });
   const all = (numbers) => numbers.flatMap((n) => CHECKS.map((check) => finding(`entry ${n}: ${check}`)));
   const done = [file("entry-1-2.json", all([1, 2])), file("entry-3-3.json", all([3])), file("pr-12-12.json", [finding("#12: entry")])];
 
-  it("is true when every entry the baseline lists has a finding for every check", () => {
-    expect(entriesComplete({ baseline, findings: done })).toBe(true);
-    expect(entriesComplete({ baseline, findings: [...done, file("entry-stale-1.json", [finding("stale 1: not reached", "needs-you")])] })).toBe(true);
+  it("is true when every entry the plan step counted has a finding for every check", () => {
+    expect(entriesComplete({ total: 3, findings: done })).toBe(true);
+    expect(entriesComplete({ total: 3, findings: [...done, file("entry-stale-1.json", [finding("stale 1: not reached", "needs-you")])] })).toBe(true);
+  });
+
+  it("is false when the baseline listed fewer entries than the plan step counted, so no agent was given the rest", () => {
+    expect(entriesComplete({ total: 4, findings: done })).toBe(false);
   });
 
   it("is false when an entry was not reached, has a check missing, or its batch never answered", () => {
-    expect(entriesComplete({ baseline, findings: [file("entry-1-2.json", [...all([1]), finding("entry 2: not reached", "needs-you"), ...all([2])]), done[1]] })).toBe(false);
-    expect(entriesComplete({ baseline, findings: [file("entry-1-2.json", all([1, 2]).slice(1)), done[1]] })).toBe(false);
-    expect(entriesComplete({ baseline, findings: [done[0]] })).toBe(false);
+    expect(entriesComplete({ total: 3, findings: [file("entry-1-2.json", [...all([1]), finding("entry 2: not reached", "needs-you"), ...all([2])]), done[1]] })).toBe(false);
+    expect(entriesComplete({ total: 3, findings: [file("entry-1-2.json", all([1, 2]).slice(1)), done[1]] })).toBe(false);
+    expect(entriesComplete({ total: 3, findings: [done[0]] })).toBe(false);
   });
 
   it("is false when the orchestrator wrote a not-checked finding for an entry batch, or a findings file cannot be read", () => {
-    expect(entriesComplete({ baseline, findings: [...done, file("entry-3-3-not-checked.json", [finding("entry 3", "needs-you", "not checked: cut short")])] })).toBe(false);
-    expect(entriesComplete({ baseline, findings: [...done, { name: "entry-4-4.json", text: "{" }] })).toBe(false);
-  });
-
-  it("is false with no baseline, or one that lists no entries in order from 1", () => {
-    expect(entriesComplete({ baseline: null, findings: done })).toBe(false);
-    expect(entriesComplete({ baseline: "# Baseline\n", findings: done })).toBe(false);
-    expect(entriesComplete({ baseline: baseline.replace("2. CHANGELOG", "5. CHANGELOG"), findings: done })).toBe(false);
+    expect(entriesComplete({ total: 3, findings: [...done, file("entry-3-3-not-checked.json", [finding("entry 3", "needs-you", "not checked: cut short")])] })).toBe(false);
+    expect(entriesComplete({ total: 3, findings: [...done, { name: "entry-4-4.json", text: "{" }] })).toBe(false);
   });
 });
 
 describe("exportInputs", () => {
   const release = "a".repeat(40);
   it("takes the kind and the Release commit from the plan step's outputs", () => {
-    for (const kind of ["reproduce", "incremental", "entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release })).toEqual({ kind, release });
+    for (const kind of ["reproduce", "incremental"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release })).toEqual({ kind, release, total: null });
+    for (const kind of ["entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "12" })).toEqual({ kind, release, total: 12 });
+  });
+  it("takes the plan step's count of entries since stable on a full pass or an entries run, a positive integer, never the baseline's", () => {
+    for (const total of [undefined, "", "0", "-1", "01", "1.5", "x", "3\n"]) {
+      expect(() => exportInputs({ RELEASE_PREP_KIND: "entries", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total })).toThrow(/RELEASE_PREP_ENTRIES_TOTAL/u);
+    }
   });
   it("refuses a Release commit that is not a full sha, so nothing the model wrote reaches git as an option, and a kind with no edit set", () => {
     expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "--output=/tmp/x" })).toThrow(/not a full commit sha/u);
@@ -607,6 +624,12 @@ describe("release-prep subagents", () => {
   it("has the skill count a pull request whose commit the plan step did not find as one whose earlier entries were not checked", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("Commit not found among the commits since the stable release");
+  });
+
+  it("numbers the baseline's entries as the plan step counts them, whose count it gives in plan.json", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("`entriesTotal`");
+    expect(skill).toContain("the export step takes that count, not yours");
   });
 
   it("checks every entry on an entries run with the pull requests merged since the last run, the lead and no docs or checklist agents", () => {
