@@ -1499,8 +1499,9 @@ jobs:
         )
       }}
     runs-on: windows-2025
-    # A shard took 4 to 9 minutes with the engine downloaded (44363497802).
-    timeout-minutes: 15
+    # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
+    # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
