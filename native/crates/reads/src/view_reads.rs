@@ -114,6 +114,11 @@ impl<'a> Tape<'a> {
         self.place_by(node, true)
     }
     fn place_by(&self, node: u32, past_comments: bool) -> u32 {
+        if let (Tape::F17(s), false) = (self, past_comments)
+            && let Some(p) = s.place(node)
+        {
+            return p;
+        }
         let t = match *self {
             Tape::F16(t, _) => t,
             Tape::F16Z(z) => z.t,

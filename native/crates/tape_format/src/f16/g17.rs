@@ -9,9 +9,9 @@
 //! A home: its header (`HEAD` bytes), the groups, the side lists' table and lists, the newline index (format 16's, as
 //! it is), then its presence and auxiliary index where it has them, as a format 16 home lays them after its tape.
 
-use super::{Lang, MAGIC17, Tape16, byte_table, head, presence, u32_at, u64_at, NIBBLE_HIGH, NIBBLE_LOW, ByteSet};
+use super::{Lang, MAGIC17, Tape16, byte_table, head, presence, u32_at, u64_at};
 use crate::reads::f16 as r16;
-use crate::reads::f17::{self as r, CODES, ESCAPE, GAPS, GROUP, LENGTHS, LINE, SIDES, SIDE_BLOCK, SIZES, START, STEPS};
+use crate::reads::f17::{self as r, ESCAPE, GAPS, GROUP, LENGTHS, LINE, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS};
 use crate::tape::{CodeSet, CodeTable, Tape};
 use rerail_clif::view::TapeView;
 
@@ -26,6 +26,8 @@ const LINES_AT: usize = 40;
 const LINES_LEN: usize = 44;
 const END: usize = 48;
 const BLOCKS: usize = 52;
+const CODES_AT: usize = 56;
+const PLACES_HELD: usize = 60;
 /// The view's format number.
 pub const FORMAT: u32 = 17;
 
@@ -50,7 +52,11 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
     out[..8].copy_from_slice(MAGIC17);
     out[8..HEAD.min(head::NODES + 8)].copy_from_slice(&home[8..head::NODES + 8]);
     let groups = n.div_ceil(GROUP as usize);
-    out.resize(HEAD + groups * LINE, 0);
+    // The code bytes after the groups, at a line: 64 a line, as format 16's code column.
+    let codes_at = HEAD + groups * LINE;
+    out.resize((codes_at + n).next_multiple_of(LINE), 0);
+    // Places from the home's index, where it has one (`aux_index::place`).
+    let aux = t.aux_bytes().map(crate::aux_index::AuxIndex::read).transpose()?;
     // Each field's escapes: (node, value), in node order.
     let mut side: [Vec<(u32, u32)>; SIDES] = Default::default();
     let mut prev = 0u32;
@@ -78,12 +84,15 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
         put(SIZES, r::SIDE_SIZES, (rd.subtree_end(i) - i) as u32);
         put(LENGTHS, r::SIDE_LENGTHS, r16::length(b, &v, x));
         put(STEPS, r::SIDE_STEPS, rd.parent(i).map_or(0, |q| (i - q) as u32));
+        if let Some(aux) = &aux {
+            put(PLACES, r::SIDE_PLACES, crate::aux_index::place(&rd, aux, x));
+        }
         if k == 0 {
             out[g + START..g + START + 4].copy_from_slice(&start.to_le_bytes());
         } else {
             put(GAPS, r::SIDE_GAPS, start.wrapping_sub(prev));
         }
-        out[g + CODES + k] = byte;
+        out[codes_at + i] = byte;
         prev = start;
     }
     // The side lists: a table of (starts, entries) a field, then each field's starts (a u32 a block of `SIDE_BLOCK`
@@ -115,7 +124,7 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
     out.extend_from_slice(lines);
     out.extend_from_slice(&[0; 8]);
     let end = out.len();
-    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines.len()), (END, end), (BLOCKS, p.block_count())] {
+    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines.len()), (END, end), (BLOCKS, p.block_count()), (CODES_AT, codes_at), (PLACES_HELD, usize::from(aux.is_some()))] {
         out[at..at + 4].copy_from_slice(&u32::try_from(value).map_err(|_| "a tape past 4 GiB")?.to_le_bytes());
     }
     // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
@@ -135,7 +144,7 @@ pub struct Tape17 {
     mark: u8,
     source_len: u64,
     newlines: u32,
-    at: [usize; 6],
+    at: [usize; 8],
     presence: usize,
     aux: usize,
 }
@@ -148,11 +157,11 @@ impl Tape17 {
             return Err("not a format 17 tape".into());
         }
         let n = usize::try_from(u64_at(bytes, head::NODES)?).ok().filter(|&n| n < 1 << 30).ok_or("a tape of too many nodes")?;
-        let at: [usize; 6] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
-        let [groups_at, side_at, lines_at, lines_len, end, blocks] = at;
+        let at: [usize; 8] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
+        let [groups_at, side_at, lines_at, lines_len, end, blocks, codes_at, held] = at;
         let groups = n.div_ceil(GROUP as usize);
         let bad = || "a format 17 tape's regions do not fit it".to_owned();
-        if groups_at != HEAD || side_at != groups_at + groups * LINE || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
+        if groups_at != HEAD || codes_at != groups_at + groups * LINE || side_at != (codes_at + n).next_multiple_of(LINE) || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
             return Err(bad());
         }
         let side_blocks = n.div_ceil(SIDE_BLOCK as usize);
@@ -213,7 +222,7 @@ impl Tape17 {
         Ok(TapeView {
             nodes: at(self.n),
             format: FORMAT,
-            columns: [at(self.at[0]), at(self.at[1]), 0, 0, 0],
+            columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), 0],
             cut,
             per,
             source_len: u32::try_from(self.source_len).map_err(|_| "a source past 4 GiB")?,
@@ -252,35 +261,6 @@ impl F17<'_> {
     pub fn view(&self) -> &TapeView {
         &self.view
     }
-
-    /// Bit `j` set where the code byte of group `g`'s node `j` (of 12) is in `set` (bytes below the cutoff).
-    #[cfg(target_arch = "aarch64")]
-    #[inline(always)]
-    fn group_bits(line: &[u8; LINE], set: &ByteSet) -> u64 {
-        use core::arch::aarch64::*;
-        const WEIGHT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-        // SAFETY: NEON is the target's baseline; the loads are within the line (bytes 4..20) and the tables' 16.
-        unsafe {
-            let x = vld1q_u8(line.as_ptr().add(CODES));
-            let lo = vandq_u8(x, vdupq_n_u8(15));
-            let hi = vshrq_n_u8::<4>(x);
-            let a = vtstq_u8(vqtbl1q_u8(vld1q_u8(set.low.as_ptr()), lo), vqtbl1q_u8(vld1q_u8(NIBBLE_LOW.as_ptr()), hi));
-            let b = vtstq_u8(vqtbl1q_u8(vld1q_u8(set.high.as_ptr()), lo), vqtbl1q_u8(vld1q_u8(NIBBLE_HIGH.as_ptr()), hi));
-            let m = vandq_u8(vorrq_u8(a, b), vld1q_u8(WEIGHT.as_ptr()));
-            (u64::from(vaddv_u8(vget_low_u8(m))) | u64::from(vaddv_u8(vget_high_u8(m))) << 8) & 0xfff
-        }
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    #[inline(always)]
-    fn group_bits(line: &[u8; LINE], set: &ByteSet) -> u64 {
-        (0..GROUP as usize).fold(0, |m, j| {
-            let b = line[CODES + j];
-            let (lo, hi) = (usize::from(b & 15), b >> 4);
-            let hit = if hi < 8 { set.low[lo] >> hi } else { set.high[lo] >> (hi - 8) } & 1;
-            m | u64::from(hit) << j
-        })
-    }
 }
 
 impl Tape for F17<'_> {
@@ -302,6 +282,10 @@ impl Tape for F17<'_> {
     #[inline(always)]
     fn subtree_end(&self, i: usize) -> usize {
         i + self.s().size(i as u32) as usize
+    }
+    #[inline(always)]
+    fn held_place(&self, i: usize) -> Option<u32> {
+        self.s().place(i as u32)
     }
     #[inline(always)]
     fn parent(&self, i: usize) -> Option<usize> {
@@ -337,45 +321,32 @@ impl Tape for F17<'_> {
     fn match_groups(&self, set: &CodeSet, f: impl FnMut(usize, u64)) {
         self.match_groups_in(set, &|_| true, f);
     }
-    /// A presence block (`PART` nodes) at a time: each group's 12 code bytes tested at once (NEON's nibble tables, as
-    /// format 16's 64), placed at their nodes' bits; a code byte past the cutoff, where the set holds a number past
-    /// it, read whole.
+    /// A presence block (`PART` nodes) at a time: its code bytes, 64 to a line, through format 16's nibble tables
+    /// (`code_groups`, in place); a code byte past the cutoff, where the set holds a number past it, by the codes' side
+    /// list's entries in the block.
     fn match_groups_in(&self, set: &CodeSet, block: &dyn Fn(u32) -> bool, mut f: impl FnMut(usize, u64)) {
         let (byte, tail) = byte_table(self.lang, set);
-        let s = self.s();
+        let b = self.t.bytes();
         let n = self.t.n;
-        let g = GROUP as usize;
-        let cut = self.lang.device().0;
+        let codes = &b[self.t.at[6]..self.t.at[6] + n];
+        let (cut, per, _) = self.lang.device();
+        let (starts, entries) = (u32_at(b, self.t.at[1]) as usize, u32_at(b, self.t.at[1] + 4) as usize);
+        let mut m = [0u64; super::PART / 64];
         for blk in 0..n.div_ceil(super::PART) {
             if !block(blk as u32) {
                 continue;
             }
             let (from, to) = (blk * super::PART, ((blk + 1) * super::PART).min(n));
-            let mut m = [0u64; super::PART / 64 + 1];
-            for grp in from / g..=(to - 1) / g {
-                let (line, _) = s.group((grp * g) as u32);
-                let mut bits = Self::group_bits(line, &byte);
-                if tail {
-                    for j in 0..g {
-                        let x = grp * g + j;
-                        if x < n && u32::from(line[CODES + j]) >= cut && set.contains(s.number(x as u32)) {
-                            bits |= 1 << j;
-                        }
-                    }
-                }
-                let first = grp * g;
-                let (bits, off) = if first < from { (bits >> (from - first), 0) } else { (bits, first - from) };
-                let (w, b) = (off / 64, off % 64);
-                m[w] |= bits << b;
-                if b > 64 - g {
-                    m[w + 1] |= bits >> (64 - b);
+            super::code_groups(&codes[from..to], &byte, &mut m);
+            if tail {
+                for e in u32_at(b, starts + 4 * blk)..u32_at(b, starts + 4 * blk + 4) {
+                    let at = entries + 8 * e as usize;
+                    let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
+                    let number = cut + (u32::from(codes[x]) - cut) * per + low;
+                    m[(x - from) / 64] |= u64::from(set.contains(number)) << ((x - from) % 64);
                 }
             }
-            let count = (to - from).div_ceil(64);
-            if (to - from) % 64 != 0 {
-                m[count - 1] &= (1u64 << ((to - from) % 64)) - 1;
-            }
-            for (k, &word) in m[..count].iter().enumerate() {
+            for (k, &word) in m[..(to - from).div_ceil(64)].iter().enumerate() {
                 f(from + 64 * k, word);
             }
         }

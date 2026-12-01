@@ -3078,9 +3078,19 @@ mod tests {
         for ((name, (nodes, pos)), lang) in trees.iter().flat_map(|t| langs.iter().map(move |l| (t, l))) {
             let tag = format!("{name} (gaps of {} bytes)", lang.device().2[1]);
             let plain = Plain(nodes, &table);
-            let Ok(Written::F16(t)) = write_from(lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(*pos + 2), crate::newlines::Terminators::Lf, 0, false) else { panic!("16") };
+            let source = source_of(*pos + 2);
+            let Ok(mut w) = write_from_present(lang, &plain, &(0..600).collect::<Vec<_>>(), &source, crate::newlines::Terminators::Lf, 0, false) else { panic!("16") };
+            // Its index, so format 17 holds its places: named every third code.
+            let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 3 == 0), comments: crate::aux_index::named_codes(600, |_| false) };
+            let aux = match &w {
+                Written::F16(t) => crate::aux_index::build(&t.reader(lang).unwrap(), &source, 0, &named, crate::aux_index::Sections::ALL).unwrap(),
+                Written::F16Z(_) => panic!("16"),
+            };
+            w.lay_aux(&aux).unwrap();
+            let Written::F16(t) = w else { panic!("16") };
             let r16 = t.reader(lang).unwrap();
-            let bytes = g17::g17_of(t.as_bytes(), lang).unwrap();
+            let index = crate::aux_index::AuxIndex::read(t.aux_bytes().unwrap()).unwrap();
+            let bytes = g17::g17_of(&t.home()[..], lang).unwrap();
             let z = g17::Tape17::from_bytes(&bytes).unwrap();
             assert_eq!(z.groups_addr() % 64, 0, "{tag}: its groups at cache lines");
             let sa = z.reader(lang).unwrap();
@@ -3099,6 +3109,9 @@ mod tests {
                 assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{tag}: the views' size of {i}");
                 assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{tag}: the views' span of {i}");
                 assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{tag}: the views' parent of {i}");
+                let place = crate::aux_index::place(&r16, &index, x);
+                assert_eq!(sa.held_place(i), Some(place), "{tag}: place of {i}");
+                assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");
             }
             let mut prev = 0;
             for i in 0..n {

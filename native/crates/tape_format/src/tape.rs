@@ -523,6 +523,12 @@ pub trait Tape {
     }
     /// `i`'s parent.
     fn parent(&self, i: usize) -> Option<usize>;
+    /// `i`'s place among its parent's named children, where the tape holds it (format 17, AD-005), else `None`: a
+    /// place is then found through the auxiliary index (`aux_index::place`).
+    #[inline(always)]
+    fn held_place(&self, _i: usize) -> Option<u32> {
+        None
+    }
     fn start(&self, i: usize) -> u64;
     fn end(&self, i: usize) -> u64;
     /// `i`'s code and the id just past its subtree, together: a format that reads a node where its block lies (16z,

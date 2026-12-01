@@ -612,16 +612,18 @@ pub mod f16z {
     }
 }
 
-/// Format 17's reads (AD-004): a node's values in its group, 12 nodes to a 64-byte line, so a point read takes one
-/// line (and a second only for an escaped value). Group `g` (nodes `12 g ..`) at `columns[0] + 64 g`:
+/// Format 17's reads (AD-004, AD-005): a node's code in a byte column (format 16's code byte, at `columns[2]`), and its
+/// other values in its group, 12 nodes to a 64-byte line, so a point read takes one line (and a second only for an
+/// escaped value). Group `g` (nodes `12 g ..`) at `columns[0] + 64 g`:
 ///
 /// - bytes 0..4: the start of its first node (u32, absolute);
-/// - 12 bytes each, a byte a node: the codes (format 16's code byte), the subtree sizes, the gaps from the node
-///   before's start (the first node's unused), the lengths, and the steps back to the parent (0 at the root).
+/// - 12 bytes each, a byte a node: the subtree sizes, the gaps from the node before's start (the first node's
+///   unused), the lengths, the steps back to the parent (0 at the root), and the places among the parent's named
+///   children (the named siblings before the node; where the tape holds them, `columns[3]`).
 ///
 /// A value of 255 is escaped (a code byte past the cutoff has its low part): its value is in its field's side list.
-/// The side lists' table at `columns[1]`: a list a field (codes' low parts, sizes, gaps, lengths, steps), each its
-/// starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
+/// The side lists' table at `columns[1]`: a list a field (codes' low parts, sizes, gaps, lengths, steps, places), each
+/// its starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
 pub mod f17 {
     use super::{NONE, TapeView};
 
@@ -630,11 +632,11 @@ pub mod f17 {
     pub const LINE: usize = 64;
     /// A group's fields' offsets.
     pub const START: usize = 0;
-    pub const CODES: usize = 4;
-    pub const SIZES: usize = 16;
-    pub const GAPS: usize = 28;
-    pub const LENGTHS: usize = 40;
-    pub const STEPS: usize = 52;
+    pub const SIZES: usize = 4;
+    pub const GAPS: usize = 16;
+    pub const LENGTHS: usize = 28;
+    pub const STEPS: usize = 40;
+    pub const PLACES: usize = 52;
     /// An escaped byte.
     pub const ESCAPE: u8 = 255;
     /// The side lists, by field, and the nodes a side list's start covers.
@@ -643,7 +645,8 @@ pub mod f17 {
     pub const SIDE_GAPS: usize = 2;
     pub const SIDE_LENGTHS: usize = 3;
     pub const SIDE_STEPS: usize = 4;
-    pub const SIDES: usize = 5;
+    pub const SIDE_PLACES: usize = 5;
+    pub const SIDES: usize = 6;
     pub const SIDE_BLOCK: u32 = 1024;
 
     /// A format 17 tape as its reads take it: its bytes and its view (`Tape17::view`).
@@ -694,8 +697,7 @@ pub mod f17 {
         /// The node's code's number (`f16::number`).
         #[inline]
         pub fn number(&self, i: u32) -> u32 {
-            let (g, r) = self.group(i);
-            let byte = u32::from(g[CODES + r]);
+            let byte = u32::from(self.t[self.v.columns[2] as usize + i as usize]);
             let v = self.v;
             if byte < v.cut {
                 return byte;
@@ -773,6 +775,13 @@ pub mod f17 {
             }
             let b = g[GAPS + r];
             prev.wrapping_add(if b != ESCAPE { u32::from(b) } else { self.side(SIDE_GAPS, i) })
+        }
+
+        /// The node's place among its parent's named children (0 at the root), where the tape holds places
+        /// (`columns[3]`), else `None`.
+        #[inline]
+        pub fn place(&self, i: u32) -> Option<u32> {
+            (self.v.columns[3] != 0).then(|| self.cell(PLACES, SIDE_PLACES, i))
         }
 
         /// The node's parent, or `NONE` at the root: its step back, in its own group. A step that would not move back
